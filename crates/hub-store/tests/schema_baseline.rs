@@ -94,7 +94,6 @@ const EXPECTED_TABLES: [&str; 224] = [
     "room_scoped_delivery_watermarks",
     "room_scoped_author_chain_tips",
     "room_scoped_join_requests",
-    "room_scoped_reaction_cache",
     "room_scoped_last_seen",
     "room_scoped_room_origin",
     "room_scoped_member_profiles",
@@ -244,7 +243,6 @@ const EXPECTED_TABLES: [&str; 224] = [
     "room_scoped_loss_snapshots",
     "room_scoped_refusals",
     "room_scoped_decrypt_queue",
-    "room_scoped_reaction_winners",
     "room_scoped_reaction_chips",
     "room_scoped_attachment_refs",
     "room_scoped_message_payload_refs",
@@ -290,6 +288,8 @@ const EXPECTED_TABLES: [&str; 224] = [
     "account_view_touched_pairs",
     "room_scoped_outgoing_joins",
     "room_scoped_seal_holders",
+    "room_scoped_reaction_states",
+    "room_scoped_reaction_reactors",
 ];
 
 #[test]
@@ -507,4 +507,44 @@ fn missing_schema_repeatedly_rejects_without_moving_identity_or_pairing_data() {
             );
         }
     }
+}
+
+/// #51: a store from before the reaction states, holding the retired reaction cache and winners
+/// tables and not the new ones, opens at its version and gains the new tables. P6 replaces this.
+#[test]
+fn a_store_with_the_retired_reaction_tables_opens_and_gains_the_states() {
+    let temp = tempfile::tempdir().unwrap();
+    let database = store_at_version(temp.path(), CURRENT_SCHEMA_VERSION);
+    let write = database.begin_write().unwrap();
+    for added in [
+        "room_scoped_reaction_states",
+        "room_scoped_reaction_reactors",
+    ] {
+        assert!(
+            write
+                .delete_table(TableDefinition::<&[u8], &[u8]>::new(added))
+                .unwrap()
+        );
+    }
+    for retired in ["room_scoped_reaction_cache", "room_scoped_reaction_winners"] {
+        write
+            .open_table(TableDefinition::<&[u8], &[u8]>::new(retired))
+            .unwrap();
+    }
+    write.commit().unwrap();
+    drop(database);
+
+    let store = Store::open(Some(temp.path())).unwrap();
+    assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    let path = store.database_path();
+    drop(store);
+    let database = redb::Database::open(path).unwrap();
+    let read = database.begin_read().unwrap();
+    let names = read
+        .list_tables()
+        .unwrap()
+        .map(|table| table.name().to_owned())
+        .collect::<BTreeSet<_>>();
+    assert!(names.contains("room_scoped_reaction_states"));
+    assert!(names.contains("room_scoped_reaction_reactors"));
 }

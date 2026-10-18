@@ -508,53 +508,42 @@ pub fn decrypt_queue_key(
 /// The length of the emoji hash the reaction tables key an emoji by.
 pub const EMOJI_HASH_BYTES: usize = 16;
 
-pub(crate) const REACTION_CACHE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_reaction_cache");
-/// One [`REACTION_CACHE`] key's length: topic(32) ++ target(32) ++
-/// account(32) ++ emoji hash(16) ++ created_at(8) ++ op(32).
-pub const REACTION_CACHE_KEY_BYTES: usize = 32 + 32 + 32 + EMOJI_HASH_BYTES + 8 + 32;
-/// `topic(32) ++ target(32, the create reacted to) ++ account(32) ++ emoji
-/// hash(16) ++ created_at_ms(8, big-endian) ++ op(32)`: one decrypted
-/// reaction. One account's reactions with one emoji to one message ascend
-/// by `(created_at_ms, op)`. Written by the worker; read when a reaction
-/// leaves.
-pub fn reaction_cache_key(
+/// #51: one signed reaction state per (channel, target, reactor) with what
+/// this device derived from it, written by the app (`hub_app` scoped room
+/// reactions). Keyed by [`reaction_states_key`].
+pub(crate) const REACTION_STATES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_reaction_states");
+/// One [`REACTION_STATES`] key's length: topic(32) ++ target(32) ++
+/// reactor(32).
+pub const REACTION_STATES_KEY_BYTES: usize = 32 + 32 + 32;
+/// `topic(32) ++ target(32, the create reacted to) ++ reactor(32)`: read by
+/// target for a page's chips and reactors.
+pub fn reaction_states_key(
     topic: RoomScopeId,
     target: RoomOperationId,
-    account: AccountId,
-    emoji_hash: [u8; EMOJI_HASH_BYTES],
-    created_at_ms: u64,
-    op: RoomOperationId,
-) -> [u8; REACTION_CACHE_KEY_BYTES] {
-    let mut key = [0_u8; REACTION_CACHE_KEY_BYTES];
+    reactor: AccountId,
+) -> [u8; REACTION_STATES_KEY_BYTES] {
+    let mut key = [0_u8; REACTION_STATES_KEY_BYTES];
     key[..32].copy_from_slice(topic.as_bytes());
     key[32..64].copy_from_slice(target.as_bytes());
-    key[64..96].copy_from_slice(account.as_bytes());
-    key[96..112].copy_from_slice(&emoji_hash);
-    key[112..120].copy_from_slice(&created_at_ms.to_be_bytes());
-    key[120..].copy_from_slice(op.as_bytes());
+    key[64..].copy_from_slice(reactor.as_bytes());
     key
 }
 
-pub(crate) const REACTION_WINNERS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_reaction_winners");
-/// One [`REACTION_WINNERS`] key's length: topic(32) ++ target(32) ++ emoji
-/// hash(16) ++ account(32).
-pub const REACTION_WINNERS_KEY_BYTES: usize = 32 + 32 + EMOJI_HASH_BYTES + 32;
-/// `topic(32) ++ target(32) ++ emoji hash(16) ++ account(32)`: each
-/// (account, emoji) pair's deciding reaction to one message. Written by the
-/// worker; read for chips, reactors and a toggle.
-pub fn reaction_winners_key(
+/// #51: the same states by reactor, empty values, so a reactor's loss
+/// recounts only its own states. Keyed by [`reaction_reactors_key`].
+pub(crate) const REACTION_REACTORS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_reaction_reactors");
+/// `topic(32) ++ reactor(32) ++ target(32)`.
+pub fn reaction_reactors_key(
     topic: RoomScopeId,
+    reactor: AccountId,
     target: RoomOperationId,
-    emoji_hash: [u8; EMOJI_HASH_BYTES],
-    account: AccountId,
-) -> [u8; REACTION_WINNERS_KEY_BYTES] {
-    let mut key = [0_u8; REACTION_WINNERS_KEY_BYTES];
+) -> [u8; REACTION_STATES_KEY_BYTES] {
+    let mut key = [0_u8; REACTION_STATES_KEY_BYTES];
     key[..32].copy_from_slice(topic.as_bytes());
-    key[32..64].copy_from_slice(target.as_bytes());
-    key[64..80].copy_from_slice(&emoji_hash);
-    key[80..].copy_from_slice(account.as_bytes());
+    key[32..64].copy_from_slice(reactor.as_bytes());
+    key[64..].copy_from_slice(target.as_bytes());
     key
 }
 
@@ -911,8 +900,9 @@ pub enum RoomScopedIndexTable {
     /// ADR 0055 plan slice S46e (design section 3.7, M8): [`LATE_UNREAD`].
     LateUnread,
     DecryptQueue,
-    ReactionCache,
-    ReactionWinners,
+    /// #51: [`REACTION_STATES`] and [`REACTION_REACTORS`].
+    ReactionStates,
+    ReactionReactors,
     ReactionChips,
     AttachmentRefs,
     MessagePayloadRefs,
@@ -963,8 +953,8 @@ impl RoomScopedIndexTable {
             Self::Refusals => REFUSALS,
             Self::LateUnread => LATE_UNREAD,
             Self::DecryptQueue => DECRYPT_QUEUE,
-            Self::ReactionCache => REACTION_CACHE,
-            Self::ReactionWinners => REACTION_WINNERS,
+            Self::ReactionStates => REACTION_STATES,
+            Self::ReactionReactors => REACTION_REACTORS,
             Self::ReactionChips => REACTION_CHIPS,
             Self::AttachmentRefs => ATTACHMENT_REFS,
             Self::MessagePayloadRefs => MESSAGE_PAYLOAD_REFS,
@@ -1895,11 +1885,8 @@ mod tests {
         assert_eq!(late_unread_key(ACCOUNT, ROOM, CHANNEL, 1).len(), 104);
         assert_eq!(decrypt_queue_key(ROOM, 1, EPOCH, OP).len(), 97);
         let hash = [7; EMOJI_HASH_BYTES];
-        assert_eq!(
-            reaction_cache_key(TOPIC, OP, ACCOUNT, hash, 1, OP2).len(),
-            152
-        );
-        assert_eq!(reaction_winners_key(TOPIC, OP, hash, ACCOUNT).len(), 112);
+        assert_eq!(reaction_states_key(TOPIC, OP, ACCOUNT).len(), 96);
+        assert_eq!(reaction_reactors_key(TOPIC, ACCOUNT, OP).len(), 96);
         assert_eq!(reaction_chips_key(TOPIC, OP, hash).len(), 80);
         assert_eq!(attachment_refs_key(TOPIC, OP, OP2).len(), 96);
         assert_eq!(message_payload_refs_key(OP).len(), 32);
@@ -1941,19 +1928,24 @@ mod tests {
 
     /// ADR 0055 plan slice S46f: the decrypt queue's rows of one room and
     /// state share their prefix, so the worker reads the content it can
-    /// work on without the content that waits for a key; one account's
-    /// reactions with one emoji to one message ascend by creation time.
+    /// work on without the content that waits for a key; a message's
+    /// reaction states share its prefix, and a reactor's theirs.
     #[test]
     fn derived_keys_order_by_state_and_by_creation_time() {
         let queued = decrypt_queue_key(ROOM, 0, EPOCH, OP2);
         let waiting = decrypt_queue_key(ROOM, 1, EPOCH, OP);
         assert!(queued < waiting);
         assert_eq!(queued[..33], decrypt_queue_key(ROOM, 0, EPOCH, OP)[..33]);
-        let hash = [7; EMOJI_HASH_BYTES];
-        let earlier = reaction_cache_key(TOPIC, OP, ACCOUNT, hash, 10, OP2);
-        let later = reaction_cache_key(TOPIC, OP, ACCOUNT, hash, 20, OP);
-        assert!(earlier < later);
-        assert_eq!(earlier[..112], later[..112]);
+        let state = reaction_states_key(TOPIC, OP, ACCOUNT);
+        assert_eq!(
+            state[..64],
+            reaction_states_key(TOPIC, OP, AccountId::from_bytes([2; 32]))[..64]
+        );
+        let reactor = reaction_reactors_key(TOPIC, ACCOUNT, OP);
+        assert_eq!(
+            reactor[..64],
+            reaction_reactors_key(TOPIC, ACCOUNT, OP2)[..64]
+        );
     }
 
     /// A held chain's key ends with the lane chain it holds, after its room
@@ -2159,8 +2151,8 @@ mod tests {
             REFUSALS.name().to_owned(),
             LATE_UNREAD.name().to_owned(),
             DECRYPT_QUEUE.name().to_owned(),
-            REACTION_CACHE.name().to_owned(),
-            REACTION_WINNERS.name().to_owned(),
+            REACTION_STATES.name().to_owned(),
+            REACTION_REACTORS.name().to_owned(),
             REACTION_CHIPS.name().to_owned(),
             ATTACHMENT_REFS.name().to_owned(),
             MESSAGE_PAYLOAD_REFS.name().to_owned(),

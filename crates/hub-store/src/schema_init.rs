@@ -198,7 +198,6 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_DELIVERY_WATERMARKS)?;
     write.open_table(schema::ROOM_SCOPED_AUTHOR_CHAIN_TIPS)?;
     write.open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)?;
-    write.open_table(schema::ROOM_SCOPED_REACTION_CACHE)?;
     write.open_table(schema::ROOM_SCOPED_LAST_SEEN)?;
     write.open_table(schema::ROOM_SCOPED_ROOM_ORIGIN)?;
     write.open_table(schema::ROOM_SCOPED_MEMBER_PROFILES)?;
@@ -228,7 +227,6 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_REFUSALS)?;
     write.open_table(schema::ROOM_SCOPED_LATE_UNREAD)?;
     write.open_table(schema::ROOM_SCOPED_DECRYPT_QUEUE)?;
-    write.open_table(schema::ROOM_SCOPED_REACTION_WINNERS)?;
     write.open_table(schema::ROOM_SCOPED_REACTION_CHIPS)?;
     write.open_table(schema::ROOM_SCOPED_ATTACHMENT_REFS)?;
     write.open_table(schema::ROOM_SCOPED_MESSAGE_PAYLOAD_REFS)?;
@@ -252,6 +250,8 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_LANE_FLOORS)?;
     write.open_table(schema::ROOM_SCOPED_OUTGOING_JOINS)?;
     write.open_table(schema::ROOM_SCOPED_SEAL_HOLDERS)?;
+    write.open_table(schema::ROOM_SCOPED_REACTION_STATES)?;
+    write.open_table(schema::ROOM_SCOPED_REACTION_REACTORS)?;
     Ok(())
 }
 
@@ -292,6 +292,11 @@ fn require_current_table_set(database: &redb::Database) -> StoreResult<bool> {
         .into_iter()
         .map(str::to_owned)
         .collect::<BTreeSet<_>>();
+    // P6 replaces this: a retired table an older store holds is tolerated.
+    let found: BTreeSet<_> = found
+        .into_iter()
+        .filter(|name| !schema::RETIRED_TABLES.contains(&name.as_str()))
+        .collect();
     // A table added after the baseline may be missing; `open_current_tables`
     // creates it.
     let added_only = expected
