@@ -147,6 +147,82 @@ impl RelationshipRepository<'_> {
         peer_update: &PeerSyncStateUpdate,
         admission: Option<&super::PreparedRelationshipGrowthAdmission>,
     ) -> Result<SyncedRelationshipCommit, RelationshipStoreError> {
+        let (document, peer_state, document_changed) = self.commit_document(
+            descriptor,
+            expected_revision,
+            expected_authority,
+            expected_peer_frontier,
+            expected_quarantine_frontier,
+            expected_reservation,
+            expected_usage,
+            candidate,
+            reductions,
+            Some(peer_update),
+            admission,
+        )?;
+        Ok(SyncedRelationshipCommit {
+            document,
+            peer_state: peer_state.ok_or(RelationshipStoreError::Corrupt(
+                "synced relationship commit omitted peer state",
+            ))?,
+            document_changed,
+        })
+    }
+
+    /// Test round #32: commits a friend's copy of this account's own older relationship
+    /// events, verified exactly as a sibling's, with no device-sync peer state.
+    #[allow(clippy::too_many_arguments)]
+    pub fn commit_adopted_history(
+        &self,
+        descriptor: &RelationshipDocumentDescriptor,
+        expected_revision: Option<u64>,
+        expected_authority: &PeerCommitAuthority,
+        expected_peer_frontier: Option<&PeerGovernanceFrontier>,
+        expected_quarantine_frontier: &hub_core::relationship_store::RelationshipQuarantineFrontier,
+        expected_reservation: Option<&AccountViewRelationshipReservation>,
+        expected_usage: &(Vec<u8>, Vec<u8>),
+        candidate: &mut RelationshipDocument,
+        reductions: &[RelationshipLaneReduction],
+        admission: &super::PreparedRelationshipGrowthAdmission,
+    ) -> Result<RelationshipDocumentSnapshot, RelationshipStoreError> {
+        self.commit_document(
+            descriptor,
+            expected_revision,
+            expected_authority,
+            expected_peer_frontier,
+            expected_quarantine_frontier,
+            expected_reservation,
+            expected_usage,
+            candidate,
+            reductions,
+            None,
+            Some(admission),
+        )
+        .map(|(document, _, _)| document)
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn commit_document(
+        &self,
+        descriptor: &RelationshipDocumentDescriptor,
+        expected_revision: Option<u64>,
+        expected_authority: &PeerCommitAuthority,
+        expected_peer_frontier: Option<&PeerGovernanceFrontier>,
+        expected_quarantine_frontier: &hub_core::relationship_store::RelationshipQuarantineFrontier,
+        expected_reservation: Option<&AccountViewRelationshipReservation>,
+        expected_usage: &(Vec<u8>, Vec<u8>),
+        candidate: &mut RelationshipDocument,
+        reductions: &[RelationshipLaneReduction],
+        peer_update: Option<&PeerSyncStateUpdate>,
+        admission: Option<&super::PreparedRelationshipGrowthAdmission>,
+    ) -> Result<
+        (
+            RelationshipDocumentSnapshot,
+            Option<PeerSyncStateSnapshot>,
+            bool,
+        ),
+        RelationshipStoreError,
+    > {
         if candidate.descriptor() != &descriptor.id_body || reductions.is_empty() {
             return Err(RelationshipStoreError::SyncedDocumentRejected(
                 "descriptor or reductions missing",
@@ -173,12 +249,20 @@ impl RelationshipRepository<'_> {
                 )
             })
             .transpose()?;
-        let peer_states = prepare_relationship_peer_merge_in_transaction(
-            &write,
-            descriptor,
-            expected_authority,
-            peer_update,
-        )?;
+        let peer_states = match peer_update {
+            Some(update) => prepare_relationship_peer_merge_in_transaction(
+                &write,
+                descriptor,
+                expected_authority,
+                update,
+            )?,
+            None => {
+                if !expected_authority.matches_in_write(&write, descriptor.account_id())? {
+                    return Err(RelationshipStoreError::PublicationCasConflict);
+                }
+                Vec::new()
+            }
+        };
         let current_peer_frontier = crate::peer_governance::frontier_in_write(
             &write,
             descriptor.account_id(),
@@ -279,12 +363,10 @@ impl RelationshipRepository<'_> {
                 &peer_states,
             )?;
             write.commit().map_err(StoreError::from)?;
-            let peer_state = committed_peer_state(peer_states, peer_update)?;
-            return Ok(SyncedRelationshipCommit {
-                document,
-                peer_state,
-                document_changed: false,
-            });
+            let peer_state = peer_update
+                .map(|update| committed_peer_state(peer_states, update))
+                .transpose()?;
+            return Ok((document, peer_state, false));
         }
         quarantine::ensure_empty_frontier(&write, descriptor.account_id())?;
         let frontier = quarantine::validate_frontier_in_write(&write, descriptor.account_id())?;
@@ -345,12 +427,10 @@ impl RelationshipRepository<'_> {
             &peer_states,
         )?;
         write.commit().map_err(StoreError::from)?;
-        let peer_state = committed_peer_state(peer_states, peer_update)?;
-        Ok(SyncedRelationshipCommit {
-            document,
-            peer_state,
-            document_changed: true,
-        })
+        let peer_state = peer_update
+            .map(|update| committed_peer_state(peer_states, update))
+            .transpose()?;
+        Ok((document, peer_state, true))
     }
 }
 

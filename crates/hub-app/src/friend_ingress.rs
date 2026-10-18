@@ -653,6 +653,7 @@ impl FriendRequestIngress {
                 preview,
             );
         }
+        let published = publication.is_ok();
         if let Err(error) = publication {
             self.app
                 .signal_relationship_publication_failure(envelope.to_account, error.to_string());
@@ -668,6 +669,17 @@ impl FriendRequestIngress {
             // the request is published.
             self.app
                 .schedule_friend_resync(envelope.to_account, envelope.from_account);
+        }
+        if published
+            && let Some(history) = &payload.history
+            && let Err(error) = crate::friend_resync::adopt_history(
+                &self.app,
+                envelope.to_account,
+                envelope.from_account,
+                history,
+            )
+        {
+            tracing::warn!(%error, "friend re-sync: the friend's history copy was ignored");
         }
         // The receipt's commit wrote the packet's activity row (P-ACCOUNT-LOG AL2).
         let _ = self.app.publish_state_invalidation(
@@ -927,6 +939,8 @@ struct DecodedPayload {
     work: Option<RequestWork>,
     /// A request's preview of its sender's photo (owner 2026-10-13).
     preview: Option<FriendSmallAvatar>,
+    /// A re-sync acceptance's copy of this account's own older events (test round #32).
+    history: Option<hub_core::relationship::RelationshipLaneEvents>,
 }
 
 fn decode_payload(
@@ -935,7 +949,7 @@ fn decode_payload(
     sender: hub_core::ids::AccountId,
     receiver: hub_core::ids::AccountId,
 ) -> Result<DecodedPayload, FriendIngressError> {
-    let (proof, target_event, return_hub_card, work, preview) = match kind {
+    let (proof, target_event, return_hub_card, work, preview, history) = match kind {
         PayloadKind::Request => {
             let payload = decode_canonical_body::<FriendRequestPayload>(plaintext)?;
             payload.validate_for_accounts(sender, receiver)?;
@@ -946,6 +960,7 @@ fn decode_payload(
                 payload.return_hub_card,
                 payload.ext.work,
                 payload.small_avatar,
+                None,
             )
         }
         PayloadKind::Decision => {
@@ -958,6 +973,7 @@ fn decode_payload(
                 payload.return_hub_card,
                 None,
                 None,
+                payload.ext.history,
             )
         }
     };
@@ -967,6 +983,7 @@ fn decode_payload(
         return_hub_card,
         work,
         preview,
+        history,
     })
 }
 

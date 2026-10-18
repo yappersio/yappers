@@ -325,6 +325,7 @@ impl<'app> FriendRequestAuthoring<'app> {
         peer_account: AccountId,
         request_id: FriendRequestId,
         requested: SignedRelationshipEvent,
+        history: Option<hub_core::relationship::RelationshipLaneEvents>,
         created_at_ms: u64,
         entropy: &mut E,
     ) -> Result<AcceptedFriendRequest, AcceptFriendRequestError> {
@@ -334,7 +335,7 @@ impl<'app> FriendRequestAuthoring<'app> {
             local_hub_card,
             peer_account,
             request_id,
-            Some(requested),
+            Some((requested, history)),
             created_at_ms,
             entropy,
         )
@@ -350,7 +351,10 @@ impl<'app> FriendRequestAuthoring<'app> {
         local_hub_card: &HubCard,
         peer_account: AccountId,
         request_id: FriendRequestId,
-        resync: Option<SignedRelationshipEvent>,
+        resync: Option<(
+            SignedRelationshipEvent,
+            Option<hub_core::relationship::RelationshipLaneEvents>,
+        )>,
         created_at_ms: u64,
         entropy: &mut E,
     ) -> Result<AcceptedFriendRequest, AcceptFriendRequestError> {
@@ -367,9 +371,12 @@ impl<'app> FriendRequestAuthoring<'app> {
         #[cfg(test)]
         crate::relationship_publication_settlement::run_between_reads_hook();
         let resyncing = resync.is_some();
-        let requested_event = match resync {
-            Some(event) => event,
-            None => self.pending_request(local_account, peer_account, request_id)?,
+        let (requested_event, history) = match resync {
+            Some((event, history)) => (event, history),
+            None => (
+                self.pending_request(local_account, peer_account, request_id)?,
+                None,
+            ),
         };
         let peer_route = self
             .app
@@ -395,6 +402,7 @@ impl<'app> FriendRequestAuthoring<'app> {
                     requested_event_id,
                 })?,
                 causal_parent: requested_event_id,
+                history,
             },
             created_at_ms,
             entropy,
@@ -489,6 +497,7 @@ impl<'app> FriendRequestAuthoring<'app> {
                         accepted_event_id,
                     })?,
                     causal_parent: accepted_event_id,
+                    history: None,
                 },
                 created_at_ms,
                 entropy,
@@ -583,6 +592,10 @@ impl<'app> FriendRequestAuthoring<'app> {
             decision_kind: draft.decision_kind,
             proof,
             return_hub_card: local_hub_card.clone(),
+            ext: hub_core::friend::FriendDecisionPayloadExt {
+                history: draft.history,
+                ..Default::default()
+            },
         };
         let plaintext = encode_canonical_body(&payload)?;
         let record = RelationshipDocumentRecord::relationship_event(&event)?;
@@ -879,6 +892,8 @@ struct DecisionDraft {
     event_kind: RelationshipEventKind,
     event_body: Vec<u8>,
     causal_parent: RelationshipEventId,
+    /// Test round #32: a re-sync acceptance's copy of the requester's own older events.
+    history: Option<hub_core::relationship::RelationshipLaneEvents>,
 }
 
 /// Plan slice S40c: every friendship `local_account` and `peer_account` still

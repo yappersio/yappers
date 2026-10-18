@@ -17,12 +17,13 @@ use std::{
 use hub_core::{
     codec::decode_canonical_body,
     document::RelationshipDocumentIdBody,
+    friend::FRIEND_DECISION_HISTORY_EVENTS,
     ids::{AccountId, FriendRequestId},
     relationship::{
         RelationshipContactAccepted, RelationshipContactRemoved, RelationshipContactRequested,
-        RelationshipRequestWithdrawn, SignedRelationshipEvent,
+        RelationshipLaneEvents, RelationshipRequestWithdrawn, SignedRelationshipEvent,
     },
-    relationship_publication::RelationshipDocumentRecordKind,
+    relationship_publication::{RelationshipDocumentRecord, RelationshipDocumentRecordKind},
     wire::{ContactState, RelationshipEventKind, WireVersion},
 };
 use hub_crypto::DeviceKeyBundle;
@@ -150,7 +151,7 @@ fn answer_peer(
     local: AccountId,
     peer: AccountId,
 ) -> Result<(), ResyncError> {
-    let Some((request_id, requested)) = unanswered_request(app, local, peer)? else {
+    let Some((request_id, requested, history)) = unanswered_request(app, local, peer)? else {
         tracing::debug!("friend re-sync: no unanswered request of an accepted friend");
         return Ok(());
     };
@@ -210,6 +211,7 @@ fn answer_peer(
         peer,
         request_id,
         requested,
+        history,
         now_ms,
         &mut hub_crypto::OsEntropy,
     )?;
@@ -219,12 +221,22 @@ fn answer_peer(
 }
 
 /// The newest request `peer` sent this account, recent, that nothing answered yet, while the
-/// contact is accepted (not blocked, not removed) and its accepted request is another one.
+/// contact is accepted (not blocked, not removed) and its accepted request is another one;
+/// with the peer account's own older events this document holds, which a restored device of
+/// it may lack (none past [`FRIEND_DECISION_HISTORY_EVENTS`]: its siblings or backup bring them).
+#[allow(clippy::type_complexity)]
 fn unanswered_request(
     app: &HubApp,
     local: AccountId,
     peer: AccountId,
-) -> Result<Option<(FriendRequestId, SignedRelationshipEvent)>, ResyncError> {
+) -> Result<
+    Option<(
+        FriendRequestId,
+        SignedRelationshipEvent,
+        Option<RelationshipLaneEvents>,
+    )>,
+    ResyncError,
+> {
     let Some(checkpoint) = app.store().account_views().load_current_checkpoint(local)? else {
         return Ok(None);
     };
@@ -250,12 +262,16 @@ fn unanswered_request(
     let mut document = hub_viewbase::RelationshipDocument::load(body, &snapshot.bytes)?;
     let mut requests = Vec::new();
     let mut answered = BTreeSet::new();
+    let mut own_events = Vec::new();
     for record in document.records()? {
         if record.record_kind != RelationshipDocumentRecordKind::RELATIONSHIP_EVENT {
             continue;
         }
         let event = decode_canonical_body::<SignedRelationshipEvent>(record.value.as_slice())?;
         let event_body = &event.unsigned.id_body;
+        if event_body.account_id == peer {
+            own_events.push(event.clone());
+        }
         if event_body.event_kind == RelationshipEventKind::CONTACT_REQUESTED {
             let requested = decode_canonical_body::<RelationshipContactRequested>(
                 event_body.event_body.as_slice(),
@@ -267,15 +283,119 @@ fn unanswered_request(
             answered.insert(request_id_of(event_body)?);
         }
     }
-    let cutoff = hub_core::time::unix_now_ms_saturating().saturating_sub(RESYNC_WINDOW_MS);
-    Ok(requests
+    let Some((request_id, requested)) = newest_unanswered(
+        requests,
+        &answered,
+        contact.request_id,
+        hub_core::time::unix_now_ms_saturating(),
+    ) else {
+        return Ok(None);
+    };
+    own_events.retain(|event| event.unsigned.event_id != requested.unsigned.event_id);
+    let history = (!own_events.is_empty() && own_events.len() <= FRIEND_DECISION_HISTORY_EVENTS)
+        .then(|| RelationshipLaneEvents::new(own_events))
+        .transpose()?;
+    Ok(Some((request_id, requested, history)))
+}
+
+/// The newest of `requests` that is not the contact's accepted one, not answered, and not
+/// older than [`RESYNC_WINDOW_MS`] at `now_ms`.
+fn newest_unanswered(
+    requests: Vec<(FriendRequestId, SignedRelationshipEvent)>,
+    answered: &BTreeSet<FriendRequestId>,
+    accepted: Option<FriendRequestId>,
+    now_ms: u64,
+) -> Option<(FriendRequestId, SignedRelationshipEvent)> {
+    let cutoff = now_ms.saturating_sub(RESYNC_WINDOW_MS);
+    requests
         .into_iter()
         .filter(|(request_id, event)| {
-            Some(*request_id) != contact.request_id
+            Some(*request_id) != accepted
                 && !answered.contains(request_id)
                 && event.unsigned.id_body.created_at_ms >= cutoff
         })
-        .max_by_key(|(_, event)| event.unsigned.id_body.created_at_ms))
+        .max_by_key(|(_, event)| event.unsigned.id_body.created_at_ms)
+}
+
+/// Test round #32: a re-sync acceptance's copy of this account's own older events for the
+/// friendship with `peer`. They must all be this account's, toward `peer`; they are verified
+/// against this account's governance as a sibling's are, and committed through the same
+/// relationship document path. Any foreign or invalid event ignores the whole copy (the
+/// acceptance itself already applied).
+pub(crate) fn adopt_history(
+    app: &HubApp,
+    local: AccountId,
+    peer: AccountId,
+    history: &RelationshipLaneEvents,
+) -> Result<(), ResyncError> {
+    let mut records = Vec::with_capacity(history.len());
+    for event in history.as_slice() {
+        let body = &event.unsigned.id_body;
+        if body.account_id != local || body.peer_account != peer {
+            return Err("a re-sync history event is not this account's own".into());
+        }
+        records.push(RelationshipDocumentRecord::relationship_event(event)?);
+    }
+    let body = RelationshipDocumentIdBody {
+        version: WireVersion::new(),
+        owner_account: local,
+        peer_account: peer,
+        generation: 1,
+    };
+    let descriptor = hub_store::RelationshipDocumentDescriptor::new(body.clone())?;
+    let store = app.store();
+    let snapshot = store
+        .documents()
+        .get_relationship(&descriptor)?
+        .ok_or("the friendship's document is not here yet")?;
+    let mut candidate = hub_viewbase::RelationshipDocument::load(body.clone(), &snapshot.bytes)?;
+    let before = candidate.records()?.len();
+    candidate.apply_records(&records)?;
+    let records = candidate.records()?;
+    if records.len() == before {
+        return Ok(());
+    }
+    let authority =
+        hub_store::PeerCommitAuthority::new(store.governance().persisted_frontier_token(local)?)?;
+    let usage = store.relationships().prepare_sync_usage_guard(local)?;
+    let evidence = store
+        .account_views()
+        .load_relationship_sync_candidate(local, peer)?;
+    let reductions = crate::account_view_publication::validate_synced_relationship_records(
+        local, &body, &records, &evidence,
+    )?;
+    let peer_frontier = evidence
+        .peer_governance()
+        .iter()
+        .find(|state| state.peer_account == peer)
+        .and_then(|state| state.frontier.as_ref());
+    let reservation = evidence
+        .reservations()
+        .iter()
+        .find(|reservation| reservation.document_id == descriptor.document_id);
+    let growth_view =
+        crate::account_view_publication::prepare_growth_account_view(store, local, Some(peer))?;
+    let growth = store.relationships().prepare_growth_admission(
+        &growth_view.evidence,
+        &growth_view.checkpoint,
+        peer,
+    )?;
+    store.relationships().commit_adopted_history(
+        &descriptor,
+        Some(snapshot.revision),
+        &authority,
+        peer_frontier,
+        evidence.quarantine_frontier(),
+        reservation,
+        &usage,
+        &mut candidate,
+        &reductions,
+        &growth,
+    )?;
+    app.rebuild_account_view(local)?;
+    app.notify_peer_account_state_changed(local, peer);
+    tracing::info!("friend re-sync: adopted this account's older events from the friend");
+    Ok(())
 }
 
 /// The request an acceptance, withdrawal or removal answers.
@@ -292,4 +412,98 @@ fn request_id_of(
         }
         _ => decode_canonical_body::<RelationshipContactRemoved>(bytes)?.request_id,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hub_core::{
+        bounded::{BoundedBytes, BoundedString},
+        codec::encode_canonical_body,
+        ids::ManifestId,
+        relationship::{
+            RelationshipCausalParents, RelationshipEventIdBody, RelationshipEventUnsigned,
+            derive_relationship_event_id,
+        },
+    };
+
+    fn request(
+        from: AccountId,
+        to: AccountId,
+        marker: u8,
+        created_at_ms: u64,
+    ) -> SignedRelationshipEvent {
+        let device = DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap();
+        let requested = RelationshipContactRequested {
+            version: WireVersion::new(),
+            request_id: FriendRequestId::from_bytes([marker; 16]),
+            peer_account: to,
+            display_name: BoundedString::new("Peer".to_owned()).unwrap(),
+            avatar_included: false,
+        };
+        let id_body = RelationshipEventIdBody {
+            version: WireVersion::new(),
+            account_id: from,
+            peer_account: to,
+            author_device_id: device.device_id(),
+            author_device_generation: device.generation(),
+            author_manifest_id: ManifestId::from_bytes([3; 32]),
+            lane_seq: 1,
+            previous_event_id: None,
+            causal_parents: RelationshipCausalParents::new(Vec::new()).unwrap(),
+            created_at_ms,
+            event_kind: RelationshipEventKind::CONTACT_REQUESTED,
+            event_body: BoundedBytes::new(encode_canonical_body(&requested).unwrap()).unwrap(),
+        };
+        device
+            .sign_relationship_event(RelationshipEventUnsigned {
+                version: WireVersion::new(),
+                event_id: derive_relationship_event_id(&id_body).unwrap(),
+                id_body,
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn a_request_older_than_the_window_is_not_answered() {
+        let (peer, local) = (
+            AccountId::from_bytes([1; 32]),
+            AccountId::from_bytes([2; 32]),
+        );
+        let now = RESYNC_WINDOW_MS + 10_000;
+        let old = (
+            FriendRequestId::from_bytes([7; 16]),
+            request(peer, local, 7, 9_999),
+        );
+        let fresh = (
+            FriendRequestId::from_bytes([8; 16]),
+            request(peer, local, 8, 10_000),
+        );
+        let answered = BTreeSet::new();
+        assert!(newest_unanswered(vec![old.clone()], &answered, None, now).is_none());
+        let picked = newest_unanswered(vec![old, fresh.clone()], &answered, None, now).unwrap();
+        assert_eq!(picked.0, fresh.0);
+        // The contact's own accepted request and an answered one are never picked.
+        assert!(newest_unanswered(vec![fresh.clone()], &answered, Some(fresh.0), now).is_none());
+        let answered = BTreeSet::from([fresh.0]);
+        assert!(newest_unanswered(vec![fresh], &answered, None, now).is_none());
+    }
+
+    #[test]
+    fn a_history_copy_with_a_foreign_event_is_ignored_whole() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        let (local, peer) = (
+            AccountId::from_bytes([1; 32]),
+            AccountId::from_bytes([2; 32]),
+        );
+        let stranger = AccountId::from_bytes([9; 32]);
+        let history = RelationshipLaneEvents::new(vec![
+            request(local, peer, 1, 1),
+            request(stranger, peer, 2, 2),
+        ])
+        .unwrap();
+        let error = adopt_history(&app, local, peer, &history).unwrap_err();
+        assert!(error.to_string().contains("not this account's own"));
+    }
 }

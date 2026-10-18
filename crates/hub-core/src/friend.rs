@@ -15,7 +15,8 @@ use crate::{
     limits::{
         DISPLAY_NAME_BYTES, FRIEND_DECISION_BODY_BYTES, FRIEND_REQUEST_BODY_BYTES,
         FRIEND_SMALL_AVATAR_BYTES, INLINE_HUB_CARD_BYTES, INLINE_PLAINTEXT_PAYLOAD_BYTES,
-        PACKET_BODY_BYTES, RECEIPT_CARRIER_BODY_BYTES, SMALL_EXTENSION_BYTES,
+        PACKET_BODY_BYTES, RECEIPT_CARRIER_BODY_BYTES, SIGNED_RELATIONSHIP_EVENT_BYTES,
+        SMALL_EXTENSION_BYTES,
     },
     manifest_authority::derive_receipt_authority_subject_id,
     message::MessageType,
@@ -24,7 +25,7 @@ use crate::{
     receipt::Receipt,
     relationship::{
         RelationshipContactAccepted, RelationshipContactRemoved, RelationshipContactRequested,
-        RelationshipRequestWithdrawn, SignedRelationshipEvent,
+        RelationshipLaneEvents, RelationshipRequestWithdrawn, SignedRelationshipEvent,
     },
     relationship_proof::RelationshipLaneProofCarrier,
     request_work::RequestWork,
@@ -103,6 +104,24 @@ pub struct FriendRequestPayload {
     pub ext: FriendRequestPayloadExt,
 }
 
+/// The most own-account history events a re-sync acceptance carries.
+pub const FRIEND_DECISION_HISTORY_EVENTS: usize = 32;
+/// The decision extension cap: the history at its largest, framing included.
+pub const FRIEND_DECISION_EXTENSION_BYTES: usize =
+    FRIEND_DECISION_HISTORY_EVENTS * SIGNED_RELATIONSHIP_EVENT_BYTES + 64;
+
+extensions! {
+    /// A friend decision payload's extension region (P-FORWARD-COMPAT). Every field is
+    /// ignorable.
+    pub struct FriendDecisionPayloadExt {
+        /// Test round 2026-10-15 #32: in a re-sync acceptance only, the requester account's
+        /// own older relationship events the friend holds for this friendship, for a device of
+        /// it restored with no sibling and no backup. The requester verifies them against its
+        /// own governance as it verifies a sibling's.
+        2 => history: RelationshipLaneEvents,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FriendDecisionPayload {
     pub version: WireVersion,
@@ -110,6 +129,7 @@ pub struct FriendDecisionPayload {
     pub decision_kind: FriendDecisionKind,
     pub proof: RelationshipLaneProofCarrier,
     pub return_hub_card: HubCard,
+    pub ext: FriendDecisionPayloadExt,
 }
 
 impl FriendRequestBody {
@@ -430,20 +450,6 @@ pub enum FriendPayloadError {
     AccountMismatch,
 }
 
-macro_rules! canonical_payload {
-    ($type:ty, $name:literal, $validator:expr) => {
-        impl private::Sealed for $type {}
-        impl CanonicalBody for $type {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = INLINE_PLAINTEXT_PAYLOAD_BYTES;
-
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                ($validator)(self).map_err(|_| CanonicalShapeError::new(concat!("invalid ", $name)))
-            }
-        }
-    };
-}
-
 macro_rules! canonical_outer {
     ($type:ty, $name:literal, $max:expr, $message:expr, $validator:expr) => {
         impl private::Sealed for $type {}
@@ -519,8 +525,37 @@ impl CanonicalBody for FriendRequestPayload {
             .map_err(|_| CanonicalShapeError::new("invalid friend-request-payload-v1"))
     }
 }
-canonical_payload!(
-    FriendDecisionPayload,
-    "friend-decision-payload-v1",
-    FriendDecisionPayload::validate_shape
-);
+impl private::Sealed for FriendDecisionPayload {}
+impl CanonicalBody for FriendDecisionPayload {
+    const BODY_NAME: &'static str = "friend-decision-payload-v1";
+    const MAX_BODY_BYTES: usize = INLINE_PLAINTEXT_PAYLOAD_BYTES;
+    const MAX_EXTENSION_BYTES: usize = FRIEND_DECISION_EXTENSION_BYTES;
+
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
+
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        FriendDecisionPayload::validate_shape(self)
+            .map_err(|_| CanonicalShapeError::new("invalid friend-decision-payload-v1"))
+    }
+}
+
+#[cfg(test)]
+mod decision_extension_tests {
+    use super::*;
+
+    /// The re-sync history field is ignorable: a reader that does not know it keeps it as an
+    /// unknown even field and decodes the payload (owner 2026-10-18, after v1 too).
+    #[test]
+    fn the_history_field_is_ignorable_by_a_reader_without_it() {
+        let region = FriendDecisionPayloadExt {
+            history: Some(RelationshipLaneEvents::new(Vec::new()).unwrap()),
+            ..Default::default()
+        };
+        let bytes = postcard::to_allocvec(&region).unwrap();
+        let older: crate::codec::OpaqueExtensions = postcard::from_bytes(&bytes).unwrap();
+        assert_eq!(older.unknown.len(), 1);
+        assert_eq!(older.unknown.critical(), None);
+    }
+}

@@ -1,10 +1,10 @@
 #![cfg(windows)]
 //! Test round 2026-10-15 #32/#43: a device of an account that never saw the account's
 //! friendship (restored from words, or offline from its siblings) asks that friend again.
-//! The friend answers the request as a re-sync acceptance, online and through the mailbox;
-//! the device keeps it across restarts and is accepted as soon as the account's own older
-//! lanes reach it; the siblings' divergent documents converge, and the relationship audit
-//! stays clean after every step.
+//! The friend answers the request as a re-sync acceptance carrying the account's own older
+//! events, online and through the mailbox; the device is accepted with the old history and
+//! no sibling or backup, across restarts; the siblings' divergent documents converge, and the
+//! relationship audit stays clean after every step.
 
 use std::{
     path::PathBuf,
@@ -313,17 +313,25 @@ async fn a_request_to_an_existing_friend_resyncs_both_sides_online_offline_and_a
         let old_history = d1.document_records(friend_account);
         d1.stop().await;
 
-        // d2 alone asks the friend again. The friend still holds the account as accepted and
-        // answers with a re-sync acceptance, no request UI on either side; d2 keeps it, and
-        // its friendship stands once the account's own older lanes reach it (here from d1;
-        // after a restore also from the trusted friend's backup).
+        // d2 alone asks the friend again, with no sibling online and no backup. The friend still
+        // holds the account as accepted and answers with a re-sync acceptance carrying the
+        // account's own older events; no request UI on either side.
         d2.start(&mailbox).await;
         assert_eq!(d2.contact(friend_account), None);
         request(&mut d2, &mut friend).await;
         until(
-            "re-sync answer kept on d2 (online)",
-            || d2.document_records(friend_account) >= 3,
-            || format!("d2 records={}", d2.document_records(friend_account)),
+            "accepted on d2 with the old history, no sibling (online)",
+            || {
+                d2.contact(friend_account) == Some(ContactState::ACCEPTED)
+                    && d2.document_records(friend_account) >= old_history + 2
+            },
+            || {
+                format!(
+                    "d2={:?} records={}",
+                    d2.contact(friend_account),
+                    d2.document_records(friend_account)
+                )
+            },
         )
         .await;
         assert_eq!(friend.contact(account), Some(ContactState::ACCEPTED));
@@ -331,10 +339,9 @@ async fn a_request_to_an_existing_friend_resyncs_both_sides_online_offline_and_a
         friend.audit();
         d1.start(&mailbox).await;
         until(
-            "accepted on d2, siblings converged with the old history",
+            "siblings converged",
             || {
-                d2.contact(friend_account) == Some(ContactState::ACCEPTED)
-                    && d1.document_records(friend_account) >= old_history + 2
+                d1.document_records(friend_account) >= old_history + 2
                     && d2.document_records(friend_account) == d1.document_records(friend_account)
             },
             || {
@@ -355,8 +362,8 @@ async fn a_request_to_an_existing_friend_resyncs_both_sides_online_offline_and_a
         assert_eq!(d2.contact(friend_account), Some(ContactState::ACCEPTED));
 
         // Offline both ways: d3, also unaware, asks while the friend is offline and goes
-        // offline itself; the friend restarts and answers into the mailbox; d3 restarts, keeps
-        // the answer, and is accepted once a sibling is back.
+        // offline itself; the friend restarts and answers into the mailbox; d3 restarts and is
+        // accepted with the old history, still with no sibling online.
         let invite = friend
             .network()
             .prepare_friend_invite(now_ms())
@@ -390,25 +397,21 @@ async fn a_request_to_an_existing_friend_resyncs_both_sides_online_offline_and_a
         friend.stop().await;
         d3.restart(&mailbox).await;
         until(
-            "re-sync answer kept on d3 (both offline, mailbox, restarts)",
-            || d3.document_records(friend_account) >= 3,
-            || format!("d3 records={}", d3.document_records(friend_account)),
-        )
-        .await;
-        d3.audit();
-        d1.start(&mailbox).await;
-        until(
-            "accepted on d3",
-            || d3.contact(friend_account) == Some(ContactState::ACCEPTED),
+            "accepted on d3 with the old history (both offline, mailbox, restarts)",
+            || {
+                d3.contact(friend_account) == Some(ContactState::ACCEPTED)
+                    && d3.document_records(friend_account) >= old_history + 2
+            },
             || {
                 format!(
-                    "d3={:?} sync={}",
+                    "d3={:?} records={}",
                     d3.contact(friend_account),
-                    d3.sync_failure()
+                    d3.document_records(friend_account)
                 )
             },
         )
         .await;
+        d3.audit();
         d3.restart(&mailbox).await;
         assert_eq!(d3.contact(friend_account), Some(ContactState::ACCEPTED));
         d3.audit();
