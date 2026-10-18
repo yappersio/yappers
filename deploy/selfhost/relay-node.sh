@@ -50,6 +50,11 @@ WORK_PARENT=/root
 # The relay and pkarr server version; a source build refuses a Cargo.lock with another iroh-relay.
 IROH_SERVERS_VERSION=1.3.0
 RUST_TOOLCHAIN_FALLBACK=1.91.0
+# A build wants this much memory with swap; below it the script adds a swap file.
+BUILD_MEMORY_KIB=$((6 * 1024 * 1024))
+SWAP_FILE=/swapfile-yappers
+SSHD_DROPIN=/etc/ssh/sshd_config.d/10-yappers-harden.conf
+BASE_FIREWALL=/etc/nftables.conf
 # A pkarr key no one publishes: a GET through nginx answers 404 when the chain works.
 PKARR_PROBE_KEY=yryyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy
 
@@ -59,7 +64,9 @@ OPT_ALIASES=""
 OPT_MAILBOX=""
 OPT_BINARIES=""
 OPT_SOURCE_REPO=""
+OPT_HARDEN=""
 ALIASES=""
+HARDEN=0
 WITH_MAILBOX=0
 BINARIES=release
 SOURCE_REPO="https://github.com/$RELEASES_REPO.git"
@@ -83,11 +90,16 @@ Sets up or upgrades a Yappers relay node (relay, pkarr behind nginx, optional ma
   --no-mailbox           Stop running the mailbox; its data stays.
   --mailbox-budget SIZE  The mailbox queue's disk budget, such as 16G (max 64G).
   --binaries MODE        release (default): this repository's release (or --version);
-                         build:<git-ref> or build:<source.tar.gz>: build on this host;
+                         build: the relay and pkarr server from crates.io, built here;
+                         build:<git-ref> or build:<source.tar.gz>: those and, with
+                         --with-mailbox, hub-mailbox from the Yappers source;
                          dir:<folder>: ready binaries (iroh-relay, iroh-dns-server,
                          hub-mailbox, hub-mailbox.example.toml), e.g. from a node of the same OS.
   --version TAG          The release to install in release mode.
   --source-repo URL      The git repository build:<git-ref> clones.
+  --harden               Also lock the host down: SSH by key only (when root has a key)
+                         and a default-drop firewall that lets in SSH and the node.
+  --no-harden            Stop managing that (nothing is undone).
   --yes                  Do not ask before changing anything.
   -h, --help             Show this help.
 
@@ -127,7 +139,102 @@ source_toolchain() {
 }
 
 valid_binaries() {
-    [[ $1 == release || $1 =~ ^(build|dir):[^[:space:]]+$ ]]
+    [[ $1 == release || $1 == build || $1 =~ ^(build|dir):[^[:space:]]+$ ]]
+}
+
+# The CPU an ELF binary is built for (x86_64, aarch64, or another e_machine number), from
+# its header: the magic, then e_machine, little-endian, at byte 18.
+elf_arch() {
+    local magic machine
+    magic=$(od -An -tx1 -N4 "$1" 2>/dev/null | tr -d ' \n')
+    [[ $magic == 7f454c46 ]] || { printf 'not-elf\n'; return 0; }
+    machine=$(od -An -tu2 -j18 -N2 --endian=little "$1" | tr -d ' ')
+    case $machine in
+        62) printf 'x86_64\n' ;;
+        183) printf 'aarch64\n' ;;
+        *) printf 'machine-%s\n' "$machine" ;;
+    esac
+}
+
+# Memory with swap in KiB, from MEMINFO (default /proc/meminfo).
+memory_kib() {
+    awk '$1 == "MemTotal:" || $1 == "SwapTotal:" { sum += $2 } END { print sum + 0 }' "${1:-/proc/meminfo}"
+}
+
+# Cargo jobs for KIB of memory with swap: one per 2 GiB, at least one, at most the CPUs.
+build_jobs() {
+    local jobs=$(($1 / (2 * 1024 * 1024))) cpus=${2:-$(nproc 2>/dev/null || printf 1)}
+    ((jobs >= 1)) || jobs=1
+    ((jobs <= cpus)) || jobs=$cpus
+    printf '%s\n' "$jobs"
+}
+
+# The GiB of swap to add so KIB of memory with swap reaches BUILD_MEMORY_KIB, when the disk
+# has AVAILABLE bytes for it and 2 GiB more; 0 when none is needed or it does not fit.
+swap_to_add_gib() {
+    local kib=$1 available=$2 gib
+    ((kib < BUILD_MEMORY_KIB)) || { printf '0\n'; return 0; }
+    gib=$(((BUILD_MEMORY_KIB - kib + 1024 * 1024 - 1) / (1024 * 1024)))
+    if ((available < (gib + 2) * GIB)); then
+        printf '0\n'
+    else
+        printf '%s\n' "$gib"
+    fi
+}
+
+# Whether root can log in with a key: an authorized_keys line naming a key type.
+root_has_ssh_key() {
+    grep -Eqs '^[^#]*(ssh-(ed25519|rsa|dss)|ecdsa-sha2-[a-z0-9-]+|sk-[a-z0-9@.-]+) [A-Za-z0-9+/=]+' \
+        "${1:-/root/.ssh/authorized_keys}"
+}
+
+harden_sshd_config() {
+    cat <<'EOF'
+# Written by deploy/selfhost/relay-node.sh --harden: SSH by key only.
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin prohibit-password
+EOF
+}
+
+# The base firewall --harden loads: input dropped by default but established traffic,
+# loopback, ICMP, SSH on SSH_PORT (30 new connections a minute per source) and the node's
+# ports (with MAILBOX 1, the mailbox's too). Forwarding and output stay open. The node's own
+# per-source limits stay in the `inet yappers` table.
+base_firewall_rules() {
+    local ssh_port=$1 mailbox=$2 udp="$QUIC_PORT"
+    [[ $mailbox == 1 ]] && udp+=", $MAILBOX_PORT"
+    cat <<EOF
+#!/usr/sbin/nft -f
+# Written by deploy/selfhost/relay-node.sh --harden; a re-run rewrites it.
+table inet filter {}
+delete table inet filter
+
+table inet filter {
+    set ssh_v4 { type ipv4_addr; size 65535; flags dynamic, timeout; timeout 2m; }
+    set ssh_v6 { type ipv6_addr; size 65535; flags dynamic, timeout; timeout 2m; }
+
+    chain input {
+        type filter hook input priority filter; policy drop;
+        ct state established,related accept
+        ct state invalid drop
+        iifname "lo" accept
+        meta l4proto icmp limit rate 50/second accept
+        meta l4proto ipv6-icmp accept
+        tcp dport $ssh_port ct state new update @ssh_v4 { ip saddr limit rate over 30/minute burst 30 packets } drop
+        tcp dport $ssh_port ct state new update @ssh_v6 { ip6 saddr limit rate over 30/minute burst 30 packets } drop
+        tcp dport $ssh_port accept
+        tcp dport { 80, 443, $PKARR_PORT } accept
+        udp dport { $udp } accept
+    }
+    chain forward {
+        type filter hook forward priority filter; policy accept;
+    }
+    chain output {
+        type filter hook output priority filter; policy accept;
+    }
+}
+EOF
 }
 
 node_relay_config() {
@@ -370,12 +477,14 @@ node_parse_args() {
             --no-mailbox) OPT_MAILBOX=0 ;;
             --mailbox-budget) OPT_BUDGET=${2:?--mailbox-budget needs a size}; shift ;;
             --mailbox-budget=*) OPT_BUDGET=${1#*=} ;;
-            --binaries) OPT_BINARIES=${2:?--binaries needs release, build:<ref> or dir:<path>}; shift ;;
+            --binaries) OPT_BINARIES=${2:?--binaries needs release, build, build:<ref> or dir:<path>}; shift ;;
             --binaries=*) OPT_BINARIES=${1#*=} ;;
             --version) OPT_VERSION=${2:?--version needs a release tag}; shift ;;
             --version=*) OPT_VERSION=${1#*=} ;;
             --source-repo) OPT_SOURCE_REPO=${2:?--source-repo needs a URL}; shift ;;
             --source-repo=*) OPT_SOURCE_REPO=${1#*=} ;;
+            --harden) OPT_HARDEN=1 ;;
+            --no-harden) OPT_HARDEN=0 ;;
             --yes | -y) ASSUME_YES=1 ;;
             -h | --help) node_usage; exit 0 ;;
             *) node_usage >&2; die "unknown option: $1" ;;
@@ -399,6 +508,7 @@ node_load_state() {
             BINARIES) BINARIES=$value ;;
             RELEASES_REPO) RELEASES_REPO=$value ;;
             SOURCE_REPO) SOURCE_REPO=$value ;;
+            HARDEN) HARDEN=$value ;;
         esac
     done <"$NODE_STATE"
     # The pkarr server always runs on a node; yappers-server's link and logs read this.
@@ -417,6 +527,7 @@ MAILBOX_BUDGET=$MAILBOX_BUDGET
 BINARIES=$BINARIES
 RELEASES_REPO=$RELEASES_REPO
 SOURCE_REPO=$SOURCE_REPO
+HARDEN=$HARDEN
 EOF
 }
 
@@ -434,13 +545,16 @@ node_merge_options() {
     [[ -n $OPT_MAILBOX ]] && WITH_MAILBOX=$OPT_MAILBOX
     [[ -n $OPT_BINARIES ]] && BINARIES=$OPT_BINARIES
     [[ -n $OPT_SOURCE_REPO ]] && SOURCE_REPO=$OPT_SOURCE_REPO
+    [[ -n $OPT_HARDEN ]] && HARDEN=$OPT_HARDEN
     WITH_PKARR=1
     for name in "$DOMAIN" $ALIASES; do
         valid_node_name "$name" ||
             die "'$name' is no node name; project nodes are <region>-<n>.relay.yappers.io"
     done
     valid_binaries "$BINARIES" ||
-        die "--binaries takes release, build:<git-ref>, build:<tarball> or dir:<folder>"
+        die "--binaries takes release, build, build:<git-ref>, build:<tarball> or dir:<folder>"
+    [[ $BINARIES == build && $WITH_MAILBOX == 1 ]] &&
+        die "hub-mailbox comes from the Yappers source: use --binaries build:<git-ref> or build:<source.tar.gz>"
     if [[ -n $OPT_BUDGET ]]; then
         MAILBOX_BUDGET=$(parse_size "$OPT_BUDGET") ||
             die "--mailbox-budget '$OPT_BUDGET' is no size such as 16G"
@@ -530,15 +644,20 @@ fetch_source() {
 # Builds the binaries the way the release workflow does: hub-mailbox from the source with
 # --locked, the relay and pkarr server with cargo install --locked at IROH_SERVERS_VERSION.
 build_binaries() {
-    local spec=${BINARIES#build:} src toolchain locked root name
-    src=$(fetch_source "$spec")
-    locked=$(lock_version "$src/Cargo.lock" iroh-relay)
-    [[ $locked == "$IROH_SERVERS_VERSION" ]] ||
-        die "the source pins iroh-relay $locked, not $IROH_SERVERS_VERSION; update IROH_SERVERS_VERSION in relay-node.sh"
-    toolchain=$(source_toolchain "$src")
+    local spec="" src="" toolchain=$RUST_TOOLCHAIN_FALLBACK locked root name
+    # Plain `build`: the relay and pkarr server from crates.io, no Yappers source.
+    [[ $BINARIES == build:* ]] && spec=${BINARIES#build:}
+    if [[ -n $spec ]]; then
+        src=$(fetch_source "$spec")
+        locked=$(lock_version "$src/Cargo.lock" iroh-relay)
+        [[ $locked == "$IROH_SERVERS_VERSION" ]] ||
+            die "the source pins iroh-relay $locked, not $IROH_SERVERS_VERSION; update IROH_SERVERS_VERSION in relay-node.sh"
+        toolchain=$(source_toolchain "$src")
+    fi
     ensure_rust "$toolchain"
+    export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-$(build_jobs "$(memory_kib)")}
     root=$BUILD_ROOT/iroh-servers-$IROH_SERVERS_VERSION
-    say "Building iroh-relay and iroh-dns-server $IROH_SERVERS_VERSION (rust $toolchain)"
+    say "Building iroh-relay and iroh-dns-server $IROH_SERVERS_VERSION (rust $toolchain, $CARGO_BUILD_JOBS jobs)"
     [[ -x $root/bin/iroh-relay ]] || cargo "+$toolchain" install --locked --root "$root" \
         --version "=$IROH_SERVERS_VERSION" iroh-relay --features server
     [[ -x $root/bin/iroh-dns-server ]] || cargo "+$toolchain" install --locked --root "$root" \
@@ -557,7 +676,10 @@ build_binaries() {
 
 # Installs the staged binary NAME for UNIT; the one it replaces stays as NAME.prev-STAMP.
 install_binary() {
-    local name=$1 unit=$2 target=$BIN_DIR/$1
+    local name=$1 unit=$2 target=$BIN_DIR/$1 built
+    built=$(elf_arch "$STAGE_DIR/$name")
+    [[ $built == "$ARCH" ]] ||
+        die "$name is built for $built, but this host is $ARCH; use binaries for $ARCH (or --binaries build)"
     "$STAGE_DIR/$name" --help >/dev/null || die "the new $name does not run on this host"
     if [[ -x $target ]] && cmp -s "$STAGE_DIR/$name" "$target"; then
         return 0
@@ -571,14 +693,71 @@ install_binary() {
 
 # -- System -----------------------------------------------------------------------------------
 
-# A build needs about 6 GiB of memory with swap (the EU node builds with 4 GB RAM + 4 GB swap).
-build_memory_warning() {
-    local kib
-    kib=$(awk '$1 == "MemTotal:" || $1 == "SwapTotal:" { sum += $2 } END { print sum + 0 }' "${1:-/proc/meminfo}")
-    if ((kib < 6 * 1024 * 1024)); then
-        warn "this host has $((kib / 1024)) MiB of memory with swap; the build may run out. Add swap first:"
-        warn "fallocate -l 4G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile"
+# A swap file of GIB GiB at SWAP_FILE, on now and at boot, so a build has room.
+add_build_swap() {
+    local gib=$1
+    ((gib > 0)) || return 0
+    [[ -e $SWAP_FILE ]] && { swapon "$SWAP_FILE" 2>/dev/null || true; return 0; }
+    say "Adding a ${gib}G swap file for the build ($SWAP_FILE)"
+    fallocate -l "${gib}G" "$SWAP_FILE" 2>/dev/null ||
+        dd if=/dev/zero of="$SWAP_FILE" bs=1M count=$((gib * 1024)) status=none
+    chmod 600 "$SWAP_FILE"
+    mkswap "$SWAP_FILE" >/dev/null
+    swapon "$SWAP_FILE"
+    grep -qs "^$SWAP_FILE " /etc/fstab || printf '%s none swap sw 0 0\n' "$SWAP_FILE" >>/etc/fstab
+}
+
+# -- Hardening (--harden) -----------------------------------------------------------------------
+
+# The port sshd listens on, 22 when sshd does not say.
+ssh_port() {
+    local port
+    port=$({ sshd -T 2>/dev/null || true; } | awk '$1 == "port" { print $2; exit }')
+    printf '%s\n' "${port:-22}"
+}
+
+# SSH by key only, when root has a key; checked with `sshd -t` before sshd reloads.
+harden_ssh() {
+    if ! root_has_ssh_key; then
+        warn "--harden: root has no SSH key in /root/.ssh/authorized_keys, so password login stays"
+        return 0
     fi
+    harden_sshd_config | write_file "$SSHD_DROPIN" 0644 root root || return 0
+    if ! sshd -t; then
+        rm -f -- "$SSHD_DROPIN"
+        die "--harden: sshd refused the key-only settings; nothing was changed"
+    fi
+    systemctl reload ssh 2>/dev/null || systemctl reload sshd
+    note "SSH: keys only ($SSHD_DROPIN)"
+}
+
+# The default-drop base firewall, checked with `nft -c` first; skipped under ufw/firewalld.
+harden_firewall() {
+    local port
+    if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; then
+        warn "--harden: ufw is active, so it keeps the base firewall"
+        return 0
+    fi
+    if command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then
+        warn "--harden: firewalld is active, so it keeps the base firewall"
+        return 0
+    fi
+    port=$(ssh_port)
+    base_firewall_rules "$port" "$WITH_MAILBOX" >"$WORK_DIR/base.nft"
+    nft -c -f "$WORK_DIR/base.nft" || die "--harden: nftables refused the base rules; nothing was loaded"
+    write_file "$BASE_FIREWALL" 0644 root root <"$WORK_DIR/base.nft" || return 0
+    systemctl enable nftables.service >/dev/null 2>&1
+    systemctl restart nftables.service
+    # The node's own table is PartOf nftables.service; load it again either way.
+    systemctl restart "$FIREWALL_UNIT"
+    note "firewall: input dropped by default but SSH ($port/tcp) and the node's ports ($BASE_FIREWALL)"
+}
+
+harden_host() {
+    harden_ssh
+    harden_firewall
+    note "To undo: rm $SSHD_DROPIN && systemctl reload ssh; restore $BASE_FIREWALL.bak-$STAMP"
+    note "(or delete it) && systemctl restart nftables. Check a new SSH login before closing this one."
 }
 
 # nginx without its default site starting on port 80, which belongs to the relay.
@@ -812,13 +991,23 @@ node_main() {
     mapfile -t specs < <(node_port_specs)
     check_ports "${specs[@]}"
     [[ $WITH_MAILBOX == 1 ]] && check_disk
-    [[ $BINARIES == build:* ]] && build_memory_warning
+    local swap_gib=0
+    if [[ $BINARIES == build* ]]; then
+        swap_gib=$(swap_to_add_gib "$(memory_kib)" "$(df -B1 --output=avail / | tail -n 1 | tr -d ' ')")
+        ((swap_gib > 0 || $(memory_kib) >= BUILD_MEMORY_KIB)) ||
+            warn "too little memory and disk for a build swap file; the build may run out of memory"
+    fi
 
     say "About to set up the relay node $DOMAIN ($ARCH, binaries: $BINARIES):"
     note "relay (iroh-relay $IROH_SERVERS_VERSION): TCP 80, 443 and UDP $QUIC_PORT"
     note "pkarr (iroh-dns-server) behind nginx: TCP $PKARR_PORT"
     [[ $WITH_MAILBOX == 1 ]] &&
         note "mailbox (hub-mailbox): UDP $MAILBOX_PORT, budget $(format_size "$MAILBOX_BUDGET")"
+    if [[ $BINARIES == build* ]]; then
+        note "build: $(build_jobs "$(memory_kib)") cargo jobs$( ((swap_gib > 0)) && printf ', a %sG swap file %s' "$swap_gib" "$SWAP_FILE")"
+    fi
+    [[ $HARDEN == 1 ]] &&
+        note "--harden: SSH by key only (if root has a key), default-drop firewall with SSH and the node"
     note "TLS: certbot standalone (stops the relay for a few seconds at renewal)"
     note "Time: four public NTP sources, a forced resync every ten minutes."
     note "Using Let's Encrypt means accepting its Subscriber Agreement."
@@ -826,10 +1015,11 @@ node_main() {
 
     packages=(tar nftables qrencode certbot openssl)
     command -v chronyc >/dev/null 2>&1 || packages+=(systemd-timesyncd)
-    [[ $BINARIES == build:* ]] && packages+=(build-essential pkg-config git binutils)
+    [[ $BINARIES == build* ]] && packages+=(build-essential pkg-config git binutils)
     install_packages "${packages[@]}"
     install_nginx
     node_accounts
+    [[ $BINARIES == build* ]] && add_build_swap "$swap_gib"
     case $BINARIES in
         release) release_binaries ;;
         dir:*) dir_binaries ;;
@@ -844,6 +1034,7 @@ node_main() {
     node_save_state
     write_node_configs
     open_ports
+    [[ $HARDEN == 1 ]] && harden_host
     systemctl daemon-reload
     node_certificate
     start_relay

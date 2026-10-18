@@ -449,9 +449,11 @@ if contains "$(dns_records_to_add n.example.org 192.0.2.7 '')" AAAA; then exit 1
 
     # Binaries: the replaced one stays as .prev-STAMP; an unchanged one changes nothing.
     (
-        STAGE_DIR="$TEST_DIR/stage2" BIN_DIR="$TEST_DIR/bin" STAMP=S2
+        STAGE_DIR="$TEST_DIR/stage2" BIN_DIR="$TEST_DIR/bin" STAMP=S2 ARCH=x86_64
         mkdir -p "$STAGE_DIR" "$BIN_DIR"
         note() { :; }
+        # Shell stand-ins are no ELF files: the architecture check is tested on its own below.
+        elf_arch() { printf 'x86_64\n'; }
         printf '#!/bin/sh\necho v1\n' >"$STAGE_DIR/iroh-relay"
         chmod +x "$STAGE_DIR/iroh-relay"
         CHANGED_UNITS=()
@@ -520,10 +522,99 @@ if contains "$(dns_records_to_add n.example.org 192.0.2.7 '')" AAAA; then exit 1
         contains "$output" 'FAIL  mailbox metrics'
     )
 
-    printf 'MemTotal: 4000000 kB\nSwapTotal: 0 kB\n' >"$TEST_DIR/meminfo"
-    contains "$(build_memory_warning "$TEST_DIR/meminfo" 2>&1)" 'Add swap first'
-    printf 'MemTotal: 4000000 kB\nSwapTotal: 4194304 kB\n' >"$TEST_DIR/meminfo"
-    assert_eq "$(build_memory_warning "$TEST_DIR/meminfo" 2>&1)" ''
+    # Every VPS: binaries for another CPU are refused by name, before they run.
+    elf() { printf '\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00'"$1"'\x00' >"$2"; }
+    elf '\x3e' "$TEST_DIR/x86"
+    elf '\xb7' "$TEST_DIR/arm"
+    elf '\x28' "$TEST_DIR/arm32"
+    printf '#!/bin/sh\n' >"$TEST_DIR/script"
+    assert_eq "$(elf_arch "$TEST_DIR/x86")" x86_64
+    assert_eq "$(elf_arch "$TEST_DIR/arm")" aarch64
+    assert_eq "$(elf_arch "$TEST_DIR/arm32")" machine-40
+    assert_eq "$(elf_arch "$TEST_DIR/script")" not-elf
+    (
+        STAGE_DIR="$TEST_DIR/stage3" BIN_DIR="$TEST_DIR/bin3" ARCH=x86_64
+        mkdir -p "$STAGE_DIR" "$BIN_DIR"
+        cp "$TEST_DIR/arm" "$STAGE_DIR/iroh-relay"
+        output=$( (install_binary iroh-relay iroh-relay.service) 2>&1) && exit 1
+        contains "$output" 'iroh-relay is built for aarch64, but this host is x86_64'
+        [[ ! -e $BIN_DIR/iroh-relay ]]
+    )
+
+    # Memory: one cargo job per 2 GiB of memory with swap, and swap added up to 6 GiB when the
+    # disk has room (us-1: 3.8 GB RAM + 2 GB swap).
+    printf 'MemTotal: 3900000 kB\nSwapTotal: 2097148 kB\n' >"$TEST_DIR/meminfo"
+    assert_eq "$(memory_kib "$TEST_DIR/meminfo")" 5997148
+    assert_eq "$(build_jobs 5997148 8)" 2
+    assert_eq "$(build_jobs 1000000 8)" 1
+    assert_eq "$(build_jobs 33554432 4)" 4
+    assert_eq "$(swap_to_add_gib 5997148 $((40 * GIB)))" 1
+    assert_eq "$(swap_to_add_gib 2000000 $((40 * GIB)))" 5
+    assert_eq "$(swap_to_add_gib 2000000 $((3 * GIB)))" 0
+    assert_eq "$(swap_to_add_gib $((8 * 1024 * 1024)) $((40 * GIB)))" 0
+
+    # A plain `build` needs no Yappers source; with the mailbox it is refused.
+    (
+        STAGE_DIR="$TEST_DIR/stage-crates" BUILD_ROOT="$TEST_DIR/build-crates" BINARIES=build
+        WITH_MAILBOX=0 CARGO_BUILD_JOBS=""
+        mkdir -p "$STAGE_DIR"
+        ensure_rust() { printf '%s\n' "$1" >"$TEST_DIR/toolchain-crates"; }
+        memory_kib() { printf '5997148\n'; }
+        nproc() { printf '4\n'; }
+        strip() { :; }
+        say() { :; }
+        fetch_source() { printf 'no source wanted\n' >&2; exit 1; }
+        cargo() {
+            printf '%s|%s\n' "$CARGO_BUILD_JOBS" "$*" >>"$TEST_DIR/cargo-crates"
+            mkdir -p "$5/bin"
+            printf '#!/bin/sh\n' >"$5/bin/$8"
+        }
+        build_binaries
+        assert_eq "$(cat "$TEST_DIR/toolchain-crates")" "$RUST_TOOLCHAIN_FALLBACK"
+        assert_eq "$(ls "$STAGE_DIR" | xargs)" 'iroh-dns-server iroh-relay'
+        contains "$(cat "$TEST_DIR/cargo-crates")" "2|+$RUST_TOOLCHAIN_FALLBACK install --locked"
+    )
+    output=$( (OPT_BINARIES=build OPT_MAILBOX=1 node_merge_options) 2>&1) && exit 1
+    contains "$output" 'hub-mailbox comes from the Yappers source'
+    (OPT_BINARIES=build OPT_MAILBOX=0 node_merge_options)
+    valid_binaries build
+
+    # --harden: key-only SSH only when root has a key, checked by sshd first; a base
+    # firewall that drops by default but lets in SSH and the node.
+    printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample owner@laptop\n' >"$TEST_DIR/keys"
+    root_has_ssh_key "$TEST_DIR/keys"
+    printf '# ssh-ed25519 AAAA commented out\n\n' >"$TEST_DIR/nokeys"
+    if root_has_ssh_key "$TEST_DIR/nokeys"; then exit 1; fi
+    if root_has_ssh_key "$TEST_DIR/missing-keys"; then exit 1; fi
+    contains "$(harden_sshd_config)" 'PasswordAuthentication no'
+    contains "$(harden_sshd_config)" 'PermitRootLogin prohibit-password'
+    rules=$(base_firewall_rules 2222 1)
+    contains "$rules" 'type filter hook input priority filter; policy drop;'
+    contains "$rules" 'tcp dport 2222 ct state new update @ssh_v4 { ip saddr limit rate over 30/minute burst 30 packets } drop'
+    contains "$rules" 'tcp dport 2222 accept'
+    contains "$rules" 'tcp dport { 80, 443, 8443 } accept'
+    contains "$rules" 'udp dport { 7842, 7843 } accept'
+    contains "$(base_firewall_rules 22 0)" 'udp dport { 7842 } accept'
+    (
+        SSHD_DROPIN="$TEST_DIR/sshd/10-yappers-harden.conf"
+        WORK_DIR="$TEST_DIR/harden"
+        mkdir -p "$WORK_DIR"
+        root_has_ssh_key() { return 1; }
+        output=$(harden_ssh 2>&1)
+        contains "$output" 'root has no SSH key'
+        [[ ! -e $SSHD_DROPIN ]]
+        root_has_ssh_key() { :; }
+        sshd() { return 1; }
+        output=$( (harden_ssh) 2>&1) && exit 1
+        contains "$output" 'sshd refused the key-only settings'
+        [[ ! -e $SSHD_DROPIN ]]
+        sshd() { :; }
+        systemctl() { printf '%s\n' "$*" >>"$TEST_DIR/harden-systemctl"; }
+        note() { :; }
+        harden_ssh
+        contains "$(cat "$SSHD_DROPIN")" 'KbdInteractiveAuthentication no'
+        assert_eq "$(cat "$TEST_DIR/harden-systemctl")" 'reload ssh'
+    )
 
     # yappers-server status on a node: the node's health, its units, no mailbox lines without it.
     (
