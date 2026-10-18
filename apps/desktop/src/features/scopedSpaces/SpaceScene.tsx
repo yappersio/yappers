@@ -275,6 +275,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   const shownId =
     channelId ?? (channelsPhase === "ready" ? landingChannel(spaceId, channels) : rememberedChannel(spaceId));
   const channel = channels.find((candidate) => candidate.channelId === shownId) ?? null;
+  const shownType = channel?.channelType ?? null;
   const messagesEntry = useScopedSpaceQuery(accountId, scopedChannelMessagesKey(spaceId, shownId ?? ""));
   const membersEntry = useScopedSpaceQuery(accountId, scopedMembersKey(spaceId));
   const moderationEntry = useScopedSpaceQuery(accountId, scopedModerationKey(spaceId));
@@ -477,7 +478,8 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   useEffect(() => {
     if (!active || shownId === null) return;
     if (channelId !== null) {
-      rememberChannel(spaceId, channelId);
+      // A phone reopens a Space on its channel list and last text channel, never inside a voice room.
+      if (!isMobileRuntime() || (shownType !== null && shownType !== "voice")) rememberChannel(spaceId, channelId);
       return;
     }
     if (channelsPhase !== "ready") return;
@@ -486,7 +488,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
       void loadScopedChannelMessages(scopedSpaceQueryStore, spaceId, shownId);
     }
     void navigate(buildSpaceChannelRoute(spaceId, shownId), { replace: true, state: productLocationState(accountId) });
-  }, [accountId, active, channelId, channelsPhase, navigate, shownId, spaceId]);
+  }, [accountId, active, channelId, channelsPhase, navigate, shownId, shownType, spaceId]);
 
   // -- arrival: once the channel on screen has what it shows -------------------
   const messagesPhase = scopedListPhase(
