@@ -9,7 +9,7 @@
 // target (look, window size, pixel ratio), so a late bake for another target
 // never shows.
 
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { useStore } from "zustand";
 
 import type { PlaceRef } from "../../../state/appearance/spaceArtStore";
@@ -24,7 +24,7 @@ import {
   type WorldTarget,
 } from "../portal/worldBakeQueue";
 import { pictureKey } from "./artCache";
-import { catalogThumbnail } from "./catalogImages";
+import { CATALOG_THUMB_WIDTH, catalogPictureUrl, catalogThumbnail } from "./catalogImages";
 import type { LookId } from "../../theme/experiences";
 import { svgUrl } from "./artRaster";
 import { derivePlace, placeKey } from "./placeModel";
@@ -106,10 +106,30 @@ function useWorld(place: PlaceRef, enabled: boolean, glass: boolean): PlaceArt {
   return ready ? { status: "bitmap", key } : PENDING;
 }
 
+/** A catalog picture at `px` device pixels once it is made, else null (the thumbnail stands in meanwhile). */
+function useCatalogPicture(place: PlaceRef, look: LookId, px: number | null): string | null {
+  const id = place.kind === "catalog" && px !== null ? place.id : null;
+  const [picture, setPicture] = useState<{ key: string; url: string } | null>(null);
+  const key = id === null ? null : `${look}:${id}:${px}`;
+  useEffect(() => {
+    if (id === null || px === null || key === null) return undefined;
+    let live = true;
+    void catalogPictureUrl(id, look, px).then((url) => { if (live) setPicture({ key, url }); }, () => undefined);
+    return () => { live = false; };
+  }, [id, look, px, key]);
+  return picture !== null && picture.key === key ? picture.url : null;
+}
+
 export function usePlaceArt({ place, kind, size }: PlaceArtInput): PlaceArt {
   const look = useStore(appliedAppearanceStore, (state) => state.effective.look);
+  const dpr = useStore(appliedAppearanceStore, (state) => state.effective.dpr);
   const kit = useActiveArtKit();
-  const catalog = catalogThumb(place,look);
+  // A catalog thumbnail drawn wider than it is (a dashboard card at 400 px, at 2x) is blurry: a
+  // picture at the drawn size times the device pixel ratio takes its place once made (#42).
+  const wanted = kind === "thumb" && place.kind === "catalog" && size * dpr > CATALOG_THUMB_WIDTH ? Math.round(size * dpr) : null;
+  const picture = useCatalogPicture(place, look, wanted);
+  const thumb = catalogThumb(place,look);
+  const catalog: PlaceArt = picture !== null ? { status: "url", url: picture } : thumb;
   const isWorld = kind === "world" || kind === "glass";
   const world = useWorld(place, isWorld && (place.kind === "catalog" || kit !== null), kind === "glass");
   if (place.kind === "catalog") return isWorld ? world : catalog;

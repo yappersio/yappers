@@ -160,13 +160,30 @@ export function ScopedSpacesDashboard({ accountId, spaces, contacts, localName, 
   </>;
 }
 
+/** A banner's drawn width in CSS pixels (80 px steps), so its picture is made for that size (#42). */
+function useBannerWidth(): [(element: HTMLElement | null) => void, number] {
+  const [width, setWidth] = useState(256);
+  const [element, setElement] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    if (element === null) return undefined;
+    const observer = new ResizeObserver(([entry]) => {
+      const next = Math.max(80, Math.ceil((entry?.contentRect.width ?? 0) / 80) * 80);
+      setWidth((current) => (current === next ? current : next));
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [element]);
+  return [setElement, width];
+}
+
 /** Create and Join: one button each over a picture from the look's own backdrop catalog. */
 function DashboardActionCard({ artSeed, children }: { artSeed: string; children: ReactNode }) {
   const look = useStore(appliedAppearanceStore, (state) => state.effective.look);
-  const art = usePlaceArt({ place: defaultSpacePlace(artSeed, look), kind: "thumb", size: 256 });
+  const [bannerRef, bannerWidth] = useBannerWidth();
+  const art = usePlaceArt({ place: defaultSpacePlace(artSeed, look), kind: "thumb", size: bannerWidth });
   return (
     <div data-scope="spaces-dashboard" data-part="action-card" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-action-card">
-      <span data-scope="spaces-dashboard" data-part="banner" aria-hidden="true" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-banner">
+      <span ref={bannerRef} data-scope="spaces-dashboard" data-part="banner" aria-hidden="true" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-banner">
         {art.status === "url" && <img src={art.url} loading="lazy" decoding="async" alt="" draggable={false} />}
       </span>
       {children}
@@ -185,7 +202,8 @@ function DashboardSpaceCard({ accountId, space, contacts, localName, voice, load
   const prepare = usePortalPrepare(space.spaceId);
   const recent = recentScopedDashboardChannels(space.channels);
   const place=useSpaceArt(space.spaceId);
-  const banner=usePlaceArt({place,kind:"thumb",size:256});
+  const [bannerRef, bannerWidth] = useBannerWidth();
+  const banner=usePlaceArt({place,kind:"thumb",size:bannerWidth});
   const channels = space.channels?.filter((channel) => channel.channelType === "voice") ?? [];
   const at = space.lastActivityMs === null ? null : new Date(space.lastActivityMs);
   const validActivity = at !== null && Number.isFinite(at.getTime());
@@ -205,7 +223,7 @@ function DashboardSpaceCard({ accountId, space, contacts, localName, voice, load
             origin: event.currentTarget.getBoundingClientRect(), keyboard: event.detail === 0 });
         }
 })}>
-        <span data-scope="spaces-dashboard" data-part="banner" aria-hidden="true" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-banner">
+        <span ref={bannerRef} data-scope="spaces-dashboard" data-part="banner" aria-hidden="true" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-banner">
           {banner.status==="url"&&<img src={banner.url} loading="lazy" decoding="async" alt="" draggable={false}/>}
         </span>
         <span data-scope="spaces-dashboard" data-part="identity" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-identity">
