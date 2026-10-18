@@ -1,10 +1,10 @@
 //! Detached exact-device key grants. Shape validation establishes no authority.
 
+use crate::codec::canonical_body;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::BoundedVec,
-    codec::{CanonicalBody, CanonicalShapeError, private},
     ids::{
         AccountId, ChannelObjectCommitmentDigest, DeviceId, EncryptionKeyId, ManifestId,
         RoomOperationId,
@@ -115,38 +115,29 @@ impl ChannelObjectKeyGrantPage {
     }
 }
 
-macro_rules! canonical {
-    ($ty:ty, $name:literal, $limit:expr) => {
-        impl private::Sealed for $ty {}
-        impl CanonicalBody for $ty {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $limit;
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                self.validate_shape()
-                    .map_err(|_| CanonicalShapeError::new("invalid channel object key grant"))
-            }
-        }
-    };
-}
-canonical!(
+canonical_body!(
     ChannelObjectKeyGrantAad,
     "channel-object-key-grant-aad-v1",
-    CHANNEL_OBJECT_KEY_GRANT_AAD_BYTES
+    CHANNEL_OBJECT_KEY_GRANT_AAD_BYTES,
+    ChannelObjectKeyGrantAad::validate_shape
 );
-canonical!(
+canonical_body!(
     ChannelObjectKeyGrantUnsigned,
     "channel-object-key-grant-unsigned-v1",
-    CHANNEL_OBJECT_KEY_GRANT_UNSIGNED_BYTES
+    CHANNEL_OBJECT_KEY_GRANT_UNSIGNED_BYTES,
+    ChannelObjectKeyGrantUnsigned::validate_shape
 );
-canonical!(
+canonical_body!(
     ChannelObjectKeyGrant,
     "channel-object-key-grant-v1",
-    CHANNEL_OBJECT_KEY_GRANT_BYTES
+    CHANNEL_OBJECT_KEY_GRANT_BYTES,
+    ChannelObjectKeyGrant::validate_shape
 );
-canonical!(
+canonical_body!(
     ChannelObjectKeyGrantPage,
     "channel-object-key-grant-page-v1",
-    CHANNEL_OBJECT_KEY_GRANT_PAGE_BYTES
+    CHANNEL_OBJECT_KEY_GRANT_PAGE_BYTES,
+    ChannelObjectKeyGrantPage::validate_shape
 );
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

@@ -1,14 +1,13 @@
 //! Public, bounded governance bootstrap for Hub Cards without inline proofs.
 
+use crate::codec::canonical_body;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::BoundedVec,
-    codec::{
-        CanonicalBody, CanonicalShapeError, CanonicalWireError, encode_canonical_body, private,
-    },
+    codec::{CanonicalWireError, encode_canonical_body},
     governance::{GovernanceEnvelope, GovernanceRefs},
     hub_card::HubCard,
     ids::{
@@ -715,57 +714,43 @@ fn all_zero(bytes: &[u8]) -> bool {
     bytes.iter().all(|byte| *byte == 0)
 }
 
-macro_rules! canonical {
-    ($type:ty, $name:literal, $max:expr, $validator:expr) => {
-        impl private::Sealed for $type {}
-        impl CanonicalBody for $type {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $max;
-
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                ($validator)(self).map_err(|_| CanonicalShapeError::new(concat!("invalid ", $name)))
-            }
-        }
-    };
-}
-
-canonical!(
+canonical_body!(
     HubCardGovernanceBootstrapEvidenceSetHashBody,
     "hub-card-governance-bootstrap-evidence-set-hash-body-v1",
     7 * 1024 * 1024,
     HubCardGovernanceBootstrapEvidenceSetHashBody::validate_shape
 );
-canonical!(
+canonical_body!(
     HubCardGovernanceBootstrapRequestUnsigned,
     "hub-card-governance-bootstrap-request-unsigned-v1",
     64 * 1024,
     HubCardGovernanceBootstrapRequestUnsigned::validate_shape
 );
-canonical!(
+canonical_body!(
     HubCardGovernanceBootstrapRequest,
     "hub-card-governance-bootstrap-request-v1",
     64 * 1024,
     HubCardGovernanceBootstrapRequest::validate_shape
 );
-canonical!(
+canonical_body!(
     HubCardGovernanceBootstrapAnchorUnsigned,
     "hub-card-governance-bootstrap-anchor-unsigned-v1",
     64 * 1024,
     HubCardGovernanceBootstrapAnchorUnsigned::validate_shape
 );
-canonical!(
+canonical_body!(
     HubCardGovernanceBootstrapAnchor,
     "hub-card-governance-bootstrap-anchor-v1",
     64 * 1024,
     HubCardGovernanceBootstrapAnchor::validate_shape
 );
-canonical!(
+canonical_body!(
     HubCardGovernanceBootstrapPageUnsigned,
     "hub-card-governance-bootstrap-page-unsigned-v1",
     MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES,
     HubCardGovernanceBootstrapPageUnsigned::validate_shape
 );
-canonical!(
+canonical_body!(
     HubCardGovernanceBootstrapPage,
     "hub-card-governance-bootstrap-page-v1",
     MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES,

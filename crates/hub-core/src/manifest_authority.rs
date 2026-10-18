@@ -1,15 +1,13 @@
 //! Bounded root-governance evidence bound to one friend packet or receipt.
 
+use crate::codec::canonical_body;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::BoundedVec,
-    codec::{
-        CanonicalBody, CanonicalShapeError, CanonicalWireError, WireBody, decode_canonical_body,
-        encode_canonical_body, private,
-    },
+    codec::{CanonicalWireError, WireBody, decode_canonical_body, encode_canonical_body},
     frame::FRAME_HEADER_LEN,
     governance::{GovernanceEnvelope, GovernanceRefs},
     hub_card_governance_bootstrap::{
@@ -971,51 +969,37 @@ fn all_zero(bytes: &[u8]) -> bool {
     bytes.iter().all(|byte| *byte == 0)
 }
 
-macro_rules! canonical {
-    ($type:ty, $name:literal, $max:expr, $validator:expr) => {
-        impl private::Sealed for $type {}
-        impl CanonicalBody for $type {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $max;
-
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                ($validator)(self).map_err(|_| CanonicalShapeError::new(concat!("invalid ", $name)))
-            }
-        }
-    };
-}
-
-canonical!(
+canonical_body!(
     ManifestAuthorityCommitment,
     "manifest-authority-commitment-v1",
     4 * 1024,
     ManifestAuthorityCommitment::validate_shape
 );
-canonical!(
+canonical_body!(
     ManifestAuthorityBindingUnsigned,
     "manifest-authority-binding-unsigned-v1",
     16 * 1024,
     ManifestAuthorityBindingUnsigned::validate_shape
 );
-canonical!(
+canonical_body!(
     ManifestAuthorityBinding,
     "manifest-authority-binding-v1",
     16 * 1024,
     ManifestAuthorityBinding::validate_shape
 );
-canonical!(
+canonical_body!(
     ManifestAuthorityCarrier,
     "manifest-authority-carrier-v1",
     crate::limits::MANIFEST_PROOF_BYTES + 16 * 1024,
     ManifestAuthorityCarrier::validate_shape
 );
-canonical!(
+canonical_body!(
     ManifestAuthorityEvidenceSetBody,
     "manifest-authority-evidence-set-v1",
     7 * 1024 * 1024,
     ManifestAuthorityEvidenceSetBody::validate_shape
 );
-canonical!(
+canonical_body!(
     ManifestAuthorityPage,
     "manifest-authority-page-v1",
     MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES,

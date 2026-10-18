@@ -83,8 +83,7 @@ impl KeyBundleHeader {
             self.sealer_manifest_id.as_bytes(),
         ];
         let chunks = self.chunks.as_slice();
-        if self.version != WireVersion::new()
-            || ids.iter().any(|id| **id == [0; 32])
+        if ids.iter().any(|id| **id == [0; 32])
             || self.sealer_device_generation == 0
             || chunks.is_empty()
         {
@@ -150,8 +149,7 @@ pub struct KeyBundleChunk {
 impl KeyBundleChunk {
     pub fn validate_shape(&self) -> Result<(), KeyBundleShapeError> {
         let groups = self.groups.as_slice();
-        if self.version != WireVersion::new()
-            || self.epoch_id.as_bytes() == &[0; 32]
+        if self.epoch_id.as_bytes() == &[0; 32]
             || groups.is_empty()
             || self.device_count() > KEY_BUNDLE_CHUNK_DEVICES
             || !groups

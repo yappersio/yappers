@@ -1,10 +1,10 @@
 //! Signed public-MVP request/reject/cancel carriers from ADR 0055.
 //! Shape and signature integrity do not establish manifest or epoch authority.
 
+use crate::codec::canonical_body;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    codec::{CanonicalBody, CanonicalShapeError, private},
     friend_request_attempt::{FriendRequestAttemptBody, derive_friend_request_attempt_id},
     ids::{AccountId, DeviceId, FriendRequestAttemptId, ManifestId},
     limits::{
@@ -134,48 +134,41 @@ signed_control!(SignedFriendRequest, FriendRequestUnsigned);
 signed_control!(SignedFriendRejection, FriendRejectionUnsigned);
 signed_control!(SignedFriendCancellation, FriendCancellationUnsigned);
 
-macro_rules! canonical_control {
-    ($body:ty, $name:literal, $limit:ident) => {
-        impl private::Sealed for $body {}
-        impl CanonicalBody for $body {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $limit;
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                self.validate_shape()
-                    .map_err(|_| CanonicalShapeError::new("friend request control is invalid"))
-            }
-        }
-    };
-}
-canonical_control!(
+canonical_body!(
     FriendRequestUnsigned,
     "friend-request-unsigned-v1",
-    FRIEND_REQUEST_CONTROL_UNSIGNED_BYTES
+    FRIEND_REQUEST_CONTROL_UNSIGNED_BYTES,
+    FriendRequestUnsigned::validate_shape
 );
-canonical_control!(
+canonical_body!(
     FriendRejectionUnsigned,
     "friend-rejection-unsigned-v1",
-    FRIEND_REQUEST_CONTROL_UNSIGNED_BYTES
+    FRIEND_REQUEST_CONTROL_UNSIGNED_BYTES,
+    FriendRejectionUnsigned::validate_shape
 );
-canonical_control!(
+canonical_body!(
     FriendCancellationUnsigned,
     "friend-cancellation-unsigned-v1",
-    FRIEND_REQUEST_CONTROL_UNSIGNED_BYTES
+    FRIEND_REQUEST_CONTROL_UNSIGNED_BYTES,
+    FriendCancellationUnsigned::validate_shape
 );
-canonical_control!(
+canonical_body!(
     SignedFriendRequest,
     "signed-friend-request-v1",
-    FRIEND_REQUEST_CONTROL_SIGNED_BYTES
+    FRIEND_REQUEST_CONTROL_SIGNED_BYTES,
+    SignedFriendRequest::validate_shape
 );
-canonical_control!(
+canonical_body!(
     SignedFriendRejection,
     "signed-friend-rejection-v1",
-    FRIEND_REQUEST_CONTROL_SIGNED_BYTES
+    FRIEND_REQUEST_CONTROL_SIGNED_BYTES,
+    SignedFriendRejection::validate_shape
 );
-canonical_control!(
+canonical_body!(
     SignedFriendCancellation,
     "signed-friend-cancellation-v1",
-    FRIEND_REQUEST_CONTROL_SIGNED_BYTES
+    FRIEND_REQUEST_CONTROL_SIGNED_BYTES,
+    SignedFriendCancellation::validate_shape
 );
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

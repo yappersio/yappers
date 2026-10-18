@@ -1,13 +1,11 @@
 //! Canonical persisted staging and publication records for relationship packets.
 
+use crate::codec::canonical_body;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use crate::{
     bounded::{BoundedBytes, BoundedVec},
-    codec::{
-        CanonicalBody, CanonicalShapeError, CanonicalWireError, decode_canonical_body,
-        encode_canonical_body, private,
-    },
+    codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     document::{DocumentDescriptorError, RelationshipDocumentIdBody},
     domains::IdentifierDomain,
     governance::GovernanceEnvelope,
@@ -550,20 +548,6 @@ impl From<DocumentDescriptorError> for RelationshipPublicationError {
     fn from(_: DocumentDescriptorError) -> Self {
         Self::InvalidDescriptor
     }
-}
-
-macro_rules! canonical_body {
-    ($type:ty, $name:literal, $max:expr, $validator:expr) => {
-        impl private::Sealed for $type {}
-        impl CanonicalBody for $type {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $max;
-
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                ($validator)(self).map_err(|_| CanonicalShapeError::new(concat!("invalid ", $name)))
-            }
-        }
-    };
 }
 
 canonical_body!(

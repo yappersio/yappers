@@ -1,10 +1,11 @@
 //! Explicit V1 governance and device source-chain wire bodies.
 
+use crate::codec::canonical_body;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::{BoundedBytes, BoundedVec},
-    codec::{CanonicalBody, CanonicalShapeError, CanonicalWireError, WireBody, private},
+    codec::{CanonicalWireError, WireBody},
     domains::IdentifierDomain,
     ids::{
         AccountId, DeviceId, DocumentId, GovernanceOpId, IrohEndpointId, MailboxInboxId,
@@ -442,29 +443,6 @@ pub fn derive_document_id(body: &DocumentIdBody) -> Result<DocumentId, Canonical
         IdentifierDomain::Document.as_str(),
         &canonical,
     )))
-}
-
-macro_rules! canonical_body {
-    ($type:ty, $name:literal, $max:expr) => {
-        impl private::Sealed for $type {}
-
-        impl CanonicalBody for $type {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $max;
-        }
-    };
-    ($type:ty, $name:literal, $max:expr, $validator:expr) => {
-        impl private::Sealed for $type {}
-
-        impl CanonicalBody for $type {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $max;
-
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                ($validator)(self).map_err(|_| CanonicalShapeError::new(concat!("invalid ", $name)))
-            }
-        }
-    };
 }
 
 canonical_body!(

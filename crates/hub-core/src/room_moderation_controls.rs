@@ -5,9 +5,10 @@
 //! critical (odd codes): they change what content counts, so a build that
 //! does not know one stores it without effect and stops managing the Space,
 //! while it keeps reading and posting.
+use crate::codec::canonical_body;
 use crate::{
     bounded::BoundedVec,
-    codec::{CanonicalBody, CanonicalShapeError, ExtensionRegion, OpaqueExtensions, private},
+    codec::{CanonicalShapeError, OpaqueExtensions},
     ids::{AccountId, RoomOperationId},
     limits::{
         CHANNEL_SLOW_MODE_MAX_SECONDS, NEW_MEMBER_WAIT_MAX_MINUTES, ROOM_CONTENT_PRUNE_KEPT,
@@ -119,40 +120,31 @@ impl RoomNewMemberWaitSetAction {
     }
 }
 
-macro_rules! moderation_body {
-    ($body:ty, $name:literal, $limit:ident) => {
-        impl private::Sealed for $body {}
-        impl CanonicalBody for $body {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $limit;
-            const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
-            fn extensions(&self) -> Option<&dyn ExtensionRegion> {
-                Some(&self.ext)
-            }
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                <$body>::validate_shape(self)
-            }
-        }
-    };
-}
-
-moderation_body!(
+canonical_body!(
     RoomMemberPurgedAction,
     "room-member-purged-action-v1",
-    MEMBER_PURGED_ACTION_BYTES
+    MEMBER_PURGED_ACTION_BYTES,
+    RoomMemberPurgedAction::validate_shape => std::convert::identity;
+    ext = SMALL_EXTENSION_BYTES
 );
-moderation_body!(
+canonical_body!(
     RoomContentPrunedAction,
     "room-content-pruned-action-v1",
-    CONTENT_PRUNED_ACTION_BYTES
+    CONTENT_PRUNED_ACTION_BYTES,
+    RoomContentPrunedAction::validate_shape => std::convert::identity;
+    ext = SMALL_EXTENSION_BYTES
 );
-moderation_body!(
+canonical_body!(
     RoomChannelSlowModeSetAction,
     "room-channel-slow-mode-set-action-v1",
-    CHANNEL_SLOW_MODE_SET_ACTION_BYTES
+    CHANNEL_SLOW_MODE_SET_ACTION_BYTES,
+    RoomChannelSlowModeSetAction::validate_shape => std::convert::identity;
+    ext = SMALL_EXTENSION_BYTES
 );
-moderation_body!(
+canonical_body!(
     RoomNewMemberWaitSetAction,
     "room-new-member-wait-set-action-v1",
-    NEW_MEMBER_WAIT_SET_ACTION_BYTES
+    NEW_MEMBER_WAIT_SET_ACTION_BYTES,
+    RoomNewMemberWaitSetAction::validate_shape => std::convert::identity;
+    ext = SMALL_EXTENSION_BYTES
 );

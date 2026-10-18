@@ -1,13 +1,11 @@
 //! Canonical peer-scoped relationship events and active lane proofs.
 
+use crate::codec::canonical_body;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
-    codec::{
-        CanonicalBody, CanonicalShapeError, CanonicalWireError, decode_canonical_body,
-        encode_canonical_body, private,
-    },
+    codec::{CanonicalBody, CanonicalWireError, decode_canonical_body, encode_canonical_body},
     domains::IdentifierDomain,
     ids::{AccountId, DeviceId, FriendRequestId, ManifestId, RelationshipEventId},
     limits::{
@@ -295,29 +293,6 @@ pub enum RelationshipShapeError {
     MissingPredecessor,
     #[error("relationship predecessor sequence is not exactly one lower")]
     InvalidPredecessorSequence,
-}
-
-macro_rules! canonical_body {
-    ($type:ty, $name:literal, $max:expr) => {
-        impl private::Sealed for $type {}
-
-        impl CanonicalBody for $type {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $max;
-        }
-    };
-    ($type:ty, $name:literal, $max:expr, $validator:expr) => {
-        impl private::Sealed for $type {}
-
-        impl CanonicalBody for $type {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $max;
-
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                ($validator)(self).map_err(|_| CanonicalShapeError::new(concat!("invalid ", $name)))
-            }
-        }
-    };
 }
 
 canonical_body!(

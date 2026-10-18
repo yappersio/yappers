@@ -83,7 +83,7 @@ impl SealedContentSource {
     }
 
     fn validate(&self) -> Result<(), SealedContentSourceError> {
-        if self.version != WireVersion::new() || self.device_generation == 0 {
+        if self.device_generation == 0 {
             return Err(SealedContentSourceError::InvalidEncoding);
         }
         Ok(())

@@ -1,6 +1,7 @@
 //! Access, invitation and denial controls carried by scoped signed operations.
 //! These checks bind canonical shape and partition, not effective authority.
 
+use crate::codec::canonical_body;
 pub use crate::room_join_link::{RoomJoinLinkCreatedAction, RoomJoinLinkRevokedAction};
 pub use crate::room_moderation_controls::{
     RoomChannelSlowModeSetAction, RoomContentPrunedAction, RoomMemberPurgedAction,
@@ -10,6 +11,7 @@ pub use crate::room_permission_controls::{
     RoomChannelPermissionOverrideSetAction, RoomPermissionOverrideTarget,
     RoomSpaceEveryonePermissionsSetAction,
 };
+use crate::wire::closed_u16_registry;
 use std::fmt;
 
 use serde::{
@@ -679,32 +681,14 @@ impl RoomTargetInviteCancellationAction {
     }
 }
 
-/// Immutable product category, required in the signed identity preimage.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SpaceKind(u16);
-impl SpaceKind {
-    pub const SPACE: Self = Self(1);
-    pub const GROUP: Self = Self(2);
-    pub const fn code(self) -> u16 {
-        self.0
+closed_u16_registry!(
+    /// Immutable product category, required in the signed identity preimage.
+    SpaceKind {
+        SPACE = 1,
+        GROUP = 2,
     }
-    pub const fn from_code(code: u16) -> Result<Self, RoomScopedControlShapeError> {
-        match code {
-            1 | 2 => Ok(Self(code)),
-            _ => Err(RoomScopedControlShapeError::UnknownKind(code)),
-        }
-    }
-}
-impl Serialize for SpaceKind {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_u16(self.0)
-    }
-}
-impl<'de> Deserialize<'de> for SpaceKind {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Self::from_code(u16::deserialize(deserializer)?).map_err(de::Error::custom)
-    }
-}
+    error: RoomScopedControlShapeError = |code| RoomScopedControlShapeError::UnknownKind(code)
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GroupChannelSeeds {
@@ -3157,22 +3141,25 @@ fn control_shape_error(
 
 /// A governance action: its own core, then its extension region.
 macro_rules! canonical {
-    ($body:ty, $name:literal, $limit:ident, $reason:literal) => {
-        impl private::Sealed for $body {}
-        impl CanonicalBody for $body {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $limit + SMALL_EXTENSION_BYTES;
-            const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
-            fn extensions(&self) -> Option<&dyn ExtensionRegion> {
-                Some(&self.ext)
-            }
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                <$body>::validate_shape(self).map_err(|error| control_shape_error(error, $reason))
-            }
-        }
+    ($body:ty, $name:literal, $limit:ident $(, $reason:literal)?) => {
+        canonical_body!(
+            $body,
+            $name,
+            $limit + SMALL_EXTENSION_BYTES,
+            <$body>::validate_shape => |error| {
+                control_shape_error(error, control_reason!($($reason)?))
+            };
+            ext = SMALL_EXTENSION_BYTES
+        );
     };
-    ($body:ty, $name:literal, $limit:ident) => {
-        canonical!($body, $name, $limit, "invalid scoped control body");
+}
+
+macro_rules! control_reason {
+    () => {
+        "invalid scoped control body"
+    };
+    ($reason:literal) => {
+        $reason
     };
 }
 

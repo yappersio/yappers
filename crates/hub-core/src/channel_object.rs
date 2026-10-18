@@ -1,10 +1,10 @@
 //! Pre-encryption object identity and immutable ciphertext commitments.
 //! No publication, reference, key-possession or authority proof is established here.
 
+use crate::codec::canonical_body;
+use crate::wire::closed_u16_registry;
 use crate::{
-    codec::{
-        CanonicalBody, CanonicalShapeError, CanonicalWireError, encode_canonical_body, private,
-    },
+    codec::{CanonicalWireError, encode_canonical_body},
     content::{CONTENT_AEAD_TAG_BYTES, CONTENT_CONTAINER_PREFIX_BYTES, ContentDescriptorBinding},
     domains::IdentifierDomain,
     ids::{
@@ -18,7 +18,7 @@ use crate::{
     room_scope::{RoomScopeIdBody, RoomScopeKind},
     wire::WireVersion,
 };
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use serde::{Deserialize, Serialize};
 
 /// Account-owned logical message identity: sibling devices may author revisions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,35 +42,17 @@ impl RoomScopedMessageIdBody {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ChannelObjectKind(u16);
-impl ChannelObjectKind {
-    pub const CHANNEL_METADATA: Self = Self(1);
-    pub const MESSAGE_REVISION: Self = Self(2);
-    pub const ATTACHMENT: Self = Self(3);
-    /// ADR 0055 plan slice S42a: one reaction's encrypted emoji and present
-    /// flag, in its reactor's own writer lane like an attachment.
-    pub const REACTION: Self = Self(4);
-    pub const fn code(self) -> u16 {
-        self.0
+closed_u16_registry!(
+    ChannelObjectKind {
+        CHANNEL_METADATA = 1,
+        MESSAGE_REVISION = 2,
+        ATTACHMENT = 3,
+        /// ADR 0055 plan slice S42a: one reaction's encrypted emoji and present
+        /// flag, in its reactor's own writer lane like an attachment.
+        REACTION = 4,
     }
-    pub const fn from_code(code: u16) -> Result<Self, ChannelObjectShapeError> {
-        match code {
-            1..=4 => Ok(Self(code)),
-            _ => Err(ChannelObjectShapeError::UnknownKind),
-        }
-    }
-}
-impl Serialize for ChannelObjectKind {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_u16(self.0)
-    }
-}
-impl<'de> Deserialize<'de> for ChannelObjectKind {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Self::from_code(u16::deserialize(deserializer)?).map_err(de::Error::custom)
-    }
-}
+    error: ChannelObjectShapeError = |_| ChannelObjectShapeError::UnknownKind
+);
 
 /// Entirely available before encryption: no ciphertext or publication hash.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -185,33 +167,23 @@ pub fn derive_channel_object_commitment_digest(
     ))
 }
 
-macro_rules! canonical {
-    ($ty:ty,$name:literal,$limit:expr) => {
-        impl private::Sealed for $ty {}
-        impl CanonicalBody for $ty {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $limit;
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                self.validate_shape()
-                    .map_err(|_| CanonicalShapeError::new("invalid channel object body"))
-            }
-        }
-    };
-}
-canonical!(
+canonical_body!(
     RoomScopedMessageIdBody,
     "room-scoped-message-id-body-v1",
-    ROOM_SCOPED_MESSAGE_ID_BODY_BYTES
+    ROOM_SCOPED_MESSAGE_ID_BODY_BYTES,
+    RoomScopedMessageIdBody::validate_shape
 );
-canonical!(
+canonical_body!(
     ChannelObjectIdentity,
     "channel-object-identity-v1",
-    CHANNEL_OBJECT_IDENTITY_BYTES
+    CHANNEL_OBJECT_IDENTITY_BYTES,
+    ChannelObjectIdentity::validate_shape
 );
-canonical!(
+canonical_body!(
     ChannelObjectCommitment,
     "channel-object-commitment-v1",
-    CHANNEL_OBJECT_COMMITMENT_BYTES
+    CHANNEL_OBJECT_COMMITMENT_BYTES,
+    ChannelObjectCommitment::validate_shape
 );
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

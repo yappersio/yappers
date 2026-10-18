@@ -91,12 +91,10 @@ impl HpkeRecipientSecret {
         let public = X25519HkdfSha256::sk_to_pk(&secret);
         let mut public_bytes = [0_u8; 32];
         public.write_exact(&mut public_bytes);
-        let value = Self {
+        Ok(Self {
             secret_key,
             public_key: X25519PublicKey::from_bytes(public_bytes),
-        };
-        value.validate_keypair()?;
-        Ok(value)
+        })
     }
 
     pub(crate) fn secret_bytes(&self) -> Zeroizing<[u8; 32]> {
@@ -105,15 +103,8 @@ impl HpkeRecipientSecret {
         output
     }
 
-    pub(crate) fn deserialize_secret(
-        &self,
-    ) -> Result<<X25519HkdfSha256 as Kem>::PrivateKey, CryptoError> {
-        <X25519HkdfSha256 as Kem>::PrivateKey::from_bytes(&self.secret_key[..])
-            .map_err(|_| CryptoError::EncryptionKeyConstructionFailed)
-    }
-
     pub(crate) fn validate_keypair(&self) -> Result<(), CryptoError> {
-        let secret_key = self.deserialize_secret()?;
+        let secret_key = self.secret_key()?;
         let public_key = X25519HkdfSha256::sk_to_pk(&secret_key);
         let mut public_bytes = [0_u8; 32];
         public_key.write_exact(&mut public_bytes);
@@ -125,7 +116,8 @@ impl HpkeRecipientSecret {
     }
 
     pub(crate) fn secret_key(&self) -> Result<<X25519HkdfSha256 as Kem>::PrivateKey, CryptoError> {
-        self.deserialize_secret()
+        <X25519HkdfSha256 as Kem>::PrivateKey::from_bytes(&self.secret_key[..])
+            .map_err(|_| CryptoError::EncryptionKeyConstructionFailed)
     }
 }
 
@@ -161,7 +153,7 @@ pub(crate) fn wrap_key_with_info(
     entropy.fill(&mut rng_seed[..])?;
     let mut rng = PreseededHpkeRng::new(rng_seed);
     let result = hpke_seal_with_rng(recipient_public_key, info, key, aad, &mut rng);
-    if rng.cursor != rng.bytes.len() {
+    if !rng.used_exactly() {
         return Err(CryptoError::KeyWrapFailed);
     }
     let (encapsulated_key, ciphertext) = result?;
@@ -171,14 +163,26 @@ pub(crate) fn wrap_key_with_info(
     Ok((encapsulated_key, ciphertext))
 }
 
+/// Hands HPKE exactly its 32 bytes of ephemeral key input. A request past them gets zeros and
+/// marks the RNG overrun, so the caller refuses the result instead of the process panicking.
 struct PreseededHpkeRng {
     bytes: Zeroizing<[u8; 32]>,
     cursor: usize,
+    overrun: bool,
 }
 
 impl PreseededHpkeRng {
     fn new(bytes: Zeroizing<[u8; 32]>) -> Self {
-        Self { bytes, cursor: 0 }
+        Self {
+            bytes,
+            cursor: 0,
+            overrun: false,
+        }
+    }
+
+    /// Whether HPKE took exactly the seeded bytes, no fewer and no more.
+    fn used_exactly(&self) -> bool {
+        !self.overrun && self.cursor == self.bytes.len()
     }
 }
 
@@ -198,14 +202,12 @@ impl TryRng for PreseededHpkeRng {
     }
 
     fn try_fill_bytes(&mut self, destination: &mut [u8]) -> Result<(), Self::Error> {
-        let end = self
-            .cursor
-            .checked_add(destination.len())
-            .expect("fixed HPKE RNG request length cannot overflow");
-        assert!(
-            end <= self.bytes.len(),
-            "hpke 0.14 X25519 requested more than its pinned 32-byte Nsk"
-        );
+        let end = self.cursor.saturating_add(destination.len());
+        if end > self.bytes.len() {
+            self.overrun = true;
+            destination.fill(0);
+            return Ok(());
+        }
         destination.copy_from_slice(&self.bytes[self.cursor..end]);
         self.bytes[self.cursor..end].zeroize();
         self.cursor = end;
@@ -254,7 +256,7 @@ pub(crate) fn wrap_two_keys_with_info(
         X25519HkdfSha256,
     >(&OpModeS::Base, &public_key, info, &mut rng)
     .map_err(|_| CryptoError::KeyWrapFailed)?;
-    if rng.cursor != rng.bytes.len() {
+    if !rng.used_exactly() {
         return Err(CryptoError::KeyWrapFailed);
     }
     let mut seal = |key: &[u8; 32]| -> Result<[u8; 48], CryptoError> {
@@ -391,7 +393,7 @@ pub(crate) fn seal_pairing_recovery_payload(
         X25519HkdfSha256,
     >(&OpModeS::Base, &public_key, info, &mut rng)
     .map_err(|_| CryptoError::PairingRecoveryFailed)?;
-    if rng.cursor != rng.bytes.len() {
+    if !rng.used_exactly() {
         return Err(CryptoError::PairingRecoveryFailed);
     }
     let mut encapsulated_bytes = [0_u8; 32];
@@ -477,7 +479,7 @@ pub(crate) fn seal_pairing_psk_payload(
         &OpModeS::Psk(psk_bundle), &public_key, info, &mut rng
     )
     .map_err(|_| CryptoError::PairingConfirmationFailed)?;
-    if rng.cursor != rng.bytes.len() {
+    if !rng.used_exactly() {
         return Err(CryptoError::PairingConfirmationFailed);
     }
     let ciphertext = sender

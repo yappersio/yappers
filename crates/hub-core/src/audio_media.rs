@@ -9,6 +9,7 @@
 //! validation here establishes no authority; room/channel membership, speak
 //! permission, block state and grant freshness are checked by the caller.
 
+use crate::codec::canonical_body;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -147,35 +148,30 @@ impl MediaFrameAad {
     }
 }
 
-macro_rules! canonical {
-    ($ty:ty, $name:literal, $limit:expr) => {
-        impl private::Sealed for $ty {}
-        impl CanonicalBody for $ty {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $limit;
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                self.validate_shape()
-                    .map_err(|_| CanonicalShapeError::new(concat!("invalid ", $name)))
-            }
-        }
-    };
-}
-canonical!(
+canonical_body!(
     MediaKeyGrantAad,
     "media-key-grant-aad-v1",
-    MEDIA_KEY_GRANT_AAD_BYTES
+    MEDIA_KEY_GRANT_AAD_BYTES,
+    MediaKeyGrantAad::validate_shape
 );
-canonical!(
+canonical_body!(
     MediaKeyGrantUnsigned,
     "media-key-grant-unsigned-v1",
-    MEDIA_KEY_GRANT_UNSIGNED_BYTES
+    MEDIA_KEY_GRANT_UNSIGNED_BYTES,
+    MediaKeyGrantUnsigned::validate_shape
 );
-canonical!(
+canonical_body!(
     SignedMediaKeyGrant,
     "signed-media-key-grant-v1",
-    MEDIA_KEY_GRANT_SIGNED_BYTES
+    MEDIA_KEY_GRANT_SIGNED_BYTES,
+    SignedMediaKeyGrant::validate_shape
 );
-canonical!(MediaFrameAad, "media-frame-aad-v1", MEDIA_FRAME_AAD_BYTES);
+canonical_body!(
+    MediaFrameAad,
+    "media-frame-aad-v1",
+    MEDIA_FRAME_AAD_BYTES,
+    MediaFrameAad::validate_shape
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum AudioMediaShapeError {

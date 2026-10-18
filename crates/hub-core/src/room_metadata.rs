@@ -1,6 +1,7 @@
 //! Public Space-avatar references and branding identities.
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use crate::wire::closed_u16_registry;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     codec::{CanonicalBody, CanonicalShapeError, private},
@@ -14,46 +15,14 @@ use crate::{
 
 const ROOM_BRANDING_ID_CONTEXT: &str = "hub.room-branding-id.v1";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct RoomAvatarMediaType(u16);
-
-impl RoomAvatarMediaType {
-    pub const PNG: Self = Self(1);
-    pub const JPEG: Self = Self(2);
-    pub const WEBP: Self = Self(3);
-
-    #[must_use]
-    pub const fn code(self) -> u16 {
-        self.0
+closed_u16_registry!(
+    RoomAvatarMediaType {
+        PNG = 1,
+        JPEG = 2,
+        WEBP = 3,
     }
-
-    pub const fn from_code(code: u16) -> Result<Self, RoomMetadataShapeError> {
-        match code {
-            1 => Ok(Self::PNG),
-            2 => Ok(Self::JPEG),
-            3 => Ok(Self::WEBP),
-            _ => Err(RoomMetadataShapeError::UnknownAvatarMediaType),
-        }
-    }
-}
-
-impl Serialize for RoomAvatarMediaType {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_u16(self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for RoomAvatarMediaType {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        Self::from_code(u16::deserialize(deserializer)?).map_err(de::Error::custom)
-    }
-}
+    error: RoomMetadataShapeError = |_| RoomMetadataShapeError::UnknownAvatarMediaType
+);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomAvatarContentRef {

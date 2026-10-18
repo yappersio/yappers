@@ -1,13 +1,12 @@
 //! Canonical authenticated live-audio session handshake bodies.
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use crate::codec::canonical_body;
+use crate::wire::closed_u16_registry;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     audio::{AudioParticipant, AudioSessionContext},
-    codec::{
-        CanonicalBody, CanonicalShapeError, CanonicalWireError, WireBody, encode_canonical_body,
-        private,
-    },
+    codec::{CanonicalWireError, WireBody, encode_canonical_body},
     domains::IdentifierDomain,
     ids::{CapabilityId, IrohEndpointId, PacketId},
     limits::{
@@ -25,55 +24,24 @@ use crate::{
 
 pub const AUDIO_SESSION_EXPORTER_LABEL: &[u8] = b"EXPORTER-hub-live-audio-v1";
 
-macro_rules! closed_u16_registry {
-    ($name:ident, $error:ident, {$($constant:ident = $code:literal),+ $(,)?}) => {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        pub struct $name(u16);
+closed_u16_registry!(
+    AudioSessionRole {
+        INITIATOR = 1,
+        RESPONDER = 2,
+    }
+    error: AudioSessionShapeError = |_| AudioSessionShapeError::UnknownRole
+);
 
-        impl $name {
-            $(pub const $constant: Self = Self($code);)+
-
-            #[must_use]
-            pub const fn code(self) -> u16 { self.0 }
-
-            pub const fn from_code(code: u16) -> Result<Self, AudioSessionShapeError> {
-                match code {
-                    $($code => Ok(Self::$constant),)+
-                    _ => Err(AudioSessionShapeError::$error),
-                }
-            }
-        }
-
-        impl Serialize for $name {
-            fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-            where S: Serializer,
-            {
-                serializer.serialize_u16(self.code())
-            }
-        }
-
-        impl<'de> Deserialize<'de> for $name {
-            fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-            where D: Deserializer<'de>,
-            {
-                Self::from_code(u16::deserialize(deserializer)?).map_err(de::Error::custom)
-            }
-        }
-    };
-}
-
-closed_u16_registry!(AudioSessionRole, UnknownRole, {
-    INITIATOR = 1,
-    RESPONDER = 2,
-});
-
-closed_u16_registry!(AudioSessionDenyReason, UnknownDenyReason, {
-    UNAUTHORIZED = 1,
-    EXPIRED = 2,
-    BUSY = 3,
-    RESOURCE_LIMIT = 4,
-    PROTOCOL = 5,
-});
+closed_u16_registry!(
+    AudioSessionDenyReason {
+        UNAUTHORIZED = 1,
+        EXPIRED = 2,
+        BUSY = 3,
+        RESOURCE_LIMIT = 4,
+        PROTOCOL = 5,
+    }
+    error: AudioSessionShapeError = |_| AudioSessionShapeError::UnknownDenyReason
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioSessionParticipantBinding {
@@ -507,61 +475,53 @@ fn is_zero(bytes: &[u8]) -> bool {
     bytes.iter().all(|byte| *byte == 0)
 }
 
-macro_rules! canonical_body {
-    ($type:ty, $name:literal, $validator:expr) => {
-        impl private::Sealed for $type {}
-
-        impl CanonicalBody for $type {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = AUDIO_SESSION_BODY_BYTES;
-
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                ($validator)(*self)
-                    .map_err(|_| CanonicalShapeError::new(concat!("invalid ", $name)))
-            }
-        }
-    };
-}
-
 canonical_body!(
     AudioSessionHello,
     "audio-session-hello-v1",
-    AudioSessionHello::validate_shape
+    AUDIO_SESSION_BODY_BYTES,
+    |value: &AudioSessionHello| (AudioSessionHello::validate_shape)(*value)
 );
 canonical_body!(
     AudioSessionHelloTranscript,
     "audio-session-hello-transcript-v1",
-    AudioSessionHelloTranscript::validate_shape
+    AUDIO_SESSION_BODY_BYTES,
+    |value: &AudioSessionHelloTranscript| (AudioSessionHelloTranscript::validate_shape)(*value)
 );
 canonical_body!(
     AudioSessionTranscript,
     "audio-session-transcript-v1",
-    AudioSessionTranscript::validate_shape
+    AUDIO_SESSION_BODY_BYTES,
+    |value: &AudioSessionTranscript| (AudioSessionTranscript::validate_shape)(*value)
 );
 canonical_body!(
     AudioSessionProofUnsigned,
     "audio-session-proof-unsigned-v1",
-    AudioSessionProofUnsigned::validate_shape
+    AUDIO_SESSION_BODY_BYTES,
+    |value: &AudioSessionProofUnsigned| (AudioSessionProofUnsigned::validate_shape)(*value)
 );
 canonical_body!(
     AudioSessionProof,
     "audio-session-proof-v1",
-    AudioSessionProof::validate_shape
+    AUDIO_SESSION_BODY_BYTES,
+    |value: &AudioSessionProof| (AudioSessionProof::validate_shape)(*value)
 );
 canonical_body!(
     AudioSessionReady,
     "audio-session-ready-v1",
-    AudioSessionReady::validate_shape
+    AUDIO_SESSION_BODY_BYTES,
+    |value: &AudioSessionReady| (AudioSessionReady::validate_shape)(*value)
 );
 canonical_body!(
     AudioSessionDeny,
     "audio-session-deny-v1",
-    AudioSessionDeny::validate_shape
+    AUDIO_SESSION_BODY_BYTES,
+    |value: &AudioSessionDeny| (AudioSessionDeny::validate_shape)(*value)
 );
 canonical_body!(
     AudioReceiverReport,
     "audio-receiver-report-v1",
-    AudioReceiverReport::validate_shape
+    AUDIO_SESSION_BODY_BYTES,
+    |value: &AudioReceiverReport| (AudioReceiverReport::validate_shape)(*value)
 );
 
 macro_rules! wire_body {

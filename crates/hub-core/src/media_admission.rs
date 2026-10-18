@@ -1,11 +1,11 @@
 //! Server-issued media budget lease shape from ADR 0055.
 //! Signatures, configured issuer trust and forwarding admission are separate checks.
 
+use crate::codec::canonical_body;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     audio::AudioParticipant,
-    codec::{CanonicalBody, CanonicalShapeError, private},
     ids::{AudioSessionId, RoomChannelId, RoomId},
     limits::{
         MEDIA_ADMISSION_LEASE_LIFETIME_MS, MEDIA_ADMISSION_LEASE_SIGNED_BYTES,
@@ -68,28 +68,17 @@ impl SignedMediaAdmissionLease {
     }
 }
 
-macro_rules! lease_body {
-    ($body:ty, $name:literal, $limit:ident) => {
-        impl private::Sealed for $body {}
-        impl CanonicalBody for $body {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $limit;
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                self.validate_shape()
-                    .map_err(|_| CanonicalShapeError::new("media admission lease is invalid"))
-            }
-        }
-    };
-}
-lease_body!(
+canonical_body!(
     MediaAdmissionLeaseUnsigned,
     "media-admission-lease-unsigned-v1",
-    MEDIA_ADMISSION_LEASE_UNSIGNED_BYTES
+    MEDIA_ADMISSION_LEASE_UNSIGNED_BYTES,
+    MediaAdmissionLeaseUnsigned::validate_shape
 );
-lease_body!(
+canonical_body!(
     SignedMediaAdmissionLease,
     "signed-media-admission-lease-v1",
-    MEDIA_ADMISSION_LEASE_SIGNED_BYTES
+    MEDIA_ADMISSION_LEASE_SIGNED_BYTES,
+    SignedMediaAdmissionLease::validate_shape
 );
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

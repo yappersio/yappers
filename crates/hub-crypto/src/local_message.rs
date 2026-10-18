@@ -435,9 +435,8 @@ impl SealedLocalMessage {
     }
 
     fn validate(&self) -> Result<(), LocalMessageError> {
-        if self.version != WireVersion::new()
-            || !(PAYLOAD_AEAD_TAG_BYTES..=MAX_LOCAL_MESSAGE_CIPHERTEXT_BYTES)
-                .contains(&self.ciphertext.len())
+        if !(PAYLOAD_AEAD_TAG_BYTES..=MAX_LOCAL_MESSAGE_CIPHERTEXT_BYTES)
+            .contains(&self.ciphertext.len())
         {
             return Err(LocalMessageError::InvalidEncoding);
         }

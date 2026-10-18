@@ -1,5 +1,6 @@
 //! Canonical friendship carriers and decrypted payloads bound to relationship lane proof.
 
+use crate::codec::canonical_body;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -450,43 +451,26 @@ pub enum FriendPayloadError {
     AccountMismatch,
 }
 
-macro_rules! canonical_outer {
-    ($type:ty, $name:literal, $max:expr, $message:expr, $validator:expr) => {
-        impl private::Sealed for $type {}
-        impl CanonicalBody for $type {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $max;
-
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                ($validator)(self).map_err(|_| CanonicalShapeError::new(concat!("invalid ", $name)))
-            }
-        }
-        impl WireBody for $type {
-            const MESSAGE_TYPE: MessageType = $message;
-        }
-    };
-}
-
-canonical_outer!(
+canonical_body!(
     FriendRequestBody,
     "friend-request-body-v1",
     FRIEND_REQUEST_BODY_BYTES,
-    MessageType::FriendRequest,
-    FriendRequestBody::validate_shape
+    FriendRequestBody::validate_shape;
+    wire = MessageType::FriendRequest
 );
-canonical_outer!(
+canonical_body!(
     FriendDecisionBody,
     "friend-decision-body-v1",
     FRIEND_DECISION_BODY_BYTES,
-    MessageType::FriendDecision,
-    FriendDecisionBody::validate_shape
+    FriendDecisionBody::validate_shape;
+    wire = MessageType::FriendDecision
 );
-canonical_outer!(
+canonical_body!(
     FriendPacketBody,
     "friend-packet-body-v1",
     PACKET_BODY_BYTES,
-    MessageType::Packet,
-    FriendPacketBody::validate_shape
+    FriendPacketBody::validate_shape;
+    wire = MessageType::Packet
 );
 
 // The receipt ends the carrier, so its extension region ends the carrier too.

@@ -1,10 +1,11 @@
+use crate::codec::canonical_body;
+use crate::wire::closed_u16_registry;
 use std::fmt;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
-    codec::{CanonicalBody, CanonicalShapeError, private},
     ids::{AccountId, CiphertextBlobHash, ContentId, DeviceId, EncryptionKeyId, ManifestId},
     limits::{
         CONTENT_CONTROL_BODY_BYTES, CONTENT_FILE_NAME_BYTES, CONTENT_KEY_SLOTS,
@@ -28,43 +29,12 @@ pub type ContentKeySlots = BoundedVec<ContentKeySlot, CONTENT_KEY_SLOTS>;
 pub type EncryptedMetadataBytes = BoundedBytes<CONTENT_METADATA_CIPHERTEXT_BYTES>;
 pub type ContentFileName = BoundedString<CONTENT_FILE_NAME_BYTES>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ContentKind(u16);
-
-impl ContentKind {
-    pub const FILE: Self = Self(1);
-
-    #[must_use]
-    pub const fn code(self) -> u16 {
-        self.0
+closed_u16_registry!(
+    ContentKind {
+        FILE = 1,
     }
-
-    fn from_code(code: u16) -> Result<Self, ContentShapeError> {
-        match code {
-            1 => Ok(Self::FILE),
-            _ => Err(ContentShapeError::UnsupportedContentKind),
-        }
-    }
-}
-
-impl Serialize for ContentKind {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_u16(self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for ContentKind {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let code = u16::deserialize(deserializer)?;
-        Self::from_code(code).map_err(de::Error::custom)
-    }
-}
+    error: ContentShapeError = |_| ContentShapeError::UnsupportedContentKind
+);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContentDescriptorBinding {
@@ -308,21 +278,6 @@ fn content_slot_selector(slot: &ContentKeySlot) -> (DeviceId, u32, EncryptionKey
         slot.target_device_generation,
         slot.encryption_key_id,
     )
-}
-
-macro_rules! canonical_body {
-    ($type:ty, $name:literal, $limit:expr, $validator:expr) => {
-        impl private::Sealed for $type {}
-
-        impl CanonicalBody for $type {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $limit;
-
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                ($validator)(self).map_err(|_| CanonicalShapeError::new(concat!("invalid ", $name)))
-            }
-        }
-    };
 }
 
 canonical_body!(

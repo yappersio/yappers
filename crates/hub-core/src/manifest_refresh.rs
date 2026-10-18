@@ -1,3 +1,4 @@
+use crate::codec::canonical_body;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -5,8 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     bounded::{BoundedBytes, BoundedVec, LimitError},
     codec::{
-        CanonicalBody, CanonicalShapeError, CanonicalWireError, WireBody, decode_canonical_body,
-        encode_canonical_body, private,
+        CanonicalBody, CanonicalWireError, WireBody, decode_canonical_body, encode_canonical_body,
     },
     governance::{GovernanceEnvelope, GovernanceRefs},
     hub_card::HubCard,
@@ -622,57 +622,43 @@ fn all_zero(bytes: &[u8]) -> bool {
     bytes.iter().all(|byte| *byte == 0)
 }
 
-macro_rules! canonical {
-    ($type:ty, $name:literal, $max:expr, $validator:expr) => {
-        impl private::Sealed for $type {}
-        impl CanonicalBody for $type {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $max;
-
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                ($validator)(self).map_err(|_| CanonicalShapeError::new(concat!("invalid ", $name)))
-            }
-        }
-    };
-}
-
-canonical!(
+canonical_body!(
     ManifestRefreshRequestUnsigned,
     "manifest-refresh-request-unsigned-v1",
     MAX_MANIFEST_REFRESH_SELECTED_BODY_BYTES,
     ManifestRefreshRequestUnsigned::validate_shape
 );
-canonical!(
+canonical_body!(
     ManifestRefreshRequest,
     "manifest-refresh-request-v1",
     MAX_MANIFEST_REFRESH_SELECTED_BODY_BYTES,
     ManifestRefreshRequest::validate_shape
 );
-canonical!(
+canonical_body!(
     ManifestRefreshEvidenceSetHashBody,
     "manifest-refresh-evidence-set-hash-body-v1",
     7 * 1024 * 1024,
     ManifestRefreshEvidenceSetHashBody::validate_shape
 );
-canonical!(
+canonical_body!(
     ManifestRefreshClosureIdBody,
     "manifest-refresh-closure-id-body-v1",
     64 * 1024,
     ManifestRefreshClosureIdBody::validate_shape
 );
-canonical!(
+canonical_body!(
     ManifestRefreshPageUnsigned,
     "manifest-refresh-page-unsigned-v1",
     MAX_MANIFEST_REFRESH_SELECTED_BODY_BYTES,
     ManifestRefreshPageUnsigned::validate_shape
 );
-canonical!(
+canonical_body!(
     ManifestRefreshPage,
     "manifest-refresh-page-v1",
     MAX_MANIFEST_REFRESH_SELECTED_BODY_BYTES,
     ManifestRefreshPage::validate_shape
 );
-canonical!(
+canonical_body!(
     ManifestRefreshBody,
     "manifest-refresh-body-v1",
     MANIFEST_REFRESH_BODY_BYTES,

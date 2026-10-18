@@ -402,9 +402,6 @@ fn all_zero(bytes: &[u8]) -> bool {
 
 impl CheckpointAttestationUnsigned {
     pub fn validate_shape(&self) -> Result<(), CheckpointAttestationShapeError> {
-        if self.version.code() != WireVersion::new().code() {
-            return Err(CheckpointAttestationShapeError::VersionMismatch);
-        }
         if all_zero(self.room_id.as_bytes())
             || all_zero(self.checkpoint_operation_id.as_bytes())
             || all_zero(self.account_id.as_bytes())
@@ -421,9 +418,6 @@ impl CheckpointAttestationUnsigned {
 
 impl SignedCheckpointAttestation {
     pub fn validate_shape(&self) -> Result<(), CheckpointAttestationShapeError> {
-        if self.version.code() != WireVersion::new().code() {
-            return Err(CheckpointAttestationShapeError::VersionMismatch);
-        }
         self.unsigned.validate_shape()?;
         if all_zero(self.device_signature.as_bytes()) {
             return Err(CheckpointAttestationShapeError::ZeroSignature);

@@ -1,5 +1,6 @@
 //! Canonical account and peer-relationship document descriptors.
 
+use crate::codec::canonical_body;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -150,23 +151,15 @@ impl CanonicalBody for RelationshipDocumentIdBody {
     }
 }
 
-macro_rules! canonical_descriptor {
-    ($type:ty, $name:literal) => {
-        impl private::Sealed for $type {}
-        impl CanonicalBody for $type {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = DOCUMENT_DESCRIPTOR_BYTES;
-
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                <$type>::validate_shape(self)
-                    .map_err(|_| CanonicalShapeError::new(concat!("invalid ", $name)))
-            }
-        }
-    };
-}
-
-canonical_descriptor!(SyncDocumentDescriptor, "sync-document-descriptor-v1");
-canonical_descriptor!(
+canonical_body!(
+    SyncDocumentDescriptor,
+    "sync-document-descriptor-v1",
+    DOCUMENT_DESCRIPTOR_BYTES,
+    SyncDocumentDescriptor::validate_shape
+);
+canonical_body!(
     PersistedDocumentDescriptor,
-    "persisted-document-descriptor-v1"
+    "persisted-document-descriptor-v1",
+    DOCUMENT_DESCRIPTOR_BYTES,
+    PersistedDocumentDescriptor::validate_shape
 );

@@ -1,10 +1,11 @@
 //! Bounded root-free pairing bootstrap bodies.
 
+use crate::codec::canonical_body;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::{BoundedBytes, BoundedVec},
-    codec::{CanonicalBody, CanonicalShapeError, encode_canonical_body, private},
+    codec::encode_canonical_body,
     device_sync::SyncHeads,
     document::SyncDocumentDescriptor,
     governance::{
@@ -484,31 +485,19 @@ where
         .all(|pair| pair[0].as_ref() < pair[1].as_ref())
 }
 
-macro_rules! canonical {
-    ($type:ty, $name:literal, $max:expr, $validator:expr) => {
-        impl private::Sealed for $type {}
-        impl CanonicalBody for $type {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $max;
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                ($validator)(self).map_err(|_| CanonicalShapeError::new(concat!("invalid ", $name)))
-            }
-        }
-    };
-}
-canonical!(
+canonical_body!(
     PairingBootstrapBundle,
     "pairing-bootstrap-bundle-v1",
     PAIRING_BOOTSTRAP_BUNDLE_BYTES,
     PairingBootstrapBundle::validate_shape
 );
-canonical!(
+canonical_body!(
     PairingBootstrapEnvelope,
     "pairing-bootstrap-envelope-v1",
     PAIRING_BOOTSTRAP_ENVELOPE_BYTES,
     PairingBootstrapEnvelope::validate_shape
 );
-canonical!(
+canonical_body!(
     PairingBootstrapConfirmation,
     "pairing-bootstrap-confirmation-v1",
     PAIRING_BOOTSTRAP_CONFIRMATION_BYTES,

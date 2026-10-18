@@ -40,6 +40,8 @@
 //! [`VOICE_LINK_KEY_ROTATION_MS`]: crate::limits::VOICE_LINK_KEY_ROTATION_MS
 //! [`VOICE_LINK_HEARTBEAT_INTERVAL_MS`]: crate::limits::VOICE_LINK_HEARTBEAT_INTERVAL_MS
 
+use crate::codec::canonical_body;
+use crate::wire::closed_u16_registry;
 use std::fmt;
 
 use serde::{
@@ -83,27 +85,16 @@ pub const VOICE_LINK_MEDIA_SESSION_CONTEXT: &str = "hub.voice-link-media-session
 /// BLAKE3 derive-key context of [`derive_voice_link_video_session_id`].
 pub const VOICE_LINK_VIDEO_SESSION_CONTEXT: &str = "hub.voice-link-video-session-id.v1";
 
-/// Handshake role; each side binds its own signature domain.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct VoiceLinkRole(u16);
+closed_u16_registry!(
+    /// Handshake role; each side binds its own signature domain.
+    VoiceLinkRole {
+        INITIATOR = 1,
+        RESPONDER = 2,
+    }
+    error: VoiceLinkShapeError = |_| VoiceLinkShapeError::UnknownRole
+);
 
 impl VoiceLinkRole {
-    pub const INITIATOR: Self = Self(1);
-    pub const RESPONDER: Self = Self(2);
-
-    #[must_use]
-    pub const fn code(self) -> u16 {
-        self.0
-    }
-
-    pub const fn from_code(code: u16) -> Result<Self, VoiceLinkShapeError> {
-        match code {
-            1 => Ok(Self::INITIATOR),
-            2 => Ok(Self::RESPONDER),
-            _ => Err(VoiceLinkShapeError::UnknownRole),
-        }
-    }
-
     /// The other side's role.
     #[must_use]
     pub const fn peer(self) -> Self {
@@ -115,65 +106,29 @@ impl VoiceLinkRole {
     }
 }
 
-impl Serialize for VoiceLinkRole {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_u16(self.0)
+closed_u16_registry!(
+    /// Closed voice link close registry. Codes 3, 6 and 8 are reserved and
+    /// unassigned, so the codes both registries share keep the values of
+    /// `RoomScopedCloseCode`.
+    VoiceLinkCloseReason {
+        /// The sender ends the link: it left the channel, or the link is no
+        /// longer wanted.
+        DONE = 1,
+        /// The peer is not, or no longer, a participant of the sender's voice
+        /// channel with voice standing, or a block stands between them.
+        UNAUTHORIZED = 2,
+        /// The peer broke the link protocol.
+        PROTOCOL = 4,
+        /// The peer spoke another wire version.
+        VERSION = 5,
+        /// The sender holds as many links as it may; `retry_after_ms` says when
+        /// to try again.
+        BUSY = 7,
+        /// The peer sent nothing for three heartbeat intervals.
+        TIMEOUT = 9,
     }
-}
-
-impl<'de> Deserialize<'de> for VoiceLinkRole {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Self::from_code(u16::deserialize(deserializer)?).map_err(de::Error::custom)
-    }
-}
-
-/// Closed voice link close registry. Codes 3, 6 and 8 are reserved and
-/// unassigned, so the codes both registries share keep the values of
-/// `RoomScopedCloseCode`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct VoiceLinkCloseReason(u16);
-
-impl VoiceLinkCloseReason {
-    /// The sender ends the link: it left the channel, or the link is no
-    /// longer wanted.
-    pub const DONE: Self = Self(1);
-    /// The peer is not, or no longer, a participant of the sender's voice
-    /// channel with voice standing, or a block stands between them.
-    pub const UNAUTHORIZED: Self = Self(2);
-    /// The peer broke the link protocol.
-    pub const PROTOCOL: Self = Self(4);
-    /// The peer spoke another wire version.
-    pub const VERSION: Self = Self(5);
-    /// The sender holds as many links as it may; `retry_after_ms` says when
-    /// to try again.
-    pub const BUSY: Self = Self(7);
-    /// The peer sent nothing for three heartbeat intervals.
-    pub const TIMEOUT: Self = Self(9);
-
-    #[must_use]
-    pub const fn code(self) -> u16 {
-        self.0
-    }
-
-    pub const fn from_code(code: u16) -> Result<Self, VoiceLinkShapeError> {
-        match code {
-            1 | 2 | 4 | 5 | 7 | 9 => Ok(Self(code)),
-            _ => Err(VoiceLinkShapeError::UnknownCloseReason),
-        }
-    }
-}
-
-impl Serialize for VoiceLinkCloseReason {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_u16(self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for VoiceLinkCloseReason {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Self::from_code(u16::deserialize(deserializer)?).map_err(de::Error::custom)
-    }
-}
+    error: VoiceLinkShapeError = |_| VoiceLinkShapeError::UnknownCloseReason
+);
 
 /// Lower and upper bound of a `BUSY` close's `retry_after_ms`, the same range
 /// the scoped room session's `BUSY` close uses.
@@ -200,9 +155,6 @@ pub struct VoiceLinkHello {
 
 impl VoiceLinkHello {
     pub fn validate_shape(&self) -> Result<(), VoiceLinkShapeError> {
-        if self.version.code() != WireVersion::new().code() {
-            return Err(VoiceLinkShapeError::VersionMismatch);
-        }
         if all_zero(self.room_id.as_bytes()) {
             return Err(VoiceLinkShapeError::ZeroRoomId);
         }
@@ -263,9 +215,6 @@ impl VoiceLinkTranscript {
     /// an account has at most one live voice presence in a Space (decision
     /// 45), so two of its devices never both participate.
     pub fn validate_shape(&self) -> Result<(), VoiceLinkShapeError> {
-        if self.version.code() != WireVersion::new().code() {
-            return Err(VoiceLinkShapeError::VersionMismatch);
-        }
         self.initiator.validate_shape()?;
         self.responder.validate_shape()?;
         if self.initiator.room_id != self.responder.room_id {
@@ -376,9 +325,6 @@ pub struct VoiceLinkProofUnsigned {
 
 impl VoiceLinkProofUnsigned {
     pub fn validate_shape(&self) -> Result<(), VoiceLinkShapeError> {
-        if self.version.code() != WireVersion::new().code() {
-            return Err(VoiceLinkShapeError::VersionMismatch);
-        }
         if all_zero(self.transcript_digest.as_bytes()) {
             return Err(VoiceLinkShapeError::ZeroTranscriptDigest);
         }
@@ -398,9 +344,6 @@ pub struct SignedVoiceLinkProof {
 
 impl SignedVoiceLinkProof {
     pub fn validate_shape(&self) -> Result<(), VoiceLinkShapeError> {
-        if self.version.code() != WireVersion::new().code() {
-            return Err(VoiceLinkShapeError::VersionMismatch);
-        }
         self.unsigned.validate_shape()?;
         if all_zero(self.device_signature.as_bytes()) {
             return Err(VoiceLinkShapeError::ZeroSignature);
@@ -418,9 +361,6 @@ pub struct VoiceLinkReady {
 
 impl VoiceLinkReady {
     pub fn validate_shape(&self) -> Result<(), VoiceLinkShapeError> {
-        if self.version.code() != WireVersion::new().code() {
-            return Err(VoiceLinkShapeError::VersionMismatch);
-        }
         if all_zero(self.transcript_digest.as_bytes()) {
             return Err(VoiceLinkShapeError::ZeroTranscriptDigest);
         }
@@ -870,9 +810,6 @@ pub struct VoiceLinkFrame {
 
 impl VoiceLinkFrame {
     pub fn validate_shape(&self) -> Result<(), VoiceLinkShapeError> {
-        if self.version.code() != WireVersion::new().code() {
-            return Err(VoiceLinkShapeError::VersionMismatch);
-        }
         self.kind.validate_shape()
     }
 }
@@ -881,44 +818,35 @@ fn all_zero(bytes: &[u8]) -> bool {
     bytes.iter().all(|byte| *byte == 0)
 }
 
-macro_rules! canonical {
-    ($ty:ty, $name:literal, $limit:expr) => {
-        impl private::Sealed for $ty {}
-        impl CanonicalBody for $ty {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $limit;
-
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                <$ty>::validate_shape(self)
-                    .map_err(|_| CanonicalShapeError::new(concat!("invalid ", $name)))
-            }
-        }
-    };
-}
-canonical!(
+canonical_body!(
     VoiceLinkHello,
     "voice-link-hello-v1",
-    VOICE_LINK_HELLO_BYTES
+    VOICE_LINK_HELLO_BYTES,
+    VoiceLinkHello::validate_shape
 );
-canonical!(
+canonical_body!(
     VoiceLinkTranscript,
     "voice-link-transcript-v1",
-    VOICE_LINK_TRANSCRIPT_BYTES
+    VOICE_LINK_TRANSCRIPT_BYTES,
+    VoiceLinkTranscript::validate_shape
 );
-canonical!(
+canonical_body!(
     VoiceLinkProofUnsigned,
     "voice-link-proof-unsigned-v1",
-    VOICE_LINK_PROOF_UNSIGNED_BYTES
+    VOICE_LINK_PROOF_UNSIGNED_BYTES,
+    VoiceLinkProofUnsigned::validate_shape
 );
-canonical!(
+canonical_body!(
     SignedVoiceLinkProof,
     "voice-link-proof-v1",
-    VOICE_LINK_PROOF_BYTES
+    VOICE_LINK_PROOF_BYTES,
+    SignedVoiceLinkProof::validate_shape
 );
-canonical!(
+canonical_body!(
     VoiceLinkReady,
     "voice-link-ready-v1",
-    VOICE_LINK_READY_BYTES
+    VOICE_LINK_READY_BYTES,
+    VoiceLinkReady::validate_shape
 );
 
 impl private::Sealed for VoiceLinkFrame {}

@@ -25,13 +25,14 @@
 //! packet of content type [`DM_SIBLING_COPY_CONTENT_TYPE`], through the
 //! account's own mailbox inbox, to the siblings that did not take it live.
 
+use crate::codec::canonical_body;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{
-        CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion, OpaqueExtensions,
-        UnknownPart, WireBody, decode_canonical_body, encode_canonical_body, extensions, private,
+        CanonicalWireError, OpaqueExtensions, UnknownPart, decode_canonical_body,
+        encode_canonical_body, extensions,
     },
     direct_message::{
         DIRECT_MESSAGE_ATTACHMENTS_BYTES, DIRECT_MESSAGE_REPLY_BYTES, DIRECT_MESSAGE_TEXT_BYTES,
@@ -518,92 +519,78 @@ fn all_zero(bytes: &[u8]) -> bool {
     bytes.iter().all(|byte| *byte == 0)
 }
 
-macro_rules! canonical {
-    ($type:ty, $name:literal, $max:expr, $max_extension:expr) => {
-        impl private::Sealed for $type {}
-        impl CanonicalBody for $type {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $max;
-            const MAX_EXTENSION_BYTES: usize = $max_extension;
-            fn extensions(&self) -> Option<&dyn ExtensionRegion> {
-                Some(&self.ext)
-            }
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                self.validate_shape()
-                    .map_err(|_| CanonicalShapeError::new(concat!("invalid ", $name)))
-            }
-        }
-    };
-    ($type:ty, $name:literal, $max:expr, $max_extension:expr, $message_type:expr) => {
-        canonical!($type, $name, $max, $max_extension);
-        impl WireBody for $type {
-            const MESSAGE_TYPE: MessageType = $message_type;
-        }
-    };
-}
-
-canonical!(
+canonical_body!(
     DmHistoryHello,
     "dm-history-hello-v1",
     DM_HISTORY_HELLO_BODY_BYTES,
-    FRAME_EXTENSION_BYTES,
-    MessageType::DmHistoryHello
+    DmHistoryHello::validate_shape;
+    ext = FRAME_EXTENSION_BYTES;
+    wire = MessageType::DmHistoryHello
 );
-canonical!(
+canonical_body!(
     DmHistoryWant,
     "dm-history-want-v1",
     DM_HISTORY_WANT_BODY_BYTES,
-    FRAME_EXTENSION_BYTES,
-    MessageType::DmHistoryWant
+    DmHistoryWant::validate_shape;
+    ext = FRAME_EXTENSION_BYTES;
+    wire = MessageType::DmHistoryWant
 );
-canonical!(
+canonical_body!(
     DmHistoryPage,
     "dm-history-page-v1",
     DM_HISTORY_PAGE_BODY_BYTES,
-    FRAME_EXTENSION_BYTES,
-    MessageType::DmHistoryPage
+    DmHistoryPage::validate_shape;
+    ext = FRAME_EXTENSION_BYTES;
+    wire = MessageType::DmHistoryPage
 );
-canonical!(
+canonical_body!(
     DmHistoryMessage,
     "dm-history-message-v1",
     DM_HISTORY_MESSAGE_ENTRY_BYTES,
-    SMALL_EXTENSION_BYTES
+    DmHistoryMessage::validate_shape;
+    ext = SMALL_EXTENSION_BYTES
 );
-canonical!(
+canonical_body!(
     DmHistoryEdit,
     "dm-history-edit-v1",
     DM_HISTORY_EDIT_ENTRY_BYTES,
-    SMALL_EXTENSION_BYTES
+    DmHistoryEdit::validate_shape;
+    ext = SMALL_EXTENSION_BYTES
 );
-canonical!(
+canonical_body!(
     DmHistoryDelete,
     "dm-history-delete-v1",
     DM_HISTORY_DELETE_ENTRY_BYTES,
-    SMALL_EXTENSION_BYTES
+    DmHistoryDelete::validate_shape;
+    ext = SMALL_EXTENSION_BYTES
 );
-canonical!(
+canonical_body!(
     DmHistoryClear,
     "dm-history-clear-v1",
     DM_HISTORY_THROUGH_ENTRY_BYTES,
-    SMALL_EXTENSION_BYTES
+    DmHistoryClear::validate_shape;
+    ext = SMALL_EXTENSION_BYTES
 );
-canonical!(
+canonical_body!(
     DmHistoryRead,
     "dm-history-read-v1",
     DM_HISTORY_THROUGH_ENTRY_BYTES,
-    SMALL_EXTENSION_BYTES
+    DmHistoryRead::validate_shape;
+    ext = SMALL_EXTENSION_BYTES
 );
-canonical!(
+canonical_body!(
     DmHistoryReaction,
     "dm-history-reaction-v1",
     DM_HISTORY_REACTION_ENTRY_BYTES,
-    SMALL_EXTENSION_BYTES
+    DmHistoryReaction::validate_shape;
+    ext = SMALL_EXTENSION_BYTES
 );
-canonical!(
+canonical_body!(
     DmSiblingCopy,
     "dm-sibling-copy-v1",
     DM_SIBLING_COPY_BODY_BYTES,
-    SMALL_EXTENSION_BYTES
+    DmSiblingCopy::validate_shape;
+    ext = SMALL_EXTENSION_BYTES
 );
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

@@ -1,14 +1,12 @@
 //! Bounded outer carriers for pairing and mailbox control protocols.
 
+use crate::codec::canonical_body;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     account_governance::{AccountGovernancePage, AccountGovernanceRequest},
     bounded::BoundedBytes,
-    codec::{
-        CanonicalBody, CanonicalShapeError, WireBody, decode_canonical_body, encode_canonical_body,
-        private,
-    },
+    codec::{CanonicalBody, decode_canonical_body, encode_canonical_body},
     ids::PairingSessionId,
     limits::{
         CONTROL_PAYLOAD_BYTES, DEVICE_SYNC_CONTROL_BODY_BYTES, MAILBOX_COMMAND_BODY_BYTES,
@@ -722,36 +720,17 @@ pub enum PairingControlError {
     ConfirmationDigestMismatch,
 }
 
-macro_rules! canonical_control_body {
-    ($type:ty, $name:literal, $max:expr, $message_type:expr, $validator:path) => {
-        impl private::Sealed for $type {}
-
-        impl CanonicalBody for $type {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $max;
-
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                $validator(self).map_err(|_| CanonicalShapeError::new(concat!("invalid ", $name)))
-            }
-        }
-
-        impl WireBody for $type {
-            const MESSAGE_TYPE: MessageType = $message_type;
-        }
-    };
-}
-
-canonical_control_body!(
+canonical_body!(
     PairingBody,
     "pairing-body-v1",
     DEVICE_SYNC_CONTROL_BODY_BYTES,
-    MessageType::Pairing,
-    PairingBody::validate_shape
+    PairingBody::validate_shape;
+    wire = MessageType::Pairing
 );
-canonical_control_body!(
+canonical_body!(
     MailboxCommand,
     "mailbox-command-v1",
     MAILBOX_COMMAND_BODY_BYTES,
-    MessageType::MailboxCommand,
-    MailboxCommand::validate_shape
+    MailboxCommand::validate_shape;
+    wire = MessageType::MailboxCommand
 );

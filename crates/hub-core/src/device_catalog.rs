@@ -1,3 +1,4 @@
+use crate::codec::canonical_body;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -90,8 +91,7 @@ pub struct PeerGovernanceSummary {
 impl PeerGovernanceSummary {
     pub fn validate_shape(&self) -> Result<(), DeviceCatalogShapeError> {
         let has_target = self.target_manifest_id.is_some();
-        if self.version != WireVersion::new()
-            || (self.record_count == 0) != (self.canonical_bytes == 0)
+        if (self.record_count == 0) != (self.canonical_bytes == 0)
             || self.record_count > MAX_PEER_GOVERNANCE_RECORDS as u64
             || has_target == self.target_governance_op_ids.is_empty()
             || has_target && self.record_count == 0
@@ -575,12 +575,11 @@ pub fn derive_catalog_page_id(
 
 fn validate_entries(entries: &[CatalogEntry]) -> Result<(), DeviceCatalogShapeError> {
     for entry in entries {
-        if entry.version != WireVersion::new()
-            || entry
-                .descriptor
-                .derive_document_id()
-                .map_err(|_| DeviceCatalogShapeError::InvalidDescriptor)?
-                != entry.document_id
+        if entry
+            .descriptor
+            .derive_document_id()
+            .map_err(|_| DeviceCatalogShapeError::InvalidDescriptor)?
+            != entry.document_id
             || entry
                 .heads
                 .as_slice()
@@ -713,56 +712,43 @@ fn validate_summaries(
     Ok(())
 }
 
-macro_rules! canonical {
-    ($type:ty, $name:literal, $max:expr, $validator:expr) => {
-        impl private::Sealed for $type {}
-        impl CanonicalBody for $type {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $max;
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                ($validator)(self).map_err(|_| CanonicalShapeError::new(concat!("invalid ", $name)))
-            }
-        }
-    };
-}
-
-canonical!(
+canonical_body!(
     CatalogEntry,
     "catalog-entry-v1",
     MAX_CATALOG_ENTRY_BYTES,
     |entry: &CatalogEntry| validate_entries(std::slice::from_ref(entry))
 );
-canonical!(
+canonical_body!(
     PeerGovernanceSummary,
     "peer-governance-summary-v1",
     1_200,
     PeerGovernanceSummary::validate_shape
 );
-canonical!(
+canonical_body!(
     CatalogRequestUnsigned,
     "catalog-request-unsigned-v1",
     MAX_CATALOG_SELECTED_BODY_BYTES,
     CatalogRequestUnsigned::validate_shape
 );
-canonical!(
+canonical_body!(
     CatalogRequest,
     "catalog-request-v1",
     MAX_CATALOG_SELECTED_BODY_BYTES,
     CatalogRequest::validate_shape
 );
-canonical!(
+canonical_body!(
     CatalogIdBody,
     "catalog-id-body-v1",
     MAX_CATALOG_ID_BODY_BYTES,
     CatalogIdBody::validate_shape
 );
-canonical!(
+canonical_body!(
     CatalogPageUnsigned,
     "catalog-page-unsigned-v1",
     MAX_CATALOG_SELECTED_BODY_BYTES,
     CatalogPageUnsigned::validate_shape
 );
-canonical!(
+canonical_body!(
     CatalogPage,
     "catalog-page-v1",
     MAX_CATALOG_SELECTED_BODY_BYTES,

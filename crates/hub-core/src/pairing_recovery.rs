@@ -1,10 +1,11 @@
 //! Canonical post-authorization pairing recovery bodies.
 
+use crate::codec::canonical_body;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::BoundedBytes,
-    codec::{CanonicalBody, CanonicalShapeError, encode_canonical_body, private},
+    codec::encode_canonical_body,
     ids::{AccountId, DeviceId, GovernanceOpId, IrohEndpointId},
     limits::{
         PAIRING_RECOVERY_BOOTSTRAP_BYTES, PAIRING_RECOVERY_BOOTSTRAP_METADATA_BYTES,
@@ -502,57 +503,43 @@ pub enum PairingRecoveryShapeError {
     BootstrapMismatch,
 }
 
-macro_rules! canonical {
-    ($type:ty, $name:literal, $max:expr, $validator:path) => {
-        impl private::Sealed for $type {}
-        impl CanonicalBody for $type {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $max;
-
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                $validator(self).map_err(|_| CanonicalShapeError::new(concat!("invalid ", $name)))
-            }
-        }
-    };
-}
-
-canonical!(
+canonical_body!(
     PairingRecoveryRequestUnsigned,
     "pairing-recovery-request-unsigned-v1",
     PAIRING_RECOVERY_REQUEST_UNSIGNED_BYTES,
     PairingRecoveryRequestUnsigned::validate_shape
 );
-canonical!(
+canonical_body!(
     PairingRecoveryRequest,
     "pairing-recovery-request-v1",
     PAIRING_RECOVERY_REQUEST_BYTES,
     PairingRecoveryRequest::validate_shape
 );
-canonical!(
+canonical_body!(
     PairingRecoveryBootstrapEnvelopeMetadata,
     "pairing-recovery-bootstrap-envelope-metadata-v1",
     PAIRING_RECOVERY_BOOTSTRAP_METADATA_BYTES,
     PairingRecoveryBootstrapEnvelopeMetadata::validate_shape
 );
-canonical!(
+canonical_body!(
     PairingRecoveryBootstrapUnsigned,
     "pairing-recovery-bootstrap-unsigned-v1",
     PAIRING_RECOVERY_BOOTSTRAP_UNSIGNED_BYTES,
     PairingRecoveryBootstrapUnsigned::validate_shape
 );
-canonical!(
+canonical_body!(
     PairingRecoveryBootstrap,
     "pairing-recovery-bootstrap-v1",
     PAIRING_RECOVERY_BOOTSTRAP_BYTES,
     PairingRecoveryBootstrap::validate_shape
 );
-canonical!(
+canonical_body!(
     PairingRecoveryInstalledUnsigned,
     "pairing-recovery-installed-unsigned-v1",
     PAIRING_RECOVERY_INSTALLED_UNSIGNED_BYTES,
     PairingRecoveryInstalledUnsigned::validate_shape
 );
-canonical!(
+canonical_body!(
     PairingRecoveryInstalled,
     "pairing-recovery-installed-v1",
     PAIRING_RECOVERY_INSTALLED_BYTES,

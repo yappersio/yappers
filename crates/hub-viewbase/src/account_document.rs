@@ -81,7 +81,7 @@ impl AccountDocumentDescriptor {
 
     pub fn validate(&self) -> Result<(), DocumentError> {
         encode_canonical_body(&self.body).map_err(|_| DocumentError::InvalidDescriptor)?;
-        if self.body.version != WireVersion::new() || self.body.generation == 0 {
+        if self.body.generation == 0 {
             return Err(DocumentError::InvalidDescriptor);
         }
         if self.body.document_kind == DocumentKind::ACCOUNT_CORE && self.body.partition != 0 {

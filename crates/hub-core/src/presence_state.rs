@@ -184,9 +184,6 @@ impl PresenceStateUnsigned {
         self.ext.mirror.is_some()
     }
     pub fn validate_shape(&self) -> Result<(), PresenceStateShapeError> {
-        if self.version.code() != WireVersion::new().code() {
-            return Err(PresenceStateShapeError::VersionMismatch);
-        }
         if all_zero(self.room_id.as_bytes()) {
             return Err(PresenceStateShapeError::ZeroRoomId);
         }
@@ -308,9 +305,6 @@ pub struct SignedPresenceState {
 
 impl SignedPresenceState {
     pub fn validate_shape(&self) -> Result<(), PresenceStateShapeError> {
-        if self.version.code() != WireVersion::new().code() {
-            return Err(PresenceStateShapeError::VersionMismatch);
-        }
         self.unsigned.validate_shape()?;
         if all_zero(self.device_signature.as_bytes()) {
             return Err(PresenceStateShapeError::ZeroSignature);

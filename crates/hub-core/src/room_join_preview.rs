@@ -17,7 +17,8 @@
 //! it is what the dialed device says, for display before a join, which
 //! checks everything on its own.
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use crate::wire::closed_u16_registry;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     codec::{CanonicalBody, CanonicalShapeError, WireBody, private},
@@ -63,50 +64,26 @@ impl RoomJoinPreviewRequest {
     }
 }
 
-/// A preview's closed answer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct RoomJoinPreviewStatus(u16);
-
-impl RoomJoinPreviewStatus {
-    /// The link can join: the response carries the preview.
-    pub const OPEN: Self = Self(1);
-    /// The invite expired.
-    pub const EXPIRED: Self = Self(2);
-    /// The invite was cancelled, or no longer lets its target join; or, for
-    /// a join link, the Space's policy accepts no requests, or the device's
-    /// account is no member any more.
-    pub const REVOKED: Self = Self(3);
-    /// The device holds no such Space, or no such invite in it.
-    pub const UNKNOWN: Self = Self(4);
-    /// The device answers no more previews to this asker for a while.
-    pub const BUSY: Self = Self(5);
-    /// The invite's target joined through it already.
-    pub const ACCEPTED: Self = Self(6);
-
-    #[must_use]
-    pub const fn code(self) -> u16 {
-        self.0
+closed_u16_registry!(
+    /// A preview's closed answer.
+    RoomJoinPreviewStatus {
+        /// The link can join: the response carries the preview.
+        OPEN = 1,
+        /// The invite expired.
+        EXPIRED = 2,
+        /// The invite was cancelled, or no longer lets its target join; or, for
+        /// a join link, the Space's policy accepts no requests, or the device's
+        /// account is no member any more.
+        REVOKED = 3,
+        /// The device holds no such Space, or no such invite in it.
+        UNKNOWN = 4,
+        /// The device answers no more previews to this asker for a while.
+        BUSY = 5,
+        /// The invite's target joined through it already.
+        ACCEPTED = 6,
     }
-
-    pub const fn from_code(code: u16) -> Result<Self, RoomJoinPreviewShapeError> {
-        match code {
-            1..=6 => Ok(Self(code)),
-            _ => Err(RoomJoinPreviewShapeError::UnknownStatus),
-        }
-    }
-}
-
-impl Serialize for RoomJoinPreviewStatus {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_u16(self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for RoomJoinPreviewStatus {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Self::from_code(u16::deserialize(deserializer)?).map_err(de::Error::custom)
-    }
-}
+    error: RoomJoinPreviewShapeError = |_| RoomJoinPreviewShapeError::UnknownStatus
+);
 
 /// What an open link joins, as the answering device sees it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

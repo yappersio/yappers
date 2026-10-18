@@ -109,9 +109,7 @@ impl SealedOutboxPayload {
     }
 
     fn validate(&self) -> Result<(), OutboxPayloadError> {
-        if self.version != WireVersion::new()
-            || !(16..=PAYLOAD_CIPHERTEXT_BYTES).contains(&self.ciphertext.len())
-        {
+        if !(16..=PAYLOAD_CIPHERTEXT_BYTES).contains(&self.ciphertext.len()) {
             return Err(OutboxPayloadError::InvalidEncoding);
         }
         Ok(())

@@ -3,12 +3,12 @@
 //! Shape validation and an identifier do not grant access or prove a frontier.
 //! Production cutover requires scoped authority and complete proof validation.
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use crate::codec::canonical_body;
+use crate::wire::closed_u16_registry;
+use serde::{Deserialize, Serialize};
 
 use crate::{
-    codec::{
-        CanonicalBody, CanonicalShapeError, CanonicalWireError, encode_canonical_body, private,
-    },
+    codec::{CanonicalWireError, encode_canonical_body},
     domains::IdentifierDomain,
     ids::{
         AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId, RoomScopeGenerationId,
@@ -20,40 +20,16 @@ use crate::{
     wire::WireVersion,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct RoomScopeKind(u16);
-
-impl RoomScopeKind {
-    pub const SPACE_GOVERNANCE: Self = Self(1);
-    pub const CHANNEL_AUTHORITY: Self = Self(2);
-    pub const ADMIN_CONTROL: Self = Self(3);
-    pub const ACCOUNT_CATALOG: Self = Self(4);
-    pub const WRITER_LANE: Self = Self(5);
-
-    #[must_use]
-    pub const fn code(self) -> u16 {
-        self.0
+closed_u16_registry!(
+    RoomScopeKind {
+        SPACE_GOVERNANCE = 1,
+        CHANNEL_AUTHORITY = 2,
+        ADMIN_CONTROL = 3,
+        ACCOUNT_CATALOG = 4,
+        WRITER_LANE = 5,
     }
-
-    pub const fn from_code(code: u16) -> Result<Self, RoomScopeShapeError> {
-        match code {
-            1..=5 => Ok(Self(code)),
-            _ => Err(RoomScopeShapeError::UnknownKind),
-        }
-    }
-}
-
-impl Serialize for RoomScopeKind {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_u16(self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for RoomScopeKind {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Self::from_code(u16::deserialize(deserializer)?).map_err(de::Error::custom)
-    }
-}
+    error: RoomScopeShapeError = |_| RoomScopeShapeError::UnknownKind
+);
 
 /// Account means catalog recipient for ACCOUNT_CATALOG, writer for WRITER_LANE.
 /// A writer scope binds its writer's membership incarnation, the operation that
@@ -145,34 +121,23 @@ impl RoomScopedWriterLaneIdBody {
     }
 }
 
-macro_rules! scope_body {
-    ($body:ty, $name:literal, $limit:ident) => {
-        impl private::Sealed for $body {}
-        impl CanonicalBody for $body {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $limit;
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                <$body>::validate_shape(self)
-                    .map_err(|_| CanonicalShapeError::new("room scope body is invalid"))
-            }
-        }
-    };
-}
-
-scope_body!(
+canonical_body!(
     RoomScopeIdBody,
     "room-scope-id-body-v1",
-    ROOM_SCOPE_BODY_BYTES
+    ROOM_SCOPE_BODY_BYTES,
+    RoomScopeIdBody::validate_shape
 );
-scope_body!(
+canonical_body!(
     RoomScopeGenerationIdBody,
     "room-scope-generation-id-body-v1",
-    ROOM_SCOPE_GENERATION_BODY_BYTES
+    ROOM_SCOPE_GENERATION_BODY_BYTES,
+    RoomScopeGenerationIdBody::validate_shape
 );
-scope_body!(
+canonical_body!(
     RoomScopedWriterLaneIdBody,
     "room-scoped-writer-lane-id-body-v1",
-    ROOM_SCOPED_WRITER_LANE_BODY_BYTES
+    ROOM_SCOPED_WRITER_LANE_BODY_BYTES,
+    RoomScopedWriterLaneIdBody::validate_shape
 );
 
 pub fn derive_room_scope_id(body: &RoomScopeIdBody) -> Result<RoomScopeId, CanonicalWireError> {

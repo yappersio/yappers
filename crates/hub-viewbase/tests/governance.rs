@@ -16,7 +16,7 @@ mod manifest_catalog;
 use error::{
     GovernanceBufferReason, GovernanceReduceError, GovernanceRejectionReason, ManifestError,
 };
-use governance::{GovernanceLimits, reduce_governance, reduce_governance_with_limits};
+use governance::reduce_governance;
 
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -43,59 +43,6 @@ fn code_three_revoke_preserves_lane_map_commitment() {
     assert_eq!(generation.freezes.len(), 1);
     assert_eq!(generation.freezes[0].relationship_lane_map_root, root);
     assert_eq!(generation.freezes[0].room_lane_map_root, Some(room_root));
-}
-
-#[test]
-fn full_governance_reducer_enforces_injected_count_and_ancestry_limits() {
-    let fixture = Fixture::new();
-    let authorization = fixture.authorize(&fixture.device_a, fixture.mailbox, refs([]), 0, 10);
-    let exact = GovernanceLimits {
-        max_operations: 1,
-        max_ancestry_steps: 1,
-    };
-
-    assert!(
-        reduce_governance_with_limits(
-            fixture.account(),
-            std::slice::from_ref(&authorization),
-            exact,
-        )
-        .is_ok()
-    );
-    assert_eq!(
-        reduce_governance_with_limits(
-            fixture.account(),
-            &[authorization.clone(), authorization.clone()],
-            exact,
-        ),
-        Err(GovernanceReduceError::InputLimit {
-            actual: 2,
-            limit: 1,
-        })
-    );
-    assert_eq!(
-        reduce_governance_with_limits(
-            fixture.account(),
-            std::slice::from_ref(&authorization),
-            GovernanceLimits {
-                max_ancestry_steps: 0,
-                ..exact
-            },
-        ),
-        Err(GovernanceReduceError::AncestryWorkLimit { limit: 0 })
-    );
-
-    assert_eq!(
-        reduce_governance(fixture.account(), std::slice::from_ref(&authorization)),
-        reduce_governance_with_limits(
-            fixture.account(),
-            std::slice::from_ref(&authorization),
-            GovernanceLimits {
-                max_operations: governance::MAX_GOVERNANCE_OPERATIONS,
-                max_ancestry_steps: governance::MAX_ANCESTRY_STEPS,
-            },
-        )
-    );
 }
 
 #[test]

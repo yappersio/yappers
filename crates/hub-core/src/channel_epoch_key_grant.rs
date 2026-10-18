@@ -17,11 +17,11 @@
 //! the group's and the device's fields plus the grantor: the operation's
 //! author, or the announcement's.
 
+use crate::codec::canonical_body;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::BoundedVec,
-    codec::{CanonicalBody, CanonicalShapeError, private},
     ids::{AccountId, ChannelKeyEpochId, DeviceId, EncryptionKeyId, ManifestId, RoomOperationId},
     limits::{COMPACT_KEY_GRANT_AAD_BYTES, KEY_GRANT_DEVICES_PER_ACCOUNT},
     wire::{ContentKeyCiphertext, HpkeEncapsulation, WireVersion},
@@ -72,8 +72,7 @@ impl CompactKeyGrantAad {
             self.target_encryption_key_id.as_bytes(),
             self.recipient_membership_operation_id.as_bytes(),
         ];
-        if self.version != WireVersion::new()
-            || selectors.iter().any(|value| **value == [0; 32])
+        if selectors.iter().any(|value| **value == [0; 32])
             || self.grantor_device_generation == 0
             || self.target_device_generation == 0
         {
@@ -177,23 +176,11 @@ impl CompactKeyGrantGroup {
     }
 }
 
-macro_rules! canonical {
-    ($ty:ty, $name:literal, $limit:expr) => {
-        impl private::Sealed for $ty {}
-        impl CanonicalBody for $ty {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $limit;
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                self.validate_shape()
-                    .map_err(|_| CanonicalShapeError::new("invalid channel epoch key grant"))
-            }
-        }
-    };
-}
-canonical!(
+canonical_body!(
     CompactKeyGrantAad,
     "compact-key-grant-aad-v1",
-    COMPACT_KEY_GRANT_AAD_BYTES
+    COMPACT_KEY_GRANT_AAD_BYTES,
+    CompactKeyGrantAad::validate_shape
 );
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

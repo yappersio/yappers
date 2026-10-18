@@ -88,9 +88,6 @@ pub struct TypingSignalUnsigned {
 
 impl TypingSignalUnsigned {
     pub fn validate_shape(&self) -> Result<(), TypingSignalShapeError> {
-        if self.version.code() != WireVersion::new().code() {
-            return Err(TypingSignalShapeError::VersionMismatch);
-        }
         if all_zero(self.room_id.as_bytes()) {
             return Err(TypingSignalShapeError::ZeroRoomId);
         }
@@ -146,9 +143,6 @@ pub struct SignedTypingSignal {
 
 impl SignedTypingSignal {
     pub fn validate_shape(&self) -> Result<(), TypingSignalShapeError> {
-        if self.version.code() != WireVersion::new().code() {
-            return Err(TypingSignalShapeError::VersionMismatch);
-        }
         self.unsigned.validate_shape()?;
         if all_zero(self.device_signature.as_bytes()) {
             return Err(TypingSignalShapeError::ZeroSignature);

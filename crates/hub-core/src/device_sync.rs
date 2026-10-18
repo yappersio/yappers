@@ -1,10 +1,10 @@
+use crate::codec::canonical_body;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::{BoundedBytes, BoundedString, BoundedVec, LimitError},
     codec::{
-        CanonicalBody, CanonicalShapeError, CanonicalWireError, WireBody, decode_canonical_body,
-        encode_canonical_body, private,
+        CanonicalBody, CanonicalWireError, WireBody, decode_canonical_body, encode_canonical_body,
     },
     document::SyncDocumentDescriptor,
     governance::{ScopeIdBody, derive_scope_id},
@@ -263,51 +263,37 @@ impl DeviceSyncBody {
     }
 }
 
-macro_rules! canonical {
-    ($type:ty, $name:literal, $max:expr, $validator:expr) => {
-        impl private::Sealed for $type {}
-        impl CanonicalBody for $type {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $max;
-
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                ($validator)(self).map_err(|_| CanonicalShapeError::new(concat!("invalid ", $name)))
-            }
-        }
-    };
-}
-
-canonical!(
+canonical_body!(
     SyncOpen,
     "sync-open-v1",
     CONTROL_PAYLOAD_BYTES,
     SyncOpen::validate_shape
 );
-canonical!(
+canonical_body!(
     AutomergeSyncMessage,
     "automerge-sync-message-v1",
     DEVICE_SYNC_RECORD_PAYLOAD_BYTES,
     |_| Ok::<(), DeviceSyncShapeError>(())
 );
-canonical!(
+canonical_body!(
     SyncSessionClose,
     "sync-session-close-v1",
     DEVICE_SYNC_RECORD_PAYLOAD_BYTES,
     |_| Ok::<(), DeviceSyncShapeError>(())
 );
-canonical!(
+canonical_body!(
     SyncSessionError,
     "sync-session-error-v1",
     DEVICE_SYNC_RECORD_PAYLOAD_BYTES,
     |_| Ok::<(), DeviceSyncShapeError>(())
 );
-canonical!(
+canonical_body!(
     DeviceSyncRecord,
     "device-sync-record-v1",
     CONTROL_PAYLOAD_BYTES,
     DeviceSyncRecord::validate_shape
 );
-canonical!(
+canonical_body!(
     DeviceSyncBody,
     "device-sync-body-v1",
     DEVICE_SYNC_CONTROL_BODY_BYTES,

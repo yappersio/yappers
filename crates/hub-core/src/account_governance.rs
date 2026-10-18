@@ -1,12 +1,13 @@
 //! Signed, bounded same-account governance ancestor paging for pairing bootstrap.
 
+use crate::codec::canonical_body;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::BoundedVec,
-    codec::{CanonicalBody, CanonicalShapeError, encode_canonical_body, private},
+    codec::encode_canonical_body,
     governance::GovernanceEnvelope,
     ids::{
         AccountGovernanceClosureId, AccountGovernanceEnvelopeDigest,
@@ -630,51 +631,37 @@ fn validate_envelopes(
     Ok(())
 }
 
-macro_rules! canonical {
-    ($type:ty, $name:literal, $max:expr, $validator:expr) => {
-        impl private::Sealed for $type {}
-        impl CanonicalBody for $type {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $max;
-
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                ($validator)(self).map_err(|_| CanonicalShapeError::new(concat!("invalid ", $name)))
-            }
-        }
-    };
-}
-
-canonical!(
+canonical_body!(
     AccountGovernanceRequestUnsigned,
     "account-governance-request-unsigned-v1",
     64 * 1024,
     AccountGovernanceRequestUnsigned::validate_shape
 );
-canonical!(
+canonical_body!(
     AccountGovernanceRequest,
     "account-governance-request-v1",
     64 * 1024,
     AccountGovernanceRequest::validate_shape
 );
-canonical!(
+canonical_body!(
     AccountGovernanceEvidenceSetBody,
     "account-governance-evidence-set-v1",
     MAX_ACCOUNT_GOVERNANCE_COMPACT_EVIDENCE_BODY_BYTES,
     AccountGovernanceEvidenceSetBody::validate_shape
 );
-canonical!(
+canonical_body!(
     AccountGovernanceClosureBody,
     "account-governance-closure-body-v1",
     64 * 1024,
     AccountGovernanceClosureBody::validate_shape
 );
-canonical!(
+canonical_body!(
     AccountGovernancePageUnsigned,
     "account-governance-page-unsigned-v1",
     MAX_ACCOUNT_GOVERNANCE_SELECTED_BODY_BYTES,
     AccountGovernancePageUnsigned::validate_shape
 );
-canonical!(
+canonical_body!(
     AccountGovernancePage,
     "account-governance-page-v1",
     MAX_ACCOUNT_GOVERNANCE_SELECTED_BODY_BYTES,

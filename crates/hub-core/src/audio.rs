@@ -1,5 +1,6 @@
 //! Canonical durable controls for live-audio sessions.
 
+use crate::codec::canonical_body;
 use serde::{Deserialize, Serialize};
 
 pub use crate::wire::{
@@ -8,7 +9,6 @@ pub use crate::wire::{
 };
 
 use crate::{
-    codec::{CanonicalBody, CanonicalShapeError, private},
     ids::{AccountId, AudioSessionId, CapabilityId, DeviceId, ManifestId, PacketId, RoomId},
     limits::{
         AUDIO_CHANNELS, AUDIO_CONTROL_BODY_BYTES, AUDIO_CONTROL_TTL_MS, AUDIO_FRAME_DURATION_MS,
@@ -272,26 +272,30 @@ fn is_zero(bytes: &[u8]) -> bool {
     bytes.iter().all(|byte| *byte == 0)
 }
 
-macro_rules! canonical_control {
-    ($type:ty, $name:literal, $validator:expr) => {
-        impl private::Sealed for $type {}
-
-        impl CanonicalBody for $type {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = AUDIO_CONTROL_BODY_BYTES;
-
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                ($validator)(*self)
-                    .map_err(|_| CanonicalShapeError::new(concat!("invalid ", $name)))
-            }
-        }
-    };
-}
-
-canonical_control!(AudioOffer, "audio-offer-v1", AudioOffer::validate_shape);
-canonical_control!(AudioAccept, "audio-accept-v1", AudioAccept::validate_shape);
-canonical_control!(AudioReject, "audio-reject-v1", AudioReject::validate_shape);
-canonical_control!(AudioStop, "audio-stop-v1", AudioStop::validate_shape);
+canonical_body!(
+    AudioOffer,
+    "audio-offer-v1",
+    AUDIO_CONTROL_BODY_BYTES,
+    |value: &AudioOffer| (AudioOffer::validate_shape)(*value)
+);
+canonical_body!(
+    AudioAccept,
+    "audio-accept-v1",
+    AUDIO_CONTROL_BODY_BYTES,
+    |value: &AudioAccept| (AudioAccept::validate_shape)(*value)
+);
+canonical_body!(
+    AudioReject,
+    "audio-reject-v1",
+    AUDIO_CONTROL_BODY_BYTES,
+    |value: &AudioReject| (AudioReject::validate_shape)(*value)
+);
+canonical_body!(
+    AudioStop,
+    "audio-stop-v1",
+    AUDIO_CONTROL_BODY_BYTES,
+    |value: &AudioStop| (AudioStop::validate_shape)(*value)
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum AudioControlShapeError {
