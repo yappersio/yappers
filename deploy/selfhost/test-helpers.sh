@@ -260,4 +260,403 @@ contains "$(time_service_unit)" 'StandardError=journal'
     if grep -qx 'resync' "$calls"; then printf 'Resync ran after config activation failure\n' >&2; exit 1; fi
 )
 
+# install.sh helpers the relay node shares: the DNS hint, per-port owners, backups.
+contains "$(dns_records_to_add n.example.org 192.0.2.7 $'2001:db8::7\n2001:db8::8')" \
+    'n.example.org  AAAA  2001:db8::7'
+if contains "$(dns_records_to_add n.example.org 192.0.2.7 '')" AAAA; then exit 1; fi
+(
+    port_owners() { [[ $2 == 8443 || $2 == 80 ]] && printf 'nginx 42\n'; return 0; }
+    process_unit() { printf 'nginx.service\n'; }
+    check_ports tcp:8443:nginx.service tcp:443
+    output=$( (check_ports tcp:80:iroh-relay.service) 2>&1) && exit 1
+    contains "$output" '80/tcp: nginx (pid 42, unit nginx.service)'
+)
+(
+    WORK_DIR="$TEST_DIR/backup"
+    mkdir -p "$WORK_DIR"
+    chown() { :; }
+    install() {
+        local args=()
+        while (($#)); do
+            case $1 in -o | -g) shift 2 ;; *) args+=("$1"); shift ;; esac
+        done
+        command install "${args[@]}"
+    }
+    BACKUP_STAMP=S1
+    printf 'one\n' | write_file "$WORK_DIR/f" 0644 root root
+    [[ ! -e $WORK_DIR/f.bak-S1 ]]
+    if printf 'one\n' | write_file "$WORK_DIR/f" 0644 root root; then exit 1; fi
+    [[ ! -e $WORK_DIR/f.bak-S1 ]]
+    printf 'two\n' | write_file "$WORK_DIR/f" 0644 root root
+    assert_eq "$(cat "$WORK_DIR/f.bak-S1")" one
+    assert_eq "$(cat "$WORK_DIR/f")" two
+)
+
+# The relay node (relay-node.sh) as a library: configs, options, binaries, health, CLI.
+(
+    YAPPERS_NODE_LIBRARY=1 source "$HERE/relay-node.sh"
+    WORK_DIR="$TEST_DIR/node"
+    mkdir -p "$WORK_DIR"
+    # Without root: no owners.
+    chown() { :; }
+    install() {
+        local args=()
+        while (($#)); do
+            case $1 in -o | -g) shift 2 ;; *) args+=("$1"); shift ;; esac
+        done
+        command install "${args[@]}"
+    }
+
+    valid_node_name us-1.relay.yappers.io
+    valid_node_name eu-12.relay.yappers.io
+    valid_node_name relay1.yappers.io
+    valid_node_name relay.example.org
+    for name in us.relay.yappers.io us-0.relay.yappers.io foo.yappers.io us-1.yappers.io 'bad/name'; do
+        if valid_node_name "$name"; then printf 'accepted %s\n' "$name" >&2; exit 1; fi
+    done
+    version_at_least 1.26.0 1.25.1
+    version_at_least 1.25.1 1.25.1
+    if version_at_least 1.22.1 1.25.1; then exit 1; fi
+    valid_binaries release
+    valid_binaries build:7e1a8ef0a
+    valid_binaries build:/root/hub-src.tar.gz
+    valid_binaries dir:/root/yappers-bin
+    if valid_binaries build:; then exit 1; fi
+    if valid_binaries dir:; then exit 1; fi
+    if valid_binaries nightly; then exit 1; fi
+
+    relay=$(node_relay_config us-1.relay.yappers.io)
+    contains "$relay" 'hostname = "us-1.relay.yappers.io"'
+    contains "$relay" 'quic_bind_addr = "[::]:7842"'
+    contains "$relay" 'manual_cert_path = "/etc/iroh-relay/certs/default.crt"'
+    contains "$relay" 'enable_quic_addr_discovery = true'
+    pkarr=$(node_pkarr_config us-1.relay.yappers.io 203.0.113.9)
+    contains "$pkarr" 'pkarr_put_rate_limit = "disabled"'
+    contains "$pkarr" $'[http]\nport = 8444\nbind_addr = "127.0.0.1"'
+    contains "$pkarr" 'rr_a = "203.0.113.9"'
+    contains "$pkarr" 'origins = ["us-1.relay.yappers.io.", "."]'
+    contains "$pkarr" 'bind_addr = "127.0.0.1:9091"'
+    limits=$(node_nginx_limits)
+    contains "$limits" 'zone=yappers_pkarr_put:10m rate=1r/s;'
+    contains "$limits" 'zone=yappers_pkarr_get:10m rate=10r/s;'
+    site=$(node_nginx_site us-1.relay.yappers.io 'us-1.relay.yappers.io relay2.yappers.io' 1.26.3)
+    contains "$site" '    listen 8443 ssl;'
+    contains "$site" '    http2 on;'
+    contains "$site" 'server_name us-1.relay.yappers.io relay2.yappers.io;'
+    contains "$site" 'ssl_certificate /etc/letsencrypt/live/us-1.relay.yappers.io/fullchain.pem;'
+    contains "$site" 'limit_req zone=yappers_pkarr_put burst=60 nodelay;'
+    contains "$site" 'limit_req zone=yappers_pkarr_get burst=100 nodelay;'
+    contains "$site" 'proxy_pass http://127.0.0.1:8444;'
+    contains "$site" 'proxy_set_header X-Forwarded-For $remote_addr;'
+    old=$(node_nginx_site n.example.org n.example.org 1.22.1)
+    contains "$old" '    listen [::]:8443 ssl http2;'
+    if contains "$old" 'http2 on'; then exit 1; fi
+    contains "$(node_hook pre n.example.org)" 'systemctl stop iroh-relay.service || true'
+    contains "$(node_hook post n.example.org)" 'systemctl start iroh-relay.service || true'
+    contains "$(node_hook deploy-relay n.example.org)" \
+        'install -m 640 -o iroh-relay -g iroh-relay /etc/letsencrypt/live/n.example.org/privkey.pem /etc/iroh-relay/certs/default.key'
+    contains "$(node_hook deploy-nginx n.example.org)" 'systemctl reload nginx'
+    contains "$(node_relay_unit)" 'AmbientCapabilities=CAP_NET_BIND_SERVICE'
+    contains "$(node_pkarr_unit)" 'ReadWritePaths=/var/lib/iroh-dns-server'
+    contains "$(node_mailbox_dropin n.example.org)" \
+        '--bind-port 7843 --config /etc/hub-mailbox/policy.toml --relay-url https://n.example.org'
+
+    WITH_MAILBOX=0
+    specs=$(node_port_specs)
+    contains "$specs" 'tcp:8443:nginx.service'
+    contains "$specs" 'tcp:8444:iroh-dns-server.service'
+    if contains "$specs" 7843; then exit 1; fi
+    WITH_MAILBOX=1
+    contains "$(node_port_specs)" 'udp:7843:hub-mailbox.service'
+
+    # Options: the saved state, then this run's options; names checked.
+    NODE_STATE="$TEST_DIR/relay-node.conf"
+    printf 'DOMAIN=us-1.relay.yappers.io\nWITH_MAILBOX=1\nBINARIES=build:abc\n' >"$NODE_STATE"
+    (
+        OPT_ALIASES=" B.example.org a.example.org a.example.org"
+        OPT_BUDGET=8G
+        node_merge_options
+        assert_eq "$DOMAIN $WITH_MAILBOX $BINARIES $WITH_PKARR" 'us-1.relay.yappers.io 1 build:abc 1'
+        assert_eq "$ALIASES" 'a.example.org b.example.org'
+        assert_eq "$MAILBOX_BUDGET" 8589934592
+        NODE_STATE="$TEST_DIR/saved.conf"
+        node_save_state
+        contains "$(cat "$NODE_STATE")" 'ALIASES=a.example.org b.example.org'
+        contains "$(cat "$NODE_STATE")" 'BINARIES=build:abc'
+    )
+    output=$( (OPT_DOMAIN=us.relay.yappers.io node_merge_options) 2>&1) && exit 1
+    contains "$output" "'us.relay.yappers.io' is no node name"
+    output=$( (OPT_BINARIES=nightly node_merge_options) 2>&1) && exit 1
+    contains "$output" '--binaries takes release'
+    output=$( (NODE_STATE="$TEST_DIR/missing.conf" node_merge_options) 2>&1) && exit 1
+    contains "$output" '--domain is needed on the first run'
+
+    # Source: a tarball with or without a top folder; the lock's relay version.
+    tree="$TEST_DIR/tree/yappers-abc"
+    mkdir -p "$tree/apps/hub-mailbox" "$tree/deploy/hub-mailbox"
+    printf '[[package]]\nname = "iroh"\nversion = "9.9.9"\n\n[[package]]\nname = "iroh-relay"\nversion = "1.3.0"\n' \
+        >"$tree/Cargo.lock"
+    printf '[toolchain]\nchannel = "1.91.0"\n' >"$tree/rust-toolchain.toml"
+    : >"$tree/apps/hub-mailbox/Cargo.toml"
+    cp "$HERE/../hub-mailbox/config.example.toml" "$tree/deploy/hub-mailbox/"
+    assert_eq "$(lock_version "$tree/Cargo.lock" iroh-relay)" 1.3.0
+    assert_eq "$(lock_version "$tree/Cargo.lock" iroh)" 9.9.9
+    assert_eq "$(source_toolchain "$tree")" 1.91.0
+    assert_eq "$(source_toolchain "$TEST_DIR")" "$RUST_TOOLCHAIN_FALLBACK"
+    BUILD_ROOT="$TEST_DIR/build"
+    tar -czf "$TEST_DIR/nested.tar.gz" -C "$TEST_DIR/tree" yappers-abc
+    tar -czf "$TEST_DIR/flat.tar.gz" -C "$tree" .
+    assert_eq "$(fetch_source "$TEST_DIR/nested.tar.gz")" "$BUILD_ROOT/src/yappers-abc"
+    mkdir -p "$BUILD_ROOT/src/target" && : >"$BUILD_ROOT/src/target/kept"
+    assert_eq "$(fetch_source "$TEST_DIR/flat.tar.gz")" "$BUILD_ROOT/src"
+    [[ -e $BUILD_ROOT/src/target/kept && ! -e $BUILD_ROOT/src/yappers-abc ]]
+    output=$( (fetch_source "$TEST_DIR/relay-node.conf") 2>&1) && exit 1
+    contains "$output" 'holds no Yappers source tree'
+
+    # A build stages the three binaries the way the release workflow builds them.
+    (
+        STAGE_DIR="$TEST_DIR/stage"
+        mkdir -p "$STAGE_DIR"
+        BINARIES="build:$TEST_DIR/flat.tar.gz"
+        ensure_rust() { printf '%s\n' "$1" >"$TEST_DIR/toolchain"; }
+        strip() { :; }
+        say() { :; }
+        cargo() {
+            printf '%s\n' "$*" >>"$TEST_DIR/cargo-calls"
+            if [[ $2 == install ]]; then
+                mkdir -p "$5/bin"
+                printf '#!/bin/sh\n' >"$5/bin/$8"
+            else
+                mkdir -p "$CARGO_TARGET_DIR/release"
+                printf '#!/bin/sh\n' >"$CARGO_TARGET_DIR/release/hub-mailbox"
+            fi
+        }
+        WITH_MAILBOX=1
+        build_binaries
+        assert_eq "$(cat "$TEST_DIR/toolchain")" 1.91.0
+        assert_eq "$(ls "$STAGE_DIR" | xargs)" 'hub-mailbox iroh-dns-server iroh-relay'
+        calls=$(cat "$TEST_DIR/cargo-calls")
+        contains "$calls" \
+            "+1.91.0 install --locked --root $BUILD_ROOT/iroh-servers-1.3.0 --version =1.3.0 iroh-relay --features server"
+        contains "$calls" '--version =1.3.0 iroh-dns-server'
+        contains "$calls" 'build --release --locked -p hub-mailbox'
+        assert_eq "$POLICY_EXAMPLE" "$BUILD_ROOT/src/deploy/hub-mailbox/config.example.toml"
+        sed -i 's/^version = "1.3.0"/version = "1.4.0"/' "$tree/Cargo.lock"
+        tar -czf "$TEST_DIR/flat.tar.gz" -C "$tree" .
+        output=$( (build_binaries) 2>&1) && exit 1
+        contains "$output" 'pins iroh-relay 1.4.0, not 1.3.0'
+    )
+
+    # Binaries: the replaced one stays as .prev-STAMP; an unchanged one changes nothing.
+    (
+        STAGE_DIR="$TEST_DIR/stage2" BIN_DIR="$TEST_DIR/bin" STAMP=S2 ARCH=x86_64
+        mkdir -p "$STAGE_DIR" "$BIN_DIR"
+        note() { :; }
+        # Shell stand-ins are no ELF files: the architecture check is tested on its own below.
+        elf_arch() { printf 'x86_64\n'; }
+        printf '#!/bin/sh\necho v1\n' >"$STAGE_DIR/iroh-relay"
+        chmod +x "$STAGE_DIR/iroh-relay"
+        CHANGED_UNITS=()
+        install_binary iroh-relay iroh-relay.service
+        assert_eq "${CHANGED_UNITS[*]}" iroh-relay.service
+        [[ ! -e $BIN_DIR/iroh-relay.prev-S2 ]]
+        CHANGED_UNITS=()
+        install_binary iroh-relay iroh-relay.service
+        assert_eq "${#CHANGED_UNITS[@]}" 0
+        printf '#!/bin/sh\necho v2\n' >"$STAGE_DIR/iroh-relay"
+        install_binary iroh-relay iroh-relay.service
+        assert_eq "$("$BIN_DIR/iroh-relay.prev-S2")" v1
+        assert_eq "$("$BIN_DIR/iroh-relay")" v2
+        printf '#!/bin/sh\nexit 1\n' >"$STAGE_DIR/iroh-relay"
+        output=$( (install_binary iroh-relay iroh-relay.service) 2>&1) && exit 1
+        contains "$output" 'does not run on this host'
+        assert_eq "$("$BIN_DIR/iroh-relay")" v2
+    )
+
+    # A new policy takes the example with the node's budgets; an existing one is kept.
+    (
+        MAILBOX_POLICY="$TEST_DIR/policy.toml" UNIT_DIR="$TEST_DIR/units"
+        MAILBOX_DROPIN="$UNIT_DIR/hub-mailbox.service.d/policy.conf"
+        POLICY_EXAMPLE="$HERE/../hub-mailbox/config.example.toml"
+        MAILBOX_BUDGET=$((16 * GIB)) DOMAIN=us-1.relay.yappers.io OPT_BUDGET="" CHANGED_UNITS=()
+        write_node_mailbox
+        contains "$(cat "$MAILBOX_POLICY")" 'store_budget_bytes = 17179869184'
+        contains "$(cat "$MAILBOX_POLICY")" 'resolver_budget_bytes = 4294967296'
+        contains "$(cat "$UNIT_DIR/hub-mailbox.service")" 'ReadWritePaths=/var/lib/hub-mailbox'
+        contains "$(cat "$MAILBOX_DROPIN")" '--relay-url https://us-1.relay.yappers.io'
+        contains "${CHANGED_UNITS[*]}" hub-mailbox.service
+        printf 'operator edit\n' >"$MAILBOX_POLICY"
+        CHANGED_UNITS=()
+        write_node_mailbox
+        assert_eq "$(cat "$MAILBOX_POLICY")" 'operator edit'
+        assert_eq "${#CHANGED_UNITS[@]}" 0
+    )
+
+    # The health check names each failure and counts them.
+    (
+        DOMAIN=us-1.relay.yappers.io WITH_MAILBOX=1
+        relay_healthy() { :; }
+        relay_captive_portal() { :; }
+        port_owners() { printf 'x 1\n'; }
+        timedatectl() { printf 'yes\n'; }
+        openssl() { :; }
+        mailbox_ready() { :; }
+        curl() {
+            case "$*" in
+                *"%{http_code}"*) printf '404' ;;
+                *metrics*) printf 'hub_mailbox_store_budget_bytes 1\n' ;;
+            esac
+        }
+        output=$(node_health)
+        contains "$output" 'ok    pkarr GET through nginx on 8443 (HTTP 404)'
+        contains "$output" 'ok    mailbox metrics'
+        if contains "$output" FAIL; then exit 1; fi
+        curl() { case "$*" in *"%{http_code}"*) printf '502' ;; *healthcheck*) return 7 ;; esac; }
+        timedatectl() { printf 'no\n'; }
+        status=0
+        output=$(node_health) || status=$?
+        assert_eq "$status" 4
+        contains "$output" 'FAIL  pkarr GET through nginx on 8443 (HTTP 502)'
+        contains "$output" 'FAIL  iroh-dns-server on 127.0.0.1:8444'
+        contains "$output" 'FAIL  clock NTP-synchronized (timedatectl)'
+        contains "$output" 'FAIL  mailbox metrics'
+    )
+
+    # Every VPS: binaries for another CPU are refused by name, before they run.
+    elf() { printf '\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00'"$1"'\x00' >"$2"; }
+    elf '\x3e' "$TEST_DIR/x86"
+    elf '\xb7' "$TEST_DIR/arm"
+    elf '\x28' "$TEST_DIR/arm32"
+    printf '#!/bin/sh\n' >"$TEST_DIR/script"
+    assert_eq "$(elf_arch "$TEST_DIR/x86")" x86_64
+    assert_eq "$(elf_arch "$TEST_DIR/arm")" aarch64
+    assert_eq "$(elf_arch "$TEST_DIR/arm32")" machine-40
+    assert_eq "$(elf_arch "$TEST_DIR/script")" not-elf
+    (
+        STAGE_DIR="$TEST_DIR/stage3" BIN_DIR="$TEST_DIR/bin3" ARCH=x86_64
+        mkdir -p "$STAGE_DIR" "$BIN_DIR"
+        cp "$TEST_DIR/arm" "$STAGE_DIR/iroh-relay"
+        output=$( (install_binary iroh-relay iroh-relay.service) 2>&1) && exit 1
+        contains "$output" 'iroh-relay is built for aarch64, but this host is x86_64'
+        [[ ! -e $BIN_DIR/iroh-relay ]]
+    )
+
+    # Memory: one cargo job per 2 GiB of memory with swap, and swap added up to 6 GiB when the
+    # disk has room (us-1: 3.8 GB RAM + 2 GB swap).
+    printf 'MemTotal: 3900000 kB\nSwapTotal: 2097148 kB\n' >"$TEST_DIR/meminfo"
+    assert_eq "$(memory_kib "$TEST_DIR/meminfo")" 5997148
+    assert_eq "$(build_jobs 5997148 8)" 2
+    assert_eq "$(build_jobs 1000000 8)" 1
+    assert_eq "$(build_jobs 33554432 4)" 4
+    assert_eq "$(swap_to_add_gib 5997148 $((40 * GIB)))" 1
+    assert_eq "$(swap_to_add_gib 2000000 $((40 * GIB)))" 5
+    assert_eq "$(swap_to_add_gib 2000000 $((3 * GIB)))" 0
+    assert_eq "$(swap_to_add_gib $((8 * 1024 * 1024)) $((40 * GIB)))" 0
+
+    # A plain `build` needs no Yappers source; with the mailbox it is refused.
+    (
+        STAGE_DIR="$TEST_DIR/stage-crates" BUILD_ROOT="$TEST_DIR/build-crates" BINARIES=build
+        WITH_MAILBOX=0 CARGO_BUILD_JOBS=""
+        mkdir -p "$STAGE_DIR"
+        ensure_rust() { printf '%s\n' "$1" >"$TEST_DIR/toolchain-crates"; }
+        memory_kib() { printf '5997148\n'; }
+        nproc() { printf '4\n'; }
+        strip() { :; }
+        say() { :; }
+        fetch_source() { printf 'no source wanted\n' >&2; exit 1; }
+        cargo() {
+            printf '%s|%s\n' "$CARGO_BUILD_JOBS" "$*" >>"$TEST_DIR/cargo-crates"
+            mkdir -p "$5/bin"
+            printf '#!/bin/sh\n' >"$5/bin/$8"
+        }
+        build_binaries
+        assert_eq "$(cat "$TEST_DIR/toolchain-crates")" "$RUST_TOOLCHAIN_FALLBACK"
+        assert_eq "$(ls "$STAGE_DIR" | xargs)" 'iroh-dns-server iroh-relay'
+        contains "$(cat "$TEST_DIR/cargo-crates")" "2|+$RUST_TOOLCHAIN_FALLBACK install --locked"
+    )
+    output=$( (OPT_BINARIES=build OPT_MAILBOX=1 node_merge_options) 2>&1) && exit 1
+    contains "$output" 'hub-mailbox comes from the Yappers source'
+    (OPT_BINARIES=build OPT_MAILBOX=0 node_merge_options)
+    valid_binaries build
+
+    # --harden: key-only SSH only when root has a key, checked by sshd first; a base
+    # firewall that drops by default but lets in SSH and the node.
+    printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample owner@laptop\n' >"$TEST_DIR/keys"
+    root_has_ssh_key "$TEST_DIR/keys"
+    printf '# ssh-ed25519 AAAA commented out\n\n' >"$TEST_DIR/nokeys"
+    if root_has_ssh_key "$TEST_DIR/nokeys"; then exit 1; fi
+    if root_has_ssh_key "$TEST_DIR/missing-keys"; then exit 1; fi
+    contains "$(harden_sshd_config)" 'PasswordAuthentication no'
+    contains "$(harden_sshd_config)" 'PermitRootLogin prohibit-password'
+    rules=$(base_firewall_rules 2222 1)
+    contains "$rules" 'type filter hook input priority filter; policy drop;'
+    contains "$rules" 'tcp dport 2222 ct state new update @ssh_v4 { ip saddr limit rate over 30/minute burst 30 packets } drop'
+    contains "$rules" 'tcp dport 2222 accept'
+    contains "$rules" 'tcp dport { 80, 443, 8443 } accept'
+    contains "$rules" 'udp dport { 7842, 7843 } accept'
+    contains "$(base_firewall_rules 22 0)" 'udp dport { 7842 } accept'
+    (
+        SSHD_DROPIN="$TEST_DIR/sshd/10-yappers-harden.conf"
+        WORK_DIR="$TEST_DIR/harden"
+        mkdir -p "$WORK_DIR"
+        root_has_ssh_key() { return 1; }
+        output=$(harden_ssh 2>&1)
+        contains "$output" 'root has no SSH key'
+        [[ ! -e $SSHD_DROPIN ]]
+        root_has_ssh_key() { :; }
+        sshd() { return 1; }
+        output=$( (harden_ssh) 2>&1) && exit 1
+        contains "$output" 'sshd refused the key-only settings'
+        [[ ! -e $SSHD_DROPIN ]]
+        sshd() { :; }
+        systemctl() { printf '%s\n' "$*" >>"$TEST_DIR/harden-systemctl"; }
+        note() { :; }
+        harden_ssh
+        contains "$(cat "$SSHD_DROPIN")" 'KbdInteractiveAuthentication no'
+        assert_eq "$(cat "$TEST_DIR/harden-systemctl")" 'reload ssh'
+    )
+
+    # yappers-server status on a node: the node's health, its units, no mailbox lines without it.
+    (
+        NODE=1 WITH_MAILBOX=0 DOMAIN=us-1.relay.yappers.io
+        node_health() { printf '  FAIL  relay\n'; return 1; }
+        systemctl() { [[ $1 == is-active ]] && printf 'active\n' || printf 'enabled\n'; }
+        timeout() { shift; "$@"; }
+        openssl() {
+            if [[ $1 == s_client ]]; then cat >/dev/null; else printf 'notAfter=Jan 1 00:00:00 2027 GMT\n'; fi
+        }
+        status=0
+        output=$(server_status) || status=$?
+        assert_eq "$status" 1
+        contains "$output" '  FAIL  relay'
+        contains "$output" 'nginx.service: active (enabled)'
+        contains "$output" 'iroh-dns-server.service: active (enabled)'
+        if contains "$output" 'health: ready'; then exit 1; fi
+        if contains "$output" 'Mailbox'; then exit 1; fi
+    )
+
+    # yappers-server on a node: node units, relay-node.sh re-run with options, no uninstall.
+    (
+        NODE=1 WITH_PKARR=1
+        journalctl() { printf '%s\n' "$*"; }
+        assert_eq "$(server_logs pkarr)" '-u iroh-dns-server.service -n 200 --no-pager'
+        assert_eq "$(server_logs)" \
+            '-u iroh-relay.service -u hub-mailbox.service -u iroh-dns-server.service -n 200 --no-pager'
+        LIB_DIR="$TEST_DIR/node-lib"
+        mkdir -p "$LIB_DIR"
+        printf 'printf "%%s\\n" "$*" >"%s/node-call"\n' "$TEST_DIR" >"$LIB_DIR/relay-node.sh"
+        server_install upgrade --binaries build:abc
+        assert_eq "$(cat "$TEST_DIR/node-call")" '--binaries build:abc'
+        NODE_STATE_FILE="$NODE_STATE"
+        server_require_root() { :; }
+        server_load() { NODE=1; }
+        server_main upgrade --with-mailbox
+        assert_eq "$(cat "$TEST_DIR/node-call")" '--with-mailbox'
+        output=$( (server_main uninstall) 2>&1) && exit 1
+        contains "$output" 'a relay node is removed by hand'
+        NODE_STATE_FILE="$TEST_DIR/none"
+        if server_main upgrade --with-mailbox >/dev/null 2>&1; then exit 1; fi
+    )
+)
+
 printf 'Self-host helper tests passed.\n'
