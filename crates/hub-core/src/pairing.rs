@@ -635,9 +635,19 @@ fn validate_routes(
     Ok(())
 }
 
+/// An `https` relay URL in canonical form, or an `http` one on a loopback host: a local
+/// relay as `hub_net::CustomRelays` takes it (a developer's `iroh-relay --dev`, the swarm's
+/// own relays). Relay traffic is end-to-end encrypted either way.
 fn canonical_relay_url(value: &str) -> bool {
     Url::parse(value).is_ok_and(|parsed| {
-        parsed.scheme() == "https"
+        let loopback = match parsed.host() {
+            Some(url::Host::Domain(name)) => name == "localhost",
+            Some(url::Host::Ipv4(address)) => address.is_loopback(),
+            Some(url::Host::Ipv6(address)) => address.is_loopback(),
+            None => false,
+        };
+        let scheme_allowed = parsed.scheme() == "https" || (parsed.scheme() == "http" && loopback);
+        scheme_allowed
             && parsed.host_str().is_some()
             && parsed.username().is_empty()
             && parsed.password().is_none()
@@ -854,5 +864,22 @@ impl CanonicalBody for PairingAuthorizationRequest {
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_shape()
             .map_err(|_| CanonicalShapeError::new("invalid pairing authorization request"))
+    }
+}
+
+#[cfg(test)]
+mod relay_url_tests {
+    use super::canonical_relay_url;
+
+    /// A pairing code names an `https` relay, or an `http` one on loopback only.
+    #[test]
+    fn a_pairing_relay_is_https_or_a_loopback_http_relay() {
+        assert!(canonical_relay_url("https://eu-1.relay.yappers.io/"));
+        assert!(canonical_relay_url("http://127.0.0.1:3340/"));
+        assert!(canonical_relay_url("http://localhost:3340/"));
+        assert!(canonical_relay_url("http://[::1]:3340/"));
+        assert!(!canonical_relay_url("http://relay.example.org/"));
+        assert!(!canonical_relay_url("http://192.168.1.2:3340/"));
+        assert!(!canonical_relay_url("https://relay.example.org"));
     }
 }
