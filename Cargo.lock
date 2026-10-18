@@ -9566,6 +9566,8 @@ dependencies = [
  "hub-desktop",
  "hub-mailbox",
  "hub-net",
+ "iroh-relay",
+ "mainline",
  "serde",
  "serde_json",
  "sha2 0.11.0",
