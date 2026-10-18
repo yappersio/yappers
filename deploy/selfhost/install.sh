@@ -130,7 +130,7 @@ on_error() {
     if [[ $BASHPID != "$$" ]]; then
         exit "$status"
     fi
-    printf 'ERROR: install.sh stopped at line %s (exit %s). ' "$line" "$status" >&2
+    printf 'ERROR: %s stopped at line %s (exit %s). ' "${SCRIPT_NAME:-install.sh}" "$line" "$status" >&2
     printf 'Nothing was deleted; fix the cause and run it again.\n' >&2
     exit "$status"
 }
@@ -372,7 +372,8 @@ confirm() {
 }
 
 # Writes stdin to PATH with MODE, OWNER and GROUP when its content changed; returns 0 when it
-# did, 1 when the file already held it.
+# did, 1 when the file already held it. With BACKUP_STAMP set, a changed file is first copied to
+# PATH.bak-BACKUP_STAMP.
 write_file() {
     local path=$1 mode=$2 owner=$3 group=$4 temp
     temp=$(mktemp "$WORK_DIR/write.XXXXXX")
@@ -381,6 +382,9 @@ write_file() {
         chown "$owner:$group" "$path"
         chmod "$mode" "$path"
         return 1
+    fi
+    if [[ -n ${BACKUP_STAMP:-} && -f $path ]]; then
+        cp -a -- "$path" "$path.bak-$BACKUP_STAMP"
     fi
     install -D -m "$mode" -o "$owner" -g "$group" "$temp" "$path.new"
     mv -f -- "$path.new" "$path"
@@ -587,14 +591,29 @@ check_dns() {
         found=1
         grep -qxiF "$record" <<<"$mine6" || bad+=("$record (AAAA)")
     done < <(dig +short +time=5 +tries=2 AAAA "$DOMAIN" 2>/dev/null || true)
-    ((found)) || die "$DOMAIN has no A or AAAA record yet; point it at this server and run again"
+    ((found)) || die "$DOMAIN has no A or AAAA record yet. Add (DNS only, not proxied):
+$(dns_records_to_add "$DOMAIN" "${PUBLIC_IP:-$(route_ipv4)}" "$mine6")
+       and run again"
     if ((${#bad[@]})); then
         # shellcheck disable=SC2086 # one address per word
         die "$DOMAIN points at ${bad[*]}, which is not this server (its addresses:
 $(printf '       %s\n' $mine4 $mine6))
-       Fix the DNS records (every A/AAAA record must point here), or pass --ip <public IPv4>
-       when this server sits behind NAT."
+       Fix the DNS records (every A/AAAA record must point here):
+$(dns_records_to_add "$DOMAIN" "${PUBLIC_IP:-$(route_ipv4)}" "$mine6")
+       or pass --ip <public IPv4> when this server sits behind NAT."
     fi
+}
+
+# Prints the A and AAAA records that would point NAME at IPV4 and the first of the IPv6
+# addresses IPV6S (one per line), for an error message.
+dns_records_to_add() {
+    local name=$1 ipv4=$2 ipv6
+    ipv6=$(head -n 1 <<<"$3")
+    [[ -n $ipv4 ]] && printf '         %s  A     %s
+' "$name" "$ipv4"
+    [[ -n $ipv6 ]] && printf '         %s  AAAA  %s
+' "$name" "$ipv6"
+    return 0
 }
 
 # Prints `NAME PID` for each process listening on PROTO (tcp or udp) PORT; nothing for a free
@@ -613,21 +632,30 @@ process_unit() {
 }
 
 # Refuses a port another program holds: only this installer's own units may hold them already
-# (a re-run), whatever their processes are called.
+# (a re-run), whatever their processes are called. Each SPEC is PROTO:PORT, or
+# PROTO:PORT:UNIT[,UNIT...] naming the units that may hold that port; without SPECs, the
+# self-host ports.
 check_ports() {
-    local spec proto port owner name pid unit busy=()
-    local specs=(tcp:80 tcp:443 "udp:$QUIC_PORT" "udp:$MAILBOX_PORT" tcp:9090 tcp:9464)
-    [[ $WITH_PKARR == 1 ]] && specs+=("tcp:$PKARR_PORT" tcp:9117 "udp:$PKARR_DNS_PORT")
+    local spec proto port units owner name pid unit busy=() specs=("$@")
+    if ((${#specs[@]} == 0)); then
+        specs=(tcp:80 tcp:443 "udp:$QUIC_PORT" "udp:$MAILBOX_PORT" tcp:9090 tcp:9464)
+        [[ $WITH_PKARR == 1 ]] && specs+=("tcp:$PKARR_PORT" tcp:9117 "udp:$PKARR_DNS_PORT")
+    fi
     for spec in "${specs[@]}"; do
         proto=${spec%%:*}
         port=${spec#*:}
+        units="$RELAY_UNIT,$MAILBOX_UNIT,$PKARR_UNIT"
+        if [[ $port == *:* ]]; then
+            units=${port#*:}
+            port=${port%%:*}
+        fi
         while read -r owner; do
             [[ -n $owner ]] || continue
             name=${owner% *}
             pid=${owner##* }
             unit=$(process_unit "$pid")
-            case $unit in
-                "$RELAY_UNIT" | "$MAILBOX_UNIT" | "$PKARR_UNIT") ;;
+            case ",$units," in
+                *",$unit,"*) ;;
                 *) busy+=("$port/$proto: $name (pid $pid${unit:+, unit $unit})") ;;
             esac
         done < <(port_owners "$proto" "$port")
