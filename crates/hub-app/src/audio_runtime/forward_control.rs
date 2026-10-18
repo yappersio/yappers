@@ -19,15 +19,26 @@ const MAX_PENDING_FORWARD: usize = CONTROL_KINDS
 const FORWARD_BURST: u32 = 8;
 const FORWARD_WINDOW: Duration = Duration::from_secs(1);
 
+/// Stream controls (watch, stop, capacity, placement, keys) one link may send per window.
+pub(crate) const STREAM_CONTROL_BURST: u32 = 16;
+/// Receiver reports one link may send per window; a peer sends one every 500 ms.
+pub(crate) const RECEIVER_REPORT_BURST: u32 = 8;
+
+/// A per-link budget of `burst` controls per second; a link over it is closed.
 pub(crate) struct ForwardAdmission {
     starts: Instant,
     admitted: u32,
+    burst: u32,
 }
 impl ForwardAdmission {
     pub(crate) fn new(starts: Instant) -> Self {
+        Self::with_burst(starts, FORWARD_BURST)
+    }
+    pub(crate) const fn with_burst(starts: Instant, burst: u32) -> Self {
         Self {
             starts,
             admitted: 0,
+            burst,
         }
     }
     pub(crate) fn admit(&mut self, now: Instant) -> bool {
@@ -35,7 +46,7 @@ impl ForwardAdmission {
             self.starts = now;
             self.admitted = 0;
         }
-        if self.admitted >= FORWARD_BURST {
+        if self.admitted >= self.burst {
             return false;
         }
         self.admitted += 1;
@@ -193,6 +204,20 @@ mod tests {
     use super::*;
     use hub_core::{codec::OpaqueExtensions, voice_link::ForwardControl};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Code review P5 #6: each budget admits its own burst per window, then refuses until the
+    /// window moves on.
+    #[test]
+    fn a_budget_admits_its_burst_per_window() {
+        let at = Instant::now();
+        let mut reports = ForwardAdmission::with_burst(at, RECEIVER_REPORT_BURST);
+        let admitted = (0..100).filter(|_| reports.admit(at)).count();
+        assert_eq!(admitted, RECEIVER_REPORT_BURST as usize);
+        assert!(reports.admit(at + FORWARD_WINDOW));
+        let mut controls = ForwardAdmission::with_burst(at, STREAM_CONTROL_BURST);
+        let admitted = (0..100).filter(|_| controls.admit(at)).count();
+        assert_eq!(admitted, STREAM_CONTROL_BURST as usize);
+    }
 
     /// N04's critical reproduction: one authorized peer floods while its reply
     /// write cannot finish; admission stays bounded and revocation drops the

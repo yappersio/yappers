@@ -461,17 +461,33 @@ fn spawn_space_link_tasks(
     let reader = {
         let (link, events) = (Arc::clone(&link), events.clone());
         tokio::spawn(async move {
-            let mut forward_admission = super::ForwardAdmission::new(tokio::time::Instant::now());
+            let now = tokio::time::Instant::now();
+            let mut forward_admission = super::ForwardAdmission::new(now);
+            let mut report_admission =
+                super::ForwardAdmission::with_burst(now, super::RECEIVER_REPORT_BURST);
+            let mut stream_admission =
+                super::ForwardAdmission::with_burst(now, super::STREAM_CONTROL_BURST);
             loop {
                 let kind = match link.recv_control().await {
                     Ok(VoiceLinkControl::MediaKeyGrant(grant)) => {
                         LinkEventKind::MediaKeyGrant(grant)
                     }
                     Ok(VoiceLinkControl::ReceiverReport(report)) => {
+                        if !report_admission.admit(tokio::time::Instant::now()) {
+                            // A report flood closes only this link (code review P5 #6).
+                            link.close(hub_core::voice_link::VoiceLinkCloseReason::DONE)
+                                .await;
+                            return;
+                        }
                         LinkEventKind::Feedback(feedback(report, transport_epoch))
                     }
                     Ok(VoiceLinkControl::Heartbeat) => continue,
                     Ok(VoiceLinkControl::Stream(control)) => {
+                        if !stream_admission.admit(tokio::time::Instant::now()) {
+                            link.close(hub_core::voice_link::VoiceLinkCloseReason::DONE)
+                                .await;
+                            return;
+                        }
                         if let Some(inbox) = &stream_inbox {
                             inbox.deliver(control);
                         }

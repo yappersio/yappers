@@ -75,7 +75,7 @@ pub(crate) struct VoiceDeviceClaims {
 
 impl VoiceDeviceClaims {
     fn claim(&self, device: DeviceId) -> Result<VoiceDeviceClaim, LiveAudioTransportError> {
-        let mut active = self.active.lock().expect("voice device claims poisoned");
+        let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
         if !active.insert(device) {
             return Err(LiveAudioTransportError::VoiceSessionActive);
         }

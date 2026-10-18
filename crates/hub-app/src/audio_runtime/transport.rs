@@ -561,10 +561,22 @@ async fn run_control_reader(
     events: mpsc::Sender<LinkEvent>,
     stream_inbox: Option<StreamInbox>,
 ) {
+    let now = tokio::time::Instant::now();
+    let mut reports = super::ForwardAdmission::with_burst(now, super::RECEIVER_REPORT_BURST);
+    let mut streams = super::ForwardAdmission::with_burst(now, super::STREAM_CONTROL_BURST);
     loop {
         let kind = match read_wire_body::<MediaControlMessage>(receive.recv_mut(), read_timeout)
             .await
         {
+            // A flood of reports or stream controls ends only this link (code review P5 #6).
+            Ok(MediaControlMessage::ReceiverReport(_))
+                if !reports.admit(tokio::time::Instant::now()) =>
+            {
+                LinkEventKind::Failed(LiveAudioTransportError::ControlFlood)
+            }
+            Ok(MediaControlMessage::Stream(_)) if !streams.admit(tokio::time::Instant::now()) => {
+                LinkEventKind::Failed(LiveAudioTransportError::ControlFlood)
+            }
             Ok(MediaControlMessage::ReceiverReport(report)) => LinkEventKind::Report(report),
             Ok(MediaControlMessage::MediaKeyGrant(grant)) => LinkEventKind::MediaKeyGrant(grant),
             Ok(MediaControlMessage::Stream(control)) => {
@@ -652,6 +664,8 @@ pub enum LiveAudioTransportError {
     ControlBackpressure,
     #[error("live-audio reliable control task ended")]
     ControlClosed,
+    #[error("the peer sent controls faster than a link allows")]
+    ControlFlood,
     #[error("live-audio receiver report sequence is stale")]
     StaleReceiverReport,
     #[error("live-audio receiver report sequence exhausted")]

@@ -232,7 +232,7 @@ fn apply_mute(
     activity: &VoiceActivity,
     muted: bool,
 ) {
-    let _gate = gate.lock().expect("live-audio transmit gate poisoned");
+    let _gate = gate.lock().unwrap_or_else(PoisonError::into_inner);
     flag.store(muted, Ordering::Release);
     if muted {
         capture.clear();
@@ -253,7 +253,7 @@ impl LiveAudioMediaHandle {
         let _gate = self
             .transmit_gate
             .lock()
-            .expect("live-audio transmit gate poisoned");
+            .unwrap_or_else(PoisonError::into_inner);
         if self.muted.load(Ordering::Acquire) || self.stop.is_cancelled() {
             return MediaQueuePush::IgnoredMuted;
         }
@@ -354,7 +354,7 @@ impl LiveAudioMediaHandle {
         let _gate = self
             .transmit_gate
             .lock()
-            .expect("live-audio transmit gate poisoned");
+            .unwrap_or_else(PoisonError::into_inner);
         self.stop.cancel();
     }
 }
@@ -428,7 +428,7 @@ impl LiveAudioMediaIo {
         let guard = self
             .transmit_gate
             .lock()
-            .expect("live-audio transmit gate poisoned");
+            .unwrap_or_else(PoisonError::into_inner);
         if self.is_muted() || self.stop.is_cancelled() {
             None
         } else {
@@ -504,7 +504,7 @@ impl<T> BoundedQueue<T> {
     }
 
     fn push(&self, value: T) -> MediaQueuePush {
-        let mut entries = self.entries.lock().expect("media queue lock poisoned");
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         let outcome = if entries.len() == self.capacity {
             entries.pop_front();
             MediaQueuePush::DroppedStale
@@ -520,7 +520,7 @@ impl<T> BoundedQueue<T> {
     fn clear(&self) {
         self.entries
             .lock()
-            .expect("media queue lock poisoned")
+            .unwrap_or_else(PoisonError::into_inner)
             .clear();
     }
 
@@ -530,7 +530,7 @@ impl<T> BoundedQueue<T> {
             if let Some(value) = self
                 .entries
                 .lock()
-                .expect("media queue lock poisoned")
+                .unwrap_or_else(PoisonError::into_inner)
                 .pop_front()
             {
                 return value;
@@ -542,7 +542,7 @@ impl<T> BoundedQueue<T> {
     fn pop_oldest(&self) -> Option<T> {
         self.entries
             .lock()
-            .expect("media queue lock poisoned")
+            .unwrap_or_else(PoisonError::into_inner)
             .pop_front()
     }
 }
