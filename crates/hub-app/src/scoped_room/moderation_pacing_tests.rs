@@ -519,6 +519,57 @@ fn prune_hides_content_before_the_cutoff_and_keeps_pins() {
     );
 }
 
+/// Bloat swarm s7: a paced send with files is refused before any file is encrypted or
+/// imported. Each retry used to stage a new copy of every file that only collection reclaimed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paced_send_with_files_stages_nothing() {
+    let owner = TestAccount::create("s7-paced-owner");
+    let member = TestAccount::create("s7-paced-member");
+    let (room_id, channel_id) = room_with_members(&owner, &[&member], 1_000);
+    for index in 0..5 {
+        member.send(room_id, channel_id, &format!("m{index}"), 10_000 + index);
+    }
+    let files = tempfile::tempdir().unwrap();
+    let source = files.path().join("photo.bin");
+    std::fs::write(&source, [7_u8; 4096]).unwrap();
+    let staging = tempfile::tempdir().unwrap();
+    let blobs = hub_net::FilesystemBlobStore::load(files.path().join("blobs"))
+        .await
+        .unwrap();
+    let refused = member
+        .app
+        .scoped_rooms()
+        .send_with_attachments(
+            member.device(),
+            &blobs,
+            room_id,
+            channel_id,
+            "m5",
+            vec![super::ScopedOutgoingAttachment {
+                source_path: source,
+                file_name: hub_core::content::ContentFileName::new("photo.bin".to_owned()).unwrap(),
+                media_type: hub_core::wire::ContentType::new("application/octet-stream".to_owned())
+                    .unwrap(),
+            }],
+            staging.path(),
+            10_005,
+        )
+        .await;
+    assert!(
+        matches!(
+            refused,
+            Err(ScopedRoomError::SendPaced {
+                pace: ScopedSendPace::TooFast,
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    assert!(blobs.list_ciphertext_hashes().await.unwrap().is_empty());
+    assert_eq!(std::fs::read_dir(staging.path()).unwrap().count(), 0);
+    blobs.shutdown().await.unwrap();
+}
+
 /// P-MODERATION-SCALE section 4: an honest client refuses a member's sixth
 /// message within five seconds and says when it may send again; a modified
 /// client's flood reaches its own store and the next device's as headers
