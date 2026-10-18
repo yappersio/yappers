@@ -3,12 +3,12 @@ use std::{sync::Arc, time::Duration};
 use hub_core::ids::{AccountId, DeviceId, ManifestId};
 use hub_crypto::DeviceKeyBundle;
 use hub_net::{IrohEndpoint, IrohEndpointAddr};
-use tokio::{
-    sync::{mpsc, oneshot, watch},
-    task::JoinHandle,
-};
+use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::HubApp;
+use crate::{
+    HubApp,
+    runtime_actor::{ActorError, ActorHandle, RouteIndexError},
+};
 
 mod scheduler;
 
@@ -118,12 +118,11 @@ pub struct ManifestRefreshRetrySnapshot {
 }
 
 pub struct ManifestRefreshRetryRuntime {
-    commands: mpsc::Sender<RuntimeCommand>,
-    snapshots: watch::Receiver<Option<ManifestRefreshRetrySnapshot>>,
-    startup: Option<
-        oneshot::Receiver<Result<ManifestRefreshRetryReport, ManifestRefreshRetryRuntimeError>>,
+    actor: ActorHandle<
+        RuntimeCommand,
+        Result<ManifestRefreshRetryReport, ManifestRefreshRetryRuntimeError>,
     >,
-    join: Option<JoinHandle<()>>,
+    snapshots: watch::Receiver<Option<ManifestRefreshRetrySnapshot>>,
 }
 
 impl ManifestRefreshRetryRuntime {
@@ -149,10 +148,8 @@ impl ManifestRefreshRetryRuntime {
             startup_reply,
         )?;
         Ok(Self {
-            commands,
+            actor: ActorHandle::new(commands, Some(startup), join),
             snapshots,
-            startup: Some(startup),
-            join: Some(join),
         })
     }
 
@@ -164,28 +161,17 @@ impl ManifestRefreshRetryRuntime {
     pub async fn wait_startup(
         &mut self,
     ) -> Result<ManifestRefreshRetryReport, ManifestRefreshRetryRuntimeError> {
-        self.startup
-            .take()
-            .ok_or(ManifestRefreshRetryRuntimeError::StartupAlreadyObserved)?
-            .await
-            .map_err(|_| ManifestRefreshRetryRuntimeError::RuntimeClosed)?
+        self.actor.wait_startup().await?
     }
 
     pub async fn upsert_route(
         &self,
         route: ManifestRefreshRetryRoute,
     ) -> Result<(), ManifestRefreshRetryRuntimeError> {
-        let (reply, response) = oneshot::channel();
-        self.commands
-            .send(RuntimeCommand::Upsert {
-                route: Box::new(route),
-                reply,
-            })
-            .await
-            .map_err(|_| ManifestRefreshRetryRuntimeError::RuntimeClosed)?;
-        response
-            .await
-            .map_err(|_| ManifestRefreshRetryRuntimeError::RuntimeClosed)?
+        let route = Box::new(route);
+        self.actor
+            .request(|reply| RuntimeCommand::Upsert { route, reply })
+            .await?
     }
 
     pub async fn remove_route(
@@ -194,40 +180,36 @@ impl ManifestRefreshRetryRuntime {
         responder_device_id: DeviceId,
         responder_device_generation: u32,
     ) -> Result<bool, ManifestRefreshRetryRuntimeError> {
-        let (reply, response) = oneshot::channel();
-        self.commands
-            .send(RuntimeCommand::Remove {
-                key: (account_id, responder_device_id, responder_device_generation),
-                reply,
-            })
-            .await
-            .map_err(|_| ManifestRefreshRetryRuntimeError::RuntimeClosed)?;
-        response
-            .await
-            .map_err(|_| ManifestRefreshRetryRuntimeError::RuntimeClosed)
+        let key = (account_id, responder_device_id, responder_device_generation);
+        Ok(self
+            .actor
+            .request(|reply| RuntimeCommand::Remove { key, reply })
+            .await?)
     }
 
     pub async fn shutdown(mut self) -> Result<(), ManifestRefreshRetryRuntimeError> {
-        let (reply, response) = oneshot::channel();
-        self.commands
-            .send(RuntimeCommand::Shutdown { reply })
-            .await
-            .map_err(|_| ManifestRefreshRetryRuntimeError::RuntimeClosed)?;
-        response
-            .await
-            .map_err(|_| ManifestRefreshRetryRuntimeError::RuntimeClosed)?;
-        if let Some(join) = self.join.take() {
-            join.await
-                .map_err(|_| ManifestRefreshRetryRuntimeError::RuntimeJoin)?;
-        }
-        Ok(())
+        Ok(self
+            .actor
+            .shutdown(|reply| RuntimeCommand::Shutdown { reply })
+            .await?)
     }
 }
 
-impl Drop for ManifestRefreshRetryRuntime {
-    fn drop(&mut self) {
-        if let Some(join) = self.join.take() {
-            join.abort();
+impl From<ActorError> for ManifestRefreshRetryRuntimeError {
+    fn from(error: ActorError) -> Self {
+        match error {
+            ActorError::Closed => Self::RuntimeClosed,
+            ActorError::StartupAlreadyObserved => Self::StartupAlreadyObserved,
+            ActorError::Join => Self::RuntimeJoin,
+        }
+    }
+}
+
+impl From<RouteIndexError> for ManifestRefreshRetryRuntimeError {
+    fn from(error: RouteIndexError) -> Self {
+        match error {
+            RouteIndexError::CapacityExceeded => Self::RouteCapacityExceeded,
+            RouteIndexError::Duplicate => Self::DuplicateInitialRoute,
         }
     }
 }

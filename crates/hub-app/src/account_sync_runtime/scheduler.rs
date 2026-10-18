@@ -105,16 +105,11 @@ pub(super) fn spawn_runtime(
 fn initial_route_map(
     routes: Vec<AccountSyncRoute>,
 ) -> Result<BTreeMap<RouteKey, AccountSyncRoute>, AccountSyncRuntimeError> {
-    if routes.len() > MAX_ACCOUNT_SYNC_ROUTES {
-        return Err(AccountSyncRuntimeError::RouteCapacityExceeded);
-    }
-    let mut indexed = BTreeMap::new();
-    for route in routes {
-        if indexed.insert(route.key(), route).is_some() {
-            return Err(AccountSyncRuntimeError::DuplicateInitialRoute);
-        }
-    }
-    Ok(indexed)
+    Ok(crate::runtime_actor::index_routes(
+        routes,
+        MAX_ACCOUNT_SYNC_ROUTES,
+        AccountSyncRoute::key,
+    )?)
 }
 
 /// The anti-entropy delay of a route whose last pass found nothing to exchange: ten

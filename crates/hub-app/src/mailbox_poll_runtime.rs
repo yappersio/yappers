@@ -133,11 +133,12 @@ pub struct MailboxPollRuntimeSnapshot {
 }
 
 pub struct MailboxPollRuntime {
-    commands: mpsc::Sender<RuntimeCommand>,
+    actor: crate::runtime_actor::ActorHandle<
+        RuntimeCommand,
+        Result<MailboxPollReport, MailboxPollRuntimeError>,
+    >,
     snapshots: watch::Receiver<Option<MailboxPollRuntimeSnapshot>>,
     completions: broadcast::Sender<MailboxPollRuntimeSnapshot>,
-    startup: Option<oneshot::Receiver<Result<MailboxPollReport, MailboxPollRuntimeError>>>,
-    join: Option<JoinHandle<()>>,
 }
 
 impl MailboxPollRuntime {
@@ -196,11 +197,9 @@ impl MailboxPollRuntime {
             command_rx,
         ));
         Ok(Self {
-            commands,
+            actor: crate::runtime_actor::ActorHandle::new(commands, Some(startup), join),
             snapshots,
             completions,
-            startup: Some(startup),
-            join: Some(join),
         })
     }
 
@@ -215,62 +214,43 @@ impl MailboxPollRuntime {
     }
 
     pub async fn poll_now(&self) -> Result<MailboxPollReport, MailboxPollRuntimeError> {
-        let (reply, response) = oneshot::channel();
-        self.commands
-            .send(RuntimeCommand::PollNow { reply })
-            .await
-            .map_err(|_| MailboxPollRuntimeError::RuntimeClosed)?;
-        response
-            .await
-            .map_err(|_| MailboxPollRuntimeError::RuntimeClosed)?
+        self.actor
+            .request(|reply| RuntimeCommand::PollNow { reply })
+            .await?
     }
 
     pub async fn replace_destinations(
         &self,
         destinations: MailboxPollDestinations,
     ) -> Result<bool, MailboxPollRuntimeError> {
-        let (reply, response) = oneshot::channel();
-        self.commands
-            .send(RuntimeCommand::ReplaceDestinations {
+        Ok(self
+            .actor
+            .request(|reply| RuntimeCommand::ReplaceDestinations {
                 destinations,
                 reply,
             })
-            .await
-            .map_err(|_| MailboxPollRuntimeError::RuntimeClosed)?;
-        response
-            .await
-            .map_err(|_| MailboxPollRuntimeError::RuntimeClosed)
+            .await?)
     }
 
     pub async fn wait_startup(&mut self) -> Result<MailboxPollReport, MailboxPollRuntimeError> {
-        self.startup
-            .take()
-            .ok_or(MailboxPollRuntimeError::StartupAlreadyObserved)?
-            .await
-            .map_err(|_| MailboxPollRuntimeError::RuntimeClosed)?
+        self.actor.wait_startup().await?
     }
 
     pub async fn shutdown(mut self) -> Result<(), MailboxPollRuntimeError> {
-        let (reply, response) = oneshot::channel();
-        self.commands
-            .send(RuntimeCommand::Shutdown { reply })
-            .await
-            .map_err(|_| MailboxPollRuntimeError::RuntimeClosed)?;
-        response
-            .await
-            .map_err(|_| MailboxPollRuntimeError::RuntimeClosed)?;
-        if let Some(join) = self.join.take() {
-            join.await
-                .map_err(|_| MailboxPollRuntimeError::RuntimeJoin)?;
-        }
-        Ok(())
+        Ok(self
+            .actor
+            .shutdown(|reply| RuntimeCommand::Shutdown { reply })
+            .await?)
     }
 }
 
-impl Drop for MailboxPollRuntime {
-    fn drop(&mut self) {
-        if let Some(join) = self.join.take() {
-            join.abort();
+impl From<crate::runtime_actor::ActorError> for MailboxPollRuntimeError {
+    fn from(error: crate::runtime_actor::ActorError) -> Self {
+        use crate::runtime_actor::ActorError;
+        match error {
+            ActorError::Closed => Self::RuntimeClosed,
+            ActorError::StartupAlreadyObserved => Self::StartupAlreadyObserved,
+            ActorError::Join => Self::RuntimeJoin,
         }
     }
 }

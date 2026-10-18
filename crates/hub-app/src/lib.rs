@@ -69,6 +69,7 @@ mod dm_call;
 mod dm_history;
 mod dm_typing;
 mod own_devices;
+mod runtime_actor;
 pub use dm_typing::{DmTypingError, DmTypingEvent, DmTypingSendOutcome, DmTypingSender};
 mod dm_pin_reconciliation;
 mod friend_code_resolution;

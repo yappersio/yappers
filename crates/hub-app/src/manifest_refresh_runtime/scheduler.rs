@@ -121,16 +121,11 @@ pub(super) fn spawn_runtime(
 fn initial_route_map(
     routes: Vec<ManifestRefreshRetryRoute>,
 ) -> Result<BTreeMap<RouteKey, ManifestRefreshRetryRoute>, ManifestRefreshRetryRuntimeError> {
-    if routes.len() > MAX_MANIFEST_REFRESH_RETRY_ROUTES {
-        return Err(ManifestRefreshRetryRuntimeError::RouteCapacityExceeded);
-    }
-    let mut indexed = BTreeMap::new();
-    for route in routes {
-        if indexed.insert(route.key(), route).is_some() {
-            return Err(ManifestRefreshRetryRuntimeError::DuplicateInitialRoute);
-        }
-    }
-    Ok(indexed)
+    Ok(crate::runtime_actor::index_routes(
+        routes,
+        MAX_MANIFEST_REFRESH_RETRY_ROUTES,
+        ManifestRefreshRetryRoute::key,
+    )?)
 }
 
 struct RuntimeInputs {

@@ -2,10 +2,7 @@ use std::{sync::Arc, time::Duration};
 
 use hub_core::{hub_card::HubCard, ids::AccountId};
 use hub_net::{IrohEndpoint, IrohEndpointAddr};
-use tokio::{
-    sync::{broadcast, mpsc, oneshot, watch},
-    task::JoinHandle,
-};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use crate::{
     DeliveryMailboxTarget, DeliveryRetryError, DeliveryRetryTarget, HubApp, RetryPolicy,
@@ -16,6 +13,7 @@ use crate::{
 };
 
 mod mailbox_recovery;
+use crate::runtime_actor::{ActorError, ActorHandle};
 mod scheduler;
 use mailbox_recovery::MailboxRecoveryRegistration;
 
@@ -659,11 +657,9 @@ pub struct DeliveryRetryRuntimeSnapshot {
 }
 
 pub struct DeliveryRetryRuntime {
-    commands: mpsc::Sender<RuntimeCommand>,
+    actor:
+        ActorHandle<RuntimeCommand, Result<DeliveryRetryRuntimeReport, DeliveryRetryRuntimeError>>,
     snapshots: watch::Receiver<Option<DeliveryRetryRuntimeSnapshot>>,
-    startup:
-        Option<oneshot::Receiver<Result<DeliveryRetryRuntimeReport, DeliveryRetryRuntimeError>>>,
-    join: Option<JoinHandle<()>>,
 }
 
 impl DeliveryRetryRuntime {
@@ -693,10 +689,8 @@ impl DeliveryRetryRuntime {
             startup_reply,
         )?;
         Ok(Self {
-            commands,
+            actor: ActorHandle::new(commands, Some(startup), join),
             snapshots,
-            startup: Some(startup),
-            join: Some(join),
         })
     }
 
@@ -708,11 +702,7 @@ impl DeliveryRetryRuntime {
     pub async fn wait_startup(
         &mut self,
     ) -> Result<DeliveryRetryRuntimeReport, DeliveryRetryRuntimeError> {
-        self.startup
-            .take()
-            .ok_or(DeliveryRetryRuntimeError::StartupAlreadyObserved)?
-            .await
-            .map_err(|_| DeliveryRetryRuntimeError::RuntimeClosed)?
+        self.actor.wait_startup().await?
     }
 
     pub(crate) async fn attach_mailbox_recovery(
@@ -721,38 +711,28 @@ impl DeliveryRetryRuntime {
         completions: broadcast::Receiver<crate::MailboxPollRuntimeSnapshot>,
         initial: Option<crate::MailboxPollRuntimeSnapshot>,
     ) -> Result<(), DeliveryRetryRuntimeError> {
-        let (reply, response) = oneshot::channel();
-        self.commands
-            .send(RuntimeCommand::AttachMailboxRecovery {
-                registration: Box::new(MailboxRecoveryRegistration {
-                    local_account,
-                    completions,
-                    initial,
-                }),
+        let registration = Box::new(MailboxRecoveryRegistration {
+            local_account,
+            completions,
+            initial,
+        });
+        Ok(self
+            .actor
+            .request(|reply| RuntimeCommand::AttachMailboxRecovery {
+                registration,
                 reply,
             })
-            .await
-            .map_err(|_| DeliveryRetryRuntimeError::RuntimeClosed)?;
-        response
-            .await
-            .map_err(|_| DeliveryRetryRuntimeError::RuntimeClosed)
+            .await?)
     }
 
     pub async fn upsert_route(
         &self,
         route: DeliveryRetryRoute,
     ) -> Result<bool, DeliveryRetryRuntimeError> {
-        let (reply, response) = oneshot::channel();
-        self.commands
-            .send(RuntimeCommand::Upsert {
-                route: Box::new(route),
-                reply,
-            })
-            .await
-            .map_err(|_| DeliveryRetryRuntimeError::RuntimeClosed)?;
-        response
-            .await
-            .map_err(|_| DeliveryRetryRuntimeError::RuntimeClosed)?
+        let route = Box::new(route);
+        self.actor
+            .request(|reply| RuntimeCommand::Upsert { route, reply })
+            .await?
     }
 
     pub async fn remove_route(
@@ -760,31 +740,20 @@ impl DeliveryRetryRuntime {
         local_account: AccountId,
         peer_account: AccountId,
     ) -> Result<bool, DeliveryRetryRuntimeError> {
-        let (reply, response) = oneshot::channel();
-        self.commands
-            .send(RuntimeCommand::Remove {
-                key: (local_account, peer_account),
-                reply,
-            })
-            .await
-            .map_err(|_| DeliveryRetryRuntimeError::RuntimeClosed)?;
-        response
-            .await
-            .map_err(|_| DeliveryRetryRuntimeError::RuntimeClosed)
+        let key = (local_account, peer_account);
+        Ok(self
+            .actor
+            .request(|reply| RuntimeCommand::Remove { key, reply })
+            .await?)
     }
 
     pub async fn flush_now(
         &self,
         now_ms: u64,
     ) -> Result<DeliveryRetryRuntimeReport, DeliveryRetryRuntimeError> {
-        let (reply, response) = oneshot::channel();
-        self.commands
-            .send(RuntimeCommand::FlushAll { now_ms, reply })
-            .await
-            .map_err(|_| DeliveryRetryRuntimeError::RuntimeClosed)?;
-        response
-            .await
-            .map_err(|_| DeliveryRetryRuntimeError::RuntimeClosed)?
+        self.actor
+            .request(|reply| RuntimeCommand::FlushAll { now_ms, reply })
+            .await?
     }
 
     pub async fn flush_delivery_now(
@@ -794,42 +763,40 @@ impl DeliveryRetryRuntime {
         delivery_id: hub_core::ids::DeliveryId,
         now_ms: u64,
     ) -> Result<DeliveryRetryRuntimeReport, DeliveryRetryRuntimeError> {
-        let (reply, response) = oneshot::channel();
-        self.commands
-            .send(RuntimeCommand::FlushDelivery {
-                key: (local_account, peer_account),
+        let key = (local_account, peer_account);
+        self.actor
+            .request(|reply| RuntimeCommand::FlushDelivery {
+                key,
                 delivery_id,
                 now_ms,
                 reply,
             })
-            .await
-            .map_err(|_| DeliveryRetryRuntimeError::RuntimeClosed)?;
-        response
-            .await
-            .map_err(|_| DeliveryRetryRuntimeError::RuntimeClosed)?
+            .await?
     }
 
     pub async fn shutdown(mut self) -> Result<(), DeliveryRetryRuntimeError> {
-        let (reply, response) = oneshot::channel();
-        self.commands
-            .send(RuntimeCommand::Shutdown { reply })
-            .await
-            .map_err(|_| DeliveryRetryRuntimeError::RuntimeClosed)?;
-        response
-            .await
-            .map_err(|_| DeliveryRetryRuntimeError::RuntimeClosed)?;
-        if let Some(join) = self.join.take() {
-            join.await
-                .map_err(|_| DeliveryRetryRuntimeError::RuntimeJoin)?;
-        }
-        Ok(())
+        Ok(self
+            .actor
+            .shutdown(|reply| RuntimeCommand::Shutdown { reply })
+            .await?)
     }
 }
 
-impl Drop for DeliveryRetryRuntime {
-    fn drop(&mut self) {
-        if let Some(join) = self.join.take() {
-            join.abort();
+impl From<crate::runtime_actor::RouteIndexError> for DeliveryRetryRuntimeError {
+    fn from(error: crate::runtime_actor::RouteIndexError) -> Self {
+        match error {
+            crate::runtime_actor::RouteIndexError::CapacityExceeded => Self::RouteCapacityExceeded,
+            crate::runtime_actor::RouteIndexError::Duplicate => Self::DuplicateInitialRoute,
+        }
+    }
+}
+
+impl From<ActorError> for DeliveryRetryRuntimeError {
+    fn from(error: ActorError) -> Self {
+        match error {
+            ActorError::Closed => Self::RuntimeClosed,
+            ActorError::StartupAlreadyObserved => Self::StartupAlreadyObserved,
+            ActorError::Join => Self::RuntimeJoin,
         }
     }
 }

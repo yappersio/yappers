@@ -223,16 +223,11 @@ pub(super) fn spawn_runtime(
 fn initial_route_map(
     routes: Vec<DeliveryRetryRoute>,
 ) -> Result<BTreeMap<(AccountId, AccountId), DeliveryRetryRoute>, DeliveryRetryRuntimeError> {
-    if routes.len() > MAX_DELIVERY_RETRY_ROUTES {
-        return Err(DeliveryRetryRuntimeError::RouteCapacityExceeded);
-    }
-    let mut indexed = BTreeMap::new();
-    for route in routes {
-        if indexed.insert(route.key(), route).is_some() {
-            return Err(DeliveryRetryRuntimeError::DuplicateInitialRoute);
-        }
-    }
-    Ok(indexed)
+    Ok(crate::runtime_actor::index_routes(
+        routes,
+        MAX_DELIVERY_RETRY_ROUTES,
+        DeliveryRetryRoute::key,
+    )?)
 }
 
 /// The longest an idle runtime waits between two due sweeps.

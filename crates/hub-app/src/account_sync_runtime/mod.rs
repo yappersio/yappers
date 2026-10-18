@@ -4,12 +4,12 @@ use hub_core::ids::{AccountId, DeviceId};
 use hub_crypto::DeviceKeyBundle;
 use hub_net::{IrohEndpoint, IrohEndpointAddr};
 use hub_store::LocalIdentity;
-use tokio::{
-    sync::{mpsc, oneshot, watch},
-    task::JoinHandle,
-};
+use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::HubApp;
+use crate::{
+    HubApp,
+    runtime_actor::{ActorError, ActorHandle, RouteIndexError},
+};
 
 mod scheduler;
 
@@ -211,9 +211,8 @@ pub struct AccountSyncRuntimeSnapshot {
 }
 
 pub struct AccountSyncRuntime {
-    commands: mpsc::Sender<RuntimeCommand>,
+    actor: ActorHandle<RuntimeCommand>,
     snapshots: watch::Receiver<Option<AccountSyncRuntimeSnapshot>>,
-    join: Option<JoinHandle<()>>,
     observation_actor: Arc<crate::device_connection_observations::ObservationActor>,
 }
 
@@ -250,9 +249,8 @@ impl AccountSyncRuntime {
             Arc::clone(&observation_actor),
         )?;
         Ok(Self {
-            commands,
+            actor: ActorHandle::new(commands, None, join),
             snapshots,
-            join: Some(join),
             observation_actor,
         })
     }
@@ -266,17 +264,10 @@ impl AccountSyncRuntime {
         &self,
         route: AccountSyncRoute,
     ) -> Result<(), AccountSyncRuntimeError> {
-        let (reply, response) = oneshot::channel();
-        self.commands
-            .send(RuntimeCommand::Upsert {
-                route: Box::new(route),
-                reply,
-            })
-            .await
-            .map_err(|_| AccountSyncRuntimeError::RuntimeClosed)?;
-        response
-            .await
-            .map_err(|_| AccountSyncRuntimeError::RuntimeClosed)?
+        let route = Box::new(route);
+        self.actor
+            .request(|reply| RuntimeCommand::Upsert { route, reply })
+            .await?
     }
 
     pub async fn remove_route(
@@ -285,42 +276,42 @@ impl AccountSyncRuntime {
         peer_device_id: DeviceId,
         peer_device_generation: u32,
     ) -> Result<bool, AccountSyncRuntimeError> {
-        let (reply, response) = oneshot::channel();
-        self.commands
-            .send(RuntimeCommand::Remove {
-                key: (account_id, peer_device_id, peer_device_generation),
-                reply,
-            })
-            .await
-            .map_err(|_| AccountSyncRuntimeError::RuntimeClosed)?;
-        response
-            .await
-            .map_err(|_| AccountSyncRuntimeError::RuntimeClosed)
+        let key = (account_id, peer_device_id, peer_device_generation);
+        Ok(self
+            .actor
+            .request(|reply| RuntimeCommand::Remove { key, reply })
+            .await?)
     }
 
     pub async fn shutdown(mut self) -> Result<(), AccountSyncRuntimeError> {
         self.observation_actor.retire();
-        let (reply, response) = oneshot::channel();
-        self.commands
-            .send(RuntimeCommand::Shutdown { reply })
-            .await
-            .map_err(|_| AccountSyncRuntimeError::RuntimeClosed)?;
-        response
-            .await
-            .map_err(|_| AccountSyncRuntimeError::RuntimeClosed)?;
-        if let Some(join) = self.join.take() {
-            join.await
-                .map_err(|_| AccountSyncRuntimeError::RuntimeJoin)?;
-        }
-        Ok(())
+        Ok(self
+            .actor
+            .shutdown(|reply| RuntimeCommand::Shutdown { reply })
+            .await?)
     }
 }
 
 impl Drop for AccountSyncRuntime {
     fn drop(&mut self) {
         self.observation_actor.retire();
-        if let Some(join) = self.join.take() {
-            join.abort();
+    }
+}
+
+impl From<ActorError> for AccountSyncRuntimeError {
+    fn from(error: ActorError) -> Self {
+        match error {
+            ActorError::Closed | ActorError::StartupAlreadyObserved => Self::RuntimeClosed,
+            ActorError::Join => Self::RuntimeJoin,
+        }
+    }
+}
+
+impl From<RouteIndexError> for AccountSyncRuntimeError {
+    fn from(error: RouteIndexError) -> Self {
+        match error {
+            RouteIndexError::CapacityExceeded => Self::RouteCapacityExceeded,
+            RouteIndexError::Duplicate => Self::DuplicateInitialRoute,
         }
     }
 }

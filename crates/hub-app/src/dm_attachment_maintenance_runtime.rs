@@ -7,7 +7,6 @@ use std::{
 };
 use tokio::{
     sync::{mpsc, oneshot, watch},
-    task::JoinHandle,
     time::{Instant, MissedTickBehavior},
 };
 
@@ -22,9 +21,10 @@ impl Default for DmAttachmentMaintenanceRuntimeConfig {
     }
 }
 pub(crate) struct DmAttachmentMaintenanceRuntime {
-    commands: mpsc::Sender<oneshot::Sender<()>>,
-    startup: Option<oneshot::Receiver<Result<usize, DmAttachmentMaintenanceRuntimeError>>>,
-    join: Option<JoinHandle<()>>,
+    actor: crate::runtime_actor::ActorHandle<
+        oneshot::Sender<()>,
+        Result<usize, DmAttachmentMaintenanceRuntimeError>,
+    >,
 }
 impl DmAttachmentMaintenanceRuntime {
     pub(crate) fn spawn(
@@ -40,40 +40,25 @@ impl DmAttachmentMaintenanceRuntime {
         let (startup_tx, startup) = oneshot::channel();
         let join = tokio::spawn(run(app, device, signals, config, rx, startup_tx));
         Ok(Self {
-            commands,
-            startup: Some(startup),
-            join: Some(join),
+            actor: crate::runtime_actor::ActorHandle::new(commands, Some(startup), join),
         })
     }
     pub(crate) async fn wait_startup(
         &mut self,
     ) -> Result<usize, DmAttachmentMaintenanceRuntimeError> {
-        self.startup
-            .take()
-            .ok_or(DmAttachmentMaintenanceRuntimeError::StartupAlreadyObserved)?
-            .await
-            .map_err(|_| DmAttachmentMaintenanceRuntimeError::RuntimeClosed)?
+        self.actor.wait_startup().await?
     }
     pub(crate) async fn shutdown(mut self) -> Result<(), DmAttachmentMaintenanceRuntimeError> {
-        let (reply, closed) = oneshot::channel();
-        self.commands
-            .send(reply)
-            .await
-            .map_err(|_| DmAttachmentMaintenanceRuntimeError::RuntimeClosed)?;
-        closed
-            .await
-            .map_err(|_| DmAttachmentMaintenanceRuntimeError::RuntimeClosed)?;
-        if let Some(join) = self.join.take() {
-            join.await
-                .map_err(|_| DmAttachmentMaintenanceRuntimeError::RuntimeJoin)?;
-        }
-        Ok(())
+        Ok(self.actor.shutdown(|reply| reply).await?)
     }
 }
-impl Drop for DmAttachmentMaintenanceRuntime {
-    fn drop(&mut self) {
-        if let Some(join) = self.join.take() {
-            join.abort();
+impl From<crate::runtime_actor::ActorError> for DmAttachmentMaintenanceRuntimeError {
+    fn from(error: crate::runtime_actor::ActorError) -> Self {
+        use crate::runtime_actor::ActorError;
+        match error {
+            ActorError::Closed => Self::RuntimeClosed,
+            ActorError::StartupAlreadyObserved => Self::StartupAlreadyObserved,
+            ActorError::Join => Self::RuntimeJoin,
         }
     }
 }
