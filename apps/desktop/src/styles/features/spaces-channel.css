@@ -669,6 +669,18 @@
   font: var(--hub-type-caption);
 }
 
+/* #56: a newcomer's first day, said beside the hints; a warning once the draft holds what is locked. */
+.hub-scope-space-composer.hub-part-newcomer {
+  min-inline-size: 0;
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-caption);
+  overflow-wrap: anywhere;
+}
+.hub-scope-space-composer.hub-part-newcomer[data-tone="warning"] { color: var(--hub-warning-ink); }
+/* The line is whole, never cut: the hint wraps while it shows. */
+.hub-scope-composer.hub-part-hint:has(.hub-scope-space-composer.hub-part-newcomer) { overflow: visible; white-space: normal; }
+.hub-scope-space-composer.hub-part-newcomer { display: block; }
+
 /* The typing line's reserved room: the skins whose concept keeps one give it its height. */
 .hub-scope-space-composer.hub-part-typing {
   display: none;

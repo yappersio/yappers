@@ -301,10 +301,17 @@ export function governanceHandlers(context) {
       return {
         slowModeSeconds: channel.slowModeSeconds ?? 0,
         newMemberWaitMinutes: space.newMemberWaitMinutes ?? 0,
-        exempt: held.includes("delete_others_messages") || held.includes("moderate_messages"),
+        exempt: space.newcomerUntilMs === undefined && (held.includes("delete_others_messages") || held.includes("moderate_messages")),
         wait: null,
-        newcomerUntilMs: null,
+        newcomerUntilMs: space.newcomerUntilMs !== undefined && space.newcomerUntilMs > Date.now() ? space.newcomerUntilMs : null,
       };
+    },
+    // Preview only (#56 walks): this device is a newcomer in the Space until `untilMs`.
+    preview_set_newcomer(args) {
+      const space = context.memberSpace(args.spaceId);
+      space.newcomerUntilMs = args.untilMs;
+      context.invalidate(scope.space(space.spaceId));
+      return null;
     },
     scoped_unban_member(args) {
       const space = context.memberSpace(args.spaceId);
