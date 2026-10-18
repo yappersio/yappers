@@ -4,7 +4,9 @@ import { commandErrorCode } from "../../bridge/backend";
 import { formatBytes } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
 import { lastSeenAgo } from "../../shared/presence/personPresence";
+import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
+import { useAppLockStore } from "../lock/appLockStore";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubSecretField } from "../../shared/ui/primitive/HubSecretField";
@@ -45,7 +47,11 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
       ? state.loadState.snapshot.account.contacts
       : NO_CONTACTS,
   );
-  const [password, setPassword] = useState("");
+  // #31: the app password is asked only when one is set, in a dialog at the moment an action needs
+  // the root signature; without one the system key store unlocks it and nothing is asked.
+  const passwordSet = useAppLockStore((state) => state.status?.passwordSet === true);
+  const [ask, setAsk] = useState<{ resolve(secret: string | null): void } | null>(null);
+  const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState<"export" | "import" | "backup" | "buddy" | null>(null);
   const [status, setStatus] = useState<AccountBackupStatus | null>(null);
   const [exported, setExported] = useState<AccountExportResult | null>(null);
@@ -56,16 +62,23 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
   useEffect(() => {
     generation.current += 1;
     const own = generation.current;
-    setPassword(""); setExported(null); setImported(null); setFailure(null); setBusy(null); setStatus(null);
+    setExported(null); setImported(null); setFailure(null); setBusy(null); setStatus(null);
     loadAccountBackupStatus().then((next) => { if (generation.current === own) setStatus(next); }, () => {});
     return () => { generation.current += 1; };
   }, [accountId]);
 
-  /** Runs one action with the password typed so far; the field empties at once. */
-  async function run<T>(kind: "export" | "import" | "backup" | "buddy", action: (secret: string) => Promise<T>): Promise<T | null> {
+  function askPassword(): Promise<string | null> {
+    return new Promise((resolve) => { setTyped(""); setAsk({ resolve }); });
+  }
+  function answer(secret: string | null) {
+    ask?.resolve(secret); setAsk(null); setTyped("");
+  }
+  /** Runs one action, with the app password when one is set (asked for then; never kept). */
+  async function run<T>(kind: "export" | "import" | "backup" | "buddy", action: (secret: string) => Promise<T>, signs = true): Promise<T | null> {
     const own = generation.current;
+    const secret = passwordSet && signs ? await askPassword() : "";
+    if (secret === null || generation.current !== own) return null;
     setBusy(kind); setExported(null); setImported(null); setFailure(null);
-    const secret = password; setPassword("");
     const next = await action(secret);
     if (generation.current !== own) return null;
     setBusy(null);
@@ -113,7 +126,7 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
     }).then((answer) => { if (answer.status === "confirmed") void changeBuddies([peer], false); });
   }
   async function setEnabled(enabled: boolean) {
-    const next = await run("buddy", () => settled(setBackupFriendsEnabled(enabled)));
+    const next = await run("buddy", () => settled(setBackupFriendsEnabled(enabled)), false);
     if (next === null) return;
     if (next.ok) setStatus(next.value); else setFailure(text.accountBackupBuddyFailed(next.code));
   }
@@ -166,10 +179,6 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
 
   return <>
     <SettingsGroup title={text.accountBackupTitle} description={text.accountBackupWarning}>
-      <HubField label={text.accountBackupPassword} description={text.accountBackupPasswordHint}>
-        <HubSecretField value={password} onChange={event => setPassword(event.target.value)} autoComplete="current-password"
-          maxLength={1024} disabled={busy !== null} revealLabel={text.accountBackupRevealPassword} />
-      </HubField>
       {status !== null && <p data-scope="settings-page" data-part="note" data-type="caption"
         className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note">
         {ownBackup === null ? text.accountBackupNone : lastBackup === null ? text.accountBackupLast(text.accountBackupJustNow) : text.accountBackupLast(lastBackup)}
@@ -195,6 +204,20 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
       </SettingsResult>}
       {exported?.kind === "failed" && <SettingsResult tone="error">{text.accountBackupFailed(exported.code)}</SettingsResult>}
       {failure !== null && <SettingsResult tone="error">{failure}</SettingsResult>}
+      <HubDialog open={ask !== null} onClose={() => answer(null)} size="sm" title={text.accountBackupPasswordTitle}
+        description={text.accountBackupPasswordReason} closeLabel={messages.common.close}
+        footer={<>
+          <HubButton variant="secondary" onClick={() => answer(null)}>{messages.common.cancel}</HubButton>
+          <HubButton variant="primary" disabled={typed === ""} onClick={() => answer(typed)}>{text.accountBackupPasswordContinue}</HubButton>
+        </>}
+      >
+        <form onSubmit={(event) => { event.preventDefault(); if (typed !== "") answer(typed); }}>
+          <HubField label={text.accountBackupPassword}>
+            <HubSecretField value={typed} onChange={(event) => setTyped(event.target.value)} autoComplete="current-password"
+              maxLength={1024} autoFocus revealLabel={text.accountBackupRevealPassword} />
+          </HubField>
+        </form>
+      </HubDialog>
     </SettingsGroup>
     <SettingsGroup title={text.accountBackupBuddiesTitle} description={text.accountBackupBuddiesDescription}>
       <HubSwitch checked={friendBackups} disabled={status === null || busy !== null} label={text.accountBackupFriendsToggle}
