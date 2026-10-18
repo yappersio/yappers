@@ -547,7 +547,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             .current_manifest_authority(account_id)
             .map_err(|error| end_friendship_error(error.into()))?;
         #[cfg(test)]
-        crate::relationship_publication_settlement::run_between_reads_hook();
+        crate::friend_test_hooks::here(crate::friend_test_hooks::Here::BetweenReads);
         self.app
             .friend_authoring()
             .end_friendship(
@@ -795,7 +795,9 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             ) {
                 Ok(_) => {
                     #[cfg(test)]
-                    run_after_decision_publish_hook();
+                    crate::friend_test_hooks::here(
+                        crate::friend_test_hooks::Here::AfterDecisionPublish,
+                    );
                     // The decision is durable now. A relationship publication
                     // in flight refuses ordinary rebuilds until it publishes
                     // its own view (SW-26: seed 3's decline met an acceptance
@@ -1171,26 +1173,6 @@ pub enum FriendPrivateDecisionError {
 
 fn end_friendship_error(error: AcceptFriendRequestError) -> FriendPrivateDecisionError {
     FriendPrivateDecisionError::EndFriendship(Box::new(error))
-}
-
-#[cfg(test)]
-thread_local! {
-    static AFTER_DECISION_PUBLISH_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// Test-only: runs `hook` once, on this thread, right after the next private
-/// decision is durably published and before its view is rebuilt.
-#[cfg(test)]
-fn set_after_decision_publish_hook(hook: Box<dyn FnOnce()>) {
-    AFTER_DECISION_PUBLISH_HOOK.with(|slot| *slot.borrow_mut() = Some(hook));
-}
-
-#[cfg(test)]
-fn run_after_decision_publish_hook() {
-    if let Some(hook) = AFTER_DECISION_PUBLISH_HOOK.with(|slot| slot.borrow_mut().take()) {
-        hook();
-    }
 }
 
 #[cfg(test)]

@@ -802,7 +802,12 @@ impl RecoveryWorker for StoreRecoveryWorker {
         cursor: Option<PacketId>,
         limit: usize,
     ) -> Result<WorkPage, WorkError> {
-        if take_forced_store_recovery_page_failure(local_account) {
+        #[cfg(test)]
+        if crate::friend_test_hooks::reached(
+            crate::friend_test_hooks::Keyed::StoreRecoveryPageFails,
+            crate::friend_test_hooks::account(local_account),
+            &self.app,
+        ) {
             return Err(WorkError::fatal(
                 "relationship publication page failed by test hook",
             ));
@@ -836,33 +841,6 @@ impl RecoveryWorker for StoreRecoveryWorker {
             }
         }
     }
-}
-
-#[cfg(test)]
-static FORCED_STORE_RECOVERY_PAGE_FAILURES: std::sync::OnceLock<Mutex<BTreeSet<AccountId>>> =
-    std::sync::OnceLock::new();
-
-#[cfg(test)]
-pub(crate) fn fail_next_store_recovery_page(local_account: AccountId) {
-    FORCED_STORE_RECOVERY_PAGE_FAILURES
-        .get_or_init(|| Mutex::new(BTreeSet::new()))
-        .lock()
-        .expect("store recovery page test hook lock")
-        .insert(local_account);
-}
-
-#[cfg(test)]
-fn take_forced_store_recovery_page_failure(local_account: AccountId) -> bool {
-    FORCED_STORE_RECOVERY_PAGE_FAILURES
-        .get_or_init(|| Mutex::new(BTreeSet::new()))
-        .lock()
-        .expect("store recovery page test hook lock")
-        .remove(&local_account)
-}
-
-#[cfg(not(test))]
-fn take_forced_store_recovery_page_failure(_local_account: AccountId) -> bool {
-    false
 }
 
 fn work_error(error: hub_store::RelationshipStoreError) -> WorkError {

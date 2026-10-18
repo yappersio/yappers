@@ -225,7 +225,11 @@ impl<'app> FriendPacketAuthoring<'app> {
         };
         let deliveries = self.app.deliveries();
         #[cfg(test)]
-        run_before_generic_enqueue_hook(self.app);
+        crate::friend_test_hooks::reached(
+            crate::friend_test_hooks::Keyed::BeforeGenericEnqueue,
+            crate::friend_test_hooks::app(self.app),
+            self.app,
+        );
         let queued = if archive_text {
             deliveries.enqueue_new_text_message_with_payload_source_at_governance_frontier(
                 sender,
@@ -433,35 +437,6 @@ impl<'app> FriendPacketAuthoring<'app> {
             [crate::StateInvalidationScope::Activity],
         );
         Ok(Some(refreshed))
-    }
-}
-
-#[cfg(test)]
-type BeforeGenericEnqueueHook = Box<dyn FnOnce(&HubApp) + Send + 'static>;
-
-#[cfg(test)]
-static BEFORE_GENERIC_ENQUEUE_HOOKS: std::sync::OnceLock<
-    std::sync::Mutex<std::collections::BTreeMap<usize, BeforeGenericEnqueueHook>>,
-> = std::sync::OnceLock::new();
-
-#[cfg(test)]
-pub(crate) fn set_before_generic_enqueue_hook(app: &HubApp, hook: BeforeGenericEnqueueHook) {
-    BEFORE_GENERIC_ENQUEUE_HOOKS
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap()
-        .insert(app as *const HubApp as usize, hook);
-}
-
-#[cfg(test)]
-fn run_before_generic_enqueue_hook(app: &HubApp) {
-    let hook = BEFORE_GENERIC_ENQUEUE_HOOKS
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap()
-        .remove(&(app as *const HubApp as usize));
-    if let Some(hook) = hook {
-        hook(app);
     }
 }
 

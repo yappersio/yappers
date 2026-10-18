@@ -828,7 +828,7 @@ async fn failed_live_accept_and_remove_publish_projection_immediately_without_re
         _ => unreachable!(),
     };
     let authority = finalized_authority(decision.authority(), &accepted.authority_plan);
-    crate::friend_ingress::fail_next_live_publication(packet);
+    crate::friend_test_hooks::fail_next_live_publication(packet);
     let receipt = ingress
         .receive_from_mailbox_with_finalized_authority(decision, &authority)
         .unwrap();
@@ -898,7 +898,7 @@ async fn failed_live_accept_and_remove_publish_projection_immediately_without_re
     let decision = FriendControlBody::Decision(ended.decision);
     let authority = finalized_authority(decision.authority(), &ended.authority_plan);
     let mut notices = alice.app.subscribe_state_invalidations();
-    crate::friend_ingress::fail_next_live_publication(packet);
+    crate::friend_test_hooks::fail_next_live_publication(packet);
     let receipt = ingress
         .receive_from_mailbox_with_finalized_authority(decision, &authority)
         .unwrap();
@@ -1056,8 +1056,8 @@ async fn a_decline_reports_its_durable_ignore_while_another_publication_is_stage
     .unwrap();
     // Bob's acceptance arrives between the ignore's write and its rebuild,
     // and its live publication fails, so its gate stays held.
-    super::set_after_decision_publish_hook(Box::new(move || {
-        crate::friend_ingress::fail_next_live_publication(packet);
+    crate::friend_test_hooks::set_after_decision_publish_hook(Box::new(move || {
+        crate::friend_test_hooks::fail_next_live_publication(packet);
         ingress
             .receive_from_mailbox_with_finalized_authority(decision, &decision_authority)
             .unwrap();
@@ -1113,7 +1113,7 @@ fn receive_held(
         FriendControlBody::Request(body) => body.packet.packet_id,
         FriendControlBody::Decision(body) => body.packet.packet_id,
     };
-    crate::friend_ingress::fail_next_live_publication(packet);
+    crate::friend_test_hooks::fail_next_live_publication(packet);
     FriendRequestIngress::new_with_authority(
         Arc::clone(&to.app),
         Arc::clone(&to.device),
@@ -1155,19 +1155,17 @@ fn finish_on_wait(
     packet: hub_core::ids::PacketId,
     slot: Finisher,
 ) {
-    crate::relationship_publication_settlement::set_before_publication_wait_hook(Box::new(
-        move || {
-            let thread = std::thread::spawn(move || {
-                assert_eq!(
+    crate::friend_test_hooks::set_before_publication_wait_hook(Box::new(move || {
+        let thread = std::thread::spawn(move || {
+            assert_eq!(
                     crate::relationship_publication::RelationshipPublicationRecovery::new(&app)
                         .reconcile_one(account, packet)
                         .unwrap(),
                     crate::relationship_publication::RelationshipPublicationRecoveryOutcome::StagedCompleted
                 );
-            });
-            *slot.lock().unwrap() = Some(thread);
-        },
-    ));
+        });
+        *slot.lock().unwrap() = Some(thread);
+    }));
 }
 
 /// When `local`'s next friend operation passes between two of its reads of the view, `body`
@@ -1184,12 +1182,12 @@ fn held_between_reads(
     let account = local.account_id;
     let finisher = Finisher::default();
     let slot = Arc::clone(&finisher);
-    crate::relationship_publication_settlement::set_between_reads_hook(Box::new(move || {
+    crate::friend_test_hooks::set_between_reads_hook(Box::new(move || {
         let packet = match &body {
             FriendControlBody::Request(body) => body.packet.packet_id,
             FriendControlBody::Decision(body) => body.packet.packet_id,
         };
-        crate::friend_ingress::fail_next_live_publication(packet);
+        crate::friend_test_hooks::fail_next_live_publication(packet);
         FriendRequestIngress::new_with_authority(Arc::clone(&app), device, manifest_authority)
             .unwrap()
             .receive_from_mailbox_with_finalized_authority(body, &authority)

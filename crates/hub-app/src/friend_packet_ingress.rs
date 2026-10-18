@@ -40,8 +40,6 @@ pub struct FriendPacketIngress {
     recipient_manifest: DeviceManifest,
     clock: Clock,
     typing_epoch: u64,
-    #[cfg(test)]
-    before_store_receive: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl std::fmt::Debug for FriendPacketIngress {
@@ -110,18 +108,7 @@ impl FriendPacketIngress {
             recipient,
             recipient_manifest,
             clock,
-            #[cfg(test)]
-            before_store_receive: None,
         })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_before_store_receive_hook<F>(mut self, hook: F) -> Self
-    where
-        F: Fn() + Send + Sync + 'static,
-    {
-        self.before_store_receive = Some(Arc::new(hook));
-        self
     }
 
     pub fn receive_with_finalized_authority(
@@ -263,9 +250,11 @@ impl FriendPacketIngress {
             now_ms,
         )?;
         #[cfg(test)]
-        if let Some(hook) = &self.before_store_receive {
-            hook();
-        }
+        crate::friend_test_hooks::reached(
+            crate::friend_test_hooks::Keyed::BeforeStoreReceive,
+            crate::friend_test_hooks::app(&self.app),
+            &self.app,
+        );
         // A message its sender wrote while the receiving account blocked it is never shown, not
         // even after the unblock (swarm finding, 2026-10-11): receipted and dropped, so neither
         // the sender's outbox nor a mailbox offers it again. The time is the sender's signed one.

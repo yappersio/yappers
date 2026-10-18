@@ -81,6 +81,8 @@ mod friend_request_outbound;
 mod friend_request_policy;
 mod friend_request_preview;
 mod friend_resync;
+#[cfg(test)]
+mod friend_test_hooks;
 mod friends;
 mod hub_card_bootstrap_import;
 mod inbox_processing_runtime;

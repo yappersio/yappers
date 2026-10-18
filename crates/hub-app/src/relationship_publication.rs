@@ -364,12 +364,17 @@ impl<'app> RelationshipPublicationRecovery<'app> {
         };
         let publication = staged_document_publication(&candidate)?;
         #[cfg(test)]
-        run_recovery_hook(candidate.marker.packet_id, RecoveryHookPoint::BeforePublish);
+        crate::friend_test_hooks::reached(
+            crate::friend_test_hooks::Keyed::RecoveryBeforePublish,
+            crate::friend_test_hooks::packet(candidate.marker.packet_id),
+            self.app,
+        );
         let growth = staged_growth_admission(store, &candidate)?;
         #[cfg(test)]
-        run_recovery_hook(
-            candidate.marker.packet_id,
-            RecoveryHookPoint::AfterGrowthAdmission,
+        crate::friend_test_hooks::reached(
+            crate::friend_test_hooks::Keyed::RecoveryAfterGrowthAdmission,
+            crate::friend_test_hooks::packet(candidate.marker.packet_id),
+            self.app,
         );
         match self
             .app
@@ -722,7 +727,7 @@ fn finalize_account_view(
         .load_published_publication(local_account, packet_id)?
         .ok_or(RelationshipPublicationError::PublicationChanged)?;
     #[cfg(test)]
-    if force_unrelated_account_view_failure() {
+    if crate::friend_test_hooks::here(crate::friend_test_hooks::Here::UnrelatedAccountViewFailure) {
         return Err(AccountViewPublicationError::EvidenceMismatch.into());
     }
     let prepared = prepare_account_view_publication(store, local_account, packet_id)?;
@@ -735,21 +740,6 @@ fn finalize_account_view(
         projection: prepared.checkpoint,
         peer: published.document.descriptor.id_body.peer_account,
     })
-}
-
-#[cfg(test)]
-thread_local! {
-    static FORCE_UNRELATED_ACCOUNT_VIEW_FAILURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-#[cfg(test)]
-fn force_unrelated_account_view_failure() -> bool {
-    FORCE_UNRELATED_ACCOUNT_VIEW_FAILURE.get()
-}
-
-#[cfg(test)]
-fn set_force_unrelated_account_view_failure(value: bool) {
-    FORCE_UNRELATED_ACCOUNT_VIEW_FAILURE.set(value);
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -1049,66 +1039,6 @@ fn transient_io_error(error: &std::io::Error) -> bool {
             | std::io::ErrorKind::WouldBlock
             | std::io::ErrorKind::TimedOut
     )
-}
-
-#[cfg(test)]
-type RecoveryBeforePublishHook = Box<dyn FnOnce() + Send + 'static>;
-
-/// Where in staged recovery a test hook runs once.
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RecoveryHookPoint {
-    /// Before the growth view is prepared.
-    BeforePublish,
-    /// After the growth admission is prepared, before the publication write consumes it.
-    AfterGrowthAdmission,
-}
-
-/// One entry per armed (packet, point): tests run in parallel, each with its own packets, so an
-/// arming never replaces another test's hook.
-#[cfg(test)]
-static RECOVERY_BEFORE_PUBLISH_HOOK: std::sync::OnceLock<
-    std::sync::Mutex<Vec<(PacketId, RecoveryHookPoint, RecoveryBeforePublishHook)>>,
-> = std::sync::OnceLock::new();
-
-#[cfg(test)]
-fn set_recovery_before_publish_hook(packet_id: PacketId, hook: RecoveryBeforePublishHook) {
-    set_recovery_hook(packet_id, RecoveryHookPoint::BeforePublish, hook);
-}
-
-#[cfg(test)]
-fn set_recovery_hook(
-    packet_id: PacketId,
-    point: RecoveryHookPoint,
-    hook: RecoveryBeforePublishHook,
-) {
-    let mut hooks = RECOVERY_BEFORE_PUBLISH_HOOK
-        .get_or_init(|| std::sync::Mutex::new(Vec::new()))
-        .lock()
-        .expect("recovery test hook lock");
-    hooks.retain(|(target_packet_id, target_point, _)| {
-        *target_packet_id != packet_id || *target_point != point
-    });
-    hooks.push((packet_id, point, hook));
-}
-
-#[cfg(test)]
-fn run_recovery_hook(packet_id: PacketId, point: RecoveryHookPoint) {
-    let hook = {
-        let mut hooks = RECOVERY_BEFORE_PUBLISH_HOOK
-            .get_or_init(|| std::sync::Mutex::new(Vec::new()))
-            .lock()
-            .expect("recovery test hook lock");
-        hooks
-            .iter()
-            .position(|(target_packet_id, target_point, _)| {
-                *target_packet_id == packet_id && *target_point == point
-            })
-            .map(|index| hooks.swap_remove(index).2)
-    };
-    if let Some(hook) = hook {
-        hook();
-    }
 }
 
 #[cfg(test)]

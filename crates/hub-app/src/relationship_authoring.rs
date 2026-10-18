@@ -380,7 +380,7 @@ impl<'app> FriendRequestAuthoring<'app> {
             .app
             .reserve_friend_action(local_account, peer_account)?;
         #[cfg(test)]
-        crate::relationship_publication_settlement::run_between_reads_hook();
+        crate::friend_test_hooks::here(crate::friend_test_hooks::Here::BetweenReads);
         let resyncing = resync.is_some();
         let (requested_event, history) = match resync {
             Some((event, history)) => (event, history),

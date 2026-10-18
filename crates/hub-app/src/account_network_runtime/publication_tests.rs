@@ -31,8 +31,8 @@ use crate::{
     InitialVaultProtector, ProfileAvatarUpdate, ProfileUpdate, StateInvalidationScope,
     account_protocol_server::{clear_protocol_bind_hook, set_protocol_bind_hook},
     account_view_publication::set_rebuilt_view_pre_publish_hook,
-    friend_ingress::fail_next_live_publication,
-    relationship_publication_runtime::fail_next_store_recovery_page,
+    friend_test_hooks::fail_next_live_publication,
+    friend_test_hooks::fail_next_store_recovery_page,
 };
 
 struct PatternEntropy(u8);

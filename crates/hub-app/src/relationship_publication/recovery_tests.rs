@@ -46,14 +46,16 @@ use crate::{
     HubApp, RelationshipPublicationRuntime, RelationshipPublicationRuntimeConfig,
     RelationshipPublicationRuntimeTrigger,
     account_initialization::set_after_relationship_publication_preflight_hook,
+    friend_test_hooks::{
+        set_force_unrelated_account_view_failure, set_recovery_before_publish_hook,
+        set_recovery_hook,
+    },
 };
 
 use super::{
-    RecoveryHookPoint, RelationshipPublicationError, RelationshipPublicationRecovery,
+    RelationshipPublicationError, RelationshipPublicationRecovery,
     RelationshipPublicationRecoveryDisposition, RelationshipPublicationRecoveryOutcome,
-    publish_staged_relationship, reconstruct_current_lane,
-    set_force_unrelated_account_view_failure, set_recovery_before_publish_hook, set_recovery_hook,
-    transient_store_error,
+    publish_staged_relationship, reconstruct_current_lane, transient_store_error,
 };
 
 const ACCOUNT_A: &str =
@@ -1678,7 +1680,7 @@ fn evidence_write_after_growth_admission_is_a_race_recovery_completes() {
     let hook_resume = Arc::clone(&resume);
     set_recovery_hook(
         staged.packet_id,
-        RecoveryHookPoint::AfterGrowthAdmission,
+        crate::friend_test_hooks::Keyed::RecoveryAfterGrowthAdmission,
         Box::new(move || {
             hook_admitted.wait();
             hook_resume.wait();
