@@ -165,6 +165,8 @@ const heightCache = new HeightCache();
 const one = () => 1;
 const never = () => false;
 const NO_GROWTH = { fromOthers: 0, own: false };
+/** The light follow after an own send (#59): short, eased out; instant under reduced motion or for a long way. */
+const OWN_SEND_SCROLL_MS = 200;
 
 interface Arrival {
   token: number;
@@ -496,6 +498,48 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     if (viewport !== null) stick.current = { ...stick.current, lastTop: viewport.scrollTop };
   }, [scrollToBottom]);
 
+  /**
+   * Follows an own send to the true end (#59). Every frame re-reads the bottom, so a row measured,
+   * an image decoded or the composer shrinking after the send is included; the follow settles after
+   * two quiet frames (bounded at 60) and stops the moment the reader scrolls away. While it runs, it
+   * owns the pinned writes the resize observer would make.
+   */
+  const followFrame = useRef<number | null>(null);
+  const stopFollow = useCallback(() => {
+    if (followFrame.current !== null) cancelAnimationFrame(followFrame.current);
+    followFrame.current = null;
+  }, []);
+  const followOwnSend = useCallback(() => {
+    const viewport = viewportRef.current;
+    if (viewport === null) return;
+    stopFollow();
+    const from = viewport.scrollTop;
+    const distance = bottomTop(metricsOf(viewport)) - from;
+    const animate = !reduced.motion && distance > 0 && distance <= 2 * viewport.clientHeight;
+    if (!animate) scrollToBottom();
+    const start = performance.now();
+    let frames = 0;
+    let quiet = 0;
+    const step = (now: number) => {
+      const target = bottomTop(metricsOf(viewport));
+      const t = animate ? Math.min(1, (now - start) / OWN_SEND_SCROLL_MS) : 1;
+      const top = t < 1 ? from + (target - from) * (1 - (1 - t) ** 3) : target;
+      if (Math.abs(viewport.scrollTop - top) >= 0.5) {
+        viewport.scrollTop = top;
+        syncEngine(viewport.scrollTop);
+      }
+      stick.current = { ...stick.current, lastTop: viewport.scrollTop };
+      frames += 1;
+      if (t >= 1) quiet = Math.abs(target - viewport.scrollTop) < 0.5 ? quiet + 1 : 0;
+      if (!stick.current.pinned || (t >= 1 && (quiet >= 2 || frames >= 60))) {
+        followFrame.current = null;
+        return;
+      }
+      followFrame.current = requestAnimationFrame(step);
+    };
+    followFrame.current = requestAnimationFrame(step);
+  }, [reduced.motion, scrollToBottom, stopFollow, syncEngine]);
+
   const stopGeometryRestore = useCallback(() => {
     if (geometryTarget.current === null && geometryFrame.current === null) return;
     if (geometryFrame.current !== null) cancelAnimationFrame(geometryFrame.current);
@@ -676,7 +720,8 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       if (viewport.clientHeight === 0) return;
       const width = viewport.clientWidth;
       observeGeometryScope(width);
-      const target = stickOnResize(stick.current, metricsOf(viewport));
+      // An own send's follow owns the pinned writes while it runs (it re-reads the bottom each frame).
+      const target = followFrame.current === null ? stickOnResize(stick.current, metricsOf(viewport)) : null;
       if (target !== null) viewport.scrollTop = target;
       applyHold(viewport);
       syncEngine(viewport.scrollTop);
@@ -693,6 +738,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     const intent = () => {
       intentAt.current = performance.now();
       stopGeometryRestore();
+      stopFollow();
     };
     for (const kind of ["wheel", "pointerdown", "touchstart", "keydown"]) {
       timeline?.addEventListener(kind, intent, { capture: true, passive: true });
@@ -713,6 +759,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     return () => {
       anchorDirty.current = true;
       stopGeometryRestore();
+      stopFollow();
       for (const kind of ["wheel", "pointerdown", "touchstart", "keydown"]) {
         timeline?.removeEventListener(kind, intent, true);
       }
@@ -726,6 +773,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     recordAnchor,
     observeGeometryScope,
     stopGeometryRestore,
+    stopFollow,
     reportReader,
     requestOlder,
   ]);
@@ -785,7 +833,8 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     if (slack.current > 0) setSlack(0);
     const result = stickOnAppend(stick.current, growth);
     stick.current = result.state;
-    if (result.follow) scrollToBottom();
+    if (result.follow && growth.own) followOwnSend();
+    else if (result.follow) scrollToBottom();
     if (arrival !== null) {
       const arrived = arrival.tailKey === null ? [...arrival.keys] : [...arrival.keys, arrival.tailKey];
       const settled = pruneSettled(settledArrivals.current, arrival.token);
@@ -798,7 +847,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     syncPill(stick.current, viewport === null ? null : metricsOf(viewport));
     if (stick.current.pinned) reachNewest.current?.();
     announcer.current?.push(growth.fromOthers);
-  }, [groups, tailAccessors, arrival, growth, hasNewer, scrollToBottom, followNewest, syncPill, setSlack]);
+  }, [groups, tailAccessors, arrival, growth, hasNewer, scrollToBottom, followNewest, followOwnSend, syncPill, setSlack]);
 
   // A page that did not fill the viewport asks for the next one.
   useEffect(() => {
