@@ -1234,10 +1234,19 @@ fn derived_frontier_is_deterministic() {
 
     let rows = frontier_rows(&first, room_id, Some(kick));
     assert_eq!(frontier_rows(&second, room_id, Some(kick)), rows);
+    // A kick keeps only the chains its rules read by chain (the kicked
+    // member's, those founding or denying it, and loss authors'); each one
+    // it keeps is exact.
     let expected = expected_frontier(&history, kick);
-    assert_eq!(rows, expected);
+    assert!(rows.iter().all(|row| expected.contains(row)), "{rows:?}");
     assert!(
-        expected.iter().any(|(_, value)| value.len() == 8 + 2 * 32),
+        rows.len() < expected.len(),
+        "{} of {}",
+        rows.len(),
+        expected.len()
+    );
+    assert!(
+        rows.iter().any(|(_, value)| value.len() == 8 + 2 * 32),
         "the member's forked chain has two maximal records"
     );
 }

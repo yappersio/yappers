@@ -1979,7 +1979,15 @@ fn derived_frontier_is_deterministic() {
             for maxima in expected.values_mut() {
                 maxima.sort_unstable();
             }
-            assert_eq!(actual, expected, "seed {seed}: {loss_id:?}");
+            // A loss of one subject keeps only the chains its rules read by
+            // chain (`Graph::derive_reduced_frontier`); each one it keeps is
+            // exact.
+            let kept: BTreeMap<ChainRef, Vec<RoomOperationId>> = expected
+                .iter()
+                .filter(|(chain, _)| actual.contains_key(chain))
+                .map(|(chain, maxima)| (*chain, maxima.clone()))
+                .collect();
+            assert_eq!(actual, kept, "seed {seed}: {loss_id:?}");
             assert_eq!(
                 shuffled.frontier(loss_id),
                 Some(frontier),
@@ -4072,6 +4080,57 @@ fn concurrent_revocation_cuts_self_assignment_and_held_role_update() {
                 .unwrap()
                 .contains(RoomPermissions::BAN)
         );
+    }
+}
+
+/// A role assignment to the kicked member that another owner device signed
+/// without seeing the kick lies on a chain the kick's reduced frontier
+/// (`Graph::derive_reduced_frontier`) does not keep: it is judged exactly as
+/// with the whole frontier and as the fold judges it, and the kicked member
+/// holds nothing.
+#[test]
+fn a_concurrent_role_assignment_to_a_kicked_member_judges_as_with_the_whole_frontier() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 547, member_bits());
+    let (member, third) = join_both(&mut story);
+    let role = story.define_role(1, RoomPermissions::PIN_MESSAGES, vec![third]);
+    let kick = story.deny(
+        0,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(member),
+        vec![third],
+    );
+    let assignment = story.assign(1, role, MEMBER, member, vec![role]);
+    let evaluator = assert_order_independent(&story, 547);
+    let state = fold(&story);
+    assert_verdict_matches_fold(&evaluator, &state, kick, GovernanceVerdict::Effective);
+    let assigned = verdict(&evaluator, assignment);
+    assert_verdict_matches_fold(&evaluator, &state, assignment, assigned.clone());
+    assert!(evaluator.permission_of(MEMBER).is_none());
+    let whole = crate::governance::with_whole_loss_frontiers(|| evaluate(&story.inputs()));
+    assert_eq!(verdict(&whole, assignment), assigned);
+    let kept = evaluator.frontier(kick).unwrap().chains().count();
+    let all = whole.frontier(kick).unwrap().chains().count();
+    assert!(kept < all, "the kick keeps {kept} of {all} chains");
+}
+
+/// The reduced loss frontiers judge every record of random mixed histories
+/// (devices, roles, kicks, transfers) exactly as whole frontiers do.
+#[test]
+fn reduced_and_whole_loss_frontiers_give_the_same_verdicts() {
+    let cast = cast();
+    for (seed, transfers) in (1..=12)
+        .map(|seed| (seed, false))
+        .chain((1..=12).map(|seed| (seed, true)))
+    {
+        let (room, history) = random_mixed_history(&cast, seed, true, true, true, transfers);
+        let state = reduce_scoped_space(room, &history).unwrap();
+        let inputs = derive(&history, &state).inputs;
+        let reduced = outcome(&evaluate(&inputs));
+        let whole = crate::governance::with_whole_loss_frontiers(|| outcome(&evaluate(&inputs)));
+        assert_eq!(reduced.0, whole.0, "seed {seed}: verdicts");
+        assert_eq!(reduced.2, whole.2, "seed {seed}: cut components");
     }
 }
 
