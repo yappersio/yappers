@@ -33,14 +33,32 @@ import java.util.UUID
 class AndroidNotificationEngine(private val activity: ComponentActivity) {
   companion object {
     const val TAP_ACTION = "io.yappers.app.NOTIFICATION_TAP"
-    const val RING_EXTRA = "hubNotificationRing"
-    private const val TOKEN_EXTRA = "hubNotificationReceipt"
+    const val TOKEN_EXTRA = "hubNotificationReceipt"
     private const val AUDIBLE = "hub_messages_audible_v1"
     private const val SILENT = "hub_messages_silent_v1"
     private const val CALLS = "hub_calls_v1"
     private const val MESSAGE_ID = 1
     private const val RING_ID = 2
     private const val RING_TIMEOUT_MS = 60_000L
+
+    /**
+     * Whether `token` is this app's own, unexpired receipt for the ring of `callId`, and that
+     * ring still shows (Rust cancels it when the call stops ringing). The lock-screen call screen
+     * checks this before it touches any window flag (security review F1).
+     */
+    fun ringStillValid(context: android.content.Context, token: String, callId: String): Boolean {
+      if (token.isEmpty() || !callId.matches(Regex("[0-9A-Za-z_.:-]{1,128}"))) return false
+      val stored = context.getSharedPreferences("hub-native-notifications", 0).getString("receipts", "[]") ?: "[]"
+      val owned = try {
+        val rows = JSONArray(stored)
+        (0 until minOf(rows.length(), 128)).map { rows.getJSONObject(it) }.any {
+          it.optString("token") == token && it.optString("tag") == "ring:$callId" && it.optLong("expires") > System.currentTimeMillis()
+        }
+      } catch (_: Exception) { false }
+      if (!owned) return false
+      val native = context.getSystemService(NotificationManager::class.java) ?: return false
+      return native.activeNotifications.any { it.tag == "ring:$callId" && it.id == RING_ID }
+    }
   }
   private val main = Handler(Looper.getMainLooper())
   private val manager = NotificationManagerCompat.from(activity)
@@ -179,7 +197,7 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
   fun ring(accountId: String, callId: String, title: String, body: String, target: String?): Boolean =
     !closed && callId.matches(Regex("[0-9A-Za-z_.:-]{1,128}")) && post(accountId, title, body, target ?: "", false, callId)
 
-  fun cancelRing(callId: String) { manager.cancel("ring:$callId", RING_ID) }
+  fun cancelRing(callId: String) { manager.cancel("ring:$callId", RING_ID); LockedCallActivity.endFor(callId) }
 
   private fun post(accountId: String, rawTitle: String, rawBody: String, targetText: String, quiet: Boolean, call: String?): Boolean {
     if (accountId != context.optString("accountId") || context.optString("accountId").isEmpty() || !context.optBoolean("enabled", false) ||
@@ -202,9 +220,15 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
     receipts.add(receipt)
     while (receipts.size > 128) { val old = receipts.removeAt(0); cancel(old) }
     saveReceipts(receipts)
-    val tap = Intent(activity, activity.javaClass).apply {
+    // A ring opens only the narrow lock-screen call screen, never the app over the lock (F1).
+    val tap = if (call != null) Intent(activity, LockedCallActivity::class.java).apply {
+      data = Uri.parse("hub-notification://ring/$token")
+      putExtra(LockedCallActivity.TOKEN, token); putExtra(LockedCallActivity.CALL, call)
+      putExtra(LockedCallActivity.TITLE, title); putExtra(LockedCallActivity.BODY, body)
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_USER_ACTION)
+    } else Intent(activity, activity.javaClass).apply {
       action = TAP_ACTION; data = Uri.parse("hub-notification://tap/$token")
-      putExtra(TOKEN_EXTRA, token); if (call != null) putExtra(RING_EXTRA, true)
+      putExtra(TOKEN_EXTRA, token)
       addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
     }
     val pending = PendingIntent.getActivity(activity, token.hashCode(), tap, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
@@ -239,9 +263,10 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
   /** Explicit activity intent carries only an unguessable owned receipt token. */
   fun acceptIntent(intent: Intent): Boolean {
     if (intent.action != TAP_ACTION) return false
-    val token = intent.getStringExtra(TOKEN_EXTRA) ?: return true
+    // A missing or unknown receipt is no notification of ours: nothing to open (F1).
+    val token = intent.getStringExtra(TOKEN_EXTRA) ?: return false
     val receipts = readReceipts()
-    val receipt = receipts.firstOrNull { it.optString("token") == token } ?: return true
+    val receipt = receipts.firstOrNull { it.optString("token") == token } ?: return false
     receipts.remove(receipt); saveReceipts(receipts)
     queued = JSONObject().put("accountId", receipt.getString("accountId")).put("target", receipt.opt("target") ?: JSONObject.NULL).put("expires", receipt.getLong("expires"))
     storage.edit().putString("queuedClick", queued.toString()).apply()

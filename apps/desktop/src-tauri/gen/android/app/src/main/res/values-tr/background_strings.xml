@@ -2,4 +2,7 @@
   <string name="connection_channel">Arka plan bağlantısı</string>
   <string name="connection_title">Yappers bağlı</string>
   <string name="connection_text">Mesajlar ve aramalar arka planda da gelir.</string>
+  <string name="locked_call_title">Gelen arama</string>
+  <string name="locked_call_decline">Reddet</string>
+  <string name="locked_call_answer">Kabul et</string>
 </resources>
