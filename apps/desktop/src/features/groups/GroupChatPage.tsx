@@ -13,12 +13,12 @@ import { MobileHeaderPrimary } from "../../mobile/MobileHeaderPrimary";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { useCurrentSession } from "../../state/session/currentSession";
-import { ScopedChannelView } from "../scopedSpaces/ScopedChannelView";
-import { scopedSpaceQueryStore, useScopedSpaceQuery } from "../scopedSpaces/scopedSpaceQueryStore";
-import { scopedChannelsKey, scopedMembersKey, scopedChannelMessagesKey } from "../scopedSpaces/scopedSpaceQueryRuntime";
-import { fetchScopedSpaceMembers } from "../scopedSpaces/scopedSpaceQueries";
-import { useScopedRouteQuerySync } from "../scopedSpaces/scopedRouteQuerySync";
-import { jumpToScopedMessage, type ScopedJumpOutcome } from "../scopedSpaces/scopedSearchJump";
+import {
+  ScopedChannelView, scopedSpaceQueryStore, useScopedSpaceQuery,
+  scopedChannelsKey, scopedMembersKey, scopedChannelMessagesKey,
+  fetchScopedSpaceMembers, useScopedRouteQuerySync,
+  jumpToScopedMessage, type ScopedJumpOutcome,
+} from "../scopedSpaces/public";
 import { SpaceReplyJumpProvider } from "../messageBody/replyJump";
 import { ScopedSharedContent } from "../messages/sharedContent/ScopedSharedContent";
 import { useI18n } from "../../i18n/I18nProvider";
