@@ -217,8 +217,8 @@ impl Gate {
             })
             .await?;
         let code = code["code"].as_str().unwrap_or_default().to_owned();
-        // Resolving the code may take the DHT's time, and the request waits out the dead
-        // mailbox's connect deadline before it goes directly.
+        // Resolving the code may take the DHT's time; the request itself returns within its
+        // submit wait and the delivery retry carries it on.
         self.retry(CHECK_DEADLINE, || {
             self.call_within(
                 requester,
