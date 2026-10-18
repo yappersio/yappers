@@ -88,17 +88,28 @@
     gap: 0;
   }
 
+  /* The stops keep their whole names; the lines between them give way first (S3-D4). */
   .hub-scope-onboarding-card .hub-scope-stepper.hub-part-step {
-    gap: var(--hub-space-2);
+    gap: var(--hub-space-1);
     color: var(--night-text-lo);
+  }
+
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-step:not(:last-child) {
+    flex: 1 1 auto;
+  }
+
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-step:last-child {
+    flex: none;
   }
 
   /* The line between two stops: neon behind the train, dim ahead of it. */
   .hub-scope-onboarding-card .hub-scope-stepper.hub-part-step:not(:last-child)::after {
     content: "";
-    inline-size: var(--hub-space-4);
+    flex: 1 1 0;
+    min-inline-size: var(--hub-space-1);
+    max-inline-size: var(--hub-space-4);
     block-size: 2px;
-    margin-inline: var(--hub-space-1-5);
+    margin-inline: var(--hub-space-0-5);
     border: 0;
     border-radius: var(--night-radius-line);
     background: var(--night-line-neutral);
@@ -135,8 +146,9 @@
   .hub-scope-onboarding-card .hub-scope-stepper.hub-part-label {
     font: 600 12px/1 var(--night-font-sign);
     font-stretch: 75%;
-    letter-spacing: 0.12em;
+    letter-spacing: 0.04em;
     text-transform: uppercase;
+    flex: none;
   }
 
   .hub-scope-onboarding-card
