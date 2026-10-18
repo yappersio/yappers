@@ -33,6 +33,8 @@
 //! - [`modified_client`] is hub-app's `swarm_hooks`: the client-side
 //!   refusals a spammer bot skips to stand for a modified client
 //!   (P-SPAM-DEFENSE-2), all off until a bot turns them on.
+//! - [`table_sizes`] lists the database's tables with their entries and
+//!   bytes, for the bloat scenario's disk breakdown.
 
 use std::{
     path::{Path, PathBuf},
@@ -255,6 +257,14 @@ pub async fn export_dm_attachment(
             None,
         )
         .await
+}
+
+pub use hub_store::swarm_hooks::TableSize;
+
+/// Every table of the device's database with its entries and bytes, for the
+/// bloat scenario's disk breakdown.
+pub fn table_sizes(state: &DesktopState) -> Result<Vec<TableSize>, String> {
+    state.swarm_table_sizes()
 }
 
 /// Saves a downloaded Space file into `destination_parent`, as

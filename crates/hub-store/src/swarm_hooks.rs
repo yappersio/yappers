@@ -6,6 +6,9 @@
 //! of the database's backend ([`crate::database_handle`]) fails as on a full
 //! disk (`ErrorKind::StorageFull`); reads still work. It is off until the
 //! swarm says otherwise.
+//!
+//! [`table_sizes`] lists every table of the open database with its entries
+//! and bytes, for the bloat scenario's disk breakdown.
 
 use std::{
     io,
@@ -36,4 +39,72 @@ pub(crate) fn refuse_write() -> io::Result<()> {
         ));
     }
     Ok(())
+}
+
+/// One redb table's size as the bot swarm's bloat scenario records it
+/// (`apps/yappers-swarm`, `--bloat`): its entries and the bytes redb reports
+/// for it ([`redb::TableStats`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableSize {
+    pub name: String,
+    pub multimap: bool,
+    pub entries: u64,
+    pub stored_bytes: u64,
+    pub metadata_bytes: u64,
+    pub fragmented_bytes: u64,
+    pub leaf_pages: u64,
+    pub branch_pages: u64,
+}
+
+/// Every table of `store`'s database with its size, read in one read
+/// transaction of the open database (a second process may not open it).
+pub fn table_sizes(store: &crate::Store) -> Result<Vec<TableSize>, String> {
+    use redb::{MultimapTableHandle, ReadableDatabase, ReadableTableMetadata, TableHandle};
+
+    let database = store.database();
+    let read = database.begin_read().map_err(|error| error.to_string())?;
+    let mut sizes = Vec::new();
+    let tables: Vec<_> = read
+        .list_tables()
+        .map_err(|error| error.to_string())?
+        .collect();
+    for handle in tables {
+        let name = handle.name().to_owned();
+        let table = read
+            .open_untyped_table(handle)
+            .map_err(|error| format!("{name}: {error}"))?;
+        let stats = table.stats().map_err(|error| format!("{name}: {error}"))?;
+        sizes.push(TableSize {
+            entries: table.len().map_err(|error| format!("{name}: {error}"))?,
+            name,
+            multimap: false,
+            stored_bytes: stats.stored_bytes(),
+            metadata_bytes: stats.metadata_bytes(),
+            fragmented_bytes: stats.fragmented_bytes(),
+            leaf_pages: stats.leaf_pages(),
+            branch_pages: stats.branch_pages(),
+        });
+    }
+    let multimaps: Vec<_> = read
+        .list_multimap_tables()
+        .map_err(|error| error.to_string())?
+        .collect();
+    for handle in multimaps {
+        let name = handle.name().to_owned();
+        let table = read
+            .open_untyped_multimap_table(handle)
+            .map_err(|error| format!("{name}: {error}"))?;
+        let stats = table.stats().map_err(|error| format!("{name}: {error}"))?;
+        sizes.push(TableSize {
+            entries: table.len().map_err(|error| format!("{name}: {error}"))?,
+            name,
+            multimap: true,
+            stored_bytes: stats.stored_bytes(),
+            metadata_bytes: stats.metadata_bytes(),
+            fragmented_bytes: stats.fragmented_bytes(),
+            leaf_pages: stats.leaf_pages(),
+            branch_pages: stats.branch_pages(),
+        });
+    }
+    Ok(sizes)
 }

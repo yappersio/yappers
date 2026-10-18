@@ -169,4 +169,12 @@ impl DesktopState {
             })
             .collect())
     }
+
+    /// Test-only (the bot swarm's bloat scenario, `swarm_hooks`): every table
+    /// of this device's database with its size.
+    pub(crate) fn swarm_table_sizes(
+        &self,
+    ) -> Result<Vec<hub_store::swarm_hooks::TableSize>, String> {
+        hub_store::swarm_hooks::table_sizes(self.app.store())
+    }
 }
