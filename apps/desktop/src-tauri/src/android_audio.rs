@@ -52,30 +52,11 @@ pub(crate) fn ended(key: u64) {
         tauri::async_runtime::spawn_blocking(move || control.ended(key));
     }
 }
-thread_local! { static PURPOSE: std::cell::Cell<(crate::voice_audio::VoiceAudioPurpose,u64)> = const { std::cell::Cell::new((crate::voice_audio::VoiceAudioPurpose::Space,0)) }; }
-pub(crate) fn current_session() -> u64 {
-    PURPOSE.with(|value| value.get().1)
-}
-pub(crate) fn with_purpose<T>(
-    purpose: crate::voice_audio::VoiceAudioPurpose,
-    session: u64,
-    operation: impl FnOnce() -> T,
-) -> T {
-    let before = PURPOSE.with(|value| value.replace((purpose, session)));
-    struct Reset((crate::voice_audio::VoiceAudioPurpose, u64));
-    impl Drop for Reset {
-        fn drop(&mut self) {
-            PURPOSE.with(|value| value.set(self.0));
-        }
-    }
-    let _reset = Reset(before);
-    operation()
-}
 pub(crate) fn acquire_test() -> Result<AudioLease, VoiceAudioError> {
-    with_purpose(
+    acquire(
+        false,
         crate::voice_audio::VoiceAudioPurpose::MicrophoneTest,
         crate::voice_audio::next_audio_session(),
-        || acquire(false),
     )
 }
 pub(crate) fn route_state(
@@ -485,13 +466,18 @@ impl AudioLease {
     }
 }
 
-pub(crate) fn acquire(muted: bool) -> Result<AudioLease, VoiceAudioError> {
+/// Takes the audio session for `purpose` under `session`, passed by the caller (code review
+/// P5 R#18: no thread-local carries them across a thread hop).
+pub(crate) fn acquire(
+    muted: bool,
+    purpose: crate::voice_audio::VoiceAudioPurpose,
+    session: u64,
+) -> Result<AudioLease, VoiceAudioError> {
     ensure_initialized()?;
     let control = CONTROL
         .get()
         .ok_or(VoiceAudioError::DeviceUnavailable)?
         .clone();
-    let (purpose, session) = PURPOSE.with(|value| value.get());
     control.acquire(purpose, session, muted)?;
     let lease = AudioLease {
         control,
