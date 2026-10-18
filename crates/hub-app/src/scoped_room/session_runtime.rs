@@ -1508,6 +1508,16 @@ impl ScopedRoomSessionClient {
             .app
             .upgrade()
             .ok_or(ScopedJoinLinkRedemptionError::RuntimeShuttingDown)?;
+        // A member is joined: its first answer may have been lost, or the
+        // join finished in the background (#35). It asks the link device
+        // nothing, whose second dial of the pair the double-dial rule could
+        // close; its sessions bring the Space as they do for any member.
+        let room_id = join_link.room_id();
+        if let Ok(local_account_id) = app.scoped_rooms().local_account_id()
+            && governance::state(&app, room_id).is_ok_and(|state| state.is_member(local_account_id))
+        {
+            return Ok(ScopedJoinLinkRedemption::Joined(room_id));
+        }
         let reservation =
             app.reserve_space_action(join_link.room_id())
                 .map_err(|error| match error {
