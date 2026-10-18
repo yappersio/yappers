@@ -174,6 +174,7 @@ export function IdentityStrip({ accountId, profile, online }: IdentityStripProps
             data-type="meta"
             data-truncate=""
             lang={profile?.status == null ? undefined : userTextLang(secondary)}
+            data-user-text={profile?.status == null ? undefined : ""}
             className="hub-has-scope hub-scope-identity-strip hub-has-part hub-part-secondary"
           >
             {secondary}

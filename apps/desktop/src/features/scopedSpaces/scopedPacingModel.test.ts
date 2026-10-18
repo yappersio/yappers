@@ -6,6 +6,11 @@ import {
   composerWait,
   scopedPruneCutoffMs,
   waitParts,
+  carriesLink,
+  mentionCount,
+  newcomerBlock,
+  newcomerLeftMs,
+  newcomerLeftParts,
 } from "./scopedPacingModel";
 
 const PACING = {
@@ -59,5 +64,35 @@ describe("waitParts and scopedPruneCutoffMs", () => {
   it("names a cutoff that many days back, never zero", () => {
     expect(scopedPruneCutoffMs("month", 31 * 86_400_000)).toBe(86_400_000);
     expect(scopedPruneCutoffMs("year", 0)).toBe(1);
+  });
+});
+
+describe("the newcomer limits (#56)", () => {
+  it("reads links and mentions as the backend does", () => {
+    expect(carriesLink("see HTTPS://example.org")).toBe(true);
+    expect(carriesLink("www.example.org")).toBe(true);
+    expect(carriesLink("example dot org")).toBe(false);
+    expect(mentionCount("@ada @Bob and @cem")).toBe(3);
+    expect(mentionCount("@ada @bob @cem @dan")).toBe(4);
+    expect(mentionCount("mail@caner.test @ 2 x.@y")).toBe(0);
+    expect(newcomerBlock("hi @a @b @c")).toBeNull();
+    expect(newcomerBlock("hi @a @b @c @d")).toBe("mentions");
+    expect(newcomerBlock("@a @b @c @d https://x.org")).toBe("link");
+  });
+
+  it("runs only while the reader is on them and not exempt", () => {
+    const on = composerPacingOf({ ...PACING, newcomerUntilMs: 10_000 });
+    expect(newcomerLeftMs(on, 4_000)).toBe(6_000);
+    expect(newcomerLeftMs(on, 10_000)).toBeNull();
+    expect(newcomerLeftMs(composerPacingOf({ ...PACING, exempt: true, newcomerUntilMs: 10_000 }), 0)).toBeNull();
+    expect(newcomerLeftMs(composerPacingOf(PACING), 0)).toBeNull();
+    expect(newcomerLeftMs(null, 0)).toBeNull();
+  });
+
+  it("says hours from an hour on, rounded up, else minutes", () => {
+    expect(newcomerLeftParts(17.2 * 3_600_000)).toEqual({ unit: "hour", value: 18 });
+    expect(newcomerLeftParts(59 * 60_000 + 1)).toEqual({ unit: "hour", value: 1 });
+    expect(newcomerLeftParts(45 * 60_000)).toEqual({ unit: "minute", value: 45 });
+    expect(newcomerLeftParts(10)).toEqual({ unit: "minute", value: 1 });
   });
 });

@@ -11,6 +11,7 @@ import { ImagePlus, Trash2 } from "lucide-react";
 import { useRef, useState } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
+import { toast } from "../../shared/ui/overlay/toast";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { PHOTO_ACCEPT, PhotoCropDialog } from "../../shared/ui/photo/PhotoCropDialog";
 import type { EncodedPhoto } from "../../shared/ui/photo/photoEncoding";
@@ -76,9 +77,16 @@ export function ProfilePhotoEditor({
     setCropOpen(true);
   }
 
+  // A success is a toast, never a new line under the photo (#23). Onboarding (deferred) saves nothing yet:
+  // its "ready" note stays in the hidden live region.
+  function succeeded(message: string) {
+    setStatus(deferred ? { tone: "neutral", text: message } : null);
+    if (!deferred) toast.show({ tone: "positive", title: message, dedupeKey: "profile-photo", owner: "profile" });
+  }
+
   async function apply(photo: EncodedPhoto) {
     const outcome = await onChange({ kind: "set", photo });
-    if (outcome.ok) setStatus({ tone: "neutral", text: deferred ? text.profileReady : text.profileSaved });
+    if (outcome.ok) succeeded(deferred ? text.profileReady : text.profileSaved);
     return outcome;
   }
 
@@ -88,7 +96,8 @@ export function ProfilePhotoEditor({
     try {
       if (deferred) {
         const outcome = await onChange({ kind: "remove" });
-        setStatus(outcome.ok ? { tone: "neutral", text: text.profileRemoved } : { tone: "danger", text: outcome.message });
+        if (outcome.ok) succeeded(text.profileRemoved);
+        else setStatus({ tone: "danger", text: outcome.message });
         return;
       }
       await confirm({
@@ -99,7 +108,7 @@ export function ProfilePhotoEditor({
         action: async () => {
           const outcome = await onChange({ kind: "remove" });
           if (!outcome.ok) return outcome;
-          setStatus({ tone: "neutral", text: text.profileRemoved });
+          succeeded(text.profileRemoved);
           return { ok: true };
         },
       });

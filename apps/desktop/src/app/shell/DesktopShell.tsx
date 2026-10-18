@@ -42,6 +42,10 @@ import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { useDmSummaryOwner } from "../../features/messages/useDmSummaries";
 import type { SwitcherStatus } from "./useSwitcherItem";
 import { useDurableSendsOwner } from "../../features/composer/durableSends";
+import { ScopedJoinRequestsSheetHost } from "../../features/scopedSpaces/ScopedJoinRequestsSheet";
+import { useScopedJoinsOwner } from "../../features/scopedSpaces/useScopedJoinsOwner";
+import { MessageClockNotice } from "../../features/messageClock/MessageClockNotice";
+import { RestoreOwner } from "../../features/restore/RestoreOwner";
 
 type ReadyAccount = Extract<AccountSnapshot, { state: "ready" }>;
 
@@ -99,6 +103,8 @@ function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProp
   // A Space its owner deleted is told to the member and left for them, whichever
   // route is open (test round 1, T29a).
   useScopedDeletedSpaces(account.accountId);
+  // Join requests on both sides (#35, #36): this device's own waiting ones and the ones it approves.
+  useScopedJoinsOwner(account.accountId);
 
   useEffect(() => {
     conversationStore.getState().activateAccount(account.accountId);
@@ -154,6 +160,9 @@ function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProp
       <OpenIntentDispatcher accountId={account.accountId} revision={revision} />
       <DmCallIncomingHost accountId={account.accountId} />
       <ScreenShareNoticeHost />
+      <ScopedJoinRequestsSheetHost accountId={account.accountId} />
+      <MessageClockNotice accountId={account.accountId} />
+      <RestoreOwner accountId={account.accountId} />
       <PortalHost />
       <Frame
         accountId={account.accountId}

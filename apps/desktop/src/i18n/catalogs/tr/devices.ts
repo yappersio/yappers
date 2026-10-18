@@ -152,5 +152,37 @@ export const deviceMessages: MessageCatalog["devices"] = {
         return "Pasif";
     }
   },
+  // #32/#34: geri yükleme adımı (yedek araması, sonra kullanmadığın cihazlar) ve kullanılmayan cihaz şeridi.
+  restore: {
+    title: "Hesabın geri yükleniyor",
+    searching: "Güvendiğin arkadaşlarında yedeğin aranıyor",
+    searchingDetail:
+      "Güvendiğin arkadaşların; arkadaşlarının, Space'lerinin ve ayarlarının şifreli bir kopyasını saklar. Bu birkaç dakika sürebilir; devam etsen de aramayı sürdürür.",
+    found: "Yedek bulundu. Geri yükleniyor…",
+    needsUnlock: "Yedeğin bulundu. Geri yüklemek için kilidi aç.",
+    restore: "Geri yükle",
+    installed: "Arkadaşların ve Space'lerin geri geldi",
+    installedDetail: (contacts: number, spaces: number) => `${contacts} arkadaş ve ${spaces} Space geri yüklendi.`,
+    continueWithoutBackup: "Yedek olmadan devam et",
+    continue: "Devam et",
+    reviewTitle: "Kullanmadığın cihazları kaldır",
+    reviewLead: "Sen kaldırana kadar bu cihazlar yeni mesajlarını okuyabilir.",
+    lastSeen: (ago: string) => `Son görülme ${ago}`,
+    notSeen: "Geri yüklemeden beri görülmedi",
+    removeSelected: (count: number) => `Seçilenleri kaldır (${count})`,
+    keepAll: "Hepsini tut",
+    removeTitle: (count: number) => `${count} cihaz kaldırılsın mı?`,
+    removeDescription: "Artık mesajlarını almazlar. Elinde olan bir cihazı yeniden eşleştirebilirsin.",
+    removed: (count: number) => `${count} cihaz kaldırıldı`,
+    removeIncomplete: "Bazı cihazlar kaldırılamadı. Cihazlar'dan tekrar dene.",
+    confirmTitle: "Yedeğin bulundu",
+    confirmBody: (holder: string, date: string) => `Yedeğin ${holder} kişisinde bulundu (${date}). Geri yüklensin mi?`,
+    notNow: "Şimdi değil",
+    unused: (count: number) => `${count} cihaz bir süredir görülmedi. Sen kaldırana kadar yeni mesajları okuyabilir.`,
+    unusedWhere: "Kurtarma kelimelerin olan bir cihazdan kaldır.",
+    review: "İncele",
+    stillUse: () => "Hâlâ kullanıyorum",
+    platform: { windows: "Windows", macos: "macOS", linux: "Linux", android: "Android", ios: "iOS" } as Record<string, string>,
+  },
   error: (code: string): string => commandErrorMessage("tr", code, "devices.error"),
 };

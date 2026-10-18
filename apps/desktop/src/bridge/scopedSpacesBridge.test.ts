@@ -12,6 +12,8 @@ import {
   scopedSpaceMembersPage,
   scopedUpdateChannel,
   type ScopedChannelAccessChoice,
+  parseScopedSpaceMemberSearch,
+  scopedSearchSpaceMembers,
 } from "./scopedSpacesBridge";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -522,5 +524,15 @@ describe("scopedSpaceMembersPage", () => {
   ])("rejects: %s", async (_label, response) => {
     vi.mocked(invoke).mockResolvedValue(response);
     await expect(scopedSpaceMembersPage(SPACE_ID, null, 500)).rejects.toThrow();
+  });
+});
+
+describe("scopedSearchSpaceMembers (#52)", () => {
+  it("asks for one page of a search and reads its cursor, refusing a malformed one", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce({ members: [], next: "ab12" });
+    await expect(scopedSearchSpaceMembers("a".repeat(64), "kenji", null, 25)).resolves.toEqual({ members: [], next: "ab12" });
+    expect(invoke).toHaveBeenLastCalledWith("scoped_search_space_members", { spaceId: "a".repeat(64), query: "kenji", after: null, limit: 25 });
+    expect(() => parseScopedSpaceMemberSearch({ members: [], next: "not hex" })).toThrow();
+    await expect(scopedSearchSpaceMembers("a".repeat(64), "x", null, 51)).rejects.toThrow();
   });
 });

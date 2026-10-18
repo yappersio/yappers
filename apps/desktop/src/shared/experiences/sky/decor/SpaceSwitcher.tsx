@@ -28,7 +28,7 @@ import { useSwitcherItem } from "../../../../app/shell/useSwitcherItem";
 import { switcherSections, useShownInSwitcher, useSwitcherScroller } from "../../../../app/shell/useSwitcherScroller";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import { useDecor, type SpaceSwitcherProps } from "../../../theme/decorSlots";
-import { userTextLang } from "../../../theme/userTextLang";
+import { titleTextLang } from "../../../theme/userTextLang";
 import type { PlaceRef } from "../../../../state/appearance/spaceArtStore";
 import { pictureKey } from "../../../ui/art/artCache";
 import { svgUrl } from "../../../ui/art/artRaster";
@@ -267,7 +267,7 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
     }
     case "group":
       return (
-        <HubTooltip content={<span lang={userTextLang(item.label)}>{item.label}</span>}>
+        <HubTooltip content={<span lang={titleTextLang(item.label)}>{item.label}</span>}>
           <button type="button" {...anatomyProps("button", {
 "data-scope": "switcher",
 "data-part": "item",

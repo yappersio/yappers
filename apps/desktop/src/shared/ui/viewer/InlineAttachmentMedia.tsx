@@ -78,8 +78,9 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, source, availa
 }) {
   const identity = `${sourceIdentity}:${attachmentMetadataKey(source)}`;
   const { reduced } = useAppearance();
-  const automaticDownloads = useSyncExternalStore(subscribeMobileMediaPolicy, canAutomaticallyDownloadMedia, () => false);
   const kind = inlineAttachmentKind(source);
+  const mediaKind = kind === "image" ? "image" : "media";
+  const automaticDownloads = useSyncExternalStore(subscribeMobileMediaPolicy, () => canAutomaticallyDownloadMedia(mediaKind), () => false);
   const eligibleForAutomaticPreview = kind !== "image" || available || automaticDownloads;
   const imageReducedMotion = kind === "image" && gifImage(source) && reduced.motion;
   const root = useRef<HTMLDivElement>(null);
@@ -137,7 +138,7 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, source, availa
     const networkState = network.current;
     const epoch = networkState.epoch;
     const fetch = networkState.available ? undefined : async (purpose: AttachmentFetchPurpose, expected: ExpectedAttachmentMetadata) => {
-      if (purpose === "automatic" && !canAutomaticallyDownloadMedia()) return false;
+      if (purpose === "automatic" && !canAutomaticallyDownloadMedia(mediaKind)) return false;
       if (networkState.pending !== null) return networkState.pending;
       if (!current.downloadable || networkState.attempted) return false;
       networkState.attempted = true;

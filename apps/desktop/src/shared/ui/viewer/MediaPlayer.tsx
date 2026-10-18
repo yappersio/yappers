@@ -421,7 +421,8 @@ export function MediaPlayer({ kind, url, fileName, onFailed, filled, onFill, foc
             icon={VOLUME_ICONS[volumeGlyph(volume, muted)]}
             onClick={toggleMute}
           />
-          <span data-scope="viewer-player" data-part="volume"
+          {/* Phones have hardware volume keys, and iOS WebKit ignores `volume`: mute only (#6). */}
+          {!mobile && <span data-scope="viewer-player" data-part="volume"
             className="hub-has-scope hub-scope-viewer-player hub-has-part hub-part-volume"
           >
             <HubSlider
@@ -438,7 +439,7 @@ export function MediaPlayer({ kind, url, fileName, onFailed, filled, onFill, foc
                 media.muted = value === 0;
               }}
             />
-          </span>
+          </span>}
           {video && (
             <HubIconButton
               label={expanded ? text.exitFullscreen : text.fullscreen}

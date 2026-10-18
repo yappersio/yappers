@@ -1,10 +1,10 @@
 import type { CSSProperties } from "react";
-import { Activity, Building2, Home, MessageCircle } from "lucide-react";
+import { Building2, MessageCircle, Settings, Users } from "lucide-react";
 import "./MobileNavigation.css";
 import { useMobileKit, useMobileSlot, type MobileDestination } from "../shared/theme/mobileKit";
 import { mobileHaptic } from "./mobileHaptic";
 
-const classicIcons = { home: Home, messages: MessageCircle, spaces: Building2, activity: Activity };
+const classicIcons = { people: Users, messages: MessageCircle, spaces: Building2, settings: Settings };
 
 /** The look's glyph for a tab, else the classic icon. */
 function Glyph({ id }: { id: MobileDestination }) {

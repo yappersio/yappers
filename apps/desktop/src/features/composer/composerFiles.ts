@@ -16,6 +16,7 @@ import {
   type FilesTarget,
 } from "../../bridge/composerAttachmentsBridge";
 
+import { commandErrorCode } from "../../bridge/commandErrors";
 import { pastedFileName, type PastedFileFacts } from "./pasteModel";
 
 /** How one piece of tray work went: it ran and the tray took its answer, another was running, or it failed. */
@@ -64,10 +65,10 @@ function fits(adder: FileAdder, count: number): boolean {
 }
 
 /**
- * Adds pasted files to the tray, one staging call each, in order. All of them are checked first: an
- * empty file, one over `PASTE_MAX_BYTES` or more than the tray has room for refuses the whole
- * paste, so a paste lands whole or not at all (bar a failure part-way, which keeps the files that
- * landed). A tray that is busy takes none.
+ * Adds pasted or picked files to the tray, one staging call each, in order, as one piece of tray
+ * work. All of them are checked first: an empty file, one over `PASTE_MAX_BYTES` or more than the
+ * tray has room for refuses the whole paste, so a paste lands whole or not at all (bar a failure
+ * part-way, which keeps the files that landed and refuses with its code). A busy tray takes none.
  */
 export async function addPastedFiles(files: readonly PastedSource[], adder: FileAdder): Promise<AddOutcome> {
   if (files.length === 0) return { kind: "refused", code: "space_attachment_paste_invalid" };
@@ -76,13 +77,25 @@ export async function addPastedFiles(files: readonly PastedSource[], adder: File
     return { kind: "refused", code: "space_attachment_paste_too_large" };
   }
   if (!fits(adder, files.length)) return { kind: "refused", code: "space_attachment_selection_full" };
-  for (const file of files) {
-    const outcome = await adder.adopt(async (held) =>
-      stagePastedAttachment(adder.target, baseOf(held), pastedFileName(file), await file.bytes()),
-    );
-    if (outcome !== "added") return { kind: outcome };
-  }
-  return { kind: "added" };
+  // One piece of tray work for the whole paste or pick: a tray that just finished one file is still
+  // "busy" until it re-renders, so a call per file took only the first of several picked files.
+  let stopped: string | null = null;
+  const outcome = await adder.adopt(async (held) => {
+    let current = held;
+    for (const file of files) {
+      try {
+        current = await stagePastedAttachment(adder.target, baseOf(current), pastedFileName(file), await file.bytes());
+      } catch (error) {
+        // The first file failing is the tray's to show; after that, the files that landed stay.
+        if (current === held) throw error;
+        stopped = commandErrorCode(error);
+        break;
+      }
+    }
+    return current as SpaceAttachmentSelection;
+  });
+  if (outcome !== "added") return { kind: outcome };
+  return stopped === null ? { kind: "added" } : { kind: "refused", code: stopped };
 }
 
 /** Adds the files the operating system dropped, by path, as one piece of tray work. */

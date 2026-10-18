@@ -23,8 +23,18 @@ html {
   overscroll-behavior: none;
 }
 
+/* App chrome is not text to select or long-press (#49): no selection, no iOS callout. Selectable
+ * text opts in below; on a phone a message is copied from its long-press menu. */
 body {
   user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* Fields keep the system's paste/select callout. */
+input,
+textarea,
+[contenteditable="true"] {
+  -webkit-touch-callout: default;
 }
 
 [data-selectable],

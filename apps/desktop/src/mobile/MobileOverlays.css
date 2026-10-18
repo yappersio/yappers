@@ -16,6 +16,24 @@
   }
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-header { padding: 8px 16px; align-items: center; gap: 8px; }
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-close { flex: none; inline-size: 48px; block-size: 48px; }
+  /* On a phone a dialog's or sheet's dismiss is a Back arrow: it leads, directly left of the title (#46). */
+  :root[data-mobile-runtime] :is(.hub-scope-dialog, .hub-scope-sheet).hub-part-close { order: -1; }
+  :root[data-mobile-runtime] header.hub-scope-sheet.hub-part-header { align-items: center; justify-content: flex-start; gap: var(--hub-space-2); padding: var(--hub-space-2) var(--hub-space-4) var(--hub-space-2) var(--hub-space-2); }
+  :root[data-mobile-runtime] :is(.hub-scope-sheet, .hub-scope-dialog).hub-part-heading { flex: 1 1 auto; text-align: start; }
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-header { justify-content: flex-start; }
+  /* A dialog that is a page on a phone (channel settings #55, a new group's people #11): full screen,
+     no inset or corners, Back left of the title. */
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-positioner:not([data-static]):has(> [data-mobile-page]) { padding: 0; }
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content[data-mobile-page] {
+    --_width: 100%; inline-size: 100%; max-inline-size: none; translate: none;
+    block-size: var(--hub-mobile-viewport-height, 100dvh); max-block-size: var(--hub-mobile-viewport-height, 100dvh);
+    border: 0; border-radius: 0;
+    padding: var(--hub-mobile-safe-top, env(safe-area-inset-top)) var(--hub-mobile-safe-right, env(safe-area-inset-right)) var(--hub-mobile-safe-bottom, env(safe-area-inset-bottom)) var(--hub-mobile-safe-left, env(safe-area-inset-left));
+  }
+  /* A page's lead under its title (the deadhand dialog, #30) keeps Back beside the title's first line. */
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content[data-mobile-page] > .hub-part-header { align-items: flex-start; }
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content[data-mobile-page] > .hub-part-header > .hub-part-heading { padding-block-start: 12px; }
+  :root[data-mobile-runtime] .hub-scope-sheet.hub-part-close { flex: none; inline-size: 48px; block-size: 48px; }
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-heading { min-inline-size: 0; padding: 0; }
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-title { font: var(--mobile-title); text-transform: none; letter-spacing: 0; overflow-wrap: anywhere; }
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-footer { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 16px; }

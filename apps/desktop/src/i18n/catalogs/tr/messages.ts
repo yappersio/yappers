@@ -352,8 +352,8 @@ export const messagesMessages: MessageCatalog["messages"] = {
         return "İletim durumu tam yenilenemedi.";
     }
   },
-  deliveryRefreshFailed: (time: string) => `Teslim işaretleri yenilenemedi · ${time} denendi`,
-  deliveryRefreshRetrying: "Teslim işaretleri yenileniyor…",
+  deliveryRefreshFailed: (time: string) => `Mesaj ayrıntıları yüklenemedi · ${time} denendi`,
+  deliveryRefreshRetrying: "Mesaj ayrıntıları yükleniyor…",
   retryDeliveryFacts: "Yeniden dene",
   retryDelivery: "Tekrar dene",
   retryRequested: "Yeniden deneme istendi.",
@@ -399,6 +399,25 @@ export const messagesMessages: MessageCatalog["messages"] = {
   blockTitle: (name: string) => `${name} engellensin mi?`,
   blockDetail:
     "Artık sana mesaj gönderemez ve profil değişikliklerini göremez. Engeli daha sonra Kişiler'den kaldırabilirsin.",
+  // #37: mesaj bilgisi (ne zaman gönderildi, bu cihaz ne zaman aldı) ve bu cihazın saati.
+  messageInfo: "Mesaj bilgisi",
+  messageSentAt: "Gönderildi",
+  messageReceivedAt: "Alındı",
+  messageInfoClockNote: "Gönderilme saati yazarın, alınma saati bu cihazın saatidir.",
+  clockOff: (amount: string, behind: boolean) => (behind ? `Bu cihazın saati ~${amount} geride` : `Bu cihazın saati ~${amount} ileride`),
+  clockOffDetail: "Bu arada mesajlar sunucunun saatini kullanır, sıraları doğru kalır.",
+  clockAmount: (unit: "second" | "minute" | "hour", value: number) =>
+    unit === "second" ? `${value} sn` : unit === "minute" ? `${value} dk` : `${value} sa`,
+  clockHowToFix: "Nasıl düzeltilir",
+  clockFixTitle: "Cihazın saatini düzelt",
+  clockFixLead: "Otomatik tarih ve saati aç:",
+  clockFixSteps: {
+    windows: "Ayarlar > Saat ve dil > Tarih ve saat: Saati otomatik olarak ayarla'yı aç, sonra Şimdi eşitle'ye bas.",
+    macos: "Sistem Ayarları > Genel > Tarih ve Saat: Saati ve tarihi otomatik olarak ayarla'yı aç.",
+    linux: "Terminalde timedatectl set-ntp true komutunu çalıştır.",
+    android: "Ayarlar > Sistem > Tarih ve saat: Saati otomatik ayarla'yı aç.",
+    ios: "Ayarlar > Genel > Tarih ve Saat: Otomatik Olarak Ayarla'yı aç.",
+  },
   controlFailed: (code: string) =>
     commandErrorMessage("tr", code, "messages.controlFailed"),
 };

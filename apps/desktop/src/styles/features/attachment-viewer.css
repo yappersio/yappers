@@ -734,12 +734,12 @@
   position: relative;
   display: grid;
   flex: none;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
   column-gap: var(--hub-space-2-5);
   inline-size: 232px;
   block-size: var(--hub-tray-card-height, 60px);
-  padding: 0 var(--hub-space-1-5) 0 var(--hub-space-2-5);
+  padding: 0 var(--hub-space-3) 0 var(--hub-space-2-5);
   border-radius: var(--hub-tray-radius, var(--hub-radius-md));
   background: var(--hub-surface-raised);
   box-shadow: var(--hub-tray-shadow, var(--hub-shadow-raised));
@@ -814,9 +814,51 @@
   color: var(--hub-danger-ink);
 }
 
+/* The remove control is a small round trash badge on the card's top-right corner (#17): the card
+ * keeps no column for it. The button is the hit area (44 px on a phone), the 24 px disc its layer. */
+.hub-scope-attachment-tray.hub-part-root {
+  --hub-tray-badge-hit: 24px;
+}
+
+:root[data-mobile-runtime] .hub-scope-attachment-tray.hub-part-root {
+  --hub-tray-badge-hit: 44px;
+}
+
 .hub-scope-attachment-tray.hub-part-remove {
+  position: absolute;
+  inset-block-start: calc(-1 * var(--hub-tray-badge-hit) / 2 + 2px);
+  inset-inline-end: calc(-1 * var(--hub-tray-badge-hit) / 2 + 2px);
+  z-index: var(--hub-layer-local-raised);
   display: grid;
   place-items: center;
+}
+
+.hub-scope-attachment-tray.hub-part-remove > .hub-scope-icon-button.hub-part-root {
+  inline-size: var(--hub-tray-badge-hit);
+  block-size: var(--hub-tray-badge-hit);
+  min-inline-size: var(--hub-tray-badge-hit);
+  min-block-size: var(--hub-tray-badge-hit);
+  padding: 0;
+  border-radius: 50%;
+  color: var(--hub-text-secondary);
+}
+
+.hub-scope-attachment-tray.hub-part-remove > .hub-scope-icon-button.hub-part-root::before {
+  inset: calc((var(--hub-tray-badge-hit) - 24px) / 2);
+  border-radius: 50%;
+  background: var(--hub-surface-overlay-solid);
+  box-shadow: var(--hub-shadow-raised), inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
+}
+
+.hub-scope-attachment-tray.hub-part-remove > .hub-scope-icon-button.hub-part-root svg {
+  inline-size: 14px;
+  block-size: 14px;
+}
+
+/* Room above and after the cards for the badges, which the sideways scroll would otherwise clip. */
+.hub-scope-attachment-tray.hub-part-list {
+  padding-block-start: calc(var(--hub-tray-badge-hit) / 2);
+  padding-inline-end: calc(var(--hub-tray-badge-hit) / 2);
 }
 
 .hub-scope-attachment-tray.hub-part-clear {

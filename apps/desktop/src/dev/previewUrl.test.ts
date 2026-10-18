@@ -15,6 +15,7 @@ describe("parsePreviewUrl", () => {
       freeze: false,
       p: null,
       fullQuality: false,
+      chatMode: null,
     });
   });
 

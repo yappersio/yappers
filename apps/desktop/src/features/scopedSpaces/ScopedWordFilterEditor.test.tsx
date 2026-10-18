@@ -182,10 +182,10 @@ describe("saving from the editor", () => {
     expect(byRole(html, "button", "Undo changes")?.attrs["aria-disabled"]).toBe("true");
   });
 
-  it("says how the last save ended", () => {
+  it("keeps only a failed save under the actions (a success is a toast)", () => {
     const edit: EditorAction[] = [{ type: "holdDays", days: 9 }, { type: "saving" }];
-    expect(render(stateOf([...edit, { type: "saved", changed: true }]))).toContain("Word filter saved.");
-    expect(render(stateOf([...edit, { type: "saved", changed: false }]))).toContain("Nothing changed.");
+    expect(render(stateOf([...edit, { type: "saved", changed: true }]))).not.toContain("Word filter saved.");
+    expect(render(stateOf([...edit, { type: "saved", changed: false }]))).not.toContain("Nothing changed.");
     const failed = render(stateOf([...edit, { type: "saveFailed", errorCode: "scoped_rejected" }]));
     expect(failed).toContain("Yappers could not save the word filter.");
     expect(failed).toContain('role="alert"');

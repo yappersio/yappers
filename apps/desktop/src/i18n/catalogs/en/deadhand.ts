@@ -26,6 +26,9 @@ export const deadhandMessages = {
     groupTitle: "Panic and deadhand",
     groupDescription:
       "Wipe everything Yappers keeps on this device without opening Yappers: with a shortcut, with a second password, or when you stay away too long. Every trigger asks for your app password.",
+    // Phones have no system-wide shortcut, so their description leaves the panic shortcut out (#30).
+    mobileGroupDescription:
+      "Wipe everything Yappers keeps on this device: with a second password, or when you stay away too long. Every trigger asks for your app password.",
     unreadableTitle: "Yappers could not read these settings",
     unreadable: "Nothing was changed. Try again in a moment.",
     needsPasswordTitle: "Set an app password first",

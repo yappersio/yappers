@@ -72,6 +72,7 @@ import { useSwitcherKeyboard, type SwitcherOrientation } from "./useSwitcherKeyb
 import { usePrepareSpace } from "./usePortalPrepare";
 import { useShellMetrics } from "./RegionSlots";
 import { syncAnatomy, anatomyProps } from "../../shared/ui/anatomy";
+import { useScopedJoins } from "../../features/scopedSpaces/scopedJoins";
 
 /** A pointer that moves this far from its press starts a reorder drag (px). */
 const DRAG_THRESHOLD_PX = 6;
@@ -237,6 +238,8 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
     item.children.some((child) => child.id === spaceCurrentId));
   const currentId = containingFolder?.id ?? spaceCurrentId;
   const names = useMemo(() => items.map((item) => itemName(item)), [items]);
+  const joinCounts = useScopedJoins((state) => state.read?.counts);
+  const joinRequestCounts = useMemo(() => new Map((joinCounts ?? []).map((entry) => [entry.spaceId, entry.count])), [joinCounts]);
   const currentIndex = items.findIndex((item) => item.id === currentId);
   const keyboard = useSwitcherKeyboard(names, Math.max(currentIndex, 0), locale);
 
@@ -522,6 +525,21 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
     void commit(uiLayoutStore.getState().drop(source, next.drop));
   }
 
+  // The window losing focus mid-press (Alt+Tab) ends the gesture: its release never comes here (#20).
+  const endDragRef = useRef(endDrag);
+  endDragRef.current = endDrag;
+  useEffect(() => {
+    const end = () => endDragRef.current(null);
+    const hidden = () => { if (document.visibilityState === "hidden") end(); };
+    window.addEventListener("blur", end);
+    document.addEventListener("visibilitychange", hidden);
+    return () => {
+      window.removeEventListener("blur", end);
+      document.removeEventListener("visibilitychange", hidden);
+      end();
+    };
+  }, []);
+
   function startPreview(state: DragState, element: HTMLElement) {
     const layer = getLayerRoots()?.drag;
     if (layer === undefined) return;
@@ -552,6 +570,8 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
       if (item.voiceLive === true) facts.push(text.voiceLive);
       if (item.refreshing) facts.push(text.refreshing);
       if (item.owner) facts.push(text.owner);
+      const requests = joinRequestCounts.get(item.spaceId) ?? 0;
+      if (requests > 0) facts.push(messages.scopedSpaces.joinRequestsCount(requests));
     }
     switch (item.kind) {
       case "space":
@@ -588,6 +608,8 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
         ? folderControlId(accountId, item.folderId!) : undefined,
       "data-folder-frame": visibleFolderOf(item, openFolders) ?? undefined,
       "data-switcher-item": item.id,
+      // #36: join requests wait here for the reader; a dot on the Space in every look.
+      "data-join-requests": item.kind === "space" && (joinRequestCounts.get(item.spaceId) ?? 0) > 0 ? "" : undefined,
       "data-kind": item.kind,
       "data-current": item.id === currentId ? "" : undefined,
       "data-focus-target": item.kind === "group" ? `dock-folder:${item.folderId}` : undefined,
@@ -626,6 +648,9 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
       onPointerMove(event: PointerEvent<HTMLElement>) {
         const state = drag.current;
         if (state === null || state.pointerId !== event.pointerId) return;
+        // No button held: the release went elsewhere (Alt+Tab, another window). A drag started now
+        // would capture the pointer and swallow every sidebar click after it (#20).
+        if (event.buttons === 0) { endDrag(null); return; }
         if (state.preview === null) {
           if (Math.hypot(event.clientX - state.x, event.clientY - state.y) < DRAG_THRESHOLD_PX) return;
           startPreview(state, event.currentTarget);

@@ -184,14 +184,14 @@ describe("ExperiencePickerView", () => {
   it("D7: a card is named by its name, scheme tag and tags, and described by its description", () => {
     const html = view(D5, "onboarding");
     expect(cardNames(html)).toEqual([
-      `Open Sky ${TWO} Day`,
-      `Night Transit ${DARK} Night`,
+      `Open Sky ${TWO} Light mode`,
+      `Night Transit ${DARK} Dark mode`,
       `Aperture ${TWO}`,
       `Horizon ${DARK}`,
       `Pixel City ${TWO}`,
       `Relay ${DARK}`,
     ]);
-    expect(describedBy(html, "radio", `Open Sky ${TWO} Day`)).toBe(
+    expect(describedBy(html, "radio", `Open Sky ${TWO} Light mode`)).toBe(
       "Cities in daylight, seen through round windows above the clouds.",
     );
   });
@@ -202,11 +202,12 @@ describe("ExperiencePickerView", () => {
       schemePreference: "system",
     };
     const html = view(pairing, "settings", { latched: true });
-    expect(cardNames(html)[0]).toBe(`Open Sky ${TWO} Day Night`);
+    // The look on screen now (light mode in this test) is tagged too, in Settings (#29).
+    expect(cardNames(html)[0]).toBe(`Open Sky ${TWO} Light mode Dark mode Now`);
     const tag = onePart(parseMarkup(cardItem(html, "sky")), "item-tag");
     expect(tag.tag).toBe("span");
     expect(tag.children.map((node) => [node.tag, node.attrs["data-part"], textContent(node)])).toEqual([
-      ["span", "item-tag-text", "Day"], ["span", "item-tag-text", "Night"],
+      ["span", "item-tag-text", "Light mode"], ["span", "item-tag-text", "Dark mode"], ["span", "item-tag-text", "Now"],
     ]);
     expect(onePart(parseMarkup(cardItem(html, "night")), "item-tag").children).toHaveLength(0);
   });
@@ -217,7 +218,7 @@ describe("ExperiencePickerView", () => {
       schemePreference: "light",
     };
     const html = view(pairing, "settings", { locale: "tr", latched: true });
-    const night = byRole(html, "combobox", "Gece");
+    const night = byRole(html, "combobox", "Koyu modda");
     expect(night).not.toBeNull();
     // The name keeps lang="en" inside the trigger; the separator and the variant follow it.
     expect(html).toMatch(/data-part="value"[^>]*><span lang="en">Open Sky<\/span> . Alacakaranl/);
@@ -226,19 +227,19 @@ describe("ExperiencePickerView", () => {
 
   it("onboarding's D5 default: Day and Night tags and the pairing line", () => {
     const html = view(D5, "onboarding");
-    expect(isChecked(html, `Open Sky ${TWO} Day`)).toBe(true);
-    expect(onePart(parseMarkup(cardItem(html, "sky")), "item-tag").children.map(textContent)).toEqual(["Day"]);
-    expect(onePart(parseMarkup(cardItem(html, "night")), "item-tag").children.map(textContent)).toEqual(["Night"]);
-    expect(html).toContain("Open Sky by day, Night Transit at night");
+    expect(isChecked(html, `Open Sky ${TWO} Light mode`)).toBe(true);
+    expect(onePart(parseMarkup(cardItem(html, "sky")), "item-tag").children.map(textContent)).toEqual(["Light mode"]);
+    expect(onePart(parseMarkup(cardItem(html, "night")), "item-tag").children.map(textContent)).toEqual(["Dark mode"]);
+    expect(html).toContain("Open Sky in light mode, Night Transit in dark mode");
     expect(countRole(html, "switch")).toBe(0);
   });
 
   it("Settings: the day-and-night switch, closed and inert while off", () => {
     const html = view(LENS_LIGHT, "settings");
-    const toggle = byRole(html, "switch", "Use a different look at night");
+    const toggle = byRole(html, "switch", "Use a different look in dark mode");
     expect(toggle?.attrs["data-scope"]).toBe("switch");
-    expect(isChecked(html, "Use a different look at night")).toBe(false);
-    expect(describedBy(html, "switch", "Use a different look at night")).toBe(
+    expect(isChecked(html, "Use a different look in dark mode")).toBe(false);
+    expect(describedBy(html, "switch", "Use a different look in dark mode")).toBe(
       "Yappers follows Windows light and dark mode.",
     );
     expect(html).toMatch(/data-part="day-night-body" data-state="closed" inert=""/);
@@ -250,11 +251,12 @@ describe("ExperiencePickerView", () => {
       schemePreference: "light",
     };
     const html = view(pairing, "settings");
-    expect(isChecked(html, "Use a different look at night")).toBe(true);
+    expect(isChecked(html, "Use a different look in dark mode")).toBe(true);
     expect(html).toMatch(/data-part="day-night-body" data-state="open"/);
-    expect(html).toContain("Changes with Windows light and dark mode");
-    expect(textContent(byRole(html, "combobox", "By day")!)).toBe("Aperture");
-    expect(textContent(byRole(html, "combobox", "At night")!)).toBe("Relay");
+    // The row names which look shows when; the switch's own hint says it follows Windows (#29).
+    expect(html).toContain("Aperture in light mode, Relay in dark mode");
+    expect(textContent(byRole(html, "combobox", "In light mode")!)).toBe("Aperture");
+    expect(textContent(byRole(html, "combobox", "In dark mode")!)).toBe("Relay");
     // The committed option's swatch shows in the trigger.
     const swatches = parts(parseMarkup(html), "root").filter((node) => node.attrs["data-scope"] === "look-swatch");
     expect(swatches.map((node) => node.attrs["data-hub-preview"])).toEqual(["", ""]);
@@ -275,16 +277,16 @@ describe("ExperiencePickerView", () => {
     const name = onePart(parseMarkup(cardItem(html, "sky")), "name");
     expect(name.attrs.lang).toBe("en");
     expect(textContent(name)).toBe("Open Sky");
-    expect(onePart(parseMarkup(cardItem(html, "sky")), "item-tag").children.map(textContent)).toEqual(["G\u00fcnd\u00fcz"]);
-    expect(onePart(parseMarkup(cardItem(html, "night")), "item-tag").children.map(textContent)).toEqual(["Gece"]);
-    expect(html).toContain("G\u00fcnd\u00fcz Open Sky, gece Night Transit");
+    expect(onePart(parseMarkup(cardItem(html, "sky")), "item-tag").children.map(textContent)).toEqual(["A\u00e7\u0131k mod"]);
+    expect(onePart(parseMarkup(cardItem(html, "night")), "item-tag").children.map(textContent)).toEqual(["Koyu mod"]);
+    expect(html).toContain("A\u00e7\u0131k modda Open Sky, koyu modda Night Transit");
     expect(html).toContain("A\u00e7\u0131k \u00b7 Koyu");
     expect(html).toContain("Hep koyu");
   });
 
   it("Settings in Turkish", () => {
     const html = view(LENS_LIGHT, "settings", { locale: "tr" });
-    expect(html).toContain("Gece farkl\u0131 bir g\u00f6r\u00fcn\u00fcm kullan");
+    expect(html).toContain("Koyu modda farkl\u0131 bir tema kullan");
     expect(html).toContain("Windows&#x27;a uy");
   });
 });
@@ -292,8 +294,8 @@ describe("ExperiencePickerView", () => {
 describe("ExperiencePicker", () => {
   it("connects to the device document: a first run shows the D5 default", () => {
     const html = render(<ExperiencePicker variant="onboarding" labelledBy="picker-title" />);
-    expect(isChecked(html, `Open Sky ${TWO} Day`)).toBe(true);
-    expect(html).toContain("Open Sky by day, Night Transit at night");
+    expect(isChecked(html, `Open Sky ${TWO} Light mode`)).toBe(true);
+    expect(html).toContain("Open Sky in light mode, Night Transit in dark mode");
   });
 });
 

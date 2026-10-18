@@ -87,7 +87,7 @@ export async function testServerLinkText(
   text: string,
   tester: ServerLinkTester = BRIDGE_TESTER,
 ): Promise<ServerLinkTest> {
-  const link = text.trim();
+  const link = normalizeServerLinkText(text);
   if (link === "") return { kind: "refused", text, error: "empty" };
   let read: ServerLink;
   try {
@@ -109,12 +109,24 @@ export async function testServerLinkText(
   return { kind: "tested", text, relays, mailbox };
 }
 
+const LINK_PREFIX = "yappers-server:";
+
+/**
+ * The link as the backend reads it (#27): the whitespace a terminal's line wrap puts inside it goes,
+ * and the bare part after "yappers-server:" gets that prefix back; an empty paste stays empty.
+ */
+export function normalizeServerLinkText(text: string): string {
+  const link = text.replace(/\s+/gu, "");
+  if (link === "") return "";
+  return link.toLowerCase().startsWith(LINK_PREFIX) ? LINK_PREFIX + link.slice(LINK_PREFIX.length) : LINK_PREFIX + link;
+}
+
 /** The link pasted as `text`, read before anything is applied, or why it is refused. */
 export async function readServerLinkText(
   text: string,
   read: (link: string) => Promise<ServerLink> = readServerLink,
 ): Promise<{ ok: true; link: ServerLink } | { ok: false; error: ServerLinkError }> {
-  const link = text.trim();
+  const link = normalizeServerLinkText(text);
   if (link === "") return { ok: false, error: "empty" };
   try {
     return { ok: true, link: await read(link) };
@@ -158,7 +170,7 @@ export async function applyServerLinkText(
   text: string,
   apply: (link: string) => Promise<ServerLinkApplied> = applyServerLink,
 ): Promise<ServerLinkApplyOutcome> {
-  const link = text.trim();
+  const link = normalizeServerLinkText(text);
   if (link === "") return { kind: "invalid", error: "empty" };
   try {
     return { kind: "applied", applied: await apply(link) };

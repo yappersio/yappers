@@ -21,7 +21,7 @@ import { SpaceHeaderIcon } from "../../../../features/scopedSpaces/SpaceHeaderIc
 import { SpaceHeaderPhoto } from "../../../../features/scopedSpaces/SpaceHeaderPhoto";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import type { SpaceHeaderProps } from "../../../theme/decorSlots";
-import { userTextLang } from "../../../theme/userTextLang";
+import { titleTextLang } from "../../../theme/userTextLang";
 import { usePlaceArt } from "../../../ui/art/usePlaceArt";
 import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
 import { windowSizeStore } from "../../../ui/portal/worldBakeQueue";
@@ -68,7 +68,7 @@ export function SpaceHeader({ space, place, status, facts, onRetry, menu }: Spac
   const text = messages.experienceRelay.place;
   const encryption = messages.experienceRelay.encryption;
   const shellText = messages.shell.spaceHeader;
-  const lang = userTextLang(space.name);
+  const lang = titleTextLang(space.name);
   const format = new Intl.NumberFormat(localeTag);
   const online = facts?.online ?? null;
   const members = facts?.members ?? null;

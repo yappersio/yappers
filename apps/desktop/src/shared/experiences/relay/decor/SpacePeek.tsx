@@ -10,7 +10,7 @@ import { useLayoutEffect, useRef } from "react";
 
 import { useI18n } from "../../../../i18n/I18nProvider";
 import type { SpacePeekProps } from "../../../theme/decorSlots";
-import { userTextLang } from "../../../theme/userTextLang";
+import { titleTextLang } from "../../../theme/userTextLang";
 import { usePlaceArt } from "../../../ui/art/usePlaceArt";
 import { EASE, PEEK_SCAN_MS } from "../portal/curves";
 
@@ -19,7 +19,7 @@ const PEEK_ART_PX = 256;
 export function SpacePeek({ item }: SpacePeekProps) {
   const { messages } = useI18n();
   const text = messages.experienceRelay.peek;
-  const lang = userTextLang(item.name);
+  const lang = titleTextLang(item.name);
   const art = usePlaceArt({ place: item.place, kind: "thumb", size: PEEK_ART_PX });
   const url = art.status === "url" ? art.url : null;
   const colour = useRef<HTMLSpanElement>(null);

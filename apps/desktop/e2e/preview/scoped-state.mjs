@@ -411,7 +411,8 @@ export function memberView(space, member, account, photos = {}) {
     accountId: member.accountId,
     isOwner: space.ownerAccountId === member.accountId,
     isLocal: member.accountId === account,
-    displayName: null,
+    // A padded preview member (`preview_pad_members`) signs a name of its own.
+    displayName: member.searchName ?? null,
     membershipOperationId: member.membershipOperationId,
     isAdmin: member.isAdmin,
     roleIds: [...member.roleIds],

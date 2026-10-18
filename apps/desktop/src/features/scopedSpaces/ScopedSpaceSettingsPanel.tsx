@@ -1,6 +1,7 @@
-import { useEffect } from "react";
+import { ArrowLeft } from "lucide-react";
+import { useEffect, useState } from "react";
 
-import { useSuspendContextColumn } from "../../app/shell/RegionSlots";
+import { useShellDrawer, useSuspendContextColumn } from "../../app/shell/RegionSlots";
 import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
 import type {
   ScopedCategorySummary,
@@ -9,9 +10,11 @@ import type {
 } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubSheet } from "../../shared/ui/overlay/HubSheet";
+import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { useMobileLayer } from "../../mobile/useMobileLayer";
 
-import { ScopedSpaceSettingsSections } from "./ScopedSpaceSettingsSections";
+import { ScopedSpaceSettingsSections, type MobileSpaceSettingsPage } from "./ScopedSpaceSettingsSections";
 import type { ScopedQueryEntry } from "./scopedSpaceQueryStore";
 
 /**
@@ -58,6 +61,22 @@ export function ScopedSpaceSettingsPanel({
 }) {
   const { messages } = useI18n();
   useSuspendContextColumn(true);
+  // A narrow window's nav drawer, where the Space menu opened this sheet, would keep the sheet inert
+  // under it: the drawer closes as the sheet opens (found in D6's 760 px pass).
+  const shellDrawer = useShellDrawer();
+  useEffect(() => {
+    if (!isMobileRuntime() && shellDrawer.open) shellDrawer.setOpen(false);
+    // Once, as the sheet opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // On a phone each section is a page pushed inside the sheet, Back left of its title (#46).
+  const mobile = isMobileRuntime();
+  const [page, setPage] = useState<MobileSpaceSettingsPage | null>(null);
+  // Android Back and the edge swipe pop a section page before they close the sheet: the page is one
+  // more entry in the shell's own back order (useMobileLayer), above the sheet's.
+  useMobileLayer(mobile && page !== null, () => setPage(null));
+  const pageTitle = page === null ? null
+    : page === "name" ? messages.scopedSpaces.spaceNameLabel : messages.spaceAdmin.sectionTitles[page];
   const menuLabel =
     spaceName.length > 0 ? messages.scopedSpaces.spaceMenu(spaceName) : messages.scopedSpaces.spaceMenuUnnamed;
   // The sheet opens from a menu item that is gone by then, so the layer's own
@@ -84,9 +103,12 @@ export function ScopedSpaceSettingsPanel({
       modal={isMobileRuntime()}
       open
       onClose={onClose}
-      title={messages.scopedSpaces.settingsPanelTitle}
-      description={spaceName}
-      closeLabel={messages.scopedSpaces.closePanel}
+      title={pageTitle ?? messages.scopedSpaces.settingsPanelTitle}
+      description={pageTitle === null ? spaceName : undefined}
+      leading={mobile && page !== null
+        ? <HubIconButton label={messages.common.back} icon={<ArrowLeft aria-hidden="true" size={20} />} onClick={() => setPage(null)} />
+        : undefined}
+      closeLabel={mobile && page !== null ? undefined : messages.scopedSpaces.closePanel}
       width={480}
       contentProps={{ "data-space-settings": "" }}
     >
@@ -102,6 +124,8 @@ export function ScopedSpaceSettingsPanel({
         requestsEntry={requestsEntry}
         rolesEntry={rolesEntry}
         membersEntry={membersEntry}
+        mobilePage={page}
+        onMobilePage={setPage}
       />
     </HubSheet>
   );

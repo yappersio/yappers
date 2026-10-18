@@ -103,6 +103,7 @@ import type { SwitcherProps, SwitcherStatus } from "./useSwitcherItem";
 import { VoiceChip } from "./VoiceChip";
 import { WindowControls } from "./WindowControls";
 import { syncAnatomy, anatomyProps } from "../../shared/ui/anatomy";
+import { UnusedDevicesStrip } from "./UnusedDevicesStrip";
 
 // ---------------------------------------------------------------------------
 // The shell-level slot contracts (design-system 2.7), completing P1A's empty
@@ -869,6 +870,7 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
             <CommandSurface />
             <RelayStatusToast />
             <HealthNotice />
+            <UnusedDevicesStrip accountId={accountId} />
             </ScenePlacementContext.Provider>
           </RegionHostsContext.Provider>
         </ShellDrawerContext.Provider>

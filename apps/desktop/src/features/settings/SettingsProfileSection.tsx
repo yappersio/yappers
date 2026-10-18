@@ -56,7 +56,7 @@ export function SettingsProfileSection({
   onSnapshot(snapshot: AppSnapshot): void;
   onRefresh(): Promise<void>;
 }) {
-  const { messages, locale } = useI18n();
+  const { messages } = useI18n();
   const mobile = isMobileRuntime();
   const FieldsGroup = mobile ? MobileProfileFields : SettingsGroup;
   const copy = messages.onboarding;
@@ -160,13 +160,10 @@ export function SettingsProfileSection({
           ? snapshot.account.profile?.revision ?? currentRevision
           : currentRevision,
       );
+      // The save bar shows it as a toast (#23).
       setResult({
         tone: "success",
-        message: mobile
-          ? locale === "tr"
-            ? offline ? "Bu cihazda kaydedildi. Bağlantı gelince paylaşılacak." : "Bu cihazda kaydedildi. Kişilerinle paylaşılıyor."
-            : offline ? "Saved on this device. Will share when you're online." : "Saved on this device. Sharing with your contacts."
-          : messages.settings.profileSaved,
+        message: offline ? `${messages.settings.profileSaved} ${messages.settings.profileSavedOffline}` : messages.settings.profileSaved,
         code: null,
       });
     } catch (error) {

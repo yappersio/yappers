@@ -33,10 +33,6 @@ export function orderedChats<T extends ChatRow>(rows: readonly T[], prefs: ChatP
       || (b.updatedAt ?? -1) - (a.updatedAt ?? -1) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 }
 export interface ModeCount { count: number; partial: boolean; }
-export function chatNotificationCount(rows: readonly ChatRow[], prefs: ChatPreferences, mutedGroups: readonly string[]): ModeCount {
-  return rows.reduce<ModeCount>((total,row) => prefs.muted.includes(row.key) || (row.key.startsWith("group:") && mutedGroups.includes(row.key.slice(6))) ? total
-    : ({ count: total.count + (row.unread ?? 0), partial: total.partial || row.partial || row.unread === null }), { count: 0, partial: false });
-}
 export function spaceNotificationCount(spaces: readonly ScopedSpaceDashboard[], prefs: NotificationPreferences, levels: Readonly<Record<string,"all"|"mentions">>, complete: boolean): ModeCount {
   const total: ModeCount = { count: 0, partial: !complete };
   for (const space of spaces) {

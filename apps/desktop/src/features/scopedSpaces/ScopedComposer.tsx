@@ -61,7 +61,7 @@ import { ScopedTypingLine } from "./ScopedTypingLine";
 import { useScopedSendPacing } from "./useScopedSendPacing";
 import { useScopedTypingSender } from "./useScopedTypingSender";
 import { useWordFilterGate } from "./useWordFilterGate";
-import { waitParts } from "./scopedPacingModel";
+import { newcomerBlock, newcomerLeftParts, waitParts } from "./scopedPacingModel";
 
 /** The channel message limit in characters (design-system 10.2); the counter shows from 3,600. */
 export const SCOPED_MESSAGE_MAX_LENGTH = 4_000;
@@ -254,6 +254,10 @@ export function ScopedComposer({
   const typing = useScopedTypingSender(spaceId, channelId, !readOnly && editing === null);
   const pacing = useScopedSendPacing(spaceId, channelId, !readOnly);
   const paced = editing === null ? pacing.wait : null;
+  // #56: a newcomer's first day: what is locked, said before a send, and the draft checked as typed.
+  const newcomer = editing === null && pacing.newcomerLeftMs !== null ? text.newcomerLeft(newcomerLeftParts(pacing.newcomerLeftMs)) : null;
+  const newcomerBlocked = newcomer === null ? null : newcomerBlock(value);
+  const attachAllowed = canAttach && newcomer === null;
 
   // What the async work below reads at the moment it lands, not as it was when it began.
   const selectionRef = useRef<SpaceAttachmentSelection | null>(null);
@@ -451,8 +455,8 @@ export function ScopedComposer({
 
   async function addFiles(sources: PastedSource[]): Promise<AddOutcome> {
     if (readOnly) return { kind: "busy" };
-    if (!canAttach) {
-      setFeedback({ tone: "danger", text: text.attachFilesNotAllowed });
+    if (!attachAllowed) {
+      setFeedback({ tone: "danger", text: newcomer !== null && canAttach ? text.attachNewcomer(newcomer) : text.attachFilesNotAllowed });
       return { kind: "busy" };
     }
     if (editing !== null) {
@@ -464,8 +468,8 @@ export function ScopedComposer({
 
   async function dropFiles(paths: string[]) {
     if (readOnly) return;
-    if (!canAttach) {
-      setFeedback({ tone: "danger", text: text.attachFilesNotAllowed });
+    if (!attachAllowed) {
+      setFeedback({ tone: "danger", text: newcomer !== null && canAttach ? text.attachNewcomer(newcomer) : text.attachFilesNotAllowed });
       return;
     }
     if (editing !== null) {
@@ -754,6 +758,8 @@ export function ScopedComposer({
         onAttach={editing !== null || !canAttach ? undefined : () => void pickAttachments()}
         onPickedFiles={async files => { await addFiles(files.map(browserFileSource)); }}
         attachBusy={picking || adding}
+        attachBlockedReason={newcomer !== null && canAttach ? text.attachNewcomer(newcomer) : null}
+        sendBlocked={newcomerBlocked !== null}
         maxLength={SCOPED_MESSAGE_MAX_LENGTH}
         counter={{ showFrom: COUNTER_FROM }}
         placeholder={placeholder ?? (isMobileRuntime() ? messages.messages.mobileComposerPlaceholder : text.composerPlaceholder(channelName))}
@@ -762,6 +768,16 @@ export function ScopedComposer({
         hint={
           <>
             {securityNote !== null && <ChatSecurityNote wording={securityNote} placement="footer" />}
+            {newcomer !== null && (
+              <span data-scope="space-composer" data-part="newcomer" role="status"
+                data-tone={newcomerBlocked !== null ? "warning" : undefined}
+                className="hub-has-scope hub-scope-space-composer hub-has-part hub-part-newcomer"
+              >
+                {newcomerBlocked === "link" ? text.composerNewcomerLink(newcomer)
+                  : newcomerBlocked === "mentions" ? text.composerNewcomerMentions(newcomer)
+                    : text.composerNewcomer(newcomer)}
+              </span>
+            )}
             {pacing.slowModeSeconds > 0 && (
               <span data-scope="space-composer" data-part="slow-mode"
                 className="hub-has-scope hub-scope-space-composer hub-has-part hub-part-slow-mode"
@@ -796,7 +812,7 @@ export function ScopedComposer({
       />
       {mention.list}
       {securityNote !== null && <ChatSecurityNote wording={securityNote} placement="bar" />}
-      {drop.over && editing === null && canAttach && drop.rect !== null && (
+      {drop.over && editing === null && attachAllowed && drop.rect !== null && (
         <DropOverlay rect={drop.rect} count={drop.count} />
       )}
     </div>

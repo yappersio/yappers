@@ -19,7 +19,7 @@ import { SpaceHeaderPhoto } from "../../../../features/scopedSpaces/SpaceHeaderP
 import { useI18n } from "../../../../i18n/I18nProvider";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import type { SpaceHeaderProps } from "../../../theme/decorSlots";
-import { userTextLang } from "../../../theme/userTextLang";
+import { titleTextLang } from "../../../theme/userTextLang";
 import type { CatalogImageId } from "../../../ui/art/catalogModel";
 import type { LookId } from "../../../theme/experiences";
 import { useCatalogBackground } from "../../../ui/art/useCatalogBackground";
@@ -61,7 +61,7 @@ export function SpaceHeader({ space, place, status, facts, onRetry, menu }: Spac
   const { localeTag, messages } = useI18n();
   const text = messages.experiencePixel.place;
   const encryption = messages.experiencePixel.encryption;
-  const lang = userTextLang(space.name);
+  const lang = titleTextLang(space.name);
   const format = new Intl.NumberFormat(localeTag);
   const plate = (
     <>

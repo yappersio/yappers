@@ -44,9 +44,11 @@ function source(name: string, size = 10): PastedSource {
 function tray(initial: SpaceAttachmentSelection | null = null) {
   let held = initial;
   let running = false;
+  let works = 0;
   const adopt: Adopt = async (stage) => {
     if (running) return "busy";
     running = true;
+    works += 1;
     try {
       held = await stage(held);
       return "added";
@@ -57,7 +59,7 @@ function tray(initial: SpaceAttachmentSelection | null = null) {
     }
   };
   const adder: FileAdder = { target: TARGET, held: () => held?.files.length ?? 0, adopt };
-  return { adder, held: () => held };
+  return { adder, held: () => held, works: () => works };
 }
 
 beforeEach(() => {
@@ -70,8 +72,11 @@ describe("pasting files into the tray", () => {
     vi.mocked(stagePastedAttachment)
       .mockResolvedValueOnce(selection(["a.png"], 0))
       .mockResolvedValueOnce(selection(["a.png", "b.png"], 1));
-    const { adder, held } = tray();
+    const { adder, held, works } = tray();
     await expect(addPastedFiles([source("a.png"), source("b.png")], adder)).resolves.toEqual({ kind: "added" });
+    // Both files are one piece of tray work: a tray re-renders between pieces, so a second piece
+    // right after the first would find it still busy.
+    expect(works()).toBe(1);
     const calls = vi.mocked(stagePastedAttachment).mock.calls;
     expect(calls.map((call) => [call[2], call[1]])).toEqual([
       ["a.png", null],
@@ -130,7 +135,8 @@ describe("pasting files into the tray", () => {
       .mockResolvedValueOnce(selection(["a.png", "b.png"], 1))
       .mockRejectedValueOnce({ code: "space_attachment_staging_unavailable" });
     await expect(addPastedFiles([source("b.png"), source("c.png"), source("d.png")], adder)).resolves.toEqual({
-      kind: "failed",
+      kind: "refused",
+      code: "space_attachment_staging_unavailable",
     });
     // The file that landed stays, and the one after the failure was not tried.
     expect(held()?.files.map((file) => file.fileName)).toEqual(["a.png", "b.png"]);

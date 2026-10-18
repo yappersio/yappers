@@ -47,6 +47,11 @@
   .mobile-voice-controls-labelled > .hub-scope-button.hub-part-root { display:flex; flex-direction:column; justify-content:center; gap:6px; min-inline-size:0; min-block-size:48px; block-size:auto; padding:10px 4px; white-space:normal; }
   :root[data-mobile-runtime] .mobile-voice-controls-labelled .hub-scope-button.hub-part-label { font:var(--mobile-caption); min-inline-size:0; white-space:normal; overflow-wrap:anywhere; text-align:center; }
   .mobile-voice-controls-labelled .hub-scope-button.hub-part-icon { margin:0; inline-size:24px; block-size:24px; }
+  /* Push to talk (#30): one wide hold target over the controls, lit while the microphone sends. */
+  .mobile-voice-controls > .mobile-voice-ptt { grid-column:1 / -1; display:flex; align-items:center; justify-content:center; gap:10px; block-size:auto; padding:16px; border:1px solid var(--hub-line-strong); border-radius:var(--hub-radius-control); background:var(--hub-surface-raised); color:var(--hub-text-primary); font:600 16px/24px var(--hub-font-ui); touch-action:none; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; cursor:pointer; }
+  .mobile-voice-ptt[data-held] { background:var(--hub-accent); color:var(--hub-text-on-accent); border-color:transparent; }
+  .mobile-voice-ptt:disabled { opacity:.5; cursor:default; }
+  .mobile-voice-ptt > svg { inline-size:24px; block-size:24px; flex:none; }
   .mobile-native-voice-bar { display:flex; flex:none; align-items:center; gap:4px; min-inline-size:0; inline-size:100%; box-sizing:border-box; padding:4px 8px; background:var(--hub-surface-nav-solid); border-block-end:1px solid var(--hub-line-default); }
   .mobile-native-voice-bar > .hub-scope-button.hub-part-root { flex:0 0 48px; inline-size:48px; min-inline-size:48px; block-size:48px; }
   .mobile-native-voice-bar:has(> .mobile-voice-bar-notice) { flex-wrap:wrap; }

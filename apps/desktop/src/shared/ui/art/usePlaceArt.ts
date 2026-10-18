@@ -24,7 +24,7 @@ import {
   type WorldTarget,
 } from "../portal/worldBakeQueue";
 import { pictureKey } from "./artCache";
-import { catalogThumbnail } from "./catalogImages";
+import { CATALOG_THUMB_WIDTH, catalogMidUrl, catalogThumbnail } from "./catalogImages";
 import type { LookId } from "../../theme/experiences";
 import { svgUrl } from "./artRaster";
 import { derivePlace, placeKey } from "./placeModel";
@@ -108,8 +108,12 @@ function useWorld(place: PlaceRef, enabled: boolean, glass: boolean): PlaceArt {
 
 export function usePlaceArt({ place, kind, size }: PlaceArtInput): PlaceArt {
   const look = useStore(appliedAppearanceStore, (state) => state.effective.look);
+  const dpr = useStore(appliedAppearanceStore, (state) => state.effective.dpr);
   const kit = useActiveArtKit();
-  const catalog = catalogThumb(place,look);
+  // A catalog thumbnail drawn wider than it is (a dashboard card at 400 px, at 2x) is blurry: past
+  // the thumbnail's width in device pixels, the prebuilt 800 px variant takes its place (#42).
+  const mid = kind === "thumb" && place.kind === "catalog" && size * dpr > CATALOG_THUMB_WIDTH ? catalogMidUrl(place.id, look) : null;
+  const catalog: PlaceArt = mid !== null ? { status: "url", url: mid } : catalogThumb(place,look);
   const isWorld = kind === "world" || kind === "glass";
   const world = useWorld(place, isWorld && (place.kind === "catalog" || kit !== null), kind === "glass");
   if (place.kind === "catalog") return isWorld ? world : catalog;

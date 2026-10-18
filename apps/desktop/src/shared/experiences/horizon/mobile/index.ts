@@ -1,4 +1,3 @@
-import { ModeArt } from "./ModeArt";
 // Horizon's phone kit (mobile overhaul, the Horizon pilot): the limb under the app bar with its
 // glint, the globe rising under the tabs with the current tab's beacon on its crown, the Spaces as
 // beacons in the dock, the Home place's world behind Home and the Spaces list, the coordinates
@@ -17,8 +16,7 @@ import "./mobile.css";
 const LIFT = "cubic-bezier(.22,1,.36,1)";
 
 export const horizonMobileKit: MobileKit = {
-  slots: { MobileModeToggleArt: ModeArt,
-    MobileHeaderArt: HeaderArt,
+  slots: { MobileHeaderArt: HeaderArt,
     MobileTabBed: TabBed,
     MobileTabMarker: TabMarker,
     MobileDockItem: DockItem,

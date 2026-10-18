@@ -236,6 +236,8 @@ export function useShellDrawer(): ShellDrawer {
 export interface RegionHosts {
   /** A feature's mobile appbar identity, kept inside its React context. */
   mobilePrimary?: HTMLElement;
+  /** The phone app bar's page tools, before its end button (a page's own action, as Add person). */
+  mobileTools?: HTMLElement;
   /** Mobile shell: feature-owned channel search in the app bar. */
   mobileSearch?: HTMLElement;
   /** Mobile shell: existing header actions above the context content. */

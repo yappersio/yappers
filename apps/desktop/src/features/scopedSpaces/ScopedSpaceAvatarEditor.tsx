@@ -1,12 +1,14 @@
 import { ImagePlus, Trash2 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactElement } from "react";
 
 import type { ScopedSpaceAvatarSummary } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
+import { toast } from "../../shared/ui/overlay/toast";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { PHOTO_ACCEPT, PhotoCropDialog, type PhotoApplyResult } from "../../shared/ui/photo/PhotoCropDialog";
 import type { EncodedPhoto } from "../../shared/ui/photo/photoEncoding";
-import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { HubMenu, type HubMenuTriggerProps } from "../../shared/ui/primitive/HubMenu";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubFileTrigger } from "../../shared/ui/primitive/HubFileTrigger";
 import { useNetworkOffline } from "../../state/canonical/useNetworkOffline";
@@ -39,10 +41,13 @@ export function ScopedSpaceAvatarEditor({
   spaceId,
   spaceName,
   avatar,
+  layout = "stack",
 }: {
   spaceId: string;
   spaceName: string;
   avatar: ScopedSpaceAvatarSummary | null;
+  /** `row` (a phone, #46): the preview with the name left, one "Change icon" menu (Set, Remove) right. */
+  layout?: "stack" | "row";
 }) {
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
@@ -54,15 +59,14 @@ export function ScopedSpaceAvatarEditor({
   const [file, setFile] = useState<File | null>(null);
   const [cropOpen, setCropOpen] = useState(false);
   const [removing, setRemoving] = useState(false);
-  const [saved, setSaved] = useState<string | null>(null);
   /** The icon the dialog opened over: an operation id, or null for none. */
   const openedOver = useRef<string | null>(null);
+  const picker = useRef<HTMLInputElement | null>(null);
 
   function pick(files: FileList) {
     const picked = files[0];
     if (picked === undefined || removing) return;
     openedOver.current = currentAvatarOperationId(spaceId);
-    setSaved(null);
     setFile(picked);
     setCropOpen(true);
   }
@@ -77,7 +81,7 @@ export function ScopedSpaceAvatarEditor({
     }
     const result = await setScopedSpaceAvatarAction(scopedSpaceQueryStore, spaceId, encoding.avatarBase64);
     if (!result.ok) return { ok: false, message: errorLine(result.errorCode) };
-    setSaved(photos.spaceSaved);
+    toast.show({ tone: "positive", title: photos.spaceSaved, dedupeKey: `space-icon:${spaceId}`, owner: "space-settings" });
     return { ok: true };
   }
 
@@ -107,7 +111,6 @@ export function ScopedSpaceAvatarEditor({
   async function removeAvatar() {
     if (removing || cropOpen) return;
     setRemoving(true);
-    setSaved(null);
     try {
       await confirm({
         title: admin.removeAvatarTitle,
@@ -117,7 +120,7 @@ export function ScopedSpaceAvatarEditor({
         action: async () => {
           const result = await clearScopedSpaceAvatarAction(scopedSpaceQueryStore, spaceId);
           if (!result.ok) return { ok: false, message: errorLine(result.errorCode) };
-          setSaved(photos.spaceRemoved);
+          toast.show({ tone: "positive", title: photos.spaceRemoved, dedupeKey: `space-icon:${spaceId}`, owner: "space-settings" });
           return { ok: true };
         },
       });
@@ -129,14 +132,77 @@ export function ScopedSpaceAvatarEditor({
   const changedMeanwhile = cropOpen && (avatar?.operationId ?? null) !== openedOver.current;
   const waiting = avatar !== null && image.url === null;
   const message =
-    saved ??
-    (waiting && image.status === "failed"
+    waiting && image.status === "failed"
       ? photos.spaceFailed
       : waiting && image.status === "loading"
         ? photos.spaceLoading
         : offline
           ? `${photos.spaceHint} ${photos.spaceOffline}`
-          : photos.spaceHint);
+          : photos.spaceHint;
+
+  const crop = (
+    <PhotoCropDialog
+      open={cropOpen}
+      file={file}
+      title={photos.spaceCropTitle}
+      applyLabel={photos.spaceUse}
+      spec={spaceIconSpec}
+      notice={
+        changedMeanwhile ? (
+          <HubCallout tone="warning" title={photos.spaceReplaceTitle}>
+            {photos.spaceChangedNotice}
+          </HubCallout>
+        ) : undefined
+      }
+      onApply={apply}
+      onFileChange={setFile}
+      onClose={() => setCropOpen(false)}
+    />
+  );
+
+  if (layout === "row") {
+    return (
+      <div data-scope="space-avatar-editor" data-part="root" data-layout="row" aria-busy={removing || undefined}
+        className="hub-has-scope hub-scope-space-avatar-editor hub-has-part hub-part-root"
+      >
+        <ScopedSpaceAvatar spaceId={spaceId} name={spaceName} avatar={avatar} size="large" />
+        <div data-scope="space-avatar-editor" data-part="body"
+          className="hub-has-scope hub-scope-space-avatar-editor hub-has-part hub-part-body"
+        >
+          <b data-scope="space-avatar-editor" data-part="label" dir="auto"
+            className="hub-has-scope hub-scope-space-avatar-editor hub-has-part hub-part-label"
+          >
+            {spaceName}
+          </b>
+          {/* Only a state worth saying; the generic hint would be a caption over a self-evident row. */}
+          {message !== photos.spaceHint && (
+            <p data-scope="space-avatar-editor" data-part="message" role="status"
+              className="hub-has-scope hub-scope-space-avatar-editor hub-has-part hub-part-message"
+            >
+              {message}
+            </p>
+          )}
+        </div>
+        <input ref={picker} type="file" accept={PHOTO_ACCEPT} hidden tabIndex={-1}
+          onChange={(event) => { if (event.currentTarget.files !== null) pick(event.currentTarget.files); event.currentTarget.value = ""; }} />
+        <HubMenu
+          label={text.changeAvatar}
+          items={[
+            { id: "set", label: text.setAvatar, icon: <ImagePlus aria-hidden="true" size={18} />, disabled: removing, onSelect: () => picker.current?.click() },
+            ...(avatar === null ? [] : [{ id: "remove", label: text.removeAvatar, icon: <Trash2 aria-hidden="true" size={18} />,
+              tone: "danger" as const, disabled: removing, onSelect: () => void removeAvatar() }]),
+          ]}
+          trigger={{
+            kind: "custom",
+            render: (props) => (
+              <HubIconButton {...props} label={text.changeAvatar} icon={<ImagePlus aria-hidden="true" size={20} />} />
+            ) as ReactElement<HubMenuTriggerProps, "button">,
+          }}
+        />
+        {crop}
+      </div>
+    );
+  }
 
   return (
     <div data-scope="space-avatar-editor" data-part="root" aria-busy={removing || undefined}
@@ -175,23 +241,7 @@ export function ScopedSpaceAvatarEditor({
           {message}
         </p>
       </div>
-      <PhotoCropDialog
-        open={cropOpen}
-        file={file}
-        title={photos.spaceCropTitle}
-        applyLabel={photos.spaceUse}
-        spec={spaceIconSpec}
-        notice={
-          changedMeanwhile ? (
-            <HubCallout tone="warning" title={photos.spaceReplaceTitle}>
-              {photos.spaceChangedNotice}
-            </HubCallout>
-          ) : undefined
-        }
-        onApply={apply}
-        onFileChange={setFile}
-        onClose={() => setCropOpen(false)}
-      />
+      {crop}
     </div>
   );
 }

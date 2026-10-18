@@ -23,6 +23,8 @@ export const deadhandMessages: MessageCatalog["deadhand"] = {
     groupTitle: "Panik ve ölü adam anahtarı",
     groupDescription:
       "Yappers'ı açmadan, Yappers'ın bu cihazda sakladığı her şeyi sil: bir kısayolla, ikinci bir parolayla ya da uzun süre uzak kaldığında. Her tetikleyici uygulama parolanı ister.",
+    mobileGroupDescription:
+      "Yappers'ın bu cihazda sakladığı her şeyi sil: ikinci bir parolayla ya da uzun süre uzak kaldığında. Her tetikleyici uygulama parolanı ister.",
     unreadableTitle: "Yappers bu ayarları okuyamadı",
     unreadable: "Hiçbir şey değişmedi. Biraz sonra tekrar dene.",
     needsPasswordTitle: "Önce bir uygulama parolası belirle",

@@ -15,7 +15,7 @@
 // them back when it shows again. Without the shell (tests, galleries) the
 // scene renders inline through the slots' own fallbacks.
 
-import { FolderPlus, ImageIcon, Plus, Settings, UserPlus } from "lucide-react";
+import { FolderPlus, ImageIcon, Inbox, Plus, Settings, UserPlus } from "lucide-react";
 import {
   Activity,
   lazy,
@@ -115,6 +115,8 @@ import { scopedMemberNames, type ScopedAuthorNaming } from "./scopedTimelineAdap
 import { anatomyClass, anatomyProps } from "../../shared/ui/anatomy";
 import { SceneHostsContext, ScenePresentation } from "./SceneActivity";
 import type { SceneRegion } from "./sceneParking";
+import { ScopedJoinRequestsNotice } from "./ScopedJoinRequestsSheet";
+import { scopedJoinsStore, useScopedJoinRequestCount } from "./scopedJoins";
 
 
 /**
@@ -127,12 +129,11 @@ export type ScenePanel =
   | { kind: "none" }
   | { kind: "members" }
   | { kind: "settings" }
-  | { kind: "channel"; channelId: string }
   | { kind: "search"; channelId: string; previous: ScenePanel }
   | { kind: "pins"; channelId: string }
   | { kind: "shared"; channelId: string };
 
-export type ResolvedPanel = "none" | "members" | "settings" | "channel" | "search" | "pins" | "shared" | "voice";
+export type ResolvedPanel = "none" | "members" | "settings" | "search" | "pins" | "shared" | "voice";
 
 export interface SceneContextPresentation { title:string; node:ReactNode }
 export interface MembersPresentationIdentity {
@@ -275,6 +276,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   const shownId =
     channelId ?? (channelsPhase === "ready" ? landingChannel(spaceId, channels) : rememberedChannel(spaceId));
   const channel = channels.find((candidate) => candidate.channelId === shownId) ?? null;
+  const shownType = channel?.channelType ?? null;
   const messagesEntry = useScopedSpaceQuery(accountId, scopedChannelMessagesKey(spaceId, shownId ?? ""));
   const membersEntry = useScopedSpaceQuery(accountId, scopedMembersKey(spaceId));
   const moderationEntry = useScopedSpaceQuery(accountId, scopedModerationKey(spaceId));
@@ -330,14 +332,16 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
     } else if ((panel.kind === "pins" || panel.kind === "shared") && panel.channelId !== shownId) {
       // Pins and shared content belong to their channel.
       setPanel({ kind: "auto" });
-    } else if (
-      panel.kind === "channel" &&
-      channelsPhase === "ready" &&
-      !channels.some((candidate) => candidate.channelId === panel.channelId)
-    ) {
-      setPanel({ kind: "auto" });
     }
-  }, [channels, channelsPhase, panel, shownId, spaceId]);
+  }, [panel, shownId, spaceId]);
+  // Channel settings (#55) are their own modal, not a context panel; they close once their channel
+  // leaves the list.
+  const [settingsChannel, setSettingsChannel] = useState<string | null>(null);
+  useEffect(() => {
+    if (settingsChannel !== null && channelsPhase === "ready" && !channels.some((candidate) => candidate.channelId === settingsChannel)) {
+      setSettingsChannel(null);
+    }
+  }, [channels, channelsPhase, settingsChannel]);
 
   const toggleMembers = useCallback(() => {
     if (membersShown) {
@@ -444,7 +448,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
     // The requests belong to whoever may invite (the backend lists them for `invite`).
     if (resolved === "settings" && canInvite) void fetchScopedJoinRequests(scopedSpaceQueryStore, spaceId);
   }, [canInvite, resolved, spaceId]);
-  const settingsChannelId = panel.kind === "channel" && canManageChannels ? panel.channelId : null;
+  const settingsChannelId = canManageChannels ? settingsChannel : null;
   const accessEntry = useScopedSpaceQuery(accountId, scopedChannelAccessKey(spaceId, settingsChannelId ?? ""));
   useEffect(() => {
     if (settingsChannelId !== null) void fetchScopedChannelAccess(scopedSpaceQueryStore, spaceId, settingsChannelId);
@@ -477,7 +481,8 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   useEffect(() => {
     if (!active || shownId === null) return;
     if (channelId !== null) {
-      rememberChannel(spaceId, channelId);
+      // A phone reopens a Space on its channel list and last text channel, never inside a voice room.
+      if (!isMobileRuntime() || (shownType !== null && shownType !== "voice")) rememberChannel(spaceId, channelId);
       return;
     }
     if (channelsPhase !== "ready") return;
@@ -486,7 +491,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
       void loadScopedChannelMessages(scopedSpaceQueryStore, spaceId, shownId);
     }
     void navigate(buildSpaceChannelRoute(spaceId, shownId), { replace: true, state: productLocationState(accountId) });
-  }, [accountId, active, channelId, channelsPhase, navigate, shownId, spaceId]);
+  }, [accountId, active, channelId, channelsPhase, navigate, shownId, shownType, spaceId]);
 
   // -- arrival: once the channel on screen has what it shows -------------------
   const messagesPhase = scopedListPhase(
@@ -578,15 +583,10 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   const [inviteOpen, setInviteOpen] = useState(false);
 
   // -- stable handlers for the channel list and the channel view ----------------------
-  // Opening settings reveals the column too: below the docking width the overlay sheet is closed
-  // until something opens it, and "Channel settings" did nothing visible there (owner 2026-10-03).
+  // Every entry point (the row's menu, its gear) opens the same modal; the gear again closes it.
   const openChannelSettings = useCallback(
-    (target: string) => {
-      const closing = panelRef.current.kind === "channel" && panelRef.current.channelId === target;
-      setPanel(closing ? { kind: "auto" } : { kind: "channel", channelId: target });
-      if (!closing) contextColumn.reveal();
-    },
-    [contextColumn],
+    (target: string) => setSettingsChannel((current) => (current === target ? null : target)),
+    [],
   );
   const openStage = useCallback(
     (target: string) =>
@@ -610,6 +610,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   }, [spaceId]);
 
   // -- region content --------------------------------------------------------------
+  const joinRequests = useScopedJoinRequestCount(spaceId);
   const menuEntries: HubMenuEntry[] = [];
   if (canInvite) {
     menuEntries.push({
@@ -617,6 +618,14 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
       label: text.invitePeople,
       icon: <UserPlus aria-hidden="true" />,
       onSelect: openInvite,
+    });
+  }
+  if (canInvite && joinRequests > 0) {
+    menuEntries.push({
+      id: "join-requests",
+      label: `${text.joinRequestsTitle} (${joinRequests})`,
+      icon: <Inbox aria-hidden="true" />,
+      onSelect: () => scopedJoinsStore.getState().openSheet(spaceId),
     });
   }
   if (canOpenSettings) {
@@ -698,6 +707,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
       {updateRequired && (
         <HubCallout tone="warning" className="space-update-required" title={text.updateToManage} />
       )}
+      {canInvite && <ScopedJoinRequestsNotice spaceId={spaceId} />}
       <ScopedChannelSidebar
         accountId={accountId}
         spaceId={spaceId}
@@ -867,29 +877,6 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
         };
       }
       break;
-    case "channel":
-      if (settingsChannelId !== null) {
-        const target = channels.find((candidate) => candidate.channelId === settingsChannelId);
-        context = {
-          title: text.channelSettingsTitle(target?.name ?? ""),
-          node: (
-            <ScopedChannelSettingsPanel
-              key={settingsChannelId}
-              spaceId={spaceId}
-              channelId={settingsChannelId}
-              channelName={target?.name ?? ""}
-              channelIcon={target?.icon ?? null}
-              accessEntry={accessEntry}
-              permissionsEntry={settingsPermissionsEntry}
-              canEditPermissions={canEditPermissions}
-              membersEntry={membersEntry}
-              rolesEntry={rolesEntry}
-              onClose={() => setPanel({ kind: "auto" })}
-            />
-          ),
-        };
-      }
-      break;
     case "search":
       if (textChannel !== null) {
         context = {
@@ -973,8 +960,24 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
     } else if (!presentation.closing) heldMembers.current=null;
   }, [context,membersIdentity,resolved,contextColumn.mode,contextColumn.shown,presentation.closing]);
 
+  const settingsTarget = settingsChannelId === null ? undefined : channels.find((candidate) => candidate.channelId === settingsChannelId);
   const dialogs = (
     <>
+      {settingsChannelId !== null && (
+        <ScopedChannelSettingsPanel
+          key={settingsChannelId}
+          spaceId={spaceId}
+          channelId={settingsChannelId}
+          channelName={settingsTarget?.name ?? ""}
+          channelIcon={settingsTarget?.icon ?? null}
+          accessEntry={accessEntry}
+          permissionsEntry={settingsPermissionsEntry}
+          canEditPermissions={canEditPermissions}
+          membersEntry={membersEntry}
+          rolesEntry={rolesEntry}
+          onClose={() => setSettingsChannel(null)}
+        />
+      )}
       {canManageChannels && (
         <>
           <ScopedCreateChannelDialog

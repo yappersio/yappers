@@ -16,9 +16,10 @@ import { useI18n } from "../../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../../i18n/types";
 import { detectFileKind, type FileKindInfo } from "../../files/fileKind";
 import { attachmentMetadataKey, attachmentPreviewInfo, dangerousAttachmentName, visibleAttachmentName, type AttachmentSafety, type ExpectedAttachmentMetadata } from "../../files/attachmentSafety";
+import { toast } from "../overlay/toast";
 import { useConfirm } from "../overlay/useConfirm";
 import { HubDialog } from "../overlay/HubDialog";
-import { HubButton } from "../primitive/HubButton";
+import { HubButton, HubIconButton } from "../primitive/HubButton";
 import { HubSpinner } from "../primitive/HubSpinner";
 import { CodeView, canColour } from "./CodeView";
 import { FileNameText } from "./FileNameText";
@@ -28,7 +29,7 @@ import { OtherView } from "./OtherView";
 import { TextView } from "./TextView";
 import { TEXT_PREVIEW_MAX_BYTES, type PreviewContent, type ViewerSource } from "./previewContent";
 import { useAttachmentPreview, type PreviewState } from "./useAttachmentPreview";
-import { attachmentSavedNotice, revealAttachmentSafely, saveAttachmentSafely, type AttachmentSaveResult } from "./attachmentActions";
+import { revealAttachmentSafely, saveAttachmentSafely, type AttachmentSaveResult } from "./attachmentActions";
 import { AttachmentSafetyNotice } from "./AttachmentSafetyNotice";
 import { useAppearance } from "../../theme/useAppearance";
 import { isMobileRuntime } from "../../platform/mobileRuntime";
@@ -195,7 +196,8 @@ export function viewerNote(
         ? copy.code.plainLarge
         : null;
     case "image":
-      return copy.image.hint;
+      // Scroll-wheel wording; on a touch screen pinch and drag are self-evident, so no caption.
+      return isMobileRuntime() ? null : copy.image.hint;
     default:
       return null;
   }
@@ -268,7 +270,9 @@ export function AttachmentViewer({
     busy.current = false;
     if (!result.ok) setNote({ tone: "danger", text: result.message });
     else if (result.destination !== null) {
-      setNote({ tone: "positive", text: attachmentSavedNotice(isMobileRuntime() ? text.mobileSaved : text.saved(result.destination), text.safety.trust, received) });
+      // A success is a toast (#23); the viewer's line keeps the file's own facts.
+      toast.show({ tone: "positive", title: isMobileRuntime() ? text.mobileSaved : text.saved(result.destination),
+        description: received ? text.safety.trust : undefined, dedupeKey: "attachment-saved", owner: "viewer" });
       setSavedDestination(result.destination);
     }
   }
@@ -312,9 +316,12 @@ export function AttachmentViewer({
       draggable={!isMobileRuntime()}
       headerActions={
         onSave === undefined && onSystemOpen === undefined ? undefined : (<>
-          {isMobileRuntime() && onSystemOpen !== undefined && <HubButton variant="secondary" size="sm" icon={<FolderOpen aria-hidden="true" />}
-            disabled={!saveable || saving} onClick={() => void openSystem()}>{text.openSystem}</HubButton>}
-          {onSave !== undefined &&
+          {/* A phone's top bar: icon actions beside the title, like Photos and Telegram (#6). */}
+          {isMobileRuntime() && onSystemOpen !== undefined && <HubIconButton label={text.openSystem} icon={<FolderOpen aria-hidden="true" />}
+            disabled={!saveable || saving} onClick={() => void openSystem()} />}
+          {isMobileRuntime() && onSave !== undefined && <HubIconButton label={saving ? text.saving : text.save} icon={<Download aria-hidden="true" />}
+            aria-busy={saving || undefined} disabled={!saveable || saving} onClick={() => void save()} />}
+          {!isMobileRuntime() && onSave !== undefined &&
           <HubButton
             variant="secondary"
             size="sm"

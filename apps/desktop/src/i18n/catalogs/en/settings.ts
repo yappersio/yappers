@@ -42,8 +42,10 @@ export const settingsMessages = {
   accountBackupUnverified: "No trusted friend has checked your backup in 14 days.",
   accountBackupTitle: "Account backup",
   accountBackupWarning: "This does not guarantee you'll always be able to reach your data. The best backup is keeping your own copy (export) or syncing your account with another device.",
-  accountBackupPassword: "Password, if required",
-  accountBackupPasswordHint: "Leave this empty to use your system key store. The export is encrypted with your recovery words and contains no message history.",
+  accountBackupPassword: "App password",
+  accountBackupPasswordTitle: "Enter your app password",
+  accountBackupPasswordReason: "Your account key signs the backup, and your app password unlocks it.",
+  accountBackupPasswordContinue: "Continue",
   accountBackupRevealPassword: "Show password",
   accountBackupExport: "Export account backup",
   accountBackupSaving: "Exporting…",
@@ -53,8 +55,8 @@ export const settingsMessages = {
 
   routeTitle: "Settings",
   mobileMediaTitle: "Media downloads",
-  mobileCellularMedia: "Download media on cellular data",
-  mobileCellularMediaDetail: "Off by default: automatic media downloads use Wi-Fi. You can still tap a file to download it on any connection.",
+  mobileCellularMedia: "Download videos and files on cellular data",
+  mobileCellularMediaDetail: "Photos always download. Videos and other files wait for Wi-Fi; tap one to download it on any connection.",
   mobileDataStorage: "Data & storage",
   changeSection: "Change settings section",
   groupAccount: "Account",
@@ -84,6 +86,7 @@ export const settingsMessages = {
   profileDescription: "Your profile as friends see it.",
   profileBanner: "Banner",
   profileSaved: "Profile saved on this device.",
+  profileSavedOffline: "Shared when you're back online.",
   profileRefreshPending:
     "Profile update may have committed. Current account state was refreshed.",
   profileRefreshFailed:
@@ -168,8 +171,6 @@ export const settingsMessages = {
   voiceDescription:
     "The microphone and speaker Space voice uses, and how you talk. Kept on this device only.",
   voiceKeyboardTitle: "Keyboard",
-  voiceDesktopOnly: "Keyboard shortcuts and push to talk are available on desktop.",
-  advancedSecurityDesktopOnly: "Panic shortcuts, duress password and inactivity wipe are available on desktop in mobile v1.",
   aboutTitle: "About & diagnostics",
   windowsStartupTitle: "Startup",
   startWithWindows: "Start with Windows",

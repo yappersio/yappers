@@ -1,7 +1,9 @@
 import {
+  ChevronRight,
   Crown,
   FolderTree,
   History,
+  Pencil,
   ImageIcon,
   Inbox,
   LogIn,
@@ -17,11 +19,13 @@ import type {
   ScopedSpaceAvatarSummary,
 } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
+import { userTextLang } from "../../shared/theme/userTextLang";
 import { ScopedMirrorControl } from "./ScopedMirrorControl";
 import { HubAccordion, type HubAccordionItem } from "../../shared/ui/primitive/HubAccordion";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import "../../mobile/MobileSpaceAdmin.css";
+import "../../mobile/MobileSettings.css";
 
 import { ScopedCategoryManagerDialog } from "./ScopedCategoryManagerDialog";
 import { ScopedHistoryPolicyControls } from "./ScopedHistoryPolicyControls";
@@ -37,6 +41,9 @@ import { ScopedSpaceNameField } from "./ScopedSpaceNameField";
 import { SpaceBackdropDialog } from "./SpaceBackdropDialog";
 import { scopedSpaceCapabilities } from "./scopedSpaceCapabilities";
 import type { ScopedQueryEntry } from "./scopedSpaceQueryStore";
+
+/** A page of the phone's Space settings: a section, or the Space name's own edit page. */
+export type MobileSpaceSettingsPage = Exclude<SpaceSettingsSectionId, "space"> | "name";
 
 export type SpaceSettingsSectionId =
   | "space"
@@ -124,6 +131,8 @@ export function ScopedSpaceSettingsSections({
   requestsEntry,
   rolesEntry,
   membersEntry,
+  mobilePage = null,
+  onMobilePage,
 }: {
   spaceId: string;
   spaceName: string;
@@ -136,6 +145,9 @@ export function ScopedSpaceSettingsSections({
   requestsEntry: ScopedQueryEntry | null;
   rolesEntry: ScopedQueryEntry | null;
   membersEntry: ScopedQueryEntry | null;
+  /** The phone's page (the panel's own state), or null for its index. */
+  mobilePage?: MobileSpaceSettingsPage | null;
+  onMobilePage?(page: MobileSpaceSettingsPage | null): void;
 }) {
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
@@ -218,6 +230,58 @@ export function ScopedSpaceSettingsSections({
     ),
   };
 
+  const dialogs = (
+    <>
+      {can.manageChannels && (
+        <ScopedCategoryManagerDialog
+          spaceId={spaceId}
+          categories={categories}
+          channels={channels}
+          open={categoriesOpen}
+          onClose={() => setCategoriesOpen(false)}
+        />
+      )}
+      <SpaceBackdropDialog spaceId={spaceId} spaceName={spaceName} open={backdropOpen} onClose={() => setBackdropOpen(false)} />
+    </>
+  );
+
+  if (isMobileRuntime()) {
+    // A phone (#46): grouped rows, text left and a chevron right; every section is its own page
+    // (the panel's Back), a dialog-only one (categories, backdrop) opens full screen; the Space's
+    // mirror stays on desktop (a phone cannot serve while in the background); delete comes last.
+    if (mobilePage === "name") {
+      return <div className="space-settings-mobile-page"><ScopedSpaceNameField spaceId={spaceId} spaceName={spaceName} /></div>;
+    }
+    if (mobilePage !== null) {
+      return <><div className="space-settings-mobile-page">{content[mobilePage]}</div>{dialogs}</>;
+    }
+    const row = (key: string, icon: ReactNode, label: string, onSelect: () => void, value?: string) => (
+      <button key={key} type="button" onClick={onSelect}>
+        {icon}<span>{label}</span>
+        {value !== undefined && <span className="space-settings-mobile-value" dir="auto" lang={userTextLang(value)}>{value}</span>}
+        <ChevronRight size={20} aria-hidden="true" />
+      </button>
+    );
+    const pages = spaceSettingsSections(isOwner, permissions).filter((id): id is Exclude<SpaceSettingsSectionId, "space"> => id !== "space");
+    return (
+      <div className="space-settings-mobile">
+        {can.manageSpace && <ScopedSpaceAvatarEditor spaceId={spaceId} spaceName={spaceName} avatar={avatar} layout="row" />}
+        <div className="mobile-settings-index">
+          <section>
+            {can.manageSpace && row("name", <Pencil size={22} aria-hidden="true" />, text.spaceNameLabel, () => onMobilePage?.("name"), spaceName)}
+            {row("backdrop", SECTION_ICONS.space, admin.backdropLabel, () => setBackdropOpen(true))}
+          </section>
+          <section>
+            {pages.map((id) => row(id, SECTION_ICONS[id], admin.sectionTitles[id],
+              () => (id === "categories" ? setCategoriesOpen(true) : onMobilePage?.(id))))}
+          </section>
+        </div>
+        {can.deleteSpace && <ScopedSpaceDeleteZone spaceId={spaceId} spaceName={spaceName} />}
+        {dialogs}
+      </div>
+    );
+  }
+
   const items: HubAccordionItem[] = spaceSettingsSections(isOwner, permissions).map((id) => ({
     id,
     trigger: (
@@ -234,18 +298,9 @@ export function ScopedSpaceSettingsSections({
 
   return (
     <>
-      <HubAccordion mode={isMobileRuntime() ? "single" : "multiple"} items={items} value={open} onValueChange={setOpen} />
+      <HubAccordion mode="multiple" items={items} value={open} onValueChange={setOpen} />
       {can.deleteSpace && <ScopedSpaceDeleteZone spaceId={spaceId} spaceName={spaceName} />}
-      {can.manageChannels && (
-        <ScopedCategoryManagerDialog
-          spaceId={spaceId}
-          categories={categories}
-          channels={channels}
-          open={categoriesOpen}
-          onClose={() => setCategoriesOpen(false)}
-        />
-      )}
-      <SpaceBackdropDialog spaceId={spaceId} spaceName={spaceName} open={backdropOpen} onClose={() => setBackdropOpen(false)} />
+      {dialogs}
     </>
   );
 }

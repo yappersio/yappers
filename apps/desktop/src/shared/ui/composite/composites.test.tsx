@@ -568,14 +568,11 @@ describe.each(LOCALES)("HubComposer (%s)", (locale) => {
     expect(part(html, "composer", "feedback").attrs["data-tone"]).toBe("danger");
   });
 
-  it("explains a read-only channel in the feedback strip", () => {
+  it("shows a locked composer as a notice in the field's place, with no focusable input", () => {
     const html = render(<HubComposer {...props({ readOnly: true, feedback: { tone: "neutral", text: copy.readOnly } })} />);
-    const feedback = part(html, "composer", "feedback");
-    expect(feedback.attrs["data-state"]).toBe("open");
-    expect(text(feedback)).toBe(copy.readOnly);
-    const input = byRole(html, "textbox", copy.inputLabel);
-    expect(input?.attrs["aria-describedby"]).toBe(feedback.attrs.id);
-    expect(input?.attrs.readOnly).toBeDefined();
+    expect(part(html, "composer", "feedback").attrs["data-state"]).toBe("closed");
+    expect(text(part(html, "composer", "locked"))).toBe(copy.readOnly);
+    expect(byRole(html, "textbox", copy.inputLabel)).toBeNull();
   });
 
   it("opens the edit strip and renames the send control", () => {

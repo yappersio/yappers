@@ -14,12 +14,11 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { HubFormDialog, type FormSubmitResult } from "../../shared/ui/overlay/HubFormDialog";
 import { HubSelect } from "../../shared/ui/overlay/HubSelect";
 import { HubCheckbox } from "../../shared/ui/primitive/HubCheckbox";
-import { HubCombobox } from "../../shared/ui/primitive/HubCombobox";
 
 import { grantScopedChannelAccessAction, revokeScopedChannelAccessAction } from "./scopedChannelAccessActions";
-import { scopedGrantableOptions, scopedGranteeName } from "./scopedChannelAccessModel";
+import { scopedGrantableOptions, scopedGranteeKey } from "./scopedChannelAccessModel";
+import { ScopedGranteeChips, ScopedGranteePicker, type PickedGrantee } from "./ScopedGranteePicker";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
-import { useScopedNaming } from "./useScopedNaming";
 
 /** One grantee the picker offers, by the label it shows. */
 export interface GranteeChoice {
@@ -97,9 +96,7 @@ export function ScopedChannelAccessRuleDialog({
 }) {
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
-  const admin = messages.spaceAdmin;
-  const naming = useScopedNaming(null, members);
-  const [granteeLabel, setGranteeLabel] = useState("");
+  const [picked, setPicked] = useState<PickedGrantee | null>(null);
   const [mode, setMode] = useState<ScopedChannelMode>(editing?.grant.mode ?? "read_write");
   const [historyAllRetained, setHistoryAllRetained] = useState(true);
   const [historyTouched, setHistoryTouched] = useState(false);
@@ -107,19 +104,14 @@ export function ScopedChannelAccessRuleDialog({
   // The edited rule's grantee once its revocation landed and the new grant still has to.
   const [regrant, setRegrant] = useState<ScopedChannelGrantee | null>(null);
   const historyGenerationRef = useRef(0);
-  const choices = useMemo(
-    () =>
-      granteeChoices(
-        grants,
-        members,
-        roles,
-        (grantee) => scopedGranteeName(grantee, members, roles, text, naming),
-        (grantee) => admin.granteeKinds[grantee.kind],
-      ),
-    [admin, grants, members, naming, roles, text],
-  );
+  // Never offered: the grantees a rule names already, and the owner and the Admins, who read every
+  // channel anyway.
+  const exclude = useMemo(() => ({
+    keys: new Set(grants.map((grant) => scopedGranteeKey(grant.grantee))),
+    member: (member: ScopedSpaceMember) => member.isOwner || member.isAdmin,
+  }), [grants]);
   const fixed = regrant ?? editing?.grant.grantee ?? null;
-  const selected = fixed ?? choices.find((choice) => choice.label === granteeLabel.trim())?.grantee;
+  const selected = fixed ?? picked?.grantee;
   const showHistoryChoice = selected === undefined || selected.kind !== "everyone";
 
   useEffect(() => {
@@ -185,24 +177,19 @@ export function ScopedChannelAccessRuleDialog({
       size="sm"
       title={title}
       submitLabel={editing === null ? text.addAccess : text.saveAccess}
-      dirty={editing === null ? granteeLabel.trim() !== "" : mode !== editing.grant.mode || historyTouched}
+      dirty={editing === null ? picked !== null : mode !== editing.grant.mode || historyTouched}
       onSubmit={submit}
     >
       {fixed === null && (
         <>
-          <HubCombobox
-            options={choices.map((choice) => choice.label)}
-            value={granteeLabel}
-            triggerLabel={admin.granteeShowAll}
-            placeholder={text.addAccessGranteePlaceholder}
-            aria-label={text.addAccessGranteeLabel}
-            aria-invalid={granteeError !== null || undefined}
-            onDraftChange={(value) => {
-              setGranteeLabel(value);
-              if (granteeError !== null) setGranteeError(null);
-            }}
-            onValueChange={setGranteeLabel}
-          />
+          {/* #52: Everyone and the roles, then the people a search finds; no list of every member. */}
+          {picked === null ? (
+            <ScopedGranteePicker spaceId={spaceId} roles={roles} everyone exclude={exclude}
+              label={text.addAccessGranteeLabel} invalid={granteeError !== null}
+              onPick={(next) => { setPicked(next); if (granteeError !== null) setGranteeError(null); }} />
+          ) : (
+            <ScopedGranteeChips items={[picked]} onRemove={() => setPicked(null)} />
+          )}
           {granteeError !== null && (
             <p data-scope="space-channel-access" data-part="message" role="alert"
               className="hub-has-scope hub-scope-space-channel-access hub-has-part hub-part-message"

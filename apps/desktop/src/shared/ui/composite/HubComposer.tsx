@@ -121,6 +121,10 @@ export interface HubComposerProps {
   onAttach?(): void;
   onPickedFiles?(files: File[]): Promise<void>;
   attachBusy?: boolean;
+  /** The attach button is off for this reason (a newcomer's first day, #56); its name says so. */
+  attachBlockedReason?: string | null;
+  /** The draft may not go as it is (a newcomer's link, #56): Send stays off; the hint says why. */
+  sendBlocked?: boolean;
   /**
    * The limit: characters for a `showFrom` counter (also the input's
    * `maxLength`), UTF-8 bytes for a `bytes` counter (sending is refused
@@ -175,6 +179,8 @@ export function HubComposer({
   onAttach,
   onPickedFiles,
   attachBusy = false,
+  attachBlockedReason = null,
+  sendBlocked = false,
   maxLength,
   counter,
   placeholder,
@@ -298,7 +304,7 @@ export function HubComposer({
     editedSinceFailure: current.failedValue !== null && current.failedValue !== value,
     overLimit: count.over,
   });
-  const blocked = readOnly || unavailable !== null;
+  const blocked = readOnly || unavailable !== null || sendBlocked;
   const activatable = canActivate(phase, blocked);
   const sending = phase === "sending";
   const sendLabel = labels[sendLabelKey(phase, editing)];
@@ -406,11 +412,11 @@ export function HubComposer({
         id={feedbackId}
         data-scope="composer"
         data-part="feedback"
-        data-state={feedback === null ? "closed" : "open"}
+        data-state={feedback === null || readOnly ? "closed" : "open"}
         data-tone={feedback?.tone}
         role="status" className="hub-has-scope hub-scope-composer hub-has-part hub-part-feedback"
       >
-        {feedback !== null && (
+        {feedback !== null && !readOnly && (
           <span data-scope="composer" data-part="feedback-text" data-type="caption" className="hub-has-scope hub-scope-composer hub-has-part hub-part-feedback-text">
             {feedback.text}
           </span>
@@ -421,23 +427,32 @@ export function HubComposer({
           {attachments}
         </div>
       )}
-      <div data-scope="composer" data-part="bar" data-trailing={trailing === undefined ? undefined : ""} className="hub-has-scope hub-scope-composer hub-has-part hub-part-bar">
+      <div data-scope="composer" data-part="bar" data-trailing={trailing === undefined || readOnly ? undefined : ""} className="hub-has-scope hub-scope-composer hub-has-part hub-part-bar">
         {onAttach !== undefined && (
           <span data-scope="composer" data-part="leading" className="hub-has-scope hub-scope-composer hub-has-part hub-part-leading">
-            {isMobileRuntime() ? <MobileAttachmentButton onAttach={onAttach} disabled={readOnly || sending || attachBusy} busy={attachBusy} label={labels.attach ?? ""} icon={attachIcon}
+            {isMobileRuntime() ? <MobileAttachmentButton onAttach={onAttach} disabled={readOnly || sending || attachBusy || attachBlockedReason !== null} busy={attachBusy}
+              label={attachBlockedReason ?? labels.attach ?? ""} icon={attachIcon}
               onFiles={onPickedFiles} /> : <HubIconButton
-              label={labels.attach ?? ""}
+              label={attachBlockedReason ?? labels.attach ?? ""}
               icon={attachIcon ?? <Paperclip focusable={false} />}
-              aria-disabled={readOnly || sending || attachBusy || undefined}
+              aria-disabled={readOnly || sending || attachBusy || attachBlockedReason !== null || undefined}
               aria-busy={attachBusy || undefined}
               onClick={() => {
-                if (!readOnly && !sending && !attachBusy) onAttach();
+                if (!readOnly && !sending && !attachBusy && attachBlockedReason === null) onAttach();
               }}
             />}
           </span>
         )}
         <div data-scope="composer" data-part="control" className="hub-has-scope hub-scope-composer hub-has-part hub-part-control">
-          <HubTextArea
+          {/* Locked (a new-member wait): a notice in the field's place, never a focusable read-only input that phones
+              still focus and offer a paste callout for. */}
+          {readOnly ? (
+            <p data-scope="composer" data-part="locked" data-type="caption" role="status"
+              className="hub-has-scope hub-scope-composer hub-has-part hub-part-locked"
+            >
+              {feedback?.text ?? placeholder}
+            </p>
+          ) : <HubTextArea
             ref={attachInput}
             rowsMin={1}
             rowsMax={8}
@@ -456,9 +471,9 @@ export function HubComposer({
             onKeyDown={handleInputKeyDown}
             onPaste={onPaste}
             onSelect={onInputSelect}
-          />
+          />}
         </div>
-        {trailing !== undefined && (
+        {trailing !== undefined && !readOnly && (
           <span data-scope="composer" data-part="trailing" className="hub-has-scope hub-scope-composer hub-has-part hub-part-trailing">
             {trailing}
           </span>
@@ -469,7 +484,8 @@ export function HubComposer({
             onPointerDown={(event) => { if (isMobileRuntime()) event.preventDefault(); }}
             data-scope="composer"
             data-part="send"
-            data-phase={phase}
+            // A draft that may not go (#56) looks like an empty one: Send is off, the hint says why.
+            data-phase={sendBlocked && phase === "ready" ? "empty" : phase}
             data-mode={editing ? "edit" : "send"}
             aria-label={sendLabel}
             aria-disabled={activatable ? undefined : true} className="hub-has-scope hub-scope-composer hub-has-part hub-part-send"

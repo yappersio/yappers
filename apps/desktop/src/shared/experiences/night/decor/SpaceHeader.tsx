@@ -17,7 +17,7 @@ import { SpaceImageLayer } from "../../../../features/scopedSpaces/SpaceImageLay
 import { SpaceHeaderPhoto } from "../../../../features/scopedSpaces/SpaceHeaderPhoto";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import type { SpaceHeaderProps } from "../../../theme/decorSlots";
-import { userTextLang } from "../../../theme/userTextLang";
+import { titleTextLang } from "../../../theme/userTextLang";
 import { spaceCodes } from "../../../ui/art/spaceCode";
 import { HubButton } from "../../../ui/primitive/HubButton";
 import { HubMenu } from "../../../ui/primitive/HubMenu";
@@ -42,7 +42,7 @@ export function lineCode(spaceId: string, name: string): string {
 export function SpaceHeader({ space, place, status, facts, onRetry, menu }: SpaceHeaderProps) {
   const { localeTag, messages } = useI18n();
   const shellText = messages.shell.spaceHeader;
-  const lang = userTextLang(space.name);
+  const lang = titleTextLang(space.name);
   const format = new Intl.NumberFormat(localeTag);
   const online = facts?.online ?? null;
   const members = facts?.members ?? null;

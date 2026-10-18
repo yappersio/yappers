@@ -379,6 +379,8 @@
 .hub-scope-message-group.hub-part-author {
   min-inline-size: 0;
   color: var(--hub-message-author);
+  /* The header passes the pointer through; the name takes it, for its full-name tooltip. */
+  pointer-events: auto;
 }
 
 /* The author's name and avatar open their profile: the pointer reaches them through the header's
@@ -417,6 +419,7 @@ button.hub-scope-message-group.hub-part-author:hover {
 .hub-scope-message-group.hub-part-time {
   flex: none;
   color: var(--hub-text-tertiary);
+  white-space: nowrap;
 }
 
 .hub-scope-message-group.hub-part-rows {
@@ -459,6 +462,38 @@ button.hub-scope-message-group.hub-part-author:hover {
 }
 
 .hub-scope-message-row.hub-part-row:is(:hover, :focus-within)::before {
+  opacity: 1;
+}
+
+/* The hover unit (#54): a group's header belongs to its first message. Hovering the header or the
+ * first message lights both as one full-width band (the header's own layer sits in the group's
+ * first grid row, edge to edge); a follow-up message lights only its own row. */
+.hub-scope-message-group.hub-part-group {
+  isolation: isolate;
+}
+
+.hub-scope-message-group.hub-part-group::before {
+  content: "";
+  position: relative;
+  z-index: var(--hub-layer-local-behind);
+  grid-column: 1 / -1;
+  grid-row: 1;
+  margin-inline: calc(-1 * var(--hub-message-pad-inline));
+  margin-block-start: calc(-1 * var(--hub-space-3));
+  background: var(--hub-message-row-hover, var(--hub-surface-hover));
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--hub-motion-micro) var(--hub-ease-standard);
+}
+
+.hub-scope-message-group.hub-part-group:is(:hover, :focus-within):not(
+    :has(> .hub-part-rows > .hub-part-row:not(:first-child):is(:hover, :focus-within))
+  )::before,
+.hub-scope-message-group.hub-part-group:is(:hover, :focus-within):not(
+    :has(> .hub-part-rows > .hub-part-row:not(:first-child):is(:hover, :focus-within))
+  )
+  > .hub-part-rows
+  > .hub-scope-message-row.hub-part-row:first-child::before {
   opacity: 1;
 }
 
@@ -1038,8 +1073,16 @@ button.hub-scope-message-group.hub-part-author:hover {
   white-space: nowrap;
 }
 
-.hub-scope-composer.hub-part-root[data-readonly] .hub-scope-text-area.hub-part-input {
+.hub-scope-composer.hub-part-locked {
+  align-self: center;
+  margin: 0;
+  padding-block: var(--hub-space-2);
   color: var(--hub-text-secondary);
+  cursor: default;
+  overflow-wrap: anywhere;
+}
+
+.hub-scope-composer.hub-part-root[data-readonly] .hub-scope-composer.hub-part-control {
   cursor: default;
 }
 
@@ -1316,3 +1359,44 @@ button.hub-scope-message-group.hub-part-author:hover {
     border: 1px solid ButtonText;
   }
 }
+
+/* #37: a message's info (Sent, Received) and the clock help: labels left, values right. */
+.hub-scope-message-info.hub-part-list { display: grid; gap: var(--hub-space-2); margin: 0; }
+.hub-scope-message-info.hub-part-row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--hub-space-1) var(--hub-space-4); }
+.hub-scope-message-info.hub-part-row > dt { color: var(--hub-text-secondary); }
+.hub-scope-message-info.hub-part-row > dd { margin: 0; color: var(--hub-text-primary); }
+.hub-scope-message-info.hub-part-note,
+.hub-scope-clock-help.hub-part-note { margin: var(--hub-space-3) 0 0; color: var(--hub-text-secondary); }
+.hub-scope-clock-help:is(.hub-part-lead, .hub-part-steps) { margin: 0 0 var(--hub-space-2); color: var(--hub-text-primary); overflow-wrap: anywhere; }
+.hub-scope-clock-help.hub-part-steps { font-weight: 600; user-select: text; }
+
+/* #32/#34: the restore step's backup search and its device list. */
+.hub-scope-restore-step.hub-part-body { display: grid; justify-items: center; gap: var(--hub-space-3); padding-block: var(--hub-space-6); text-align: center; }
+.hub-scope-restore-step.hub-part-heading { margin: 0; color: var(--hub-text-primary); font: var(--hub-type-panel-title, 600 18px/24px var(--hub-font-ui)); overflow-wrap: anywhere; }
+.hub-scope-restore-step.hub-part-detail { max-inline-size: 44ch; margin: 0; color: var(--hub-text-secondary); overflow-wrap: anywhere; }
+.hub-scope-restore-devices.hub-part-list { display: grid; margin: 0; padding: 0; list-style: none; }
+.hub-scope-restore-devices.hub-part-row { padding-block: var(--hub-space-2); border-bottom: var(--hub-line-width) solid var(--hub-line-subtle); }
+.hub-scope-restore-devices.hub-part-row:last-child { border-bottom: none; }
+.hub-scope-restore-devices.hub-part-text { display: grid; gap: 2px; min-inline-size: 0; }
+.hub-scope-restore-devices.hub-part-text > b { overflow-wrap: anywhere; color: var(--hub-text-primary); }
+.hub-scope-restore-devices.hub-part-text > span { color: var(--hub-text-secondary); }
+
+/* #34: the unused-device strip over the stage: the words left, the buttons right. */
+.hub-scope-unused-devices.hub-part-root {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hub-space-2) var(--hub-space-3);
+  margin: var(--hub-space-2) var(--hub-space-3);
+  padding: var(--hub-space-2) var(--hub-space-3);
+  border-radius: var(--hub-radius-control);
+  background: var(--hub-warning-soft);
+  color: var(--hub-text-primary);
+}
+.hub-scope-unused-devices.hub-part-text { flex: 1 1 260px; min-inline-size: 0; margin: 0; font: var(--hub-type-caption); overflow-wrap: anywhere; }
+.hub-scope-unused-devices.hub-part-actions { display: flex; flex-wrap: wrap; gap: var(--hub-space-2); margin-inline-start: auto; }
+/* Each device a row: its name and last-seen left, the checkbox right (owner rule). */
+.hub-scope-restore-devices .hub-scope-checkbox.hub-part-root { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--hub-space-3); inline-size: 100%; }
+.hub-scope-restore-devices .hub-scope-checkbox.hub-part-label { grid-column: 1; grid-row: 1; min-inline-size: 0; }
+.hub-scope-restore-devices .hub-scope-checkbox.hub-part-control { grid-column: 2; grid-row: 1; }
+:root[data-mobile-runtime] .hub-scope-restore-devices .hub-scope-checkbox.hub-part-root { min-block-size: 48px; }

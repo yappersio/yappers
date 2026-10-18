@@ -7,7 +7,7 @@
 // seam of light and the title card. Raw colours and durations are allowed in
 // this module (plan 6.6).
 
-import { userTextLang } from "../../../theme/userTextLang";
+import { titleTextLang } from "../../../theme/userTextLang";
 import type { TextureCache } from "../../../theme/themePack";
 import { PORTAL_LAYER_ATTRIBUTE } from "../../../ui/portal/types";
 import { paintFrost, paintWorld, type FrostBox } from "../world";
@@ -290,7 +290,7 @@ export function seamLayer(doc: Document): SeamParts {
 /** A name in the title card, in its own language (a Turkish name keeps its dotted capitals). */
 function nameSpan(doc: Document, text: string): HTMLSpanElement {
   const span = doc.createElement("span");
-  const lang = userTextLang(text);
+  const lang = titleTextLang(text);
   if (lang !== undefined) span.lang = lang;
   span.textContent = text;
   return span;

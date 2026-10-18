@@ -27,6 +27,15 @@ export interface DmCallSessionState {
   pending: DmCallCommand | null;
   pendingOwner: DmCallOwner | null;
   initiated: DmCallInitiation | null;
+  /**
+   * A call this device is starting (#8): from the moment the start command goes out until its
+   * answer lands, the conversation shows "Calling…" with Cancel. `cancelled`: Cancel was pressed,
+   * so the call hangs up as soon as its answer names it.
+   */
+  outgoing: { peerAccountId: string; cancelled: boolean } | null;
+  beginOutgoing(peerAccountId: string): void;
+  cancelOutgoing(): void;
+  endOutgoing(): void;
   setPendingOwner(owner: DmCallOwner): void;
   noteInitiated(receipt: DmCallInitiation): void;
   /** Whether the device was muted when it deafened, which undeafening restores. */
@@ -61,6 +70,7 @@ export function createDmCallStore(): DmCallStore {
     pending: null,
     pendingOwner: null,
     initiated: null,
+    outgoing: null,
     mutedBeforeDeafen: false,
     activateAccount: (accountId, current = () => accountId !== null, acceptsOwner = (owner) => owner.accountId === accountId) =>
       set({
@@ -73,6 +83,7 @@ export function createDmCallStore(): DmCallStore {
         pending: null,
         pendingOwner: null,
         initiated: null,
+        outgoing: null,
         mutedBeforeDeafen: false,
       }),
     applyState: (generation, state) =>
@@ -82,6 +93,9 @@ export function createDmCallStore(): DmCallStore {
     begin: (pending) => set({ pending, pendingOwner: null, initiated: null }),
     setPendingOwner: (pendingOwner) => set({ pendingOwner }),
     noteInitiated: (initiated) => set({ initiated }),
+    beginOutgoing: (peerAccountId) => set({ outgoing: { peerAccountId, cancelled: false } }),
+    cancelOutgoing: () => set((current) => current.outgoing === null ? current : { outgoing: { ...current.outgoing, cancelled: true } }),
+    endOutgoing: () => set({ outgoing: null }),
     finish: () => set({ pending: null, pendingOwner: null }),
     setMutedBeforeDeafen: (mutedBeforeDeafen) => set({ mutedBeforeDeafen }),
   }));

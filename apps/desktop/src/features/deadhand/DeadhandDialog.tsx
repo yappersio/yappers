@@ -87,6 +87,7 @@ export function DeadhandDialogView({
       title={text.title(trigger, mode)}
       description={text.lead(trigger, mode)}
       size="md"
+      contentProps={{ "data-mobile-page": "" }}
       dirty={formTouched(form)}
       submitLabel={text.submit(mode)}
       submitTone={mode === "on" ? "danger" : "primary"}

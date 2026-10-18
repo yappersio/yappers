@@ -1,17 +1,14 @@
-import { Lock, Tags, UserRound } from "lucide-react";
+import { Lock } from "lucide-react";
+import { useMemo, useState } from "react";
 
 import type { ScopedChannelGrantee } from "../../bridge/scopedChannelAccessBridge";
 import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
 import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
-import { HubCheckbox, HubCheckboxGroup } from "../../shared/ui/primitive/HubCheckbox";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 
-import {
-  scopedCreationGranteeOptions,
-  scopedGranteeKey,
-  scopedGranteeName,
-} from "./scopedChannelAccessModel";
+import { scopedGranteeKey, scopedGranteeName } from "./scopedChannelAccessModel";
+import { ScopedGranteeChips, ScopedGranteePicker } from "./ScopedGranteePicker";
 import { useScopedNaming } from "./useScopedNaming";
 
 /**
@@ -27,6 +24,7 @@ import { useScopedNaming } from "./useScopedNaming";
  * nothing to show.
  */
 export function ScopedChannelAccessFields({
+  spaceId,
   isPrivate,
   announcement,
   chosen,
@@ -37,6 +35,7 @@ export function ScopedChannelAccessFields({
   onPrivateChange,
   onToggle,
 }: {
+  spaceId: string;
   isPrivate: boolean;
   announcement: boolean;
   chosen: readonly ScopedChannelGrantee[];
@@ -50,8 +49,13 @@ export function ScopedChannelAccessFields({
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
   const naming = useScopedNaming(null, members);
-  const options = scopedCreationGranteeOptions(members, roles);
-  const chosenKeys = new Set(chosen.map(scopedGranteeKey));
+  const [labels, setLabels] = useState<ReadonlyMap<string, string>>(() => new Map());
+  // Never offered: who is picked already, and the owner, the Admins and the creator, who read every
+  // channel anyway.
+  const exclude = useMemo(() => ({
+    keys: new Set(chosen.map(scopedGranteeKey)),
+    member: (member: ScopedSpaceMember) => member.isOwner || member.isAdmin || member.isLocal,
+  }), [chosen]);
 
   return (
     <div data-scope="channel-access" data-part="root"
@@ -75,9 +79,12 @@ export function ScopedChannelAccessFields({
       )}
 
       {(isPrivate || announcement) && (
-        <HubCheckboxGroup
-          legend={announcement ? messages.createForms.writersLegend : text.channelGranteesLegend}
-        >
+        <fieldset data-scope="channel-access" data-part="grantees"
+          className="hub-has-scope hub-scope-channel-access hub-has-part hub-part-grantees">
+          <legend data-scope="channel-access" data-part="legend"
+            className="hub-has-scope hub-scope-channel-access hub-has-part hub-part-legend">
+            {announcement ? messages.createForms.writersLegend : text.channelGranteesLegend}
+          </legend>
           {announcement && (
             <p data-scope="channel-access" data-part="status" data-type="caption"
               className="hub-has-scope hub-scope-channel-access hub-has-part hub-part-status"
@@ -85,56 +92,16 @@ export function ScopedChannelAccessFields({
               {messages.createForms.writersDescription}
             </p>
           )}
-          {loading && options.length === 0 ? (
-            <p data-scope="channel-access" data-part="status" data-type="caption" role="status"
-              className="hub-has-scope hub-scope-channel-access hub-has-part hub-part-status"
-            >
-              {text.channelGranteesLoading}
-            </p>
-          ) : options.length === 0 ? (
-            <p data-scope="channel-access" data-part="status" data-type="caption"
-              className="hub-has-scope hub-scope-channel-access hub-has-part hub-part-status"
-            >
-              {text.channelGranteesEmpty}
-            </p>
-          ) : (
-            options.map((grantee) => {
-              const key = scopedGranteeKey(grantee);
-              const Icon = grantee.kind === "role" ? Tags : UserRound;
-              return (
-                <HubCheckbox
-                  key={key}
-                  data-grantee={key}
-                  checked={chosenKeys.has(key)}
-                  disabled={disabled}
-                  onCheckedChange={(checked) => onToggle(grantee, checked)}
-                  label={
-                    <span data-scope="channel-access" data-part="grantee"
-                      className={
-                        "hub-has-scope " +
-                        "hub-scope-channel-access " +
-                        "hub-has-part " +
-                        "hub-part-grantee"
-                      }
-                    >
-                      <Icon aria-hidden="true" size={14} />
-                      <span data-scope="channel-access" data-part="grantee-name"
-                        className={
-                          "hub-has-scope " +
-                          "hub-scope-channel-access " +
-                          "hub-has-part " +
-                          "hub-part-grantee-name"
-                        }
-                      >
-                        {scopedGranteeName(grantee, members, roles, text, naming)}
-                      </span>
-                    </span>
-                  }
-                />
-              );
-            })
-          )}
-        </HubCheckboxGroup>
+          <ScopedGranteeChips disabled={disabled}
+            items={chosen.map((grantee) => ({ grantee, label: labels.get(scopedGranteeKey(grantee)) ?? scopedGranteeName(grantee, members, roles, text, naming) }))}
+            onRemove={(grantee) => onToggle(grantee, false)} />
+          {/* #52: search people and roles instead of listing every member. */}
+          <ScopedGranteePicker spaceId={spaceId} roles={roles} disabled={disabled || loading}
+            exclude={exclude} onPick={(picked) => {
+              setLabels((current) => new Map(current).set(scopedGranteeKey(picked.grantee), picked.label));
+              onToggle(picked.grantee, true);
+            }} />
+        </fieldset>
       )}
     </div>
   );

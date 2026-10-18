@@ -15,7 +15,7 @@ import { useStore } from "zustand";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import type { SpacePeekProps } from "../../../theme/decorSlots";
-import { userTextLang } from "../../../theme/userTextLang";
+import { titleTextLang } from "../../../theme/userTextLang";
 import { peekIrisAnimation } from "../portal/layers";
 import { PlaceView } from "./SpaceSwitcher";
 
@@ -43,7 +43,7 @@ export function SpacePeek({ item, anchor }: SpacePeekProps) {
   if (item.unread !== null && item.unread > 0) rows.push({ icon: MessageCircle, label: text.unread(item.unread) });
   if (item.voiceLive === true) rows.push({ icon: Volume2, label: text.voiceHere });
   if (item.owner) rows.push({ icon: ShieldCheck, label: text.owner });
-  const lang = userTextLang(item.name);
+  const lang = titleTextLang(item.name);
   return (
     <div
       data-scope="space-peek"

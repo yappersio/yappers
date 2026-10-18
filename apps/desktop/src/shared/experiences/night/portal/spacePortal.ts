@@ -32,7 +32,7 @@ import { syncSwitcherScroll } from "../../../../app/shell/useSwitcherScroller";
 import type { PlaceRef } from "../../../../state/appearance/spaceArtStore";
 import { shortId } from "../../../format/shortId";
 import type { PortalDirector, PortalRequest, PreparedPortal, RegionTarget } from "../../../theme/themePack";
-import { userTextLang } from "../../../theme/userTextLang";
+import { titleTextLang } from "../../../theme/userTextLang";
 import { choreograph, type Choreography, type LayerAnimation } from "../../../ui/motion/choreograph";
 import { curveKeyframes } from "../../../ui/motion/sampleCurve";
 import { PORTAL_LAYER_ATTRIBUTE } from "../../../ui/portal/types";
@@ -461,7 +461,7 @@ function buildCaption(doc: Document, req: PortalRequest, spaceId: string | null,
     color: paint.name,
     textShadow: paint.nameGlow,
   });
-  const lang = userTextLang(req.to.label);
+  const lang = titleTextLang(req.to.label);
   const code = spaceId === null ? req.to.code : lineCode(spaceId, req.to.label);
   if (code !== undefined) {
     const badge = el(doc, "caption-badge", {

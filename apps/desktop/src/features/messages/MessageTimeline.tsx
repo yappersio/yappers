@@ -1,4 +1,4 @@
-import { Ban, Copy, Pencil, Reply, RotateCcw, SmilePlus, Trash2 } from "lucide-react";
+import { Ban, Copy, Info, Pencil, Reply, RotateCcw, SmilePlus, Trash2 } from "lucide-react";
 import {
   memo,
   useCallback,
@@ -108,6 +108,7 @@ import {
   type DirectDeliveryView,
   type DirectMessageGroup,
 } from "./messagesTimelineAdapter";
+import { MessageInfoDialog } from "./MessageInfoDialog";
 
 const NO_REACTIONS: readonly ScopedReaction[] = [];
 const NO_CALLS: readonly DmCallLogEntry[] = [];
@@ -622,6 +623,8 @@ const DirectMessageRow = memo(function DirectMessageRow({
 
   const reactable = pendingId === null;
   const [pickerOpen, setPickerOpen] = useState(false);
+  // #37: when it was sent, and when this device received it.
+  const [infoOpen, setInfoOpen] = useState(false);
   const [reactionBusy, setReactionBusy] = useState(false);
   const [optimisticReactions, setOptimisticReactions] = useState<readonly ScopedReaction[] | null>(null);
   const reactionFlight = useRef(false);
@@ -785,6 +788,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
     if (message.text.trim().length > 0) {
       items.push({ id: "copy", label: text.copyText, icon: <Copy aria-hidden="true" />, onSelect: copyText });
     }
+    items.push({ id: "info", label: text.messageInfo, icon: <Info aria-hidden="true" />, onSelect: () => setInfoOpen(true) });
     if (changeable) {
       items.push({ id: "edit", label: text.editMessage, icon: <Pencil aria-hidden="true" />, onSelect: startEdit });
     }
@@ -1030,6 +1034,8 @@ const DirectMessageRow = memo(function DirectMessageRow({
           onClose={() => setMenu(null)}
         />
       )}
+      {infoOpen && <MessageInfoDialog open onClose={() => setInfoOpen(false)} sentAtMs={message.createdAtMs}
+        receivedAtMs={own ? null : message.admittedAtMs} />}
     </>
   );
 });

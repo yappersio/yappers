@@ -1,5 +1,5 @@
 import type { MobileSpaceSwitch, MobileSpaceSwitchContext } from "../../../theme/mobileKit";
-import { userTextLang } from "../../../theme/userTextLang";
+import { titleTextLang } from "../../../theme/userTextLang";
 import { cachedMobileWorld } from "../../../ui/portal/mobileSwitchArt";
 
 /** Four prebuilt city blocks land in steps; the sign drops, then the destination is revealed. */
@@ -16,7 +16,7 @@ export function spaceSwitch({ layer, to, origin, arrived }: MobileSpaceSwitchCon
   });
   const sign = doc.createElement("div"); sign.className = "mobile-pixel-switch-sign";
   if (sprite) sign.append(sprite);
-  const title = doc.createElement("span"); title.textContent = to.label; title.lang = userTextLang(to.label) ?? "en"; sign.append(title);
+  const title = doc.createElement("span"); title.textContent = to.label; title.lang = titleTextLang(to.label); sign.append(title);
   layer.append(cover, sign);
   const options = { duration: 220, easing: "steps(4, jump-end)", fill: "both" as const };
   const coverRuns = blocks.map((block,index) => block.animate(

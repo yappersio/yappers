@@ -340,8 +340,9 @@ export const messagesMessages = {
         return "The delivery state could not be fully refreshed.";
     }
   },
-  deliveryRefreshFailed: (time: string) => `Delivery ticks couldn't refresh · tried ${time}`,
-  deliveryRefreshRetrying: "Refreshing delivery ticks…",
+  // #33: the read of the conversation's message history failed, not delivery.
+  deliveryRefreshFailed: (time: string) => `Message details couldn't load · tried ${time}`,
+  deliveryRefreshRetrying: "Loading message details…",
   retryDeliveryFacts: "Try again",
   retryDelivery: "Retry delivery",
   retryRequested: "Retry requested.",
@@ -387,6 +388,25 @@ export const messagesMessages = {
   blockTitle: (name: string) => `Block ${name}?`,
   blockDetail:
     "They can no longer message you or see your profile changes. You can unblock them later in People.",
+  // #37: a message's info (when it was sent and when this device received it), and this device's clock.
+  messageInfo: "Message info",
+  messageSentAt: "Sent",
+  messageReceivedAt: "Received",
+  messageInfoClockNote: "Sent is the author's time; Received is this device's.",
+  clockOff: (amount: string, behind: boolean) => (behind ? `This device's clock is ~${amount} behind` : `This device's clock is ~${amount} ahead`),
+  clockOffDetail: "Messages use the server's time meanwhile, so their order stays right.",
+  clockAmount: (unit: "second" | "minute" | "hour", value: number) =>
+    unit === "second" ? `${value} s` : unit === "minute" ? `${value} min` : `${value} h`,
+  clockHowToFix: "How to fix",
+  clockFixTitle: "Set this device's clock right",
+  clockFixLead: "Turn on automatic date and time:",
+  clockFixSteps: {
+    windows: "Settings > Time & language > Date & time: turn on Set time automatically, then press Sync now.",
+    macos: "System Settings > General > Date & Time: turn on Set time and date automatically.",
+    linux: "In a terminal, run timedatectl set-ntp true.",
+    android: "Settings > System > Date & time: turn on Set time automatically.",
+    ios: "Settings > General > Date & Time: turn on Set Automatically.",
+  },
   controlFailed: (code: string) =>
     commandErrorMessage("en", code, "messages.controlFailed"),
 } as const;

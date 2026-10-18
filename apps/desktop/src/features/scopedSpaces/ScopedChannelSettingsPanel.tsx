@@ -1,8 +1,9 @@
-import { CloseIcon } from "../../shared/ui/icons/HubIcons";
+import { useState } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
-import { userTextLang } from "../../shared/theme/userTextLang";
-import { HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { HubDialog } from "../../shared/ui/overlay/HubDialog";
+import { HubTabs } from "../../shared/ui/primitive/HubTabs";
 
 import { ScopedChannelAccessSection } from "./ScopedChannelAccessSection";
 import { ScopedChannelIconSection } from "./ScopedChannelIconSection";
@@ -11,13 +12,13 @@ import { ScopedSlowModeSetting } from "./ScopedPacingSettings";
 import type { ScopedQueryEntry } from "./scopedSpaceQueryStore";
 
 /**
- * The open channel's settings in the context column (design-system 10.6,
- * ADR 0055 plan slice S36c), for an account holding `manage_channels`: the
- * header "#name settings" with close, then the Icon section (test round 1,
- * T19), slow mode (P-MODERATION-SCALE), the Access section and, for an account
- * that also holds `manage_roles` (`canEditPermissions`), the Permissions section
- * (7f). The route keys it by channel, so nothing picked or pending for one
- * channel carries over to the next.
+ * A channel's settings (design-system 10.6, ADR 0055 plan slice S36c; #55, owner 2026-10-15) as
+ * their own modal for an account holding `manage_channels`: one header ("#name settings") and one
+ * close; on a wide screen the sections are tabs under its header -- Icon (test round 1, T19),
+ * Slow mode (P-MODERATION-SCALE), Access and, for an account that also holds `manage_roles`
+ * (`canEditPermissions`), Permissions (7f) -- and on a phone a full-screen page with the sections one
+ * under the other. Every entry point (the channel row's menu, its gear) opens this one surface. The
+ * route keys it by channel, so nothing picked or pending for one channel carries over to the next.
  */
 export function ScopedChannelSettingsPanel({
   spaceId,
@@ -46,50 +47,47 @@ export function ScopedChannelSettingsPanel({
   onClose(): void;
 }) {
   const { messages } = useI18n();
+  const text = messages.scopedSpaces;
   const members = membersEntry?.kind === "members" ? membersEntry.members : [];
   const roles = rolesEntry?.kind === "roles" ? rolesEntry.roles : [];
-  const title = messages.scopedSpaces.channelSettingsTitle(channelName);
+  const title = text.channelSettingsTitle(channelName);
+  const [tab, setTab] = useState("icon");
+
+  const sections = [
+    { id: "icon", label: messages.createForms.channelIconLabel,
+      content: <ScopedChannelIconSection spaceId={spaceId} channelId={channelId} icon={channelIcon} /> },
+    { id: "slow-mode", label: text.slowModeLabel, content: <ScopedSlowModeSetting spaceId={spaceId} channelId={channelId} /> },
+    { id: "access", label: text.channelAccessHeading,
+      content: <ScopedChannelAccessSection spaceId={spaceId} channelId={channelId} entry={accessEntry} members={members} roles={roles} /> },
+    ...(canEditPermissions ? [{ id: "permissions", label: text.channelPermissionsHeading,
+      content: <ScopedChannelPermissionsSection spaceId={spaceId} channelId={channelId} entry={permissionsEntry} roles={roles} /> }] : []),
+  ];
 
   return (
-    <section data-scope="space-channel-settings" data-part="root" aria-label={title}
-      className="hub-has-scope hub-scope-space-channel-settings hub-has-part hub-part-root"
+    <HubDialog
+      open
+      onClose={onClose}
+      // The title mixes the UI's words with the channel's name: it keeps the UI's language.
+      title={title}
+      closeLabel={text.closePanel}
+      size="lg"
+      contentProps={{ "data-channel-settings": "", "data-mobile-page": "" }}
     >
-      <header data-scope="space-channel-settings" data-part="header"
-        className="hub-has-scope hub-scope-space-channel-settings hub-has-part hub-part-header"
-      >
-        <h2 data-scope="space-channel-settings" data-part="title" lang={userTextLang(channelName)}
-          className="hub-has-scope hub-scope-space-channel-settings hub-has-part hub-part-title"
+      {isMobileRuntime() ? (
+        <div data-scope="space-channel-settings" data-part="body"
+          className="hub-has-scope hub-scope-space-channel-settings hub-has-part hub-part-body"
         >
-          {title}
-        </h2>
-        <HubIconButton
-          label={messages.scopedSpaces.closePanel}
-          size="sm"
-          icon={<CloseIcon aria-hidden="true" size={18} />}
-          onClick={onClose}
+          {sections.map((section) => <div key={section.id}>{section.content}</div>)}
+        </div>
+      ) : (
+        <HubTabs
+          label={title}
+          value={sections.some((section) => section.id === tab) ? tab : "icon"}
+          onValueChange={setTab}
+          closeLabel={() => ""}
+          items={sections}
         />
-      </header>
-      <div data-scope="space-channel-settings" data-part="body"
-        className="hub-has-scope hub-scope-space-channel-settings hub-has-part hub-part-body"
-      >
-        <ScopedChannelIconSection spaceId={spaceId} channelId={channelId} icon={channelIcon} />
-        <ScopedSlowModeSetting spaceId={spaceId} channelId={channelId} />
-        <ScopedChannelAccessSection
-          spaceId={spaceId}
-          channelId={channelId}
-          entry={accessEntry}
-          members={members}
-          roles={roles}
-        />
-        {canEditPermissions && (
-          <ScopedChannelPermissionsSection
-            spaceId={spaceId}
-            channelId={channelId}
-            entry={permissionsEntry}
-            roles={roles}
-          />
-        )}
-      </div>
-    </section>
+      )}
+    </HubDialog>
   );
 }

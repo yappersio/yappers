@@ -174,9 +174,8 @@ export function ExperiencePickerView({
     row.kind === "alwaysDark"
       ? copy.schemeAlwaysDark
       : row.kind === "pairing"
-        ? variant === "settings"
-          ? mobile ? copy.schemeFollowsDevice : copy.schemeFollowsWindows
-          : copy.pairingLine(lookLabel(copy, row.day), lookLabel(copy, row.night))
+        // #29: which look shows when; the switch under it already says it follows the OS's mode.
+        ? copy.pairingLine(lookLabel(copy, row.day), lookLabel(copy, row.night))
         : "";
   const schemeOptions = [
     { value: "light", label: copy.schemeLight },
@@ -219,7 +218,9 @@ export function ExperiencePickerView({
           />
         </span>
       ),
-      tag: view.tags[experience].map((tag) => (tag === "day" ? copy.dayTag : copy.nightTag)),
+      // #29: with two looks, the card on screen now says so; the frame stays on the chosen light-mode look.
+      tag: [...view.tags[experience].map((tag) => (tag === "day" ? copy.dayTag : copy.nightTag)),
+        ...(variant === "settings" && view.dayNight && view.active === experience ? [copy.activeTag] : [])],
       busy: busy === experience,
     };
   });

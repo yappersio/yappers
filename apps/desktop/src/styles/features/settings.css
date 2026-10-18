@@ -275,13 +275,16 @@
   border-bottom: none;
 }
 
+/* A long label wraps on a phone rather than pushing its value off the page (#58). */
 .hub-scope-settings-page.hub-part-diagnostics dt {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
   color: var(--hub-text-muted);
 }
 
+/* A short value (a number, Yes) never breaks inside itself; a long one still wraps. */
 .hub-scope-settings-page.hub-part-diagnostics dd {
-  min-width: 0;
+  min-width: min(6ch, 50%);
   margin: 0;
   overflow-wrap: anywhere;
   color: var(--hub-text-primary);

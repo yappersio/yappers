@@ -31,47 +31,21 @@
 }
 
 /*
- * Onboarding: compact 184 x 175 cards, 3 x 2 in a 576 px content box; 2 x 3
- * when narrower and the stage is at least 800 px high; one scrolling row with
- * snap when the stage (the viewport minus the 40 px strip) is under 620 px.
+ * Onboarding (#18): a grid, never a sideways strip -- as many 184 px columns as fit (three in the
+ * 576 px content box, two when narrower); the cards scroll inside the frame (onboarding.css) only
+ * when the stage is too short for both rows.
  */
 .hub-scope-experience-picker[data-variant="onboarding"] .hub-scope-choice-cards.hub-part-items {
-  grid-template-columns: repeat(3, 184px);
-  justify-content: center;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 168px), 1fr));
 }
 
-@container hub-picker (max-width: 575.98px) {
-  .hub-scope-experience-picker[data-variant="onboarding"] .hub-scope-choice-cards.hub-part-items {
-    grid-template-columns: repeat(2, 184px);
-  }
-
-  @media (max-height: 839.98px) {
-    .hub-scope-experience-picker[data-variant="onboarding"] .hub-scope-choice-cards.hub-part-items {
-      grid-template-columns: none;
-      grid-auto-flow: column;
-      grid-auto-columns: 184px;
-      justify-content: start;
-      overflow-x: auto;
-      overscroll-behavior-x: contain;
-      scroll-snap-type: x mandatory;
-      scroll-padding-inline: var(--hub-space-1);
-      padding: var(--hub-space-1);
-    }
-  }
+/* Both rows fit a 1280 x 800 window: a wider preview and two description lines in onboarding. */
+.hub-scope-experience-picker[data-variant="onboarding"] .hub-scope-choice-cards.hub-part-item-preview {
+  aspect-ratio: 2 / 1;
 }
 
-@media (max-height: 659.98px) {
-  .hub-scope-experience-picker[data-variant="onboarding"] .hub-scope-choice-cards.hub-part-items {
-    grid-template-columns: none;
-    grid-auto-flow: column;
-    grid-auto-columns: 184px;
-    justify-content: start;
-    overflow-x: auto;
-    overscroll-behavior-x: contain;
-    scroll-snap-type: x mandatory;
-    scroll-padding-inline: var(--hub-space-1);
-    padding: var(--hub-space-1);
-  }
+.hub-scope-experience-picker[data-variant="onboarding"] .hub-part-description[data-truncate] {
+  -webkit-line-clamp: 2;
 }
 
 @container hub-picker (max-width: 399.98px) {
@@ -83,12 +57,6 @@
     gap: var(--hub-space-2);
   }
 
-  .hub-scope-experience-picker[data-variant="onboarding"] .hub-part-scheme-row {
-    grid-template-columns: minmax(0, 1fr);
-    justify-items: stretch;
-    block-size: auto;
-  }
-
   .hub-scope-experience-picker[data-variant="onboarding"]
     :is(.hub-part-scheme-slot, .hub-part-scheme-group) {
     inline-size: 100%;
@@ -98,7 +66,7 @@
 
 /* ---- card geometry: the preview flush at the top, then the text block ---- */
 .hub-scope-experience-picker .hub-scope-choice-cards.hub-part-item {
-  grid-template-rows: auto auto auto;
+  grid-template-rows: auto auto auto auto;
   gap: 0;
   min-width: 0;
   padding: 0;
@@ -120,13 +88,22 @@
 }
 
 /*
- * The Day and Night tags ride on the preview, so the text block never moves;
- * over another look's art they take the badge pair, which is opaque.
+ * The Day and Night tags sit under the text (#18), never over the look's own preview; a card
+ * without one keeps no row for it.
  */
+.hub-scope-experience-picker .hub-scope-choice-cards.hub-part-item-preview { grid-row: 1; }
+.hub-scope-experience-picker .hub-scope-choice-cards.hub-part-item-label { grid-row: 2; }
+.hub-scope-experience-picker .hub-scope-choice-cards.hub-part-item-description { grid-row: 3; }
+
 .hub-scope-experience-picker .hub-scope-choice-cards.hub-part-item-tag {
-  position: absolute;
-  inset-block-start: var(--hub-space-2);
-  inset-inline-start: var(--hub-space-2);
+  position: static;
+  grid-row: 4;
+  justify-self: start;
+  margin: 0 var(--hub-space-3) var(--hub-space-3);
+}
+
+.hub-scope-experience-picker .hub-scope-choice-cards.hub-part-item-tag:empty {
+  display: none;
 }
 
 .hub-scope-experience-picker .hub-scope-choice-cards.hub-part-item-tag:not(:empty) {
@@ -149,9 +126,13 @@
   padding-block: var(--hub-space-1) var(--hub-space-3);
 }
 
-/* onboarding's compact text block: 60 px, two 22 px lines inside 8 px padding */
-.hub-scope-experience-picker[data-variant="onboarding"] .hub-scope-choice-cards.hub-part-item {
-  grid-template-rows: auto 30px 30px;
+/* The whole description, up to three lines (#18); the card's height is its content. */
+.hub-scope-experience-picker .hub-part-description[data-truncate] {
+  display: -webkit-box;
+  overflow: hidden;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
 }
 
 .hub-scope-experience-picker[data-variant="onboarding"] .hub-scope-choice-cards.hub-part-item-label,
@@ -168,11 +149,13 @@
   padding-block: 0 var(--hub-space-2);
 }
 
-/* ---- the text: the name keeps its width, the scheme tag gives way first ---- */
+/* ---- the text: the name keeps its width; the scheme tag moves under it when the row is short
+   (a phone's two columns), and is cut only when even its own line is too short ---- */
 .hub-scope-experience-picker .hub-part-heading {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: var(--hub-space-2);
+  gap: 0 var(--hub-space-2);
   min-width: 0;
 }
 
@@ -335,4 +318,15 @@
 /* Reduced motion (design-system 8.5, 3.7): the disclosure opens at once with a short fade. */
 :root[data-hub-motion="reduced"] .hub-scope-experience-picker .hub-part-day-night-body {
   transition: opacity var(--hub-motion-control) linear;
+}
+
+/* A phone-narrow picker stacks its scheme row: the label over the whole-width control, so Light,
+   Dark and Device each keep their word (the row is a flex box, after the rules above). */
+@container hub-picker (max-width: 399.98px) {
+  .hub-scope-experience-picker[data-variant="onboarding"] .hub-part-scheme-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--hub-space-2);
+    block-size: auto;
+  }
 }

@@ -16,7 +16,8 @@
 //     [--browser edge|chromium|webkit] [--settle ms]
 //     [--delay ms] (existing preview read-latency control)
 //     [--keyboard] [--forced-colors] [--reduced-motion] [--material solid]
-//     [--zoom 2] [--browser-keys] [--layout-shift] [--list]
+//     [--zoom 2] [--browser-keys] [--layout-shift] [--mobile] [--chat-mode lite|spaces]
+//     [--overflow-report] [--list]
 //
 // `--scenario` accepts committed world names, scenario-catalogue ids
 // (section 6.3), `package:<id>` (every catalogue id that package's
@@ -25,7 +26,7 @@
 // route already. `--theme` is `--look`'s alias, matching the URL contract.
 
 import { spawn } from "node:child_process";
-import { access, mkdir } from "node:fs/promises";
+import { access, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -46,6 +47,9 @@ const desktopDir = path.resolve(here, "..", "..");
 const vite = path.join(desktopDir, "node_modules", "vite", "bin", "vite.js");
 const edgePath = "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe";
 const DEFAULT_PORT = 1430;
+/** `--mobile`: an Android WebView user agent, so the preview renders the phone shell. */
+const MOBILE_USER_AGENT =
+  "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36";
 /** How long a case waits for `__HUB_PREVIEW__.ready`, which waits for `#root`'s first child: a tree that throws before its first commit never gets one. */
 const READY_TIMEOUT_MS = 15_000;
 
@@ -156,6 +160,9 @@ function parseArgs(argv) {
     keyboard: false,
     forcedColors: false,
     reducedMotion: false,
+    mobile: false,
+    overflowReport: false,
+    chatMode: null,
     material: null,
     zoom: null,
     browserKeys: false,
@@ -167,6 +174,8 @@ function parseArgs(argv) {
     "--keyboard": () => (options.keyboard = true),
     "--forced-colors": () => (options.forcedColors = true),
     "--reduced-motion": () => (options.reducedMotion = true),
+    "--mobile": () => (options.mobile = true),
+    "--overflow-report": () => (options.overflowReport = true),
     "--browser-keys": () => (options.browserKeys = true),
     "--layout-shift": () => (options.layoutShift = true),
   };
@@ -214,6 +223,9 @@ function parseArgs(argv) {
         break;
       case "--browser":
         options.browser = value;
+        break;
+      case "--chat-mode":
+        options.chatMode = value;
         break;
       case "--settle":
         options.settleMs = Number(value);
@@ -283,6 +295,7 @@ function casesForScenario(scenarioId, options) {
               // way this machine's own graphics safety check happens to
               // land, on a fresh profile every context either way.
               query.set("quality", "full");
+              if (options.chatMode !== null) query.set("chatMode", options.chatMode);
               if (options.delayMs !== null) query.set("delay", String(options.delayMs));
               if (options.material !== null) query.set("material", options.material);
               cases.push({
@@ -519,7 +532,48 @@ async function auditBrowserKeys(page) {
   return problems;
 }
 
-async function capture(browser, testCase, options) {
+/**
+ * `--overflow-report`: visible text that does not fit its box -- content wider than the element under
+ * hidden/clipped/visible overflow, or a text box running past the viewport's right edge. Deliberate
+ * truncation (`text-overflow: ellipsis`, line clamps) and scroll containers are skipped.
+ */
+async function auditTextOverflow(page) {
+  return page.evaluate(() => {
+    const found = [];
+    // A card scrolled out of a sideways-scrolling row (a tray, a tab strip) is not clipped text.
+    const inSideScroller = (el) => {
+      for (let parent = el.parentElement; parent !== null; parent = parent.parentElement) {
+        if (/(auto|scroll)/u.test(getComputedStyle(parent).overflowX) && parent.scrollWidth > parent.clientWidth) return true;
+      }
+      return false;
+    };
+    const describe = (el) => {
+      const scope = el.getAttribute("data-scope"), part = el.getAttribute("data-part");
+      const cls = typeof el.className === "string" ? el.className.split(/\s+/u).filter((c) => c && !c.startsWith("hub-has-")).slice(0, 3).join(".") : "";
+      return `${el.tagName.toLowerCase()}${scope ? `[${scope}/${part ?? ""}]` : cls ? `.${cls}` : ""}`;
+    };
+    for (const el of document.body.querySelectorAll("*")) {
+      if (!(el instanceof HTMLElement) || el.closest("[aria-hidden='true'], [hidden], .hub-visually-hidden")) continue;
+      const ownText = [...el.childNodes].some((node) => node.nodeType === 3 && node.textContent.trim() !== "");
+      if (!ownText) continue;
+      const css = getComputedStyle(el);
+      if (css.display === "none" || css.visibility !== "visible" || Number(css.opacity) === 0) continue;
+      const box = el.getBoundingClientRect();
+      if (box.width <= 1 || box.height <= 1 || box.bottom < 0 || box.top > innerHeight) continue;
+      if (css.textOverflow === "ellipsis" || css.webkitLineClamp !== "none" && css.webkitLineClamp !== "") continue;
+      if (/(auto|scroll)/u.test(css.overflowX)) continue;
+      const text = el.textContent.trim().replace(/\s+/gu, " ").slice(0, 60);
+      if (el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0) {
+        found.push({ kind: "overflow", element: describe(el), text, by: el.scrollWidth - el.clientWidth });
+      } else if ((box.right > innerWidth + 1 || box.left < -1) && !inSideScroller(el)) {
+        found.push({ kind: "offscreen", element: describe(el), text, by: Math.round(Math.max(box.right - innerWidth, -box.left)) });
+      }
+    }
+    return found;
+  });
+}
+
+async function capture(browser, testCase, options, overflow = []) {
   const context = await browser.newContext({
     viewport: { width: testCase.width, height: testCase.height },
     deviceScaleFactor: testCase.scale,
@@ -528,6 +582,8 @@ async function capture(browser, testCase, options) {
     timezoneId: "UTC",
     reducedMotion: options.reducedMotion ? "reduce" : "no-preference",
     forcedColors: options.forcedColors ? "active" : "none",
+    // The app picks its phone shell from the user agent alone (shared/platform/mobileRuntime.ts).
+    ...(options.mobile ? { userAgent: MOBILE_USER_AGENT, isMobile: true, hasTouch: true } : {}),
   });
   const page = await context.newPage();
   const errors = [];
@@ -574,6 +630,7 @@ async function capture(browser, testCase, options) {
       problems.push(...(await auditKeyboard(page, client, outDir, testCase.name)));
     }
     if (options.browserKeys) problems.push(...(await auditBrowserKeys(page)));
+    if (options.overflowReport) overflow.push(...(await auditTextOverflow(page)).map((entry) => ({ case: testCase.name, ...entry })));
   } finally {
     await context.close();
   }
@@ -593,10 +650,11 @@ const server = await startServer(options.port);
 let browser = null;
 let failures = 0;
 const byScenario = new Map();
+const overflow = [];
 try {
   browser = await launchBrowser(options.browser);
   for (const testCase of cases) {
-    const { errors, problems } = await capture(browser, testCase, options);
+    const { errors, problems } = await capture(browser, testCase, options, overflow);
     failures += errors.length > 0 || problems.length > 0 ? 1 : 0;
     process.stdout.write(
       `${errors.length + problems.length > 0 ? "ERR " : "ok  "}${testCase.name}${
@@ -609,6 +667,11 @@ try {
   }
   for (const [scenario, group] of byScenario) {
     await buildContactSheet({ scenario, cases: group, outDir: path.join(here, "out", options.out) });
+  }
+  if (options.overflowReport) {
+    const lines = overflow.map((entry) => `${entry.case}\t${entry.kind} +${entry.by}px\t${entry.element}\t${entry.text}`);
+    await writeFile(path.join(here, "out", options.out, "overflow-report.txt"), lines.length > 0 ? `${lines.join("\n")}\n` : "");
+    process.stdout.write(`overflow report: ${overflow.length} entr${overflow.length === 1 ? "y" : "ies"}\n`);
   }
 } finally {
   await browser?.close();

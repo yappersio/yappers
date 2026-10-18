@@ -1,23 +1,43 @@
 @layer hub.mobile {
-  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-positioner:has(> [data-mobile-viewer]) { padding: 0; }
+  /* Edge to edge: outranks the generic dialog positioner's inset (MobileOverlays.css). */
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-positioner:not([data-static]):has(> [data-mobile-viewer]) { padding: 0; }
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content[data-mobile-viewer] {
     --_width: 100%; inline-size: 100%; max-inline-size: none;
     block-size: var(--hub-mobile-viewport-height, 100dvh); max-block-size: var(--hub-mobile-viewport-height, 100dvh);
     border: 0; border-radius: 0; translate: none;
     padding: var(--hub-mobile-safe-top, env(safe-area-inset-top)) var(--hub-mobile-safe-right, env(safe-area-inset-right)) var(--hub-mobile-safe-bottom, env(safe-area-inset-bottom)) var(--hub-mobile-safe-left, env(safe-area-inset-left));
-    background: var(--hub-surface-reading-solid);
+    /* A full-screen dark stage in every look (Photos, Telegram, WhatsApp): the look's own tooltip
+       ink pair, which every look defines dark-on-light-text. */
+    background: var(--hub-tooltip-bg); color: var(--hub-tooltip-fg);
+    /* Everything on the stage reads on it: the surfaces and inks a body part uses map to the stage's. */
+    --hub-surface-reading-solid: transparent; --hub-surface-raised: color-mix(in srgb, var(--hub-tooltip-fg) 8%, transparent);
+    --hub-surface-overlay-solid: color-mix(in srgb, var(--hub-tooltip-bg) 88%, var(--hub-tooltip-fg));
+    --hub-text-primary: var(--hub-tooltip-fg); --hub-text-body: var(--hub-tooltip-fg);
+    --hub-text-secondary: color-mix(in srgb, var(--hub-tooltip-fg) 76%, transparent);
+    --hub-text-tertiary: color-mix(in srgb, var(--hub-tooltip-fg) 62%, transparent);
+    --hub-action-ghost-fg: var(--hub-tooltip-fg);
   }
-  :root[data-mobile-runtime] [data-mobile-viewer] > .hub-part-header { flex-wrap: wrap; gap: var(--hub-space-2); padding: var(--hub-space-2); }
-  :root[data-mobile-runtime] [data-mobile-viewer] > .hub-part-header > .hub-part-heading { flex: 1; min-inline-size: 0; }
-  :root[data-mobile-runtime] [data-mobile-viewer] .hub-part-header-actions { flex-wrap: wrap; }
+  /* One top bar (#6): Back first, directly left of the title; the name on one line, shortened once in
+     its middle so the extension stays; the kind and size on one line; actions as icons at the end. */
+  :root[data-mobile-runtime] [data-mobile-viewer] > .hub-part-header { flex-wrap: nowrap; align-items: center; gap: var(--hub-space-1); padding: var(--hub-space-1) var(--hub-space-2); }
+  :root[data-mobile-runtime] [data-mobile-viewer] > .hub-part-header > .hub-part-close { order: -1; }
+  :root[data-mobile-runtime] [data-mobile-viewer] > .hub-part-header > .hub-part-heading { flex: 1 1 auto; min-inline-size: 0; }
+  :root[data-mobile-runtime] [data-mobile-viewer] > .hub-part-header .hub-part-title { overflow: hidden; overflow-wrap: normal; white-space: nowrap; color: inherit; font-size: 16px; line-height: 22px; }
+  :root[data-mobile-runtime] [data-mobile-viewer] > .hub-part-header .hub-part-description { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: inherit; opacity: .72; font-size: 12px; line-height: 16px; }
+  :root[data-mobile-runtime] [data-mobile-viewer] > .hub-part-header .hub-part-description * { display: inline; }
+  :root[data-mobile-runtime] [data-mobile-viewer] .hub-part-header-actions { flex: none; flex-wrap: nowrap; gap: 0; }
+  :root[data-mobile-runtime] [data-mobile-viewer] > .hub-part-header :is(button, .hub-part-close) { color: inherit; }
   :root[data-mobile-runtime] [data-mobile-viewer] > .hub-part-body { flex: 1; min-block-size: 0; grid-template-rows: minmax(0, 1fr); padding: 0; }
-  :root[data-mobile-runtime] [data-mobile-viewer] > .hub-part-feedback { padding: var(--hub-space-2); }
-  :root[data-mobile-runtime] [data-mobile-viewer] button { min-inline-size: 48px; min-block-size: 48px; }
+  :root[data-mobile-runtime] [data-mobile-viewer] > .hub-part-feedback { padding: var(--hub-space-2); color: inherit; }
+  :root[data-mobile-runtime] [data-mobile-viewer] > .hub-part-feedback:not(:has(:not(:empty))) { display: none; }
+  :root[data-mobile-runtime] [data-mobile-viewer] button { min-inline-size: 44px; min-block-size: 44px; }
   :root[data-mobile-runtime] [data-mobile-viewer] .hub-scope-viewer-image.hub-part-root { grid-template-rows: minmax(0, 1fr) auto; border-radius: 0; }
   :root[data-mobile-runtime] [data-mobile-viewer] .hub-scope-viewer-image.hub-part-toolbar { position: static; inline-size: 100%; justify-content: center; flex-wrap: wrap; }
-  :root[data-mobile-runtime] [data-mobile-viewer] .hub-scope-viewer-player.hub-part-controls { position: static; display: flex; flex-wrap: wrap; gap: var(--hub-space-2); padding: var(--hub-space-2); opacity: 1; pointer-events: auto; inline-size: 100%; }
-  :root[data-mobile-runtime] [data-mobile-viewer] .hub-scope-viewer-player.hub-part-seek { flex: 1 1 40%; min-inline-size: 96px; }
-  :root[data-mobile-runtime] [data-mobile-viewer] .hub-scope-viewer-player.hub-part-volume { flex: 0 1 96px; }
+  /* One control line: play, time, seek, length, mute, full screen; the seek bar takes what is left. */
+  :root[data-mobile-runtime] [data-mobile-viewer] .hub-scope-viewer-player.hub-part-controls { position: static; display: flex; flex-wrap: nowrap; align-items: center; gap: var(--hub-space-1); padding: var(--hub-space-1) var(--hub-space-2); opacity: 1; pointer-events: auto; inline-size: 100%; box-sizing: border-box; }
+  :root[data-mobile-runtime] [data-mobile-viewer] .hub-scope-viewer-player.hub-part-controls > * { flex: none; }
+  :root[data-mobile-runtime] [data-mobile-viewer] .hub-scope-viewer-player.hub-part-seek { flex: 1 1 auto; min-inline-size: 48px; }
+  :root[data-mobile-runtime] [data-mobile-viewer] .hub-scope-viewer-player.hub-part-time { white-space: nowrap; font-size: 12px; }
   :root[data-mobile-runtime] [data-mobile-viewer] .hub-scope-viewer-player.hub-part-stage { touch-action: none; border-radius: 0; grid-template-rows: minmax(0, 1fr) auto; cursor: default; }
   :root[data-mobile-runtime] [data-mobile-viewer] [data-settling] { transition: transform var(--hub-motion-utility) var(--hub-ease-settle), opacity var(--hub-motion-utility) var(--hub-ease-settle); }
   :root[data-mobile-runtime][data-hub-motion="reduced"] [data-mobile-viewer] [data-settling] { transition: none; }

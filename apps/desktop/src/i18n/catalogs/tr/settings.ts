@@ -43,8 +43,10 @@ export const settingsMessages: MessageCatalog["settings"] = {
   accountBackupUnverified: "14 gündür hiçbir güvenilen arkadaş yedeğinizi doğrulamadı.",
   accountBackupTitle: "Hesap yedeği",
   accountBackupWarning: "Bu, verilerinize her zaman ulaşabileceğinizi garanti etmez. En iyi yedek, kendi kopyanızı saklamak (dışa aktarmak) veya hesabınızı başka bir cihazla eşitlemektir.",
-  accountBackupPassword: "Gerekiyorsa parola",
-  accountBackupPasswordHint: "Sistem anahtar deposunu kullanmak için boş bırakın. Yedek kurtarma sözcüklerinizle şifrelenir ve mesaj geçmişi içermez.",
+  accountBackupPassword: "Uygulama parolası",
+  accountBackupPasswordTitle: "Uygulama parolanı gir",
+  accountBackupPasswordReason: "Yedeği hesap anahtarın imzalar; anahtarı uygulama parolası açar.",
+  accountBackupPasswordContinue: "Devam et",
   accountBackupRevealPassword: "Parolayı göster",
   accountBackupExport: "Hesap yedeğini dışa aktar",
   accountBackupSaving: "Dışa aktarılıyor…",
@@ -54,8 +56,8 @@ export const settingsMessages: MessageCatalog["settings"] = {
 
   routeTitle: "Ayarlar",
   mobileMediaTitle: "Medya indirmeleri",
-  mobileCellularMedia: "Hücresel veride medya indir",
-  mobileCellularMediaDetail: "Varsayılan olarak kapalı: otomatik medya indirmeleri Wi-Fi kullanır. Her bağlantıda dosyaya dokunarak indirmeyi başlatabilirsin.",
+  mobileCellularMedia: "Hücresel veride video ve dosya indir",
+  mobileCellularMediaDetail: "Fotoğraflar her zaman iner. Video ve diğer dosyalar Wi-Fi'ı bekler; birine dokunarak her bağlantıda indirebilirsin.",
   mobileDataStorage: "Veri ve depolama",
   changeSection: "Ayarlar bölümünü değiştir",
   groupAccount: "Hesap",
@@ -85,6 +87,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   profileDescription: "Profilin, arkadaşlarının gördüğü gibi.",
   profileBanner: "Kapak",
   profileSaved: "Profil bu cihaza kaydedildi.",
+  profileSavedOffline: "Tekrar çevrimiçi olunca paylaşılır.",
   profileRefreshPending:
     "Profil güncellemesi uygulanmış olabilir. Geçerli hesap durumu yenilendi.",
   profileRefreshFailed:
@@ -167,8 +170,6 @@ export const settingsMessages: MessageCatalog["settings"] = {
   voiceDescription:
     "Space ses kanallarının kullandığı mikrofon ve hoparlör ile nasıl konuştuğun. Yalnızca bu cihazda saklanır.",
   voiceKeyboardTitle: "Klavye",
-  voiceDesktopOnly: "Klavye kısayolları ve bas konuş masaüstünde kullanılabilir.",
-  advancedSecurityDesktopOnly: "Mobil v1'de panik kısayolları, baskı altında kullanılan parola ve hareketsizlik temizliği masaüstünde kullanılabilir.",
   aboutTitle: "Hakkında",
   windowsStartupTitle: "Başlangıç",
   startWithWindows: "Windows ile başlat",

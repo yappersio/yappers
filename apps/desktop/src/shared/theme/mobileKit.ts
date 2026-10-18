@@ -24,10 +24,9 @@ import type { ExperienceId } from "./experiences";
 import type { SpringConfig } from "./themePack";
 
 /** The four tabs of the phone's bottom bar. */
-export type MobileDestination = "home" | "messages" | "spaces" | "activity";
+export type MobileDestination = "people" | "messages" | "spaces" | "settings";
 
 export interface MobileSlotProps {
-  MobileModeToggleArt: { mode: "spaces" | "lite" };
   /** A band behind the app bar's content; drawn under its title and buttons. */
   MobileHeaderArt: { place: PlaceRef; surface: "place" | "system" };
   /** The tab bar's bed, behind its stops. `index` is the current tab (0 to `count` - 1). */

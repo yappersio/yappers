@@ -57,6 +57,10 @@
     font: 500 10.5px/18px "Hub Bahnschrift", "Bahnschrift", var(--hub-font-ui);
     letter-spacing: 0.16em; text-transform: uppercase; color: rgb(var(--horizon-label-ink) / 0.8);
   }
+  /* Four tabs at 320 px: the widest Turkish label ("SOHBETLER") keeps one line with a tighter track. */
+  @media (max-width: 359px) {
+    :root.hub-exp-horizon[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-navigation .mobile-navigation-label { letter-spacing: 0.08em; }
+  }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-navigation .mobile-navigation-stop[aria-current] .mobile-navigation-label {
     color: rgb(var(--horizon-label-ink)); text-shadow: var(--horizon-label-shadow);
   }

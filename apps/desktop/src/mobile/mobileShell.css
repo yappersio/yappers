@@ -17,6 +17,9 @@
   .mobile-shell[data-platform="mobile"] .mobile-title-fallback { display: block; margin: 0; padding: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .mobile-shell[data-platform="mobile"] :is(.mobile-title-fallback, .mobile-header-primary)[hidden] { display: none; }
   .mobile-header-primary-slot { display: contents; }
+  .mobile-header-tools { display: flex; flex: none; align-items: center; }
+  .mobile-header-tools:empty { display: none; }
+  .mobile-header-tools > * { display: contents; }
   .mobile-header-primary, .mobile-header-primary > [data-mobile-host] { display: flex; align-items: center; inline-size: 100%; min-inline-size: 0; block-size: 48px; overflow: hidden; }
   .mobile-shell[data-platform="mobile"] .mobile-route-header[hidden] { display: none; }
   .mobile-shell[data-platform="mobile"] .mobile-header-search[hidden] { display: none; }
@@ -59,6 +62,11 @@
   .mobile-shell .hub-scope-home-hero.hub-part-greeting { font-size: 24px; line-height: 1.25; white-space: normal; overflow-wrap: anywhere; max-inline-size: 100%; }
   .mobile-shell .hub-scope-home-hero.hub-part-greeting > * { white-space: normal; overflow-wrap: anywhere; }
   .mobile-stage-content [data-selectable] { user-select: text; }
+  /* Every switch on a phone: its text left, the switch right of it (owner rule, #46), one 44 px row. */
+  :root[data-mobile-runtime] .hub-scope-switch.hub-part-root { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 16px; row-gap: 2px; inline-size: 100%; min-block-size: 44px; }
+  :root[data-mobile-runtime] .hub-scope-switch.hub-part-label { grid-column: 1; grid-row: 1; min-inline-size: 0; }
+  :root[data-mobile-runtime] .hub-scope-switch.hub-part-description { grid-column: 1; grid-row: 2; }
+  :root[data-mobile-runtime] .hub-scope-switch.hub-part-track { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
   .mobile-main-list { flex: 1; min-block-size: 0; overflow-y: auto; padding: var(--hub-space-3); }
   .mobile-shell[data-list="messages"] .mobile-stage-content { display: none; }
   .mobile-shell[data-page="open"] .mobile-stage-content { flex-direction: column; }

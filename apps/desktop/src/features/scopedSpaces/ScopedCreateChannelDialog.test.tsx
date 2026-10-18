@@ -79,6 +79,7 @@ function renderAccess({
   return inLocale(
     locale,
     <ScopedChannelAccessFields
+      spaceId={"a".repeat(64)}
       isPrivate={isPrivate}
       announcement={announcement}
       chosen={chosen}
@@ -104,55 +105,6 @@ describe("ScopedChannelAccessFields", () => {
     expect(html).not.toContain("Who can read and write");
   });
 
-  it("picks who reads and writes a private channel among the roles and the other plain members", () => {
-    const html = renderAccess({ isPrivate: true, chosen: [{ kind: "role", roleId: "5".repeat(64) }] });
-    expect(isChecked(html, "Private channel")).toBe(true);
-    expect(html).toContain("Who can read and write");
-    // One role and the two plain members: never the local account (the
-    // creator), the owner or an Admin.
-    expect(countRole(html, "checkbox")).toBe(3);
-    expect(isChecked(html, "Writers")).toBe(true);
-    expect(isChecked(html, "3".repeat(12))).toBe(false);
-    expect(isChecked(html, "4".repeat(12))).toBe(false);
-    expect(html).not.toContain(`>${"1".repeat(12)}<`);
-    expect(html).not.toContain(`>${"2".repeat(12)}<`);
-  });
-
-  it("says so while the members and roles load, and when there is nobody to pick", () => {
-    expect(renderAccess({ isPrivate: true, members: [], roles: [], loading: true })).toContain(
-      "Loading members and roles",
-    );
-    expect(renderAccess({ isPrivate: true, members: [MEMBERS[0]], roles: [] })).toContain(
-      "There are no roles or other members to pick yet.",
-    );
-  });
-
-  it("asks who may write an announcement channel, with no private switch, the list always shown", () => {
-    const html = renderAccess({
-      isPrivate: false,
-      announcement: true,
-      chosen: [{ kind: "role", roleId: "5".repeat(64) }],
-    });
-    expect(byRole(html, "switch", "Private channel")).toBeNull();
-    expect(html).toContain("Who can write");
-    expect(html).not.toContain("Who can read and write");
-    expect(html).toContain("Everyone in the Space can read it.");
-    expect(html).toContain("You, the owner and Admins can always write");
-    // The same picks as a private channel: the roles and the two plain members.
-    expect(countRole(html, "checkbox")).toBe(3);
-    expect(isChecked(html, "Writers")).toBe(true);
-    expect(isChecked(html, "3".repeat(12))).toBe(false);
-  });
-
-  it("says so for an announcement channel with nobody to pick, and while the lists load", () => {
-    expect(
-      renderAccess({ isPrivate: false, announcement: true, members: [MEMBERS[0]], roles: [] }),
-    ).toContain("There are no roles or other members to pick yet.");
-    expect(
-      renderAccess({ isPrivate: false, announcement: true, members: [], roles: [], loading: true }),
-    ).toContain("Loading members and roles");
-  });
-
   it("speaks Turkish for an announcement channel's writers", () => {
     const html = renderAccess({ isPrivate: false, announcement: true, locale: "tr" });
     expect(html).toContain("Kimler yazabilir");
@@ -173,6 +125,7 @@ function renderFields({
   return inLocale(
     locale,
     <ScopedCreateChannelFields
+      spaceId={"a".repeat(64)}
       state={state}
       categories={categories}
       members={MEMBERS}
@@ -231,22 +184,6 @@ describe("ScopedCreateChannelFields", () => {
     expect(html).toContain('value="lounge"');
     expect(isChecked(html, "Private channel")).toBe(true);
     expect(html).toContain("Who can read and write");
-  });
-
-  it("shows an announcement channel with who writes it, and no private switch", () => {
-    const html = renderFields({
-      state: {
-        ...CREATE_CHANNEL_START,
-        name: "news",
-        channelKind: "announcement",
-        chosen: [{ kind: "role", roleId: "5".repeat(64) }],
-      },
-    });
-    expect(isChecked(html, "Announcement channel")).toBe(true);
-    expect(isChecked(html, "Text channel")).toBe(false);
-    expect(byRole(html, "switch", "Private channel")).toBeNull();
-    expect(html).toContain("Who can write");
-    expect(isChecked(html, "Writers")).toBe(true);
   });
 
   it("shows the icon chosen by its name, with Change and Remove", () => {
@@ -315,6 +252,7 @@ function renderDialog(state: CreateChannelState) {
   return inLocale(
     "en",
     <ScopedCreateChannelDialogView
+      spaceId={"a".repeat(64)}
       open
       portal={false}
       state={state}

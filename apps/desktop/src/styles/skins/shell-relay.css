@@ -213,6 +213,20 @@
   text-transform: inherit;
 }
 
+/* Under 1000 px the tabs, the search, the gear and the window controls no longer fit with every
+ * label: the tab in use keeps its words, the others show their icon and keep their name for
+ * assistive technology and the tooltip (owner's 760 px pass: "ETKİNLİK" ran under the gear). */
+@media (width < 1000px) {
+  .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="destination"]:not([aria-current="page"]) .hub-scope-sysnav.hub-part-label {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="destination"]:hover {
   color: var(--hub-text-primary);
   background: none;
@@ -1113,6 +1127,11 @@
   text-transform: uppercase;
 }
 
+/* A status the person wrote keeps its own case (#16): "Available" never becomes "AVAİLABLE". */
+.hub-exp-relay .hub-scope-identity-strip.hub-part-secondary[data-user-text] {
+  text-transform: none;
+}
+
 .hub-exp-relay .hub-scope-identity-strip.hub-part-actions {
   gap: 0;
 }
@@ -1796,6 +1815,12 @@
   font-stretch: 75%;
   letter-spacing: 0.015em;
   text-transform: uppercase;
+}
+
+/* People's own words (names, statuses) are never case-mapped (#16): their language is unknown,
+ * so "Available" must not become "AVAİLABLE" in Turkish. The look's caps stay on its own words. */
+.hub-exp-relay .hub-scope-home-hero.hub-part-greeting-name {
+  text-transform: none;
 }
 
 .hub-exp-relay .hub-scope-home-hero.hub-part-greeting-lead {

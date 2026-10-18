@@ -13,7 +13,7 @@ import { useLocation } from "react-router";
 import { spaceIdOfPath } from "../../../../app/shell/spaceTravel";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import type { SpacePeekProps } from "../../../theme/decorSlots";
-import { userTextLang } from "../../../theme/userTextLang";
+import { titleTextLang } from "../../../theme/userTextLang";
 import { useLens } from "./useLens";
 
 function Row({ tone, icon, children }: { tone?: "ember" | "voice"; icon: ReactNode; children: ReactNode }) {
@@ -31,7 +31,7 @@ export function SpacePeek({ item }: SpacePeekProps) {
   const { messages } = useI18n();
   const text = messages.experienceHorizon.peek;
   const lens = useLens(item.place);
-  const lang = userTextLang(item.name);
+  const lang = titleTextLang(item.name);
   const { pathname } = useLocation();
   const current = spaceIdOfPath(pathname) === item.spaceId;
   const rows: ReactNode[] = [];

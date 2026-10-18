@@ -201,7 +201,8 @@ export function ScopedVoiceSettingsControls({
       {deviceSelect(text.outputDevice, devices?.outputs ?? [], output, (deviceId) =>
         onSelectDevices(input, deviceId),
       )}
-      {!mobile ? <HubField label={text.inputMode}>
+      {/* A phone holds its on-screen button instead of a key (#30); the key row stays desktop's. */}
+      <HubField label={text.inputMode}>
         <HubSegmented
           value={pushToTalk ? PUSH_TO_TALK : VOICE_ACTIVITY}
           disabled={busy}
@@ -211,7 +212,7 @@ export function ScopedVoiceSettingsControls({
           ]}
           onValueChange={(value) => onPushToTalkChange(value === PUSH_TO_TALK)}
         />
-      </HubField> : null}
+      </HubField>
       {!mobile ? <div
         data-scope="voice-settings"
         data-part="key-row"

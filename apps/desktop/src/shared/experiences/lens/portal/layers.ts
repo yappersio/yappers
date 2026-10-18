@@ -10,7 +10,7 @@
 // it on screen. Raw values are allowed in this module (plan 6.6).
 
 import type { TextureCache } from "../../../theme/themePack";
-import { userTextLang } from "../../../theme/userTextLang";
+import { titleTextLang } from "../../../theme/userTextLang";
 import { PORTAL_LAYER_ATTRIBUTE } from "../../../ui/portal/types";
 import { syncAnatomy } from "../../../ui/anatomy";
 
@@ -113,7 +113,7 @@ export function nameSpan(doc: Document, text: string): HTMLSpanElement {
   const span = doc.createElement("span");
   span.dataset.part = "name";
   syncAnatomy(span);
-  const lang = userTextLang(text);
+  const lang = titleTextLang(text);
   if (lang !== undefined) span.lang = lang;
   span.textContent = text;
   return span;

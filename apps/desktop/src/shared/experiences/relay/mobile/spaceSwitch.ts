@@ -1,5 +1,5 @@
 import type { MobileSpaceSwitchContext, MobileSpaceSwitch } from "../../../theme/mobileKit";
-import { userTextLang } from "../../../theme/userTextLang";
+import { titleTextLang } from "../../../theme/userTextLang";
 import { cachedMobileWorld } from "../../../ui/portal/mobileSwitchArt";
 
 /** The desktop's split-door poster, fitted to the phone. No animated masks or paint. */
@@ -9,7 +9,7 @@ export function spaceSwitch({ layer, to, arrived }: MobileSpaceSwitchContext): M
   const cover=doc.createElement("div");cover.className="mobile-relay-switch-cover";
   const art=cachedMobileWorld(doc,to.place);if(art)cover.append(art);
   const doors=["left","right"].map(side=>{const door=doc.createElement("div");door.className=`mobile-relay-switch-door ${side}`;layer.append(door);return door;});
-  const title=doc.createElement("div");title.className="mobile-relay-switch-title";title.textContent=to.label;title.lang=userTextLang(to.label)??"en";
+  const title=doc.createElement("div");title.className="mobile-relay-switch-title";title.textContent=to.label;title.lang=titleTextLang(to.label)??"en";
   layer.append(cover,title);
   const options={duration:240,easing:"cubic-bezier(.16,1,.3,1)",fill:"both" as const};
   const close=doors.map((door,index)=>door.animate([{transform:`translateX(${index===0?'-100%':'100%'})`},{transform:"translateX(0)"}],options));

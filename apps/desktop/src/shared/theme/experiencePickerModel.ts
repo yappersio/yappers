@@ -63,6 +63,8 @@ export interface PickerView {
   previews: Readonly<Record<ExperienceId, LookId>>;
   /** The pairing for the By day and At night selects, while day and night is on. */
   pairing: { day: LookId; night: LookId } | null;
+  /** The experience shown right now: the day or the night look by the OS's mode (#29). */
+  active: ExperienceId;
 }
 
 /** The selected experience E: the experience of the fixed look, or of `day`. */
@@ -215,6 +217,7 @@ export function derivePickerView(
     schemeRow,
     previews,
     pairing: pairingShown ? { day, night } : null,
+    active: LOOKS[selection.kind === "fixed" ? selection.look : prefersDark ? selection.night : selection.day].experience,
   };
 }
 

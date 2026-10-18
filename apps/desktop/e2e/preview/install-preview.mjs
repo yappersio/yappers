@@ -9,6 +9,7 @@
 import { installTauriMock } from "../product-shell-mock.mjs";
 import { createAppLockBackend, readLockParams } from "./app-lock-backend.mjs";
 import { createDeadhandBackend, readDeadhandParams } from "./deadhand-backend.mjs";
+import { applyRestoreParams, createRestoreBackend, readRestoreParams } from "./restore-backend.mjs";
 import { createDirectMessageBackend } from "./dm-backend.mjs";
 import { BASE_TIME_MS } from "./ids.mjs";
 import { createPairingBackend } from "./pairing-backend.mjs";
@@ -61,6 +62,9 @@ export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voi
     crowd,
     voiceIdle,
   });
+  // The restore step and the clock notice (#32/#34/#37): `?restore=`, `?unusedDevices=1`, `?clockOffset=`.
+  const restoreParams = readRestoreParams(window.location.search);
+  applyRestoreParams(world, restoreParams);
   let host = null;
   let scoped = null;
   installTauriMock({
@@ -113,9 +117,20 @@ export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voi
   });
   // The webview's screen capture and the frames of a stream someone else shares (T13).
   installScreenShareFakes();
+  // `?startupError=<code>`: the store did not open (a stale store's `store_schema_reset_required`,
+  // say), so the snapshot and the lock status both refuse with that code, as the desktop does.
+  const startupError = new URLSearchParams(window.location.search).get("startupError");
   const internals = window.__TAURI_INTERNALS__;
   const mockInvoke = internals.invoke;
+  const restore = createRestoreBackend({
+    params: restoreParams,
+    world,
+    revoke: (deviceId, deviceGeneration) => mockInvoke("revoke_device", { deviceId, deviceGeneration }),
+  });
   internals.invoke = async (command, args = {}) => {
+    if (startupError !== null && (command === "get_app_snapshot" || command === "app_password_status")) {
+      throw { code: startupError };
+    }
     if (pendingSends.handles(command)) return pendingSends.invoke(command,args);
     if (world.delayMs > 0 && !isInstant(command)) {
       await new Promise((resolve) => window.setTimeout(resolve, world.delayMs));
@@ -123,6 +138,7 @@ export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voi
     // Screen sharing answers at once: a frame is pushed every few tens of milliseconds, and a
     // read latency in front of each would be a stalled encoder, not a slow network.
     if (command.startsWith("screen_share_")) return scoped.invoke(command, args);
+    if (restore.handles(command)) return restore.invoke(command, args);
     if (pairing.handles(command)) return pairing.invoke(command, args);
     if (deadhand.handles(command)) return deadhand.invoke(command, args);
     if (appLock.handles(command)) return appLock.invoke(command, args);
@@ -150,6 +166,6 @@ export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voi
   }
   // For poking at the preview from the devtools console, and for a
   // scenario's steps to pick a pairing script before starting one.
-  window.__HUB_PREVIEW__ = { scenario, backend: scoped, pairing, appLock, deadhand };
+  window.__HUB_PREVIEW__ = { scenario, backend: scoped, pairing, appLock, deadhand, restore };
   return { defaultRoute: world.defaultRoute };
 }

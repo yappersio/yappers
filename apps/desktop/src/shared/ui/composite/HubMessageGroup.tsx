@@ -8,6 +8,7 @@
 import { createContext, useId, useMemo, type ReactNode } from "react";
 
 import { userTextLang } from "../../theme/userTextLang";
+import { HubTooltip } from "../primitive/HubTooltip";
 import { HubAvatar } from "../primitive/HubAvatar";
 import { isMobileRuntime } from "../../platform/mobileRuntime";
 import { MobileMessageGroupBody } from "../../../mobile/MobileMessageGroupBody";
@@ -89,6 +90,9 @@ export function HubMessageGroup({
       <div id={headerId} data-scope="message-group" data-part="header"
         className="hub-has-scope hub-scope-message-group hub-has-part hub-part-header"
       >
+        {/* A long name ends in an ellipsis where it would push the role and time (#50); the full name
+            shows on hover. */}
+        <HubTooltip kind="truncation" content={author.name}>
         {onOpenAuthor === undefined ? (
           <span
             id={authorId}
@@ -119,6 +123,7 @@ export function HubMessageGroup({
             {author.name}
           </button>
         )}
+        </HubTooltip>
         {author.badge}
         {author.roleLabel !== undefined && author.roleLabel !== null && (
           <span data-scope="message-group" data-part="role" data-type="badge" data-truncate=""

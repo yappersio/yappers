@@ -41,7 +41,7 @@ import type {
   PreparedPortal,
   TextureCache,
 } from "../../../theme/themePack";
-import { userTextLang } from "../../../theme/userTextLang";
+import { titleTextLang } from "../../../theme/userTextLang";
 import { choreograph, type Choreography, type LayerAnimation } from "../../../ui/motion/choreograph";
 import { bakeWorld, currentWorldTarget, worldKey } from "../../../ui/portal/worldBakeQueue";
 import {
@@ -330,7 +330,7 @@ function stripLayer(doc: Document): HTMLDivElement {
 /** A name in the title card, in its own language (a Turkish name keeps its dotted capitals). */
 function nameSpan(doc: Document, text: string): HTMLSpanElement {
   const span = doc.createElement("span");
-  const lang = userTextLang(text);
+  const lang = titleTextLang(text);
   if (lang !== undefined) span.lang = lang;
   span.textContent = text;
   return span;

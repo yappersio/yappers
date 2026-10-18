@@ -2,6 +2,9 @@
 
 Owner images are encoded as AVIF quality 50 at their source dimensions. Full images are lazy URL imports;
 picker and small preview images use separate 320px thumbnails. No image is inlined in the application bundle.
+Cards drawn wider than a thumbnail in device pixels (dashboard banners, a 2x screen) use 800px WebP variants in
+`mid/` (quality 0.6, 142 files, 3.9 MB), made by `scripts/build-backdrop-mids.mjs`; rerun it after adding or
+replacing a backdrop. No device decodes a full original into an `<img>`.
 
 - Cities: 11 each for sky, night, pixel and relay. Lens and Horizon share sky's city images.
   cologne, copenhagen, istanbul, london, miami, new-york, paris, rio-de-janeiro, rome, sydney, vienna.

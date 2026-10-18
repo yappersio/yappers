@@ -1,5 +1,5 @@
 import { AlertIcon } from "../../shared/ui/icons/HubIcons";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { ContextSlot, StageHeaderSlot, StageNoticeSlot, useContextColumn } from "../../app/shell/RegionSlots";
 import { useStageNotices } from "../../app/shell/StageFrame";
@@ -23,6 +23,25 @@ import { useActivityStore } from "./activityStore";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import "../../mobile/MobileActivity.css";
 
+type PagerPlace = "top" | "bottom";
+type PagerButtons = { previous: HTMLButtonElement | null; next: HTMLButtonElement | null };
+
+/** The bottom pager closes the list as its footer; the top one is a plain row above it. */
+function PagerTag({ place, children }: { place: PagerPlace; children: ReactNode }) {
+  return place === "top"
+    ? <div className="activity-route-pagination" data-place="top">{children}</div>
+    : <footer className="activity-route-pagination" data-place="bottom">{children}</footer>;
+}
+
+/** The nearest ancestor that scrolls vertically (the stage on desktop, the page on phones). */
+function scrollParentOf(node: HTMLElement | null): HTMLElement | null {
+  for (let current = node?.parentElement ?? null; current !== null; current = current.parentElement) {
+    const overflow = getComputedStyle(current).overflowY;
+    if ((overflow === "auto" || overflow === "scroll") && current.scrollHeight > current.clientHeight) return current;
+  }
+  return null;
+}
+
 /** design-system 10.1: loading skeletons wait this long before they show. */
 const SKELETON_DELAY_MS = 150;
 const SKELETON_ROWS = 8;
@@ -43,9 +62,13 @@ export function ActivityRoute({
   const [backStack, setBackStack] = useState<(ActivityCursorSnapshot | null)[]>([]);
   const [filters, setFilters] = useState(initialActivityFilters);
   const [selectedDeliveryId, setSelectedDeliveryId] = useState<string | null>(null);
-  const previousButton = useRef<HTMLButtonElement>(null);
-  const nextButton = useRef<HTMLButtonElement>(null);
-  const paginationFocus = useRef<"previous" | "next" | null>(null);
+  const pagerButtons = useRef<Record<PagerPlace, PagerButtons>>({
+    top: { previous: null, next: null },
+    bottom: { previous: null, next: null },
+  });
+  const paginationFocus = useRef<{ place: PagerPlace; button: "previous" | "next" } | null>(null);
+  const routeRoot = useRef<HTMLElement>(null);
+  const firstCursor = useRef(true);
   const loadedItems = page.items ?? [];
   const visibleItems = useMemo(() => filterLoadedActivity(loadedItems, filters), [filters, loadedItems]);
   const stream = useMemo(() => groupWaitingActivity(visibleItems), [visibleItems]);
@@ -69,10 +92,20 @@ export function ActivityRoute({
 
   useEffect(() => {
     if (page.status !== "ready" || paginationFocus.current === null) return;
-    const target = paginationFocus.current === "previous" ? previousButton.current : nextButton.current;
+    const { place, button } = paginationFocus.current;
     paginationFocus.current = null;
-    target?.focus({ preventScroll: true });
+    pagerButtons.current[place][button]?.focus({ preventScroll: true });
   }, [page.status, page.responseRevision, cursor]);
+
+  // #26: a new page starts at its top, whichever pager turned it.
+  useEffect(() => {
+    if (firstCursor.current) {
+      firstCursor.current = false;
+      return;
+    }
+    const scroller = scrollParentOf(routeRoot.current);
+    if (scroller !== null) scroller.scrollTop = 0;
+  }, [cursor]);
 
   // Explicit filter/page changes close a removed target. A delivery settling during
   // its own action keeps its current details long enough to show the exact result.
@@ -88,22 +121,52 @@ export function ActivityRoute({
       !loadedItems.some((item) => item.deliveryId === selectedDeliveryId)) setSelectedDeliveryId(null);
   }, [selectedDeliveryId, loadedItems, page.items]);
 
-  function nextPage() {
+  function nextPage(place: PagerPlace) {
     if (page.nextCursor === null) return;
-    paginationFocus.current = "previous";
+    paginationFocus.current = { place, button: "previous" };
     setBackStack((stack) => [...stack, cursor]);
     setCursor(page.nextCursor);
   }
 
-  function previousPage() {
+  function previousPage(place: PagerPlace) {
     const previous = backStack.at(-1);
     if (previous === undefined) return;
-    paginationFocus.current = "next";
+    paginationFocus.current = { place, button: "next" };
     setBackStack((stack) => stack.slice(0, -1));
     setCursor(previous);
   }
 
   const selected = loadedItems.find((item) => item.deliveryId === selectedDeliveryId) ?? null;
+  const morePages = backStack.length > 0 || page.nextCursor !== null;
+  const pager = (place: PagerPlace) => (
+    <PagerTag place={place}>
+      <span className="activity-route-page" data-type="caption">
+        {messages.activity.pageNumber(backStack.length + 1)}
+      </span>
+      <span className="activity-route-pager">
+        <HubButton
+          ref={(node) => { pagerButtons.current[place].previous = node; }}
+          type="button"
+          variant="quiet"
+          size="sm"
+          onClick={() => previousPage(place)}
+          disabled={backStack.length === 0}
+        >
+          {messages.activity.previous}
+        </HubButton>
+        <HubButton
+          ref={(node) => { pagerButtons.current[place].next = node; }}
+          type="button"
+          variant="quiet"
+          size="sm"
+          onClick={() => nextPage(place)}
+          disabled={page.nextCursor === null}
+        >
+          {messages.activity.next}
+        </HubButton>
+      </span>
+    </PagerTag>
+  );
   const shownSkeleton = useDelayed(page.items === null && page.errorCode === null, SKELETON_DELAY_MS);
 
   return (
@@ -147,7 +210,9 @@ export function ActivityRoute({
         )}
       </StageNoticeSlot>
 
-      <main className="activity-route hub-empty-body" aria-labelledby="activity-route-title">
+      <main ref={routeRoot} className="activity-route hub-empty-body" aria-labelledby="activity-route-title">
+        {/* #26: with more than one page, the pager also leads the list. */}
+        {morePages && pager("top")}
         {shownSkeleton && (
           <HubSkeletonGroup label={messages.common.loading} className="activity-stream-skeleton">
             {Array.from({ length: SKELETON_ROWS }, (_, index) => (
@@ -222,33 +287,7 @@ export function ActivityRoute({
           </ol>
         )}
 
-        {(!isMobileRuntime() || backStack.length > 0 || page.nextCursor !== null) && <footer className="activity-route-pagination">
-          <span className="activity-route-page" data-type="caption">
-            {messages.activity.pageNumber(backStack.length + 1)}
-          </span>
-          <span className="activity-route-pager">
-            <HubButton
-              ref={previousButton}
-              type="button"
-              variant="quiet"
-              size="sm"
-              onClick={previousPage}
-              disabled={backStack.length === 0}
-            >
-              {messages.activity.previous}
-            </HubButton>
-            <HubButton
-              ref={nextButton}
-              type="button"
-              variant="quiet"
-              size="sm"
-              onClick={nextPage}
-              disabled={page.nextCursor === null}
-            >
-              {messages.activity.next}
-            </HubButton>
-          </span>
-        </footer>}
+        {(!isMobileRuntime() || morePages) && pager("bottom")}
       </main>
 
       {selected !== null && (

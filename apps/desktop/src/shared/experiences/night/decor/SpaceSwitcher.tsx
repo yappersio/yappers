@@ -32,7 +32,7 @@ import { useI18n } from "../../../../i18n/I18nProvider";
 import { FolderArtGlyph, folderTintStyle } from "../../../../features/dock/FolderArt";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import { useDecor, type SpaceSwitcherProps } from "../../../theme/decorSlots";
-import { userTextLang } from "../../../theme/userTextLang";
+import { titleTextLang } from "../../../theme/userTextLang";
 import { ambientMode, registerAmbientLoop } from "../../../ui/motion/ambientPolicy";
 import { HubHoverCard } from "../../../ui/overlay/HubHoverCard";
 import { TEXTURE_BUDGET_BYTES, textures } from "../../../ui/portal/textureCache";
@@ -103,7 +103,7 @@ function Station({ props, index }: { props: SpaceSwitcherProps; index: number })
             </span>
             <i data-scope="night-route" data-part="halo" data-current={current ? "" : undefined} className="hub-has-scope hub-scope-night-route hub-has-part hub-part-halo" />
           </span>
-          <span data-scope="switcher" data-part="label" data-truncate="" lang={userTextLang(item.name)} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-label">
+          <span data-scope="switcher" data-part="label" data-truncate="" lang={titleTextLang(item.name)} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-label">
             {item.name}
           </span>
           {badge === "dot" && <i data-scope="switcher" data-part="badge" data-kind="dot" aria-hidden="true" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-badge" />}
@@ -138,7 +138,7 @@ function Station({ props, index }: { props: SpaceSwitcherProps; index: number })
               <FolderArtGlyph accountId={props.accountId} folderId={item.folderId} size={15} spaces={item.children} />
             </span>
           </span>
-          <span data-scope="switcher" data-part="label" data-truncate="" lang={userTextLang(item.label)} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-label">
+          <span data-scope="switcher" data-part="label" data-truncate="" lang={titleTextLang(item.label)} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-label">
             {item.label}
           </span>
           {item.unread !== null && item.unread > 0 && (

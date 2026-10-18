@@ -7,7 +7,7 @@ import type { MessageCatalog } from "../../types";
 
 export const peopleMessages: MessageCatalog["people"] = {
   title: "Kişiler",
-  addFriend: "Kişi ekle",
+  addFriend: "Arkadaş ekle",
   friendInvite: "Arkadaş daveti",
   prepareFriendInvite: "Tekrar dene",
   friendInviteUnavailable: "Arkadaş daveti hazırlanamadı.",

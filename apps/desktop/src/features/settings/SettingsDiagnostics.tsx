@@ -1,7 +1,8 @@
-import { Copy, RefreshCw, Save } from "lucide-react";
+import { Copy, RefreshCw, Save, Share2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { useSingleFlight } from "../../shared/hooks/singleFlight";
 import { toast } from "../../shared/ui/overlay/toast";
 import { HubButton, HubIconButton, type HubButtonState } from "../../shared/ui/primitive/HubButton";
@@ -137,6 +138,8 @@ export function DiagnosticsView({
 }) {
   const { messages } = useI18n();
   const text = messages.diagnostics;
+  // #58: a phone has no file picker to save into; the same logs go out through the share sheet.
+  const share = isMobileRuntime();
   return (
     <>
       <SettingsGroup title={text.title} description={text.description}>
@@ -165,7 +168,7 @@ export function DiagnosticsView({
             />
           </div>
         </SettingsRow>
-        <SettingsRow label={text.logsLabel} description={text.logsHint}>
+        <SettingsRow label={text.logsLabel} description={share ? text.shareLogsHint : text.logsHint}>
           <div data-scope="settings-page" data-part="actions"
             className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-actions"
           >
@@ -173,11 +176,11 @@ export function DiagnosticsView({
               type="button"
               variant="secondary"
               size="sm"
-              icon={<Save aria-hidden="true" size={14} />}
+              icon={share ? <Share2 aria-hidden="true" size={14} /> : <Save aria-hidden="true" size={14} />}
               state={saveState}
               onClick={onSaveLogs}
             >
-              {text.saveLogs}
+              {share ? text.shareLogs : text.saveLogs}
             </HubButton>
           </div>
         </SettingsRow>

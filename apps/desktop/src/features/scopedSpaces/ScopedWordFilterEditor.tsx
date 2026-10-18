@@ -25,6 +25,7 @@ import {
 } from "../../bridge/scopedWordFilterBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubSelect, type SelectOption } from "../../shared/ui/overlay/HubSelect";
+import { toast } from "../../shared/ui/overlay/toast";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
@@ -125,6 +126,12 @@ export function ScopedWordFilterEditorView({
       ? null
       : text.entryProblem(problem.problem, problem.problem === "duplicate" ? problem.label : "");
   const outcome = state.outcome;
+  // A save that went through is a toast (#23); only a failure keeps its line under the actions.
+  useEffect(() => {
+    if (outcome === null || outcome.kind === "failed") return;
+    toast.show({ tone: outcome.kind === "saved" ? "positive" : "info", title: outcome.kind === "saved" ? text.saved : text.nothingChanged,
+      dedupeKey: "word-filter", owner: "space-settings" });
+  }, [outcome, text]);
 
   return (
     <div data-scope="word-filter" data-part="editor"
@@ -365,17 +372,11 @@ export function ScopedWordFilterEditorView({
         data-scope="word-filter"
         data-part="outcome"
         data-type="caption"
-        data-tone={outcome?.kind === "failed" ? "danger" : "positive"}
-        role={outcome?.kind === "failed" ? "alert" : "status"}
+        data-tone="danger"
+        role="alert"
         className="hub-has-scope hub-scope-word-filter hub-has-part hub-part-outcome"
       >
-        {outcome === null
-          ? null
-          : outcome.kind === "saved"
-            ? text.saved
-            : outcome.kind === "unchanged"
-              ? text.nothingChanged
-              : `${text.saveFailed} ${errors.errorMessage(outcome.errorCode)}`}
+        {outcome?.kind === "failed" ? `${text.saveFailed} ${errors.errorMessage(outcome.errorCode)}` : null}
       </p>
       <p data-scope="word-filter" data-part="honesty" data-type="caption"
         className="hub-has-scope hub-scope-word-filter hub-has-part hub-part-honesty"

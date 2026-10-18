@@ -41,9 +41,9 @@ describe("ScopedChannelStart (THEME2's compact channel start)", () => {
     const tr = render(<ScopedChannelStart {...props} />, "tr");
     const trTitle = findAll(tr, { "data-scope": "space-channel", "data-part": "start-title" })[0];
     expect(textContent(trTitle)).toBe("#genel kanalına hoş geldin");
-    // User text never forces English: a name without Turkish letters inherits the document's.
+    // A title in a capital-letter slot takes its own language: no Turkish letter, English.
     const name = trTitle.children.find((child) => child.tag === "span");
-    expect(name?.attrs.lang).toBeUndefined();
+    expect(name?.attrs.lang).toBe("en");
   });
 
   it("says, on one line, that this is the start and that history is end-to-end encrypted on members' devices", () => {

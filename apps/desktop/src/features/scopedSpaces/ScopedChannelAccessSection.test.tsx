@@ -12,7 +12,6 @@ import { granteeChoices, ScopedChannelAccessRuleDialog } from "./ScopedChannelAc
 import { scopedRevokeRequest } from "./ScopedChannelAccessRevokeDialog";
 import { ScopedChannelAccessSection } from "./ScopedChannelAccessSection";
 import { scopedGranteeName } from "./scopedChannelAccessModel";
-import { ScopedChannelSettingsPanel } from "./ScopedChannelSettingsPanel";
 import type { ScopedChannelAccessEntry, ScopedQueryEntry } from "./scopedSpaceQueryStore";
 
 const SPACE_ID = "a".repeat(64);
@@ -195,7 +194,7 @@ describe("ScopedChannelAccessSection", () => {
   it("asks in the dialog for who, the permission and earlier messages, with no caption restating them", () => {
     const html = renderDialog(null);
     expect(html).toContain(">Add access<");
-    expect(html).toContain('placeholder="Choose who');
+    expect(html).toContain('placeholder="Search for a person or role"');
     // The combobox and the select are named for assistive technology, not captioned.
     expect(html).toContain('aria-label="Member or role"');
     expect(html).not.toContain(">Member or role<");
@@ -268,44 +267,5 @@ describe("scopedRevokeRequest", () => {
     expect(request.confirmLabel).toBe("Remove");
     expect(request.tone).toBe("danger");
     await expect(request.action?.(new AbortController().signal)).resolves.toEqual({ ok: true });
-  });
-});
-
-describe("ScopedChannelSettingsPanel", () => {
-  it("titles the channel's settings and holds its Access section", () => {
-    const html = renderToStaticMarkup(
-      <I18nProvider initialPreference="en" systemLanguages={["en"]}>
-        <ScopedChannelSettingsPanel
-          spaceId={SPACE_ID}
-          channelId={CHANNEL_ID}
-          channelName="staff"
-          channelIcon={null}
-          accessEntry={accessEntry([FOUNDING])}
-          permissionsEntry={null}
-          canEditPermissions={false}
-          membersEntry={{
-            kind: "members",
-            spaceId: SPACE_ID,
-            status: "ready",
-            members: MEMBERS,
-            requestGeneration: 1,
-            errorCode: null,
-          }}
-          rolesEntry={{
-            kind: "roles",
-            spaceId: SPACE_ID,
-            status: "ready",
-            roles: ROLES,
-            requestGeneration: 1,
-            errorCode: null,
-          }}
-          onClose={() => {}}
-        />
-      </I18nProvider>,
-    );
-    expect(html).toContain("#staff settings");
-    expect(html).toContain(">Access<");
-    expect(html).toContain(`>${"1".repeat(12)} (you)<`);
-    expect(html).toContain('aria-label="Close panel"');
   });
 });

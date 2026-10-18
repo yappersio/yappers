@@ -24,6 +24,7 @@ import {
 
 import {
   acceptDmCall,
+  cancelStartingDmCall,
   declineDmCall,
   hangUpDmCall,
   refreshDmCallState,
@@ -193,6 +194,38 @@ describe("startDmCall", () => {
     expect(dmCallStart).toHaveBeenCalledWith(PEER, OWNER);
     expect(store.getState().state.call?.peerAccountId).toBe(PEER);
     expect(store.getState().pending).toBeNull();
+  });
+
+  it("says it is calling the friend while the start is on its way, and stops saying it after", async () => {
+    const store = activeStore();
+    let answer: (value: DmCallStartResponse) => void = () => {};
+    vi.mocked(dmCallStart).mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+
+    const starting = startDmCall(store, PEER, deps().deps);
+    await vi.waitFor(() => expect(store.getState().outgoing).toEqual({ peerAccountId: PEER, cancelled: false }));
+    answer(started(state()));
+    await starting;
+
+    expect(store.getState().outgoing).toBeNull();
+    expect(dmCallHangUp).not.toHaveBeenCalled();
+  });
+
+  it("hangs up the call it made when Cancel was pressed before the start's answer", async () => {
+    const store = activeStore();
+    let answer: (value: DmCallStartResponse) => void = () => {};
+    vi.mocked(dmCallStart).mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    vi.mocked(dmCallHangUp).mockResolvedValue(IDLE_DM_CALL_STATE);
+
+    const starting = startDmCall(store, PEER, deps().deps);
+    await vi.waitFor(() => expect(store.getState().outgoing).not.toBeNull());
+    cancelStartingDmCall(store);
+    expect(store.getState().outgoing?.cancelled).toBe(true);
+    answer(started(state()));
+    await starting;
+
+    expect(dmCallHangUp).toHaveBeenCalledWith(CALL_ID, OWNER);
+    expect(store.getState().state.call).toBeNull();
+    expect(store.getState().outgoing).toBeNull();
   });
 
   it("starts one call for a double click: the second press meets the command in flight", async () => {

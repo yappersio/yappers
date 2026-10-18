@@ -1,8 +1,9 @@
 import { useEffect, type ReactNode } from "react";
 import { HeadphoneOff, MicOff, UserPlus } from "lucide-react";
 import { useNavigate } from "react-router";
-import { productRoutePaths, productLocationState } from "../app/router/routeDescriptors";
-import { SCOPED_SPACE_LIST_KEY, scopedVoiceParticipantsKey } from "../features/scopedSpaces/scopedSpaceQueryRuntime";
+import { buildSpaceChannelRoute, productRoutePaths, productLocationState } from "../app/router/routeDescriptors";
+import { SCOPED_SPACE_LIST_KEY, scopedChannelsKey, scopedVoiceParticipantsKey } from "../features/scopedSpaces/scopedSpaceQueryRuntime";
+import { landingChannel } from "../features/scopedSpaces/spaceLanding";
 import { scopedSpaceQueryStore, useScopedSpaceQuery } from "../features/scopedSpaces/scopedSpaceQueryStore";
 import { fetchScopedVoiceParticipants } from "../features/scopedSpaces/scopedVoiceParticipantsQuery";
 import { joinScopedVoiceChannel, leaveScopedVoiceChannel, retryScopedVoiceMedia, toggleScopedVoiceFlag } from "../features/scopedSpaces/scopedVoiceActions";
@@ -59,9 +60,14 @@ export function MobileVoiceView({accountId,spaceId,channelId,channelName,onInvit
   const others=participants.filter(person=>!person.isLocal);
   const count=others.length+(joined||local?1:0);
   const VoiceStage=useMobileSlot("MobileVoiceStage");
+  const channelsEntry=useScopedSpaceQuery(accountId,scopedChannelsKey(spaceId));
+  // Back leaves the room, not the Space (Discord): the Space's text channel with its channel list open; the call
+  // stays in the bar. Without a text channel it falls back to the Spaces list.
+  const back=()=>{const text=channelsEntry?.kind==="channels"?landingChannel(spaceId,channelsEntry.channels):null;
+    void navigate(text===null?productRoutePaths.spaces:buildSpaceChannelRoute(spaceId,text),{state:text===null?productLocationState(accountId):{...productLocationState(accountId),drawer:"left"}});};
   return <section className="mobile-voice-view" data-mobile-full-call-view="true" data-kit-stage={VoiceStage ? "" : undefined}>
     {VoiceStage && artItem && <div className="mobile-voice-stage-art" aria-hidden="true"><VoiceStage place={artItem.place} participants={count}/></div>}
-    <MobileHeaderBack onBack={()=>void navigate(productRoutePaths.spaces,{state:productLocationState(accountId)})}/>
+    <MobileHeaderBack onBack={back}/>
     <MobileHeaderPrimary><div data-mobile-voice-header="" className="mobile-voice-header"><strong dir="auto">{channelName}</strong></div></MobileHeaderPrimary>
     <div className="mobile-voice-body">
       <header className="mobile-voice-summary">

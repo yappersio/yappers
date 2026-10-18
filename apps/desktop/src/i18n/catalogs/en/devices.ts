@@ -153,5 +153,42 @@ export const deviceMessages = {
         return "Inactive";
     }
   },
+  // #32/#34: the restore step (the backup search, then the devices you no longer use) and the
+  // unused-device strip.
+  restore: {
+    title: "Restoring your account",
+    searching: "Looking for your backup with trusted friends",
+    searchingDetail:
+      "Your trusted friends keep an encrypted copy of your friends, Spaces and settings. This can take a few minutes; it keeps looking if you go on.",
+    found: "Backup found. Restoring…",
+    needsUnlock: "Your backup was found. Unlock to restore it.",
+    restore: "Restore",
+    installed: "Your friends and Spaces are back",
+    installedDetail: (contacts: number, spaces: number) =>
+      `${contacts === 1 ? "1 friend" : `${contacts} friends`} and ${spaces === 1 ? "1 Space" : `${spaces} Spaces`} were restored.`,
+    continueWithoutBackup: "Continue without backup",
+    continue: "Continue",
+    reviewTitle: "Remove devices you no longer use",
+    reviewLead: "Until you remove them, these devices can still read your new messages.",
+    lastSeen: (ago: string) => `Last seen ${ago}`,
+    notSeen: "Not seen since the restore",
+    removeSelected: (count: number) => `Remove selected (${count})`,
+    keepAll: "Keep all",
+    removeTitle: (count: number) => (count === 1 ? "Remove 1 device?" : `Remove ${count} devices?`),
+    removeDescription: "They stop getting your messages. A device you still have can be paired again.",
+    removed: (count: number) => (count === 1 ? "1 device removed" : `${count} devices removed`),
+    removeIncomplete: "Some devices were not removed. Try again from Devices.",
+    confirmTitle: "Your backup was found",
+    confirmBody: (holder: string, date: string) => `Your backup was found at ${holder} (${date}). Restore it?`,
+    notNow: "Not now",
+    unused: (count: number) =>
+      count === 1
+        ? "1 device has not been seen for a while. Until you remove it, it can still read new messages."
+        : `${count} devices have not been seen for a while. Until you remove them, they can still read new messages.`,
+    unusedWhere: "Remove it on a device with your recovery words.",
+    review: "Review",
+    stillUse: (count: number) => (count === 1 ? "I still use it" : "I still use them"),
+    platform: { windows: "Windows", macos: "macOS", linux: "Linux", android: "Android", ios: "iOS" } as Record<string, string>,
+  },
   error: (code: string): string => commandErrorMessage("en", code, "devices.error"),
 } as const;

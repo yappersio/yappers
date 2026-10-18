@@ -244,3 +244,28 @@ describe("push to talk as a global shortcut", () => {
     expect(transmit).toHaveBeenLastCalledWith(true);
   });
 });
+
+describe("push to talk from the phone's button", () => {
+  it("holds the gate while the button is held, alongside the key, and only while active", () => {
+    const { host, transmit, controller } = setup();
+    controller.screen(true);
+    expect(transmit).not.toHaveBeenCalled();
+
+    controller.configure({ active: true, binding: CTRL_V, global: false });
+    controller.screen(true);
+    host.fire("keydown", { code: "KeyV", ctrlKey: true });
+    controller.screen(false);
+    expect(transmit.mock.calls).toEqual([[true]]);
+    host.fire("keyup", { code: "KeyV" });
+    expect(transmit.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it("lets the button go when the window loses focus", () => {
+    const { host, transmit, controller } = setup();
+    controller.configure({ active: true, binding: CTRL_V, global: false });
+    controller.screen(true);
+    host.fire("blur");
+    controller.screen(false);
+    expect(transmit.mock.calls).toEqual([[true], [false]]);
+  });
+});

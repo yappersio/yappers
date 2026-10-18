@@ -4,7 +4,7 @@
 
 import { useI18n } from "../../../i18n/I18nProvider";
 import type { SpacePeekProps } from "../../../shared/theme/decorSlots";
-import { userTextLang } from "../../../shared/theme/userTextLang";
+import { titleTextLang } from "../../../shared/theme/userTextLang";
 
 export function SpacePeek({ item }: SpacePeekProps) {
   const { messages } = useI18n();
@@ -17,7 +17,7 @@ export function SpacePeek({ item }: SpacePeekProps) {
     <div data-scope="space-peek" data-part="root"
       className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-root"
     >
-      <p data-scope="space-peek" data-part="name" data-type="panel-title" lang={userTextLang(item.name)}
+      <p data-scope="space-peek" data-part="name" data-type="panel-title" lang={titleTextLang(item.name)}
         className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-name"
       >
         {item.name}

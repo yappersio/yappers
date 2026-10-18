@@ -14,6 +14,7 @@ import {
   composerPacingAfterSend,
   composerPacingOf,
   composerWait,
+  newcomerLeftMs,
   type ScopedComposerPacing,
 } from "./scopedPacingModel";
 
@@ -22,6 +23,8 @@ export interface ScopedSendPacingView {
   wait: { pace: ScopedSendPace; leftMs: number } | null;
   /** The channel's slow mode in seconds for this reader, 0 when off or exempt. */
   slowModeSeconds: number;
+  /** #56: how long the reader's newcomer limits still run; `null` when it is not on them. */
+  newcomerLeftMs: number | null;
   /** Notes a message this composer just sent. */
   noteSent(): void;
 }
@@ -77,6 +80,15 @@ export function useScopedSendPacing(spaceId: string, channelId: string, enabled:
     return () => window.clearInterval(timer);
   }, [waitUntil]);
 
+  // The newcomer line counts down a minute at a time, and goes when the limits end.
+  const newcomer = newcomerLeftMs(pacing, now);
+  const onProbation = newcomer !== null;
+  useEffect(() => {
+    if (!onProbation) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, [onProbation]);
+
   const noteSent = useCallback(() => {
     const at = Date.now();
     setNow(at);
@@ -86,6 +98,7 @@ export function useScopedSendPacing(spaceId: string, channelId: string, enabled:
   return {
     wait: pending === null ? null : { pace: pending.pace, leftMs: pending.untilMs - now },
     slowModeSeconds: pacing === null || pacing.exempt ? 0 : pacing.slowModeSeconds,
+    newcomerLeftMs: newcomer,
     noteSent,
   };
 }
