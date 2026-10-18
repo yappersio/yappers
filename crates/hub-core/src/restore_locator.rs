@@ -24,6 +24,9 @@ pub const RESTORE_LOCATOR_BODY_BYTES: usize = 512;
 /// A sealed locator: a 24-byte nonce, the body and a 16-byte tag.
 pub const RESTORE_LOCATOR_SEALED_BYTES: usize = 24 + RESTORE_LOCATOR_BODY_BYTES + 16;
 pub const RESTORE_LOCATOR_LIFETIME_MS: u64 = 5 * 60 * 1000;
+/// The longest a locator may live: the backup search after a restore (#32) renews one about
+/// hourly for its whole window, so a friend's lookup at any time finds it.
+pub const RESTORE_LOCATOR_MAX_LIFETIME_MS: u64 = 2 * 60 * 60 * 1000;
 /// The domain of a holder hint's proof.
 pub const RESTORE_HOLDER_PROOF_DOMAIN: &[u8] = b"hub.restore-holder-proof.v1";
 /// The friend packet content type that carries a [`SignedRestoreRendezvousGrant`].
@@ -54,7 +57,8 @@ pub struct RecoveryHolderHint {
 impl RecoveryHolderHint {
     pub fn validate_at(&self, now_ms: u64) -> Result<(), CanonicalShapeError> {
         CanonicalBody::validate_shape(self)?;
-        if self.expires_at_ms <= now_ms || self.expires_at_ms - now_ms > RESTORE_LOCATOR_LIFETIME_MS
+        if self.expires_at_ms <= now_ms
+            || self.expires_at_ms - now_ms > RESTORE_LOCATOR_MAX_LIFETIME_MS
         {
             return Err(CanonicalShapeError::new(
                 "expired or excessive recovery holder hint",
@@ -161,7 +165,7 @@ impl CanonicalBody for RestoreLocatorBody {
             || self.claimant_endpoint_id.as_bytes() == &[0; 32]
             || self.nonce == [0; 32]
             || self.expires_at_ms <= self.issued_at_ms
-            || self.expires_at_ms - self.issued_at_ms > RESTORE_LOCATOR_LIFETIME_MS
+            || self.expires_at_ms - self.issued_at_ms > RESTORE_LOCATOR_MAX_LIFETIME_MS
             || self
                 .direct_addresses
                 .as_slice()

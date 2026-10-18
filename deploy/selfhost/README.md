@@ -172,3 +172,17 @@ Run the Bash helper harness without root or network access:
 bash deploy/selfhost/test-helpers.sh
 for file in deploy/selfhost/*.sh deploy/selfhost/yappers-server; do bash -n "$file"; done
 ```
+
+
+Server time is synchronized with time.cloudflare.com, time.google.com, time.windows.com and pool.ntp.org together.
+The installer keeps an existing managed chrony service, otherwise installs systemd-timesyncd. A ten-minute
+`yappers-time-sync.timer` forces fresh measurements and records the selected source and offset in the journal;
+no answering source produces a warning. Inspect with `journalctl -u yappers-time-sync.service`.
+The mailbox answers millisecond UTC only when the Linux kernel reports NTP synchronization; otherwise it answers Unknown.
+
+The coordinator can apply exactly the same setup to an existing server with the standalone script:
+`sudo bash deploy/selfhost/time-sync.sh install`. To request a resync and source/offset diagnostic once,
+run `sudo /usr/local/lib/yappers-selfhost/time-sync.sh resync`. These commands change the server's time service;
+creating this script does not deploy or run them.
+
+Uninstall removes the Yappers resync timer/service and leaves the system NTP service and its public-source configuration enabled. The mailbox unit permits the read-only kernel status probe while keeping an unprivileged user and empty capabilities; install the updated mailbox unit on an existing VPS as part of its normal service deployment.

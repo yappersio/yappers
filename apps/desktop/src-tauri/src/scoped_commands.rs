@@ -15,7 +15,7 @@ use crate::state::{
     ScopedMessageReactorsResponse, ScopedMessageSentResponse, ScopedMessagesAroundResponse,
     ScopedOperationResponse, ScopedOperationsResponse, ScopedPinnedMessagesResponse,
     ScopedRedeemInviteLinkResponse, ScopedSpaceChannelsResponse, ScopedSpaceListResponse,
-    ScopedSpaceMembersPageResponse, ScopedTargetedInvitesResponse,
+    ScopedSpaceMemberSearchResponse, ScopedSpaceMembersPageResponse, ScopedTargetedInvitesResponse,
 };
 use crate::state::{PresenceSettings, ScopedChannelTypers, ScopedSpacePresenceResponse};
 
@@ -193,6 +193,21 @@ pub async fn scoped_space_members_page(
 ) -> Result<ScopedSpaceMembersPageResponse, CommandError> {
     state
         .scoped_space_members_page(space_id, after, limit)
+        .await
+        .map_err(Into::into)
+}
+
+/// #52: a picker's member search, a bounded page at a time.
+#[tauri::command]
+pub async fn scoped_search_space_members(
+    space_id: String,
+    query: String,
+    after: Option<String>,
+    limit: usize,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedSpaceMemberSearchResponse, CommandError> {
+    state
+        .scoped_search_space_members(space_id, query, after, limit)
         .await
         .map_err(Into::into)
 }

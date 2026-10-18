@@ -36,9 +36,131 @@ use super::{
 };
 
 pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
-    audit_inner(database).map_err(|error| match error {
-        RelationshipStoreError::Store(error) => error,
-        _ => StoreError::Corrupt("relationship repository audit failed"),
+    audit_inner(database).map_err(audit_error)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl crate::Store {
+    /// The relationship audit now; the deferred startup checks run once per open.
+    pub fn audit_relationships_for_tests(&self) -> Result<(), StoreError> {
+        audit(&self.database())
+    }
+}
+
+// Preserve named checks in the health finding that the app logs. Every fallback is static:
+// nested document errors may contain untrusted record keys, so never format their values.
+pub(super) fn audit_error(error: RelationshipStoreError) -> StoreError {
+    StoreError::Corrupt(match error {
+        RelationshipStoreError::Store(error) => return error,
+        RelationshipStoreError::Corrupt(reason) => reason,
+        RelationshipStoreError::Inbox(_) => "relationship audit inbox evidence check failed",
+        RelationshipStoreError::Document(_) => "relationship audit document storage check failed",
+        RelationshipStoreError::Governance(_) => {
+            "relationship audit governance evidence check failed"
+        }
+        RelationshipStoreError::PairingBootstrap(_) => {
+            "relationship audit pairing bootstrap check failed"
+        }
+        RelationshipStoreError::ViewDocument(_) => {
+            "relationship audit Automerge validation check failed"
+        }
+        RelationshipStoreError::RetiredStorageQuota => {
+            "retired relationship storage is full; compaction is not available"
+        }
+        RelationshipStoreError::SnapshotSizeQuota => {
+            "relationship snapshot growth exceeds the encoded admission budget"
+        }
+        RelationshipStoreError::RetirementCasConflict => {
+            "relationship retirement or admission evidence changed"
+        }
+        RelationshipStoreError::PeerGovernanceUnavailable => {
+            "peer-governance evidence could not be committed"
+        }
+        RelationshipStoreError::EmptyLane => "relationship lane contains no verified events",
+        RelationshipStoreError::InvalidVerifiedEvent => {
+            "relationship reducer capability contains an invalid event"
+        }
+        RelationshipStoreError::LocalAccountOutsideSelector => {
+            "local account is outside the relationship selector"
+        }
+        RelationshipStoreError::LaneOverflowRequiresQuarantine => {
+            "relationship lane overflow must enter quarantine"
+        }
+        RelationshipStoreError::SelectorOverflowRequiresQuarantine => {
+            "relationship selector overflow must enter quarantine"
+        }
+        RelationshipStoreError::MissingLaneOverflowWitness => {
+            "relationship lane reduction has no overflow witness"
+        }
+        RelationshipStoreError::MissingSelectorOverflowWitness => {
+            "relationship direction reduction has no overflow witness"
+        }
+        RelationshipStoreError::StaleOverflowReduction => {
+            "relationship overflow capability omits persisted evidence"
+        }
+        RelationshipStoreError::MissingPeerReservation => {
+            "relationship quarantine requires an existing peer reservation"
+        }
+        RelationshipStoreError::LaneQuarantineQuotaExceeded => {
+            "relationship lane quarantine quota exceeded"
+        }
+        RelationshipStoreError::SelectorQuarantineQuotaExceeded => {
+            "relationship selector quarantine quota exceeded"
+        }
+        RelationshipStoreError::QuarantineFrontierRevisionExhausted => {
+            "relationship quarantine frontier revision exhausted"
+        }
+        RelationshipStoreError::PublicationGateOverflow => {
+            "relationship publication gate count exhausted"
+        }
+        RelationshipStoreError::InvalidStagingAuthority => {
+            "relationship staging does not match verified lane authority"
+        }
+        RelationshipStoreError::StagingPacketMismatch => {
+            "relationship staging selectors do not match the received packet"
+        }
+        RelationshipStoreError::PublicationConflict => {
+            "relationship publication marker conflicts with persisted packet evidence"
+        }
+        RelationshipStoreError::PublicationQuotaExceeded => {
+            "relationship active publication quota exceeded"
+        }
+        RelationshipStoreError::StagingQuotaExceeded => "relationship staging quota exceeded",
+        RelationshipStoreError::EventPublicationQuotaExceeded => {
+            "relationship event publication quota exceeded"
+        }
+        RelationshipStoreError::InvalidDocumentPublication => {
+            "relationship document publication is invalid"
+        }
+        RelationshipStoreError::SyncedDocumentRejected(check) => check,
+        RelationshipStoreError::PublicationCasConflict => {
+            "relationship publication candidate changed"
+        }
+        RelationshipStoreError::InvalidPageRequest => {
+            "relationship publication page request is invalid"
+        }
+        RelationshipStoreError::PublishedQuarantineUnavailable => {
+            "published relationship quarantine needs policy-publication validation"
+        }
+        RelationshipStoreError::StaleLaneReduction => {
+            "relationship lane reduction omits or changes persisted evidence"
+        }
+        RelationshipStoreError::DocumentQuotaExceeded => {
+            "relationship document event quota exceeded"
+        }
+        RelationshipStoreError::EventCountQuotaExceeded => {
+            "relationship account or directory event count quota exceeded"
+        }
+        RelationshipStoreError::EventByteQuotaExceeded => {
+            "relationship account or directory event byte quota exceeded"
+        }
+        RelationshipStoreError::PeerQuotaExceeded => "relationship peer reservation quota exceeded",
+        RelationshipStoreError::AccountDocumentReserveUnavailable => {
+            "account document reserve for relationships is unavailable"
+        }
+        RelationshipStoreError::PairingCatalogMismatch => {
+            "pairing catalog conflicts with durable relationship reservations"
+        }
     })
 }
 
@@ -507,11 +629,23 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
         .keys()
         .copied()
         .collect::<BTreeSet<_>>();
+    // R-SYNC-6: account sync reserves a sibling catalog's relationships before their
+    // documents arrive, and a failed or interrupted document sync leaves the reservation
+    // unmaterialized. Such a row names no signed evidence yet; its descriptor, quotas and
+    // gates are still checked, and a materialized one still needs its document.
+    let pending_documents = reservations
+        .iter()
+        .filter(|(_, reservation)| !reservation.is_materialized())
+        .map(|(key, _)| *key)
+        .collect::<BTreeSet<_>>();
     let expected_reservations = event_documents
         .union(&publication_documents)
         .copied()
         .collect::<BTreeSet<_>>()
         .union(&catalog_documents)
+        .copied()
+        .collect::<BTreeSet<_>>()
+        .union(&pending_documents)
         .copied()
         .collect::<BTreeSet<_>>();
     if reservation_keys != expected_reservations {
@@ -675,4 +809,119 @@ fn add_expected_reservation_usage(
         .checked_add(2)
         .ok_or(RelationshipStoreError::PeerQuotaExceeded)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Store, StoreError, schema};
+    use redb::ReadableTable;
+
+    #[test]
+    fn pending_capacity_does_not_allow_a_missing_materialized_document() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let account = hub_core::ids::AccountId::from_bytes([41; 32]);
+        let descriptor = hub_core::document::RelationshipDocumentIdBody {
+            version: hub_core::wire::WireVersion::new(),
+            owner_account: account,
+            peer_account: hub_core::ids::AccountId::from_bytes([42; 32]),
+            generation: 1,
+        };
+        let document = hub_core::document::derive_relationship_document_id(&descriptor).unwrap();
+        store
+            .relationships()
+            .reserve_sibling_catalog(
+                account,
+                &[hub_core::device_catalog::CatalogEntry {
+                    version: hub_core::wire::WireVersion::new(),
+                    document_id: document,
+                    descriptor: hub_core::document::SyncDocumentDescriptor::relationship(
+                        descriptor,
+                    ),
+                    heads: hub_core::device_sync::SyncHeads::new(Vec::new()).unwrap(),
+                }],
+            )
+            .unwrap();
+        let database = store.database();
+        super::audit(&database).unwrap();
+        let write = database.begin_write().unwrap();
+        {
+            let mut table = write
+                .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
+                .unwrap();
+            let key = super::keys::reservation_key(account, document);
+            let mut reservation =
+                super::reservation::decode(table.get(key.as_slice()).unwrap().unwrap().value())
+                    .unwrap();
+            reservation.materialize().unwrap();
+            table
+                .insert(
+                    key.as_slice(),
+                    super::reservation::encode(&reservation).unwrap().as_slice(),
+                )
+                .unwrap();
+        }
+        write.commit().unwrap();
+        assert!(matches!(
+            super::audit(&database),
+            Err(StoreError::Corrupt(
+                "relationship reservation materialization mismatches document"
+            ))
+        ));
+    }
+
+    #[test]
+    fn audit_diagnostic_never_formats_untrusted_document_keys() {
+        let error = super::audit_error(super::RelationshipStoreError::ViewDocument(
+            hub_viewbase::RelationshipDocumentError::MalformedKey {
+                key: "private-untrusted-record-key".to_owned(),
+            },
+        ));
+        assert!(matches!(
+            error,
+            StoreError::Corrupt("relationship audit Automerge validation check failed")
+        ));
+    }
+
+    #[test]
+    fn audit_names_the_failed_lane_index_count_check() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let database = store.database();
+        let write = database.begin_write().unwrap();
+        {
+            let mut index = write.open_table(schema::RELATIONSHIP_LANE_INDEX).unwrap();
+            index.insert([0_u8; 1].as_slice(), [].as_slice()).unwrap();
+        }
+        write.commit().unwrap();
+        assert!(matches!(
+            super::audit(&database),
+            Err(StoreError::Corrupt(
+                "relationship lane index count mismatches events"
+            ))
+        ));
+    }
+
+    #[test]
+    fn audit_names_the_failed_directory_usage_check() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let database = store.database();
+        let write = database.begin_write().unwrap();
+        {
+            let mut usage = write
+                .open_table(schema::RELATIONSHIP_DIRECTORY_USAGE)
+                .unwrap();
+            usage
+                .remove(crate::repository_usage::DIRECTORY_USAGE_KEY.as_slice())
+                .unwrap();
+        }
+        write.commit().unwrap();
+        assert!(matches!(
+            super::audit(&database),
+            Err(StoreError::Corrupt(
+                "relationship directory usage row count is invalid"
+            ))
+        ));
+    }
 }

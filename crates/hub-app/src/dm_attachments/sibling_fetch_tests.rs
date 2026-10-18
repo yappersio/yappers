@@ -594,3 +594,6 @@ async fn a_sibling_fetches_a_sent_file_from_the_sending_device_then_from_the_pee
         device.blobs.shutdown().await.unwrap();
     }
 }
+
+#[path = "sibling_fetch_tests/new_device.rs"]
+mod new_device;

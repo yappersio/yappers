@@ -1488,6 +1488,85 @@ pub async fn revoke_device(
     }
 }
 
+/// One device the restore step removes.
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeviceTargetInput {
+    device_id: String,
+    device_generation: u32,
+}
+
+/// #34: "Remove selected" in the restore step: one root unlock for all of them.
+#[tauri::command]
+pub async fn remove_devices(
+    devices: Vec<DeviceTargetInput>,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<crate::state::DevicesRemoveResponse, CommandError> {
+    let targets = devices
+        .into_iter()
+        .map(|device| (device.device_id, device.device_generation))
+        .collect();
+    let result = state.remove_devices(targets).await;
+    match result {
+        Ok(response) => {
+            emit_revision(&app, response.revision());
+            Ok(response)
+        }
+        Err(error) => {
+            emit_revision(&app, state.revision());
+            Err(error.into())
+        }
+    }
+}
+
+/// #34: the restore step's device list.
+#[tauri::command]
+pub fn restore_device_review(
+    state: State<'_, DesktopState>,
+) -> Result<Vec<crate::state::OwnDeviceResponse>, CommandError> {
+    state.restore_device_review().map_err(Into::into)
+}
+
+/// #34: "I still use it".
+#[tauri::command]
+pub fn keep_unused_device(
+    device_id: String,
+    device_generation: u32,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<(), CommandError> {
+    let revision = state.keep_unused_device(device_id, device_generation)?;
+    emit_revision(&app, revision);
+    Ok(())
+}
+
+/// #32: the trusted-friend backup search's progress, and an installed copy's settings once.
+#[tauri::command]
+pub async fn restore_backup_search(
+    state: State<'_, DesktopState>,
+) -> Result<crate::state::RestoreBackupSearchResponse, CommandError> {
+    state.restore_backup_search().await.map_err(Into::into)
+}
+
+/// #32: the person's yes or no to a backup a friend offered after "continue without backup".
+#[tauri::command]
+pub async fn confirm_restore_backup(
+    install: bool,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<crate::state::RestoreBackupSearchResponse, CommandError> {
+    let result = state.confirm_restore_backup(install).await;
+    emit_revision(&app, state.revision());
+    result.map_err(Into::into)
+}
+
+/// #32: "Continue without backup".
+#[tauri::command]
+pub fn skip_restore_backup_search(state: State<'_, DesktopState>) -> Result<(), CommandError> {
+    state.skip_restore_backup_search().map_err(Into::into)
+}
+
 #[tauri::command]
 pub async fn get_activity_page(
     after: Option<ActivityCursorSnapshot>,
@@ -2053,4 +2132,12 @@ pub async fn send_dm_typing(
         .send_dm_typing(peer_account_id, active)
         .await
         .map_err(Into::into)
+}
+
+/// #37: how far off this device's clock is against our servers, in ms (positive: behind),
+/// when that is worth telling the user; `null` otherwise. The `messageClock` invalidation
+/// scope says when it changed.
+#[tauri::command]
+pub fn message_clock_notice(state: State<'_, DesktopState>) -> Option<i64> {
+    state.message_clock_notice()
 }

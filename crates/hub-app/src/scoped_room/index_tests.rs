@@ -572,7 +572,7 @@ fn shown_state_converges() {
     }
 
     let page = |store: &TestAccount| {
-        store
+        let mut page = store
             .app
             .scoped_rooms()
             .messages(
@@ -584,7 +584,12 @@ fn shown_state_converges() {
                     limit: 50,
                 },
             )
-            .expect("read the page")
+            .expect("read the page");
+        // When each store first held a message is its own (#37), not shown state.
+        for message in &mut page.messages {
+            message.received_at_ms = None;
+        }
+        page
     };
     let page_a = page(&store_a);
     let page_b = page(&store_b);
@@ -619,11 +624,15 @@ fn shown_state_converges() {
     assert_eq!(badge(&store_a), 3, "every shown message, no marker yet");
 
     let search = |store: &TestAccount| {
-        store
+        let mut search = store
             .app
             .scoped_rooms()
             .search_messages(store.device(), room_id, channel_id, "kept", None, 10)
-            .expect("search")
+            .expect("search");
+        for message in &mut search.results {
+            message.received_at_ms = None;
+        }
+        search
     };
     let search_a = search(&store_a);
     let search_b = search(&store_b);

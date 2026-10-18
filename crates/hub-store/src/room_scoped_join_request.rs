@@ -138,11 +138,26 @@ impl Store {
         room_id: RoomId,
         request: &SignedRoomJoinLinkRequest,
     ) -> Result<RoomScopedJoinRequestPut, RoomScopedJoinRequestError> {
+        self.put_signed_room_scoped_join_request_since(room_id, request, None)
+    }
+
+    /// #35: [`Self::put_signed_room_scoped_join_request`] for a requester
+    /// that asks again about the request it first signed at
+    /// `pending_since_ms`: a held denial covering that first request refuses
+    /// this one too, so asking again never undoes a denial.
+    pub fn put_signed_room_scoped_join_request_since(
+        &self,
+        room_id: RoomId,
+        request: &SignedRoomJoinLinkRequest,
+        pending_since_ms: Option<u64>,
+    ) -> Result<RoomScopedJoinRequestPut, RoomScopedJoinRequestError> {
         let value = encode_signed_value(room_id, request)?;
         let requester_account_id = request.statement.requester_account_id;
         let key = encode_key(room_id, requester_account_id);
         let link = Some(request.statement.link_operation_id);
-        let incoming = request.statement.requested_at_ms;
+        let incoming = pending_since_ms.map_or(request.statement.requested_at_ms, |since| {
+            since.min(request.statement.requested_at_ms)
+        });
         self.write_join_request(room_id, &key, RowValue::Request(&value), |stored| {
             !matches!(
                 decode_row(requester_account_id, stored),
@@ -982,6 +997,35 @@ mod tests {
         assert_eq!(
             store.room_scoped_join_request(room_id, account_id).unwrap(),
             None
+        );
+    }
+
+    /// #35: a requester asking again about its first request, signed at
+    /// 2,000 and denied, is refused however late it signs the new one;
+    /// without the first time, a later request is taken (LOW-6).
+    #[test]
+    fn asking_again_about_a_denied_request_stays_denied() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let (room_id, account_id) = scope();
+        let link = Some(RoomOperationId::from_bytes([7; 32]));
+        let first = signed(room_id, account_id, 2_000, "Ada");
+        store
+            .put_signed_room_scoped_join_request(room_id, &first)
+            .unwrap();
+        store
+            .deny_room_scoped_join_request(room_id, account_id, link, 2_000)
+            .unwrap();
+        let again = signed(room_id, account_id, 9_000, "Ada");
+        assert!(matches!(
+            store.put_signed_room_scoped_join_request_since(room_id, &again, Some(2_000)),
+            Err(RoomScopedJoinRequestError::Denied)
+        ));
+        assert!(store.room_scoped_join_requests(room_id).unwrap().is_empty());
+        assert!(
+            store
+                .put_signed_room_scoped_join_request_since(room_id, &again, None)
+                .is_ok()
         );
     }
 

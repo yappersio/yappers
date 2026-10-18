@@ -336,12 +336,46 @@ impl<'app> DeviceManagementUseCases<'app> {
         root: RootVaultSession,
         prepared: PreparedDeviceRevoke,
     ) -> Result<DeviceRevokeReport, DeviceManagementError> {
+        let result = self.commit_revoke_with(&root, prepared);
+        root.lock();
+        result
+    }
+
+    /// Revokes each of `targets` in turn under the one open `root`, which is locked after the
+    /// last: the restore step's "remove selected". Stops at the first failure; the reports of
+    /// the revokes before it stand.
+    pub fn revoke_many(
+        &self,
+        root: RootVaultSession,
+        targets: &[(DeviceId, u32)],
+    ) -> (Vec<DeviceRevokeReport>, Option<DeviceManagementError>) {
+        let mut reports = Vec::with_capacity(targets.len());
+        let mut failure = None;
+        for (device_id, generation) in targets {
+            match self
+                .prepare_revoke(*device_id, *generation)
+                .and_then(|prepared| self.commit_revoke_with(&root, prepared))
+            {
+                Ok(report) => reports.push(report),
+                Err(error) => {
+                    failure = Some(error);
+                    break;
+                }
+            }
+        }
+        root.lock();
+        (reports, failure)
+    }
+
+    fn commit_revoke_with(
+        &self,
+        root: &RootVaultSession,
+        prepared: PreparedDeviceRevoke,
+    ) -> Result<DeviceRevokeReport, DeviceManagementError> {
         if root.root().account_id() != prepared.account_id {
-            root.lock();
             return Err(DeviceManagementError::WrongRootAccount);
         }
         if root.unlocked_elapsed() >= ROOT_REVOKE_SESSION_TTL {
-            root.lock();
             return Err(DeviceManagementError::RootSessionExpired);
         }
         let reduction =
@@ -366,7 +400,6 @@ impl<'app> DeviceManagementUseCases<'app> {
             parents,
             logical_height,
         )?;
-        root.lock();
 
         let mut candidate = prepared.governance.operations().to_vec();
         candidate.push(operation.clone());

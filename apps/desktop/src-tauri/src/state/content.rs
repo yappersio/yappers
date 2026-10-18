@@ -244,7 +244,14 @@ impl DesktopState {
                 LocalDiagnosticProtocol::ContentProvider,
                 50,
             )
-            .map_err(|_| DesktopStateError::ActivityProjection)
+            .map_err(|error| {
+                tracing::warn!(
+                    operation = "recent_content_provider_activity",
+                    cause = %error,
+                    "activity query failed"
+                );
+                DesktopStateError::ActivityProjection
+            })
             .map(|records| {
                 records
                     .into_iter()

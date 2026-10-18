@@ -122,7 +122,9 @@ async fn exact_collection_preserves_every_other_blob_and_active_lease() {
     tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     assert!(!collection.is_finished());
     drop(lease);
-    tokio::time::timeout(std::time::Duration::from_secs(2), collection)
+    // The GC loop runs on iroh-blobs' own runtime and real clock, a poll a second: a collection
+    // ends within about two polls, so these waits allow five seconds.
+    tokio::time::timeout(std::time::Duration::from_secs(5), collection)
         .await
         .unwrap()
         .unwrap()
@@ -162,7 +164,7 @@ async fn exact_collection_preserves_every_other_blob_and_active_lease() {
     assert!(cancelled_collection.await.unwrap_err().is_cancelled());
     assert_eq!(
         tokio::time::timeout(
-            std::time::Duration::from_secs(2),
+            std::time::Duration::from_secs(5),
             store.ciphertext_status(cancelled.hash)
         )
         .await
@@ -534,7 +536,7 @@ async fn verified_reader_blocks_collection_until_drop() {
     assert!(!collection.is_finished());
     drop(reader);
 
-    tokio::time::timeout(std::time::Duration::from_secs(2), collection)
+    tokio::time::timeout(std::time::Duration::from_secs(5), collection)
         .await
         .unwrap()
         .unwrap()
@@ -579,7 +581,7 @@ async fn exact_pin_collection_blocks_repin_until_completion_guard_drops() {
     assert!(!repin.is_finished());
     drop(completion);
 
-    let second = tokio::time::timeout(std::time::Duration::from_secs(2), repin)
+    let second = tokio::time::timeout(std::time::Duration::from_secs(5), repin)
         .await
         .unwrap()
         .unwrap()

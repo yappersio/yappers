@@ -50,6 +50,9 @@ pub(crate) enum InvalidationScope {
     SpacePresence {
         space_id: String,
     },
+    /// #37: whether this device's clock is off enough to tell its user changed
+    /// (`message_clock_notice`).
+    MessageClock,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -389,6 +392,7 @@ fn is_query_scope(scope: &InvalidationScope) -> bool {
             | InvalidationScope::Space { .. }
             | InvalidationScope::SpaceChannel { .. }
             | InvalidationScope::SpacePresence { .. }
+            | InvalidationScope::MessageClock
     )
 }
 
@@ -429,6 +433,7 @@ fn map_scope(scope: StateInvalidationScope) -> Option<InvalidationScope> {
         StateInvalidationScope::SpacePresence { room_id } => InvalidationScope::SpacePresence {
             space_id: encode_id(room_id.as_bytes()),
         },
+        StateInvalidationScope::MessageClock => InvalidationScope::MessageClock,
     })
 }
 

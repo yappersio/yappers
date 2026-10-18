@@ -479,8 +479,13 @@ async fn handle_bootstrap_reconnect<S: PairingBootstrapService>(
         limits.frame_write_timeout,
     )
     .await?;
-    // The source closes its request only after it durably accepts activation.
-    stream.require_request_end(FINISH_TIMEOUT).await?;
+    // The source closes its request only after it durably accepts activation, which validates
+    // the account's whole governance: as long as its read of this confirmation may take, not
+    // a bare close's bound. Cut short, this attempt would end "failed after install" with the
+    // source's acceptance still coming, and no install event would ever finish it.
+    stream
+        .require_request_end(bootstrap_confirmation_read_timeout())
+        .await?;
     stream.finish_response(FINISH_TIMEOUT).await?;
     pending.acknowledge();
     Ok(())

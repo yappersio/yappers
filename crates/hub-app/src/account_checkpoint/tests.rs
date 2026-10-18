@@ -1871,3 +1871,53 @@ fn a_device_trailing_a_siblings_rotations_rotates_and_stays_bounded() {
         "a superseded own row is pruned"
     );
 }
+
+/// #34: a declaration carries this device's label and time and is written again only a day
+/// later or after a label change. A sibling's newest declaration is what the account's other
+/// devices know of it: unused after 14 silent days, inactive after 30; this device never is.
+#[test]
+fn declarations_carry_labels_refresh_daily_and_age_a_silent_sibling() {
+    let fixture = Fixture::new("own-devices");
+    let mut sibling = fixture.authorize_sibling();
+    let unlocked = fixture.unlock();
+    let device = unlocked.signing_device();
+    let app = fixture.app();
+    app.set_local_device_label("CANER-PC", "windows");
+    let checkpoints = app.account_checkpoints();
+    assert!(checkpoints.declare_support(device, NOW).unwrap().is_some());
+    assert_eq!(checkpoints.declare_support(device, NOW + 1).unwrap(), None);
+    let own = (device.device_id(), device.generation());
+    let declared = fixture.prepared().base.device_features()[&own].clone();
+    assert_eq!(declared.label.unwrap().name.as_str(), "CANER-PC");
+    assert_eq!(declared.created_at_ms, NOW);
+    let day = crate::own_devices::DECLARATION_REFRESH_MS;
+    assert!(
+        checkpoints
+            .declare_support(device, NOW + day)
+            .unwrap()
+            .is_some()
+    );
+    app.set_local_device_label("CANER-LAPTOP", "windows");
+    assert!(
+        checkpoints
+            .declare_support(device, NOW + day + 1)
+            .unwrap()
+            .is_some()
+    );
+
+    fixture.declare_sibling(&mut sibling);
+    let key = (sibling.key.device_id(), sibling.key.generation());
+    let at = |days: u64| NOW + days * day;
+    let review = app.own_device_review(at(13)).unwrap();
+    let seen = review
+        .iter()
+        .find(|seen| (seen.device_id, seen.device_generation) == key)
+        .unwrap();
+    assert_eq!(seen.last_seen_ms, Some(NOW));
+    assert!(!seen.unused && !seen.inactive);
+    let active = crate::DeviceAuthorityStatus::Active;
+    assert!(app.own_device_seen(key, active, at(14)).unwrap().unused);
+    assert!(!app.own_device_inactive(fixture.account_id, key, at(29)));
+    assert!(app.own_device_inactive(fixture.account_id, key, at(30)));
+    assert!(!app.own_device_inactive(fixture.account_id, own, at(60)));
+}

@@ -510,7 +510,11 @@ async fn ask_for_bootstrap(recovery: Option<PendingPairingRecovery>) -> PendingP
                 );
                 return recovery;
             }
-            _ if recovery.bootstrap_installed() => return recovery,
+            // A failed ask while the approver's own delivery installed the bootstrap is not a
+            // recovery: that delivery's install event finishes the session through its own
+            // catch-up, and the recovery's acknowledgement would dial an approver that serves
+            // no pairing any more. A bootstrap only this ask installed is acknowledged by the
+            // next ask.
             Ok(Err(error)) => tracing::debug!(%error, "pairing: bootstrap recovery ask failed"),
             Err(_) => tracing::debug!("pairing: bootstrap recovery ask timed out"),
         }

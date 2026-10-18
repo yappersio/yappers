@@ -55,6 +55,7 @@ pub mod manifest_authority_closure;
 pub mod manifest_refresh;
 pub mod media_admission;
 pub mod message;
+pub mod message_clock;
 pub mod packet;
 pub mod pairing;
 pub mod pairing_bootstrap;

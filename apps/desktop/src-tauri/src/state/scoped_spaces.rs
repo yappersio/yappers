@@ -400,6 +400,8 @@ pub(super) struct ScopedMessageDto {
     author_account_id: String,
     author_device_id: String,
     created_at_ms: u64,
+    /// #37: when this device first stored it ("Received" in message info).
+    received_at_ms: Option<u64>,
     edited: bool,
     content: ScopedMessageContentDto,
     delivery: Option<ScopedMessageDeliveryDto>,
@@ -605,6 +607,7 @@ pub(super) fn scoped_message_dto(view: ScopedMessageView) -> ScopedMessageDto {
         author_account_id: encode_id(view.author_account_id.as_bytes()),
         author_device_id: encode_id(view.author_device_id.as_bytes()),
         created_at_ms: view.created_at_ms,
+        received_at_ms: view.received_at_ms,
         edited: view.edited,
         content: scoped_message_content_dto(view.content),
         delivery: view.delivery.map(scoped_message_delivery_dto),
@@ -2435,6 +2438,7 @@ mod tests {
                 "newcomer",
                 "pinned",
                 "reactions",
+                "receivedAtMs",
                 "replyTo",
                 "review",
             ]
@@ -2718,6 +2722,7 @@ mod tests {
                 author_account_id: AccountId::from_bytes([3; 32]),
                 author_device_id: DeviceId::from_bytes([4; 32]),
                 created_at_ms: 0,
+                received_at_ms: None,
                 content: ScopedMessageContent::Available {
                     text: Some("hi".to_owned()),
                     attachments: Vec::new(),
@@ -2761,6 +2766,7 @@ mod tests {
             author_account_id: AccountId::from_bytes([3; 32]),
             author_device_id: DeviceId::from_bytes([4; 32]),
             created_at_ms: 0,
+            received_at_ms: None,
             content: ScopedMessageContent::Deleted,
             edited: false,
             delivery: None,
@@ -2793,6 +2799,7 @@ mod tests {
                 "newcomer",
                 "pinned",
                 "reactions",
+                "receivedAtMs",
                 "replyTo",
                 "review",
             ]
@@ -2811,6 +2818,7 @@ mod tests {
             author_account_id: AccountId::from_bytes([3; 32]),
             author_device_id: DeviceId::from_bytes([4; 32]),
             created_at_ms: 0,
+            received_at_ms: None,
             content: ScopedMessageContent::Available {
                 text: Some("more *** now".to_owned()),
                 attachments: Vec::new(),
@@ -2855,6 +2863,7 @@ mod tests {
             author_account_id: AccountId::from_bytes([3; 32]),
             author_device_id: DeviceId::from_bytes([4; 32]),
             created_at_ms: 0,
+            received_at_ms: None,
             content: ScopedMessageContent::Available {
                 text: Some("coming".to_owned()),
                 attachments: Vec::new(),

@@ -43,8 +43,8 @@ pub use checkpoint::{
     AccountSourceReductions, AppliedAccountCheckpoint, SourceSelectorKey, reduce_account_sources,
 };
 pub use domain::{
-    CausalDomainNode, DecodedDomainBody, DecodedDomainOperation, DocumentCatalog,
-    DocumentCatalogError, DomainDecodeResult, DomainOperationRejectionReason,
+    CausalDomainNode, DecodedDomainBody, DecodedDomainOperation, DeviceFeatureProjection,
+    DocumentCatalog, DocumentCatalogError, DomainDecodeResult, DomainOperationRejectionReason,
     MAX_DOCUMENT_DESCRIPTORS, RejectedDomainOperation, decode_domain_operations,
 };
 pub use error::{

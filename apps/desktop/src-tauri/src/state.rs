@@ -128,7 +128,7 @@ pub use composer_attachments::AttachmentSelectionBase;
 mod connected_peers;
 mod device;
 pub use connected_peers::ConnectedPeersResponse;
-pub use device::DeviceRevokeResponse;
+pub use device::{DeviceRevokeResponse, DevicesRemoveResponse};
 mod device_book;
 pub(crate) use device_book::{DeviceBook, DeviceDetails};
 use dm_calls::DesktopDmCalls;
@@ -142,7 +142,9 @@ pub(crate) mod account_state_export;
 pub(crate) mod account_state_import;
 mod backup_production;
 pub(crate) mod restore_backup_selection;
+mod restore_devices;
 pub(crate) use backup_production::PRODUCTION_INTERVAL as BACKUP_PRODUCTION_INTERVAL;
+pub use restore_devices::{OwnDeviceResponse, RestoreBackupSearchResponse};
 mod device_unlock;
 mod dm_attachments;
 mod dm_fetch_cancellation;
@@ -180,7 +182,7 @@ mod scoped_moderation;
 mod scoped_moderation_log;
 pub use scoped_moderation_log::ScopedModerationLogResponse;
 mod scoped_presence_scale;
-pub use scoped_presence_scale::ScopedSpaceMembersPageResponse;
+pub use scoped_presence_scale::{ScopedSpaceMemberSearchResponse, ScopedSpaceMembersPageResponse};
 mod scoped_roles;
 mod scoped_space_settings;
 mod scoped_spaces;
@@ -213,8 +215,9 @@ pub use scoped_space_settings::{
     ScopedApproveJoinRequestResponse, ScopedCreateCategoryResponse, ScopedDenyJoinRequestResponse,
     ScopedFetchSpaceAvatarResponse, ScopedHistoryPolicyResponse, ScopedJoinGuardResponse,
     ScopedJoinLinkResponse, ScopedJoinLinksResponse, ScopedJoinPolicyResponse,
-    ScopedMessageSearchResponse, ScopedOperationResponse, ScopedPendingJoinRequestsResponse,
-    ScopedRedeemJoinLinkResponse, ScopedSpaceAvatarImageResponse,
+    ScopedJoinRequestCountsResponse, ScopedMessageSearchResponse, ScopedOperationResponse,
+    ScopedPendingJoinRequestsResponse, ScopedPendingJoinsResponse, ScopedRedeemJoinLinkResponse,
+    ScopedSpaceAvatarImageResponse,
 };
 pub(crate) use scoped_spaces::ScopedErrorKind;
 pub use scoped_spaces::{
@@ -1346,7 +1349,14 @@ impl DesktopState {
                 hub_app::LocalDiagnosticProtocol::DeviceSync,
                 8,
             )
-            .map_err(|_| DesktopStateError::ActivityProjection)
+            .map_err(|error| {
+                tracing::warn!(
+                    operation = "device_sync_diagnostics",
+                    cause = %error,
+                    "activity query failed"
+                );
+                DesktopStateError::ActivityProjection
+            })
     }
 
     pub async fn friend_packet_rejection_diagnostics(
@@ -1359,7 +1369,14 @@ impl DesktopState {
         self.app
             .activity()
             .recent_friend_packet_rejections(identity.account_id(), 8)
-            .map_err(|_| DesktopStateError::ActivityProjection)
+            .map_err(|error| {
+                tracing::warn!(
+                    operation = "friend_packet_rejection_diagnostics",
+                    cause = %error,
+                    "activity query failed"
+                );
+                DesktopStateError::ActivityProjection
+            })
     }
     #[cfg(test)]
     pub fn open(data_dir: Option<&Path>) -> Result<Self, DesktopOpenError> {
@@ -1501,6 +1518,9 @@ impl DesktopState {
                 )
             }),
         );
+        if let (Some(name), platform) = device_book::local_label() {
+            app.set_local_device_label(&name, platform);
+        }
         let app_lock = DesktopAppLock::open(&app);
         let screen_share = Arc::new(DesktopScreenShare::open(app.store().data_dir()));
         app.screen_share()
@@ -2026,6 +2046,12 @@ impl DesktopState {
     #[must_use]
     pub fn revision(&self) -> u64 {
         self.revision.load(Ordering::Acquire)
+    }
+
+    /// #37: `HubApp::message_clock_notice`.
+    #[must_use]
+    pub fn message_clock_notice(&self) -> Option<i64> {
+        self.app.message_clock_notice()
     }
 
     #[must_use]
@@ -3732,6 +3758,7 @@ impl DesktopState {
                     hub_app::AccountRestoreReason::InvalidHistory => "invalid_history",
                     hub_app::AccountRestoreReason::DiscoveryUnavailable => "discovery_unavailable",
                     hub_app::AccountRestoreReason::ActivationFailed => "activation_failed",
+                    hub_app::AccountRestoreReason::DeviceLimit => "device_limit",
                 }),
                 // A persisted deadline cannot establish a live native retry owner.
                 retrying: status.retrying && self.restore_status_is_owned(&status),

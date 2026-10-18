@@ -68,6 +68,7 @@ mod dm_attachments;
 mod dm_call;
 mod dm_history;
 mod dm_typing;
+mod own_devices;
 pub use dm_typing::{DmTypingError, DmTypingEvent, DmTypingSendOutcome, DmTypingSender};
 mod dm_pin_reconciliation;
 mod friend_code_resolution;
@@ -79,6 +80,7 @@ mod friend_private_decision;
 mod friend_request_outbound;
 mod friend_request_policy;
 mod friend_request_preview;
+mod friend_resync;
 mod friends;
 mod hub_card_bootstrap_import;
 mod inbox_processing_runtime;
@@ -92,6 +94,8 @@ mod mailbox_poll_runtime;
 mod manifest_authority;
 mod manifest_refresh;
 mod manifest_refresh_runtime;
+mod message_clock;
+pub use message_clock::MessageClock;
 mod message_history;
 mod network_route_changes;
 mod pairing_activation;
@@ -204,7 +208,7 @@ pub use account_protocol_server::{AccountProtocolServer, AccountProtocolServerEr
 pub use account_recovery::AccountRecoveryError;
 pub use account_restore::{
     AccountRestoreError, AccountRestoreLocalHandoff, AccountRestoreOutcome, AccountRestorePhase,
-    AccountRestoreReason, AccountRestoreRuntime, AccountRestoreStatus,
+    AccountRestoreReason, AccountRestoreRuntime, AccountRestoreStatus, RestoreBackupSearchStatus,
 };
 pub use account_scoped_sessions::AccountScopedSessions;
 pub use account_short_codes::{AccountShortCodeClient, AccountShortCodeError, MemberFriendInvite};
@@ -386,6 +390,7 @@ pub use message_history::{
     DirectMessageDraft, DirectMessageSharedContentPage, DirectMessageSharedEntry,
     DirectMessageSharedItem, MessageHistoryError, MessageHistoryUseCases,
 };
+pub use own_devices::{INACTIVE_AFTER_MS, OwnDeviceReview, UNUSED_AFTER_MS};
 pub use pairing_admission::{PairingApproverAdmissionError, VerifiedPairingApproverProof};
 pub use pairing_approval::{
     AuthorizedPairingDevice, PairingApprovalError, PairingApprovalUseCases, PairingBootstrapReport,
@@ -491,17 +496,18 @@ pub use scoped_room::{
     ScopedMessageReply, ScopedMessageSearchCursor, ScopedMessageSearchError,
     ScopedMessageSearchPage, ScopedMessageSent, ScopedMessageView, ScopedModerationLogCursor,
     ScopedModerationLogPage, ScopedModerationLogRow, ScopedNewcomerRestriction,
-    ScopedOutgoingAttachment, ScopedPeerLink, ScopedProjectionError, ScopedPrunePreview,
-    ScopedPurgePreview, ScopedPurgeWindow, ScopedReactionSummary, ScopedReadMarkerError,
-    ScopedReplyState, ScopedRequestSent, ScopedRoleLook, ScopedRoleSummary, ScopedRoomError,
-    ScopedRoomUseCases, ScopedSendPace, ScopedSendPacing, ScopedSendWait, ScopedSessionError,
-    ScopedSessionVisibility, ScopedSpaceAvatarImage, ScopedSpaceAvatarSummary, ScopedSpaceBan,
-    ScopedSpaceCreated, ScopedSpaceDashboard, ScopedSpaceMember, ScopedSpaceMemberPage,
-    ScopedSpaceModeration, ScopedSpaceSummary, ScopedStagedAttachments, ScopedSyncError,
-    ScopedSyncHandle, ScopedSyncingSpace, ScopedSyncingState, ScopedTypingChange,
-    ScopedVoiceLinkRetry, ScopedVoiceLinkState, ScopedVoiceLinkStatus, ScopedVoiceMediaError,
-    ScopedVoiceParticipant, establish_and_join_scoped_session, scoped_attachment_caption,
-    scoped_session_accept, scoped_session_initiate, spawn_scoped_sync,
+    ScopedOutgoingAttachment, ScopedPeerLink, ScopedPendingJoin, ScopedProjectionError,
+    ScopedPrunePreview, ScopedPurgePreview, ScopedPurgeWindow, ScopedReactionSummary,
+    ScopedReadMarkerError, ScopedReplyState, ScopedRequestSent, ScopedRoleLook, ScopedRoleSummary,
+    ScopedRoomError, ScopedRoomUseCases, ScopedSendPace, ScopedSendPacing, ScopedSendWait,
+    ScopedSessionError, ScopedSessionVisibility, ScopedSpaceAvatarImage, ScopedSpaceAvatarSummary,
+    ScopedSpaceBan, ScopedSpaceCreated, ScopedSpaceDashboard, ScopedSpaceMember,
+    ScopedSpaceMemberPage, ScopedSpaceMemberSearchPage, ScopedSpaceModeration, ScopedSpaceSummary,
+    ScopedStagedAttachments, ScopedSyncError, ScopedSyncHandle, ScopedSyncingSpace,
+    ScopedSyncingState, ScopedTypingChange, ScopedVoiceLinkRetry, ScopedVoiceLinkState,
+    ScopedVoiceLinkStatus, ScopedVoiceMediaError, ScopedVoiceParticipant,
+    establish_and_join_scoped_session, scoped_attachment_caption, scoped_session_accept,
+    scoped_session_initiate, spawn_scoped_sync,
 };
 pub use scoped_room::{
     MAX_SCOPED_HELD_MESSAGES, SCOPED_WORD_FILTER_DEFAULT_HOLD_DAYS, ScopedHeldMessage,
@@ -606,6 +612,10 @@ pub struct HubApp {
         Arc<relationship_publication_runtime::RelationshipPublicationWakeRegistry>,
     relationship_publication_settlement:
         relationship_publication_settlement::RelationshipPublicationSettlement,
+    /// Test round #32/#43: the relationship documents account sync skips, and when it retries.
+    relationship_sync_failures: account_sync::RelationshipSyncFailures,
+    /// Test round #32: answering an accepted friend's new request ([`friend_resync`]).
+    friend_resync: friend_resync::FriendResyncState,
     /// LOW-5 (TH-32): each inbound protocol's work permits.
     responder_work: responder_work::ResponderWork,
     delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry,
@@ -613,6 +623,8 @@ pub struct HubApp {
     action_slots: Arc<action_limits::ActionSlots>,
     account_restore: account_restore::AccountRestoreState,
     friend_recovery_hints: account_restore::friends::FriendRecoveryHints,
+    /// #34: this account's devices' declared labels and last-run times ([`own_devices`]).
+    own_devices: own_devices::OwnDevicesState,
     /// A-12: the friend packet connections every delivery attempt reuses, one
     /// per peer device while a conversation is active; the network that stops
     /// their endpoint closes them (`AccountProtocolServer::shutdown`).
@@ -690,6 +702,8 @@ pub struct HubApp {
     /// R-STORE-3: the store checks that run after the open, on their own
     /// thread; stopped and joined when the app is dropped.
     store_audits: store_audits::DeferredStoreAudits,
+    /// #37: this device's clock against our servers', for message stamps.
+    message_clock: message_clock::MessageClock,
     /// Test-only: how many rebuilds [`Self::current_account_view`] ran.
     #[cfg(test)]
     account_view_refresh_count: std::sync::atomic::AtomicU64,
@@ -780,12 +794,15 @@ impl HubApp {
                 relationship_publication_runtime::RelationshipPublicationWakeRegistry::default(),
             ),
             relationship_publication_settlement: Default::default(),
+            relationship_sync_failures: Default::default(),
+            friend_resync: Default::default(),
             responder_work: Default::default(),
             delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry::new(),
             network_route_changes: network_route_changes::NetworkRouteChanges::default(),
             action_slots: Arc::new(action_limits::ActionSlots::default()),
             account_restore: account_restore::AccountRestoreState::default(),
             friend_recovery_hints: account_restore::friends::FriendRecoveryHints::default(),
+            own_devices: own_devices::OwnDevicesState::default(),
             friend_packet_connections: hub_net::ConnectionPool::default(),
             dm_typing: Arc::new(dm_typing::DmTypingRegistry::default()),
             content_lifecycle: content_lifecycle::ContentLifecycle::new(),
@@ -819,6 +836,7 @@ impl HubApp {
             short_codes: short_codes::ShortCodeState::default(),
             app_password: app_password::AppPasswordState::default(),
             store_audits: store_audits::DeferredStoreAudits::default(),
+            message_clock: message_clock::MessageClock::default(),
             #[cfg(test)]
             account_view_refresh_count: std::sync::atomic::AtomicU64::new(0),
             #[cfg(test)]
@@ -1500,6 +1518,20 @@ impl HubApp {
     #[must_use]
     pub fn store(&self) -> &Store {
         &self.store
+    }
+
+    /// #37: this device's clock against our servers' (`message_clock`).
+    #[must_use]
+    pub fn message_clock(&self) -> &MessageClock {
+        &self.message_clock
+    }
+
+    /// #37: how far off this device's clock is, when that is worth telling its user; a
+    /// [`StateInvalidationScope::MessageClock`] tells when it changed.
+    #[must_use]
+    pub fn message_clock_notice(&self) -> Option<i64> {
+        self.message_clock
+            .notice_offset_ms(hub_core::time::unix_now_ms_saturating())
     }
 }
 

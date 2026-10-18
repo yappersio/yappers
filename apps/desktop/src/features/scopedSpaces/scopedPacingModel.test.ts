@@ -8,7 +8,13 @@ import {
   waitParts,
 } from "./scopedPacingModel";
 
-const PACING = { slowModeSeconds: 0, newMemberWaitMinutes: 0, exempt: false, wait: null };
+const PACING = {
+  slowModeSeconds: 0,
+  newMemberWaitMinutes: 0,
+  exempt: false,
+  wait: null,
+  newcomerUntilMs: null,
+};
 
 describe("composerWait", () => {
   it("waits out the rate limit once five messages went within five seconds", () => {

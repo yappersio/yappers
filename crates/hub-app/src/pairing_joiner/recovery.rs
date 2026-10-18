@@ -196,15 +196,6 @@ impl PendingPairingRecovery {
         self.activation_acknowledged = true;
     }
 
-    /// Whether a bootstrap for this attempt's account is installed, by either path.
-    pub(super) fn bootstrap_installed(&self) -> bool {
-        self.app
-            .store()
-            .pairing_bootstraps()
-            .get(self.account_id)
-            .is_ok_and(|bootstrap| bootstrap.is_some())
-    }
-
     pub async fn complete_until<C, F>(
         self,
         cancel: C,

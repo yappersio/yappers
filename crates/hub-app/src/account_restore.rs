@@ -6,10 +6,12 @@ use hub_crypto::{
     DeviceVaultSession, RootVaultSession, VaultPassword, VaultProtectorKind, VaultRecordKind,
 };
 use hub_store::VaultKey;
+pub(crate) mod backup_search;
 pub(crate) mod friends;
 mod root_reconcile;
 mod runtime;
 pub(crate) mod service;
+pub use backup_search::RestoreBackupSearchStatus;
 pub use runtime::{AccountRestoreError, AccountRestoreLocalHandoff, AccountRestoreRuntime};
 use std::sync::{
     Arc, Mutex, PoisonError,
@@ -88,6 +90,8 @@ pub(crate) struct AccountRestoreState {
     pub(crate) cancel: Mutex<Option<tokio_util::sync::CancellationToken>>,
     pub(crate) transient: Mutex<Option<(u64, AccountRestoreStatus)>>,
     service: Mutex<Option<AccountRestoreServiceOwner>>,
+    /// #32: the trusted-friend backup search after Ready.
+    pub(crate) search: backup_search::SearchState,
 }
 
 impl AccountRestoreState {
@@ -380,6 +384,8 @@ pub enum AccountRestoreReason {
     InvalidHistory,
     DiscoveryUnavailable,
     ActivationFailed,
+    /// The account already has the most active devices: remove one from another device first.
+    DeviceLimit,
 }
 
 /// Safe native projection of the durable restore journal and its owned retry attempt.
@@ -456,6 +462,7 @@ impl From<hub_store::AccountRestoreJournalStatus> for AccountRestoreStatus {
                 Reason::InvalidHistory => AccountRestoreReason::InvalidHistory,
                 Reason::DiscoveryUnavailable => AccountRestoreReason::DiscoveryUnavailable,
                 Reason::ActivationFailed => AccountRestoreReason::ActivationFailed,
+                Reason::DeviceLimit => AccountRestoreReason::DeviceLimit,
             }),
             retry_at_ms: status.retry_at_ms,
             retrying: status.retrying,

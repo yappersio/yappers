@@ -76,7 +76,9 @@ export function ContextCard({ network, voiceLinks, devices }: ContextCardProps) 
       </section>
     );
   }
-  const others = devices.filter((device) => !device.local);
+  // #34: a removed device is listed apart on the Devices page, never counted here.
+  const current = devices.filter((device) => device.state !== "revoked");
+  const others = current.filter((device) => !device.local);
   const peers: MeshPeer[] = others.map((device) => ({
     id: device.id,
     path: device.state === "active" ? "direct" : "faint",
@@ -114,7 +116,7 @@ export function ContextCard({ network, voiceLinks, devices }: ContextCardProps) 
           {state}
         </h3>
         <Line icon={<Laptop size={12} aria-hidden="true" />}>
-          {others.length === 0 ? text.thisDevice : text.devices(devices.length)}
+          {others.length === 0 ? text.thisDevice : text.devices(current.length)}
         </Line>
         {mailbox !== null && (
           <Line

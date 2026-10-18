@@ -32,6 +32,8 @@ pub enum AccountRestoreJournalReason {
     InvalidHistory,
     DiscoveryUnavailable,
     ActivationFailed,
+    /// The account already has the most active devices; the restore installs nothing.
+    DeviceLimit,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountRestoreJournalStatus {

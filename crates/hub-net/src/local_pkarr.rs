@@ -16,6 +16,10 @@
 use std::{
     collections::HashMap,
     net::{Ipv4Addr, SocketAddr},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -47,22 +51,79 @@ pub struct LocalPkarrRelay {
     url: Url,
     records: watch::Receiver<Records>,
     server: JoinHandle<()>,
+    limit: Option<Arc<WriteLimit>>,
+}
+
+/// iroh-dns-server's limit on writes from one address -- two at once, then one every four
+/// seconds -- with a count of the writes it refused ([`LocalPkarrRelay::start_limited`]).
+#[derive(Debug)]
+struct WriteLimit {
+    next: Mutex<tokio::time::Instant>,
+    refused: AtomicUsize,
+}
+
+impl WriteLimit {
+    const REFILL: Duration = Duration::from_secs(4);
+
+    fn take(&self) -> bool {
+        let now = tokio::time::Instant::now();
+        let mut next = self.next.lock().unwrap();
+        let due = (*next).max(now);
+        if due > now + Self::REFILL {
+            self.refused.fetch_add(1, Ordering::Relaxed);
+            return false;
+        }
+        *next = due + Self::REFILL;
+        true
+    }
 }
 
 impl LocalPkarrRelay {
     /// Starts a relay on a free loopback port.
     pub async fn start() -> std::io::Result<Self> {
+        Self::start_with(None).await
+    }
+
+    /// [`Self::start`] holding writes to iroh-dns-server's limit on one address, answering
+    /// "429 Too Many Requests" past it.
+    pub async fn start_limited() -> std::io::Result<Self> {
+        Self::start_with(Some(Arc::new(WriteLimit {
+            next: Mutex::new(tokio::time::Instant::now()),
+            refused: AtomicUsize::new(0),
+        })))
+        .await
+    }
+
+    /// How many writes the limit refused.
+    #[must_use]
+    pub fn refusals(&self) -> usize {
+        self.limit
+            .as_ref()
+            .map_or(0, |limit| limit.refused.load(Ordering::Relaxed))
+    }
+
+    /// Another writer behind the address spends the whole burst.
+    pub fn spend_burst(&self) {
+        if let Some(limit) = &self.limit {
+            *limit.next.lock().unwrap() = tokio::time::Instant::now() + 2 * WriteLimit::REFILL;
+        }
+    }
+
+    async fn start_with(limit: Option<Arc<WriteLimit>>) -> std::io::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let address: SocketAddr = listener.local_addr()?;
         let url = format!("http://{address}/pkarr")
             .parse()
             .map_err(std::io::Error::other)?;
         let (sender, records) = watch::channel(Records::new());
+        let writes = limit.clone();
         let server = tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 let sender = sender.clone();
+                let writes = writes.clone();
                 tokio::spawn(async move {
-                    let _ = tokio::time::timeout(REQUEST_TIMEOUT, answer(stream, &sender)).await;
+                    let answered = answer(stream, &sender, writes.as_deref());
+                    let _ = tokio::time::timeout(REQUEST_TIMEOUT, answered).await;
                 });
             }
         });
@@ -70,6 +131,7 @@ impl LocalPkarrRelay {
             url,
             records,
             server,
+            limit,
         })
     }
 
@@ -115,7 +177,11 @@ impl Drop for LocalPkarrRelay {
 }
 
 /// Answers the one request `stream` carries and closes it.
-async fn answer(mut stream: TcpStream, records: &watch::Sender<Records>) -> std::io::Result<()> {
+async fn answer(
+    mut stream: TcpStream,
+    records: &watch::Sender<Records>,
+    limit: Option<&WriteLimit>,
+) -> std::io::Result<()> {
     let mut request = Vec::new();
     let mut buffer = [0_u8; 4096];
     let head_end = loop {
@@ -164,6 +230,9 @@ async fn answer(mut stream: TcpStream, records: &watch::Sender<Records>) -> std:
         return reply(&mut stream, "400 Bad Request", &[]).await;
     };
     match method.as_str() {
+        "PUT" if limit.is_some_and(|limit| !limit.take()) => {
+            reply(&mut stream, "429 Too Many Requests", &[]).await
+        }
         "PUT" => match SignedPacket::from_relay_payload(&key, &body) {
             Ok(packet) => {
                 records.send_if_modified(|records| {

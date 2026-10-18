@@ -123,6 +123,18 @@ impl<S: DeviceCatalogService> DeviceCatalogService for Swappable<S> {
                 .await
         }
     }
+
+    fn contact_profile_cards(
+        &self,
+        request: &CatalogRequest,
+        known: &hub_core::device_catalog::CatalogProfileRevisions,
+    ) -> impl Future<
+        Output = Vec<hub_core::bounded::BoundedBytes<{ hub_core::limits::PROFILE_CARD_BYTES }>>,
+    > + Send {
+        let service = self.current();
+        let (request, known) = (request.clone(), known.clone());
+        async move { service.contact_profile_cards(&request, &known).await }
+    }
 }
 
 impl<S: PeerGovernanceService> PeerGovernanceService for Swappable<S> {

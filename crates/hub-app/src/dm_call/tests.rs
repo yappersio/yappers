@@ -339,7 +339,7 @@ async fn hanging_up_while_ringing_cancels_every_ring_as_a_missed_call() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_unanswered_ring_times_out_after_45_seconds_as_a_missed_call() {
+async fn an_unanswered_ring_times_out_after_30_seconds_as_a_missed_call() {
     let network = Arc::new(MemoryNetwork::default());
     let alice = device(&network, 1, 11);
     let bob = device(&network, 2, 21);
@@ -350,7 +350,7 @@ async fn an_unanswered_ring_times_out_after_45_seconds_as_a_missed_call() {
     view_until(&alice, |view| view.is_some_and(|view| view.peer_ringing)).await;
 
     tokio::time::advance(DM_CALL_RING_TIMEOUT - Duration::from_secs(1)).await;
-    assert!(ringing(alice.app.dm_calls().current()), "44 s in, it rings");
+    assert!(ringing(alice.app.dm_calls().current()), "29 s in, it rings");
     assert!(ringing(bob.app.dm_calls().current()));
 
     tokio::time::advance(Duration::from_secs(1)).await;
@@ -364,8 +364,12 @@ async fn an_unanswered_ring_times_out_after_45_seconds_as_a_missed_call() {
     view_until(&bob, idle).await;
 }
 
-#[tokio::test]
-async fn an_offline_callee_is_unavailable_at_once_and_never_rings_later() {
+/// #8: a call to an offline callee says "calling" for the whole ring, its
+/// device dialed again on the way, and ends unavailable once the ring ends;
+/// an account with no device at all is unavailable at once.
+#[tokio::test(start_paused = true)]
+async fn an_offline_callee_keeps_the_call_calling_until_the_ring_ends() {
+    assert_eq!(DM_CALL_RING_TIMEOUT, Duration::from_secs(30));
     let network = Arc::new(MemoryNetwork::default());
     let alice = device(&network, 1, 11);
     let bob = device(&network, 2, 21);
@@ -373,6 +377,13 @@ async fn an_offline_callee_is_unavailable_at_once_and_never_rings_later() {
 
     let (alice_media, alice_io) = live_audio_media_channel();
     alice.app.dm_calls().start(account(2), alice_io).unwrap();
+    // The call's task starts its ring.
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    tokio::time::advance(DM_CALL_RING_TIMEOUT - Duration::from_secs(1)).await;
+    assert!(ringing(alice.app.dm_calls().current()), "29 s in, it calls");
+    assert!(alice.records.borrow().is_empty());
+
+    tokio::time::advance(Duration::from_secs(1)).await;
     assert_eq!(
         records_until(&alice, 1).await[0].outcome,
         DmCallOutcome::Unavailable
@@ -382,7 +393,6 @@ async fn an_offline_callee_is_unavailable_at_once_and_never_rings_later() {
     assert!(bob.app.dm_calls().current().is_none());
     assert!(bob.records.borrow().is_empty());
 
-    // An account with no device at all is unavailable the same way.
     let (_media, io) = live_audio_media_channel();
     alice.app.dm_calls().start(account(3), io).unwrap();
     assert_eq!(
@@ -391,10 +401,34 @@ async fn an_offline_callee_is_unavailable_at_once_and_never_rings_later() {
     );
 }
 
+/// #8: a callee device that comes online during the ring is dialed again
+/// and rings.
+#[tokio::test(start_paused = true)]
+async fn a_callee_back_online_during_the_ring_rings() {
+    let network = Arc::new(MemoryNetwork::default());
+    let alice = device(&network, 1, 11);
+    let bob = device(&network, 2, 21);
+    network.go_offline(device_id(21));
+
+    let (_alice_media, alice_io) = live_audio_media_channel();
+    alice.app.dm_calls().start(account(2), alice_io).unwrap();
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    tokio::time::advance(Duration::from_secs(5)).await;
+    assert!(bob.app.dm_calls().current().is_none());
+    network.go_online(device_id(21));
+    view_until(&bob, ringing).await;
+    view_until(&alice, |view| view.is_some_and(|view| view.peer_ringing)).await;
+    alice.app.dm_calls().hang_up();
+    assert_eq!(
+        records_until(&alice, 1).await[0].outcome,
+        DmCallOutcome::Cancelled
+    );
+}
+
 /// D7: a callee device whose build lacks the call protocol refuses the dial
 /// in the handshake. With no device rung, the call is unavailable and says
 /// the callee needs to update, an offline device beside it or not.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_callee_without_the_call_protocol_is_unavailable_and_needs_to_update() {
     let network = Arc::new(MemoryNetwork::default());
     let alice = device(&network, 1, 11);
@@ -412,11 +446,13 @@ async fn a_callee_without_the_call_protocol_is_unavailable_and_needs_to_update()
     assert!(alice_media.is_stopped());
     assert!(bob.app.dm_calls().current().is_none());
 
-    // An offline callee alone stays plainly unavailable.
+    // An offline callee alone stays plainly unavailable, once the ring ends.
     let carol = device(&network, 3, 31);
     network.go_offline(device_id(31));
     let (_media, io) = live_audio_media_channel();
     alice.app.dm_calls().start(account(3), io).unwrap();
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    tokio::time::advance(DM_CALL_RING_TIMEOUT).await;
     let record = records_until(&alice, 2).await[1];
     assert_eq!(record.outcome, DmCallOutcome::Unavailable);
     assert_eq!(record.end_reason, None);

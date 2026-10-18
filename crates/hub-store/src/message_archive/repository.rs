@@ -622,3 +622,38 @@ impl MessageArchiveRepository<'_> {
         Ok((removed, changed))
     }
 }
+
+impl MessageArchiveRepository<'_> {
+    /// #37: the newest stamp the conversation with `peer_account_id` shows at `due_ms` (this
+    /// device's time plus the skew bound): what a new message's stamp follows. One bounded
+    /// reverse read of the timeline's keys.
+    pub fn newest_shown_created_at(
+        &self,
+        account_id: AccountId,
+        peer_account_id: AccountId,
+        due_ms: u64,
+    ) -> Result<Option<u64>, MessageArchiveStoreError> {
+        validate_conversation(account_id, peer_account_id)?;
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let timeline = read
+            .open_table(schema::MESSAGE_ARCHIVE_TIMELINE)
+            .map_err(StoreError::from)?;
+        let (start, _) = timeline_range(account_id, peer_account_id);
+        let due = timeline_key(account_id, peer_account_id, due_ms, u64::MAX);
+        let newest = timeline
+            .range(start.as_slice()..=due.as_slice())
+            .map_err(StoreError::from)?
+            .next_back()
+            .transpose()
+            .map_err(StoreError::from)?;
+        newest
+            .map(|(key, _)| {
+                decode_timeline_key(key.value()).map(|(_, _, created_at_ms, _)| created_at_ms)
+            })
+            .transpose()
+    }
+}

@@ -141,12 +141,13 @@ async fn run_runtime(
         tokio::select! {
             command = command_rx.recv() => match command {
                 Some(RuntimeCommand::Upsert { route, reply }) => {
+                    let changed = routes.get(&route.key()) != Some(route.as_ref());
                     let result = if !routes.contains_key(&route.key())
                         && routes.len() >= MAX_MANIFEST_REFRESH_RETRY_ROUTES
                     {
                         Err(ManifestRefreshRetryRuntimeError::RouteCapacityExceeded)
                     } else {
-                        if routes.get(&route.key()) != Some(route.as_ref()) {
+                        if changed {
                             backoffs.0.remove(&route.account_id);
                         }
                         account_revisions
@@ -160,7 +161,25 @@ async fn run_runtime(
                                 routes.insert(route.key(), *route);
                             })
                     };
+                    // Test round #13/#14: a new or changed route (a contact's new device seen
+                    // in a packet, say) is refreshed now, not at the next interval tick.
+                    let start_now = changed && result.is_ok();
                     let _ = reply.send(result);
+                    if start_now {
+                        interval_pending = true;
+                        spawn_pending_if_idle(
+                            &mut refreshes,
+                            &mut active_accounts,
+                            &app,
+                            &endpoint,
+                            &local_device,
+                            &routes,
+                            &account_revisions,
+                            &backoffs,
+                            &mut cursor,
+                            &mut interval_pending,
+                        );
+                    }
                 }
                 Some(RuntimeCommand::Remove { key, reply }) => {
                     let removed = routes.remove(&key).is_some();

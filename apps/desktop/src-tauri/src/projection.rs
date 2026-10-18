@@ -95,6 +95,10 @@ struct DeviceSnapshot {
     added_at_ms: Option<u64>,
     /// The last time the device was seen active: now, for this device.
     last_active_at_ms: Option<u64>,
+    /// #34: not seen for 14 days or since this restore; the Devices strip names it.
+    unused: bool,
+    /// #34: not seen for 30 days: no longer dialed until it is seen again.
+    inactive: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -129,12 +133,28 @@ pub fn ready_account_snapshot(
         .devices
         .iter()
         .map(|device| {
-            device_book.details(
-                &encode_id(device.device_id.as_bytes()),
+            let device_id = encode_id(device.device_id.as_bytes());
+            let mut details = device_book.details(
+                &device_id,
                 device.device_generation,
                 device.is_local,
                 now_ms,
-            )
+            );
+            if !device.is_local
+                && let Some(seen) = app.own_device_seen(
+                    (device.device_id, device.device_generation),
+                    device.status,
+                    now_ms,
+                )
+            {
+                details.name = seen.name;
+                details.platform = seen.platform;
+                details.last_active_at_ms = seen.last_seen_ms;
+                details.unused =
+                    seen.unused && !device_book.kept(&device_id, device.device_generation, now_ms);
+                details.inactive = seen.inactive;
+            }
+            details
         })
         .collect();
     let is_admin = app
@@ -241,6 +261,8 @@ fn map_projection(
                     platform: details.platform,
                     added_at_ms: details.added_at_ms,
                     last_active_at_ms: details.last_active_at_ms,
+                    unused: details.unused,
+                    inactive: details.inactive,
                 })
                 .collect(),
         },
@@ -283,6 +305,8 @@ mod tests {
             platform: details.platform,
             added_at_ms: details.added_at_ms,
             last_active_at_ms: details.last_active_at_ms,
+            unused: details.unused,
+            inactive: details.inactive,
         }
     }
 
@@ -293,6 +317,7 @@ mod tests {
             platform: Some("windows".to_owned()),
             added_at_ms: Some(1_000),
             last_active_at_ms: Some(2_000),
+            ..DeviceDetails::default()
         }))
         .unwrap();
         assert_eq!(value["name"], "CANER-PC");

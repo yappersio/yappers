@@ -1,0 +1,756 @@
+//! Test round 2026-10-15 #32: after a restore from the recovery words reaches Ready, the device
+//! keeps looking for the backup its trusted friends hold, installs the newest verified copy, and
+//! then stops.
+//!
+//! - **Open.** [`HubApp::open_restore_backup_search`] at Ready writes `restore-backup-search.bin`
+//!   (when it opened, until when it runs: [`SEARCH_WINDOW_MS`]). A missing or unreadable file
+//!   is a closed search: nothing is ever locked behind it. The UI holds the person on the
+//!   restore step and offers [`HubApp::skip_restore_backup_search`] at any time.
+//! - **Look.** While open, the account network serves the restore rendezvous on its endpoint
+//!   (`AccountProtocolServer`) and keeps the restore locator live for the whole window: a
+//!   [`RESTORE_LOCATOR_MAX_LIFETIME_MS`] record renewed about hourly ([`RENEW_EVERY`]), at the
+//!   network's start and on [`HubApp::poke_restore_backup_search`]. The task holds only the
+//!   locator secrets, never the root.
+//! - **Install.** A friend's hint is answered with the base `retrieve_backup_for_restore`; the
+//!   first verified copy waits [`INSTALL_GRACE`] for newer ones, then the base
+//!   `adopt_account_backup` installs the newest and the search closes. Its preferences wait for
+//!   the embedder ([`HubApp::take_restore_backup_preferences`]).
+//! - **Skip.** "Continue without backup" only lets the person go on and drops the words' root:
+//!   the search keeps looking, since the person may add a trusted friend again later. A copy
+//!   found after that waits for the person ([`RestoreBackupSearchStatus::ConfirmInstall`],
+//!   [`HubApp::install_found_restore_backup`] or [`HubApp::decline_restore_backup`]).
+//! - **Root.** The words' root stays open after Ready for the foreground window only
+//!   ([`release_root_after_window`]); later the root opens for one retrieve or install and is
+//!   locked again, as at every network start. A root that does not open without the person
+//!   shows [`RestoreBackupSearchStatus::NeedsUnlock`].
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex, PoisonError, Weak},
+    time::Duration,
+};
+
+use hub_core::{
+    account_state_export::ExportPreferences,
+    ids::{AccountId, IrohEndpointId},
+    restore_locator::RESTORE_LOCATOR_MAX_LIFETIME_MS,
+    time::unix_now_ms_saturating,
+};
+use hub_crypto::{RestoreRendezvousSecrets, RootVaultSession, VaultRecordKind};
+use hub_net::{EndpointMode, IrohEndpoint, IrohEndpointAddr};
+use hub_store::{LocalIdentity, VaultKey};
+use tokio::{sync::mpsc, task::JoinSet, time::Instant};
+use tokio_util::sync::CancellationToken;
+
+use super::{RestoreCredentials, friends};
+use crate::HubApp;
+
+/// How long a search stays open after the restore, unless a copy is installed or skipped.
+pub const SEARCH_WINDOW_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
+/// The window after the restore in which the locator is kept live and the root stays open.
+pub const FOREGROUND_MS: u64 = 30 * 60 * 1_000;
+/// How long the first verified copy waits for a newer one from another friend.
+pub(crate) const INSTALL_GRACE: Duration = Duration::from_secs(20);
+const MAX_RETRIEVES: usize = 4;
+const REACHABLE_WAIT: Duration = Duration::from_secs(10);
+/// How soon the locator is published again, drawn in this range: well inside its lifetime.
+pub(crate) const RENEW_EVERY: (Duration, Duration) =
+    (Duration::from_secs(50 * 60), Duration::from_secs(70 * 60));
+const PUBLISH_RETRY: Duration = Duration::from_secs(5 * 60);
+const RETRIEVE_TIMEOUT: Duration = Duration::from_secs(30);
+const SEARCH_FILE: &str = "restore-backup-search.bin";
+const STAGED_SEARCH_FILE: &str = "restore-backup-search.bin.tmp";
+const SEARCH_MAGIC: &[u8; 8] = b"HUBRBS1\0";
+
+/// What the backup search is doing, for the restore step.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RestoreBackupSearchStatus {
+    /// Looking; `foreground` while the locator is kept live.
+    Searching { until_ms: u64, foreground: bool },
+    /// A friend answered with a verified copy; it installs shortly.
+    Found { version: u64 },
+    /// A friend answered, but the root does not open without the person.
+    NeedsUnlock,
+    /// After "continue without backup": a verified copy waits for the person's yes or no.
+    /// `holder_name` is the friend's verified profile name, when the friend is a contact again.
+    ConfirmInstall {
+        holder_account: AccountId,
+        holder_name: Option<String>,
+        version: u64,
+        found_at_ms: u64,
+    },
+    /// The newest copy is installed: friends, blocks, Spaces and settings are back.
+    Installed {
+        version: u64,
+        contacts: usize,
+        spaces: usize,
+    },
+    /// The search ended: skipped, past its window, or after its install.
+    Ended { installed: bool },
+}
+
+#[derive(Default)]
+pub(crate) struct SearchState {
+    status: Mutex<Option<RestoreBackupSearchStatus>>,
+    poke: tokio::sync::Notify,
+    cancel: Mutex<Option<CancellationToken>>,
+    preferences: Mutex<Option<ExportPreferences>>,
+}
+
+/// The search file: when it opened, until when it runs (0: closed), and whether the person
+/// went on without a backup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SearchWindow {
+    opened_ms: u64,
+    until_ms: u64,
+    skipped: bool,
+}
+
+fn search_path(app: &HubApp) -> PathBuf {
+    app.store().data_dir().join(SEARCH_FILE)
+}
+
+fn read_window(app: &HubApp) -> Option<SearchWindow> {
+    let bytes = std::fs::read(search_path(app)).ok()?;
+    let body = bytes.strip_prefix(SEARCH_MAGIC.as_slice())?;
+    let (times, skipped) = match body.len() {
+        16 => (body, false),
+        17 => (&body[..16], body[16] == 1),
+        _ => return None,
+    };
+    Some(SearchWindow {
+        opened_ms: u64::from_be_bytes(times[..8].try_into().ok()?),
+        until_ms: u64::from_be_bytes(times[8..].try_into().ok()?),
+        skipped,
+    })
+}
+
+/// Replaces the file in one rename. A failure is logged: at worst the search ends early.
+fn write_window(app: &HubApp, window: SearchWindow) {
+    use std::io::Write as _;
+    let directory = app.store().data_dir();
+    let staged = directory.join(STAGED_SEARCH_FILE);
+    let result = (|| -> std::io::Result<()> {
+        let mut file = std::fs::File::create(&staged)?;
+        file.write_all(SEARCH_MAGIC)?;
+        file.write_all(&window.opened_ms.to_be_bytes())?;
+        file.write_all(&window.until_ms.to_be_bytes())?;
+        file.write_all(&[u8::from(window.skipped)])?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&staged, directory.join(SEARCH_FILE))
+    })();
+    if let Err(error) = result {
+        tracing::warn!(?error, "restore backup search state was not saved");
+    }
+}
+
+/// When this device was restored from the words, while its search file says so.
+pub(crate) fn restored_at_ms(app: &HubApp) -> Option<u64> {
+    read_window(app).map(|window| window.opened_ms)
+}
+
+fn open_window(app: &HubApp, now_ms: u64) -> Option<SearchWindow> {
+    read_window(app).filter(|window| window.until_ms > now_ms)
+}
+
+/// Keeps the words' root for the foreground window, then drops it.
+pub(crate) fn release_root_after_window(app: &Arc<HubApp>) {
+    let weak = Arc::downgrade(app);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(FOREGROUND_MS)).await;
+        if let Some(app) = weak.upgrade() {
+            app.account_restore.clear_credentials();
+        }
+    });
+}
+
+impl HubApp {
+    /// Opens the backup search of a restore that just reached Ready.
+    pub(crate) fn open_restore_backup_search(&self, now_ms: u64) {
+        write_window(
+            self,
+            SearchWindow {
+                opened_ms: now_ms,
+                until_ms: now_ms.saturating_add(SEARCH_WINDOW_MS),
+                skipped: false,
+            },
+        );
+        self.set_search_status(Some(RestoreBackupSearchStatus::Searching {
+            until_ms: now_ms.saturating_add(SEARCH_WINDOW_MS),
+            foreground: true,
+        }));
+    }
+
+    /// The search's progress; `None` when this device has none.
+    pub fn restore_backup_search_status(&self) -> Option<RestoreBackupSearchStatus> {
+        if let Some(status) = self
+            .account_restore
+            .search
+            .status
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        {
+            return Some(status);
+        }
+        let now_ms = unix_now_ms_saturating();
+        open_window(self, now_ms).map(|window| RestoreBackupSearchStatus::Searching {
+            until_ms: window.until_ms,
+            foreground: !window.skipped && now_ms < window.opened_ms.saturating_add(FOREGROUND_MS),
+        })
+    }
+
+    /// "Continue without backup": the person goes on and the words' root goes; the search keeps
+    /// looking, and a copy it finds now waits for the person's confirmation.
+    pub fn skip_restore_backup_search(&self) {
+        let Some(window) = open_window(self, unix_now_ms_saturating()) else {
+            return;
+        };
+        write_window(
+            self,
+            SearchWindow {
+                skipped: true,
+                ..window
+            },
+        );
+        self.account_restore.clear_credentials();
+        self.set_search_status(Some(RestoreBackupSearchStatus::Searching {
+            until_ms: window.until_ms,
+            foreground: false,
+        }));
+    }
+
+    /// The person's "no" to a found copy: the search ends.
+    pub fn decline_restore_backup(&self) {
+        self.close_restore_backup_search(RestoreBackupSearchStatus::Ended { installed: false });
+    }
+
+    /// The person's "yes" to a found copy, under the root they just unlocked: the base adoption
+    /// merges it with what they did meanwhile, and the search ends. Whether a copy was there.
+    pub fn install_found_restore_backup(
+        &self,
+        root: &RootVaultSession,
+    ) -> Result<bool, crate::AccountBackupImportError> {
+        let Some(pending) = self.pending_account_backup_adoption()? else {
+            return Ok(false);
+        };
+        let adoption = self.adopt_account_backup(Some(root), pending.blob())?;
+        self.installed_restore_backup(adoption);
+        Ok(true)
+    }
+
+    fn installed_restore_backup(&self, adoption: crate::AccountBackupAdoption) {
+        tracing::info!(
+            version = adoption.version.counter,
+            "restore: installed the trusted friends' backup"
+        );
+        *self
+            .account_restore
+            .search
+            .preferences
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = adoption.preferences;
+        self.close_restore_backup_search(RestoreBackupSearchStatus::Installed {
+            version: adoption.version.counter,
+            contacts: adoption.contacts,
+            spaces: adoption.spaces,
+        });
+    }
+
+    /// Publishes the restore locator once more, if a search is open: the person just asked a
+    /// friend for something, so a friend may look soon. A no-op otherwise.
+    pub fn poke_restore_backup_search(&self) {
+        self.account_restore.search.poke.notify_one();
+    }
+
+    /// The preferences of the copy the search installed, once.
+    pub fn take_restore_backup_preferences(&self) -> Option<ExportPreferences> {
+        self.account_restore
+            .search
+            .preferences
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+
+    fn close_restore_backup_search(&self, status: RestoreBackupSearchStatus) {
+        if let Some(window) = read_window(self) {
+            write_window(
+                self,
+                SearchWindow {
+                    until_ms: 0,
+                    ..window
+                },
+            );
+        }
+        if let Some(cancel) = self
+            .account_restore
+            .search
+            .cancel
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            cancel.cancel();
+        }
+        self.account_restore.clear_credentials();
+        self.set_search_status(Some(status));
+    }
+
+    fn set_search_status(&self, status: Option<RestoreBackupSearchStatus>) {
+        *self
+            .account_restore
+            .search
+            .status
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = status;
+        if let Ok(Some(identity)) = self.store().local_identity() {
+            let _ = self.publish_state_invalidation(
+                identity.account_id(),
+                [crate::StateInvalidationScope::AccountProjection],
+            );
+        }
+    }
+
+    /// Whether a search is open now and the network should serve it.
+    pub(crate) fn restore_backup_search_open(&self, identity: LocalIdentity) -> bool {
+        identity.kind() == hub_store::LocalIdentityKind::Restored
+            && open_window(self, unix_now_ms_saturating()).is_some()
+    }
+}
+
+/// The root a retrieve or install signs with: the words' root while it is held, else the one
+/// the network start opens (app password session, then the platform keystore).
+enum SearchRoot {
+    Words(Arc<RestoreCredentials>),
+    Opened(RootVaultSession),
+}
+
+impl SearchRoot {
+    async fn open(app: &HubApp, identity: LocalIdentity) -> Option<Self> {
+        let account = identity.account_id();
+        let held = app
+            .account_restore
+            .credentials
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(keys) = held
+            && keys.root.root().account_id() == account
+        {
+            return Some(Self::Words(keys));
+        }
+        if let Ok(Some(root)) = app.app_password_open_root(account) {
+            return Some(Self::Opened(root));
+        }
+        app.store()
+            .vault()
+            .unlock_root_platform_user(VaultKey::new(account, VaultRecordKind::Root))
+            .await
+            .ok()
+            .filter(|root| root.root().account_id() == account)
+            .map(Self::Opened)
+    }
+
+    fn session(&self) -> &RootVaultSession {
+        match self {
+            Self::Words(keys) => &keys.root,
+            Self::Opened(root) => root,
+        }
+    }
+
+    fn release(self) {
+        if let Self::Opened(root) = self {
+            root.lock();
+        }
+    }
+}
+
+/// The search the account network runs while one is open (see the module doc).
+pub(crate) struct RestoreBackupSearch {
+    cancel: CancellationToken,
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
+/// The rendezvous handler the network's router serves, and what the search then runs on.
+pub(crate) struct PreparedRestoreBackupSearch {
+    handler: friends::RendezvousHandler,
+    candidates: mpsc::Receiver<(IrohEndpointAddr, AccountId)>,
+    secrets: Arc<RestoreRendezvousSecrets>,
+    nonce: [u8; 32],
+}
+
+impl PreparedRestoreBackupSearch {
+    pub(crate) fn new(
+        identity: LocalIdentity,
+        secrets: Arc<RestoreRendezvousSecrets>,
+    ) -> Option<Self> {
+        let mut nonce = [0; 32];
+        hub_crypto::EntropySource::fill(&mut hub_crypto::OsEntropy, &mut nonce).ok()?;
+        let (handler, candidates) = friends::RendezvousHandler::new(
+            nonce,
+            identity.iroh_endpoint_id(),
+            Arc::clone(&secrets),
+        );
+        Some(Self {
+            handler,
+            candidates,
+            secrets,
+            nonce,
+        })
+    }
+
+    pub(crate) fn handler(&self) -> friends::RendezvousHandler {
+        self.handler.clone()
+    }
+
+    pub(crate) fn spawn(
+        self,
+        app: &Arc<HubApp>,
+        endpoint: IrohEndpoint,
+        mode: EndpointMode,
+        identity: LocalIdentity,
+    ) -> RestoreBackupSearch {
+        let cancel = CancellationToken::new();
+        if let Some(previous) = app
+            .account_restore
+            .search
+            .cancel
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(cancel.clone())
+        {
+            previous.cancel();
+        }
+        let task = tokio::spawn(run(
+            Arc::downgrade(app),
+            Search {
+                registry: friends::locator_registry(app, &endpoint, mode),
+                endpoint,
+                mode,
+                identity,
+                prepared: self,
+            },
+            cancel.clone(),
+        ));
+        RestoreBackupSearch {
+            cancel,
+            task: Some(task),
+        }
+    }
+}
+
+impl RestoreBackupSearch {
+    pub(crate) async fn shutdown(mut self) {
+        self.cancel.cancel();
+        if let Some(task) = self.task.take() {
+            let _ = task.await;
+        }
+    }
+}
+
+impl Drop for RestoreBackupSearch {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+struct Search {
+    registry: Option<Arc<dyn hub_net::short_code_registry::ShortCodeRegistry>>,
+    endpoint: IrohEndpoint,
+    mode: EndpointMode,
+    identity: LocalIdentity,
+    prepared: PreparedRestoreBackupSearch,
+}
+
+impl Search {
+    /// Publishes the locator; when it stops being live.
+    async fn publish(&self) -> Option<Instant> {
+        let registry = self.registry.as_ref()?;
+        super::runtime::publish_locator(
+            registry.as_ref(),
+            &self.prepared.secrets,
+            &self.endpoint,
+            self.mode,
+            (self.identity.account_id(), self.identity.iroh_endpoint_id()),
+            self.prepared.nonce,
+            RESTORE_LOCATOR_MAX_LIFETIME_MS,
+        )
+        .await
+    }
+
+    /// Publishes the locator; when to publish it next.
+    async fn renew(&self) -> Instant {
+        let next = match self.publish().await {
+            Some(_) => friends::lookup_delay(RENEW_EVERY, &mut hub_crypto::OsEntropy),
+            None => PUBLISH_RETRY,
+        };
+        Instant::now() + next
+    }
+}
+
+/// The verified profile name of `holder`, when it is a contact of the local account.
+fn holder_name(app: &HubApp, identity: LocalIdentity, holder: AccountId) -> Option<String> {
+    app.project_account(identity.account_id(), unix_now_ms_saturating())
+        .ok()?
+        .contacts
+        .into_iter()
+        .find(|contact| contact.account_id == holder)?
+        .profile
+        .map(|profile| profile.display_name)
+}
+
+/// Retrieves the copy the holder at `candidate` keeps; `Some(kept)` when the root opened.
+async fn retrieve(
+    app: Arc<HubApp>,
+    endpoint: IrohEndpoint,
+    identity: LocalIdentity,
+    candidate: IrohEndpointAddr,
+) -> Option<bool> {
+    let root = SearchRoot::open(&app, identity).await?;
+    let claimant: IrohEndpointId = identity.iroh_endpoint_id();
+    let kept = tokio::time::timeout(
+        RETRIEVE_TIMEOUT,
+        crate::account_backup_buddies::retrieve_backup_for_restore(
+            &app,
+            &endpoint,
+            candidate,
+            root.session().root(),
+            claimant,
+        ),
+    )
+    .await
+    .unwrap_or(false);
+    root.release();
+    Some(kept)
+}
+
+/// Installs the copy the adoption journal holds; whether one was installed.
+async fn install(app: &Arc<HubApp>, identity: LocalIdentity) -> Result<bool, ()> {
+    let Some(root) = SearchRoot::open(app, identity).await else {
+        return Err(());
+    };
+    let worker = Arc::clone(app);
+    let session = match &root {
+        SearchRoot::Words(keys) => keys.root.duplicate().ok(),
+        SearchRoot::Opened(root) => root.duplicate().ok(),
+    };
+    root.release();
+    let Some(session) = session else {
+        return Err(());
+    };
+    let adopted = crate::run_store_work(move || {
+        let result = (|| {
+            let Some(pending) = worker.pending_account_backup_adoption().ok().flatten() else {
+                return Ok(None);
+            };
+            worker
+                .adopt_account_backup(Some(&session), pending.blob())
+                .map(Some)
+        })();
+        session.lock();
+        result
+    });
+    match adopted {
+        Ok(Some(adoption)) => {
+            app.installed_restore_backup(adoption);
+            Ok(true)
+        }
+        Ok(None) => Ok(false),
+        Err(error) => {
+            tracing::warn!(?error, "restore: a friend's backup copy was not installed");
+            Ok(false)
+        }
+    }
+}
+
+fn pending_version(app: &HubApp) -> Option<u64> {
+    app.pending_account_backup_adoption()
+        .ok()
+        .flatten()
+        .map(|pending| pending.backup_version.counter)
+}
+
+async fn sleep_until(at: Option<Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
+    let Some(window) = app.upgrade().and_then(|app| read_window(&app)) else {
+        return;
+    };
+    let deadline = Instant::now()
+        + Duration::from_millis(window.until_ms.saturating_sub(unix_now_ms_saturating()));
+    // A locator read straight after the bind would name no relay to dial back by.
+    let _ = hub_net::wait_until_reachable(&search.endpoint, search.mode, REACHABLE_WAIT).await;
+    let mut renew_at = search.renew().await;
+    let mut retrieves = JoinSet::new();
+    let mut grace = None;
+    let mut found_from = None;
+    loop {
+        tokio::select! {
+            () = cancel.cancelled() => break,
+            () = tokio::time::sleep_until(deadline) => {
+                if let Some(app) = app.upgrade() {
+                    tracing::info!("restore: the backup search ended at its deadline");
+                    app.close_restore_backup_search(RestoreBackupSearchStatus::Ended {
+                        installed: false,
+                    });
+                }
+                break;
+            }
+            () = tokio::time::sleep_until(renew_at) => renew_at = search.renew().await,
+            () = async {
+                match app.upgrade() {
+                    Some(app) => app.account_restore.search.poke.notified().await,
+                    None => std::future::pending().await,
+                }
+            } => renew_at = search.renew().await,
+            candidate = search.prepared.candidates.recv(), if retrieves.len() < MAX_RETRIEVES => {
+                let (Some((candidate, holder)), Some(app)) = (candidate, app.upgrade()) else {
+                    break;
+                };
+                let endpoint = search.endpoint.clone();
+                let identity = search.identity;
+                retrieves.spawn(async move {
+                    (retrieve(app, endpoint, identity, candidate).await, holder)
+                });
+            }
+            Some(result) = retrieves.join_next(), if !retrieves.is_empty() => {
+                let Some(app) = app.upgrade() else { break };
+                match result.ok() {
+                    Some((None, _)) => {
+                        app.set_search_status(Some(RestoreBackupSearchStatus::NeedsUnlock));
+                    }
+                    Some((Some(true), holder)) => {
+                        found_from = Some(holder);
+                        if let Some(version) = pending_version(&app) {
+                            app.set_search_status(Some(RestoreBackupSearchStatus::Found { version }));
+                        }
+                        grace.get_or_insert(Instant::now() + INSTALL_GRACE);
+                    }
+                    _ => {}
+                }
+            }
+            () = sleep_until(grace) => {
+                grace = None;
+                let Some(app) = app.upgrade() else { break };
+                if read_window(&app).is_some_and(|window| window.skipped) {
+                    if let (Some(holder), Some(version)) = (found_from, pending_version(&app)) {
+                        app.set_search_status(Some(RestoreBackupSearchStatus::ConfirmInstall {
+                            holder_account: holder,
+                            holder_name: holder_name(&app, search.identity, holder),
+                            version,
+                            found_at_ms: unix_now_ms_saturating(),
+                        }));
+                    }
+                    continue;
+                }
+                match install(&app, search.identity).await {
+                    Ok(true) => break,
+                    Ok(false) => {}
+                    Err(()) => app.set_search_status(Some(RestoreBackupSearchStatus::NeedsUnlock)),
+                }
+            }
+        }
+    }
+    retrieves.abort_all();
+    while retrieves.join_next().await.is_some() {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A lost or torn search file is a closed search, never a lock. Skipping keeps the search
+    /// open; the person's "no" closes it, stops its task and keeps when the restore happened.
+    #[test]
+    fn the_search_file_skips_declines_and_tolerates_damage() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        assert_eq!(app.restore_backup_search_status(), None);
+        std::fs::write(directory.path().join(SEARCH_FILE), b"HUBRBS1\x00torn").unwrap();
+        assert_eq!(read_window(&app), None);
+        let now = unix_now_ms_saturating();
+        app.open_restore_backup_search(now);
+        assert!(open_window(&app, now + SEARCH_WINDOW_MS - 1).is_some());
+        assert!(
+            open_window(&app, now + SEARCH_WINDOW_MS).is_none(),
+            "bounded"
+        );
+        let task = CancellationToken::new();
+        *app.account_restore.search.cancel.lock().unwrap() = Some(task.clone());
+        app.skip_restore_backup_search();
+        assert!(read_window(&app).unwrap().skipped);
+        assert!(open_window(&app, now).is_some(), "skipping keeps looking");
+        assert!(!task.is_cancelled());
+        app.decline_restore_backup();
+        assert_eq!(
+            app.restore_backup_search_status(),
+            Some(RestoreBackupSearchStatus::Ended { installed: false })
+        );
+        assert!(task.is_cancelled(), "no more renewals");
+        assert!(open_window(&app, now).is_none());
+        assert_eq!(restored_at_ms(&app), Some(now));
+    }
+
+    /// The search's locator outlives its renewal: a friend that looks two hours after the last
+    /// publish, at the latest renewal, still finds it live and its hint is still admissible.
+    #[tokio::test]
+    async fn a_lookup_hours_after_ready_finds_the_live_locator() {
+        use hub_net::short_code_registry::{MemoryShortCodeRegistry, ShortCodeRegistry};
+        assert!(RENEW_EVERY.1 < Duration::from_millis(RESTORE_LOCATOR_MAX_LIFETIME_MS));
+        let secrets = hub_crypto::AccountMnemonic::import(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon              abandon about",
+        )
+        .unwrap()
+        .derive_restore_rendezvous()
+        .unwrap();
+        let endpoint = hub_net::EndpointConfig::new(
+            hub_net::IrohSecretKey::from_bytes(&[0x5a; 32]),
+            EndpointMode::LocalOnly,
+        )
+        .bind()
+        .await
+        .unwrap();
+        let registry = MemoryShortCodeRegistry::default();
+        let claimant = IrohEndpointId::from_bytes(*endpoint.id().as_bytes());
+        super::super::runtime::publish_locator(
+            &registry,
+            &secrets,
+            &endpoint,
+            EndpointMode::LocalOnly,
+            (secrets.account_id(), claimant),
+            [7; 32],
+            RESTORE_LOCATOR_MAX_LIFETIME_MS,
+        )
+        .await
+        .unwrap();
+        let grant = secrets.grant_for(AccountId::from_bytes([9; 32])).unwrap();
+        let packet = registry
+            .resolve_packet(&grant.locator_key)
+            .await
+            .unwrap()
+            .unwrap();
+        let record =
+            hub_net::short_code_registry::restore_locator_record(&packet, &grant.locator_key)
+                .unwrap();
+        let locator = hub_crypto::open_restore_locator(&grant, &record.sealed).unwrap();
+        let later = locator.issued_at_ms + RENEW_EVERY.1.as_millis() as u64 + 60_000;
+        assert!(
+            locator.validate_at(later).is_ok(),
+            "still live past the latest renewal"
+        );
+        let hint = friends::holder_hint(
+            &grant,
+            &locator,
+            IrohEndpointId::from_bytes([3; 32]),
+            friends::route_hints(&endpoint, EndpointMode::LocalOnly),
+        );
+        assert!(hint.validate_at(later).is_ok());
+        endpoint.close().await;
+    }
+}

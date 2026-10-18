@@ -17,9 +17,9 @@
 //! is an `@` that starts a word followed by a letter, a digit or `_`.
 
 use hub_core::ids::AccountId;
-use hub_room::{GovernanceState, NEWCOMER_MENTIONS, NEWCOMER_PROBATION_MS};
+use hub_room::{GovernanceState, NEWCOMER_MENTIONS};
 
-use super::{ScopedRoomError, ScopedRoomUseCases, member_profiles::on_newcomer_probation};
+use super::{ScopedRoomError, ScopedRoomUseCases, member_profiles::newcomer_until};
 
 /// What probation forbids a message (see the module doc).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,15 +77,9 @@ fn refuse_on_probation(
     if crate::swarm_hooks::skips(crate::swarm_hooks::SKIP_NEWCOMER_CONTENT) {
         return Ok(());
     }
-    if !on_newcomer_probation(state, account_id, now_ms) {
+    let Some(until_ms) = newcomer_until(state, account_id, now_ms) else {
         return Ok(());
-    }
-    let until_ms = state
-        .membership(account_id)
-        .and_then(|membership| state.joined_at(membership))
-        .map_or(now_ms, |joined_at_ms| {
-            joined_at_ms.saturating_add(NEWCOMER_PROBATION_MS)
-        });
+    };
     Err(ScopedRoomError::NewcomerProbation {
         room_id: state.room_id(),
         restriction,

@@ -579,6 +579,8 @@ pub(crate) struct ScopedRoomRuntime {
     history_backfill: super::history_backfill::Book,
     /// ADR 0055 plan slices S37c and S37d: see [`Self::membership_changes`].
     membership_changes: ScopedMembershipChanges,
+    /// #35: see [`Self::outgoing_join_wake`].
+    outgoing_join_wake: tokio::sync::Notify,
     /// ADR 0055 plan slice S37f: see [`Self::removal_notices`].
     removal_notices: super::join::ScopedRemovalNotices,
     /// ADR 0055 plan slice S37d: per room, the operations an admission
@@ -1946,6 +1948,12 @@ impl ScopedRoomRuntime {
 
     pub(super) const fn membership_changes(&self) -> &ScopedMembershipChanges {
         &self.membership_changes
+    }
+
+    /// #35: wakes the task asking about this device's pending join requests
+    /// (`super::outgoing_join`) when a row changes.
+    pub(super) const fn outgoing_join_wake(&self) -> &tokio::sync::Notify {
+        &self.outgoing_join_wake
     }
 
     /// ADR 0055 plan slice S37f: the removal notices this app serves

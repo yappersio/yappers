@@ -2468,7 +2468,9 @@ async fn created_account_can_approve_real_local_pairing() {
         assert_eq!(approved.paired_device_generation, joined.device_generation);
 
         // Each device reports its own machine and dates itself, and the approver dated the
-        // device it approved; what only another machine knows stays unknown.
+        // device it approved and saw it live (test round #34: last seen of other own devices).
+        // Name and platform arrive with that device's own signed declaration, which may or may
+        // not have synced yet here.
         let approved_view = serde_json::to_value(&approved.snapshot).unwrap();
         let owner_devices = approved_view["account"]["devices"]["items"]
             .as_array()
@@ -2485,8 +2487,12 @@ async fn created_account_can_approve_real_local_pairing() {
             .find(|device| device["deviceId"] == approved.paired_device_id.as_str())
             .unwrap();
         assert!(paired["addedAtMs"].as_u64().is_some());
-        for unknown in ["name", "platform", "lastActiveAtMs"] {
-            assert!(paired[unknown].is_null(), "{unknown}");
+        assert!(paired["lastActiveAtMs"].as_u64().is_some());
+        for label in ["name", "platform"] {
+            assert!(
+                paired[label].is_null() || paired[label].is_string(),
+                "{label}"
+            );
         }
         let joined_view = serde_json::to_value(&joined).unwrap();
         let joined_local = joined_view["devices"]["items"]

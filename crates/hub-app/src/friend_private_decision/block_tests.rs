@@ -1825,3 +1825,16 @@ async fn a_dm_to_a_friend_is_sent_through_a_burst_of_other_peers_evidence() {
         Err(crate::FriendPacketAuthoringError::ContactNotAccepted)
     ));
 }
+
+/// #37: a DM written after the friend's last one was seen sorts after it, though the writer's
+/// clock is behind the friend's.
+#[tokio::test]
+async fn a_dm_answer_sorts_after_what_it_answers_on_a_slow_clock() {
+    let Friends { alice, bob } = friends().await;
+    let question = queue_dm(&bob, &alice, "lunch?", 9_000);
+    deliver_dm(&bob, &alice, &question, Path::Mailbox).unwrap();
+    // Alice's clock is 5 s behind Bob's.
+    let answer = queue_dm(&alice, &bob, "yes", 4_000);
+    assert_eq!(answer.envelope.created_at_ms, 9_001);
+    assert_eq!(shown_dms(&alice, bob.account_id), ["lunch?", "yes"]);
+}

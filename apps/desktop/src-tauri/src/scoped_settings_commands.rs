@@ -12,9 +12,9 @@ use crate::state::{
     DesktopState, ScopedApproveJoinRequestResponse, ScopedCreateCategoryResponse,
     ScopedDenyJoinRequestResponse, ScopedFetchSpaceAvatarResponse, ScopedHistoryPolicyResponse,
     ScopedJoinGuardResponse, ScopedJoinLinkResponse, ScopedJoinLinksResponse,
-    ScopedJoinPolicyResponse, ScopedMessageSearchResponse, ScopedOperationResponse,
-    ScopedPendingJoinRequestsResponse, ScopedRedeemJoinLinkResponse,
-    ScopedSpaceAvatarImageResponse,
+    ScopedJoinPolicyResponse, ScopedJoinRequestCountsResponse, ScopedMessageSearchResponse,
+    ScopedOperationResponse, ScopedPendingJoinRequestsResponse, ScopedPendingJoinsResponse,
+    ScopedRedeemJoinLinkResponse, ScopedSpaceAvatarImageResponse,
 };
 
 #[tauri::command]
@@ -310,6 +310,34 @@ pub async fn scoped_redeem_join_link(
 ) -> Result<ScopedRedeemJoinLinkResponse, CommandError> {
     state
         .scoped_redeem_join_link(link_text, display_name, note)
+        .await
+        .map_err(Into::into)
+}
+
+/// #36: the waiting join requests per Space.
+#[tauri::command]
+pub async fn scoped_join_request_counts(
+    state: State<'_, DesktopState>,
+) -> Result<ScopedJoinRequestCountsResponse, CommandError> {
+    state.scoped_join_request_counts().await.map_err(Into::into)
+}
+
+/// #35: the join requests this device waits on.
+#[tauri::command]
+pub async fn scoped_pending_joins(
+    state: State<'_, DesktopState>,
+) -> Result<ScopedPendingJoinsResponse, CommandError> {
+    state.scoped_pending_joins().await.map_err(Into::into)
+}
+
+/// #35: stops waiting on a join request, or dismisses its refusal.
+#[tauri::command]
+pub async fn scoped_cancel_pending_join(
+    space_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<bool, CommandError> {
+    state
+        .scoped_cancel_pending_join(space_id)
         .await
         .map_err(Into::into)
 }

@@ -161,28 +161,49 @@ impl<'app> NetworkActivityUseCases<'app> {
         else {
             return Ok(None);
         };
-        let unsigned = &receipt.unsigned;
-        if unsigned.delivery_id != record.delivery_id
-            || unsigned.delivery_revision != record.delivery_revision
-            || unsigned.packet_id != record.packet_id
-            || unsigned.sender_account != record.peer_account
-            || unsigned.receiver_account != account_id
-            || unsigned.receiving_device != record.author_device_id
-            || unsigned.receiving_device_generation != record.author_device_generation
-            || unsigned.status != ReceiptStatus::RECEIVED
-        {
-            return Err(NetworkActivityError::InvalidReceiptEvidence);
-        }
-        let manifest = self
-            .app
-            .store()
-            .manifests()
-            .get_trusted(account_id, unsigned.recipient_manifest_id)?
-            .ok_or(NetworkActivityError::ReceiptManifestUnavailable)?;
-        verify_receipt_for_manifest(&receipt, &manifest)
-            .map_err(|_| NetworkActivityError::InvalidReceiptEvidence)?;
+        verify_received_receipt(account_id, record, &receipt, |manifest_id| {
+            self.app
+                .store()
+                .manifests()
+                .get_trusted(account_id, manifest_id)
+        })?;
         Ok(Some(LocalActivityFact::InboxReceived))
     }
+}
+
+/// Test round #33: checks this account's receipt for `record`. It must name the record's packet
+/// and delivery and verify against the own-account manifest it names (`recipient_manifest_id`,
+/// which stays trusted after later manifests, so a removed device's old receipt stays valid).
+/// The receiving device is bound by that signature check alone: it must be, or have been, an
+/// active device of this account, so a receipt a foreign device signed is still refused. It need
+/// not be the row's author, which is the sibling whose synced row this is when both devices
+/// received the packet.
+fn verify_received_receipt(
+    account_id: AccountId,
+    record: &PacketActivityRecord,
+    receipt: &hub_core::receipt::Receipt,
+    trusted_manifest: impl FnOnce(
+        hub_core::ids::ManifestId,
+    ) -> Result<
+        Option<hub_core::manifest::DeviceManifest>,
+        ManifestStoreError,
+    >,
+) -> Result<(), NetworkActivityError> {
+    let unsigned = &receipt.unsigned;
+    if unsigned.delivery_id != record.delivery_id
+        || unsigned.delivery_revision != record.delivery_revision
+        || unsigned.packet_id != record.packet_id
+        || unsigned.sender_account != record.peer_account
+        || unsigned.receiver_account != account_id
+        || unsigned.status != ReceiptStatus::RECEIVED
+    {
+        return Err(NetworkActivityError::InvalidReceiptEvidence);
+    }
+    let manifest = trusted_manifest(unsigned.recipient_manifest_id)?
+        .ok_or(NetworkActivityError::ReceiptManifestUnavailable)?;
+    verify_receipt_for_manifest(receipt, &manifest)
+        .map_err(|_| NetworkActivityError::InvalidReceiptEvidence)?;
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

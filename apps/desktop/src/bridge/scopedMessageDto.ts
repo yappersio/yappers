@@ -141,6 +141,8 @@ export interface ScopedMessage {
   authorAccountId: string;
   authorDeviceId: string;
   createdAtMs: number;
+  /** When this device first stored it, on its own clock ("Received"); null when not known. */
+  receivedAtMs?: number | null;
   edited: boolean;
   content: ScopedMessageContent;
   delivery: ScopedMessageDelivery | null;
@@ -328,9 +330,11 @@ function parseScopedMessageReview(value: unknown): ScopedMessageReview {
 
 export function parseScopedMessage(value: unknown): ScopedMessage {
   const message = record(value, "Scoped message");
+  const received = Object.prototype.hasOwnProperty.call(message, "receivedAtMs");
   exactKeys(
     message,
     [
+      ...(received ? ["receivedAtMs"] : []),
       "messageId",
       "createOperationId",
       "authorAccountId",
@@ -353,6 +357,11 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
   assertScopedId(message.authorAccountId, "authorAccountId");
   assertScopedId(message.authorDeviceId, "authorDeviceId");
   assertSafeCount(message.createdAtMs, "createdAtMs");
+  let receivedAtMs: number | null = null;
+  if (message.receivedAtMs !== undefined && message.receivedAtMs !== null) {
+    assertSafeCount(message.receivedAtMs, "receivedAtMs");
+    receivedAtMs = message.receivedAtMs;
+  }
   assertBoolean(message.edited, "edited");
   const content = parseScopedMessageContent(message.content);
   assertOptionalScopedMessageDelivery(message.delivery, "delivery");
@@ -368,6 +377,8 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
     authorAccountId: message.authorAccountId,
     authorDeviceId: message.authorDeviceId,
     createdAtMs: message.createdAtMs,
+    // Native always sends the key (null before a local receive); payloads without it stay without.
+    ...(received ? { receivedAtMs } : {}),
     edited: message.edited,
     content,
     delivery: message.delivery,

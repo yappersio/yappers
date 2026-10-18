@@ -535,3 +535,85 @@ fn a_message_without_a_reply_keeps_the_pre_reply_plaintext() {
         Some(plain)
     );
 }
+
+/// #37: a message written after another was seen sorts after it, whatever the two clocks say.
+/// The owner's clock runs 5 s slow and the member's 5 s fast; they take turns 1 s apart, each
+/// seeing the other's message first, and a third member, offline meanwhile, catches up and
+/// answers last. Every device stamps, and so lists, the messages in the order they were typed.
+#[test]
+fn messages_keep_their_typed_order_across_skewed_clocks() {
+    let owner = TestAccount::create("t37-order-owner");
+    let member = TestAccount::create("t37-order-member");
+    let third = TestAccount::create("t37-order-third");
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    for (a, b) in [(&owner, &member), (&owner, &third), (&member, &third)] {
+        register_each_other(a, b, room_id);
+    }
+    join(&owner, &member, room_id, 1_010);
+    join(&owner, &third, room_id, 1_100);
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_200)
+        .expect("create channel");
+    catch_up(&owner, &member, room_id, channel_id);
+    catch_up(&owner, &third, room_id, channel_id);
+
+    let typed = |i: u64| 10_000 + 1_000 * i;
+    let m1 = send(&owner, room_id, channel_id, "1", None, typed(1) - 5_000);
+    catch_up(&owner, &member, room_id, channel_id);
+    let m2 = send(&member, room_id, channel_id, "2", None, typed(2) + 5_000);
+    catch_up(&member, &owner, room_id, channel_id);
+    let m3 = send(&owner, room_id, channel_id, "3", None, typed(3) - 5_000);
+    catch_up(&owner, &member, room_id, channel_id);
+    let m4 = send(&member, room_id, channel_id, "4", None, typed(4) + 5_000);
+    catch_up(&member, &owner, room_id, channel_id);
+    catch_up(&owner, &third, room_id, channel_id);
+    let m5 = send(&third, room_id, channel_id, "5", None, typed(5));
+    catch_up(&third, &owner, room_id, channel_id);
+    catch_up(&owner, &member, room_id, channel_id);
+
+    // The slow clock's answer goes one past what it answered, not 9 s before it.
+    assert_eq!(
+        view_of(&owner, room_id, channel_id, m3).created_at_ms,
+        typed(2) + 5_001
+    );
+    for account in [&owner, &member, &third] {
+        let stamps: Vec<u64> = [m1, m2, m3, m4, m5]
+            .into_iter()
+            .map(|message| view_of(account, room_id, channel_id, message).created_at_ms)
+            .collect();
+        assert!(
+            stamps.is_sorted_by(|a, b| a < b),
+            "typed order lost: {stamps:?}"
+        );
+        // "Received" is this device's own first sight of each.
+        assert!(
+            view_of(account, room_id, channel_id, m1)
+                .received_at_ms
+                .is_some()
+        );
+    }
+}
+
+/// #37: one message stamped far ahead -- here a member's clock two hours fast -- lifts the next
+/// stamp only to the floor's cap past the writer's clock, never to its own time.
+#[test]
+fn a_far_ahead_stamp_lifts_the_next_one_only_to_the_cap() {
+    let owner = TestAccount::create("t37-cap-owner");
+    let member = TestAccount::create("t37-cap-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, 1_000);
+    let now = 20_000;
+    send(&member, room_id, channel_id, "ahead", None, now + 7_200_000);
+    catch_up(&member, &owner, room_id, channel_id);
+    let next = send(&owner, room_id, channel_id, "next", None, now);
+    assert_eq!(
+        view_of(&owner, room_id, channel_id, next).created_at_ms,
+        now + hub_core::message_clock::FLOOR_AHEAD_MS
+    );
+}

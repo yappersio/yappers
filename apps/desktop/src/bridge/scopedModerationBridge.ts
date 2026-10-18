@@ -79,12 +79,13 @@ export interface ScopedPrunePreview {
 export const SCOPED_SEND_PACES = ["tooFast", "slowMode", "newMemberWait"] as const;
 export type ScopedSendPace = (typeof SCOPED_SEND_PACES)[number];
 
-/** A composer's pacing in one channel: its slow mode in seconds, the Space's new-member wait in minutes, whether the reader is exempt, and how long its next message waits. */
+/** A composer's pacing in one channel: its slow mode in seconds, the Space's new-member wait in minutes, whether the reader is exempt, how long its next message waits, and when the reader's newcomer limits end while it is on them. */
 export interface ScopedSendPacing {
   slowModeSeconds: number;
   newMemberWaitMinutes: number;
   exempt: boolean;
   wait: { pace: ScopedSendPace; untilMs: number } | null;
+  newcomerUntilMs: number | null;
 }
 
 export type { ScopedOperationResponse, ScopedOperationsResponse };
@@ -169,7 +170,11 @@ function parseScopedPrunePreview(value: unknown): ScopedPrunePreview {
 
 export function parseScopedSendPacing(value: unknown): ScopedSendPacing {
   const response = record(value, "Scoped send pacing");
-  exactKeys(response, ["slowModeSeconds", "newMemberWaitMinutes", "exempt", "wait"], "Scoped send pacing");
+  exactKeys(
+    response,
+    ["slowModeSeconds", "newMemberWaitMinutes", "exempt", "wait", "newcomerUntilMs"],
+    "Scoped send pacing",
+  );
   assertSafeCount(response.slowModeSeconds, "Scoped send pacing slowModeSeconds", U16_MAX);
   assertSafeCount(response.newMemberWaitMinutes, "Scoped send pacing newMemberWaitMinutes", U16_MAX);
   assertBoolean(response.exempt, "Scoped send pacing exempt");
@@ -181,11 +186,17 @@ export function parseScopedSendPacing(value: unknown): ScopedSendPacing {
     assertSafeCount(raw.untilMs, "Scoped send pacing untilMs");
     wait = { pace: raw.pace, untilMs: raw.untilMs };
   }
+  let newcomerUntilMs: number | null = null;
+  if (response.newcomerUntilMs !== null) {
+    assertSafeCount(response.newcomerUntilMs, "Scoped send pacing newcomerUntilMs");
+    newcomerUntilMs = response.newcomerUntilMs;
+  }
   return {
     slowModeSeconds: response.slowModeSeconds,
     newMemberWaitMinutes: response.newMemberWaitMinutes,
     exempt: response.exempt,
     wait,
+    newcomerUntilMs,
   };
 }
 

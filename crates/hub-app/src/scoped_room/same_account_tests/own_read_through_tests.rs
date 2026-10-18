@@ -104,6 +104,10 @@ async fn sibling_own_create_reads_exact_foreign_prefix_on_both_devices_and_later
 async fn fresh_backdated_own_prefix_is_selective_and_duplicate_or_rebuild_never_consumes_new_foreign_late_rows()
  {
     let (a, b, foreign, room, channel, base) = fixture().await;
+    // The backdated own create is signed at its time: no causal floor (#37) or lane floor.
+    for device in [&a, &b] {
+        device.app.scoped_room_runtime.index_knobs().pace_freely();
+    }
     send(&a, room, channel, "newest own", base + 500);
     import_room(&a, &b, room, channel);
     let held = marker(&b, room, channel);

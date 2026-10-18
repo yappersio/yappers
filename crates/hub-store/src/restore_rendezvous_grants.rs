@@ -60,6 +60,31 @@ impl Store {
         Ok(kept)
     }
 
+    /// The owners of up to `limit` grants held for `local`, in key order: a network start looks
+    /// each up once (#32).
+    pub fn restore_rendezvous_grant_owners(
+        &self,
+        local: AccountId,
+        limit: usize,
+    ) -> StoreResult<Vec<AccountId>> {
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::RESTORE_RENDEZVOUS_GRANTS_HELD)?;
+        let mut owners = Vec::new();
+        for row in table.iter()? {
+            if owners.len() >= limit {
+                break;
+            }
+            let (key, value) = row?;
+            if let Ok(bytes) = <[u8; 32]>::try_from(key.value()) {
+                let owner = AccountId::from_bytes(bytes);
+                if decode_held(owner, value.value()).is_some_and(|sealed| sealed.holder == local) {
+                    owners.push(owner);
+                }
+            }
+        }
+        Ok(owners)
+    }
+
     /// How many friends' grants this store holds.
     pub fn restore_rendezvous_grants_held_count(&self) -> StoreResult<u64> {
         let read = self.database().begin_read()?;

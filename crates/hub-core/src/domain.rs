@@ -111,11 +111,33 @@ pub struct ProfileSet {
 /// remain available to newer peers; only declared bits enable local behavior.
 pub const DEVICE_FEATURE_CORE_ROTATION_V1: u64 = 1;
 
+/// The name and platform a device gives itself, shown to its own account's other devices only:
+/// account-core operations travel between the account's devices and in its encrypted backup.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceLabel {
+    pub name: BoundedString<DEVICE_LABEL_NAME_BYTES>,
+    pub platform: BoundedString<DEVICE_LABEL_PLATFORM_BYTES>,
+}
+
+/// The longest device name a label carries, in bytes.
+pub const DEVICE_LABEL_NAME_BYTES: usize = 64;
+/// The longest platform name a label carries, in bytes.
+pub const DEVICE_LABEL_PLATFORM_BYTES: usize = 16;
+
+extensions! {
+    pub struct DeviceFeaturesExt {
+        /// This device's label; old readers keep it as an unknown ignorable field.
+        2 => label: DeviceLabel,
+    }
+}
+
+/// A device re-declares at most daily, so its newest declaration's signed `created_at_ms` is
+/// the account's shared evidence of when that device last ran.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceFeatures {
     pub version: WireVersion,
     pub features: u64,
-    pub ext: OpaqueExtensions,
+    pub ext: DeviceFeaturesExt,
 }
 
 /// One Space membership incarnation of the owning account, recorded in its
