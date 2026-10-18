@@ -53,6 +53,39 @@ struct PendingIndex {
     count: usize,
 }
 
+impl PendingIndex {
+    /// The deliveries the index names, each once.
+    fn deliveries(&self) -> std::collections::BTreeSet<DeliveryId> {
+        self.sources
+            .values()
+            .flatten()
+            .map(|entry| entry.delivery)
+            .collect()
+    }
+
+    /// Drops every entry `keep` does not keep.
+    fn retain(&mut self, mut keep: impl FnMut(&PendingEntry) -> bool) {
+        let mut count = 0;
+        self.sources.retain(|_, entries| {
+            entries.retain(&mut keep);
+            count += entries.len();
+            !entries.is_empty()
+        });
+        self.count = count;
+    }
+}
+
+/// Why a pending DM's files did not join the audience.
+#[derive(Debug)]
+enum PendingError {
+    /// The outbox row or its payload could not be read.
+    Store,
+    /// The payload did not open or decode as a DM's files.
+    Unreadable,
+    /// Every pending source slot holds a DM still in the outbox.
+    Full,
+}
+
 /// Why a peer may fetch a file: an archived DM with it in the store's index, or a pending one.
 #[derive(Clone, Debug)]
 enum DmSource {
@@ -139,7 +172,7 @@ impl DmServeContext {
             .and_then(|owner| owner.upgrade())
             .is_some_and(|owner| std::ptr::eq(Arc::as_ptr(&owner), self))
     }
-    fn add_pending(&self, delivery: &OutboxDelivery) -> Result<(), ()> {
+    fn add_pending(&self, delivery: &OutboxDelivery) -> Result<(), PendingError> {
         let packet = &delivery.envelope;
         if delivery.state != OutboxState::Pending
             || packet.from_account != self.account
@@ -155,16 +188,20 @@ impl DmServeContext {
             .store()
             .outbox()
             .payload_source(packet.delivery_id)
-            .map_err(|_| ())?
-            .ok_or(())?;
-        let source = SealedOutboxPayload::decode(&bytes).map_err(|_| ())?;
+            .map_err(|_| PendingError::Store)?
+            .ok_or(PendingError::Store)?;
+        let source = SealedOutboxPayload::decode(&bytes).map_err(|_| PendingError::Unreadable)?;
         let plaintext =
             open_outbox_payload(&self.device, self.account, packet.delivery_id, &source)
-                .map_err(|_| ())?;
-        let body = decode_canonical_body::<DirectMessageAttachments>(&plaintext).map_err(|_| ())?;
+                .map_err(|_| PendingError::Unreadable)?;
+        let body = decode_canonical_body::<DirectMessageAttachments>(&plaintext)
+            .map_err(|_| PendingError::Unreadable)?;
         let fingerprint = *blake3::hash(&bytes).as_bytes();
         let version = u64::from(packet.delivery_revision);
-        let mut pending = self.pending.lock().map_err(|_| ())?;
+        if self.pending_lock().count + body.attachments.as_slice().len() > MAX_PENDING_SOURCES {
+            self.prune_delivered();
+        }
+        let mut pending = self.pending_lock();
         for attachment in body.attachments.as_slice() {
             let entry = PendingEntry {
                 peer: packet.to_account,
@@ -191,7 +228,7 @@ impl DmServeContext {
                 continue;
             }
             if pending.count >= MAX_PENDING_SOURCES {
-                return Err(());
+                return Err(PendingError::Full);
             }
             pending
                 .sources
@@ -202,6 +239,32 @@ impl DmServeContext {
         }
         Ok(())
     }
+    fn pending_lock(&self) -> std::sync::MutexGuard<'_, PendingIndex> {
+        self.pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Drops the entries of DMs no longer pending in the outbox: delivered ones are in the
+    /// archive's own index by now. The outbox is read without the index's lock held.
+    fn prune_delivered(&self) {
+        let deliveries = self.pending_lock().deliveries();
+        let outbox = self.app.store().outbox();
+        // An unreadable row stays: only a DM known to have left the outbox goes.
+        let gone = deliveries
+            .into_iter()
+            .filter(|delivery| match outbox.get(*delivery) {
+                Ok(None) => true,
+                Ok(Some(row)) => row.state != OutboxState::Pending,
+                Err(_) => false,
+            })
+            .collect::<std::collections::BTreeSet<_>>();
+        if !gone.is_empty() {
+            self.pending_lock()
+                .retain(|entry| !gone.contains(&entry.delivery));
+        }
+    }
+
     /// Loads the DMs pending in the outbox, which is bounded. Archived DMs are not walked: the
     /// store's audience index answers for them. Marks the context hydrated however it ends.
     pub(crate) fn hydrate(&self) {
@@ -236,9 +299,10 @@ impl DmServeContext {
             };
             loaded += page.len();
             for delivery in page {
-                if self.add_pending(&delivery).is_err() {
+                if let Err(error) = self.add_pending(&delivery) {
                     tracing::warn!(
                         account=?self.account,
+                        ?error,
                         "a pending DM's files could not join the audience"
                     );
                 }
@@ -361,7 +425,13 @@ impl DmServeContext {
             && device.generation() == self.device.generation()
             && delivery.envelope.from_account == self.account
         {
-            let _ = self.add_pending(delivery);
+            if let Err(error) = self.add_pending(delivery) {
+                tracing::warn!(
+                    account=?self.account,
+                    ?error,
+                    "a new DM's files could not join the audience"
+                );
+            }
         }
     }
     fn confirm_participant(
@@ -536,9 +606,7 @@ impl DmServeContext {
             }));
         }
         let pending = self
-            .pending
-            .lock()
-            .map_err(|_| ())?
+            .pending_lock()
             .sources
             .get(&record.hash)
             .cloned()
@@ -553,6 +621,14 @@ impl DmServeContext {
         );
         for source in sources {
             if !self.source_live(&source) {
+                // A DM that left the outbox is answered by the archive's index from now on.
+                if let DmSource::Pending(stale) = &source {
+                    self.pending_lock().retain(|entry| {
+                        entry.delivery != stale.delivery
+                            || entry.content != stale.content
+                            || entry.fingerprint != stale.fingerprint
+                    });
+                }
                 continue;
             }
             if let Ok(confirmed) = self.confirm_participant(source.peer(), endpoint) {

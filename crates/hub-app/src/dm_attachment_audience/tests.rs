@@ -1043,3 +1043,40 @@ async fn maintenance_keeps_retry_intent_but_wrong_or_revoked_local_device_still_
     ));
     runtime.shutdown().await.unwrap();
 }
+
+/// App-content #9: the pending index drops the entries of DMs that left the outbox, keeps its
+/// count exact, and forgets a blob no pending DM names any more.
+#[test]
+fn pending_index_drops_the_entries_of_settled_deliveries() {
+    let entry = |delivery: u8, content: u8| PendingEntry {
+        peer: AccountId::from_bytes([1; 32]),
+        content: ContentId::from_bytes([content; 32]),
+        bytes: 64,
+        delivery: DeliveryId::from_bytes([delivery; 16]),
+        fingerprint: [delivery; 32],
+        version: 1,
+    };
+    let mut index = PendingIndex::default();
+    index.sources.insert(
+        CiphertextBlobHash::from_bytes([1; 32]),
+        vec![entry(1, 1), entry(2, 1)],
+    );
+    index
+        .sources
+        .insert(CiphertextBlobHash::from_bytes([2; 32]), vec![entry(2, 2)]);
+    index.count = 3;
+    assert_eq!(index.deliveries().len(), 2);
+
+    let settled = DeliveryId::from_bytes([2; 16]);
+    index.retain(|entry| entry.delivery != settled);
+    assert_eq!(index.count, 1);
+    assert_eq!(
+        index.deliveries().into_iter().collect::<Vec<_>>(),
+        [DeliveryId::from_bytes([1; 16])]
+    );
+    assert!(
+        !index
+            .sources
+            .contains_key(&CiphertextBlobHash::from_bytes([2; 32]))
+    );
+}
