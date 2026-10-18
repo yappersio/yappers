@@ -128,7 +128,7 @@ impl FriendRequestClient {
         })
         .await
         .map_err(|_| FriendRequestClientError::Timeout)??;
-        let mut authority_admission = connection.authority_transfer_resources().begin_transfer();
+        let mut authority_admission = connection.begin_authority_transfer();
         let deadline =
             AuthorityExchangeDeadline::start(self.deadline_policy).map_err(FrameIoError::from)?;
         let result = exchange_friend_control(
@@ -381,7 +381,7 @@ impl<S: FriendRequestService> HubProtocolHandler for FriendRequestHandler<S> {
         let request_deadline = deadline
             .cumulative_deadline(request_wire_allowance, MAX_FRIEND_REQUEST_EXCHANGE_BYTES)
             .map_err(AcceptError::from_err)?;
-        let mut authority_admission = connection.authority_transfer_resources().begin_transfer();
+        let mut authority_admission = connection.begin_authority_transfer();
         let inbound = timeout_at(
             request_deadline,
             read_request_artifact_authority_pages(

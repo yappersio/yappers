@@ -514,7 +514,7 @@ impl<S: MailboxProtocolService> MailboxProtocolHandler<S> {
     ) -> Result<(), AcceptError> {
         let deadline = AuthorityExchangeDeadline::start(self.deadline_policy)
             .map_err(AcceptError::from_err)?;
-        let mut authority_admission = connection.authority_transfer_resources().begin_transfer();
+        let mut authority_admission = connection.begin_authority_transfer();
         let request = read_request(
             stream,
             deadline,
@@ -2548,9 +2548,8 @@ mod resolver_governance_tests {
         let mailbox = MailboxClient::with_connection_events(events);
         let destination = router.endpoint().addr();
         let fetch = fetch_request();
-        let (fetched, timed) = tokio::join!(
-            mailbox.fetch(&client, destination.clone(), &fetch),
-            async {
+        let (fetched, timed) =
+            tokio::join!(mailbox.fetch(&client, destination.clone(), &fetch), async {
                 tokio::time::sleep(Duration::from_millis(200)).await;
                 mailbox
                     .time(
@@ -2559,8 +2558,7 @@ mod resolver_governance_tests {
                         MailboxRequestId::from_bytes([89; 16]),
                     )
                     .await
-            }
-        );
+            });
         assert!(timed.is_err(), "the refused request fails");
         assert_eq!(fetched.unwrap().complete.item_count, 0);
         let mut handshakes = 0;

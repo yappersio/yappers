@@ -35,7 +35,7 @@ impl AccountRecoveryPagedIo {
             deadline: AuthorityExchangeDeadline::start(policy)?,
             inbound: AuthorityExchangeFrameBudget::new(ACCOUNT_RECOVERY_PAGED_DIRECTION_BYTES),
             outbound: AuthorityExchangeFrameBudget::new(ACCOUNT_RECOVERY_PAGED_DIRECTION_BYTES),
-            admission: connection.authority_transfer_resources().begin_transfer(),
+            admission: connection.begin_authority_transfer(),
         })
     }
     pub fn hard_deadline(&self) -> Instant {

@@ -559,7 +559,7 @@ impl MailboxClient {
         let limits = self.dialer.limits();
         let (connection, stream) = self.open_stream(endpoint, destination).await?;
         let mut authority_admission = (request.operation() == MailboxOperation::FETCH)
-            .then(|| connection.authority_transfer_resources().begin_transfer());
+            .then(|| connection.begin_authority_transfer());
         let deadline = match AuthorityExchangeDeadline::start(self.deadline_policy) {
             Ok(deadline) => deadline,
             Err(error) => {
