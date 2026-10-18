@@ -102,14 +102,32 @@ async fn send(bot: &Bot, args: &Value) -> CmdResult {
             channel.clone(),
             paths,
         )?)?;
+        let token = selection["selectionToken"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
         let selection: ScopedAttachmentSelectionRef =
             serde_json::from_value(selection_ref(&selection))
                 .map_err(|error| CmdError::new("selection", error.to_string()))?;
-        to_json(
-            &bot.state
-                .scoped_send_attachments(space, channel, Some(text), reply_to, mentions, selection)
-                .await?,
-        )
+        let sent = bot
+            .state
+            .scoped_send_attachments(
+                space.clone(),
+                channel.clone(),
+                Some(text),
+                reply_to,
+                mentions,
+                selection,
+            )
+            .await;
+        if sent.is_err() {
+            // A failed send keeps its selection for the user's retry; the
+            // harness retries with a new one, so it lets the old one go.
+            let _ = bot
+                .state
+                .discard_space_attachment_selection(space, channel, token);
+        }
+        to_json(&sent?)
     }
     .await;
     // The generated files never outlive their send.

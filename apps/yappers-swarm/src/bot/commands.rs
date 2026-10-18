@@ -517,13 +517,22 @@ async fn send_dm_files(bot: &Bot, a: &Args<'_>) -> CmdResult {
             &bot.state
                 .register_dm_attachment_selection(peer.clone(), paths)?,
         )?;
+        let token = selection["selectionToken"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
         let selection: DmAttachmentSelectionRef = serde_json::from_value(selection_ref(&selection))
             .map_err(|error| CmdError::new("selection", error.to_string()))?;
         let response = bot
             .state
-            .dm_send_attachments(peer, Some(text), None, selection)
-            .await?;
-        to_json(&response)
+            .dm_send_attachments(peer.clone(), Some(text), None, selection)
+            .await;
+        if response.is_err() {
+            // A failed send keeps its selection for the user's retry; the
+            // harness retries with a new one, so it lets the old one go.
+            let _ = bot.state.discard_dm_attachment_selection(peer, token);
+        }
+        to_json(&response?)
     }
     .await;
     let _ = std::fs::remove_dir_all(&folder);
@@ -699,14 +708,32 @@ async fn send_space_files(bot: &Bot, a: &Args<'_>) -> CmdResult {
             channel.clone(),
             paths,
         )?)?;
+        let token = selection["selectionToken"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
         let selection: ScopedAttachmentSelectionRef =
             serde_json::from_value(selection_ref(&selection))
                 .map_err(|error| CmdError::new("selection", error.to_string()))?;
         let response = bot
             .state
-            .scoped_send_attachments(space, channel, Some(text), None, Vec::new(), selection)
-            .await?;
-        to_json(&response)
+            .scoped_send_attachments(
+                space.clone(),
+                channel.clone(),
+                Some(text),
+                None,
+                Vec::new(),
+                selection,
+            )
+            .await;
+        if response.is_err() {
+            // A failed send keeps its selection for the user's retry; the
+            // harness retries with a new one, so it lets the old one go.
+            let _ = bot
+                .state
+                .discard_space_attachment_selection(space, channel, token);
+        }
+        to_json(&response?)
     }
     .await;
     let _ = std::fs::remove_dir_all(&folder);
