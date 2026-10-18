@@ -650,7 +650,8 @@ pub struct HubApp {
     physical_gc_recovery_cursor: Mutex<Option<hub_store::PhysicalBlobKey>>,
     dm_attachment_audience_owner: Mutex<std::sync::Weak<dm_attachment_audience::DmServeContext>>,
     dm_pin_cleanup_requested: std::sync::atomic::AtomicBool,
-    dm_pin_cleanup_after: std::sync::atomic::AtomicU64,
+    /// Wakes DM attachment maintenance for a [`Self::request_dm_pin_cleanup`].
+    dm_pin_cleanup_wake: tokio::sync::Notify,
     /// Audit BE-03: an own attachment upload may lack its pin, so the next
     /// content maintenance pass runs `repair_scoped_attachment_pins`. Set at
     /// start and by a pin failure after an attachment send committed.
@@ -827,7 +828,7 @@ impl HubApp {
             physical_gc_recovery_cursor: Mutex::new(None),
             dm_attachment_audience_owner: Mutex::new(std::sync::Weak::new()),
             dm_pin_cleanup_requested: std::sync::atomic::AtomicBool::new(true),
-            dm_pin_cleanup_after: std::sync::atomic::AtomicU64::new(0),
+            dm_pin_cleanup_wake: tokio::sync::Notify::new(),
             scoped_pin_repair_requested: std::sync::atomic::AtomicBool::new(true),
             state_invalidations: state_invalidation::StateInvalidationPublisher::new(),
             scoped_room_runtime: scoped_room::registry::ScopedRoomRuntime::default(),
@@ -886,7 +887,19 @@ impl HubApp {
         now_ms: u64,
     ) -> usize {
         crate::dm_pin_reconciliation::maybe_reconcile(self, device, account_id, now_ms, true)
-            .unwrap_or(0)
+            .map_or(0, |reconciled| reconciled.removed)
+    }
+
+    /// A DM went away: its files may have lost their last reference. DM attachment maintenance
+    /// reconciles the pins on this wake (code review app-sync-dm #11).
+    pub(crate) fn request_dm_pin_cleanup(&self) {
+        self.dm_pin_cleanup_requested
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.dm_pin_cleanup_wake.notify_one();
+    }
+
+    pub(crate) async fn dm_pin_cleanup_requested(&self) {
+        self.dm_pin_cleanup_wake.notified().await;
     }
 
     pub fn subscribe_state_invalidations(

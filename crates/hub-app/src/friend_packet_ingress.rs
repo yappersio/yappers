@@ -565,9 +565,7 @@ impl FriendPacketIngress {
         if outcome.kind == InboxReceiveKind::NewDelivery && !dropped {
             if content == SupportedFriendPacketContent::DirectMessageDelete {
                 // A deleted DM's files lose their pins unless another DM names them.
-                self.app
-                    .dm_pin_cleanup_requested
-                    .store(true, std::sync::atomic::Ordering::Release);
+                self.app.request_dm_pin_cleanup();
             }
             let shows_row = match content {
                 SupportedFriendPacketContent::TextPlain

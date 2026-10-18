@@ -857,6 +857,83 @@ async fn current_dm_audio_export_authenticates_all_bytes_keeps_manual_access_and
     blobs.shutdown().await.unwrap();
 }
 
+/// Code review app-sync-dm #11 / app-runtimes #17: the maintenance runtime has no timer. A DM
+/// removal's request runs it; a file only a pending DM names is retried with a backoff until
+/// that DM settles, and then released.
+#[tokio::test]
+async fn maintenance_runs_on_a_request_and_retries_a_pending_source_without_a_timer() {
+    let fixture = Fixture::new();
+    let account = fixture.local.root.account_id();
+    let (_, signals) = tokio::sync::watch::channel(crate::ContentResourceSignals::unknown());
+    let mut runtime = crate::DmAttachmentMaintenanceRuntime::spawn(
+        Arc::clone(&fixture.local.app),
+        Arc::clone(&fixture.local.device),
+        signals,
+        crate::DmAttachmentMaintenanceRuntimeConfig {
+            retry_base: std::time::Duration::from_millis(100),
+        },
+    )
+    .unwrap();
+    assert_eq!(runtime.wait_startup().await.unwrap(), 0);
+    let pinned = |app: &HubApp| {
+        app.store()
+            .content_pins()
+            .get(fixture.record.content_id)
+            .unwrap()
+            .is_some_and(|record| !record.references.is_empty())
+    };
+    // The archived DM goes; its pending delivery still names the file.
+    fixture
+        .local
+        .app
+        .message_history()
+        .clear_conversation(account, fixture.peer.root.account_id())
+        .unwrap();
+    assert!(pinned(&fixture.local.app));
+    // The delivery settles with no request: the pending pass's retry releases the file.
+    fixture
+        .local
+        .app
+        .store()
+        .outbox()
+        .cancel(fixture.delivery.envelope.delivery_id, now_ms().unwrap())
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while pinned(&fixture.local.app) {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the retry released the file");
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pending_pass_backs_off_and_stops_after_its_last_retry() {
+    use crate::dm_attachment_maintenance_runtime::next_retry_for_test as next;
+    let pending = crate::dm_pin_reconciliation::Reconciled {
+        removed: 0,
+        pending: true,
+    };
+    let base = std::time::Duration::from_secs(60);
+    let mut attempts = 0;
+    let delays = (0..7)
+        .map(|_| next(Some(&pending), &mut attempts, base))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        delays[..6],
+        [60, 120, 240, 480, 960, 1_800].map(|s| Some(std::time::Duration::from_secs(s)))
+    );
+    assert_eq!(delays[6], None, "waits for the next request");
+    assert_eq!(next(Some(&Default::default()), &mut attempts, base), None);
+    assert_eq!(attempts, 0);
+    assert_eq!(
+        next(None, &mut attempts, base),
+        Some(base),
+        "a failed pass retries"
+    );
+}
+
 #[tokio::test]
 async fn maintenance_keeps_retry_intent_but_wrong_or_revoked_local_device_still_fails_real_startup()
 {
@@ -881,11 +958,6 @@ async fn maintenance_keeps_retry_intent_but_wrong_or_revoked_local_device_still_
             .dm_pin_cleanup_requested
             .load(Ordering::Acquire)
     );
-    let retry_at = fixture
-        .local
-        .app
-        .dm_pin_cleanup_after
-        .load(Ordering::Acquire);
     assert_eq!(
         crate::dm_attachment_maintenance_runtime::settle_startup_result(Err(
             crate::dm_attachment_maintenance_runtime::DmAttachmentMaintenanceRuntimeError::Cleanup
@@ -899,14 +971,6 @@ async fn maintenance_keeps_retry_intent_but_wrong_or_revoked_local_device_still_
             .app
             .dm_pin_cleanup_requested
             .load(Ordering::Acquire)
-    );
-    assert_eq!(
-        fixture
-            .local
-            .app
-            .dm_pin_cleanup_after
-            .load(Ordering::Acquire),
-        retry_at
     );
     let (_, signals) = tokio::sync::watch::channel(crate::ContentResourceSignals::unknown());
     let mut runtime = crate::DmAttachmentMaintenanceRuntime::spawn(

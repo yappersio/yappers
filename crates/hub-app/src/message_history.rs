@@ -828,9 +828,7 @@ impl<'app> MessageHistoryUseCases<'app> {
                 message_history_now_ms()?,
                 crate::dm_history::carries_to_siblings(self.app, local_account),
             )?;
-        self.app
-            .dm_pin_cleanup_requested
-            .store(true, std::sync::atomic::Ordering::Release);
+        self.app.request_dm_pin_cleanup();
         if changed {
             self.app.notify_dm_history_changed(local_account);
         }
