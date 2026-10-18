@@ -46,12 +46,24 @@ export function relayToastFor(
         notice: "recovered",
         host: event.status.home === null ? null : relayHost(event.status.home),
       };
+    case "last_resort":
+    case "last_resort_ended":
+      return { notice: event.notice, host: null };
   }
 }
 
 /** A toast's words (design-system 7.6): the deck's own region announces it, so this is the title only. */
 export function relayToastMessage(toast: RelayToast, text: MessageCatalog["network"]): string {
-  return toast.notice === "fell_back" ? text.toastFellBack(toast.host) : text.toastRecovered(toast.host ?? "");
+  switch (toast.notice) {
+    case "fell_back":
+      return text.toastFellBack(toast.host);
+    case "recovered":
+      return text.toastRecovered(toast.host ?? "");
+    case "last_resort":
+      return text.toastLastResort;
+    case "last_resort_ended":
+      return text.toastLastResortEnded;
+  }
 }
 
 /**
@@ -80,7 +92,7 @@ export function RelayStatusToast() {
         const next = relayToastFor(event, customUrls);
         if (next === null) return;
         toast.show({
-          tone: next.notice === "fell_back" ? "warning" : "positive",
+          tone: next.notice === "fell_back" || next.notice === "last_resort" ? "warning" : "positive",
           title: relayToastMessage(next, messages.network),
           dedupeKey: RELAY_TOAST_DEDUPE_KEY,
         });

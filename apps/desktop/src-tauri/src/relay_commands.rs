@@ -57,6 +57,10 @@ pub async fn test_relay(
 enum RelayNotice {
     FellBack,
     Recovered,
+    /// n0's public relays came in: none of ours answers (Wave R3).
+    LastResort,
+    /// They left again: one of ours is back.
+    LastResortEnded,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -103,14 +107,24 @@ pub(crate) fn spawn_events(app: AppHandle) {
     let mut statuses = app.state::<DesktopState>().subscribe_relay_status();
     tauri::async_runtime::spawn(async move {
         // The status the task starts from brings no notice.
-        let (mut pending, _) = {
+        let (mut pending, _, mut last_resort) = {
             let update = statuses.borrow_and_update();
-            relay_notice(None, &update.choice, &update.status)
+            let (pending, notice) = relay_notice(None, &update.choice, &update.status);
+            (pending, notice, update.last_resort)
         };
         while statuses.changed().await.is_ok() {
             let update = statuses.borrow_and_update().clone();
             let (next, notice) = relay_notice(pending.take(), &update.choice, &update.status);
             pending = next;
+            // The last resort coming or going is the notice of its own change.
+            let notice = match (last_resort, update.last_resort) {
+                (false, true) => Some(RelayNotice::LastResort),
+                (true, false) if update.status != RelayRouteStatus::Off => {
+                    Some(RelayNotice::LastResortEnded)
+                }
+                _ => notice,
+            };
+            last_resort = update.last_resort;
             let _ = app.emit(
                 RELAY_STATUS_EVENT,
                 RelayStatusEvent {

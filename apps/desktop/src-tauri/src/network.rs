@@ -843,6 +843,10 @@ impl DesktopNetwork {
                         operation: "full_start",
                     },
                 );
+                // Wave R1: discovery's DHT fallback, once per process, for public networks.
+                if config.mode != EndpointMode::LocalOnly {
+                    ensure_dht(app.data_dir());
+                }
                 // The poll never dials this process's own mailbox as a grace route.
                 let mailbox_poll = MailboxPollRuntimeConfig::default()
                     .with_local_mailbox(config.mailbox.destination().id);
@@ -1546,6 +1550,23 @@ pub enum DesktopScopedInviteRedemptionNetworkError {
     Supervisor(#[from] AccountNetworkSupervisorError),
     #[error(transparent)]
     Redemption(#[from] ScopedInviteRedemptionError),
+}
+
+/// The file the process's DHT node keeps its routing table's nodes in.
+const DHT_NODE_CACHE_FILE: &str = "dht-nodes.txt";
+
+/// Installs the process's DHT node (`hub_net::dht`) unless one is: the address lookup and
+/// short codes use it beside our pkarr servers. A node that does not start is logged and
+/// leaves discovery to the pkarr servers.
+fn ensure_dht(data_dir: &std::path::Path) {
+    let settings = hub_net::dht::DhtSettings {
+        bootstrap: None,
+        node_cache: Some(data_dir.join(DHT_NODE_CACHE_FILE)),
+        bind_address: None,
+    };
+    if let Err(error) = hub_net::dht::install(&settings) {
+        eprintln!("Hub desktop DHT did not start, pkarr servers only: {error}");
+    }
 }
 
 #[cfg(test)]
