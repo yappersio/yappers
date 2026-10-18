@@ -2928,7 +2928,6 @@ version = "0.1.0"
 dependencies = [
  "data-encoding",
  "nnnoiseless",
- "ogg",
  "ropus",
  "sonora",
  "thiserror 2.0.18",
@@ -5210,15 +5209,6 @@ dependencies = [
  "objc2-foundation",
  "objc2-javascript-core",
  "objc2-security",
-]
-
-[[package]]
-name = "ogg"
-version = "0.9.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fdab8dcd8d4052eaacaf8fb07a3ccd9a6e26efadb42878a413c68fc4af1dee2b"
-dependencies = [
- "byteorder",
 ]
 
 [[package]]

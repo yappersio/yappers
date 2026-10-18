@@ -1,6 +1,8 @@
 use thiserror::Error;
 
-use crate::FRAME_SAMPLES_PER_CHANNEL;
+pub const SAMPLE_RATE_HZ: u32 = 48_000;
+pub const FRAME_DURATION_MS: u16 = 20;
+pub const FRAME_SAMPLES_PER_CHANNEL: usize = 960;
 
 pub const MEDIA_MAGIC: [u8; 4] = *b"HAU1";
 pub const MEDIA_VERSION: u16 = 1;
