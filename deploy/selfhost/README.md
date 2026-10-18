@@ -162,8 +162,11 @@ on UDP 7843. It needs `install.sh`, `time-sync.sh`, `uninstall.sh` and `yappers-
 so copy the whole `deploy/selfhost` folder to the server:
 
 ```bash
-sudo bash relay-node.sh --domain us-1.relay.yappers.io --email ops@yappers.io --with-mailbox \
-  --binaries build:/root/hub-src-<commit>.tar.gz     # or build:<git-ref>, or release (default)
+# A relay node (relay + pkarr) built from crates.io, the host locked down:
+sudo bash relay-node.sh --domain us-1.relay.yappers.io --email ops@yappers.io --binaries build --harden
+# With the mailbox, built from a source archive:
+sudo bash relay-node.sh --domain eu-2.relay.yappers.io --email ops@yappers.io --with-mailbox \
+  --binaries build:/root/hub-src-<commit>.tar.gz     # or build:<git-ref>, dir:<folder>, release
 ```
 
 Project nodes are named `<region>-<n>.relay.yappers.io` (`eu-1`, `us-1`, `us-2`, `ap-1`); the
@@ -187,13 +190,28 @@ expiry, and the mailbox's `/health/ready` and metrics. It ends with the relay UR
 for `BUNDLED_RELAY_URLS` and `BUNDLED_PKARR_RELAY_URLS`, and the mailbox route.
 
 Binaries: `release` downloads them from this repository's release, checked against
-`SHA256SUMS`. `build:<tarball>` (a `git archive` of the repository) or `build:<git-ref>`
-(cloned from `--source-repo`) builds them on the server the way the release workflow does:
-rustup into `/root/.cargo` with the source's `rust-toolchain.toml`, `cargo build --release
---locked -p hub-mailbox`, and `cargo install --locked` of `iroh-relay` (feature `server`) and
-`iroh-dns-server` at 1.3.0 (`IROH_SERVERS_VERSION`; a source whose `Cargo.lock` has another
-`iroh-relay` is refused). It warns below 6 GiB of memory and swap. Builds live in
-`/root/yappers-build`.
+`SHA256SUMS`. `dir:<folder>` takes ready binaries from a folder. `build` builds the relay and
+pkarr server on the server from crates.io, with no Yappers source: rustup into `/root/.cargo`
+(Rust 1.91.0) and `cargo install --locked` of `iroh-relay` (feature `server`) and
+`iroh-dns-server` at 1.3.0 (`IROH_SERVERS_VERSION`). `build:<tarball>` (a `git archive` of the
+repository) or `build:<git-ref>` (cloned from `--source-repo`) also builds `hub-mailbox` from that
+source with `cargo build --release --locked -p hub-mailbox`, with the source's
+`rust-toolchain.toml`; a source whose `Cargo.lock` has another `iroh-relay` is refused, and
+`--with-mailbox` needs one of these two. Builds live in `/root/yappers-build`.
+
+Every VPS: each binary must be built for this host's CPU (x86_64 or aarch64, read from its ELF
+header), else the script stops and names both. A build runs one cargo job per 2 GiB of memory
+with swap, and when memory with swap is under 6 GiB it adds a swap file (`/swapfile-yappers`,
+also in `/etc/fstab`) if the disk has room; the question before anything changes lists both.
+
+`--harden` (off by default; saved, `--no-harden` stops managing it and undoes nothing) also
+locks the host down. When root has a key in `/root/.ssh/authorized_keys`, SSH takes keys only
+(`/etc/ssh/sshd_config.d/10-yappers-harden.conf`, checked with `sshd -t` first). It also loads
+a default-drop base firewall into `/etc/nftables.conf`, checked with `nft -c` first: established
+traffic, loopback, ICMP, SSH on sshd's port (30 new connections a minute per source) and the
+node's ports, with forwarding and output left open. With ufw or firewalld active it leaves the
+firewall to them. It prints how to undo both. Keep your SSH session open and test a new login
+before closing it.
 
 A re-run (or `sudo yappers-server upgrade [relay-node.sh options]`) upgrades in place with the
 saved options (`/etc/yappers/relay-node.conf`): each changed config is kept as
