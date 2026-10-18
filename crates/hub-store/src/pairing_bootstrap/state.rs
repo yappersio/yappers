@@ -193,6 +193,49 @@ pub(crate) fn apply_checked_in_write(
     Ok(())
 }
 
+/// Repair of the open check: writes the summary row again from the bootstrap rows (it only
+/// derives from them); the rows themselves, signed install evidence, are never touched.
+pub(crate) fn rebuild(store: &crate::Store) -> Result<(), StoreError> {
+    let corrupt = |_| StoreError::Corrupt("pairing bootstrap state rebuild failed");
+    let write = store.begin_durable_write()?;
+    {
+        let rows = write.open_table(schema::PAIRING_BOOTSTRAPS)?;
+        let mut state = BootstrapState::empty();
+        if let Ok(previous) = bounded_state_in_write(&write)
+            .map_err(drop)
+            .and_then(|raw| decode_state(&raw).map_err(drop))
+        {
+            state.revision = previous.revision;
+        }
+        for entry in rows.iter()? {
+            let (key, value) = entry?;
+            let Ok(account) = <[u8; AccountId::BYTE_LEN]>::try_from(key.value()) else {
+                continue;
+            };
+            update_state_entry(
+                &mut state,
+                AccountId::from_bytes(account),
+                Some(value.value()),
+            )
+            .map_err(corrupt)?;
+        }
+        state.revision = state.revision.saturating_add(1).max(1);
+        let encoded = encode_state(&state).map_err(corrupt)?;
+        write
+            .open_table(schema::PAIRING_BOOTSTRAP_STATE)?
+            .insert(STATE_KEY, encoded.as_slice())?;
+    }
+    store.commit_durable(write)
+}
+
+fn bounded_state_in_write(write: &redb::WriteTransaction) -> Result<Vec<u8>, StoreError> {
+    write
+        .open_table(schema::PAIRING_BOOTSTRAP_STATE)?
+        .get(STATE_KEY)?
+        .map(|value| value.value().to_vec())
+        .ok_or(StoreError::Corrupt("pairing bootstrap state is missing"))
+}
+
 pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
     let read = database.begin_read()?;
     let table = read.open_table(schema::PAIRING_BOOTSTRAPS)?;

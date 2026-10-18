@@ -247,7 +247,9 @@ impl Store {
         let mut row_count = 0_u64;
         for name in &actual {
             let rows = match name.as_str() {
-                "content_pin_usage" | "meta" => hash_table::<&str, u64>(&read, &mut hasher, name)?,
+                "content_pin_usage" | "meta" | "store_audit_state" => {
+                    hash_table::<&str, u64>(&read, &mut hasher, name)?
+                }
                 "content_resource_policy" | "outbox_usage" => {
                     hash_table::<&str, &[u8]>(&read, &mut hasher, name)?
                 }
@@ -328,7 +330,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(Some(dir.path())).unwrap();
         let first = store.persisted_rows_fingerprint().unwrap();
-        assert_eq!(first.table_count, 221);
+        assert_eq!(first.table_count, 222);
         assert_eq!(first.table_count, schema::TABLE_NAMES.len());
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();

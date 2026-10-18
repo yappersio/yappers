@@ -740,3 +740,55 @@ fn an_unreadable_pairing_bootstrap_row_opens_degraded_and_is_kept() {
     let table = read.open_table(schema::PAIRING_BOOTSTRAPS).unwrap();
     assert!(table.get([5_u8; 32].as_slice()).unwrap().is_some());
 }
+
+fn set_last_full_audit(store: &Store, at_ms: u64) {
+    let write = store.database().begin_write().unwrap();
+    write
+        .open_table(schema::STORE_AUDIT_STATE)
+        .unwrap()
+        .insert(FULL_AUDIT_KEY, at_ms)
+        .unwrap();
+    write.commit().unwrap();
+}
+
+/// A clean store that ran the full pass lately skips it at the next launch; once the interval
+/// passed, it runs again and finds what changed meanwhile.
+#[test]
+fn the_full_pass_runs_again_only_after_its_interval_on_a_clean_store() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    assert!(store.run_deferred_audits().is_empty());
+    insert_raw(&store, schema::ROOM_SCOPED_READ_MARKERS, &[9; 3]);
+    drop(store);
+
+    let store = Store::open(Some(directory.path())).unwrap();
+    assert!(store.run_deferred_audits().is_empty());
+    assert!(store.health().unwrap().deferred_audits_done);
+    let now = hub_core::time::unix_now_ms_saturating();
+    set_last_full_audit(&store, now - FULL_AUDIT_INTERVAL_MS);
+    drop(store);
+
+    let store = Store::open(Some(directory.path())).unwrap();
+    store.run_deferred_audits();
+    assert_eq!(
+        store.table_state("room_scoped_read_markers"),
+        Some(StoreTableState::Degraded)
+    );
+}
+
+/// A last-pass time in the future (the clock went back) runs the pass.
+#[test]
+fn a_last_pass_time_in_the_future_runs_the_pass() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    insert_raw(&store, schema::ROOM_SCOPED_READ_MARKERS, &[9; 3]);
+    set_last_full_audit(&store, u64::MAX);
+    drop(store);
+
+    let store = Store::open(Some(directory.path())).unwrap();
+    store.run_deferred_audits();
+    assert_eq!(
+        store.table_state("room_scoped_read_markers"),
+        Some(StoreTableState::Degraded)
+    );
+}

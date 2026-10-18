@@ -63,6 +63,9 @@ pub struct Store {
     pub(crate) account_evidence_oracle:
         Mutex<std::collections::BTreeMap<hub_core::ids::AccountId, (u64, [u8; 32])>>,
     content_lease_clock: Instant,
+    /// The earliest time a stored last-seen row can expire (see `room_scoped_last_seen`):
+    /// 0 until the first prune of this process reads the table.
+    pub(crate) room_scoped_last_seen_expiry: AtomicU64,
     /// One lock per outbox sender: its enqueues run one at a time (see `outbox`).
     outbox_sender_locks: Mutex<Vec<(crate::SenderSelector, std::sync::Arc<Mutex<()>>)>>,
     _lock: InstanceLock,
@@ -120,6 +123,7 @@ impl Store {
             #[cfg(test)]
             account_evidence_oracle: Mutex::new(std::collections::BTreeMap::new()),
             content_lease_clock: Instant::now(),
+            room_scoped_last_seen_expiry: AtomicU64::new(0),
             outbox_sender_locks: Mutex::new(Vec::new()),
             _lock: instance_lock,
         };
@@ -331,6 +335,11 @@ impl Store {
     /// opened again after an I/O error handles the reopen before any caller
     /// uses it ([`Self::forget_what_a_reopen_lost`]); callers that come
     /// meanwhile wait for that.
+    /// Whether redb repaired the file at an open of this store.
+    pub(crate) fn database_repaired(&self) -> bool {
+        self.database.repaired()
+    }
+
     pub(crate) fn database(&self) -> crate::database_handle::DatabaseRef<'_> {
         let database = self.database.get();
         let generation = database.generation();

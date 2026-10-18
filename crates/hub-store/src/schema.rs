@@ -255,6 +255,9 @@ pub(crate) const OUTBOX_PENDING_ROUTES: TableDefinition<&[u8], u64> =
 // sender is one row away (code review P1 #9). Derived like the route index.
 pub(crate) const OUTBOX_PENDING_DUE: TableDefinition<&[u8], u64> =
     TableDefinition::new("outbox_pending_due");
+// When the checks after open last ran in full (`store_health`), by name.
+pub(crate) const STORE_AUDIT_STATE: TableDefinition<&str, u64> =
+    TableDefinition::new("store_audit_state");
 pub(crate) const PACKET_ALLOCATORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("packet_allocators");
 pub(crate) const INBOX: TableDefinition<&[u8], &[u8]> = TableDefinition::new("inbox");
@@ -584,7 +587,7 @@ pub(crate) const ROOM_SCOPED_OUTGOING_JOINS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_outgoing_joins");
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) const TABLE_NAMES: [&str; 221] = [
+pub(crate) const TABLE_NAMES: [&str; 222] = [
     "message_archive_pending_cleanup",
     "physical_blob_owner_locators",
     "mirror_room_progress",
@@ -641,6 +644,7 @@ pub(crate) const TABLE_NAMES: [&str; 221] = [
     "outbox_terminal_index",
     "outbox_pending_routes",
     "outbox_pending_due",
+    "store_audit_state",
     "packet_allocators",
     "inbox",
     "inbox_usage",

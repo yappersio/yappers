@@ -132,9 +132,11 @@ const OPEN_CHECKS: &[StoreCheck] = &[
     },
     // Reported, never fatal: the rows are signed install evidence and are kept; every reader
     // checks the row it uses.
-    degraded("pairing_bootstrap_state", |store| {
-        crate::pairing_bootstrap::state::audit(&store.database()).map_err(reason)
-    }),
+    StoreCheck {
+        table: "pairing_bootstrap_state",
+        check: |store| crate::pairing_bootstrap::state::audit(&store.database()).map_err(reason),
+        repair: Some(crate::pairing_bootstrap::state::rebuild),
+    },
     degraded("pairing_bootstraps", |store| {
         crate::pairing_bootstrap::audit_pairing_bootstraps(&store.database()).map_err(reason)
     }),
@@ -148,7 +150,12 @@ const OPEN_CHECKS: &[StoreCheck] = &[
     }),
 ];
 
-/// Run once after the open. The peer-authority tables come last.
+/// How often the checks after open run in full on a store that was closed cleanly.
+const FULL_AUDIT_INTERVAL_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+const FULL_AUDIT_KEY: &str = "last_full_audit_ms";
+
+/// Run after the open when a full pass is due (`full_audit_due`). The peer-authority tables
+/// come last.
 const DEFERRED_AUDITS: &[StoreCheck] = &[
     degraded("content_pins", |store| {
         crate::pins::persistence::audit(&store.database()).map_err(reason)
@@ -449,7 +456,9 @@ impl Store {
             self.store_health
                 .deferred_runs
                 .fetch_add(1, Ordering::Relaxed);
-            if self.run_checks(DEFERRED_AUDITS, Some(cancel)) {
+            let audited = !self.full_audit_due()
+                || self.run_checks(DEFERRED_AUDITS, Some(cancel)) && self.note_full_audit();
+            if audited {
                 if let Err(error) =
                     self.enforce_storage_budget(hub_core::time::unix_now_ms_saturating())
                 {
@@ -540,6 +549,55 @@ impl Store {
     }
 
     /// Runs the checks that the open no longer fails on.
+    /// Whether the checks after open run in full now: after redb repaired the file (the store
+    /// was not closed cleanly), on a store that never ran them or whose last pass left a table
+    /// degraded, and once [`FULL_AUDIT_INTERVAL_MS`] passed since they last did. Any other launch skips them: a commit is atomic, so a clean
+    /// store's derived rows only disagree after a bug, and each read skips a row it cannot decode.
+    fn full_audit_due(&self) -> bool {
+        if self.database_repaired() {
+            return true;
+        }
+        let last = (|| {
+            let read = self.database().begin_read()?;
+            let table = read.open_table(schema::STORE_AUDIT_STATE)?;
+            Ok::<_, StoreError>(table.get(FULL_AUDIT_KEY)?.map(|value| value.value()))
+        })();
+        let now = hub_core::time::unix_now_ms_saturating();
+        match last {
+            Ok(Some(last)) => now < last || now - last >= FULL_AUDIT_INTERVAL_MS,
+            Ok(None) | Err(_) => true,
+        }
+    }
+
+    /// Records a finished full pass that left no table degraded; one that did runs again at the
+    /// next launch, so its findings are reported again (a repair that did not help is not run
+    /// again: each records that itself). `true` also when the record fails.
+    fn note_full_audit(&self) -> bool {
+        if self
+            .table_findings()
+            .iter()
+            .any(|finding| finding.state == StoreTableState::Degraded)
+        {
+            return true;
+        }
+        let written = (|| {
+            let write = self.database().begin_write()?;
+            write
+                .open_table(schema::STORE_AUDIT_STATE)?
+                .insert(FULL_AUDIT_KEY, hub_core::time::unix_now_ms_saturating())?;
+            write.commit()?;
+            Ok::<_, StoreError>(())
+        })();
+        if let Err(error) = written {
+            self.note_table_health(
+                "store_audit_state",
+                StoreTableState::Degraded,
+                error.to_string(),
+            );
+        }
+        true
+    }
+
     pub(crate) fn run_open_checks(&self) {
         self.run_checks(OPEN_CHECKS, None);
     }
