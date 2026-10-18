@@ -53,8 +53,8 @@ export const settingsMessages = {
 
   routeTitle: "Settings",
   mobileMediaTitle: "Media downloads",
-  mobileCellularMedia: "Download media on cellular data",
-  mobileCellularMediaDetail: "Off by default: automatic media downloads use Wi-Fi. You can still tap a file to download it on any connection.",
+  mobileCellularMedia: "Download videos and files on cellular data",
+  mobileCellularMediaDetail: "Photos always download. Videos and other files wait for Wi-Fi; tap one to download it on any connection.",
   mobileDataStorage: "Data & storage",
   changeSection: "Change settings section",
   groupAccount: "Account",

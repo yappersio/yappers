@@ -54,8 +54,8 @@ export const settingsMessages: MessageCatalog["settings"] = {
 
   routeTitle: "Ayarlar",
   mobileMediaTitle: "Medya indirmeleri",
-  mobileCellularMedia: "Hücresel veride medya indir",
-  mobileCellularMediaDetail: "Varsayılan olarak kapalı: otomatik medya indirmeleri Wi-Fi kullanır. Her bağlantıda dosyaya dokunarak indirmeyi başlatabilirsin.",
+  mobileCellularMedia: "Hücresel veride video ve dosya indir",
+  mobileCellularMediaDetail: "Fotoğraflar her zaman iner. Video ve diğer dosyalar Wi-Fi'ı bekler; birine dokunarak her bağlantıda indirebilirsin.",
   mobileDataStorage: "Veri ve depolama",
   changeSection: "Ayarlar bölümünü değiştir",
   groupAccount: "Hesap",
