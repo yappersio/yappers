@@ -30,9 +30,9 @@ describe("routine error copy retains typed reasons without rendering diagnostic 
   it.each([["en", enCatalog], ["tr", trCatalog]] as const)("tells a %s peer that needs to update apart from an unreachable one", (locale, catalog) => {
     const generic = catalog.scopedSpaces.errorMessage("peer_needs_update");
     const sender = catalog.dmFiles.errorMessage("peer_needs_update");
-    expect(generic).toBe(locale === "en" ? "The other side needs to update Yappers for this." : "Karşı taraf bunun için Yappers'ı güncellemeli.");
-    expect(sender).toBe(locale === "en" ? "The sender needs to update Yappers for this." : "Gönderen bunun için Yappers'ı güncellemeli.");
-    expect(catalog.calls.peerNeedsUpdate("Aiko")).toBe(locale === "en" ? "Aiko needs to update Yappers for this." : "Aiko bunun için Yappers'ı güncellemeli.");
+    expect(generic).toBe(locale === "en" ? "The other side needs to update Yappers for this." : "Karşı tarafın Yappers'ı güncellemesi gerekiyor.");
+    expect(sender).toBe(locale === "en" ? "The sender needs to update Yappers for this." : "Gönderenin Yappers'ı güncellemesi gerekiyor.");
+    expect(catalog.calls.peerNeedsUpdate("Aiko")).toBe(locale === "en" ? "Aiko needs to update Yappers for this." : "Aiko için Yappers güncellenmeli.");
     expect(sender).not.toBe(catalog.dmFiles.errorMessage("dm_attachment_sender_unreachable"));
     expect(generic).not.toBe(catalog.scopedSpaces.errorMessage("scoped_attachment_transfers_failed"));
     expect(catalog.activity.deliveryReason("peer_needs_update")).not.toBe(catalog.activity.deliveryReason("peer_unreachable"));

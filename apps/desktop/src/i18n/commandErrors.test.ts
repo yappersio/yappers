@@ -35,7 +35,7 @@ describe("EN/TR command error presentation", () => {
 
   it("keeps important recovery actions precise", () => {
     expect(commandErrorMessage("en", "app_locked")).toContain("Unlock");
-    expect(commandErrorMessage("tr", "app_locked")).toContain("Kilidini aç");
+    expect(commandErrorMessage("tr", "app_locked")).toContain("Kilidi açıp");
     expect(commandErrorMessage("en", "code_expired")).toContain("new one");
     expect(commandErrorMessage("tr", "code_expired")).toContain("Yeni bir kod");
     expect(commandErrorMessage("en", "scoped_word_filter_blocked")).toContain("Change the words");

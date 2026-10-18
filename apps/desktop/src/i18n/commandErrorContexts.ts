@@ -9,7 +9,7 @@ const copy = new Map(rows.map(([context, code, en, tr]) => [context + ":" + code
 export function contextualErrorCopy(locale: Locale, context: string, code: string, date?: string | null): string | null {
   if (context === "mailbox.refusal" && code === "mailbox_rotation_in_grace" && date != null) {
     return locale === "tr"
-      ? `Posta kutun yakın zamanda değişti. ${date} sonrasında başka bir kutuya geçebilirsin; önceki posta kutuna geri dönmek şimdi de mümkün.`
+      ? `Posta kutun kısa süre önce değişti. ${date} sonrasında başka birine geçebilirsin; önceki posta kutuna şimdi de dönebilirsin.`
       : `Your mailbox changed recently. You can switch to another one after ${date}; switching back to the previous mailbox works now.`;
   }
   const parents: Readonly<Record<string, string>> = {
