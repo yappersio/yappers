@@ -441,44 +441,34 @@ pub(crate) async fn fetch_direct_message_attachment(
     let _content_operation = app
         .begin_content_operation()
         .map_err(|_| DirectMessageAttachmentFetchError::ContentUnavailable)?;
-    let resolved = resolve_attachment(
-        app,
-        device,
-        local_account,
-        peer_account_id,
-        delivery_id,
-        content_id,
-    )?;
-    validate_fetch_attachment(app, local_account, peer_account_id, &resolved, intent)?;
-    require_fetch_local_device(
-        app,
-        device,
-        local_account,
-        hub_core::ids::IrohEndpointId::from_bytes(*endpoint.id().as_bytes()),
-    )?;
-    let attachment = resolved.attachment;
-    if direct_message_attachment_is_local(app, &attachment) {
-        return Err(DirectMessageAttachmentFetchError::AlreadyAvailable);
-    }
+    let local_endpoint = IrohEndpointId::from_bytes(*endpoint.id().as_bytes());
+    // The archived DM is opened and decrypted, and the contact and local device checked, off
+    // the async worker (R-DESK-1).
+    let resolve = || {
+        crate::run_store_work(|| {
+            let resolved = resolve_attachment(
+                app,
+                device,
+                local_account,
+                peer_account_id,
+                delivery_id,
+                content_id,
+            )?;
+            validate_fetch_attachment(app, local_account, peer_account_id, &resolved, intent)?;
+            require_fetch_local_device(app, device, local_account, local_endpoint)?;
+            if direct_message_attachment_is_local(app, &resolved.attachment) {
+                return Err(DirectMessageAttachmentFetchError::AlreadyAvailable);
+            }
+            Ok(resolved)
+        })
+    };
+    resolve()?;
     let _guard = guards.acquire(content_id).await;
     // Archive retention/clearing or current contact authority may have changed
     // while another fetch held the real per-content guard.
-    let resolved = resolve_attachment(
-        app,
-        device,
-        local_account,
-        peer_account_id,
-        delivery_id,
-        content_id,
-    )?;
-    validate_fetch_attachment(app, local_account, peer_account_id, &resolved, intent)?;
+    let resolved = resolve()?;
     let direction = resolved.direction;
     let attachment = resolved.attachment;
-    if direct_message_attachment_is_local(app, &attachment) {
-        return Err(DirectMessageAttachmentFetchError::AlreadyAvailable);
-    }
-    let local_endpoint = IrohEndpointId::from_bytes(*endpoint.id().as_bytes());
-    require_fetch_local_device(app, device, local_account, local_endpoint)?;
     let fetched = fetch_from_sources(
         app,
         endpoint,
@@ -531,29 +521,23 @@ pub(crate) async fn fetch_direct_message_attachment(
         served_by,
         local_endpoint,
     };
-    // Re-resolve after all transport waits; no changed archive, serving device,
-    // block, known loss or local device can acquire the downloaded-copy reference.
-    revalidate_fetch_before_keep(
-        app,
-        device,
-        local_account,
-        peer_account_id,
-        intent,
-        &captured,
-    )?;
     let now_ms = system_now_ms();
     // Persist: a cancelled persist is a crash before its commit, which leaves at
     // most an orphan pin the reconciliation reclaims.
     let persist = async {
         let _blob_operation = app.acquire_physical_blob_operation().await;
-        revalidate_fetch_before_keep(
-            app,
-            device,
-            local_account,
-            peer_account_id,
-            intent,
-            &captured,
-        )?;
+        // Re-resolve after all transport waits; no changed archive, serving device,
+        // block, known loss or local device can acquire the downloaded-copy reference.
+        crate::run_store_work(|| {
+            revalidate_fetch_before_keep(
+                app,
+                device,
+                local_account,
+                peer_account_id,
+                intent,
+                &captured,
+            )
+        })?;
         let inserted = blobs
             .install_verified_content_pin(&verified, content_id)
             .await?;
@@ -830,14 +814,17 @@ async fn fetch_from_sources(
     direction: LocalMessageDirection,
     attachment: &DirectMessageAttachment,
 ) -> Result<(VerifiedSpaceBlobDownload, Option<ServedBy>), DirectMessageAttachmentFetchError> {
-    let (sources, provider_error) = fetch_sources(
-        app,
-        device,
-        local_account,
-        peer_account_id,
-        direction,
-        attachment,
-    );
+    // `fetch_sources` validates this account's governance: store work.
+    let (sources, provider_error) = crate::run_store_work(|| {
+        fetch_sources(
+            app,
+            device,
+            local_account,
+            peer_account_id,
+            direction,
+            attachment,
+        )
+    });
     let mut transfer_error = None;
     let mut resolution_error = provider_error;
     let mut contact_error = None;

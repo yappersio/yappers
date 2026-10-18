@@ -656,29 +656,33 @@ pub(crate) async fn fetch_scoped_attachment_ciphertext(
     origin_operation_id: RoomOperationId,
     intent: &AttachmentFetchIntent,
 ) -> Result<ScopedAttachmentFetchOutcome, ScopedAttachmentFetchError> {
-    let reference = resolve_not_downloaded_reference(
-        &app,
-        device,
-        room_id,
-        channel_id,
-        create_operation_id,
-        origin_operation_id,
-        intent,
-    )?;
+    let reference = crate::run_store_work(|| {
+        resolve_not_downloaded_reference(
+            &app,
+            device,
+            room_id,
+            channel_id,
+            create_operation_id,
+            origin_operation_id,
+            intent,
+        )
+    })?;
     let content_id = reference.content_id;
     let _guard = guards.acquire(content_id).await;
     // Re-resolve after the wait: see `ScopedAttachmentFetchGuards`'s own
     // doc -- a sibling fetch for this exact content id may have already
     // finished, successfully or not, while this call was waiting for it.
-    let reference = resolve_not_downloaded_reference(
-        &app,
-        device,
-        room_id,
-        channel_id,
-        create_operation_id,
-        origin_operation_id,
-        intent,
-    )?;
+    let reference = crate::run_store_work(|| {
+        resolve_not_downloaded_reference(
+            &app,
+            device,
+            room_id,
+            channel_id,
+            create_operation_id,
+            origin_operation_id,
+            intent,
+        )
+    })?;
 
     let expected = ExpectedScopedCiphertext {
         content_id: reference.content_id,
@@ -691,11 +695,12 @@ pub(crate) async fn fetch_scoped_attachment_ciphertext(
         SpaceBlobFetchPreparation::Remote(_) => {
             // SW-4b: the device that uploaded it, asked first; only an
             // order, so an unreadable one asks in the ordinary order.
-            let uploader_device_id = app
-                .scoped_rooms()
-                .attachment_origin_device(origin_operation_id)
-                .ok()
-                .flatten();
+            let uploader_device_id = crate::run_store_work(|| {
+                app.scoped_rooms()
+                    .attachment_origin_device(origin_operation_id)
+            })
+            .ok()
+            .flatten();
             fetch_with_targeted_retry(
                 &app,
                 endpoint,
@@ -880,13 +885,13 @@ pub(crate) async fn fetch_scoped_space_avatar_ciphertext(
     guards: &ScopedAttachmentFetchGuards,
     room_id: RoomId,
 ) -> Result<ScopedSpaceAvatarFetchOutcome, ScopedSpaceAvatarFetchError> {
-    let reference = resolve_undownloaded_space_avatar(&app, room_id)?;
+    let reference = crate::run_store_work(|| resolve_undownloaded_space_avatar(&app, room_id))?;
     let content_id = reference.content_id;
     let _guard = guards.acquire(content_id).await;
     // Re-resolve after the wait: see `ScopedAttachmentFetchGuards`'s own
     // doc -- a sibling fetch for this exact content id may have already
     // finished, successfully or not, while this call was waiting for it.
-    let reference = resolve_undownloaded_space_avatar(&app, room_id)?;
+    let reference = crate::run_store_work(|| resolve_undownloaded_space_avatar(&app, room_id))?;
 
     let expected = ExpectedScopedCiphertext {
         content_id: reference.content_id,
@@ -952,10 +957,12 @@ pub(crate) async fn fetch_scoped_member_photo_ciphertext(
     room_id: RoomId,
     account_id: AccountId,
 ) -> Result<(), ScopedSpaceAvatarFetchError> {
-    let reference = resolve_undownloaded_member_photo(&app, room_id, account_id)?;
+    let reference =
+        crate::run_store_work(|| resolve_undownloaded_member_photo(&app, room_id, account_id))?;
     let _guard = guards.acquire(reference.content_id).await;
     // Re-resolved after the wait, as for the Space avatar.
-    let reference = resolve_undownloaded_member_photo(&app, room_id, account_id)?;
+    let reference =
+        crate::run_store_work(|| resolve_undownloaded_member_photo(&app, room_id, account_id))?;
     let expected = ExpectedScopedCiphertext {
         content_id: reference.content_id,
         ciphertext_blob_hash: reference.photo.hash,
