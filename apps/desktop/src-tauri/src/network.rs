@@ -1563,7 +1563,8 @@ fn ensure_dht(data_dir: &std::path::Path) {
         bootstrap: None,
         node_cache: Some(data_dir.join(DHT_NODE_CACHE_FILE)),
         bind_address: None,
-    };
+    }
+    .for_process();
     if let Err(error) = hub_net::dht::install(&settings) {
         eprintln!("Hub desktop DHT did not start, pkarr servers only: {error}");
     }
