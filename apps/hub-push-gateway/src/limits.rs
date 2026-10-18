@@ -2,7 +2,7 @@
 //! nonce replay window. A restart forgets them.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     hash::Hash,
     time::Duration,
 };
@@ -110,42 +110,87 @@ impl<K: Eq + Hash + Copy> Limiter<K> {
     }
 }
 
-/// The nonces seen within `window`, at most `capacity`.
-#[derive(Debug)]
-pub struct ReplayWindow {
-    seen: HashMap<[u8; 16], Instant>,
-    order: VecDeque<([u8; 16], Instant)>,
-    window: Duration,
-    capacity: usize,
+/// What offering a nonce to the replay window found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Replay {
+    /// New, and there is room to remember it.
+    Fresh,
+    /// Seen within the window.
+    Replayed,
+    /// The window, or its source's share of it, is full.
+    Full,
 }
 
-impl ReplayWindow {
+/// The nonces each source sent within `window`: at most `capacity` in all and
+/// `per_source` from one source, so no source can fill it for the others.
+/// Checking a nonce and remembering it are separate steps, so a request
+/// refused between them (past its source's rate) uses none of it.
+#[derive(Debug)]
+pub struct ReplayWindow<S> {
+    seen: HashSet<(S, [u8; 16])>,
+    order: VecDeque<(S, [u8; 16], Instant)>,
+    by_source: HashMap<S, usize>,
+    window: Duration,
+    capacity: usize,
+    per_source: usize,
+}
+
+impl<S: Eq + Hash + Copy> ReplayWindow<S> {
     #[must_use]
-    pub fn new(window: Duration, capacity: usize) -> Self {
+    pub fn new(window: Duration, capacity: usize, per_source: usize) -> Self {
         Self {
-            seen: HashMap::new(),
+            seen: HashSet::new(),
             order: VecDeque::new(),
+            by_source: HashMap::new(),
             window,
             capacity,
+            per_source,
         }
     }
 
-    /// Whether `nonce` is new at `now`; it is remembered if so. A full window
-    /// refuses every nonce until the oldest age out.
-    pub fn first_use(&mut self, nonce: [u8; 16], now: Instant) -> bool {
-        while let Some((old, at)) = self.order.front().copied() {
+    fn expire(&mut self, now: Instant) {
+        while let Some((source, nonce, at)) = self.order.front().copied() {
             if now.duration_since(at) < self.window {
                 break;
             }
             self.order.pop_front();
-            self.seen.remove(&old);
+            self.seen.remove(&(source, nonce));
+            if let Some(count) = self.by_source.get_mut(&source) {
+                *count -= 1;
+                if *count == 0 {
+                    self.by_source.remove(&source);
+                }
+            }
         }
-        if self.seen.contains_key(&nonce) || self.seen.len() >= self.capacity {
-            return false;
+    }
+
+    /// What `nonce` from `source` is at `now`; remembers nothing.
+    pub fn check(&mut self, source: S, nonce: [u8; 16], now: Instant) -> Replay {
+        self.expire(now);
+        if self.seen.contains(&(source, nonce)) {
+            Replay::Replayed
+        } else if self.seen.len() >= self.capacity
+            || self.by_source.get(&source).copied().unwrap_or_default() >= self.per_source
+        {
+            Replay::Full
+        } else {
+            Replay::Fresh
         }
-        self.seen.insert(nonce, now);
-        self.order.push_back((nonce, now));
-        true
+    }
+
+    /// How many nonces the window holds.
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.seen.len()
+    }
+
+    /// Remembers `nonce` from `source`, which [`Self::check`] found fresh at
+    /// `now` under the same lock.
+    pub fn record(&mut self, source: S, nonce: [u8; 16], now: Instant) {
+        if self.seen.insert((source, nonce)) {
+            self.order.push_back((source, nonce, now));
+            *self.by_source.entry(source).or_default() += 1;
+        }
     }
 }
 
@@ -196,13 +241,42 @@ mod tests {
     }
 
     #[test]
-    fn a_nonce_is_taken_once_within_its_window() {
-        let mut window = ReplayWindow::new(Duration::from_secs(120), 2);
+    fn a_nonce_is_remembered_once_and_each_source_keeps_its_share() {
+        let mut window = ReplayWindow::new(Duration::from_secs(120), 3, 2);
         let start = Instant::now();
-        assert!(window.first_use([1; 16], start));
-        assert!(!window.first_use([1; 16], start));
-        assert!(window.first_use([2; 16], start));
-        assert!(!window.first_use([3; 16], start), "full");
-        assert!(window.first_use([1; 16], start + Duration::from_secs(121)));
+        assert_eq!(window.check(1, [1; 16], start), Replay::Fresh);
+        window.record(1, [1; 16], start);
+        assert_eq!(window.check(1, [1; 16], start), Replay::Replayed);
+        assert_eq!(
+            window.check(2, [1; 16], start),
+            Replay::Fresh,
+            "nonces are per source"
+        );
+        window.record(1, [2; 16], start);
+        assert_eq!(
+            window.check(1, [3; 16], start),
+            Replay::Full,
+            "source 1's share"
+        );
+        assert_eq!(window.check(2, [3; 16], start), Replay::Fresh);
+        window.record(2, [3; 16], start);
+        assert_eq!(
+            window.check(3, [3; 16], start),
+            Replay::Full,
+            "the whole window"
+        );
+        let later = start + Duration::from_secs(121);
+        assert_eq!(window.check(1, [1; 16], later), Replay::Fresh, "aged out");
+    }
+
+    /// A nonce checked but never recorded (its request refused) uses no room.
+    #[test]
+    fn a_checked_nonce_uses_no_room_until_recorded() {
+        let mut window = ReplayWindow::new(Duration::from_secs(120), 1, 1);
+        let start = Instant::now();
+        for nonce in 0..10_u8 {
+            assert_eq!(window.check(1, [nonce; 16], start), Replay::Fresh);
+        }
+        assert_eq!(window.check(2, [9; 16], start), Replay::Fresh);
     }
 }

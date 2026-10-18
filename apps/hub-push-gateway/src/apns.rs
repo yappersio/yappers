@@ -7,7 +7,10 @@ use data_encoding::HEXLOWER;
 use hub_core::push::{PushRegistrationPlain, PushWakeClass, PushWakeResult};
 use tokio::sync::Mutex;
 
-use crate::{jwt::Es256Key, providers::is_sandbox};
+use crate::{
+    jwt::Es256Key,
+    providers::{is_sandbox, push_target},
+};
 
 const PRODUCTION_URL: &str = "https://api.push.apple.com";
 const SANDBOX_URL: &str = "https://api.sandbox.push.apple.com";
@@ -54,9 +57,12 @@ pub fn build_request(
             PRODUCTION_URL
         });
     let now_secs = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-    match (class, &registration.voip_token) {
-        (PushWakeClass::CALL, Some(voip)) => ApnsRequest {
-            url: format!("{base}/3/device/{}", HEXLOWER.encode(voip.as_slice())),
+    // The same choice of token the device's rate counts.
+    let target = push_target(registration, class);
+    let token = HEXLOWER.encode(target.token);
+    match target.class {
+        PushWakeClass::CALL => ApnsRequest {
+            url: format!("{base}/3/device/{token}"),
             headers: vec![
                 ("apns-push-type", "voip".to_owned()),
                 ("apns-topic", format!("{}.voip", config.bundle_id)),
@@ -66,10 +72,7 @@ pub fn build_request(
             body: serde_json::json!({ "w": 2 }),
         },
         _ => ApnsRequest {
-            url: format!(
-                "{base}/3/device/{}",
-                HEXLOWER.encode(registration.token.as_slice())
-            ),
+            url: format!("{base}/3/device/{token}"),
             headers: vec![
                 ("apns-push-type", "alert".to_owned()),
                 ("apns-topic", config.bundle_id.clone()),
