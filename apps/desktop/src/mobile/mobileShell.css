@@ -17,6 +17,9 @@
   .mobile-shell[data-platform="mobile"] .mobile-title-fallback { display: block; margin: 0; padding: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .mobile-shell[data-platform="mobile"] :is(.mobile-title-fallback, .mobile-header-primary)[hidden] { display: none; }
   .mobile-header-primary-slot { display: contents; }
+  .mobile-header-tools { display: flex; flex: none; align-items: center; }
+  .mobile-header-tools:empty { display: none; }
+  .mobile-header-tools > * { display: contents; }
   .mobile-header-primary, .mobile-header-primary > [data-mobile-host] { display: flex; align-items: center; inline-size: 100%; min-inline-size: 0; block-size: 48px; overflow: hidden; }
   .mobile-shell[data-platform="mobile"] .mobile-route-header[hidden] { display: none; }
   .mobile-shell[data-platform="mobile"] .mobile-header-search[hidden] { display: none; }

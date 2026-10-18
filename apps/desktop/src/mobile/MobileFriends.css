@@ -3,13 +3,12 @@
   .mobile-shell[data-platform="mobile"] .mobile-friends-collections button { text-transform: none; letter-spacing: 0; }
   .mobile-shell[data-platform="mobile"] .mobile-stage-content:has(> .mobile-friends-toolbar) { flex-direction: column; }
   .mobile-shell[data-platform="mobile"] .mobile-friends-toolbar { flex: none; padding: var(--hub-space-2) var(--hub-space-3); gap: var(--hub-space-1); }
-  .mobile-shell[data-platform="mobile"] .mobile-friends-actions { display: grid; grid-template-columns: minmax(0, .44fr) minmax(0, .56fr); align-items: center; gap: var(--hub-space-2); }
-  .mobile-shell[data-platform="mobile"] .mobile-friends-actions > .hub-scope-button { min-block-size: 48px; padding-inline: var(--hub-space-2); }
-  .mobile-shell[data-platform="mobile"] .mobile-friends-actions > .hub-scope-button { min-inline-size: 0; max-inline-size: 100%; block-size: auto; white-space: normal; }
-  .mobile-shell[data-platform="mobile"] .mobile-friends-actions .hub-scope-button.hub-part-label { min-inline-size: 0; white-space: normal; overflow-wrap: anywhere; }
+  .mobile-shell[data-platform="mobile"] .mobile-friends-actions { display: grid; grid-template-columns: minmax(0, 1fr); }
   .mobile-shell[data-platform="mobile"] .mobile-friends-actions > :last-child { min-inline-size: 0; }
-  .mobile-shell[data-platform="mobile"] .mobile-friends-collections { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .mobile-shell[data-platform="mobile"] .mobile-friends-collections button { min-block-size: 48px; padding-inline: var(--hub-space-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* #24: full labels, never cut: a row that scrolls sideways when it does not fit (Telegram's folders). */
+  .mobile-shell[data-platform="mobile"] .mobile-friends-collections { display: flex; gap: var(--hub-space-1); overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
+  .mobile-shell[data-platform="mobile"] .mobile-friends-collections::-webkit-scrollbar { display: none; }
+  .mobile-shell[data-platform="mobile"] .mobile-friends-collections button { flex: none; min-block-size: 44px; padding-inline: var(--hub-space-3); white-space: nowrap; }
   /* Keep the stage-content scroll owner used by ContactSection's virtualizer. */
   .mobile-shell[data-platform="mobile"] .mobile-stage-content:has(> .mobile-friends-toolbar) > .hub-scope-people-stage.hub-part-body { flex: 1 0 auto; min-block-size: 0; width: 100%; box-sizing: border-box; }
   .mobile-shell[data-platform="mobile"] .mobile-stage-content:has(> .mobile-friends-toolbar) > .hub-scope-people-stage.hub-part-body:has(> .hub-scope-person-section.hub-part-root > .hub-scope-person-section.hub-part-empty) { flex: 1 1 0; min-block-size: 0; }

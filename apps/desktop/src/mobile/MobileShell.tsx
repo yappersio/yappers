@@ -37,7 +37,7 @@ import { homePlace, placeOfSpace, spaceIdOfPath } from "../app/shell/spaceTravel
 import { useMobileKit, useMobileSlot } from "../shared/theme/mobileKit";
 
 function createHosts(): RegionHosts {
-  return Object.fromEntries(["navHeader", "nav", "stageHeader", "stageNotice", "context", "mobileActions", "mobileSearch", "mobilePrimary"].map((key) => {
+  return Object.fromEntries(["navHeader", "nav", "stageHeader", "stageNotice", "context", "mobileActions", "mobileSearch", "mobilePrimary", "mobileTools"].map((key) => {
     const host = document.createElement("div");
     host.dataset.mobileHost = key;
     return [key, host];
@@ -223,6 +223,7 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
               <span className="mobile-title-fallback" hidden={primaryVisible} lang={featureTitleVisible ? featureTitle?.lang : undefined} dir="auto">{featureTitleVisible && featureTitle ? featureTitle.text : spacesList ? messages.shell.routes.spaces : settingsIndex ? messages.settings.routeTitle : homeOpen ? messages.shell.routes.home : title}</span>
             </div>}
             <div ref={mountHost(hosts.mobileSearch ?? null)} className="mobile-header-search" hidden={headerSearch === null} />
+            {!headerSearch?.open && <div ref={mountHost(hosts.mobileTools ?? null)} className="mobile-header-tools" />}
             {!headerSearch?.open && (spacesList ? <HubIconButton label={copy.spaceActions} icon={<Plus size={24} />} data-mobile-action="space-actions" onClick={() => { setSpaceActionChosen(false); setSpaceActionsOpen(true); }} />
               : !page && contextLabel !== null && !suspended ? <HubIconButton label={path.startsWith(`${productRoutePaths.spaces}/`) ? copy.members : dmOpen ? copy.more : contextLabel}
               icon={path.startsWith(`${productRoutePaths.spaces}/`) ? <Users size={24} /> : <MoreHorizontal size={24} />}
