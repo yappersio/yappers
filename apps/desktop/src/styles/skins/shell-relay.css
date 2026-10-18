@@ -213,6 +213,20 @@
   text-transform: inherit;
 }
 
+/* Under 1000 px the tabs, the search, the gear and the window controls no longer fit with every
+ * label: the tab in use keeps its words, the others show their icon and keep their name for
+ * assistive technology and the tooltip (owner's 760 px pass: "ETKİNLİK" ran under the gear). */
+@media (width < 1000px) {
+  .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="destination"]:not([aria-current="page"]) .hub-scope-sysnav.hub-part-label {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="destination"]:hover {
   color: var(--hub-text-primary);
   background: none;
