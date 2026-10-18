@@ -618,7 +618,7 @@ fn larger_incomparable_governance_branch_records_conflict() {
 }
 
 #[test]
-fn startup_rejects_malformed_hub_card_rows_without_reset() {
+fn startup_drops_malformed_hub_card_rows_after_open() {
     let temp = tempfile::tempdir().unwrap();
     let database_path = {
         let store = Store::open(Some(temp.path())).unwrap();
@@ -640,7 +640,8 @@ fn startup_rejects_malformed_hub_card_rows_without_reset() {
             .unwrap()
             .run_deferred_audits()
             .iter()
-            .any(|finding| finding.state == hub_store::StoreTableState::Degraded)
+            .any(|finding| finding.table == "hub_cards"
+                && finding.state == hub_store::StoreTableState::Repaired)
     );
     let database = redb::Database::create(&database_path).unwrap();
     assert_eq!(
@@ -651,7 +652,7 @@ fn startup_rejects_malformed_hub_card_rows_without_reset() {
             .unwrap()
             .len()
             .unwrap(),
-        1
+        0
     );
 }
 

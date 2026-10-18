@@ -1107,6 +1107,8 @@ struct TableAudit {
     /// Rows of a loaded account that do not decode, by raw key and value: the account's next
     /// write drops them, and they never fail a read or another account.
     unreadable: BTreeMap<AccountId, Vec<(Vec<u8>, Vec<u8>)>>,
+    /// Keys of rows whose key is not a HubCard key: they belong to no account.
+    malformed: Vec<Vec<u8>>,
 }
 
 impl TableAudit {
@@ -1126,7 +1128,10 @@ where
 {
     let mut audit = TableAudit::default();
     for entry in table.iter().map_err(StoreError::from)? {
-        let (_, value) = entry.map_err(StoreError::from)?;
+        let (key, value) = entry.map_err(StoreError::from)?;
+        if key.value().len() != KEY_BYTES {
+            audit.malformed.push(key.value().to_vec());
+        }
         audit.cards = audit
             .cards
             .checked_add(1)
@@ -2902,6 +2907,9 @@ pub(crate) fn repair_hub_cards(store: &Store) -> Result<(), StoreError> {
         let audit = card_accounts(&cards)
             .and_then(|accounts| audit_table(&cards, &accounts))
             .map_err(to_store)?;
+        for key in &audit.malformed {
+            cards.remove(key.as_slice())?;
+        }
         let mut descriptors = write.open_table(schema::HUB_CARD_CURRENT)?;
         let mut revision = match descriptors.get(CURRENT_DESCRIPTOR_REVISION_KEY)? {
             Some(value) => decode_current_revision(value.value()).unwrap_or(0),
@@ -2943,10 +2951,12 @@ pub(crate) fn audit_hub_cards(database: &redb::Database) -> Result<(), StoreErro
         .map_err(StoreError::from)?;
     let audit = card_accounts(&table)
         .and_then(|accounts| audit_table(&table, &accounts))
-        .and_then(|audit| match audit.unreadable.is_empty() {
-            true => Ok(audit),
-            false => Err(HubCardStoreError::Corrupt("a HubCard row does not decode")),
-        })
+        .and_then(
+            |audit| match audit.unreadable.is_empty() && audit.malformed.is_empty() {
+                true => Ok(audit),
+                false => Err(HubCardStoreError::Corrupt("a HubCard row does not decode")),
+            },
+        )
         .map_err(|error| match error {
             HubCardStoreError::Store(error) => error,
             _ => StoreError::Corrupt("HubCard startup audit failed"),
