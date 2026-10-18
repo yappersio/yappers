@@ -333,7 +333,7 @@ fn only_a_granted_friend_takes_a_slot_and_each_friend_takes_one() {
     // The friend takes one slot, from whichever of its devices answers first.
     let admitted = handler.admit(&hint, endpoint_id(10), now).unwrap();
     assert_eq!(admitted.id.as_bytes(), endpoint_id(10).as_bytes());
-    assert_eq!(candidates.try_recv().unwrap(), admitted);
+    assert_eq!(candidates.try_recv().unwrap().0, admitted);
     let sibling = holder_hint(&friend, &restore, endpoint_id(12), routes());
     assert_eq!(
         handler.admit(&sibling, endpoint_id(12), now),

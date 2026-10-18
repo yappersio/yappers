@@ -619,6 +619,13 @@ export type RestoreBackupSearch =
   | { kind: "found"; version: string }
   | { kind: "needs_unlock" }
   | {
+      kind: "confirm_install";
+      holderAccount: string;
+      holderName: string | null;
+      version: string;
+      foundAtMs: number;
+    }
+  | {
       kind: "installed";
       version: string;
       contacts: number;
@@ -645,6 +652,11 @@ export function keepUnusedDevice(deviceId: string, deviceGeneration: number): Pr
 
 export function restoreBackupSearch(): Promise<RestoreBackupSearch> {
   return invoke<RestoreBackupSearch>("restore_backup_search");
+}
+
+/** After "continue without backup": yes installs the copy a friend offered, no ends the search. */
+export function confirmRestoreBackup(install: boolean): Promise<RestoreBackupSearch> {
+  return invoke<RestoreBackupSearch>("confirm_restore_backup", { install });
 }
 
 export function skipRestoreBackupSearch(): Promise<void> {

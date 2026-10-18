@@ -1549,6 +1549,18 @@ pub async fn restore_backup_search(
     state.restore_backup_search().await.map_err(Into::into)
 }
 
+/// #32: the person's yes or no to a backup a friend offered after "continue without backup".
+#[tauri::command]
+pub async fn confirm_restore_backup(
+    install: bool,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<crate::state::RestoreBackupSearchResponse, CommandError> {
+    let result = state.confirm_restore_backup(install).await;
+    emit_revision(&app, state.revision());
+    result.map_err(Into::into)
+}
+
 /// #32: "Continue without backup".
 #[tauri::command]
 pub fn skip_restore_backup_search(state: State<'_, DesktopState>) -> Result<(), CommandError> {

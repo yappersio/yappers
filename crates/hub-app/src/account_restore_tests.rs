@@ -1461,9 +1461,9 @@ async fn restored_device_adopts_the_lost_devices_backup_without_new_authority() 
     .unwrap();
 }
 
-/// #32: after a restore, a trusted friend that looks the locator up is asked for the copy it
-/// holds, and the newest verified copy installs without the person's action. The words' root
-/// is only borrowed for it; "continue without backup" then ends the search.
+/// #32: after "continue without backup" the search keeps its locator live; a trusted friend
+/// that looks it up later (a request it sees from this account makes it look at once) is asked
+/// for the copy it holds, which waits for the person's yes and then installs.
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_restored_device_finds_and_installs_its_trusted_friends_backup() {
@@ -1492,6 +1492,7 @@ async fn a_restored_device_finds_and_installs_its_trusted_friends_backup() {
             .as_millis() as u64;
         let holder = Arc::clone(&fixture.holder);
         let holder_account = fixture.holder_identity.account_id();
+        let holder_account_id = holder_account;
         // Each side trusts the other with its backup, by its root.
         let trust = |root: &hub_crypto::RootSigningKey, grantee| {
             root.sign_backup_trust(hub_core::account_backup_buddy::BackupTrustUnsigned {
@@ -1568,6 +1569,7 @@ async fn a_restored_device_finds_and_installs_its_trusted_friends_backup() {
             EndpointMode::LocalOnly,
             identity,
         );
+        restored.skip_restore_backup_search();
         // The friend finds the locator with its grant, as its network start or a request makes
         // it look, and answers it (dialed by the full local address: a test machine's firewall
         // may refuse the one hinted address).
@@ -1598,13 +1600,21 @@ async fn a_restored_device_finds_and_installs_its_trusted_friends_backup() {
         tokio::time::timeout(Duration::from_secs(90), async {
             while !matches!(
                 restored.restore_backup_search_status(),
-                Some(crate::RestoreBackupSearchStatus::Installed { .. })
+                Some(crate::RestoreBackupSearchStatus::ConfirmInstall { holder_account, .. })
+                    if holder_account == holder_account_id
             ) {
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
         })
         .await
-        .expect("the friend's copy installed");
+        .expect("the friend's copy waits for the person");
+        let root = restored.unlock_local_root_platform_user().await.unwrap();
+        assert!(restored.install_found_restore_backup(&root).unwrap());
+        root.lock();
+        assert!(matches!(
+            restored.restore_backup_search_status(),
+            Some(crate::RestoreBackupSearchStatus::Installed { .. })
+        ));
         let view = restored
             .current_account_view(identity.account_id())
             .unwrap();
@@ -1614,12 +1624,10 @@ async fn a_restored_device_finds_and_installs_its_trusted_friends_backup() {
         );
         assert!(restored.take_restore_backup_preferences().is_some());
         assert!(restored.take_restore_backup_preferences().is_none(), "once");
-        restored.skip_restore_backup_search();
-        assert_eq!(
-            restored.restore_backup_search_status(),
-            Some(crate::RestoreBackupSearchStatus::Ended { installed: false })
+        assert!(
+            !restored.restore_backup_search_open(identity),
+            "an install ends it"
         );
-        assert!(!restored.restore_backup_search_open(identity));
         search.shutdown().await;
         router.shutdown().await.unwrap();
         node.shutdown().await;

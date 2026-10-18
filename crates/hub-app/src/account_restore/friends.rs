@@ -253,7 +253,7 @@ pub(crate) struct RendezvousHandler {
     nonce: [u8; 32],
     claimant: IrohEndpointId,
     secrets: Arc<RestoreRendezvousSecrets>,
-    candidates: mpsc::Sender<IrohEndpointAddr>,
+    candidates: mpsc::Sender<(IrohEndpointAddr, AccountId)>,
     /// The friend accounts this attempt already queued a candidate of.
     holders: Arc<Mutex<BTreeSet<AccountId>>>,
 }
@@ -266,7 +266,7 @@ impl RendezvousHandler {
         nonce: [u8; 32],
         claimant: IrohEndpointId,
         secrets: Arc<RestoreRendezvousSecrets>,
-    ) -> (Self, mpsc::Receiver<IrohEndpointAddr>) {
+    ) -> (Self, mpsc::Receiver<(IrohEndpointAddr, AccountId)>) {
         let (candidates, receiver) = mpsc::channel(MAX_RENDEZVOUS_HOLDERS);
         (
             Self {
@@ -323,7 +323,7 @@ impl RendezvousHandler {
             return Err("restore hint holder limit");
         }
         self.candidates
-            .try_send(destination.clone())
+            .try_send((destination.clone(), hint.holder_account_id))
             .map_err(|_| "restore hint queue closed")?;
         holders.insert(hint.holder_account_id);
         Ok(destination)

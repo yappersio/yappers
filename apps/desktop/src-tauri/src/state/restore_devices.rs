@@ -27,6 +27,13 @@ pub enum RestoreBackupSearchResponse {
         version: String,
     },
     NeedsUnlock,
+    /// After "continue without backup": a friend's copy waits for `confirm_restore_backup`.
+    ConfirmInstall {
+        holder_account: String,
+        holder_name: Option<String>,
+        version: String,
+        found_at_ms: u64,
+    },
     Installed {
         version: String,
         contacts: usize,
@@ -94,6 +101,17 @@ impl DesktopState {
             Some(RestoreBackupSearchStatus::NeedsUnlock) => {
                 RestoreBackupSearchResponse::NeedsUnlock
             }
+            Some(RestoreBackupSearchStatus::ConfirmInstall {
+                holder_account,
+                holder_name,
+                version,
+                found_at_ms,
+            }) => RestoreBackupSearchResponse::ConfirmInstall {
+                holder_account: encode_id(holder_account.as_bytes()),
+                holder_name,
+                version: version.to_string(),
+                found_at_ms,
+            },
             Some(RestoreBackupSearchStatus::Installed {
                 version,
                 contacts,
@@ -129,6 +147,32 @@ impl DesktopState {
     }
 
     /// "Continue without backup".
+    /// The person's answer to a copy found after "continue without backup": yes unlocks the
+    /// root (the person is here) and installs it; no ends the search.
+    pub async fn confirm_restore_backup(
+        &self,
+        install: bool,
+    ) -> Result<RestoreBackupSearchResponse, DesktopStateError> {
+        self.require_app_unlocked()?;
+        if install {
+            let root = self
+                .app
+                .unlock_local_root_platform_user()
+                .await
+                .map_err(super::device::map_root_unlock_error)?;
+            let installed =
+                hub_app::run_store_work(|| self.app.install_found_restore_backup(&root));
+            root.lock();
+            installed.map_err(|error| {
+                tracing::warn!(?error, "restore: the confirmed backup was not installed");
+                DesktopStateError::BackupProjection
+            })?;
+        } else {
+            self.app.decline_restore_backup();
+        }
+        self.restore_backup_search().await
+    }
+
     pub fn skip_restore_backup_search(&self) -> Result<(), DesktopStateError> {
         self.require_app_unlocked()?;
         self.app.skip_restore_backup_search();

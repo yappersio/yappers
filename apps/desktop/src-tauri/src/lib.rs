@@ -346,6 +346,7 @@ pub fn run() {
             commands::keep_unused_device,
             commands::restore_backup_search,
             commands::skip_restore_backup_search,
+            commands::confirm_restore_backup,
             commands::ignore_contact,
             commands::block_contact,
             commands::unblock_contact,

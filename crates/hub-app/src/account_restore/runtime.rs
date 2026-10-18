@@ -589,6 +589,7 @@ pub(super) async fn publish_locator(
     mode: EndpointMode,
     (account_id, claimant_endpoint_id): (hub_core::ids::AccountId, IrohEndpointId),
     nonce: [u8; 32],
+    lifetime_ms: u64,
 ) -> Option<tokio::time::Instant> {
     let routes = super::friends::route_hints(endpoint, mode);
     let issued_at_ms = unix_now_ms_saturating();
@@ -598,13 +599,13 @@ pub(super) async fn publish_locator(
         claimant_endpoint_id,
         nonce,
         issued_at_ms,
-        expires_at_ms: issued_at_ms.saturating_add(RESTORE_LOCATOR_LIFETIME_MS),
+        expires_at_ms: issued_at_ms.saturating_add(lifetime_ms),
         direct_addresses: routes.0,
         relay_urls: routes.1,
     };
     let packet = secrets.sign_locator_packet(&locator, &mut OsEntropy).ok()?;
     registry.publish_packet(&packet).await.ok()?;
-    Some(tokio::time::Instant::now() + Duration::from_millis(RESTORE_LOCATOR_LIFETIME_MS))
+    Some(tokio::time::Instant::now() + Duration::from_millis(lifetime_ms))
 }
 
 fn with_owned<R>(
@@ -727,6 +728,7 @@ async fn attempt(
                     mode,
                     (status.account_id, status.endpoint_id),
                     nonce,
+                    RESTORE_LOCATOR_LIFETIME_MS,
                 )
                 .await
             })
@@ -767,6 +769,7 @@ async fn attempt(
                                     mode,
                                     (status.account_id, status.endpoint_id),
                                     nonce,
+                                    RESTORE_LOCATOR_LIFETIME_MS,
                                 )
                                 .await;
                             }
@@ -781,7 +784,7 @@ async fn attempt(
                     if !candidates_closed
                         && active.len() + usize::from(mailbox_error.is_none()) < 4 =>
                     {
-                        let Some(candidate) = candidate else {
+                        let Some((candidate, _holder)) = candidate else {
                             candidates_closed = true;
                             continue;
                         };
