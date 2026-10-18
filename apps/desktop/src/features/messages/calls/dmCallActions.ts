@@ -97,12 +97,16 @@ export async function startDmCall(
   deps: DmCallActionDeps = productionDeps,
 ): Promise<void> {
   let initiated: string | null = null;
+  let cancelled = false;
   const started = await runDmCallCommand(store, deps, "start", async (current, owner) => {
     const result = await deps.arbiter.run(
       { kind: "startDm", peerAccountId },
       deps.voice,
       async () => {
         if (!current()) return null;
+        // The arbiter has said yes (a voice channel or another call is out of the way): from here
+        // the conversation shows "Calling…" with Cancel until the answer lands (#8).
+        store.getState().beginOutgoing(peerAccountId);
         const response = await dmCallStart(peerAccountId, owner);
         if (!current()) return null;
         initiated = response.initiation.callId;
@@ -112,8 +116,20 @@ export async function startDmCall(
       current,
     );
     return result.status === "done" ? result.value : null;
+  }).finally(() => {
+    cancelled = store.getState().outgoing?.cancelled === true;
+    store.getState().endOutgoing();
   });
-  if (started && store.getState().state.call?.callId === initiated && store.getState().state.call?.direction === "outgoing") uiSound("callJoin");
+  const call = store.getState().state.call;
+  if (!started || call?.callId !== initiated || call?.direction !== "outgoing") return;
+  // Cancel pressed while the start was on its way: the call it made ends at once.
+  if (cancelled) await hangUpDmCall(store, deps);
+  else uiSound("callJoin");
+}
+
+/** Cancel on the "Calling…" view before the start's answer landed (#8); see `startDmCall`. */
+export function cancelStartingDmCall(store: DmCallStore): void {
+  store.getState().cancelOutgoing();
 }
 
 /** Accepts the ring that shows; a voice channel this device is in is left first. */

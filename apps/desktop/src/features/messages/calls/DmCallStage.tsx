@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import type { ReactNode } from "react";
 
-import { StageNoticeSlot } from "../../../app/shell/RegionSlots";
+import { StageNoticeSlot, useSuspendContextColumn } from "../../../app/shell/RegionSlots";
 import { useStageNotices } from "../../../app/shell/StageFrame";
 import type { DmCall, DmCallMediaError } from "../../../bridge/dmCallsBridge";
 import { useI18n } from "../../../i18n/I18nProvider";
@@ -31,7 +31,7 @@ import { voiceShortcut } from "../../scopedSpaces/ScopedVoiceStageBar";
 import { retryScopedVoiceMedia } from "../../scopedSpaces/scopedVoiceActions";
 import { scopedVoiceStore } from "../../scopedSpaces/scopedVoiceStore";
 
-import { hangUpDmCall, toggleDmCallFlag } from "./dmCallActions";
+import { cancelStartingDmCall, hangUpDmCall, toggleDmCallFlag } from "./dmCallActions";
 import {
   dmCallDisplay,
   dmCallHeldStage,
@@ -60,12 +60,68 @@ export function DmCallStageSlot({
 }) {
   const call = useDmCallStore((state) => state.accountId === accountId ? dmCallWith(state.state, peerAccountId) : null);
   const held = call === null ? null : dmCallHeldStage(call);
-  useStageNotices(held !== null);
+  // A call this device is starting with them, before the start's answer names it (#8).
+  const starting = useDmCallStore((state) => state.accountId === accountId && call === null
+    && state.outgoing?.peerAccountId === peerAccountId ? state.outgoing : null);
+  const shown = held !== null || starting !== null;
+  useStageNotices(shown);
+  // The call takes the conversation: the side panel steps aside while it shows (#8), and comes
+  // back as it was when the call ends.
+  useSuspendContextColumn(shown);
+  if (starting !== null) {
+    return (
+      <StageNoticeSlot>
+        <StartingDmCallStage accountId={accountId} peerAccountId={peerAccountId} cancelled={starting.cancelled} />
+      </StageNoticeSlot>
+    );
+  }
   if (call === null || held === null) return null;
   return (
     <StageNoticeSlot>
       <ConnectedDmCallStage accountId={accountId} call={call} stage={held} />
     </StageNoticeSlot>
+  );
+}
+
+/** "Calling…" with Cancel while the start command is on its way (#8): no call id exists yet. */
+function StartingDmCallStage({ accountId, peerAccountId, cancelled }: {
+  accountId: string;
+  peerAccountId: string;
+  cancelled: boolean;
+}) {
+  const { messages } = useI18n();
+  const peerName = usePeerName(peerAccountId);
+  const selfName = useCanonicalStore((state) =>
+    state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
+      ? (state.loadState.snapshot.account.profile?.displayName ?? null)
+      : null,
+  );
+  const { muted, deafened } = useDmCallStore((state) => state.state);
+  const own = selfName !== null && selfName.trim().length > 0 ? selfName : messages.voice.you;
+  const cancel = () => cancelStartingDmCall(dmCallStore);
+  if (isMobileRuntime()) return <MobileDmCallView callId="starting" connectedAtMs={null} stage="calling" display="calling"
+    self={{ accountId, name: own }} peer={{ accountId: peerAccountId, name: peerName }} mediaActive={false}
+    speakers={[]} muted={muted} deafened={deafened} mediaError={null} pending={cancelled ? "hangUp" : null} starting sharer={null}
+    renderStream={() => null} onToggleMute={() => undefined} onToggleDeafen={() => undefined}
+    onHangUp={cancel} onRetryMedia={() => undefined} />;
+  return (
+    <DmCallStage
+      stage="calling"
+      display="calling"
+      self={{ accountId, name: own }}
+      peer={{ accountId: peerAccountId, name: peerName }}
+      connectedAtMs={null}
+      speakers={[]}
+      muted={muted}
+      deafened={deafened}
+      mediaError={null}
+      pending={cancelled ? "hangUp" : null}
+      starting
+      onToggleMute={() => undefined}
+      onToggleDeafen={() => undefined}
+      onHangUp={cancel}
+      onRetryMedia={() => undefined}
+    />
   );
 }
 
@@ -144,6 +200,7 @@ export function DmCallStage({
   deafened,
   mediaError,
   pending,
+  starting = false,
   stream,
   onToggleMute,
   onToggleDeafen,
@@ -161,6 +218,8 @@ export function DmCallStage({
   deafened: boolean;
   mediaError: DmCallMediaError | null;
   pending: DmCallCommand | null;
+  /** The start is on its way (#8): only Cancel works until the call exists. */
+  starting?: boolean;
   /** The friend's screen share and the stage to watch it on (T13). */
   stream?: ReactNode;
   onToggleMute(): void;
@@ -172,6 +231,7 @@ export function DmCallStage({
   const text = messages.calls;
   const voice = messages.voice;
   const busy = pending !== null;
+  const flagsBusy = busy || starting;
   const shareShown = useShareScreenAvailable();
   const ringingOut = stage === "calling" || stage === "ringing";
   const selfSpeaking = speakers.includes(self.accountId);
@@ -309,7 +369,7 @@ export function DmCallStage({
         <HubIconButton
           label={voice.mute}
           pressed={muted}
-          disabled={busy}
+          disabled={flagsBusy}
           shortcut={voiceShortcut("mute", voice)}
           icon={muted ? <MicOff size={18} /> : <Mic size={18} />}
           onClick={onToggleMute}
@@ -317,7 +377,7 @@ export function DmCallStage({
         <HubIconButton
           label={voice.deafen}
           pressed={deafened}
-          disabled={busy}
+          disabled={flagsBusy}
           shortcut={voiceShortcut("deafen", voice)}
           icon={deafened ? <HeadphoneOff size={18} /> : <Headphones size={18} />}
           onClick={onToggleDeafen}

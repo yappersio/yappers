@@ -124,6 +124,8 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
   // A route may arrive with its drawer open (the voice view's Back lands on the channel list).
   const arrivalDrawer = (location.state as { drawer?: unknown } | null)?.drawer === "left" ? "left" : null;
   useEffect(() => { drawer.setSide(arrivalDrawer); setSpaceActionsOpen(false); }, [accountId, path]);
+  // A view that takes the page (a call being started from the details drawer, #8) closes that drawer.
+  useEffect(() => { if (suspended && drawer.side === "right") drawer.setSide(null); }, [suspended]);
   useLayoutEffect(() => {
     const host = hosts.mobilePrimary;
     if (!host) return;
