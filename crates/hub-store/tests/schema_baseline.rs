@@ -34,8 +34,6 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
         "content_gc_claims",
         "local_diagnostics",
         "local_diagnostic_allocators",
-        "room_support_selectors",
-        "room_support_documents",
     ] {
         if tables.contains(name) {
             let table = read
@@ -65,7 +63,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 222] = [
+const EXPECTED_TABLES: [&str; 215] = [
     "message_archive_pending_cleanup",
     "physical_blob_owner_locators",
     "mirror_room_progress",
@@ -74,13 +72,6 @@ const EXPECTED_TABLES: [&str; 222] = [
     "message_archive_reactions",
     "own_account_backup_versions",
     "pending_account_restore",
-    "room_support_documents",
-    "room_support_selectors",
-    "room_support_operations",
-    "room_support_markers",
-    "room_support_pages",
-    "room_support_tree_branches",
-    "room_support_tree_leaves",
     "room_scoped_checkpoint_accepted",
     "room_scoped_checkpoint_tips",
     "room_scoped_durable_operations",

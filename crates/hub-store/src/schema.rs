@@ -13,20 +13,6 @@ pub(crate) const MIRROR_ROOM_INTERESTS: TableDefinition<&[u8], &[u8]> =
 pub(crate) const MIRROR_CONTENT_INTERESTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("mirror_content_interests");
 
-pub(crate) const ROOM_SUPPORT_MARKERS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_support_markers");
-pub(crate) const ROOM_SUPPORT_PAGES: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_support_pages");
-pub(crate) const ROOM_SUPPORT_OPERATIONS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_support_operations");
-pub(crate) const ROOM_SUPPORT_DOCUMENTS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_support_documents");
-pub(crate) const ROOM_SUPPORT_SELECTORS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_support_selectors");
-pub(crate) const ROOM_SUPPORT_TREE_BRANCHES: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_support_tree_branches");
-pub(crate) const ROOM_SUPPORT_TREE_LEAVES: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_support_tree_leaves");
 pub(crate) const ROOM_SCOPED_CHECKPOINT_ACCEPTED: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_checkpoint_accepted");
 pub(crate) const ROOM_SCOPED_CHECKPOINT_TIPS: TableDefinition<&[u8], &[u8]> =
@@ -587,7 +573,7 @@ pub(crate) const ROOM_SCOPED_OUTGOING_JOINS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_outgoing_joins");
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) const TABLE_NAMES: [&str; 222] = [
+pub(crate) const TABLE_NAMES: [&str; 215] = [
     "message_archive_pending_cleanup",
     "physical_blob_owner_locators",
     "mirror_room_progress",
@@ -596,13 +582,6 @@ pub(crate) const TABLE_NAMES: [&str; 222] = [
     "message_archive_reactions",
     "own_account_backup_versions",
     "pending_account_restore",
-    "room_support_documents",
-    "room_support_selectors",
-    "room_support_operations",
-    "room_support_markers",
-    "room_support_pages",
-    "room_support_tree_branches",
-    "room_support_tree_leaves",
     "room_scoped_checkpoint_accepted",
     "room_scoped_checkpoint_tips",
     "room_scoped_durable_operations",

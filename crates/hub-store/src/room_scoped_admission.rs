@@ -11,8 +11,7 @@
 //! before the write lock (ADR 0055 plan slice S46d, design doc section 4.1
 //! "one signature check per operation"), and every insert runs that module's
 //! own `stage_operation_row_from_token` /
-//! `commit_operation_row_in_transaction` pair, the same core
-//! `room_support_staging::recovery_commit` reuses for promotion. Heads,
+//! `commit_operation_row_in_transaction` pair. Heads,
 //! objects and the revision counter are tables owned by this module alone;
 //! the content index rows belong to [`crate::room_scoped_index`].
 //!
@@ -124,10 +123,7 @@ use serde::{Deserialize, Serialize};
 /// `scope_id(32) ++ operation_id(32)`, matching
 /// `room_scoped_durable::operation_key`'s own private key shape. Duplicated
 /// here rather than exposed across the module boundary: it is a trivial,
-/// non-verification key-concatenation convention, and every existing
-/// support-staging submodule already keeps its own local copy of the
-/// equivalent key helpers (see `room_support_staging::recovery_commit`'s
-/// `durable_operation_key`).
+/// non-verification key-concatenation convention.
 fn operation_key(scope_id: RoomScopeId, operation_id: RoomOperationId) -> [u8; 64] {
     let mut key = [0_u8; 64];
     key[..32].copy_from_slice(scope_id.as_bytes());
@@ -670,8 +666,7 @@ fn configure_write(
 }
 
 /// Flips the last byte of the row at `key` in `table`, if present. Used only
-/// to exercise [`AdmissionFault`] from this module's own unit tests, exactly
-/// mirroring `room_support_staging::recovery_commit`'s own `corrupt_row`.
+/// to exercise [`AdmissionFault`] from this module's own unit tests.
 fn corrupt_row(
     write: &redb::WriteTransaction,
     table: redb::TableDefinition<&[u8], &[u8]>,
@@ -1845,16 +1840,9 @@ fn commit_room_scoped_admission_inner(
     }
 }
 
-/// `pub(crate)`: reused verbatim by
-/// `room_support_staging::recovery_commit`'s open-generation promotion
-/// (ADR 0055, plan slice S5) so it shares this exact head-retirement and
-/// per-room revision-bump core inside its own already-open write
-/// transaction, rather than duplicating it -- open-generation promotion
-/// must end with precisely the heads and revision the same operations
-/// would have produced through ordinary live admission. Always runs the
-/// fault-injectable core with [`AdmissionFault::None`], the same as the
-/// public [`Store::commit_room_scoped_admission`] entry point above; fault
-/// injection stays reachable only from this module's own unit tests.
+/// The admission core inside a write transaction the caller owns (history admission commits
+/// it with its own rows). Runs with [`AdmissionFault::None`], as the public
+/// [`Store::commit_room_scoped_admission`] does.
 pub(crate) fn commit_room_scoped_admission_batch_in_transaction(
     write: &redb::WriteTransaction,
     batch: &RoomScopedAdmissionBatch,

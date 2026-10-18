@@ -8,11 +8,6 @@ const DONE: u8 = 2;
 const ENTER: u8 = 1;
 const EXIT: u8 = 2;
 
-pub(crate) struct Counts {
-    pub(crate) operation_count: u64,
-    pub(crate) edge_count: u64,
-}
-
 pub(crate) enum Error<E> {
     Callback(E),
     Cycle,
@@ -38,12 +33,10 @@ pub(crate) fn traverse<E>(
     work_limit: u64,
     mut dependencies: impl FnMut(RoomOperationId) -> Result<Vec<RoomOperationId>, E>,
     mut on_finish: impl FnMut(RoomOperationId) -> Result<(), E>,
-) -> Result<Counts, Error<E>> {
+) -> Result<(), Error<E>> {
     let mut depth = 0_u64;
     push_roots(database, &mut depth, roots)?;
     let mut work = 0_u64;
-    let mut operation_count = 0_u64;
-    let mut edge_count = 0_u64;
 
     while depth != 0 {
         if work >= work_limit {
@@ -62,9 +55,6 @@ pub(crate) fn traverse<E>(
             let mut children = dependencies(task.operation_id).map_err(Error::Callback)?;
             children.sort_unstable();
             children.dedup();
-            edge_count = edge_count
-                .checked_add(u64::try_from(children.len()).map_err(|_| Error::WorkLimit)?)
-                .ok_or(Error::WorkLimit)?;
             expand(database, &mut depth, task.operation_id, &children)?;
         } else if task.kind == EXIT {
             if color != Some(VISITING) {
@@ -72,15 +62,11 @@ pub(crate) fn traverse<E>(
             }
             finish(database, task.operation_id)?;
             on_finish(task.operation_id).map_err(Error::Callback)?;
-            operation_count = operation_count.checked_add(1).ok_or(Error::WorkLimit)?;
         } else {
             return Err(Error::CorruptScratch("invalid scratch task"));
         }
     }
-    Ok(Counts {
-        operation_count,
-        edge_count,
-    })
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -244,26 +230,33 @@ mod tests {
                 .set_cache_size(16 * 1024 * 1024)
                 .create_file(file)
                 .unwrap();
+            let mut edge_count = 0;
+            let mut operation_count = 0;
             let result = traverse(
                 &database,
                 &[root],
                 work_limit,
                 |operation_id| {
-                    Ok::<_, core::convert::Infallible>(if operation_id == root {
+                    let children = if operation_id == root {
                         vec![first, second]
                     } else if operation_id == second {
                         vec![first]
                     } else {
                         vec![]
-                    })
+                    };
+                    edge_count += children.len();
+                    Ok::<_, core::convert::Infallible>(children)
                 },
-                |_operation_id| Ok(()),
+                |_operation_id| {
+                    operation_count += 1;
+                    Ok(())
+                },
             );
             if succeeds {
                 match result {
-                    Ok(counts) => {
-                        assert_eq!(counts.operation_count, 3);
-                        assert_eq!(counts.edge_count, 3);
+                    Ok(()) => {
+                        assert_eq!(operation_count, 3);
+                        assert_eq!(edge_count, 3);
                     }
                     Err(_) => panic!("seven tasks must complete the synthetic diamond"),
                 }

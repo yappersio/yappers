@@ -83,7 +83,7 @@ pub use room_scoped_delivery::{
     RoomScopedDeliveryChain, RoomScopedDeliveryError,
 };
 mod room_scoped_durable;
-pub use room_scoped_durable::{RoomScopedDurableDocument, RoomScopedDurableStoreError};
+pub use room_scoped_durable::RoomScopedDurableStoreError;
 mod room_scoped_held_from;
 mod room_scoped_index;
 mod scoped_attachment_reference_page;
@@ -158,27 +158,6 @@ mod room_scoped_room_origin;
 pub use room_scoped_room_origin::{
     MAX_ROOM_SCOPED_ROOM_ORIGINS, RoomScopedRoomOrigin, RoomScopedRoomOriginError,
     RoomScopedRoomOriginRecord,
-};
-mod room_support_staging;
-pub use room_support_staging::{
-    AcceptedRoomScopedCheckpoint, PredecessorEvidenceMismatch, RoomScopedCheckpointAcceptanceError,
-    RoomScopedCheckpointPredecessorEvidence, RoomScopedCheckpointVerificationError,
-    RoomScopedIntakeFetch, RoomScopedIntakeRound, RoomScopedOpenGenerationRecoveryCommitError,
-    RoomScopedOpenGenerationRecoveryCommitOutcome, RoomScopedRecoveryCommitError,
-    RoomScopedRecoveryCommitOutcome, RoomScopedSupportCompletion, RoomScopedSupportCompletionError,
-    RoomScopedSupportCompletionInput, RoomScopedSupportCompletionSummary, RoomScopedSupportGap,
-    RoomScopedSupportGapEntry, RoomScopedSupportGenerationEvidence,
-    RoomScopedSupportGenerationOutcome, RoomScopedSupportIntakeError,
-    RoomScopedSupportIntakeGenerationEvidence, RoomScopedSupportIntakeLimits,
-    RoomScopedSupportIntakePredecessorEvidence, RoomScopedSupportIntakeRoundState,
-    RoomScopedSupportIntakeTarget, RoomScopedSupportManifestBuild,
-    RoomScopedSupportManifestBuilderError, RoomScopedSupportProductionResponder,
-    RoomScopedWriterTransitionAdmissionError, RoomSupportCausalClosureError,
-    RoomSupportCausalClosureSummary, RoomSupportDependencyError, RoomSupportDocumentLookup,
-    RoomSupportDocumentSlot, RoomSupportFrontierError, RoomSupportOperationLookup,
-    RoomSupportStagingError, RoomSupportStagingStatus, StagedRoomSupportDocumentError,
-    StagedRoomSupportSignatureError, VerifiedRoomScopedCheckpoint,
-    VerifiedRoomScopedWriterTransition,
 };
 mod physical_blobs;
 mod pins;

@@ -140,10 +140,6 @@ const OPEN_CHECKS: &[StoreCheck] = &[
     degraded("pairing_bootstraps", |store| {
         crate::pairing_bootstrap::audit_pairing_bootstraps(&store.database()).map_err(reason)
     }),
-    // Bounded by the staging quota; holds a write transaction, so it never runs beside the app.
-    degraded("room_support_staging", |store| {
-        crate::room_support_staging::audit(&store.database()).map_err(reason)
-    }),
     // Bounded, and also checked inside a write transaction.
     degraded("mailbox_receipt_obligations", |store| {
         crate::mailbox_receipt_obligation::audit(&store.database()).map_err(reason)

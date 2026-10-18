@@ -83,13 +83,6 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::MIRROR_CONTENT_INTERESTS)?;
     write.open_table(schema::OWN_ACCOUNT_BACKUP_VERSIONS)?;
     write.open_table(schema::PENDING_ACCOUNT_RESTORE)?;
-    write.open_table(schema::ROOM_SUPPORT_MARKERS)?;
-    write.open_table(schema::ROOM_SUPPORT_PAGES)?;
-    write.open_table(schema::ROOM_SUPPORT_OPERATIONS)?;
-    write.open_table(schema::ROOM_SUPPORT_DOCUMENTS)?;
-    write.open_table(schema::ROOM_SUPPORT_SELECTORS)?;
-    write.open_table(schema::ROOM_SUPPORT_TREE_BRANCHES)?;
-    write.open_table(schema::ROOM_SUPPORT_TREE_LEAVES)?;
     write.open_table(schema::META)?;
     write.open_table(schema::LOCAL_SOURCE_LOG)?;
     write.open_table(schema::LOCAL_SOURCE_HEADS)?;
