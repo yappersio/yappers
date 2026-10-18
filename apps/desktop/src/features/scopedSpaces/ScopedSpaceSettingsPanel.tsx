@@ -1,4 +1,5 @@
-import { useEffect } from "react";
+import { ArrowLeft } from "lucide-react";
+import { useEffect, useState } from "react";
 
 import { useSuspendContextColumn } from "../../app/shell/RegionSlots";
 import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
@@ -9,9 +10,10 @@ import type {
 } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubSheet } from "../../shared/ui/overlay/HubSheet";
+import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
-import { ScopedSpaceSettingsSections } from "./ScopedSpaceSettingsSections";
+import { ScopedSpaceSettingsSections, type MobileSpaceSettingsPage } from "./ScopedSpaceSettingsSections";
 import type { ScopedQueryEntry } from "./scopedSpaceQueryStore";
 
 /**
@@ -58,6 +60,11 @@ export function ScopedSpaceSettingsPanel({
 }) {
   const { messages } = useI18n();
   useSuspendContextColumn(true);
+  // On a phone each section is a page pushed inside the sheet, Back left of its title (#46).
+  const mobile = isMobileRuntime();
+  const [page, setPage] = useState<MobileSpaceSettingsPage | null>(null);
+  const pageTitle = page === null ? null
+    : page === "name" ? messages.scopedSpaces.spaceNameLabel : messages.spaceAdmin.sectionTitles[page];
   const menuLabel =
     spaceName.length > 0 ? messages.scopedSpaces.spaceMenu(spaceName) : messages.scopedSpaces.spaceMenuUnnamed;
   // The sheet opens from a menu item that is gone by then, so the layer's own
@@ -84,9 +91,12 @@ export function ScopedSpaceSettingsPanel({
       modal={isMobileRuntime()}
       open
       onClose={onClose}
-      title={messages.scopedSpaces.settingsPanelTitle}
-      description={spaceName}
-      closeLabel={messages.scopedSpaces.closePanel}
+      title={pageTitle ?? messages.scopedSpaces.settingsPanelTitle}
+      description={pageTitle === null ? spaceName : undefined}
+      leading={mobile && page !== null
+        ? <HubIconButton label={messages.common.back} icon={<ArrowLeft aria-hidden="true" size={20} />} onClick={() => setPage(null)} />
+        : undefined}
+      closeLabel={mobile && page !== null ? undefined : messages.scopedSpaces.closePanel}
       width={480}
       contentProps={{ "data-space-settings": "" }}
     >
@@ -102,6 +112,8 @@ export function ScopedSpaceSettingsPanel({
         requestsEntry={requestsEntry}
         rolesEntry={rolesEntry}
         membersEntry={membersEntry}
+        mobilePage={page}
+        onMobilePage={setPage}
       />
     </HubSheet>
   );

@@ -543,6 +543,7 @@ export const scopedSpacesMessages = {
   // Space avatar (S7b2c, brief item 4, owner decision 22).
   spaceAvatarLabel: (name: string) => `${name} icon`,
   setAvatar: "Set icon",
+  changeAvatar: "Change icon",
   removeAvatar: "Remove icon",
 
   // Categories and channel ordering (S7b2c, brief item 5).

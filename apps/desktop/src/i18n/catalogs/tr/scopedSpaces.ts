@@ -519,6 +519,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   // Space avatar (S7b2c, brief item 4, owner decision 22).
   spaceAvatarLabel: (name: string) => `${name} simgesi`,
   setAvatar: "Simge ayarla",
+  changeAvatar: "Simgeyi değiştir",
   removeAvatar: "Simgeyi kaldır",
 
   // Categories and channel ordering (S7b2c, brief item 5).
