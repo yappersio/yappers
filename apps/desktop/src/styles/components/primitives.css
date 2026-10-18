@@ -731,6 +731,11 @@
   min-block-size: 1lh;
   font: var(--hub-type-micro);
 }
+/* Two tags in one badge ("Dark mode", "Now") read as two: a dot between them, silent to readers. */
+.hub-scope-choice-cards.hub-part-item-tag-text + .hub-part-item-tag-text::before {
+  content: "\00B7" / "";
+  margin-inline-end: var(--hub-space-1);
+}
 .hub-scope-choice-cards.hub-part-item-tag:not(:empty) {
   padding-inline: var(--hub-space-2);
   border-radius: var(--hub-radius-pill);
@@ -1104,6 +1109,13 @@
   cursor: pointer;
   inline-size: 100%;
   text-align: start;
+}
+/* A long trigger label wraps under itself instead of pushing the page sideways (#58); a list that
+   wants one clipped line (channel categories) says so with its own label part. */
+:where(.hub-scope-disclosure.hub-part-trigger) > [data-type="body"] {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .hub-scope-disclosure.hub-part-indicator,
 .hub-scope-accordion.hub-part-indicator {
