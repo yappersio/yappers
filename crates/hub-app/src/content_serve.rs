@@ -51,6 +51,9 @@ const MAX_PENDING_THROTTLES: usize = EVENT_CAPACITY;
 /// waiting for admission at once; the rest of this bound covers admissions
 /// still finishing after their deadline.
 const MAX_CONCURRENT_ADMISSIONS: usize = 32;
+/// GET admissions in flight from one endpoint, so one peer's slow GETs leave
+/// slots for the others.
+const MAX_ENDPOINT_ADMISSIONS: u8 = 8;
 /// How long one GET's admission may take before its request is refused as
 /// rate limited, which the requester retries: under the 3 s the blob protocol
 /// keeps a request open before it is admitted.
@@ -198,6 +201,55 @@ struct ServeShared {
     active_requests: ActiveRequests,
     /// [`MAX_CONCURRENT_ADMISSIONS`] slots, one per admission in flight.
     admissions: Arc<Semaphore>,
+    /// Admissions in flight per requesting endpoint, at most [`MAX_ENDPOINT_ADMISSIONS`].
+    endpoint_admissions: EndpointAdmissions,
+}
+
+type EndpointAdmissions = Arc<std::sync::Mutex<BTreeMap<Option<IrohEndpointId>, u8>>>;
+
+/// One admission's slots: a global one and its endpoint's, both freed on drop.
+struct AdmissionSlot {
+    _global: OwnedSemaphorePermit,
+    endpoint: Option<IrohEndpointId>,
+    counts: EndpointAdmissions,
+}
+
+impl AdmissionSlot {
+    fn acquire(
+        admissions: &Arc<Semaphore>,
+        endpoints: &EndpointAdmissions,
+        endpoint: Option<IrohEndpointId>,
+    ) -> Option<Self> {
+        let global = Arc::clone(admissions).try_acquire_owned().ok()?;
+        let mut counts = endpoints
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let count = counts.entry(endpoint).or_insert(0);
+        if *count >= MAX_ENDPOINT_ADMISSIONS {
+            return None;
+        }
+        *count += 1;
+        Some(Self {
+            _global: global,
+            endpoint,
+            counts: Arc::clone(endpoints),
+        })
+    }
+}
+
+impl Drop for AdmissionSlot {
+    fn drop(&mut self) {
+        let mut counts = self
+            .counts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(count) = counts.get_mut(&self.endpoint) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                counts.remove(&self.endpoint);
+            }
+        }
+    }
 }
 
 /// The provider's event loop. It never waits on the store, the blob barrier
@@ -233,6 +285,7 @@ async fn run(
         active_policy_serves: Arc::new(AtomicU16::new(0)),
         active_requests: ActiveRequests::default(),
         admissions: Arc::new(Semaphore::new(MAX_CONCURRENT_ADMISSIONS)),
+        endpoint_admissions: EndpointAdmissions::default(),
     });
     let mut connections = BTreeMap::new();
     let bandwidth_cursor = Arc::new(BandwidthPacer::new());
@@ -263,8 +316,14 @@ async fn run(
                             .get(&message.inner.connection_id)
                             .copied()
                             .flatten();
-                        let Ok(slot) = Arc::clone(&shared.admissions).try_acquire_owned() else {
-                            tracing::warn!("content provider refused a blob GET: every admission slot is busy");
+                        let requester = endpoint_id
+                            .map(|endpoint_id| IrohEndpointId::from_bytes(*endpoint_id.as_bytes()));
+                        let Some(slot) = AdmissionSlot::acquire(
+                            &shared.admissions,
+                            &shared.endpoint_admissions,
+                            requester,
+                        ) else {
+                            tracing::warn!("content provider refused a blob GET: every admission slot, or its endpoint's share, is busy");
                             let _ = message.tx.send(Err(AbortReason::RateLimited)).await;
                             continue;
                         };
@@ -277,9 +336,7 @@ async fn run(
                                 .map(|endpoint_id| prefix(endpoint_id.as_bytes()));
                             let admission = admit_within_deadline(
                                 &shared,
-                                endpoint_id.map(|endpoint_id| {
-                                    IrohEndpointId::from_bytes(*endpoint_id.as_bytes())
-                                }),
+                                requester,
                                 message.inner.request.clone(),
                                 slot,
                                 &holder_cancel,
@@ -458,7 +515,7 @@ async fn admit_within_deadline(
     shared: &Arc<ServeShared>,
     endpoint_id: Option<IrohEndpointId>,
     request: iroh_blobs::protocol::GetRequest,
-    slot: OwnedSemaphorePermit,
+    slot: AdmissionSlot,
     cancel: &CancellationToken,
 ) -> Result<ServeAdmission, AbortReason> {
     let task_shared = Arc::clone(shared);
@@ -1806,6 +1863,30 @@ mod tests {
             .expect("the provider stops promptly")
             .unwrap();
         drop((running_updates, waiting_updates, next_updates));
+    }
+
+    /// App-content #6: one endpoint holds at most its share of the admission slots, the
+    /// others keep theirs, and a freed slot is that endpoint's again.
+    #[test]
+    fn one_endpoint_holds_at_most_its_share_of_admission_slots() {
+        let admissions = Arc::new(Semaphore::new(MAX_CONCURRENT_ADMISSIONS));
+        let endpoints = EndpointAdmissions::default();
+        let flooding = Some(IrohEndpointId::from_bytes([1; 32]));
+        let other = Some(IrohEndpointId::from_bytes([2; 32]));
+        let mut held = (0..MAX_ENDPOINT_ADMISSIONS)
+            .map(|_| AdmissionSlot::acquire(&admissions, &endpoints, flooding).unwrap())
+            .collect::<Vec<_>>();
+        assert!(AdmissionSlot::acquire(&admissions, &endpoints, flooding).is_none());
+        let others = AdmissionSlot::acquire(&admissions, &endpoints, other).unwrap();
+        assert_eq!(
+            admissions.available_permits(),
+            MAX_CONCURRENT_ADMISSIONS - usize::from(MAX_ENDPOINT_ADMISSIONS) - 1
+        );
+        held.pop();
+        held.push(AdmissionSlot::acquire(&admissions, &endpoints, flooding).unwrap());
+        drop((held, others));
+        assert!(endpoints.lock().unwrap().is_empty());
+        assert_eq!(admissions.available_permits(), MAX_CONCURRENT_ADMISSIONS);
     }
 
     #[test]
