@@ -127,7 +127,7 @@ impl<'app> FriendRequestAuthoring<'app> {
             device_id: device.device_id(),
             device_generation: device.generation(),
         };
-        let mut lane_events = self
+        let lane_events = self
             .app
             .store()
             .relationships()
@@ -142,6 +142,15 @@ impl<'app> FriendRequestAuthoring<'app> {
             .app
             .reserve_friend_action(local_account, peer_account)?;
         let growth = self.prepare_growth(device, local_account, peer_account, created_at_ms)?;
+        // The slot may have waited for a publication in flight, and an acceptance or removal
+        // (which takes no request lock) may have grown the lane meanwhile: sign on the lane as
+        // it is now.
+        let mut lane_events = self
+            .app
+            .store()
+            .relationships()
+            .load_lane(local_account, selector)?
+            .map_or_else(Vec::new, |lane| lane.events);
         let previous = lane_events
             .iter()
             .max_by_key(|event| event.unsigned.id_body.lane_seq);
