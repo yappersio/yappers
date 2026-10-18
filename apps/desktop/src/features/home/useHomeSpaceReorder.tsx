@@ -31,6 +31,13 @@ export function useHomeSpaceReorder(accountId: string, list: RefObject<HTMLUList
     list.current?.removeAttribute("data-dragging");
     if (state?.capture.hasPointerCapture(state.pointerId)) state.capture.releasePointerCapture(state.pointerId);
   }
+  // The window losing focus mid-press (Alt+Tab) ends the gesture: its release never comes here (#20).
+  useEffect(() => {
+    const hidden = () => { if (document.visibilityState === "hidden") disposeGesture(); };
+    window.addEventListener("blur", disposeGesture);
+    document.addEventListener("visibilitychange", hidden);
+    return () => { window.removeEventListener("blur", disposeGesture); document.removeEventListener("visibilitychange", hidden); };
+  }, []);
   useEffect(() => {
     const lease = owners.activate(accountId);
     return () => {
@@ -82,7 +89,8 @@ export function useHomeSpaceReorder(accountId: string, list: RefObject<HTMLUList
     onPointerMove(event: PointerEvent<HTMLAnchorElement>) {
       const state = drag.current;
       if (state === null || state.pointerId !== event.pointerId) return;
-      if (!eligible(state.lease, state.source, null)) { disposeGesture(); return; }
+      // No button held: the release went elsewhere (Alt+Tab); never start a drag from it (#20).
+      if (event.buttons === 0 || !eligible(state.lease, state.source, null)) { disposeGesture(); return; }
       if (!state.active) {
         if (Math.hypot(event.clientX - state.x, event.clientY - state.y) < 6) return;
         state.active = true; state.capture.setPointerCapture(state.pointerId); list.current?.setAttribute("data-dragging", "");

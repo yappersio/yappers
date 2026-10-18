@@ -522,6 +522,21 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
     void commit(uiLayoutStore.getState().drop(source, next.drop));
   }
 
+  // The window losing focus mid-press (Alt+Tab) ends the gesture: its release never comes here (#20).
+  const endDragRef = useRef(endDrag);
+  endDragRef.current = endDrag;
+  useEffect(() => {
+    const end = () => endDragRef.current(null);
+    const hidden = () => { if (document.visibilityState === "hidden") end(); };
+    window.addEventListener("blur", end);
+    document.addEventListener("visibilitychange", hidden);
+    return () => {
+      window.removeEventListener("blur", end);
+      document.removeEventListener("visibilitychange", hidden);
+      end();
+    };
+  }, []);
+
   function startPreview(state: DragState, element: HTMLElement) {
     const layer = getLayerRoots()?.drag;
     if (layer === undefined) return;
@@ -626,6 +641,9 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
       onPointerMove(event: PointerEvent<HTMLElement>) {
         const state = drag.current;
         if (state === null || state.pointerId !== event.pointerId) return;
+        // No button held: the release went elsewhere (Alt+Tab, another window). A drag started now
+        // would capture the pointer and swallow every sidebar click after it (#20).
+        if (event.buttons === 0) { endDrag(null); return; }
         if (state.preview === null) {
           if (Math.hypot(event.clientX - state.x, event.clientY - state.y) < DRAG_THRESHOLD_PX) return;
           startPreview(state, event.currentTarget);
