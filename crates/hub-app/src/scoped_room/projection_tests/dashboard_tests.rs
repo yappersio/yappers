@@ -98,6 +98,10 @@ fn dashboard_counts_unread_names_replies_and_late_arrivals_without_counting_self
     let owner = TestAccount::create("t18-owner-mentions");
     let member = TestAccount::create("t18-member-mentions");
     name(&member, "Çağrı");
+    // Timed sends, a late arrival among them, stamped as given: no causal floor (#37).
+    for account in [&owner, &member] {
+        account.app.scoped_room_runtime.index_knobs().pace_freely();
+    }
     let (room, channel) = setup_shared_channel(&owner, &member, 1000);
     let own = member
         .app

@@ -746,7 +746,9 @@ impl ScopedRoomUseCases {
         // P-MODERATION-SCALE: never signed earlier than the lane's last
         // operation, nor sent when a pacing rule would leave it without
         // effect.
-        let now_ms = self.lane_time(&context_state, writer, account_id, device, now_ms)?;
+        // #37: after the channel's newest message, then the lane's own floor.
+        let stamp = index::message_stamp(&self.app, room_id, channel_id, now_ms);
+        let now_ms = self.lane_time(&context_state, writer, account_id, device, stamp)?;
         self.refuse_paced_send(
             &context_state,
             channel_id,

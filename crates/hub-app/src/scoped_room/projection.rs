@@ -858,6 +858,9 @@ pub struct ScopedMessageView {
     pub author_account_id: AccountId,
     pub author_device_id: DeviceId,
     pub created_at_ms: u64,
+    /// #37: when this device first stored it, on its own clock ("Received"); `None` when
+    /// not known.
+    pub received_at_ms: Option<u64>,
     pub content: ScopedMessageContent,
     /// Whether `content` reflects an admitted `MESSAGE_EDITED` revision
     /// rather than this message's original create text (ADR 0055 plan
@@ -2006,6 +2009,7 @@ impl ScopedRoomUseCases {
                 author_account_id: body.author_account_id,
                 author_device_id: body.author_device_id,
                 created_at_ms: body.created_at_ms,
+                received_at_ms: message.received_at_ms,
                 content: ScopedMessageContent::Deleted,
                 edited: false,
                 delivery,
@@ -2024,6 +2028,7 @@ impl ScopedRoomUseCases {
                 author_account_id: body.author_account_id,
                 author_device_id: body.author_device_id,
                 created_at_ms: body.created_at_ms,
+                received_at_ms: message.received_at_ms,
                 content: ScopedMessageContent::ContentPending,
                 edited: false,
                 delivery,
@@ -2063,6 +2068,7 @@ impl ScopedRoomUseCases {
             author_account_id: body.author_account_id,
             author_device_id: body.author_device_id,
             created_at_ms: body.created_at_ms,
+            received_at_ms: message.received_at_ms,
             content,
             edited,
             delivery,

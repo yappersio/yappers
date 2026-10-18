@@ -685,6 +685,10 @@ struct MessageRow {
     standing: ContentStanding,
     tombstones: u32,
     edit: Option<(u64, RoomOperationId)>,
+    /// #37: when this device first stored the create, on its own clock: shown as
+    /// "Received", never an order key. Kept through every rewrite of the row; `None` for a
+    /// row stored before it was kept, or rebuilt.
+    received_at_ms: Option<u64>,
 }
 
 impl MessageRow {
@@ -701,6 +705,10 @@ impl MessageRow {
         out.u32(self.tombstones);
         out.optional_u64(self.edit.map(|(created_at_ms, _)| created_at_ms));
         out.optional_id(self.edit.as_ref().map(|(_, edit)| edit.as_bytes()));
+        // Trailing, and only when known: an older row without it reads as `None`.
+        if let Some(received_at_ms) = self.received_at_ms {
+            out.u64(received_at_ms);
+        }
         out.finish()
     }
 
@@ -719,6 +727,7 @@ impl MessageRow {
         let tombstones = input.u32()?;
         let edit_at = input.optional_u64()?;
         let edit_id = input.optional_id()?;
+        let received_at_ms = (!input.0.is_empty()).then(|| input.u64()).transpose()?;
         input.finish()?;
         Ok(Self {
             chain: create.chain,
@@ -728,6 +737,7 @@ impl MessageRow {
             standing,
             tombstones,
             edit: edit_at.zip(edit_id.map(RoomOperationId::from_bytes)),
+            received_at_ms,
         })
     }
 
@@ -3328,6 +3338,9 @@ impl<'a> IndexBatch<'a> {
             standing: row.standing,
             tombstones: 0,
             edit: None,
+            received_at_ms: (self.judging != Judging::Rebuild)
+                .then(|| hub_core::time::unix_now_ms().ok())
+                .flatten(),
         };
         self.rows.put(
             Table::Messages,
@@ -6554,6 +6567,8 @@ pub(super) struct ListedMessage {
     pub(super) shown: bool,
     pub(super) moderated: bool,
     pub(super) deleted: bool,
+    /// #37: when this device first stored it ([`MessageRow`]).
+    pub(super) received_at_ms: Option<u64>,
 }
 
 impl IndexBatch<'_> {
@@ -6585,6 +6600,7 @@ impl IndexBatch<'_> {
             shown,
             moderated,
             deleted: message.tombstones > 0,
+            received_at_ms: message.received_at_ms,
         })
     }
 }
@@ -8193,6 +8209,8 @@ pub(super) struct ResolvedMessage {
     /// 6e E3: whether its author was a newcomer on probation when it signed
     /// the create ([`IndexBatch::newcomer_at`]).
     pub(super) newcomer: bool,
+    /// #37: when this device first stored it.
+    pub(super) received_at_ms: Option<u64>,
 }
 
 impl ScopedRoomUseCases {
@@ -8249,6 +8267,7 @@ impl ScopedRoomUseCases {
                 current: None,
                 deleted: listed.deleted,
                 newcomer,
+                received_at_ms: listed.received_at_ms,
             }));
         }
         let message = batch.message(create_operation_id, &create_row)?;
@@ -8261,6 +8280,7 @@ impl ScopedRoomUseCases {
             current,
             deleted: listed.deleted,
             newcomer,
+            received_at_ms: listed.received_at_ms,
         }))
     }
 
@@ -8491,6 +8511,37 @@ pub(super) fn newest_listed(
     rows.first()
         .map(|(key, _)| timeline_position(key))
         .transpose()
+}
+
+/// #37: the time a new message in `channel_id` is signed with, written at the local time
+/// `now_ms`: after the channel's newest listed message ([`crate::MessageClock::stamp`]), its
+/// replies included. A channel whose newest row cannot be read is stamped by the clock alone.
+/// The author's own lane floor (`lane_time`, OR-4) applies after this one and is not capped:
+/// a message the device once signed far ahead still lifts its later stamps to that time, as
+/// a lane's times may never go back.
+pub(super) fn message_stamp(
+    app: &HubApp,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    now_ms: u64,
+) -> u64 {
+    // A modified client signs whatever time it likes, as `lane_time` lets it (AS-7, OR-4):
+    // the tests of late and backdated content author it so.
+    #[cfg(test)]
+    if super::pacing::MODIFIED_CLIENT.with(std::cell::Cell::get)
+        || app.scoped_room_runtime.index_knobs().paces_freely()
+    {
+        return now_ms;
+    }
+    let newest = newest_listed(app.store(), room_id, channel_id).unwrap_or_else(|error| {
+        tracing::debug!(
+            ?error,
+            "scoped send: the newest message is unreadable; stamped by the clock"
+        );
+        None
+    });
+    app.message_clock()
+        .stamp(now_ms, newest.map(|(created_at_ms, _)| created_at_ms))
 }
 
 /// Design section 3.7 (M8): how many of the late-unread rows this device holds for
@@ -8864,6 +8915,30 @@ pub(super) const REBUILT_TABLES: [RoomScopedIndexTable; 16] = [
     Table::Fingerprints,
 ];
 
+/// A [`MessageRow`] value without its trailing receive time.
+#[cfg(test)]
+fn message_value_without_received_time(value: &[u8]) -> Vec<u8> {
+    let mut input = RowReader(value);
+    let mut fields = || -> Result<(), ScopedRoomError> {
+        input.id()?;
+        input.id()?;
+        input.u32()?;
+        input.u64()?;
+        input.id()?;
+        input.u64()?;
+        input.optional_id()?;
+        ContentStanding::read(&mut input)?;
+        input.u32()?;
+        input.optional_u64()?;
+        input.optional_id()?;
+        Ok(())
+    };
+    match fields() {
+        Ok(()) => value[..value.len() - input.0.len()].to_vec(),
+        Err(_) => value.to_vec(),
+    }
+}
+
 /// Every row `store` holds of [`REBUILT_TABLES`].
 #[cfg(test)]
 pub(super) fn index_rows(store: &Store) -> Result<IndexRowSnapshot, ScopedRoomError> {
@@ -8872,6 +8947,12 @@ pub(super) fn index_rows(store: &Store) -> Result<IndexRowSnapshot, ScopedRoomEr
         for (key, value) in
             store.room_scoped_index_range(table, &[], &[u8::MAX; 256], usize::MAX)?
         {
+            // A rebuild cannot know when this device first stored a message.
+            let value = if table == Table::Messages {
+                message_value_without_received_time(&value)
+            } else {
+                value
+            };
             rows.insert((table, key), value);
         }
     }

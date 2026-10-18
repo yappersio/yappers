@@ -558,9 +558,12 @@ fn admission_now_ms(app: &HubApp) -> Result<u64, ScopedRoomError> {
 
 /// OR-3: the clock the content index holds content dated ahead against --
 /// the one admissions judge future-dated governance records against, so a
-/// test's clock ([`set_admission_clock`]) sets both.
+/// test's clock ([`set_admission_clock`]) sets both -- or, when our servers
+/// put it behind (#37), the corrected time: a slow device does not hold
+/// everyone's messages, and the bound is never stricter than its own clock.
 pub(super) fn content_clock_ms(app: &HubApp) -> Result<u64, ScopedRoomError> {
-    admission_now_ms(app)
+    let raw_ms = admission_now_ms(app)?;
+    Ok(raw_ms.max(app.message_clock().now_ms(raw_ms)))
 }
 
 /// Test-only: sets the clock this app's admissions judge future-dated

@@ -329,6 +329,7 @@ pub fn run() {
             commands::edit_direct_message,
             commands::react_to_direct_message,
             commands::send_dm_typing,
+            commands::message_clock_notice,
             commands::delete_direct_message,
             commands::mark_conversation_read,
             commands::clear_conversation_history,

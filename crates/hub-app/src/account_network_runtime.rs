@@ -334,6 +334,8 @@ pub struct AccountNetworkRuntime {
     server: AccountProtocolServer,
     /// Plan slice N1: the fallback monitor of a custom relay choice.
     relay_fallback: Option<RelayFallbackTask>,
+    /// #37: keeps the message clock's server offset; stops with the network.
+    _message_clock: crate::message_clock::MessageClockTask,
     relay_status: Option<RelayStatusPublisher>,
     /// The relay choice every status of this runtime is published with.
     relays: RelayChoice,
@@ -549,6 +551,12 @@ impl AccountNetworkRuntime {
         // P-FORWARD-COMPAT D9: what an older build parked runs again once.
         crate::parked_replay::replay_parked_unknown(&app, &server.signing_device());
         let relay_fallback = start_relay_route(server.endpoint(), mode, &config);
+        let message_clock = crate::message_clock::spawn(
+            &app,
+            server.endpoint().clone(),
+            server.identity().account_id(),
+            config.mailbox_poll.local_mailbox,
+        );
         let profile_photos = crate::profile_photo::ProfilePhotoRuntime::spawn(
             Arc::clone(&app),
             server.endpoint().clone(),
@@ -605,6 +613,7 @@ impl AccountNetworkRuntime {
             content,
             server,
             relay_fallback,
+            _message_clock: message_clock,
             relay_status: config.relay_status,
             relays: config.relays,
             scoped_attachment_fetch_guards: Arc::default(),

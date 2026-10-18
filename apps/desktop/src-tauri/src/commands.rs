@@ -2054,3 +2054,11 @@ pub async fn send_dm_typing(
         .await
         .map_err(Into::into)
 }
+
+/// #37: how far off this device's clock is against our servers, in ms (positive: behind),
+/// when that is worth telling the user; `null` otherwise. The `messageClock` invalidation
+/// scope says when it changed.
+#[tauri::command]
+pub fn message_clock_notice(state: State<'_, DesktopState>) -> Option<i64> {
+    state.message_clock_notice()
+}

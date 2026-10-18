@@ -1215,3 +1215,17 @@ export function removeFriend(peerAccountId: string): Promise<AppSnapshot> {
 }
 
 export { commandErrorCode } from "./commandErrors";
+
+/**
+ * #37: how far off this device's clock is against our servers, in ms (positive: behind),
+ * when that is worth telling the user, else null. A `messageClock` invalidation says when
+ * it changed.
+ */
+export async function getMessageClockNotice(): Promise<number | null> {
+  const value = await invoke<unknown>("message_clock_notice");
+  if (value === null) return null;
+  if (typeof value !== "number" || !Number.isSafeInteger(value)) {
+    throw new BridgeValidationError("Message clock notice is invalid");
+  }
+  return value;
+}

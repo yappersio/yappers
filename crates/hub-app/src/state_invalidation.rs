@@ -42,6 +42,9 @@ pub enum StateInvalidationScope {
     SpacePresence {
         room_id: RoomId,
     },
+    /// #37: whether this device's clock is off enough to tell its user changed
+    /// (`HubApp::message_clock_notice`).
+    MessageClock,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
