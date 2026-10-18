@@ -362,30 +362,10 @@ impl<'app> RelationshipPublicationRecovery<'app> {
             }
             Err(error) => return Err(error),
         };
-        let publication = prepare_relationship_document_publication(
-            candidate.staging.relationship_descriptor.clone(),
-            candidate
-                .document
-                .as_ref()
-                .map(|document| RelationshipDocumentBaseline {
-                    revision: document.revision,
-                    heads: &document.heads,
-                    bytes: &document.bytes,
-                }),
-            candidate.staging.records.as_slice(),
-        )?;
+        let publication = staged_document_publication(&candidate)?;
         #[cfg(test)]
         run_recovery_hook(candidate.marker.packet_id, RecoveryHookPoint::BeforePublish);
-        let growth_view = crate::account_view_publication::prepare_growth_account_view(
-            store,
-            candidate.marker.local_account,
-            Some(candidate.staging.relationship_descriptor.peer_account),
-        )?;
-        let growth = store.relationships().prepare_growth_admission(
-            &growth_view.evidence,
-            &growth_view.checkpoint,
-            candidate.staging.relationship_descriptor.peer_account,
-        )?;
+        let growth = staged_growth_admission(store, &candidate)?;
         #[cfg(test)]
         run_recovery_hook(
             candidate.marker.packet_id,
@@ -474,28 +454,8 @@ pub(crate) fn publish_staged_relationship(
         );
         return Ok(Some(published));
     };
-    let publication = prepare_relationship_document_publication(
-        candidate.staging.relationship_descriptor.clone(),
-        candidate
-            .document
-            .as_ref()
-            .map(|document| RelationshipDocumentBaseline {
-                revision: document.revision,
-                heads: &document.heads,
-                bytes: &document.bytes,
-            }),
-        candidate.staging.records.as_slice(),
-    )?;
-    let growth_view = crate::account_view_publication::prepare_growth_account_view(
-        store,
-        local_account,
-        Some(candidate.staging.relationship_descriptor.peer_account),
-    )?;
-    let growth = repository.prepare_growth_admission(
-        &growth_view.evidence,
-        &growth_view.checkpoint,
-        candidate.staging.relationship_descriptor.peer_account,
-    )?;
+    let publication = staged_document_publication(&candidate)?;
+    let growth = staged_growth_admission(store, &candidate)?;
     let published = repository
         .publish_staged_relationship_with_growth_admission(
             &candidate,
@@ -516,6 +476,43 @@ pub(crate) fn publish_staged_relationship(
         published.document.descriptor.id_body.peer_account,
     );
     Ok(Some(published))
+}
+
+/// The relationship document publication `candidate`'s staged records make.
+fn staged_document_publication(
+    candidate: &StagedRelationshipPublication,
+) -> Result<hub_viewbase::ValidatedRelationshipDocumentPublication, RelationshipPublicationError> {
+    let baseline = candidate
+        .document
+        .as_ref()
+        .map(|document| RelationshipDocumentBaseline {
+            revision: document.revision,
+            heads: &document.heads,
+            bytes: &document.bytes,
+        });
+    Ok(prepare_relationship_document_publication(
+        candidate.staging.relationship_descriptor.clone(),
+        baseline,
+        candidate.staging.records.as_slice(),
+    )?)
+}
+
+/// The growth admission publishing `candidate` needs, from the account's growth evidence.
+fn staged_growth_admission(
+    store: &Store,
+    candidate: &StagedRelationshipPublication,
+) -> Result<hub_store::PreparedRelationshipGrowthAdmission, RelationshipPublicationError> {
+    let peer = candidate.staging.relationship_descriptor.peer_account;
+    let growth_view = crate::account_view_publication::prepare_growth_account_view(
+        store,
+        candidate.marker.local_account,
+        Some(peer),
+    )?;
+    Ok(store.relationships().prepare_growth_admission(
+        &growth_view.evidence,
+        &growth_view.checkpoint,
+        peer,
+    )?)
 }
 
 /// A normal peer event pays one derived flag lookup. Full trusted evidence is
