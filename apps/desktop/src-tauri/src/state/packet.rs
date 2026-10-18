@@ -21,7 +21,7 @@ use super::{
     now_ms, parse_account_id, parse_delivery_id,
 };
 
-const ACTIVITY_PAGE_ITEMS: usize = 100;
+const ACTIVITY_PAGE_ITEMS: usize = 50;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
