@@ -149,11 +149,13 @@
   padding-block: 0 var(--hub-space-2);
 }
 
-/* ---- the text: the name keeps its width, the scheme tag gives way first ---- */
+/* ---- the text: the name keeps its width; the scheme tag moves under it when the row is short
+   (a phone's two columns), and is cut only when even its own line is too short ---- */
 .hub-scope-experience-picker .hub-part-heading {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: var(--hub-space-2);
+  gap: 0 var(--hub-space-2);
   min-width: 0;
 }
 
