@@ -29,6 +29,11 @@ const CONCURRENT_CHANGE_PAUSE: std::time::Duration = std::time::Duration::from_m
 /// failed network start is tried again, and the most it grows to.
 const START_RETRY_FIRST: std::time::Duration = std::time::Duration::from_secs(1);
 const START_RETRY_CAP: std::time::Duration = std::time::Duration::from_secs(60);
+/// The most a stopped runtime's recovery retry waits.
+const RECOVER_RETRY_CAP: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+/// Route refreshes that fail in a row before the supervisor stops asking for more by itself:
+/// the network runs on, degraded (`last_refresh_failure`), until the next real route change.
+const MAX_REFRESH_RETRIES: u32 = 12;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccountNetworkFailureClass {
@@ -746,7 +751,10 @@ impl AccountNetworkSupervisor {
         let Ok(Some(identity)) = self.app.store().local_identity() else {
             return;
         };
-        let due = Instant::now() + Self::start_retry_delay(self.refresh_failures);
+        // The one deliberate exception to "retries end": a stopped network is retried with a
+        // backoff growing to 5 minutes and no cap, so the device comes back online by itself.
+        let due = Instant::now()
+            + jittered_retry_delay(self.refresh_failures, START_RETRY_FIRST, RECOVER_RETRY_CAP);
         tracing::warn!(
             reason = error.failure_class().as_code(),
             failures = self.refresh_failures,
@@ -808,10 +816,14 @@ impl AccountNetworkSupervisor {
             .runtime
             .take()
             .ok_or(AccountNetworkSupervisorError::Stopped)?;
-        runtime
-            .shutdown()
-            .await
-            .map_err(|error| AccountNetworkSupervisorError::Shutdown(Box::new(error)))?;
+        if let Err(error) = runtime.shutdown().await {
+            // Fail-closed: a cleanup that may not have finished is not started over.
+            tracing::warn!(
+                ?error,
+                "account network: the runtime did not stop for its restart"
+            );
+            return Err(AccountNetworkSupervisorError::Shutdown(Box::new(error)));
+        }
         let runtime = match self.start_stable_runtime().await {
             Ok(runtime) => runtime,
             Err(error) => {
@@ -822,6 +834,7 @@ impl AccountNetworkSupervisor {
         let routes = runtime.route_report();
         let captured_manifest_id = runtime.authority_manifest_id();
         self.runtime = Some(runtime);
+        self.start_pending_cleanup();
         self.restart_count = next_restart_count;
         self.last_refresh_failure = None;
         self.refresh_failures = 0;
@@ -1492,7 +1505,9 @@ fn next_refresh_due(
     now: Instant,
     optional_retry: Option<Instant>,
 ) -> Option<Instant> {
-    if refresh_failures > 0 {
+    if refresh_failures > MAX_REFRESH_RETRIES {
+        optional_retry
+    } else if refresh_failures > 0 {
         Some(now + optional_retry_delay(refresh_failures))
     } else {
         optional_retry
@@ -1522,6 +1537,20 @@ mod tests {
         let later = now + std::time::Duration::from_secs(3_600);
         assert!(next_refresh_due(1, now, Some(later)).unwrap() < later);
         assert_eq!(next_refresh_due(0, now, None), None);
+    }
+
+    /// Code review P1 #15: past its cap a failing refresh asks for no more by itself; only a
+    /// due optional subsystem or the next real route change brings another.
+    #[test]
+    fn a_refresh_failing_past_its_cap_ends_in_the_degraded_state() {
+        let now = Instant::now();
+        assert!(next_refresh_due(MAX_REFRESH_RETRIES, now, None).is_some());
+        assert_eq!(next_refresh_due(MAX_REFRESH_RETRIES + 1, now, None), None);
+        let later = now + std::time::Duration::from_secs(60);
+        assert_eq!(
+            next_refresh_due(MAX_REFRESH_RETRIES + 1, now, Some(later)),
+            Some(later)
+        );
     }
 
     #[test]
