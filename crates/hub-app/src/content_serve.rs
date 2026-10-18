@@ -715,17 +715,7 @@ impl ServeAdmission {
     }
 }
 
-// ADR 0055 plan slice S23c1: `app` widened from `&HubApp` to `&Arc<HubApp>`
-// (every existing call site already holds an `Arc<HubApp>` and passed `&app`,
-// which deref-coerced down to `&HubApp` before this change -- the exact same
-// expression now matches directly) so this function's own
-// `admit_scoped_attachment_get` branch can call `HubApp::scoped_rooms`,
-// whose `self: &Arc<Self>` receiver a plain `&HubApp` can never satisfy
-// (`Arc`'s own `Deref` only ever strips a layer, it cannot add one back).
-// Every other callee here (`admit_generic_get`/`is_scoped_attachment_owned`/
-// `app.store()`) still only needs `&HubApp` and keeps working unchanged
-// through the same deref coercion at its own call site.
-// Existing scoped unit fixtures require no DM namespace: this wrapper reaches only the unchanged Space branch.
+// The Space branch alone, for the scoped fixtures, which have no DM context.
 #[cfg(test)]
 async fn admit_get(
     app: &Arc<HubApp>,
@@ -1001,33 +991,12 @@ async fn admit_content_get(
     })
 }
 
-/// ADR 0055 plan slice S23c1, owner decision 21: admits one GET of a scoped
-/// attachment's ciphertext under a fresh lease token, inside the physical
-/// blob operation barrier, revalidating its permit both before and after the
-/// blob lease is taken.
-///
-/// **Serve class (test round 1, T38).** `class` is what
-/// [`scoped_attachment_serve_class`] found: the local account's own upload
-/// is served as `ServeClass::Direct` -- handing a channel the file its
-/// author posted is part of the chat itself, whatever the contribution
-/// settings say -- and a copy of another account's as `ServeClass::Policy`,
-/// admitted, throttled and counted by the contribution settings like a
-/// reseed. A copy the settings refuse is refused before its permit is spent.
-/// The permit bounds who is served and how often either way (member-only,
-/// one use, a 15s window).
-///
-/// Permit book and revalidation: `HubApp::scoped_room_runtime`'s own
-/// [`hub_net::ScopedAttachmentPermitBook`], reserved by a scoped room
-/// session's own grant (`hub_app::scoped_room::attachment_permit`), and
-/// [`crate::scoped_room::ScopedRoomUseCases::revalidate_scoped_attachment_permit`]
-/// (via `HubApp::scoped_rooms`) -- re-running the exact same four grant
-/// conditions fresh (see that method's own doc), so a delete or a lost
-/// channel access grant inside the permit's 15s window is caught here.
-///
-/// The consumed permit then stays on the returned [`ServeAdmission`] as its
-/// [`ScopedTransferAuthority`]: the lease heartbeat and the throttle hook
-/// re-decide it while the transfer runs, so a ban or a channel-access revoke
-/// after admission ends the send instead of only refusing the next GET.
+/// Admits one GET of a Space attachment's ciphertext (ADR 0055 S23c1) under a fresh lease,
+/// inside the physical blob barrier, revalidating its permit before and after the blob lease.
+/// `class` is [`scoped_attachment_serve_class`]'s: an own upload is served directly, a copy of
+/// another account's under the contribution settings (T38), refused before its permit is spent.
+/// The consumed permit stays on the admission as its [`ScopedTransferAuthority`], which the
+/// heartbeat and throttle re-decide, so a ban or lost channel access ends the send.
 async fn admit_scoped_attachment_get(
     app: &Arc<HubApp>,
     blobs: &FilesystemBlobStore,

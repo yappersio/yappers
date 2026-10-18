@@ -1,38 +1,16 @@
-//! Plan slice S47a: every accepted contact holds the local account's current
-//! signed profile card (`hub_core::profile_card`, ADR 0039's full card, about
-//! and status included), and plan slice S47b's Space members its redacted
-//! card for their Space.
+//! Plan slice S47a/S47b: every accepted contact holds the local account's current signed
+//! profile card, and Space members the redacted card for their Space.
 //!
-//! ## Friends
+//! [`ProfilePublication::publish`] queues the current card, as a friend packet under
+//! [`PROFILE_CARD_CONTENT_TYPE`], for every accepted contact whose last queued card
+//! (`hub_store::Store::profile_card_publications`) names another revision or manifest; the
+//! outbox carries it to an offline contact, so a card is queued once per revision. A contact
+//! no longer accepted is sent nothing and its row is forgotten.
 //!
-//! [`ProfilePublication::publish`] hands the current card to the outbox for
-//! every accepted contact whose last queued card
-//! (`hub_store::Store::profile_card_publications`) names another profile
-//! revision or manifest, as a friend packet under
-//! [`PROFILE_CARD_CONTENT_TYPE`]: the outbox's retry, direct delivery and
-//! mailbox copy carry it to a contact that is offline, so a card is queued
-//! once per revision, not once per reconnect. A contact no longer accepted
-//! -- blocked, removed or ignored -- is sent nothing and its row is
-//! forgotten, so a later acceptance sends the card again. The receiver
-//! (`crate::FriendPacketIngress`) verifies the card against the contact's
-//! current route and caches it (`ProfileSearchUseCases::cache_peer_profile_card`),
-//! still only for an accepted contact, ignoring a stale or repeated
-//! revision; its account projection names the contact from then on.
-//!
-//! ## The runtime
-//!
-//! [`ProfilePublicationRuntime`] runs beside the account's other network
-//! runtimes. It publishes once as it starts -- a reconnect catches up on
-//! whatever changed while the network was down -- and again on every
-//! `StateInvalidationScope::AccountProjection` of the local account, which
-//! a profile write, a local or remote acceptance, a block and a manifest
-//! refresh all publish; a lagging subscription publishes too. When the
-//! profile revision moved since the last pass, it also keeps the profile
-//! photo in the content store, where Space members fetch it by the hash
-//! their cards name (`crate::scoped_room::custody_own_member_photo`,
-//! P-PRESENCE-SCALE section 3), and announces the new redacted card to the
-//! Space sessions (`ScopedRoomUseCases::announce_member_profile`). Nothing
-//! polls.
+//! [`ProfilePublicationRuntime`] publishes as it starts and on every `AccountProjection`
+//! invalidation of the local account (a burst is one pass); when the profile revision moved,
+//! it also keeps the profile photo for Space members and announces the redacted card. A
+//! contact whose card did not queue backs off. Nothing polls.
 
 use std::{
     collections::{BTreeMap, BTreeSet},

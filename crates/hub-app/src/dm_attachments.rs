@@ -1,78 +1,25 @@
-//! Files in direct messages (test round 1, T29h): staging the files a DM
-//! carries before it is sent, fetching one a friend sent, and reading one
-//! this device holds -- into memory for the viewer, or to a file the user
-//! picks.
+//! Files in direct messages (test round 1, T29h): staging a DM's files before it is sent,
+//! fetching one a friend sent, and reading one this device holds.
 //!
-//! # The DM is the authority
-//!
-//! A DM that carries files is one friend packet, a canonical
-//! [`hub_core::direct_message::DirectMessageAttachments`]: its caption and,
-//! per file, the encrypted container's identity (content id, ciphertext hash
-//! and size), the key that opens it, the file's name, media type and size,
-//! and the sender's device that holds it. Both ends archive that whole body
-//! sealed to their own device (`hub_store`'s message archive), so a file is
-//! always resolved from the archived DM itself, by its delivery id and
-//! content id -- never from a caller or a peer. A fetch verifies the
-//! downloaded ciphertext against the archived hash and size alone, and a read
-//! checks that the container it opens is the one the DM names, of the size
-//! it claims.
-//!
-//! # Sending and serving
-//!
-//! [`stage_direct_message_attachments`] encrypts each file into its own
-//! container under a fresh random key, imports the ciphertext into the
-//! account's blob store and pins it with an outgoing content pin
-//! (`hub_store::ContentPinReason::OutgoingTransfer`), before the DM is framed
-//! (`crate::MessageHistoryUseCases::direct_message_with_attachments`) and
-//! queued like any DM. That pin is what the content server
-//! (`crate::content_serve`) serves: a GET for the exact hash, from a device
-//! the file's DM authorizes (`crate::dm_attachment_audience`). Every device
-//! that holds a DM file serves it, whatever the contribution settings say,
-//! but only to that DM's own two accounts: its own account's current devices
-//! and the conversation peer's. Serving a file back to the people of the
-//! conversation is the chat itself, never resharing it with anyone else.
-//!
-//! # Every device of both accounts
-//!
-//! Every device of an account gets all of its data (owner decision of
-//! 2026-10-05), files included: a file sent from the desktop opens on the
-//! phone. The DM names the sending device as its provider; a fetch tries, in
-//! order and at most [`MAX_FETCH_SOURCES`] of them:
-//!
-//! 1. the provider: the sender's device, a sibling of this device for a DM
-//!    this account sent ([`FetchSource::Sibling`]), the peer's device for one
-//!    it received ([`FetchSource::Peer`]);
-//! 2. this account's other current devices, any of which may hold a copy;
-//! 3. the peer's other current devices: the recipient that downloaded the
-//!    file, or the sender's other devices.
-//!
-//! So a sibling fetches a file this account sent from the sending device, or
-//! from the recipient's devices while that one is offline. A fetch reaches a
-//! peer's device only while the peer is an accepted contact. A copy fetched
-//! by any device is pinned in the DM's own direction (sent, or received),
-//! so it is kept as long as its DM is, and served like the original.
-//!
-//! # Offline peers
-//!
-//! The DM itself travels like text: directly when the recipient is online,
-//! else through the recipient's mailbox, and the delivery runtime retries
-//! until one of the two takes it. The recipient archives it whenever it
-//! arrives, and sees its files as not downloaded. A file's ciphertext never
-//! goes through the mailbox: [`fetch_direct_message_attachment`] dials the
-//! devices that may hold it (above), so a fetch while every one of them is
-//! offline fails as [`DirectMessageAttachmentFetchError::ProviderUnreachable`]
-//! and succeeds on a later try. A fetch cut off half way resumes where it
-//! stopped, from any holder, since the blob store keeps what arrived.
-//!
-//! # Refusals
-//!
-//! A received file is refused while its sender is no accepted contact --
-//! unfriended or blocked -- checked before the transfer starts and again
-//! before the downloaded copy is kept, so a block during a transfer discards
-//! it. A file this account sent is fetched from its own devices whatever the
-//! peer's standing, and from the peer's devices only while it is a contact.
-//! The device that served it must still be one of its account's active
-//! devices when the copy is kept.
+//! - **The DM is the authority.** A DM with files is one friend packet,
+//!   [`hub_core::direct_message::DirectMessageAttachments`], archived sealed on both ends. A file
+//!   is always resolved from the archived DM by delivery id and content id, never from a caller
+//!   or a peer; a fetch verifies the ciphertext against the archived hash and size, and a read
+//!   checks the container it opens is the one the DM names.
+//! - **Sending and serving.** [`stage_direct_message_attachments`] encrypts each file under a
+//!   fresh key, imports and pins it (`OutgoingTransfer`) before the DM is queued. Every device
+//!   that holds a DM file serves it (`crate::content_serve`), whatever the contribution
+//!   settings say, but only to the DM's two accounts (`crate::dm_attachment_audience`).
+//! - **Every device of both accounts** gets the files (owner decision 2026-10-05). A fetch
+//!   tries, at most [`MAX_FETCH_SOURCES`]: the providing device the DM names, this account's
+//!   other devices, then the peer's other devices, the peer's only while it is an accepted
+//!   contact. A fetched copy is pinned in its DM's direction and served like the original.
+//! - **Offline peers.** The DM travels like text (direct or mailbox); its ciphertext never goes
+//!   through the mailbox, so a fetch while every holder is offline fails as
+//!   [`DirectMessageAttachmentFetchError::ProviderUnreachable`] and a later try resumes.
+//! - **Refusals.** A received file is refused while its sender is not an accepted contact,
+//!   checked before the transfer and again before the copy is kept; the serving device must
+//!   still be active then.
 
 use std::{
     io::{self, Write},
