@@ -379,6 +379,8 @@
 .hub-scope-message-group.hub-part-author {
   min-inline-size: 0;
   color: var(--hub-message-author);
+  /* The header passes the pointer through; the name takes it, for its full-name tooltip. */
+  pointer-events: auto;
 }
 
 /* The author's name and avatar open their profile: the pointer reaches them through the header's
@@ -417,6 +419,7 @@ button.hub-scope-message-group.hub-part-author:hover {
 .hub-scope-message-group.hub-part-time {
   flex: none;
   color: var(--hub-text-tertiary);
+  white-space: nowrap;
 }
 
 .hub-scope-message-group.hub-part-rows {
@@ -459,6 +462,38 @@ button.hub-scope-message-group.hub-part-author:hover {
 }
 
 .hub-scope-message-row.hub-part-row:is(:hover, :focus-within)::before {
+  opacity: 1;
+}
+
+/* The hover unit (#54): a group's header belongs to its first message. Hovering the header or the
+ * first message lights both as one full-width band (the header's own layer sits in the group's
+ * first grid row, edge to edge); a follow-up message lights only its own row. */
+.hub-scope-message-group.hub-part-group {
+  isolation: isolate;
+}
+
+.hub-scope-message-group.hub-part-group::before {
+  content: "";
+  position: relative;
+  z-index: var(--hub-layer-local-behind);
+  grid-column: 1 / -1;
+  grid-row: 1;
+  margin-inline: calc(-1 * var(--hub-message-pad-inline));
+  margin-block-start: calc(-1 * var(--hub-space-3));
+  background: var(--hub-message-row-hover, var(--hub-surface-hover));
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--hub-motion-micro) var(--hub-ease-standard);
+}
+
+.hub-scope-message-group.hub-part-group:is(:hover, :focus-within):not(
+    :has(> .hub-part-rows > .hub-part-row:not(:first-child):is(:hover, :focus-within))
+  )::before,
+.hub-scope-message-group.hub-part-group:is(:hover, :focus-within):not(
+    :has(> .hub-part-rows > .hub-part-row:not(:first-child):is(:hover, :focus-within))
+  )
+  > .hub-part-rows
+  > .hub-scope-message-row.hub-part-row:first-child::before {
   opacity: 1;
 }
 
