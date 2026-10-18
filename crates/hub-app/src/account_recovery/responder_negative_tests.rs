@@ -23,7 +23,7 @@ use hub_net::{EndpointConfig, EndpointMode};
 use iroh::SecretKey;
 
 use super::*;
-use crate::{AccountProtocolServer, InitialVaultProtector};
+use crate::AccountProtocolServer;
 
 const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -46,8 +46,10 @@ impl Accounts {
         let mnemonic = AccountMnemonic::generate(&mut hub_crypto::OsEntropy).unwrap();
         let words = mnemonic.expose_words().to_string();
         for app in [&responder, &claimant] {
-            app.create_seeded_account_fixture(&words, InitialVaultProtector::WindowsUser)
-                .unwrap();
+            app.create_seeded_password_account_fixture(
+                &words,
+                &hub_crypto::VaultPassword::new("recovery test password"),
+            );
         }
         let material = mnemonic.derive_recovery_material().unwrap();
         let claimant_context = AccountRecoveryContext::load(&claimant, material).unwrap();

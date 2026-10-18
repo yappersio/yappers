@@ -8,7 +8,7 @@ use std::{
 };
 
 use hub_crypto::OsEntropy;
-use hub_net::{IrohEndpoint, IrohEndpointAddr, IrohEndpointId};
+use hub_net::{EndpointMode, IrohEndpoint, IrohEndpointAddr, IrohEndpointId};
 use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore},
     task::{JoinError, JoinHandle, JoinSet},
@@ -31,6 +31,9 @@ const RETRY_COOLDOWN: Duration = Duration::from_secs(20);
 const MAX_RECENT_PEERS: usize = 32;
 const MAX_CONCURRENT_RECOVERY_DIALS: usize = 4;
 const RECOVERY_DIAL_SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
+/// #1: the longest a device announces itself after its network starts, and only inside a
+/// restore or recovery window ([`announce_window`]); outside one it only listens.
+const ANNOUNCE_WINDOW: Duration = Duration::from_secs(10 * 60);
 static RECOVERY_DIAL_PERMITS: OnceLock<Arc<Semaphore>> = OnceLock::new();
 
 struct RecoveryDialTasks {
@@ -148,16 +151,56 @@ fn propagate_dial_failure(error: JoinError) -> ! {
     panic!("recovery dial task cancelled unexpectedly: {error}");
 }
 
+/// #1: LAN discovery runs only on a public endpoint: a relay-only one (privacy mode) shows
+/// nothing of its LAN address, and a local-only one reaches no LAN.
+pub(crate) const fn runs_in(mode: EndpointMode) -> bool {
+    matches!(mode, EndpointMode::Public)
+}
+
+/// #1: how long this device announces the account's recovery topic: only while it was just
+/// restored (its backup search is open) or a root reconcile was asked for. Every other device
+/// only listens, so the topic, endpoint and address are not broadcast for the account's life.
+/// Two devices merge as soon as either hears the other.
+pub(crate) fn announce_window(app: &HubApp) -> Option<Duration> {
+    let restoring = app
+        .store()
+        .local_identity()
+        .ok()
+        .flatten()
+        .is_some_and(|identity| app.restore_backup_search_open(identity));
+    (restoring || app.root_reconcile_restore_requested()).then_some(ANNOUNCE_WINDOW)
+}
+
+/// #1: whether an announcement received from `source`, naming `advertised`, may be dialed at
+/// `now`. A remote announcement must come from the address it names, so a replayed one cannot
+/// make this device dial an address of the sender's choosing; and each source address gets one
+/// dial per [`RETRY_COOLDOWN`], so one sender cannot fill the recent-peer table.
+fn admit_source(
+    sources: &mut BTreeMap<IpAddr, Instant>,
+    source: SocketAddr,
+    advertised: SocketAddr,
+    now: Instant,
+) -> bool {
+    if !source.ip().is_loopback() && source.ip() != advertised.ip() {
+        return false;
+    }
+    sources.retain(|_, at| now.saturating_duration_since(*at) < RETRY_COOLDOWN);
+    !sources.contains_key(&source.ip()) && sources.len() < MAX_RECENT_PEERS
+}
+
 pub(crate) struct AccountRecoveryDiscoveryRuntime {
     cancel: CancellationToken,
     task: JoinHandle<()>,
 }
 
 impl AccountRecoveryDiscoveryRuntime {
+    /// Listens for the account's other root devices, and announces this one for
+    /// `announce_for` ([`announce_window`]).
     pub(crate) fn spawn(
         app: Arc<HubApp>,
         endpoint: IrohEndpoint,
         context: AccountRecoveryContext,
+        announce_for: Option<Duration>,
     ) -> Result<Self, io::Error> {
         let socket = bind_socket()?;
         let cancel = CancellationToken::new();
@@ -166,6 +209,7 @@ impl AccountRecoveryDiscoveryRuntime {
             endpoint,
             context,
             Arc::new(socket),
+            announce_for.map(|window| tokio::time::Instant::now() + window),
             cancel.clone(),
         ));
         Ok(Self { cancel, task })
@@ -207,6 +251,7 @@ async fn run(
     endpoint: IrohEndpoint,
     context: AccountRecoveryContext,
     socket: Arc<tokio::net::UdpSocket>,
+    mut announce_until: Option<tokio::time::Instant>,
     cancel: CancellationToken,
 ) {
     let advertisement = advertisement(&context, &endpoint);
@@ -214,6 +259,7 @@ async fn run(
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut buffer = [0_u8; DISCOVERY_BYTES];
     let mut attempted = BTreeMap::<[u8; 32], Instant>::new();
+    let mut sources = BTreeMap::<IpAddr, Instant>::new();
     let mut dials = RecoveryDialTasks::new(&cancel);
     let failure = loop {
         tokio::select! {
@@ -223,14 +269,18 @@ async fn run(
                     break Some(error);
                 }
             }
-            _ = interval.tick() => {
-                announce(&socket, &advertisement).await;
-                retain_recent_attempts(&mut attempted, Instant::now());
+            _ = interval.tick(), if announce_until.is_some() => {
+                if announce_until.is_some_and(|until| tokio::time::Instant::now() >= until) {
+                    announce_until = None;
+                } else {
+                    announce(&socket, &advertisement).await;
+                }
             }
             received = socket.recv_from(&mut buffer) => {
-                let Ok((length, _)) = received else {
+                let Ok((length, source)) = received else {
                     continue;
                 };
+                retain_recent_attempts(&mut attempted, Instant::now());
                 if length != DISCOVERY_BYTES
                     || &buffer[..DISCOVERY_MAGIC.len()] != DISCOVERY_MAGIC
                     || &buffer[8..40] != context.material().topic_id().as_bytes()
@@ -251,13 +301,17 @@ async fn run(
                 let Some(peer_socket) = decode_socket_address(&buffer[72..]) else {
                     continue;
                 };
+                let now = Instant::now();
+                if !admit_source(&mut sources, source, peer_socket, now) {
+                    continue;
+                }
                 let app = Arc::clone(&app);
                 let endpoint = endpoint.clone();
                 let context = context.clone();
-                dials.try_spawn(
+                let spawned = dials.try_spawn(
                     endpoint_bytes,
                     &mut attempted,
-                    Instant::now(),
+                    now,
                     move |_| async move {
                     let mut entropy = OsEntropy;
                     let _ = recover_from_endpoint(
@@ -269,6 +323,9 @@ async fn run(
                     )
                     .await;
                 });
+                if spawned {
+                    sources.insert(source.ip(), now);
+                }
             }
         }
     };
@@ -542,7 +599,7 @@ mod task_tests {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use std::{sync::Arc, time::Duration};
 
@@ -551,11 +608,18 @@ mod tests {
 
     use super::*;
     use crate::{
-        AccountProtocolServer, InitialVaultProtector, account_recovery::AccountRecoveryContext,
+        AccountProtocolServer, account_recovery::AccountRecoveryContext,
         pairing_authorization::load_current_governance,
     };
 
     const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+    fn seeded(app: &HubApp) {
+        app.create_seeded_password_account_fixture(
+            MNEMONIC,
+            &hub_crypto::VaultPassword::new("discovery test"),
+        );
+    }
 
     #[tokio::test]
     async fn discovery_port_pool_supports_two_local_owners() {
@@ -579,12 +643,8 @@ mod tests {
         let second_directory = tempfile::tempdir().unwrap();
         let first = Arc::new(HubApp::open(Some(first_directory.path())).unwrap());
         let second = Arc::new(HubApp::open(Some(second_directory.path())).unwrap());
-        first
-            .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser)
-            .unwrap();
-        second
-            .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser)
-            .unwrap();
+        seeded(&first);
+        seeded(&second);
         let material = AccountMnemonic::import(MNEMONIC)
             .unwrap()
             .derive_recovery_material()
@@ -601,12 +661,14 @@ mod tests {
             Arc::clone(&first),
             first_server.endpoint().clone(),
             first_context.clone(),
+            Some(ANNOUNCE_WINDOW),
         )
         .unwrap();
         let second_discovery = AccountRecoveryDiscoveryRuntime::spawn(
             Arc::clone(&second),
             second_server.endpoint().clone(),
             second_context,
+            None,
         )
         .unwrap();
 

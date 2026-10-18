@@ -336,6 +336,31 @@ impl HubApp {
         self.create_seeded_account_with_entropy(words, protector, &mut OsEntropy)
     }
 
+    /// A seeded account under `password` whose device and root stay open for this process, as
+    /// a new account's do: the network and the recovery service start on any platform.
+    #[cfg(test)]
+    pub(crate) fn create_seeded_password_account_fixture(
+        &self,
+        words: &str,
+        password: &hub_crypto::VaultPassword,
+    ) -> AccountInitializationOutcome {
+        let outcome = self
+            .create_seeded_account_fixture(words, InitialVaultProtector::Password(password))
+            .unwrap();
+        let identity = outcome.account().identity();
+        let device = self
+            .store()
+            .vault()
+            .load(hub_store::VaultKey::new(
+                identity.account_id(),
+                hub_crypto::VaultRecordKind::Device,
+            ))
+            .unwrap();
+        self.open_initial_app_password_vault(identity, device.record(), password)
+            .unwrap();
+        outcome
+    }
+
     #[cfg(test)]
     pub(crate) async fn create_seeded_account_platform_fixture(
         &self,

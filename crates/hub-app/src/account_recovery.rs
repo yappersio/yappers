@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 mod paging;
 #[cfg(test)]
 mod responder_negative_tests;
@@ -154,7 +154,8 @@ pub(crate) async fn recover_from_endpoint(
     let limits = ProtocolLimits::for_protocol(HubProtocol::AccountRecoveryPaged);
     let mut budget = paging::ExchangeBudget::new(&connection)?;
     budget.io.write(stream.send_mut(), &probe).await?;
-    let current = AccountRecoveryContext::load(app, context.material)?;
+    // #11: governance loads, validation and rebuilds are store work, off the async worker.
+    let current = crate::run_store_work(|| AccountRecoveryContext::load(app, context.material))?;
     let mut response = paging::receive_claim(
         &mut stream,
         &mut budget,
@@ -197,7 +198,7 @@ pub(crate) async fn recover_from_endpoint(
     stream
         .require_response_end(limits.frame_read_timeout)
         .await?;
-    merge_fragment(app, &current, &response)?;
+    crate::run_store_work(|| merge_fragment(app, &current, &response))?;
     connection.close(0_u8.into(), b"account recovery complete");
     Ok(())
 }
@@ -217,7 +218,7 @@ async fn run_responder(
         .map_err(|_| AccountRecoveryError::InvalidClaim)??;
     let probe: RecoveryProbe = budget.io.read(stream.recv_mut()).await?;
     validate_probe(context, &probe, remote_endpoint)?;
-    let context = AccountRecoveryContext::load(app, context.material)?;
+    let context = crate::run_store_work(|| AccountRecoveryContext::load(app, context.material))?;
     let local_endpoint = IrohEndpointId::from_bytes(*connection.local_id().as_bytes());
     paging::send_claim(
         &mut stream,
@@ -260,7 +261,7 @@ async fn run_responder(
     stream
         .require_request_end(limits.frame_read_timeout)
         .await?;
-    merge_fragment(app, &context, &request)?;
+    crate::run_store_work(|| merge_fragment(app, &context, &request))?;
     stream.finish_response(limits.frame_write_timeout).await?;
     Ok(())
 }
@@ -327,10 +328,11 @@ fn merge_operations(
     endpoint: IrohEndpointId,
 ) -> Result<(), AccountRecoveryError> {
     let current = load_current_governance(app.store(), context.account_id)?;
-    let incoming_ids = incoming
+    let current_ids = current
+        .operations()
         .iter()
         .map(|operation| operation.unsigned.governance_op_id)
-        .collect::<Vec<_>>();
+        .collect::<BTreeSet<_>>();
     let already_member = current
         .complete()
         .authority_snapshot()?
@@ -346,12 +348,9 @@ fn merge_operations(
                 && entry.encryption_public_key == payload.encryption_public_key
                 && entry.iroh_endpoint_id == payload.iroh_endpoint_id
         })
-        && incoming_ids.iter().all(|incoming_id| {
-            current
-                .operations()
-                .iter()
-                .any(|operation| operation.unsigned.governance_op_id == *incoming_id)
-        });
+        && incoming
+            .iter()
+            .all(|operation| current_ids.contains(&operation.unsigned.governance_op_id));
     let projection_stale = app
         .store()
         .account_views()
@@ -369,10 +368,9 @@ fn merge_operations(
         return Ok(());
     }
     let mut operations = current.operations().to_vec();
+    let mut known = current_ids;
     for incoming in incoming {
-        if !operations.iter().any(|operation| {
-            operation.unsigned.governance_op_id == incoming.unsigned.governance_op_id
-        }) {
+        if known.insert(incoming.unsigned.governance_op_id) {
             operations.push(incoming.clone());
         }
     }
@@ -482,7 +480,7 @@ pub enum AccountRecoveryError {
     Frame(#[from] hub_net::FrameIoError),
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
@@ -490,9 +488,16 @@ mod tests {
     use hub_net::EndpointMode;
 
     use super::*;
-    use crate::{AccountProtocolServer, DefaultMailboxRoute, InitialVaultProtector};
+    use crate::{AccountProtocolServer, DefaultMailboxRoute};
+    use hub_crypto::VaultPassword;
 
     const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    const PASSWORD: &str = "recovery test password";
+
+    /// #20: a password vault opens on every platform, so these tests run off Windows too.
+    fn seeded(app: &HubApp) -> crate::AccountInitializationOutcome {
+        app.create_seeded_password_account_fixture(MNEMONIC, &VaultPassword::new(PASSWORD))
+    }
 
     #[tokio::test]
     async fn recovered_device_keeps_the_local_hub_card_after_relaunch() {
@@ -506,8 +511,7 @@ mod tests {
             let first = Arc::new(HubApp::open(Some(first_directory.path())).unwrap());
             let second = Arc::new(HubApp::open(Some(second_directory.path())).unwrap());
             for app in [&first, &second] {
-                app.create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser)
-                    .unwrap();
+                seeded(&app);
             }
             let first_context = AccountRecoveryContext::load(&first, material).unwrap();
             let first_server =
@@ -542,7 +546,7 @@ mod tests {
             .clone();
         assert_eq!(manifest.id_body.active_devices.len(), 2);
         let node = relaunched
-            .unlock_local_device_windows()
+            .unlock_local_device_password(&VaultPassword::new(PASSWORD), 0)
             .unwrap()
             .bind(EndpointMode::LocalOnly)
             .await
@@ -569,16 +573,8 @@ mod tests {
         let second_directory = tempfile::tempdir().unwrap();
         let first = Arc::new(HubApp::open(Some(first_directory.path())).unwrap());
         let second = Arc::new(HubApp::open(Some(second_directory.path())).unwrap());
-        let first_identity = first
-            .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser)
-            .unwrap()
-            .account()
-            .identity();
-        let second_identity = second
-            .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser)
-            .unwrap()
-            .account()
-            .identity();
+        let first_identity = seeded(&first).account().identity();
+        let second_identity = seeded(&second).account().identity();
         let material = AccountMnemonic::import(MNEMONIC)
             .unwrap()
             .derive_recovery_material()
@@ -667,11 +663,7 @@ mod tests {
 
         let third_directory = tempfile::tempdir().unwrap();
         let third = Arc::new(HubApp::open(Some(third_directory.path())).unwrap());
-        let third_identity = third
-            .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser)
-            .unwrap()
-            .account()
-            .identity();
+        let third_identity = seeded(&third).account().identity();
         let third_context = AccountRecoveryContext::load(&third, material).unwrap();
         let second_server = AccountProtocolServer::start(Arc::clone(&second), EndpointMode::Public)
             .await
@@ -715,14 +707,8 @@ mod tests {
         let second_dir = tempfile::tempdir().unwrap();
         let first = Arc::new(HubApp::open(Some(first_dir.path())).unwrap());
         let second = Arc::new(HubApp::open(Some(second_dir.path())).unwrap());
-        let first_identity = first
-            .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser)
-            .unwrap()
-            .account()
-            .identity();
-        second
-            .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser)
-            .unwrap();
+        let first_identity = seeded(&first).account().identity();
+        seeded(&second);
         let root = AccountMnemonic::import(MNEMONIC)
             .unwrap()
             .derive_root_signing_key()
@@ -769,7 +755,7 @@ mod tests {
             operations.push(revoke);
         }
         let device = first
-            .unlock_local_device_windows()
+            .unlock_local_device_password(&VaultPassword::new(PASSWORD), 0)
             .unwrap()
             .into_shared_signing_device();
         operations.push(
