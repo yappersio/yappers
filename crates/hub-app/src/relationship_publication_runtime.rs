@@ -38,13 +38,14 @@ const MAX_MARKERS_PER_SWEEP: usize =
     MAX_RELATIONSHIP_PUBLICATION_PAGE_RECORDS * MAX_PAGES_PER_SWEEP;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Valid by construction: [`Self::new`] checks every field, and [`Default`] is valid.
 pub struct RelationshipPublicationRuntimeConfig {
-    pub interval: Duration,
-    pub page_limit: usize,
-    pub max_pages_per_sweep: usize,
-    pub max_markers_per_sweep: usize,
-    pub retry_backoff_base: Duration,
-    pub retry_backoff_cap: Duration,
+    interval: Duration,
+    page_limit: usize,
+    max_pages_per_sweep: usize,
+    max_markers_per_sweep: usize,
+    retry_backoff_base: Duration,
+    retry_backoff_cap: Duration,
 }
 
 impl RelationshipPublicationRuntimeConfig {
@@ -73,17 +74,6 @@ impl RelationshipPublicationRuntimeConfig {
             retry_backoff_base,
             retry_backoff_cap,
         })
-    }
-
-    fn validate(self) -> Result<Self, RelationshipPublicationRuntimeError> {
-        Self::new(
-            self.interval,
-            self.page_limit,
-            self.max_pages_per_sweep,
-            self.max_markers_per_sweep,
-            self.retry_backoff_base,
-            self.retry_backoff_cap,
-        )
     }
 }
 
@@ -156,7 +146,6 @@ impl RelationshipPublicationRuntime {
         local_account: AccountId,
         config: RelationshipPublicationRuntimeConfig,
     ) -> Result<Self, RelationshipPublicationRuntimeError> {
-        let config = config.validate()?;
         let owner = app.relationship_publication_owners.claim(local_account)?;
         let worker: Arc<dyn RecoveryWorker> = Arc::new(StoreRecoveryWorker {
             app: Arc::clone(&app),
@@ -209,26 +198,6 @@ impl RelationshipPublicationRuntime {
             cancel,
             join: Some(join),
         }
-    }
-
-    #[cfg(test)]
-    fn spawn_with_worker(
-        app: Arc<HubApp>,
-        local_account: AccountId,
-        config: RelationshipPublicationRuntimeConfig,
-        worker: Arc<dyn RecoveryWorker>,
-        clock: Arc<dyn MonotonicClock>,
-    ) -> Result<Self, RelationshipPublicationRuntimeError> {
-        let config = config.validate()?;
-        let owner = app.relationship_publication_owners.claim(local_account)?;
-        Ok(Self::spawn_owned(
-            app.relationship_publication_wakes.clone(),
-            local_account,
-            config,
-            owner,
-            worker,
-            clock,
-        ))
     }
 
     #[must_use]

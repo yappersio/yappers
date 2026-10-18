@@ -564,6 +564,25 @@ impl RealPair {
     }
 }
 
+/// A runtime over a test worker and clock (the production one runs the store's).
+fn spawn_with_worker(
+    app: Arc<HubApp>,
+    local_account: AccountId,
+    config: RelationshipPublicationRuntimeConfig,
+    worker: Arc<dyn RecoveryWorker>,
+    clock: Arc<dyn MonotonicClock>,
+) -> Result<RelationshipPublicationRuntime, RelationshipPublicationRuntimeError> {
+    let owner = app.relationship_publication_owners.claim(local_account)?;
+    Ok(RelationshipPublicationRuntime::spawn_owned(
+        app.relationship_publication_wakes.clone(),
+        local_account,
+        config,
+        owner,
+        worker,
+        clock,
+    ))
+}
+
 fn config() -> RelationshipPublicationRuntimeConfig {
     config_with_limits(8, 2, 8)
 }
@@ -696,7 +715,7 @@ async fn multi_page_continuation_exhausts_cursor_cycle() {
     for packet_id in [PACKET_A, PACKET_B, PACKET_C, PACKET_D] {
         worker.insert(ACCOUNT_A, packet_id);
     }
-    let mut runtime = RelationshipPublicationRuntime::spawn_with_worker(
+    let mut runtime = spawn_with_worker(
         app.app,
         ACCOUNT_A,
         config_with_limits(2, 1, 2),
@@ -721,7 +740,7 @@ async fn bounded_page_continuation_snapshot_reports_pending_estimate() {
     for packet_id in [PACKET_A, PACKET_B, PACKET_C, PACKET_D] {
         worker.insert(ACCOUNT_A, packet_id);
     }
-    let mut runtime = RelationshipPublicationRuntime::spawn_with_worker(
+    let mut runtime = spawn_with_worker(
         app.app,
         ACCOUNT_A,
         config_with_limits(2, 1, 2),
@@ -747,7 +766,7 @@ async fn work_cap_continues_pending_page_without_refetch() {
     for packet_id in [PACKET_A, PACKET_B, PACKET_C, PACKET_D] {
         worker.insert(ACCOUNT_A, packet_id);
     }
-    let mut runtime = RelationshipPublicationRuntime::spawn_with_worker(
+    let mut runtime = spawn_with_worker(
         app.app,
         ACCOUNT_A,
         config_with_limits(4, 2, 1),
@@ -832,14 +851,8 @@ async fn deferred_snapshot_preserves_fatal_disposition_until_marker_pruned() {
     let worker = Arc::new(PagedRecoveryWorker::new(Arc::clone(&clock)));
     worker.insert(ACCOUNT_A, PACKET_A);
     worker.set_results(ACCOUNT_A, PACKET_A, [NextResult::Fatal]);
-    let mut runtime = RelationshipPublicationRuntime::spawn_with_worker(
-        app.app,
-        ACCOUNT_A,
-        config(),
-        worker.clone(),
-        clock,
-    )
-    .unwrap();
+    let mut runtime =
+        spawn_with_worker(app.app, ACCOUNT_A, config(), worker.clone(), clock).unwrap();
 
     let startup = runtime.wait_startup().await.unwrap();
     assert!(startup.fatal);
@@ -880,14 +893,8 @@ async fn marker_deadline_blocks_wake_and_manual_pressure() {
         PACKET_A,
         [NextResult::Retryable, NextResult::Completed],
     );
-    let mut runtime = RelationshipPublicationRuntime::spawn_with_worker(
-        app.app,
-        ACCOUNT_A,
-        config(),
-        worker.clone(),
-        clock.clone(),
-    )
-    .unwrap();
+    let mut runtime =
+        spawn_with_worker(app.app, ACCOUNT_A, config(), worker.clone(), clock.clone()).unwrap();
     runtime.wait_startup().await.unwrap();
     for _ in 0..32 {
         runtime.wake().unwrap();
@@ -912,14 +919,8 @@ async fn full_manual_command_queue_surfaces_external_failure() {
     let app = app();
     let clock = Arc::new(ManualClock::new());
     let worker = Arc::new(PagedRecoveryWorker::new(Arc::clone(&clock)));
-    let mut runtime = RelationshipPublicationRuntime::spawn_with_worker(
-        Arc::clone(&app.app),
-        ACCOUNT_A,
-        config(),
-        worker,
-        clock,
-    )
-    .unwrap();
+    let mut runtime =
+        spawn_with_worker(Arc::clone(&app.app), ACCOUNT_A, config(), worker, clock).unwrap();
     runtime.wait_startup().await.unwrap();
     let (reply, response) = oneshot::channel();
     runtime
@@ -961,7 +962,7 @@ async fn account_deadline_blocks_all_triggers_and_grows_backoff() {
     ]);
     let mut test_config = config_with_limits(1, 2, 2);
     test_config.interval = Duration::from_millis(10);
-    let mut runtime = RelationshipPublicationRuntime::spawn_with_worker(
+    let mut runtime = spawn_with_worker(
         app.app,
         ACCOUNT_A,
         test_config,
@@ -1015,7 +1016,7 @@ async fn a_wake_queued_before_a_retry_pass_is_answered_by_it() {
     worker.insert(ACCOUNT_A, PACKET_A);
     worker.fail_pages([PageFailure::Retryable]);
     let test_config = config_with_limits(1, 2, 2);
-    let mut runtime = RelationshipPublicationRuntime::spawn_with_worker(
+    let mut runtime = spawn_with_worker(
         app.app,
         ACCOUNT_A,
         test_config,
@@ -1097,7 +1098,7 @@ async fn dropped_handle_keeps_owner_until_blocked_worker_exits() {
     let clock = Arc::new(ManualClock::new());
     let (worker, entered, release) =
         PagedRecoveryWorker::blocking(Arc::clone(&clock), ACCOUNT_A, PACKET_A);
-    let runtime = RelationshipPublicationRuntime::spawn_with_worker(
+    let runtime = spawn_with_worker(
         Arc::clone(&app.app),
         ACCOUNT_A,
         config(),
@@ -1118,7 +1119,7 @@ async fn dropped_handle_keeps_owner_until_blocked_worker_exits() {
     .unwrap();
     drop(runtime);
     assert!(matches!(
-        RelationshipPublicationRuntime::spawn_with_worker(
+        spawn_with_worker(
             Arc::clone(&app.app),
             ACCOUNT_A,
             config(),
@@ -1133,7 +1134,7 @@ async fn dropped_handle_keeps_owner_until_blocked_worker_exits() {
     let stopped = wait_for_stopped(&mut snapshots).await;
     assert!(!stopped.running);
     for _ in 0..100 {
-        match RelationshipPublicationRuntime::spawn_with_worker(
+        match spawn_with_worker(
             Arc::clone(&app.app),
             ACCOUNT_A,
             config(),
@@ -1159,14 +1160,7 @@ async fn explicit_shutdown_joins_inflight_attempt() {
     let clock = Arc::new(ManualClock::new());
     let (worker, entered, release) =
         PagedRecoveryWorker::blocking(Arc::clone(&clock), ACCOUNT_A, PACKET_A);
-    let runtime = RelationshipPublicationRuntime::spawn_with_worker(
-        app.app,
-        ACCOUNT_A,
-        config(),
-        Arc::new(worker),
-        clock,
-    )
-    .unwrap();
+    let runtime = spawn_with_worker(app.app, ACCOUNT_A, config(), Arc::new(worker), clock).unwrap();
     let entered_wait = Arc::clone(&entered);
     tokio::task::spawn_blocking(move || {
         let (lock, ready) = &*entered_wait;
@@ -1192,7 +1186,7 @@ async fn explicit_shutdown_joins_inflight_attempt() {
 async fn channel_close_publishes_stopped_then_releases_owner() {
     let app = app();
     let clock = Arc::new(ManualClock::new());
-    let runtime = RelationshipPublicationRuntime::spawn_with_worker(
+    let runtime = spawn_with_worker(
         Arc::clone(&app.app),
         ACCOUNT_A,
         config(),
@@ -1204,7 +1198,7 @@ async fn channel_close_publishes_stopped_then_releases_owner() {
     drop(runtime);
     assert!(!wait_for_stopped(&mut snapshots).await.running);
     for _ in 0..100 {
-        if let Ok(next) = RelationshipPublicationRuntime::spawn_with_worker(
+        if let Ok(next) = spawn_with_worker(
             Arc::clone(&app.app),
             ACCOUNT_A,
             config(),
@@ -1227,14 +1221,8 @@ async fn account_isolation_keeps_other_account_markers_untouched() {
     worker.insert(ACCOUNT_A, PACKET_A);
     worker.insert(ACCOUNT_B, PACKET_B);
     worker.set_results(ACCOUNT_A, PACKET_A, [NextResult::Terminal]);
-    let mut runtime = RelationshipPublicationRuntime::spawn_with_worker(
-        app.app,
-        ACCOUNT_A,
-        config(),
-        worker.clone(),
-        clock,
-    )
-    .unwrap();
+    let mut runtime =
+        spawn_with_worker(app.app, ACCOUNT_A, config(), worker.clone(), clock).unwrap();
     runtime.wait_startup().await.unwrap();
     assert_eq!(worker.reconcile_call_count(), 1);
     assert!(
@@ -1255,14 +1243,8 @@ async fn fatal_account_failure_degrades_without_timer_spin() {
     let clock = Arc::new(ManualClock::new());
     let worker = Arc::new(PagedRecoveryWorker::new(Arc::clone(&clock)));
     worker.fail_pages([PageFailure::Fatal]);
-    let mut runtime = RelationshipPublicationRuntime::spawn_with_worker(
-        app.app,
-        ACCOUNT_A,
-        config(),
-        worker.clone(),
-        clock.clone(),
-    )
-    .unwrap();
+    let mut runtime =
+        spawn_with_worker(app.app, ACCOUNT_A, config(), worker.clone(), clock.clone()).unwrap();
     let startup = runtime.wait_startup().await.unwrap();
     assert!(startup.degraded);
     assert_eq!(startup.report.fatal, 1);
@@ -1288,7 +1270,7 @@ async fn a_waiting_operation_retries_the_marker_past_its_backoff() {
         PACKET_A,
         [NextResult::Retryable, NextResult::Completed],
     );
-    let mut runtime = RelationshipPublicationRuntime::spawn_with_worker(
+    let mut runtime = spawn_with_worker(
         Arc::clone(&app.app),
         ACCOUNT_A,
         config(),
@@ -1311,7 +1293,7 @@ async fn a_healthy_runtime_sweeps_on_no_interval() {
     let app = app();
     let clock = Arc::new(ManualClock::new());
     let worker = Arc::new(PagedRecoveryWorker::new(Arc::clone(&clock)));
-    let mut runtime = RelationshipPublicationRuntime::spawn_with_worker(
+    let mut runtime = spawn_with_worker(
         Arc::clone(&app.app),
         ACCOUNT_A,
         config(),
