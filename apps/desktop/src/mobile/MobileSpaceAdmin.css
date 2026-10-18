@@ -32,6 +32,13 @@
   :root[data-mobile-runtime] .hub-scope-space-avatar-editor.hub-part-root[data-layout="row"] .hub-part-label { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   :root[data-mobile-runtime] .hub-scope-space-avatar-editor.hub-part-root[data-layout="row"] .hub-part-message { margin: 2px 0 0; font: var(--mobile-caption); color: var(--hub-text-secondary); }
   :root[data-mobile-runtime] .space-settings-mobile-page { display: grid; gap: var(--hub-space-4); min-inline-size: 0; }
+  /* Moderation on a phone (#30): the log's page runs with the settings page, not in a box of its own;
+     a segmented choice wraps a long label (TR "İncelemeye al") onto a second line. */
+  :root[data-mobile-runtime] .hub-scope-moderation-log.hub-part-viewport { block-size: auto; overflow: visible; padding-inline-end: 0; }
+  :root[data-mobile-runtime] [data-space-settings] .hub-scope-segmented.hub-part-root { inline-size: 100%; grid-auto-columns: auto; }
+  :root[data-mobile-runtime] [data-space-settings] .hub-scope-segmented.hub-part-item {
+    min-block-size: 44px; white-space: normal; text-align: center; overflow-wrap: normal; word-break: normal;
+  }
   .mobile-notice .hub-scope-space-edge.hub-part-root { padding: var(--hub-space-3); }
   .mobile-notice .hub-scope-space-edge.hub-part-root .hub-scope-callout { inline-size: 100%; }
 }
