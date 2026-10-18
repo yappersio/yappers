@@ -35,6 +35,7 @@ import { useSwitcherPrefetch } from "../app/shell/switcherPrefetch";
 import { MobileHeaderBackContext } from "./MobileHeaderBack";
 import { homePlace, placeOfSpace, spaceIdOfPath } from "../app/shell/spaceTravel";
 import { useMobileKit, useMobileSlot } from "../shared/theme/mobileKit";
+import { UnusedDevicesStrip } from "../app/shell/UnusedDevicesStrip";
 
 function createHosts(): RegionHosts {
   return Object.fromEntries(["navHeader", "nav", "stageHeader", "stageNotice", "context", "mobileActions", "mobileSearch", "mobilePrimary", "mobileTools"].map((key) => {
@@ -234,6 +235,8 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
           </header>
           {headerBack === null && <div className="mobile-global-call-strip"><MobileVoiceBar /></div>}
           <div ref={mountHost(hosts.stageNotice)} className="mobile-notice" />
+          {/* #34: above every page, the chat list included (the stage notice host follows the route deck). */}
+          <UnusedDevicesStrip accountId={accountId} inline />
           <main className="hub-scope-shell hub-part-stage mobile-stage" data-scope="shell" data-part="stage" data-region="stage">
             {backdrop && Backdrop !== null && <div className="mobile-backdrop" aria-hidden="true"><Backdrop place={stageSpace ? placeOfSpace(stageSpace) : homePlace()} /></div>}
             <div ref={list} className="mobile-main-list" hidden={!messagesList} inert={!messagesList || undefined}

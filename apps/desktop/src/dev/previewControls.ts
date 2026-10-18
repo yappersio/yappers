@@ -60,6 +60,8 @@ export interface PreviewControls {
   readonly appLock?: AppLockBackend;
   /** The deadhand mock (`e2e/preview/deadhand-backend.mjs`, test round 1, T44): a press of the panic shortcut, a wipe. */
   readonly deadhand?: DeadhandBackend;
+  /** The restore step's and clock notice's fakes (`e2e/preview/restore-backend.mjs`, #32/#34/#37). */
+  readonly restore?: { set(kind: string): void };
   /** Resolves once fonts are loaded, every present image has decoded, and a couple of frames have settled. */
   readonly ready: Promise<void>;
   /** A dotted path into the active locale's catalog (e.g. `"common.cancel"`); throws on a missing or non-string leaf. */
@@ -356,13 +358,14 @@ export function installPreviewControls(base: {
   scenario: PreviewScenarioName;
   backend: ScopedPreviewBackend;
 }): void {
-  const { pairing, appLock, deadhand } = window.__HUB_PREVIEW__ ?? {};
+  const { pairing, appLock, deadhand, restore } = window.__HUB_PREVIEW__ ?? {};
   window.__HUB_PREVIEW__ = {
     scenario: base.scenario,
     backend: base.backend,
     pairing,
     appLock,
     deadhand,
+    restore,
     ready: createReadySignal(),
     t,
     run: runSteps,

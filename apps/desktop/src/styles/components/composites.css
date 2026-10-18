@@ -1359,3 +1359,44 @@ button.hub-scope-message-group.hub-part-author:hover {
     border: 1px solid ButtonText;
   }
 }
+
+/* #37: a message's info (Sent, Received) and the clock help: labels left, values right. */
+.hub-scope-message-info.hub-part-list { display: grid; gap: var(--hub-space-2); margin: 0; }
+.hub-scope-message-info.hub-part-row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--hub-space-1) var(--hub-space-4); }
+.hub-scope-message-info.hub-part-row > dt { color: var(--hub-text-secondary); }
+.hub-scope-message-info.hub-part-row > dd { margin: 0; color: var(--hub-text-primary); }
+.hub-scope-message-info.hub-part-note,
+.hub-scope-clock-help.hub-part-note { margin: var(--hub-space-3) 0 0; color: var(--hub-text-secondary); }
+.hub-scope-clock-help:is(.hub-part-lead, .hub-part-steps) { margin: 0 0 var(--hub-space-2); color: var(--hub-text-primary); overflow-wrap: anywhere; }
+.hub-scope-clock-help.hub-part-steps { font-weight: 600; user-select: text; }
+
+/* #32/#34: the restore step's backup search and its device list. */
+.hub-scope-restore-step.hub-part-body { display: grid; justify-items: center; gap: var(--hub-space-3); padding-block: var(--hub-space-6); text-align: center; }
+.hub-scope-restore-step.hub-part-heading { margin: 0; color: var(--hub-text-primary); font: var(--hub-type-panel-title, 600 18px/24px var(--hub-font-ui)); overflow-wrap: anywhere; }
+.hub-scope-restore-step.hub-part-detail { max-inline-size: 44ch; margin: 0; color: var(--hub-text-secondary); overflow-wrap: anywhere; }
+.hub-scope-restore-devices.hub-part-list { display: grid; margin: 0; padding: 0; list-style: none; }
+.hub-scope-restore-devices.hub-part-row { padding-block: var(--hub-space-2); border-bottom: var(--hub-line-width) solid var(--hub-line-subtle); }
+.hub-scope-restore-devices.hub-part-row:last-child { border-bottom: none; }
+.hub-scope-restore-devices.hub-part-text { display: grid; gap: 2px; min-inline-size: 0; }
+.hub-scope-restore-devices.hub-part-text > b { overflow-wrap: anywhere; color: var(--hub-text-primary); }
+.hub-scope-restore-devices.hub-part-text > span { color: var(--hub-text-secondary); }
+
+/* #34: the unused-device strip over the stage: the words left, the buttons right. */
+.hub-scope-unused-devices.hub-part-root {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hub-space-2) var(--hub-space-3);
+  margin: var(--hub-space-2) var(--hub-space-3);
+  padding: var(--hub-space-2) var(--hub-space-3);
+  border-radius: var(--hub-radius-control);
+  background: var(--hub-warning-soft);
+  color: var(--hub-text-primary);
+}
+.hub-scope-unused-devices.hub-part-text { flex: 1 1 260px; min-inline-size: 0; margin: 0; font: var(--hub-type-caption); overflow-wrap: anywhere; }
+.hub-scope-unused-devices.hub-part-actions { display: flex; flex-wrap: wrap; gap: var(--hub-space-2); margin-inline-start: auto; }
+/* Each device a row: its name and last-seen left, the checkbox right (owner rule). */
+.hub-scope-restore-devices .hub-scope-checkbox.hub-part-root { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--hub-space-3); inline-size: 100%; }
+.hub-scope-restore-devices .hub-scope-checkbox.hub-part-label { grid-column: 1; grid-row: 1; min-inline-size: 0; }
+.hub-scope-restore-devices .hub-scope-checkbox.hub-part-control { grid-column: 2; grid-row: 1; }
+:root[data-mobile-runtime] .hub-scope-restore-devices .hub-scope-checkbox.hub-part-root { min-block-size: 48px; }

@@ -319,3 +319,24 @@ export async function backUpToBuddies(accountId: string, language: LocalePrefere
   const input = captureAccountPreferences(accountId, language);
   return readStatus(await invoke<unknown>("back_up_to_buddies", { input, rootPassword: rootPasswordArgument(rootPassword) }));
 }
+
+/**
+ * #32: a backup the restore search installed (`restoreBackupSearch` answered `installed`): its
+ * settings documents go where their owners read them, then the import ends so a restart no longer
+ * resumes it. Returns whether settings were written (they apply after a reload).
+ */
+export async function completeRestoreBackupInstall(
+  accountId: string,
+  installed: { ciphertextHash: string | null; preferences: unknown },
+): Promise<boolean> {
+  const preferences = installed.preferences;
+  let reload = false;
+  if (preferences !== null && typeof preferences === "object" && Array.isArray((preferences as { documents?: unknown }).documents)
+    && typeof (preferences as { language?: unknown }).language === "string") {
+    reload = installImportedPreferences(accountId, preferences as NonNullable<ImportResponse["preferences"]>);
+  }
+  if (installed.ciphertextHash !== null) {
+    await invoke("finish_account_backup_import", { accountId, ciphertextHash: installed.ciphertextHash });
+  }
+  return reload;
+}

@@ -44,6 +44,8 @@ import type { SwitcherStatus } from "./useSwitcherItem";
 import { useDurableSendsOwner } from "../../features/composer/durableSends";
 import { ScopedJoinRequestsSheetHost } from "../../features/scopedSpaces/ScopedJoinRequestsSheet";
 import { useScopedJoinsOwner } from "../../features/scopedSpaces/useScopedJoinsOwner";
+import { MessageClockNotice } from "../../features/messageClock/MessageClockNotice";
+import { RestoreOwner } from "../../features/restore/RestoreOwner";
 
 type ReadyAccount = Extract<AccountSnapshot, { state: "ready" }>;
 
@@ -159,6 +161,8 @@ function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProp
       <DmCallIncomingHost accountId={account.accountId} />
       <ScreenShareNoticeHost />
       <ScopedJoinRequestsSheetHost accountId={account.accountId} />
+      <MessageClockNotice accountId={account.accountId} />
+      <RestoreOwner accountId={account.accountId} />
       <PortalHost />
       <Frame
         accountId={account.accountId}
