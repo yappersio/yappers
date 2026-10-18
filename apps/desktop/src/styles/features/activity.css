@@ -389,6 +389,13 @@
   border-block-start: var(--hub-line-width) solid var(--hub-line-subtle);
 }
 
+/* #26: the pager also leads a list of more than one page. */
+.activity-route-pagination[data-place="top"] {
+  padding: 0 var(--hub-space-3) var(--hub-space-3);
+  border-block-start: 0;
+  border-block-end: var(--hub-line-width) solid var(--hub-line-subtle);
+}
+
 .activity-route-page {
   color: var(--hub-text-tertiary);
 }

@@ -1,7 +1,8 @@
 @layer hub.mobile {
   .mobile-shell:has(.mobile-activity-filters) .mobile-stage-content { flex-direction: column; }
   .mobile-activity-summary { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--hub-space-2); padding: var(--hub-space-3) var(--hub-space-4); border-bottom: 1px solid var(--hub-line-default); }
-  .mobile-activity-filters { flex: none; padding: var(--hub-space-2) var(--hub-space-4); border-bottom: 1px solid var(--hub-line-default); }
+  /* #26: the filters stay at the top while the list scrolls; an open panel scrolls inside itself. */
+  .mobile-activity-filters { position: sticky; inset-block-start: 0; z-index: var(--hub-layer-local-raised); flex: none; max-block-size: 70dvh; overflow-y: auto; overscroll-behavior: contain; padding: var(--hub-space-2) var(--hub-space-4); border-bottom: 1px solid var(--hub-line-default); background: var(--hub-surface-reading-solid); }
   .mobile-activity-filters .hub-scope-disclosure.hub-part-trigger { min-block-size: 48px; inline-size: 100%; }
   .mobile-activity-filters .hub-scope-activity-filters.hub-part-root { padding: var(--hub-space-2) 0; }
   .mobile-activity-filters .hub-scope-activity-filters.hub-part-fields { display: grid; gap: var(--hub-space-3); }
