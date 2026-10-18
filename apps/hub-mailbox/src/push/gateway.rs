@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::{CanonicalBody, decode_canonical_body, encode_canonical_body},
     ids::IrohEndpointId,
     push::{
         PushWake, PushWakeBatchBody, PushWakeBatchBodyExt, PushWakeBatchResponse, PushWakeResult,
@@ -22,6 +22,10 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
 const DEFAULT_RETRY_AFTER: Duration = Duration::from_secs(30);
 pub(crate) const CONTENT_TYPE: &str = "application/x-hub-postcard";
+/// The largest answer the mailbox reads: a canonical wake batch response.
+/// Reading stops one byte past it (review F4), so a gateway can never make the
+/// mailbox hold more than this in memory.
+const MAX_RESPONSE_BYTES: usize = PushWakeBatchResponse::MAX_BODY_BYTES;
 
 /// Why a batch got no per-wake answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,7 +147,7 @@ impl WakeSink for GatewayClient {
         if !status.is_success() {
             return Err(BatchError::Refused);
         }
-        let bytes = response.bytes().await.map_err(|_| BatchError::Retry)?;
+        let bytes = read_bounded(response, MAX_RESPONSE_BYTES).await?;
         let answer: PushWakeBatchResponse =
             decode_canonical_body(&bytes).map_err(|_| BatchError::Refused)?;
         let results = answer.results.into_inner();
@@ -151,5 +155,115 @@ impl WakeSink for GatewayClient {
             return Err(BatchError::Refused);
         }
         Ok(results)
+    }
+}
+
+/// `response`'s body, refused once it is past `limit`: at once by its declared
+/// length, else after at most `limit + 1` bytes of it.
+async fn read_bounded(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>, BatchError> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit as u64)
+    {
+        return Err(BatchError::Refused);
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| BatchError::Retry)? {
+        if body.len() + chunk.len() > limit {
+            return Err(BatchError::Refused);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::*;
+
+    /// A raw HTTP server answering every connection with `head` then, while
+    /// the client reads, `chunk` again and again (or once with `repeat` off).
+    async fn serve(head: String, chunk: Vec<u8>, repeat: bool) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let head = head.clone();
+                let chunk = chunk.clone();
+                tokio::spawn(async move {
+                    let mut request = [0_u8; 4096];
+                    let _ = stream.read(&mut request).await;
+                    if stream.write_all(head.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    loop {
+                        if stream.write_all(&chunk).await.is_err() || !repeat {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        url
+    }
+
+    fn sealed_wake() -> PushWake {
+        PushWake {
+            class: hub_core::push::PushWakeClass::MESSAGE,
+            registration: hub_core::push::SealedPushRegistration {
+                version: WireVersion::new(),
+                gateway_key_id: hub_core::push::PushGatewayKeyId([1; 8]),
+                hpke_enc: [2; 32],
+                ciphertext: BoundedBytes::new(vec![
+                    3;
+                    hub_core::push::SEALED_PUSH_REGISTRATION_CIPHERTEXT_BYTES
+                ])
+                .unwrap(),
+                ext: hub_core::push::SealedPushRegistrationExt::default(),
+            },
+        }
+    }
+
+    async fn answer_of(url: &str) -> Result<Vec<PushWakeResult>, BatchError> {
+        let client = GatewayClient::new(url, iroh::SecretKey::from_bytes(&[7; 32])).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), client.send(vec![sealed_wake()]))
+            .await
+            .expect("an oversized answer ends the read at once")
+    }
+
+    /// review F4: an answer declaring one byte past the limit is refused
+    /// before its body is read.
+    #[tokio::test]
+    async fn a_declared_oversized_answer_is_refused() {
+        let length = MAX_RESPONSE_BYTES + 1;
+        let url = serve(
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n"),
+            vec![0; length],
+            false,
+        )
+        .await;
+        assert_eq!(answer_of(&url).await, Err(BatchError::Refused));
+    }
+
+    /// review F4: an endless chunked answer is cut one byte past the limit.
+    #[tokio::test]
+    async fn an_endless_chunked_answer_is_cut_at_the_limit() {
+        let mut chunk = b"100\r\n".to_vec();
+        chunk.extend_from_slice(&[0; 256]);
+        chunk.extend_from_slice(b"\r\n");
+        let url = serve(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_owned(),
+            chunk,
+            true,
+        )
+        .await;
+        assert_eq!(answer_of(&url).await, Err(BatchError::Refused));
     }
 }
