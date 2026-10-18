@@ -1,5 +1,7 @@
 //! Friend-code and friendship mutations through the active account network.
 
+use std::time::Duration;
+
 use hub_core::{
     friend::FriendDisplayName,
     friend_code::FriendCode,
@@ -71,14 +73,11 @@ impl AccountNetworkSupervisor {
     ) -> Result<AccountFriendInviteReport, AccountFriendControlError> {
         let (app, mailbox, identity, endpoint, device) = self.friend_operation_parts()?;
         let operation = async {
-            let (prepared, published) =
-                local_card(&app, identity, &endpoint, &device, &mailbox, now_ms).await?;
             // Wave R4: a mailbox that is gone does not stop the invite. The card it carries
             // names this device, which a friend reaches directly (address lookup, the DHT);
             // only offline delivery waits for the mailbox.
-            if let Err(error) = published {
-                tracing::warn!(%error, "friend invite: the card was not published to the mailbox");
-            }
+            let (prepared, _) =
+                local_card_bounded(&app, identity, &endpoint, &device, &mailbox, now_ms)?;
             friend_invite_of_card(prepared.card(), &device)
         }
         .await;
@@ -104,19 +103,20 @@ impl AccountNetworkSupervisor {
                 import_friend_invite_on_endpoint(&app, &endpoint, identity.account_id(), &invite)
                     .await?;
             let (_, published) =
-                local_card(&app, identity, &endpoint, &device, &mailbox, now_ms).await?;
-            let local_friend_code_published = published.is_ok();
-            let delivery = send_friend_request_on_endpoint(
-                &app,
-                &endpoint,
-                &device,
-                peer.imported().card(),
-                display_name,
-                work,
-                now_ms,
-            )
-            .await
-            .map_err(AccountFriendControlError::from)?;
+                local_card_bounded(&app, identity, &endpoint, &device, &mailbox, now_ms)?;
+            let (delivery, local_friend_code_published) = tokio::join!(
+                send_friend_request_on_endpoint(
+                    &app,
+                    &endpoint,
+                    &device,
+                    peer.imported().card(),
+                    display_name,
+                    work,
+                    now_ms,
+                ),
+                published,
+            );
+            let delivery = delivery.map_err(AccountFriendControlError::from)?;
             Ok::<_, AccountFriendControlError>((delivery, local_friend_code_published))
         }
         .await;
@@ -165,19 +165,20 @@ impl AccountNetworkSupervisor {
             )
             .await?;
             let (_, published) =
-                local_card(&app, identity, &endpoint, &device, &mailbox, now_ms).await?;
-            let local_friend_code_published = published.is_ok();
-            let delivery = send_friend_request_on_endpoint(
-                &app,
-                &endpoint,
-                &device,
-                peer.imported().card(),
-                display_name,
-                None,
-                now_ms,
-            )
-            .await
-            .map_err(AccountFriendControlError::from)?;
+                local_card_bounded(&app, identity, &endpoint, &device, &mailbox, now_ms)?;
+            let (delivery, local_friend_code_published) = tokio::join!(
+                send_friend_request_on_endpoint(
+                    &app,
+                    &endpoint,
+                    &device,
+                    peer.imported().card(),
+                    display_name,
+                    None,
+                    now_ms,
+                ),
+                published,
+            );
+            let delivery = delivery.map_err(AccountFriendControlError::from)?;
             Ok::<_, AccountFriendControlError>((delivery, local_friend_code_published))
         }
         .await;
@@ -198,13 +199,14 @@ impl AccountNetworkSupervisor {
         let (app, mailbox, identity, endpoint, device) = self.friend_operation_parts()?;
         let operation = async {
             let (_, published) =
-                local_card(&app, identity, &endpoint, &device, &mailbox, now_ms).await?;
-            let local_friend_code_published = published.is_ok();
-            let delivery = send_friend_accept_on_endpoint(
-                &app, identity, &endpoint, &device, request_id, now_ms,
-            )
-            .await
-            .map_err(AccountFriendControlError::from)?;
+                local_card_bounded(&app, identity, &endpoint, &device, &mailbox, now_ms)?;
+            let (delivery, local_friend_code_published) = tokio::join!(
+                send_friend_accept_on_endpoint(
+                    &app, identity, &endpoint, &device, request_id, now_ms,
+                ),
+                published,
+            );
+            let delivery = delivery.map_err(AccountFriendControlError::from)?;
             Ok::<_, AccountFriendControlError>((delivery, local_friend_code_published))
         }
         .await;
@@ -316,6 +318,64 @@ async fn local_card(
             identity, endpoint, device, mailbox, &prepared, now_ms,
         )
         .await;
+    Ok((prepared, published))
+}
+
+/// How long a friend operation waits for its card to reach the mailbox. Past it the
+/// publish goes on in the background, within its own bounded attempts
+/// (`crate::friend_code_resolution::retry_mailbox_transport`), and the operation goes on:
+/// a mailbox that is down costs a friend request no more than this.
+const CARD_PUBLISH_WAIT: Duration = Duration::from_secs(3);
+
+/// This device's local HubCard, prepared, and whether publishing it to the mailbox ended
+/// well within [`CARD_PUBLISH_WAIT`]: the publish runs as its own task, so it finishes even
+/// when nobody waits for it, and the answer resolves `false` once the wait is over.
+fn local_card_bounded(
+    app: &std::sync::Arc<crate::HubApp>,
+    identity: hub_store::LocalIdentity,
+    endpoint: &hub_net::IrohEndpoint,
+    device: &std::sync::Arc<DeviceKeyBundle>,
+    mailbox: &crate::DefaultMailboxRoute,
+    now_ms: u64,
+) -> Result<
+    (
+        crate::PreparedLocalHubCard,
+        impl Future<Output = bool> + use<>,
+    ),
+    LocalHubCardError,
+> {
+    let prepared = app.prepare_local_hub_card_for_active_device(
+        identity,
+        endpoint,
+        device,
+        mailbox,
+        now_ms,
+        &mut OsEntropy,
+    )?;
+    let (app, endpoint, device, mailbox, card) = (
+        std::sync::Arc::clone(app),
+        endpoint.clone(),
+        std::sync::Arc::clone(device),
+        mailbox.clone(),
+        prepared.clone(),
+    );
+    let publish = tokio::spawn(async move {
+        let published = app
+            .publish_local_hub_card_for_active_device(
+                identity, &endpoint, &device, &mailbox, &card, now_ms,
+            )
+            .await;
+        if let Err(error) = &published {
+            tracing::warn!(%error, "friend operation: the card was not published to the mailbox");
+        }
+        published.is_ok()
+    });
+    let published = async move {
+        matches!(
+            tokio::time::timeout(CARD_PUBLISH_WAIT, publish).await,
+            Ok(Ok(true))
+        )
+    };
     Ok((prepared, published))
 }
 

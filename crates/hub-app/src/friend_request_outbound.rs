@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use hub_core::{
     friend::FriendDisplayName,
     hub_card::HubCard,
@@ -267,8 +269,60 @@ impl FriendControlRoutes {
     }
 }
 
+/// How long a friend request or decision waits for its first delivery, directly or to the
+/// mailbox. Past it the outbox keeps it and the delivery retry sends it again
+/// ([`FriendDeliveryPath::Deferred`]): a peer or a mailbox that does not answer holds the
+/// user no longer than this.
+pub const FRIEND_CONTROL_SUBMIT_WAIT: Duration = Duration::from_secs(8);
+
+/// [`deliver_friend_control_now`] within [`FRIEND_CONTROL_SUBMIT_WAIT`]; past it the
+/// delivery is left to the retry.
 #[allow(clippy::too_many_arguments)]
 async fn deliver_friend_control(
+    app: &HubApp,
+    endpoint: &IrohEndpoint,
+    peer_card: &HubCard,
+    envelope: &PacketEnvelope,
+    body: &FriendControlBody,
+    authority_plan: &ArtifactAuthorityPagePlan,
+    routes: FriendControlRoutes,
+    now_ms: u64,
+    requested_copy_expires_at_ms: u64,
+) -> FriendControlDeliveryState {
+    let delivery = deliver_friend_control_now(
+        app,
+        endpoint,
+        peer_card,
+        envelope,
+        body,
+        authority_plan,
+        routes,
+        now_ms,
+        requested_copy_expires_at_ms,
+    );
+    if let Ok(state) = tokio::time::timeout(FRIEND_CONTROL_SUBMIT_WAIT, delivery).await {
+        return state;
+    }
+    tracing::info!(
+        delivery = %crate::latency_trace::Short(envelope.delivery_id.as_bytes()),
+        "friend control: no delivery in time, the retry sends it"
+    );
+    let retry_failed = app
+        .deliveries()
+        .record_retry(
+            envelope.delivery_id,
+            now_ms,
+            RetryPolicy::default().next_retry_at(now_ms, 0, envelope.delivery_id),
+        )
+        .is_err();
+    FriendControlDeliveryState {
+        path: FriendDeliveryPath::Deferred,
+        state_degraded: retry_failed,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn deliver_friend_control_now(
     app: &HubApp,
     endpoint: &IrohEndpoint,
     peer_card: &HubCard,
