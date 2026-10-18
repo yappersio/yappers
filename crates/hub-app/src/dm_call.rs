@@ -1,6 +1,6 @@
 //! DM voice calls (`docs/design/dm-calls.md`): a call rings every device of
 //! a friend over the live-audio handshake, the first accept wins, a ring
-//! lasts 45 s, and this device holds one call at a time, a Space voice
+//! lasts 30 s, and this device holds one call at a time, a Space voice
 //! channel's or a DM call's.
 //!
 //! ## Calls
@@ -16,8 +16,12 @@
 //! the record sink when it ends.
 //!
 //! The caller rings for [`DM_CALL_RING_TIMEOUT`]; a callee device rings a
-//! little longer, for a caller that vanished. A call nobody could be dialed
-//! for ends unavailable at once: nothing is queued for later.
+//! little longer, for a caller that vanished. A callee device that could not
+//! be reached is dialed again at [`DM_CALL_REDIALS`] within the ring, so a
+//! call to a friend who is offline says "calling" until the ring ends and
+//! then ends unavailable; nothing is queued past the ring. A callee with no
+//! device at all, a busy one, and one whose build lacks the call protocol
+//! end the call at once.
 //!
 //! ## The network
 //!
@@ -81,7 +85,11 @@ use crate::{
 };
 
 /// How long a call rings before its caller gives up.
-pub const DM_CALL_RING_TIMEOUT: Duration = Duration::from_secs(45);
+pub const DM_CALL_RING_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// #8: when, after the call starts, a callee device that could not be
+/// reached is dialed again (see the module doc's "Calls").
+const DM_CALL_REDIALS: [Duration; 2] = [Duration::from_secs(10), Duration::from_secs(20)];
 
 /// How much longer a callee device rings than its caller, for a caller that
 /// vanished without a word.
@@ -236,6 +244,7 @@ pub(crate) struct LiveTransport {
 }
 
 /// One callee device a call rings.
+#[derive(Clone)]
 pub(crate) enum RingTarget {
     Live(ActiveDeviceEntry),
     #[cfg(test)]
@@ -1087,9 +1096,17 @@ impl Call {
         }
         self.lost_ring_authority |= !invalid.is_empty();
     }
-    fn dial_finished(&mut self, session: Result<RingSession, RingDialFailure>) {
+    fn dial_finished(
+        &mut self,
+        target: RingTarget,
+        session: Result<RingSession, RingDialFailure>,
+        unreached: &mut Vec<RingTarget>,
+    ) {
         self.pending_dials -= 1;
         self.peer_lacks_protocol |= matches!(session, Err(RingDialFailure::PeerLacksProtocol));
+        if matches!(session, Err(RingDialFailure::Unreachable)) {
+            unreached.push(target);
+        }
         if let Ok(session) = session {
             if session
                 .authority()
@@ -1170,6 +1187,29 @@ impl Call {
         Ok(())
     }
 
+    /// Dials each of `targets` for this call; each result comes back on
+    /// `dialed` with its target.
+    fn dial_all(
+        &mut self,
+        transport: &Arc<DmCallTransport>,
+        targets: Vec<RingTarget>,
+        dialed: &mpsc::UnboundedSender<(RingTarget, Result<RingSession, RingDialFailure>)>,
+    ) {
+        self.pending_dials += targets.len();
+        for target in targets {
+            let dial = Arc::clone(transport).dial(
+                Arc::clone(&self.app),
+                self.view.call_id,
+                self.view.peer_account_id,
+                target.clone(),
+            );
+            let dialed = dialed.clone();
+            self.dials.push(tokio::spawn(async move {
+                let _ = dialed.send((target, dial.await));
+            }));
+        }
+    }
+
     async fn run_outgoing(
         mut self,
         transport: Arc<DmCallTransport>,
@@ -1181,38 +1221,36 @@ impl Call {
             return;
         }
         let (dialed_sender, mut dialed) = mpsc::unbounded_channel();
-        self.pending_dials = targets.len();
-        for target in targets {
-            let dial = Arc::clone(&transport).dial(
-                Arc::clone(&self.app),
-                self.view.call_id,
-                self.view.peer_account_id,
-                target,
-            );
-            let dialed_sender = dialed_sender.clone();
-            self.dials.push(tokio::spawn(async move {
-                let _ = dialed_sender.send(dial.await);
-            }));
-        }
-        // Only the dials hold the transport from here on.
-        drop(transport);
-        let deadline = Instant::now() + DM_CALL_RING_TIMEOUT;
+        let started = Instant::now();
+        let deadline = started + DM_CALL_RING_TIMEOUT;
+        let mut redials = DM_CALL_REDIALS.iter().map(|after| started + *after);
+        let mut next_redial = redials.next();
+        let mut unreached = Vec::new();
+        self.dial_all(&transport, targets, &dialed_sender);
+        // Only the dials hold the transport from here on; a redial finds it
+        // gone once the network detached.
+        let transport = Arc::downgrade(&transport);
         let outcome = loop {
             if self.winner.is_none() && self.pending_dials == 0 && self.links.is_empty() {
                 if self.lost_ring_authority {
                     self.end_reason = Some(DmCallEndReason::AuthorityChanged);
                 }
-                break if self.busy {
-                    DmCallOutcome::Busy
-                } else if self.rang {
-                    DmCallOutcome::NoAnswer
-                } else {
-                    if self.peer_lacks_protocol {
-                        self.end_reason
-                            .get_or_insert(DmCallEndReason::PeerNeedsUpdate);
-                    }
-                    DmCallOutcome::Unavailable
-                };
+                if self.busy {
+                    break DmCallOutcome::Busy;
+                }
+                if self.rang {
+                    break DmCallOutcome::NoAnswer;
+                }
+                if self.peer_lacks_protocol {
+                    self.end_reason
+                        .get_or_insert(DmCallEndReason::PeerNeedsUpdate);
+                    break DmCallOutcome::Unavailable;
+                }
+                // #8: an unreached device keeps the call calling until the
+                // ring ends; with none to dial again it ends now.
+                if self.lost_ring_authority || unreached.is_empty() {
+                    break DmCallOutcome::Unavailable;
+                }
             }
             tokio::select! {
                 peer=self.peer_authority.recv(),if self.peer_authority_open=>{
@@ -1221,9 +1259,13 @@ impl Call {
                 event=self.invalidations.recv(),if self.invalidations_open=>{
                     if let Err(outcome)=self.invalidated(event){break outcome;}
                 }
-                session = dialed.recv(), if self.pending_dials > 0 => {
+                dial = dialed.recv(), if self.pending_dials > 0 => {
                     if let Err(outcome)=self.recheck(None){break outcome;}
-                    self.dial_finished(session.unwrap_or(Err(RingDialFailure::Unreachable)));
+                    if let Some((target, session)) = dial {
+                        self.dial_finished(target, session, &mut unreached);
+                    } else {
+                        self.pending_dials = 0;
+                    }
                 }
                 Some((link, event)) = self.events.recv() => {
                     if let Err(outcome)=self.recheck(None){break outcome;}
@@ -1238,9 +1280,23 @@ impl Call {
                     }
                     Some(CallCommand::Accept(_) | CallCommand::Decline) => {}
                 },
+                () = sleep_until(next_redial.unwrap_or(deadline)),
+                    if self.winner.is_none() && next_redial.is_some() =>
+                {
+                    next_redial = redials.next();
+                    let again = std::mem::take(&mut unreached);
+                    match transport.upgrade() {
+                        Some(transport) => self.dial_all(&transport, again, &dialed_sender),
+                        None => break DmCallOutcome::Unavailable,
+                    }
+                }
                 () = sleep_until(deadline), if self.winner.is_none() => {
                     self.signal_all(CallSignal::Cancel);
-                    break DmCallOutcome::NoAnswer;
+                    break if self.rang {
+                        DmCallOutcome::NoAnswer
+                    } else {
+                        DmCallOutcome::Unavailable
+                    };
                 }
             }
         };

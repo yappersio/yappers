@@ -2,6 +2,10 @@
 use super::*;
 use std::{collections::BTreeSet, sync::Mutex};
 
+/// How long a group call rings its members' devices, as a DM call rang
+/// before #8 shortened that to 30 s.
+const GROUP_CALL_RING_TIMEOUT_MS: u64 = 45_000;
+
 const MAX_ACTIVE_GROUP_CALLS: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,7 +94,7 @@ impl GroupCalls {
         let mut book = self.book.lock().unwrap_or_else(PoisonError::into_inner);
         let joined = participants.contains(&local);
         let quiet = book.dnd || book.muted.contains(&room);
-        let timeout = crate::dm_call::DM_CALL_RING_TIMEOUT.as_millis() as u64;
+        let timeout = GROUP_CALL_RING_TIMEOUT_MS;
         book.episodes
             .retain(|_, episode| episode.empty_until.is_none_or(|until| now < until));
         if participants.is_empty() {
