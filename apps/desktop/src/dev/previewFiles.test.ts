@@ -50,6 +50,8 @@ describe("the preview files", () => {
   it("answers bytes by the file's kind: a picture, a tone, or its source text", () => {
     expect(new Uint8Array(previewFileBytes("shot.PNG")).subarray(1, 4)).toEqual(Uint8Array.of(0x50, 0x4e, 0x47));
     expect(new TextDecoder().decode(new Uint8Array(previewFileBytes("bell.wav")).subarray(0, 4))).toBe("RIFF");
+    // EBML: a webm the video player can play.
+    expect(new Uint8Array(previewFileBytes("harbour-timelapse.webm")).subarray(0, 4)).toEqual(Uint8Array.of(0x1a, 0x45, 0xdf, 0xa3));
     expect(new TextDecoder().decode(previewFileBytes("route-planner.ts"))).toContain("export function planLegs");
     expect(new TextDecoder().decode(previewFileBytes("shonan-line.rs"))).toContain("fn main()");
     expect(new TextDecoder().decode(previewFileBytes("mystery.bin"))).toBe("Preview of mystery.bin\n");

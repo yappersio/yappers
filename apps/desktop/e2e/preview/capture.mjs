@@ -540,6 +540,13 @@ async function auditBrowserKeys(page) {
 async function auditTextOverflow(page) {
   return page.evaluate(() => {
     const found = [];
+    // A card scrolled out of a sideways-scrolling row (a tray, a tab strip) is not clipped text.
+    const inSideScroller = (el) => {
+      for (let parent = el.parentElement; parent !== null; parent = parent.parentElement) {
+        if (/(auto|scroll)/u.test(getComputedStyle(parent).overflowX) && parent.scrollWidth > parent.clientWidth) return true;
+      }
+      return false;
+    };
     const describe = (el) => {
       const scope = el.getAttribute("data-scope"), part = el.getAttribute("data-part");
       const cls = typeof el.className === "string" ? el.className.split(/\s+/u).filter((c) => c && !c.startsWith("hub-has-")).slice(0, 3).join(".") : "";
@@ -558,7 +565,7 @@ async function auditTextOverflow(page) {
       const text = el.textContent.trim().replace(/\s+/gu, " ").slice(0, 60);
       if (el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0) {
         found.push({ kind: "overflow", element: describe(el), text, by: el.scrollWidth - el.clientWidth });
-      } else if (box.right > innerWidth + 1 || box.left < -1) {
+      } else if ((box.right > innerWidth + 1 || box.left < -1) && !inSideScroller(el)) {
         found.push({ kind: "offscreen", element: describe(el), text, by: Math.round(Math.max(box.right - innerWidth, -box.left)) });
       }
     }

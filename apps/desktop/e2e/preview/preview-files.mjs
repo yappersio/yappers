@@ -241,12 +241,64 @@ export function previewWav() {
 }
 
 /** The plaintext the preview command answers for an attachment named `fileName`, as an ArrayBuffer. */
+/** A two-second 160x90 VP8 clip (a block crossing a blue field), so the viewer's video player has
+ * something to play; every video name gets it. */
+const PREVIEW_CLIP_WEBM =
+  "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" +
+  "CBxTu2uNu4uzgQC3hveBAfGB1A==";
+
 export function previewFileBytes(fileName) {
   const extension = fileName.split(".").pop()?.toLowerCase() ?? "";
   if (extension === "gif") return fixtureBytes("R0lGODlhQAAwAIEAAPAoPAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQIFAAAACwAAAAAQAAwAAAIWgABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh1KtKjRo0iTKl3KtGnRgAAh+QQIFAAAACwAAAAAQAAwAIEeZPAAAAAAAAAAAAAIWgABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh1KtKjRo0iTKl3KtGnRgAA7");
   if (extension === "webp") return fixtureBytes("UklGRiQAAABXRUJQVlA4TBcAAAAvP8ALAAdQ33qUrP8BICH8Xy9G9D/1AwA=");
   if (["png", "jpg", "jpeg"].includes(extension)) return toBuffer(previewPng(fileName));
   if (["wav", "mp3", "ogg", "opus"].includes(extension)) return toBuffer(previewWav());
+  if (["webm", "mp4", "mov"].includes(extension)) return fixtureBytes(PREVIEW_CLIP_WEBM);
   return toBuffer(TEXT.encode(sampleText(fileName)));
 }
 
@@ -271,6 +323,7 @@ export function previewSafety(fileName) {
   const detectedType = ["gif", "webp"].includes(extension) ? extension
     : ["png", "jpg", "jpeg"].includes(extension) ? "png"
       : ["wav", "mp3", "ogg", "opus"].includes(extension) ? "audio"
-        : ["txt", "md", "ts", "rs", "json"].includes(extension) ? "text" : "unknown";
+        : ["webm", "mp4", "mov"].includes(extension) ? "video"
+          : ["txt", "md", "ts", "rs", "json"].includes(extension) ? "text" : "unknown";
   return { detectedType, dangerous: false, mismatch: false, previewAllowed: detectedType !== "unknown" };
 }
