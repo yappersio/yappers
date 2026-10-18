@@ -861,7 +861,6 @@
   letter-spacing: 0.08em;
   text-overflow: ellipsis;
   text-shadow: var(--night-now-value-glow);
-  text-transform: uppercase;
   white-space: nowrap;
   /* The speaking person's own name, at line-height 1: widen the clip box
      instead of the line box so a Turkish capital's dot (I) or cedilla (C, S)
@@ -3167,7 +3166,6 @@
   font: 700 29px/1 var(--hub-font-display);
   font-stretch: var(--hub-type-display-stretch);
   letter-spacing: 0.035em;
-  text-transform: uppercase;
 }
 
 .hub-exp-relay .hub-scope-voice-tile.hub-part-path {

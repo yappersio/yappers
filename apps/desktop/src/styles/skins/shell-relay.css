@@ -1113,6 +1113,11 @@
   text-transform: uppercase;
 }
 
+/* A status the person wrote keeps its own case (#16): "Available" never becomes "AVAİLABLE". */
+.hub-exp-relay .hub-scope-identity-strip.hub-part-secondary[data-user-text] {
+  text-transform: none;
+}
+
 .hub-exp-relay .hub-scope-identity-strip.hub-part-actions {
   gap: 0;
 }
@@ -1796,6 +1801,12 @@
   font-stretch: 75%;
   letter-spacing: 0.015em;
   text-transform: uppercase;
+}
+
+/* People's own words (names, statuses) are never case-mapped (#16): their language is unknown,
+ * so "Available" must not become "AVAİLABLE" in Turkish. The look's caps stay on its own words. */
+.hub-exp-relay .hub-scope-home-hero.hub-part-greeting-name {
+  text-transform: none;
 }
 
 .hub-exp-relay .hub-scope-home-hero.hub-part-greeting-lead {

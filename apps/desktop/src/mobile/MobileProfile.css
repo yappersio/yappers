@@ -34,5 +34,5 @@
 }
 
 @layer hub.mobile-skins {
-  .hub-exp-relay .mobile-profile-name { text-transform: uppercase; letter-spacing: .04em; }
+  .hub-exp-relay .mobile-profile-name { letter-spacing: .04em; }
 }
