@@ -875,7 +875,7 @@ async fn sync_routes(
                     _ => {}
                 }
                 if let crate::AccountSyncError::Catalog(catalog) = &error {
-                    report.last_catalog_failure = Some(classify_catalog_failure(catalog));
+                    report.last_catalog_failure = Some(catalog.as_code());
                 }
                 if let crate::AccountSyncError::DeviceSync(device_sync) = &error {
                     report.last_device_sync_failure =
@@ -902,7 +902,7 @@ fn failure_detail(class: AccountSyncFailureClass, error: &crate::AccountSyncErro
     match (class, error) {
         (AccountSyncFailureClass::LocalState, error) => classify_local_state_failure(error),
         (AccountSyncFailureClass::PeerGovernance, error) => classify_peer_governance_failure(error),
-        (_, AccountSyncError::Catalog(catalog)) => classify_catalog_failure(catalog),
+        (_, AccountSyncError::Catalog(catalog)) => catalog.as_code(),
         (_, AccountSyncError::CatalogDescriptorConflict) => "catalog_descriptor_conflict",
         (_, AccountSyncError::InvalidCatalogEntry) => "invalid_catalog_entry",
         (_, AccountSyncError::AccountCoreMissing) => "account_core_missing",
@@ -955,53 +955,6 @@ fn classify_local_state_failure(error: &crate::AccountSyncError) -> &'static str
         | AccountSyncError::PeerGovernance(_)
         | AccountSyncError::DeviceSync(_)
         | AccountSyncError::ManifestRefresh(_) => "misclassified",
-    }
-}
-
-fn classify_catalog_failure(error: &crate::DeviceCatalogError) -> &'static str {
-    use crate::DeviceCatalogError;
-    use hub_net::DeviceCatalogClientError;
-
-    match error {
-        DeviceCatalogError::Network(DeviceCatalogClientError::Connect(_)) => "network_connect",
-        DeviceCatalogError::Network(DeviceCatalogClientError::Stream(_)) => "network_stream",
-        DeviceCatalogError::Network(DeviceCatalogClientError::Frame(_)) => "network_frame",
-        DeviceCatalogError::Network(DeviceCatalogClientError::Resource(_)) => "network_resource",
-        DeviceCatalogError::Network(DeviceCatalogClientError::Body(_)) => "network_body",
-        DeviceCatalogError::Network(DeviceCatalogClientError::InvalidAuthority) => {
-            "network_invalid_authority"
-        }
-        DeviceCatalogError::Network(DeviceCatalogClientError::Timeout) => "network_timeout",
-        DeviceCatalogError::Network(DeviceCatalogClientError::InvalidPagination) => {
-            "network_invalid_pagination"
-        }
-        DeviceCatalogError::AuthorityChanged => "authority_changed",
-        DeviceCatalogError::Unauthorized => "unauthorized",
-        DeviceCatalogError::RequesterManifestNotCurrent => "manifest_not_current",
-        DeviceCatalogError::InvalidPagination => "invalid_pagination",
-        DeviceCatalogError::InvalidPeerGovernanceTarget => "invalid_peer_governance_target",
-        DeviceCatalogError::InvalidAccountCore => "invalid_account_core",
-        DeviceCatalogError::Store(_) => "document_store",
-        DeviceCatalogError::AccountView(_) => "account_view",
-        DeviceCatalogError::AccountViewCheckpoint(_) => "account_view_checkpoint",
-        DeviceCatalogError::GovernanceStore(_) => "governance_store",
-        DeviceCatalogError::PairingCatchUp(_) => "pairing_catch_up",
-        DeviceCatalogError::ManifestStore(_) => "manifest_store",
-        DeviceCatalogError::PeerGovernanceStore(_) => "peer_governance_store",
-        DeviceCatalogError::ManifestAuthority(_)
-        | DeviceCatalogError::Canonical(_)
-        | DeviceCatalogError::FriendIngress(_)
-        | DeviceCatalogError::Crypto(_)
-        | DeviceCatalogError::Limit(_)
-        | DeviceCatalogError::Shape(_)
-        | DeviceCatalogError::Descriptor(_)
-        | DeviceCatalogError::Entropy(_)
-        | DeviceCatalogError::ManifestCatalog(_)
-        | DeviceCatalogError::Rebuild(_)
-        | DeviceCatalogError::RebuildAccountView(_)
-        | DeviceCatalogError::CompleteGovernance(_)
-        | DeviceCatalogError::GovernanceManifest(_)
-        | DeviceCatalogError::HubCardStore(_) => "local_validation",
     }
 }
 

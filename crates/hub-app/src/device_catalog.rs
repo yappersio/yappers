@@ -1591,6 +1591,54 @@ impl From<hub_store::PairingCatchUpStoreError> for DeviceCatalogError {
 }
 
 impl DeviceCatalogError {
+    /// The stable diagnostic code of this error, as account sync reports it.
+    #[must_use]
+    pub fn as_code(&self) -> &'static str {
+        use hub_net::DeviceCatalogClientError;
+
+        match self {
+            Self::Network(DeviceCatalogClientError::Connect(_)) => "network_connect",
+            Self::Network(DeviceCatalogClientError::Stream(_)) => "network_stream",
+            Self::Network(DeviceCatalogClientError::Frame(_)) => "network_frame",
+            Self::Network(DeviceCatalogClientError::Resource(_)) => "network_resource",
+            Self::Network(DeviceCatalogClientError::Body(_)) => "network_body",
+            Self::Network(DeviceCatalogClientError::InvalidAuthority) => {
+                "network_invalid_authority"
+            }
+            Self::Network(DeviceCatalogClientError::Timeout) => "network_timeout",
+            Self::Network(DeviceCatalogClientError::InvalidPagination) => {
+                "network_invalid_pagination"
+            }
+            Self::AuthorityChanged => "authority_changed",
+            Self::Unauthorized => "unauthorized",
+            Self::RequesterManifestNotCurrent => "manifest_not_current",
+            Self::InvalidPagination => "invalid_pagination",
+            Self::InvalidPeerGovernanceTarget => "invalid_peer_governance_target",
+            Self::InvalidAccountCore => "invalid_account_core",
+            Self::Store(_) => "document_store",
+            Self::AccountView(_) => "account_view",
+            Self::AccountViewCheckpoint(_) => "account_view_checkpoint",
+            Self::GovernanceStore(_) => "governance_store",
+            Self::PairingCatchUp(_) => "pairing_catch_up",
+            Self::ManifestStore(_) => "manifest_store",
+            Self::PeerGovernanceStore(_) => "peer_governance_store",
+            Self::ManifestAuthority(_)
+            | Self::Canonical(_)
+            | Self::FriendIngress(_)
+            | Self::Crypto(_)
+            | Self::Limit(_)
+            | Self::Shape(_)
+            | Self::Descriptor(_)
+            | Self::Entropy(_)
+            | Self::ManifestCatalog(_)
+            | Self::Rebuild(_)
+            | Self::RebuildAccountView(_)
+            | Self::CompleteGovernance(_)
+            | Self::GovernanceManifest(_)
+            | Self::HubCardStore(_) => "local_validation",
+        }
+    }
+
     #[must_use]
     pub fn source_is_unavailable(&self) -> bool {
         matches!(
