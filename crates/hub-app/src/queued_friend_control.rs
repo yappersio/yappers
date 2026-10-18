@@ -142,16 +142,15 @@ fn owned_removal_with(
     })?;
     Ok(reduced.accepted().iter().any(|stored| stored == target))
 }
-pub(crate) fn owned_removal_peers(
+/// Visits `account`'s Pending deliveries until `visit` finds what it looks for. At most 10000
+/// Pending in 100-row pages, including pages concurrently drained: concurrent churn is never
+/// chased indefinitely.
+pub(crate) fn find_pending<T>(
     app: &HubApp,
-    device: &DeviceKeyBundle,
     account: AccountId,
-) -> Result<BTreeSet<AccountId>, AcceptFriendRequestError> {
-    let mut peers = BTreeSet::new();
-    let authority = app.current_manifest_authority(account)?;
-    let (view, _) = app.friend_view(account, crate::SettleWait::Wait)?;
+    mut visit: impl FnMut(hub_store::OutboxDelivery) -> Result<Option<T>, AcceptFriendRequestError>,
+) -> Result<Option<T>, AcceptFriendRequestError> {
     let mut cursor = None;
-    // 10000 Pending max / 100-row pages, including pages concurrently drained.
     for _ in 0..100 {
         let (page, next) = app
             .store()
@@ -164,33 +163,47 @@ pub(crate) fn owned_removal_peers(
             break;
         }
         cursor = next;
-        // One bad delivery is skipped, never the whole route build; it stays Pending.
         for delivery in page {
-            if !is_owned_removal_candidate(account, device, &delivery) {
-                continue;
-            }
-            match owned_removal_with(
-                app,
-                device,
-                account,
-                &delivery,
-                &authority,
-                view.checkpoint(),
-            ) {
-                Ok(true) => {
-                    peers.insert(delivery.envelope.to_account);
-                }
-                Ok(false) => {}
-                Err(error) => tracing::warn!(
-                    %error,
-                    "owned removal: a pending delivery was skipped"
-                ),
+            if let Some(found) = visit(delivery)? {
+                return Ok(Some(found));
             }
         }
         if cursor.is_none() {
             break;
         }
     }
+    Ok(None)
+}
+
+pub(crate) fn owned_removal_peers(
+    app: &HubApp,
+    device: &DeviceKeyBundle,
+    account: AccountId,
+) -> Result<BTreeSet<AccountId>, AcceptFriendRequestError> {
+    let mut peers = BTreeSet::new();
+    let authority = app.current_manifest_authority(account)?;
+    let (view, _) = app.friend_view(account, crate::SettleWait::Wait)?;
+    // One bad delivery is skipped, never the whole route build; it stays Pending.
+    find_pending(app, account, |delivery| {
+        if !is_owned_removal_candidate(account, device, &delivery) {
+            return Ok(None::<()>);
+        }
+        match owned_removal_with(
+            app,
+            device,
+            account,
+            &delivery,
+            &authority,
+            view.checkpoint(),
+        ) {
+            Ok(true) => {
+                peers.insert(delivery.envelope.to_account);
+            }
+            Ok(false) => {}
+            Err(error) => tracing::warn!(%error, "owned removal: a pending delivery was skipped"),
+        }
+        Ok(None)
+    })?;
     // Cap exhaustion retains only already-validated exact removal routes;
     // unknown deliveries remain Pending for a later route rebuild, never granted.
     Ok(peers)
