@@ -500,50 +500,32 @@ pub(crate) async fn fetch_scoped_attachment_ciphertext(
         ciphertext_blob_hash: reference.ciphertext_blob_hash,
         ciphertext_bytes: reference.ciphertext_bytes,
     };
-    let prepared = prepare_within_deadline(blobs, &expected).await?;
-    let (verified, provider_account_id) = match prepared {
-        SpaceBlobFetchPreparation::Local(verified) => (verified, None),
-        SpaceBlobFetchPreparation::Remote(_) => {
-            // SW-4b: the device that uploaded it, asked first; only an
-            // order, so an unreadable one asks in the ordinary order.
-            let uploader_device_id = crate::run_store_work(|| {
+    let (custody, provider_account_id) = fetch_and_keep(
+        &app,
+        endpoint,
+        blobs,
+        scoped_room_sessions,
+        room_id,
+        origin_operation_id,
+        &expected,
+        reference.origin_account_id,
+        // SW-4b: the device that uploaded it, asked first; only an order, so an unreadable
+        // one asks in the ordinary order.
+        || {
+            crate::run_store_work(|| {
                 app.scoped_rooms()
                     .attachment_origin_device(origin_operation_id)
             })
             .ok()
-            .flatten();
-            fetch_with_targeted_retry(
-                &app,
-                endpoint,
-                blobs,
-                scoped_room_sessions,
-                room_id,
-                origin_operation_id,
-                &expected,
-                reference.origin_account_id,
-                uploader_device_id,
-            )
-            .await?
-        }
-    };
-
-    let custody = fetched_custody(&app, content_id, reference.origin_account_id);
+            .flatten()
+        },
+    )
+    .await?;
     let own = matches!(
-        custody.kind,
+        custody,
         PhysicalBlobOwnerKind::ScopedAttachment(_)
             | PhysicalBlobOwnerKind::ScopedAttachmentMirror(_)
     );
-    install_scoped_attachment_custody(
-        &app,
-        blobs,
-        content_id,
-        custody,
-        expected.ciphertext_blob_hash,
-        expected.ciphertext_bytes,
-        &verified,
-    )
-    .await?;
-
     if provider_account_id.is_some() && (own || reshares_copies(&app)) {
         app.scoped_rooms()
             .announce_attachment_held(room_id, channel_id, content_id);
@@ -709,36 +691,18 @@ pub(crate) async fn fetch_scoped_space_avatar_ciphertext(
         ciphertext_blob_hash: reference.ciphertext_blob_hash,
         ciphertext_bytes: reference.ciphertext_bytes,
     };
-    let prepared = prepare_within_deadline(blobs, &expected).await?;
-    let (verified, provider_account_id) = match prepared {
-        SpaceBlobFetchPreparation::Local(verified) => (verified, None),
-        SpaceBlobFetchPreparation::Remote(_) => {
-            fetch_with_targeted_retry(
-                &app,
-                endpoint,
-                blobs,
-                scoped_room_sessions,
-                room_id,
-                reference.avatar_operation_id,
-                &expected,
-                reference.author_account_id,
-                None,
-            )
-            .await?
-        }
-    };
-
-    install_scoped_attachment_custody(
+    let (_, provider_account_id) = fetch_and_keep(
         &app,
+        endpoint,
         blobs,
-        content_id,
-        fetched_custody(&app, content_id, reference.author_account_id),
-        expected.ciphertext_blob_hash,
-        expected.ciphertext_bytes,
-        &verified,
+        scoped_room_sessions,
+        room_id,
+        reference.avatar_operation_id,
+        &expected,
+        reference.author_account_id,
+        || None,
     )
     .await?;
-
     wake_space_projection(&app, room_id);
 
     Ok(ScopedSpaceAvatarFetchOutcome {
@@ -779,33 +743,16 @@ pub(crate) async fn fetch_scoped_member_photo_ciphertext(
         ciphertext_blob_hash: reference.photo.hash,
         ciphertext_bytes: u64::from(reference.photo.bytes),
     };
-    let prepared = prepare_within_deadline(blobs, &expected).await?;
-    let verified = match prepared {
-        SpaceBlobFetchPreparation::Local(verified) => verified,
-        SpaceBlobFetchPreparation::Remote(_) => {
-            fetch_with_targeted_retry(
-                &app,
-                endpoint,
-                blobs,
-                scoped_room_sessions,
-                room_id,
-                reference.origin_operation_id(),
-                &expected,
-                Some(account_id),
-                None,
-            )
-            .await?
-            .0
-        }
-    };
-    install_scoped_attachment_custody(
+    fetch_and_keep(
         &app,
+        endpoint,
         blobs,
-        reference.content_id,
-        fetched_custody(&app, reference.content_id, Some(account_id)),
-        expected.ciphertext_blob_hash,
-        expected.ciphertext_bytes,
-        &verified,
+        scoped_room_sessions,
+        room_id,
+        reference.origin_operation_id(),
+        &expected,
+        Some(account_id),
+        || None,
     )
     .await?;
     wake_space_projection(&app, room_id);
@@ -1084,6 +1031,54 @@ async fn fetch_from_a_connected_peer(
 
 /// What the store already holds of `expected`, within the plan deadline
 /// (`crate::attachment_fetch_deadline`).
+/// What every entry point does once its own resolution succeeded: takes `expected` from the
+/// blob store when it is complete here, else from the holders (`holder_account_id` and its
+/// devices, `uploader` first), then keeps it. Returns the custody kept and the account that
+/// served it, `None` when it was already here.
+#[allow(clippy::too_many_arguments)]
+async fn fetch_and_keep(
+    app: &Arc<HubApp>,
+    endpoint: &IrohEndpoint,
+    blobs: &FilesystemBlobStore,
+    scoped_room_sessions: &ScopedRoomSessionClient,
+    room_id: RoomId,
+    origin_operation_id: RoomOperationId,
+    expected: &ExpectedScopedCiphertext,
+    holder_account_id: Option<AccountId>,
+    uploader: impl FnOnce() -> Option<DeviceId>,
+) -> Result<(PhysicalBlobOwnerKind, Option<AccountId>), ScopedCiphertextFetchError> {
+    let (verified, provider_account_id) = match prepare_within_deadline(blobs, expected).await? {
+        SpaceBlobFetchPreparation::Local(verified) => (verified, None),
+        SpaceBlobFetchPreparation::Remote(_) => {
+            fetch_with_targeted_retry(
+                app,
+                endpoint,
+                blobs,
+                scoped_room_sessions,
+                room_id,
+                origin_operation_id,
+                expected,
+                holder_account_id,
+                uploader(),
+            )
+            .await?
+        }
+    };
+    let custody = fetched_custody(app, expected.content_id, holder_account_id);
+    let kind = custody.kind.clone();
+    install_scoped_attachment_custody(
+        app,
+        blobs,
+        expected.content_id,
+        custody,
+        expected.ciphertext_blob_hash,
+        expected.ciphertext_bytes,
+        &verified,
+    )
+    .await?;
+    Ok((kind, provider_account_id))
+}
+
 async fn prepare_within_deadline(
     blobs: &FilesystemBlobStore,
     expected: &ExpectedScopedCiphertext,
