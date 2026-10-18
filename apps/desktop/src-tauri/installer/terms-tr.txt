@@ -1,15 +1,15 @@
 ﻿Yüklemeden önce
 
-Verileriniz cihazlarınızda yaşar. Mesajlarınız ve dosyalarınız bizim sunucularımızda değil, kendi cihazlarınızda saklanır. Sunucularımız yalnızca cihazların birbirine bağlanmasına yardım eder ve çevrimdışı arkadaşlar için şifreli mesajları kısa süre tutar; bunları okuyamaz.
+Verilerin senin cihazlarında. Mesajların ve dosyaların bizim sunucularımızda değil, kendi cihazlarında saklanır. Sunucularımız yalnızca cihazların birbirine bağlanmasına yardım eder ve çevrimdışı arkadaşlar için şifreli mesajları kısa süre tutar; onları okuyamaz.
 
-Anahtarlar sizde. Kurtarma kelimelerinizi güvende tutun. Tüm cihazlarınızı ve kurtarma kelimelerinizi kaybederseniz biz dahil hiç kimse hesabınızı ya da mesajlarınızı geri getiremez.
+Anahtarlar sende. Kurtarma kelimelerini güvende tut. Tüm cihazlarını ve kurtarma kelimelerini kaybedersen biz dahil hiç kimse hesabını ya da mesajlarını geri getiremez.
 
-Silmek sizin sorumluluğunuzda. Yappers'ı kaldırıp verilerini de silmeyi seçerseniz ya da cihazı kaybederseniz yalnızca o cihazda saklanan her şey kalıcı olarak gider.
+Silmek senin elinde. Yappers'ı kaldırırken verilerini de silersen ya da cihazı kaybedersen yalnızca o cihazda olan her şey kalıcı olarak gider.
 
-Paylaştığınız şeyler saklanabilir. Mesaj gönderdiğiniz kişiler ve bir Space'in üyeleri kendi kopyalarını tutar. Bir mesajı silmek, silme onların cihazlarına ulaştığında mesajı oradan da kaldırır; ama değiştirilmiş bir uygulama kopyasını tutabilir.
+Paylaştıkların saklanabilir. Mesaj gönderdiğin kişiler ve bir Space'in üyeleri kendi kopyalarını tutar. Sildiğin mesaj, silme onların cihazına ulaşınca oradan da kalkar; ama değiştirilmiş bir uygulama kopyasını tutabilir.
 
-Düzgün olun. Yappers'ı yasa dışı içerik için ya da başkalarına zarar vermek için kullanmayın. Space moderatörleri sizi Space'lerinden çıkarabilir.
+Düzgün ol. Yappers'ı yasa dışı içerik için ya da başkalarına zarar vermek için kullanma. Space moderatörleri seni Space'lerinden çıkarabilir.
 
-Alfa yazılım. Yappers "olduğu gibi", hiçbir garanti olmadan sunulur. Kullanım riski size aittir.
+Alfa yazılım. Yappers "olduğu gibi", hiçbir garanti olmadan sunulur. Kullanım riski sana ait.
 
-Devam ederek bu koşulları kabul etmiş olursunuz. Koşulların tam metni yappers.io adresinde yayımlanacak.
+Devam edersen bu koşulları kabul etmiş olursun. Koşulların tam metni yappers.io adresinde yayımlanacak.
