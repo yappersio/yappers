@@ -1,12 +1,12 @@
 <resources>
   <string name="voice_service_space">Yappers · Ses kanalı</string>
   <string name="voice_service_direct">Yappers · Arama</string>
-  <string name="voice_service_active">Arama sürüyor · Mikrofon açık</string>
-  <string name="voice_service_muted">Arama sürüyor · Mikrofon kapalı</string>
-  <string name="voice_service_idle_muted">10 dakika ses olmadığı için mikrofon kapatıldı</string>
-  <string name="voice_service_end">Aramayı bitir</string>
-  <string name="voice_service_mute">Sesi kapat</string>
-  <string name="voice_service_unmute">Sesi aç</string>
-  <string name="voice_service_reconnecting">Ses bağlantısı kuruluyor · Mikrofon kapalı</string>
-  <string name="voice_service_public">Arama sürüyor</string>
+  <string name="voice_service_active">Seste · Mikrofon açık</string>
+  <string name="voice_service_muted">Seste · Mikrofon kapalı</string>
+  <string name="voice_service_idle_muted">10 dakika ses gelmediği için mikrofon kapatıldı</string>
+  <string name="voice_service_end">Bitir</string>
+  <string name="voice_service_mute">Mikrofonu kapat</string>
+  <string name="voice_service_unmute">Mikrofonu aç</string>
+  <string name="voice_service_reconnecting">Yeniden bağlanıyor · Mikrofon kapalı</string>
+  <string name="voice_service_public">Sesli arama sürüyor</string>
 </resources>
