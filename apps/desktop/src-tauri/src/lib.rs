@@ -53,7 +53,7 @@ mod network;
 mod projection;
 mod received_file_safety;
 mod relay_commands;
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(target_os = "ios"))]
 mod save_file_commands;
 mod scoped_attachment_commands;
 mod scoped_channel_access_commands;
@@ -393,7 +393,16 @@ pub fn run() {
             save_file_commands::import_account_backup,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             save_file_commands::stage_restore_account_backup,
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            // Android picks through the system document picker (`save_file_commands_android.rs`).
+            #[cfg(target_os = "android")]
+            save_file_commands::android::save_recovery_words,
+            #[cfg(target_os = "android")]
+            save_file_commands::android::export_account_backup,
+            #[cfg(target_os = "android")]
+            save_file_commands::android::import_account_backup,
+            #[cfg(target_os = "android")]
+            save_file_commands::android::stage_restore_account_backup,
+            #[cfg(not(target_os = "ios"))]
             save_file_commands::resolve_restore_account_backup_selection,
             account_backup_commands::resume_account_backup_import,
             account_backup_commands::finish_account_backup_import,

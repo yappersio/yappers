@@ -5,20 +5,29 @@
 //!
 //! One save dialog at a time: a second call while one is open is refused (`save_file_busy`), so a
 //! double click or a stale window never stacks two.
+//!
+//! Android has no dialog plugin and no file path for a picked document: its twins in
+//! `save_file_commands_android.rs` stage the file in the app's cache, and the system picker
+//! (`AndroidFileEngine.kt`) copies it out or in. The dialog code above them is not built there.
 
 use std::{
     fmt::Write as _,
     fs::{File, OpenOptions},
     io::Write as _,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use hub_crypto::AccountMnemonic;
 use serde::Serialize;
+#[cfg(not(target_os = "android"))]
+use std::sync::atomic::AtomicBool;
+#[cfg(not(target_os = "android"))]
 use tauri::AppHandle;
 use zeroize::Zeroizing;
 
+// Android saves its logs through `android_logs.rs`; the logs file here is the desktop's.
+#[cfg(not(target_os = "android"))]
 use crate::{
     log_capture::{self, LOG_CAPTURE_MAX_BYTES},
     log_redaction::redact_secrets,
@@ -26,6 +35,7 @@ use crate::{
 
 /// The longest diagnostics report `save_logs` takes: the report is about 10 KiB, and it is the
 /// webview's, so it is bounded.
+#[cfg(not(target_os = "android"))]
 const MAX_DIAGNOSTICS_BYTES: usize = 64 * 1024;
 /// The longest header (the localized warning) and the longest phrase `save_recovery_words` takes.
 const MAX_HEADER_BYTES: usize = 2 * 1024;
@@ -36,14 +46,19 @@ const DEFAULT_HEADER: &str = "Yappers recovery words. Keep this file safe and ne
 const RECOVERY_FILE_NAME: &str = "yappers-recovery-words.txt";
 /// The name an account backup export suggests, and the extension it carries.
 const ACCOUNT_BACKUP_FILE_NAME: &str = "yappers-account-backup.yabk";
+#[cfg(not(target_os = "android"))]
 const ACCOUNT_BACKUP_EXTENSION: &str = "yabk";
 /// The extensions an account backup import offers: the current one, and the one builds named
 /// Hub wrote, whose files must stay importable.
+#[cfg(not(target_os = "android"))]
 const ACCOUNT_BACKUP_IMPORT_EXTENSIONS: [&str; 2] = [ACCOUNT_BACKUP_EXTENSION, "hubabk"];
 /// The file type the backup dialogs name.
+#[cfg(not(target_os = "android"))]
 const ACCOUNT_BACKUP_FILTER_NAME: &str = "Yappers account backup";
 
 /// Why a file was not saved.
+// `Busy` and `DiagnosticsTooLarge` come only from the desktop's dialog and logs paths.
+#[cfg_attr(target_os = "android", allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum SaveFileError {
     #[error("the save dialog is not available")]
@@ -101,11 +116,14 @@ impl SavedFile {
 
 // -- One dialog at a time --
 
+#[cfg(not(target_os = "android"))]
 static DIALOG_OPEN: AtomicBool = AtomicBool::new(false);
 
 /// Held from the dialog's opening to the file's last byte.
+#[cfg(not(target_os = "android"))]
 struct DialogGuard;
 
+#[cfg(not(target_os = "android"))]
 impl DialogGuard {
     fn take() -> Result<Self, SaveFileError> {
         DIALOG_OPEN
@@ -115,6 +133,7 @@ impl DialogGuard {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 impl Drop for DialogGuard {
     fn drop(&mut self) {
         DIALOG_OPEN.store(false, Ordering::Release);
@@ -124,6 +143,7 @@ impl Drop for DialogGuard {
 // -- Time --
 
 /// A UTC calendar time; the startup screen's fresh start names the moved data folder with it.
+#[cfg(not(target_os = "android"))]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Utc {
     year: i64,
@@ -134,6 +154,7 @@ pub(crate) struct Utc {
     second: u64,
 }
 
+#[cfg(not(target_os = "android"))]
 impl Utc {
     /// The time of a Unix time in seconds.
     pub(crate) fn of(seconds: u64) -> Self {
@@ -186,11 +207,13 @@ fn unix_seconds() -> u64 {
 
 // -- What is written --
 
+#[cfg(not(target_os = "android"))]
 fn logs_file_name(seconds: u64) -> String {
     format!("yappers-logs-{}.txt", Utc::of(seconds).file_stamp())
 }
 
 /// The report `save_logs` was given is the webview's, so it is bounded before it is used.
+#[cfg(not(target_os = "android"))]
 fn check_diagnostics(diagnostics: &str) -> Result<(), SaveFileError> {
     if diagnostics.len() > MAX_DIAGNOSTICS_BYTES {
         return Err(SaveFileError::DiagnosticsTooLarge);
@@ -201,6 +224,7 @@ fn check_diagnostics(diagnostics: &str) -> Result<(), SaveFileError> {
 /// The logs file: the diagnostics report first, then the recent log, all of it through
 /// [`redact_secrets`] (the report is made of fields that carry no secret and the log of lines that
 /// carry none either; the pass catches a slip of either).
+#[cfg(not(target_os = "android"))]
 fn compose_logs_file(diagnostics: &str, logs: &str, saved_at: u64) -> String {
     let mut file = String::with_capacity(diagnostics.len() + logs.len() + 512);
     file.push_str(diagnostics.trim_end());
@@ -316,6 +340,7 @@ fn write_private_file_with(
 
 /// Opens the native save dialog on `file_name`; the path the user picked, or `None` when they
 /// cancelled.
+#[cfg(not(target_os = "android"))]
 async fn pick_destination(
     app: AppHandle,
     file_name: String,
@@ -344,6 +369,7 @@ async fn pick_destination(
 
 /// Saves the diagnostics report (`diagnostics`, plain text made in the webview from typed fields)
 /// and the recent log, secrets cut out, to a file the user picks.
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 pub async fn save_logs(
     diagnostics: String,
@@ -354,6 +380,7 @@ pub async fn save_logs(
         .map_err(Into::into)
 }
 
+#[cfg(not(target_os = "android"))]
 async fn save_logs_to_picked_file(
     diagnostics: String,
     app: AppHandle,
@@ -375,6 +402,7 @@ async fn save_logs_to_picked_file(
 
 /// Saves the recovery `words` under `header` (the localized warning) to a file the user picks. The
 /// phrase is checked before the dialog opens, and never leaves this process except in that file.
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 pub async fn save_recovery_words(
     words: String,
@@ -386,6 +414,7 @@ pub async fn save_recovery_words(
         .map_err(Into::into)
 }
 
+#[cfg(not(target_os = "android"))]
 async fn save_words_to_picked_file(
     words: Zeroizing<String>,
     header: String,
@@ -409,8 +438,13 @@ async fn save_words_to_picked_file(
 #[path = "save_file_commands_tests.rs"]
 mod tests;
 
+#[cfg(target_os = "android")]
+#[path = "save_file_commands_android.rs"]
+pub mod android;
+
 /// Only the native dialog supplies a destination. Webview sends bounded typed
 /// preferences, never plaintext account carry, root material or a filesystem path.
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 pub async fn export_account_backup(
     input: crate::state::account_state_export::AccountExportInput,
@@ -465,6 +499,7 @@ pub struct SavedAccountBackup {
 
 /// Imports a backup file the native dialog picks (see `state/account_state_import.rs`). The
 /// webview sends no path; only bounded counts and its own preference documents come back.
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 pub async fn import_account_backup(
     account_id: String,
@@ -518,6 +553,7 @@ pub async fn import_account_backup(
 
 /// During a restore: picks a file, retaining the newest verified copy by default. An older
 /// choice returns a bounded confirmation token; no backup bytes or paths enter the webview.
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 pub async fn stage_restore_account_backup(
     app: AppHandle,
