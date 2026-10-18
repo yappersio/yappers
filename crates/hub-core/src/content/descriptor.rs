@@ -1,7 +1,8 @@
 use crate::codec::canonical_body;
+use crate::wire::closed_u16_registry;
 use std::fmt;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
@@ -28,43 +29,12 @@ pub type ContentKeySlots = BoundedVec<ContentKeySlot, CONTENT_KEY_SLOTS>;
 pub type EncryptedMetadataBytes = BoundedBytes<CONTENT_METADATA_CIPHERTEXT_BYTES>;
 pub type ContentFileName = BoundedString<CONTENT_FILE_NAME_BYTES>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ContentKind(u16);
-
-impl ContentKind {
-    pub const FILE: Self = Self(1);
-
-    #[must_use]
-    pub const fn code(self) -> u16 {
-        self.0
+closed_u16_registry!(
+    ContentKind {
+        FILE = 1,
     }
-
-    fn from_code(code: u16) -> Result<Self, ContentShapeError> {
-        match code {
-            1 => Ok(Self::FILE),
-            _ => Err(ContentShapeError::UnsupportedContentKind),
-        }
-    }
-}
-
-impl Serialize for ContentKind {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_u16(self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for ContentKind {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let code = u16::deserialize(deserializer)?;
-        Self::from_code(code).map_err(de::Error::custom)
-    }
-}
+    error: ContentShapeError = |_| ContentShapeError::UnsupportedContentKind
+);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContentDescriptorBinding {

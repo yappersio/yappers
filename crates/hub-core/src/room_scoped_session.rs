@@ -66,6 +66,7 @@
 //! answer. A decoded answer proves only that it carries at most a friend
 //! invite's worth of bytes.
 
+use crate::wire::closed_u16_registry;
 use std::fmt;
 
 use serde::{
@@ -319,78 +320,29 @@ impl RoomScopedObjectPush {
     }
 }
 
-/// Handshake role; each side binds its own signature domain.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct RoomScopedSessionRole(u16);
-
-impl RoomScopedSessionRole {
-    pub const INITIATOR: Self = Self(1);
-    pub const RESPONDER: Self = Self(2);
-
-    #[must_use]
-    pub const fn code(self) -> u16 {
-        self.0
+closed_u16_registry!(
+    /// Handshake role; each side binds its own signature domain.
+    RoomScopedSessionRole {
+        INITIATOR = 1,
+        RESPONDER = 2,
     }
+    error: RoomScopedSessionShapeError = |_| RoomScopedSessionShapeError::UnknownRole
+);
 
-    pub const fn from_code(code: u16) -> Result<Self, RoomScopedSessionShapeError> {
-        match code {
-            1 => Ok(Self::INITIATOR),
-            2 => Ok(Self::RESPONDER),
-            _ => Err(RoomScopedSessionShapeError::UnknownRole),
-        }
+closed_u16_registry!(
+    /// Closed session-close registry. `6` is reserved and unassigned; `BUSY`
+    /// stays numerically aligned with `RoomScopedSupportFetchRefusal::BUSY`
+    /// (owner decisions items 7 and 12).
+    RoomScopedCloseCode {
+        DONE = 1,
+        UNAUTHORIZED = 2,
+        LIMIT = 3,
+        PROTOCOL = 4,
+        VERSION = 5,
+        BUSY = 7,
     }
-}
-
-impl Serialize for RoomScopedSessionRole {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_u16(self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for RoomScopedSessionRole {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Self::from_code(u16::deserialize(deserializer)?).map_err(de::Error::custom)
-    }
-}
-
-/// Closed session-close registry. `6` is reserved and unassigned; `BUSY`
-/// stays numerically aligned with `RoomScopedSupportFetchRefusal::BUSY`
-/// (owner decisions items 7 and 12).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct RoomScopedCloseCode(u16);
-
-impl RoomScopedCloseCode {
-    pub const DONE: Self = Self(1);
-    pub const UNAUTHORIZED: Self = Self(2);
-    pub const LIMIT: Self = Self(3);
-    pub const PROTOCOL: Self = Self(4);
-    pub const VERSION: Self = Self(5);
-    pub const BUSY: Self = Self(7);
-
-    #[must_use]
-    pub const fn code(self) -> u16 {
-        self.0
-    }
-
-    pub const fn from_code(code: u16) -> Result<Self, RoomScopedSessionShapeError> {
-        match code {
-            1 | 2 | 3 | 4 | 5 | 7 => Ok(Self(code)),
-            _ => Err(RoomScopedSessionShapeError::UnknownCloseCode),
-        }
-    }
-}
-
-impl Serialize for RoomScopedCloseCode {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_u16(self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for RoomScopedCloseCode {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Self::from_code(u16::deserialize(deserializer)?).map_err(de::Error::custom)
-    }
-}
+    error: RoomScopedSessionShapeError = |_| RoomScopedSessionShapeError::UnknownCloseCode
+);
 
 /// Lower/upper bound for `Close`'s `retry_after_ms` when `code == BUSY`
 /// (ADR 0055 owner decision item 12 / gap G14).
@@ -812,63 +764,39 @@ fn validate_typing_signal(
     Ok(())
 }
 
-/// ADR 0055 plan slice S23c1, owner decision 21: closed refusal registry for
-/// `RoomScopedFrameKind::AttachmentPermitResponse`. Each value names exactly
-/// one failed grant condition -- see `hub_app::scoped_room`'s own provider
-/// grant path for exactly how each is decided; this carrier only shapes and
-/// bounds the wire value, never the decision itself.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct RoomScopedAttachmentPermitRefusal(u16);
-
-impl RoomScopedAttachmentPermitRefusal {
-    /// The named origin does not resolve, on this device's own locally
-    /// admitted state, to an admitted `ATTACHMENT` publication at all --
-    /// unknown, not yet synced, or admitted as some other kind of channel
-    /// object or control action.
-    pub const NOT_AN_ATTACHMENT: Self = Self(1);
-    /// The origin resolves to an admitted `ATTACHMENT` publication, but its
-    /// writer scope is not among the requesting peer's currently visible
-    /// scopes (owner decision 21: "the same visibility the sync session
-    /// already computes for the attachment's writer scope").
-    pub const SCOPE_NOT_VISIBLE: Self = Self(2);
-    /// The origin is valid and visible, but this device holds no local
-    /// ciphertext custody (`PhysicalBlobOwnerKind::ScopedAttachment`) for
-    /// its content id, or its one-use permit book is full for now: either
-    /// way it cannot serve the ciphertext, and the requester tries another
-    /// holder.
-    pub const NOT_CUSTODIED: Self = Self(3);
-    /// This device found no currently admitted, non-deleted message in the
-    /// origin's own channel that still references it -- either every such
-    /// reference has actually been deleted, or this device cannot currently
-    /// decrypt enough of the channel to confirm one either way; both read
-    /// the same refusal here, since a grantor that cannot prove liveness
-    /// must refuse exactly as if it had proven absence.
-    pub const NOT_LIVE: Self = Self(4);
-
-    #[must_use]
-    pub const fn code(self) -> u16 {
-        self.0
+closed_u16_registry!(
+    /// ADR 0055 plan slice S23c1, owner decision 21: closed refusal registry for
+    /// `RoomScopedFrameKind::AttachmentPermitResponse`. Each value names exactly
+    /// one failed grant condition -- see `hub_app::scoped_room`'s own provider
+    /// grant path for exactly how each is decided; this carrier only shapes and
+    /// bounds the wire value, never the decision itself.
+    RoomScopedAttachmentPermitRefusal {
+        /// The named origin does not resolve, on this device's own locally
+        /// admitted state, to an admitted `ATTACHMENT` publication at all --
+        /// unknown, not yet synced, or admitted as some other kind of channel
+        /// object or control action.
+        NOT_AN_ATTACHMENT = 1,
+        /// The origin resolves to an admitted `ATTACHMENT` publication, but its
+        /// writer scope is not among the requesting peer's currently visible
+        /// scopes (owner decision 21: "the same visibility the sync session
+        /// already computes for the attachment's writer scope").
+        SCOPE_NOT_VISIBLE = 2,
+        /// The origin is valid and visible, but this device holds no local
+        /// ciphertext custody (`PhysicalBlobOwnerKind::ScopedAttachment`) for
+        /// its content id, or its one-use permit book is full for now: either
+        /// way it cannot serve the ciphertext, and the requester tries another
+        /// holder.
+        NOT_CUSTODIED = 3,
+        /// This device found no currently admitted, non-deleted message in the
+        /// origin's own channel that still references it -- either every such
+        /// reference has actually been deleted, or this device cannot currently
+        /// decrypt enough of the channel to confirm one either way; both read
+        /// the same refusal here, since a grantor that cannot prove liveness
+        /// must refuse exactly as if it had proven absence.
+        NOT_LIVE = 4,
     }
-
-    pub const fn from_code(code: u16) -> Result<Self, RoomScopedSessionShapeError> {
-        match code {
-            1..=4 => Ok(Self(code)),
-            _ => Err(RoomScopedSessionShapeError::UnknownAttachmentPermitRefusal),
-        }
-    }
-}
-
-impl Serialize for RoomScopedAttachmentPermitRefusal {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_u16(self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for RoomScopedAttachmentPermitRefusal {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Self::from_code(u16::deserialize(deserializer)?).map_err(de::Error::custom)
-    }
-}
+    error: RoomScopedSessionShapeError = |_| RoomScopedSessionShapeError::UnknownAttachmentPermitRefusal
+);
 
 /// ADR 0055 plan slice S23c1: what a grant hands the requester -- exactly
 /// enough to issue the Blob GET itself (owner decision 21: "carrying what
@@ -972,53 +900,29 @@ impl<'de> Deserialize<'de> for RoomScopedAttachmentPermitResult {
     }
 }
 
-/// ADR 0055 plan slice S25b2, owner decision 23: closed refusal registry for
-/// `RoomScopedFrameKind::JoinLinkResponse`. Each value names exactly one
-/// reason a link device declined a `JoinLinkRequest` -- see
-/// `hub_app::scoped_room`'s own join-link issuer path for exactly how each is
-/// decided; this carrier only shapes and bounds the wire value.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct RoomScopedJoinLinkRefusal(u16);
-
-impl RoomScopedJoinLinkRefusal {
-    /// The Space's current join policy is `INVITE_ONLY`: it accepts neither
-    /// stored requests nor immediate approval.
-    pub const POLICY_CLOSED: Self = Self(1);
-    /// The policy is `OPEN`, so this request was approved at once, but the
-    /// local account answering it does not hold the invite permission needed
-    /// to author the resulting targeted invite.
-    pub const NOT_PERMITTED: Self = Self(2);
-    /// The device's local pending-request book (or its per-room slice) is
-    /// already at its bound.
-    pub const REQUEST_BOOK_FULL: Self = Self(3);
-    /// The requesting account already holds Space membership; it has no
-    /// reason to request one.
-    pub const ALREADY_MEMBER: Self = Self(4);
-
-    #[must_use]
-    pub const fn code(self) -> u16 {
-        self.0
+closed_u16_registry!(
+    /// ADR 0055 plan slice S25b2, owner decision 23: closed refusal registry for
+    /// `RoomScopedFrameKind::JoinLinkResponse`. Each value names exactly one
+    /// reason a link device declined a `JoinLinkRequest` -- see
+    /// `hub_app::scoped_room`'s own join-link issuer path for exactly how each is
+    /// decided; this carrier only shapes and bounds the wire value.
+    RoomScopedJoinLinkRefusal {
+        /// The Space's current join policy is `INVITE_ONLY`: it accepts neither
+        /// stored requests nor immediate approval.
+        POLICY_CLOSED = 1,
+        /// The policy is `OPEN`, so this request was approved at once, but the
+        /// local account answering it does not hold the invite permission needed
+        /// to author the resulting targeted invite.
+        NOT_PERMITTED = 2,
+        /// The device's local pending-request book (or its per-room slice) is
+        /// already at its bound.
+        REQUEST_BOOK_FULL = 3,
+        /// The requesting account already holds Space membership; it has no
+        /// reason to request one.
+        ALREADY_MEMBER = 4,
     }
-
-    pub const fn from_code(code: u16) -> Result<Self, RoomScopedSessionShapeError> {
-        match code {
-            1..=4 => Ok(Self(code)),
-            _ => Err(RoomScopedSessionShapeError::UnknownJoinLinkRefusal),
-        }
-    }
-}
-
-impl Serialize for RoomScopedJoinLinkRefusal {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_u16(self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for RoomScopedJoinLinkRefusal {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Self::from_code(u16::deserialize(deserializer)?).map_err(de::Error::custom)
-    }
-}
+    error: RoomScopedSessionShapeError = |_| RoomScopedSessionShapeError::UnknownJoinLinkRefusal
+);
 
 /// A `JoinLinkResponse`'s closed answer (ADR 0055 plan slice S25b2, owner
 /// decision 23): the requester is handed a targeted invite to redeem in this
@@ -1368,45 +1272,21 @@ pub fn derive_room_scoped_heads_digest<'a>(
     RoomScopedHeadsDigest(*hasher.finalize().as_bytes())
 }
 
-/// ADR 0055 plan slice S46g: which part of a topic a
-/// [`RoomScopedFrameKind::TopicPull`] asks for. `AUTHORITY` is the topic's
-/// governance scope -- the Space's, or a channel's authority scope -- and
-/// `LANES` a channel's writer lanes; `ALL` is the authority part and then
-/// the lanes. `OBJECTS` asks for the channel objects of the publications its
-/// tips name, which the requester holds without them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct RoomScopedTopicPullPart(u16);
-
-impl RoomScopedTopicPullPart {
-    pub const AUTHORITY: Self = Self(1);
-    pub const LANES: Self = Self(2);
-    pub const OBJECTS: Self = Self(3);
-    pub const ALL: Self = Self(4);
-
-    #[must_use]
-    pub const fn code(self) -> u16 {
-        self.0
+closed_u16_registry!(
+    /// ADR 0055 plan slice S46g: which part of a topic a
+    /// [`RoomScopedFrameKind::TopicPull`] asks for. `AUTHORITY` is the topic's
+    /// governance scope -- the Space's, or a channel's authority scope -- and
+    /// `LANES` a channel's writer lanes; `ALL` is the authority part and then
+    /// the lanes. `OBJECTS` asks for the channel objects of the publications its
+    /// tips name, which the requester holds without them.
+    RoomScopedTopicPullPart {
+        AUTHORITY = 1,
+        LANES = 2,
+        OBJECTS = 3,
+        ALL = 4,
     }
-
-    pub const fn from_code(code: u16) -> Result<Self, RoomScopedSessionShapeError> {
-        match code {
-            1..=4 => Ok(Self(code)),
-            _ => Err(RoomScopedSessionShapeError::UnknownTopicPullPart),
-        }
-    }
-}
-
-impl Serialize for RoomScopedTopicPullPart {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_u16(self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for RoomScopedTopicPullPart {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Self::from_code(u16::deserialize(deserializer)?).map_err(de::Error::custom)
-    }
-}
+    error: RoomScopedSessionShapeError = |_| RoomScopedSessionShapeError::UnknownTopicPullPart
+);
 
 /// ADR 0055 plan slice S46g: one position of one author chain a
 /// [`RoomScopedTopicPull`] names -- the chain (its scope's id, the author's

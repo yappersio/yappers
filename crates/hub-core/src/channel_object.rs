@@ -2,6 +2,7 @@
 //! No publication, reference, key-possession or authority proof is established here.
 
 use crate::codec::canonical_body;
+use crate::wire::closed_u16_registry;
 use crate::{
     codec::{CanonicalWireError, encode_canonical_body},
     content::{CONTENT_AEAD_TAG_BYTES, CONTENT_CONTAINER_PREFIX_BYTES, ContentDescriptorBinding},
@@ -17,7 +18,7 @@ use crate::{
     room_scope::{RoomScopeIdBody, RoomScopeKind},
     wire::WireVersion,
 };
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use serde::{Deserialize, Serialize};
 
 /// Account-owned logical message identity: sibling devices may author revisions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,35 +42,17 @@ impl RoomScopedMessageIdBody {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ChannelObjectKind(u16);
-impl ChannelObjectKind {
-    pub const CHANNEL_METADATA: Self = Self(1);
-    pub const MESSAGE_REVISION: Self = Self(2);
-    pub const ATTACHMENT: Self = Self(3);
-    /// ADR 0055 plan slice S42a: one reaction's encrypted emoji and present
-    /// flag, in its reactor's own writer lane like an attachment.
-    pub const REACTION: Self = Self(4);
-    pub const fn code(self) -> u16 {
-        self.0
+closed_u16_registry!(
+    ChannelObjectKind {
+        CHANNEL_METADATA = 1,
+        MESSAGE_REVISION = 2,
+        ATTACHMENT = 3,
+        /// ADR 0055 plan slice S42a: one reaction's encrypted emoji and present
+        /// flag, in its reactor's own writer lane like an attachment.
+        REACTION = 4,
     }
-    pub const fn from_code(code: u16) -> Result<Self, ChannelObjectShapeError> {
-        match code {
-            1..=4 => Ok(Self(code)),
-            _ => Err(ChannelObjectShapeError::UnknownKind),
-        }
-    }
-}
-impl Serialize for ChannelObjectKind {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_u16(self.0)
-    }
-}
-impl<'de> Deserialize<'de> for ChannelObjectKind {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Self::from_code(u16::deserialize(deserializer)?).map_err(de::Error::custom)
-    }
-}
+    error: ChannelObjectShapeError = |_| ChannelObjectShapeError::UnknownKind
+);
 
 /// Entirely available before encryption: no ciphertext or publication hash.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

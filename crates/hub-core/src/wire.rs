@@ -608,7 +608,7 @@ pub struct UnknownWireCode {
 }
 
 impl UnknownWireCode {
-    const fn new(registry: &'static str, code: u16) -> Self {
+    pub(crate) const fn new(registry: &'static str, code: u16) -> Self {
         Self { registry, code }
     }
 
@@ -635,22 +635,27 @@ pub(crate) const fn reserved_contains(reserved: &[u16], code: u16) -> bool {
     false
 }
 
-/// A registry's `reserved [..]` list holds its retired codes: they never decode, and no constant
-/// may take one again (checked when the crate compiles).
+/// Declares a closed `u16` registry: a newtype with one constant per code, `code`, `from_code`
+/// and a Serde encoding as the bare `u16` that refuses every code it does not hold.
+///
+/// A `reserved [..]` list holds retired codes: they never decode, and no constant may take one
+/// again (checked when the crate compiles). `error: Type = |code| value` makes `from_code` fail
+/// with `value` instead of [`UnknownWireCode`].
 macro_rules! closed_u16_registry {
     (
         $(#[$meta:meta])*
         $name:ident {
-            $($constant:ident = $code:literal),+ $(,)?
+            $($(#[$constant_meta:meta])* $constant:ident = $code:literal),+ $(,)?
         }
         $(reserved [$($reserved:literal),+ $(,)?])?
+        $(error: $error_type:ty = |$error_code:pat_param| $error:expr)?
     ) => {
         $(#[$meta])*
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub struct $name(u16);
 
         impl $name {
-            $(pub const $constant: Self = Self($code);)+
+            $($(#[$constant_meta])* pub const $constant: Self = Self($code);)+
 
             /// Retired codes: refused like any code this registry does not hold, and never
             /// reused.
@@ -661,51 +666,69 @@ macro_rules! closed_u16_registry {
                 self.0
             }
 
-            pub const fn from_code(code: u16) -> Result<Self, UnknownWireCode> {
+            pub const fn from_code(
+                code: u16,
+            ) -> Result<Self, $crate::wire::registry_error_type!($($error_type)?)> {
                 match code {
                     $($code => Ok(Self::$constant),)+
-                    _ => Err(UnknownWireCode::new(stringify!($name), code)),
+                    _ => Err($crate::wire::registry_error!($name, code $(, $error_code => $error)?)),
                 }
             }
 
             /// Whether `code` is a retired code of this registry.
             #[must_use]
             pub const fn is_reserved(code: u16) -> bool {
-                reserved_contains(Self::RESERVED, code)
+                $crate::wire::reserved_contains(Self::RESERVED, code)
             }
         }
 
         const _: () = {
             let mut index = 0;
             while index < $name::RESERVED.len() {
-                assert!(
-                    $name::from_code($name::RESERVED[index]).is_err(),
-                    "a reserved code is reused"
-                );
+                let code = $name::RESERVED[index];
+                assert!($(code != $code &&)+ true, "a reserved code is reused");
                 index += 1;
             }
         };
 
-        impl Serialize for $name {
-            fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-            where
-                S: Serializer,
-            {
+        impl ::serde::Serialize for $name {
+            fn serialize<S: ::serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
                 serializer.serialize_u16(self.0)
             }
         }
 
-        impl<'de> Deserialize<'de> for $name {
-            fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-            where
-                D: Deserializer<'de>,
-            {
-                let code = u16::deserialize(deserializer)?;
-                Self::from_code(code).map_err(de::Error::custom)
+        impl<'de> ::serde::Deserialize<'de> for $name {
+            fn deserialize<D: ::serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let code = <u16 as ::serde::Deserialize>::deserialize(deserializer)?;
+                Self::from_code(code).map_err(::serde::de::Error::custom)
             }
         }
     };
 }
+pub(crate) use closed_u16_registry;
+
+/// The error type of a [`closed_u16_registry!`]'s `from_code`.
+macro_rules! registry_error_type {
+    () => {
+        $crate::wire::UnknownWireCode
+    };
+    ($error_type:ty) => {
+        $error_type
+    };
+}
+pub(crate) use registry_error_type;
+
+/// The error a [`closed_u16_registry!`]'s `from_code` returns for `code`.
+macro_rules! registry_error {
+    ($name:ident, $code:ident) => {
+        $crate::wire::UnknownWireCode::new(stringify!($name), $code)
+    };
+    ($name:ident, $code:ident, $error_code:pat_param => $error:expr) => {{
+        let $error_code = $code;
+        $error
+    }};
+}
+pub(crate) use registry_error;
 
 closed_u16_registry!(
     /// Backup-buddy request registry (P-ACCOUNT-BACKUP).

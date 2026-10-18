@@ -1,7 +1,8 @@
 //! Canonical authenticated live-audio session handshake bodies.
 
 use crate::codec::canonical_body;
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use crate::wire::closed_u16_registry;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     audio::{AudioParticipant, AudioSessionContext},
@@ -23,55 +24,24 @@ use crate::{
 
 pub const AUDIO_SESSION_EXPORTER_LABEL: &[u8] = b"EXPORTER-hub-live-audio-v1";
 
-macro_rules! closed_u16_registry {
-    ($name:ident, $error:ident, {$($constant:ident = $code:literal),+ $(,)?}) => {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        pub struct $name(u16);
+closed_u16_registry!(
+    AudioSessionRole {
+        INITIATOR = 1,
+        RESPONDER = 2,
+    }
+    error: AudioSessionShapeError = |_| AudioSessionShapeError::UnknownRole
+);
 
-        impl $name {
-            $(pub const $constant: Self = Self($code);)+
-
-            #[must_use]
-            pub const fn code(self) -> u16 { self.0 }
-
-            pub const fn from_code(code: u16) -> Result<Self, AudioSessionShapeError> {
-                match code {
-                    $($code => Ok(Self::$constant),)+
-                    _ => Err(AudioSessionShapeError::$error),
-                }
-            }
-        }
-
-        impl Serialize for $name {
-            fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-            where S: Serializer,
-            {
-                serializer.serialize_u16(self.code())
-            }
-        }
-
-        impl<'de> Deserialize<'de> for $name {
-            fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-            where D: Deserializer<'de>,
-            {
-                Self::from_code(u16::deserialize(deserializer)?).map_err(de::Error::custom)
-            }
-        }
-    };
-}
-
-closed_u16_registry!(AudioSessionRole, UnknownRole, {
-    INITIATOR = 1,
-    RESPONDER = 2,
-});
-
-closed_u16_registry!(AudioSessionDenyReason, UnknownDenyReason, {
-    UNAUTHORIZED = 1,
-    EXPIRED = 2,
-    BUSY = 3,
-    RESOURCE_LIMIT = 4,
-    PROTOCOL = 5,
-});
+closed_u16_registry!(
+    AudioSessionDenyReason {
+        UNAUTHORIZED = 1,
+        EXPIRED = 2,
+        BUSY = 3,
+        RESOURCE_LIMIT = 4,
+        PROTOCOL = 5,
+    }
+    error: AudioSessionShapeError = |_| AudioSessionShapeError::UnknownDenyReason
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioSessionParticipantBinding {

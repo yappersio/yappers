@@ -1,6 +1,7 @@
 //! Canonical persisted relationship event-set and lane-reduction records.
 
 use crate::codec::canonical_body;
+use crate::wire::closed_u16_registry;
 use std::cmp::Ordering;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
@@ -91,46 +92,14 @@ pub struct RelationshipLaneEventSetHashBody {
     pub entries: RelationshipLaneEventSetEntries,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct RelationshipLaneReductionOutcome(u16);
-
-impl RelationshipLaneReductionOutcome {
-    pub const LINEAR: Self = Self(1);
-    pub const FORKED: Self = Self(2);
-    pub const GAPPED: Self = Self(3);
-
-    #[must_use]
-    pub const fn code(self) -> u16 {
-        self.0
+closed_u16_registry!(
+    RelationshipLaneReductionOutcome {
+        LINEAR = 1,
+        FORKED = 2,
+        GAPPED = 3,
     }
-
-    pub const fn from_code(code: u16) -> Result<Self, UnknownRelationshipLaneReductionOutcome> {
-        match code {
-            1 => Ok(Self::LINEAR),
-            2 => Ok(Self::FORKED),
-            3 => Ok(Self::GAPPED),
-            _ => Err(UnknownRelationshipLaneReductionOutcome { code }),
-        }
-    }
-}
-
-impl Serialize for RelationshipLaneReductionOutcome {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_u16(self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for RelationshipLaneReductionOutcome {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        Self::from_code(u16::deserialize(deserializer)?).map_err(de::Error::custom)
-    }
-}
+    error: UnknownRelationshipLaneReductionOutcome = |code| UnknownRelationshipLaneReductionOutcome { code }
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("unknown RelationshipLaneReductionOutcome code: {code}")]

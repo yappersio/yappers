@@ -11,6 +11,7 @@ pub use crate::room_permission_controls::{
     RoomChannelPermissionOverrideSetAction, RoomPermissionOverrideTarget,
     RoomSpaceEveryonePermissionsSetAction,
 };
+use crate::wire::closed_u16_registry;
 use std::fmt;
 
 use serde::{
@@ -680,32 +681,14 @@ impl RoomTargetInviteCancellationAction {
     }
 }
 
-/// Immutable product category, required in the signed identity preimage.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SpaceKind(u16);
-impl SpaceKind {
-    pub const SPACE: Self = Self(1);
-    pub const GROUP: Self = Self(2);
-    pub const fn code(self) -> u16 {
-        self.0
+closed_u16_registry!(
+    /// Immutable product category, required in the signed identity preimage.
+    SpaceKind {
+        SPACE = 1,
+        GROUP = 2,
     }
-    pub const fn from_code(code: u16) -> Result<Self, RoomScopedControlShapeError> {
-        match code {
-            1 | 2 => Ok(Self(code)),
-            _ => Err(RoomScopedControlShapeError::UnknownKind(code)),
-        }
-    }
-}
-impl Serialize for SpaceKind {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_u16(self.0)
-    }
-}
-impl<'de> Deserialize<'de> for SpaceKind {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Self::from_code(u16::deserialize(deserializer)?).map_err(de::Error::custom)
-    }
-}
+    error: RoomScopedControlShapeError = |code| RoomScopedControlShapeError::UnknownKind(code)
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GroupChannelSeeds {
