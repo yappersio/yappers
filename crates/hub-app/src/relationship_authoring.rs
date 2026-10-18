@@ -276,6 +276,8 @@ impl<'app> FriendRequestAuthoring<'app> {
         let authority = self
             .app
             .prepare_packet_authority(&delivery.envelope, device)?;
+        // A restored device asking a friend: a friend holding its backup may look soon.
+        self.app.poke_restore_backup_search();
         Ok(AuthoredFriendRequest {
             request: FriendRequestBody {
                 version: WireVersion::new(),

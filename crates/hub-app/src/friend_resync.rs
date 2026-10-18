@@ -155,6 +155,9 @@ fn answer_peer(
         tracing::debug!("friend re-sync: no unanswered request of an accepted friend");
         return Ok(());
     };
+    // An accepted friend asking again most likely restored from its words: if this device
+    // holds its backup, look its restore locator up now, past the usual wait.
+    app.signal_friend_recovery_probe_now(local, peer);
     // Only a request signed by a device the friend's current manifest names; else the
     // manifest is refreshed by the existing path and the request checked when it lands.
     let author = &requested.unsigned.id_body;
