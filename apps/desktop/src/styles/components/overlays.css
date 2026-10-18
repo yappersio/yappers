@@ -365,6 +365,12 @@
   display: none;
 }
 
+/* #28: without a leading icon the value starts where a text field's text does: the empty first
+   column would otherwise keep its gap and push the value 8 px further in. */
+.hub-scope-select.hub-part-trigger:has(> .hub-part-value-icon:empty) > .hub-part-value {
+  grid-column: 1 / 3;
+}
+
 .hub-scope-select.hub-part-trigger[data-stale] .hub-part-value-icon {
   color: var(--hub-warning);
 }

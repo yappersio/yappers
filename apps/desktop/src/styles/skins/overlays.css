@@ -125,6 +125,12 @@
  * hazard edge on warning toasts.
  */
 .hub-exp-relay {
+  /* #28: a select reads like Relay's text field: its body type, not the condensed nav face. */
+  .hub-scope-select.hub-part-trigger {
+    border-radius: 0;
+    font: var(--hub-type-body);
+  }
+
   --hub-row-bar: 3px;
   --hub-tooltip-edge: 0 0 0 var(--hub-line-width) var(--hub-line-default);
 
