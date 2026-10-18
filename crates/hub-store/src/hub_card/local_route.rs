@@ -1557,12 +1557,6 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), crate::StoreError> 
     Ok(())
 }
 
-pub(crate) fn recover_stale_transport_routes(
-    _database: &redb::Database,
-) -> Result<usize, crate::StoreError> {
-    Ok(0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

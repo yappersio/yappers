@@ -1,18 +1,17 @@
-use std::collections::BTreeSet;
-
-use redb::{ReadableDatabase, ReadableTableMetadata, TableHandle};
+use redb::{ReadableDatabase, ReadableTableMetadata};
 
 use crate::{StoreError, StoreResult, repository_usage, schema};
 
-/// The v1 baseline. A fresh (empty) store creates every table of [`schema::TABLE_NAMES`] and
-/// stamps this version. An existing store opens only with exactly that table set and exactly
-/// this version; any other store is refused (`TableSetMismatch`, `MissingSchema`,
-/// `UnsupportedSchema`) without touching the file. No pre-release build ever wrote 127, so a
-/// store of any earlier build is refused, never read by code that no longer decodes its rows.
+/// The v1 baseline. A fresh (empty) store creates every table `open_current_tables` names and
+/// stamps this version. An existing store opens only at exactly this version; any other store is
+/// refused (`MissingSchema`, `UnsupportedSchema`) without touching the file. The version changes
+/// only when a row format breaks. A table missing from an existing store is created empty, and a
+/// table this build does not know is left alone: a dropped table never refuses a store, and an
+/// older build never wipes a newer build's table.
 pub const CURRENT_SCHEMA_VERSION: u64 = 127;
 
 pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
-    let fresh = require_current_table_set(database)?;
+    let fresh = is_empty(database)?;
     if !fresh {
         let found = read_version(database)?;
         if found != CURRENT_SCHEMA_VERSION {
@@ -278,28 +277,8 @@ fn initialize_repository_usage(write: &redb::WriteTransaction, fresh: bool) -> S
     Ok(())
 }
 
-fn require_current_table_set(database: &redb::Database) -> StoreResult<bool> {
-    let read = database.begin_read()?;
-    let found = read
-        .list_tables()?
-        .map(|table| table.name().to_owned())
-        .collect::<BTreeSet<_>>();
-    if found.is_empty() {
-        return Ok(true);
-    }
-    let expected = schema::TABLE_NAMES
-        .into_iter()
-        .map(str::to_owned)
-        .collect::<BTreeSet<_>>();
-    // A table added after the baseline may be missing; `open_current_tables`
-    // creates it.
-    let added_only = expected
-        .difference(&found)
-        .all(|missing| schema::ADDED_TABLES.contains(&missing.as_str()));
-    if !found.is_subset(&expected) || !added_only {
-        return Err(StoreError::TableSetMismatch);
-    }
-    Ok(false)
+fn is_empty(database: &redb::Database) -> StoreResult<bool> {
+    Ok(database.begin_read()?.list_tables()?.next().is_none())
 }
 
 /// Rebuilds every row the inbox derives from its records: usage, replay usage, and the

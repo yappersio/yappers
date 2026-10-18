@@ -122,13 +122,21 @@ const fn degraded(table: &'static str, check: fn(&Store) -> Result<(), String>) 
 
 /// Run during the open, after the identity checks. None decodes history.
 const OPEN_CHECKS: &[StoreCheck] = &[
-    degraded("device_route_state", |store| {
-        crate::device_route::bootstrap_device_route_state(&store.database()).map_err(reason)
+    // A route row that does not decode is dropped and fetched again from its peer.
+    StoreCheck {
+        table: "device_route_state",
+        check: |store| {
+            crate::device_route::bootstrap_device_route_state(&store.database()).map_err(reason)
+        },
+        repair: Some(crate::device_route::repair_device_routes),
+    },
+    // Reported, never fatal: the rows are signed install evidence and are kept; every reader
+    // checks the row it uses.
+    degraded("pairing_bootstrap_state", |store| {
+        crate::pairing_bootstrap::state::audit(&store.database()).map_err(reason)
     }),
-    degraded("hub_card_local_routes", |store| {
-        crate::hub_card::local_route::recover_stale_transport_routes(&store.database())
-            .map(drop)
-            .map_err(reason)
+    degraded("pairing_bootstraps", |store| {
+        crate::pairing_bootstrap::audit_pairing_bootstraps(&store.database()).map_err(reason)
     }),
     // Bounded by the staging quota; holds a write transaction, so it never runs beside the app.
     degraded("room_support_staging", |store| {
@@ -282,12 +290,17 @@ const DEFERRED_AUDITS: &[StoreCheck] = &[
     degraded("mailbox_terminal", |store| {
         crate::mailbox_terminal::audit(&store.database()).map_err(reason)
     }),
-    degraded("hub_cards", |store| {
-        crate::hub_card::audit_hub_cards(&store.database()).map_err(reason)
-    }),
-    degraded("device_routes", |store| {
-        crate::device_route::audit_device_routes(&store.database()).map_err(reason)
-    }),
+    // A card that does not decode is dropped and its peer's next publication brings it back.
+    StoreCheck {
+        table: "hub_cards",
+        check: |store| crate::hub_card::audit_hub_cards(&store.database()).map_err(reason),
+        repair: Some(crate::hub_card::repair_hub_cards),
+    },
+    StoreCheck {
+        table: "device_routes",
+        check: |store| crate::device_route::audit_device_routes(&store.database()).map_err(reason),
+        repair: Some(crate::device_route::repair_device_routes),
+    },
     degraded("hub_card_local_routes", |store| {
         crate::hub_card::local_route::audit(&store.database()).map_err(reason)
     }),

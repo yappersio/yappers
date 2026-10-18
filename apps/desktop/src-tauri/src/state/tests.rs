@@ -348,27 +348,21 @@ async fn incompatible_schema_preserves_vault_files_and_never_opens_embedded_mail
     }
 }
 
-/// A store an earlier build of the same schema version wrote, without the tables this build
-/// added (MEDIUM-4's account-view contact record), is refused by its table set as a store another
-/// schema wrote is: the start offers to start fresh, and the vault files stay as they were.
+/// A store an earlier schema wrote is refused by its version: the start offers to start fresh,
+/// and the vault files stay as they were.
 #[tokio::test]
-async fn a_store_with_an_earlier_table_set_offers_a_fresh_start() {
+async fn a_store_of_an_earlier_schema_offers_a_fresh_start() {
     let directory = tempfile::tempdir().unwrap();
     let store = hub_store::Store::open(Some(directory.path())).unwrap();
     let database_path = store.database_path();
     drop(store);
     let database = redb::Database::open(database_path).unwrap();
     let write = database.begin_write().unwrap();
-    for name in [
-        "account_view_accepted_contacts",
-        "account_view_touched_pairs",
-    ] {
-        assert!(
-            write
-                .delete_table(redb::TableDefinition::<&[u8], &[u8]>::new(name))
-                .unwrap()
-        );
-    }
+    write
+        .open_table(redb::TableDefinition::<&str, u64>::new("meta"))
+        .unwrap()
+        .insert("schema_version", hub_store::CURRENT_SCHEMA_VERSION - 1)
+        .unwrap();
     write.commit().unwrap();
     drop(database);
     let vault = directory.path().join("vault");
@@ -384,10 +378,10 @@ async fn a_store_with_an_earlier_table_set_offers_a_fresh_start() {
     )
     .await
     .err()
-    .expect("an earlier table set must not create desktop state");
+    .expect("an earlier schema must not create desktop state");
     assert!(matches!(
         error,
-        DesktopOpenError::Store(StoreError::TableSetMismatch)
+        DesktopOpenError::Store(StoreError::UnsupportedSchema { .. })
     ));
     let failure = DesktopStartupFailure::from_open_error(&error);
     assert_eq!(failure, DesktopStartupFailure::SchemaResetRequired);
@@ -419,10 +413,6 @@ fn every_open_error_maps_to_a_startup_failure() {
                 found: 126,
                 supported: hub_store::CURRENT_SCHEMA_VERSION,
             }),
-            DesktopStartupFailure::SchemaResetRequired,
-        ),
-        (
-            DesktopOpenError::Store(StoreError::TableSetMismatch),
             DesktopStartupFailure::SchemaResetRequired,
         ),
         (

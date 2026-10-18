@@ -125,8 +125,6 @@ impl Store {
         crate::account_restore::recover_pending(&store)?;
         crate::identity_init::marker::audit(&store)?;
         crate::account_backup::reconcile(&store)?;
-        crate::pairing_bootstrap::state::audit(&store.database())?;
-        crate::pairing_bootstrap::audit_pairing_bootstraps(&store.database())?;
         store.run_open_checks();
         store.recover_process_leases();
         Ok(store)

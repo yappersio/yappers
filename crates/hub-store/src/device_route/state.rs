@@ -142,6 +142,51 @@ pub(crate) fn initialize_in_database(
     Ok(())
 }
 
+/// Repair of the open and deferred checks: drops the route rows that do not decode and writes
+/// the control row again from the rows left. A dropped route is fetched again from its peer.
+pub(crate) fn repair_in_database(database: &redb::Database) -> Result<(), DeviceRouteStoreError> {
+    let mut write = database.begin_write().map_err(crate::StoreError::from)?;
+    write
+        .set_durability(redb::Durability::Immediate)
+        .map_err(crate::StoreError::from)?;
+    write.set_two_phase_commit(true);
+    {
+        let mut table = write
+            .open_table(crate::schema::DEVICE_ROUTES)
+            .map_err(crate::StoreError::from)?;
+        let revision = read_state(&table).map_or(0, |state| state.revision());
+        let mut unreadable = Vec::new();
+        for entry in table.iter().map_err(crate::StoreError::from)? {
+            let (key, value) = entry.map_err(crate::StoreError::from)?;
+            if key.value() == CONTROL_KEY {
+                continue;
+            }
+            let readable = value.value().len() <= MAX_VALUE_BYTES
+                && selector_from_key(key.value())
+                    .and_then(|selector| decode_record(value.value(), selector))
+                    .is_ok();
+            if !readable {
+                unreadable.push(key.value().to_vec());
+            }
+        }
+        for key in unreadable {
+            table
+                .remove(key.as_slice())
+                .map_err(crate::StoreError::from)?;
+        }
+        let revision = revision
+            .checked_add(1)
+            .ok_or(DeviceRouteStoreError::GlobalRowQuotaExceeded)?;
+        let derived = derive_state(&table, revision)?;
+        let encoded = encode_state(&derived)?;
+        table
+            .insert(CONTROL_KEY, encoded.as_slice())
+            .map_err(crate::StoreError::from)?;
+    }
+    write.commit().map_err(crate::StoreError::from)?;
+    Ok(())
+}
+
 fn initialize_in_write(write: &redb::WriteTransaction) -> Result<(), DeviceRouteStoreError> {
     let mut table = write
         .open_table(crate::schema::DEVICE_ROUTES)

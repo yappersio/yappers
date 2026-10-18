@@ -59,14 +59,13 @@ fn bound_marker_allows_only_its_creation_account() {
 }
 
 #[test]
-fn malformed_marker_fails_closed() {
+fn malformed_marker_is_dropped_at_open() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     drop(store);
     fs::write(temp.path().join(MARKER_FILE), b"bad").unwrap();
 
-    assert!(matches!(
-        Store::open(Some(temp.path())),
-        Err(StoreError::AccountBackupCorrupt(_))
-    ));
+    let reopened = Store::open(Some(temp.path())).unwrap();
+    assert!(!temp.path().join(MARKER_FILE).exists());
+    drop(reopened);
 }

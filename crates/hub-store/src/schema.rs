@@ -581,10 +581,11 @@ pub(crate) const DM_SIBLING_CARRIER_ORDER: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("dm_sibling_carrier_order");
 
 // #35: the join requests this device sent and waits on, by room
-// (`room_scoped_outgoing_join`). Added after the v1 baseline: see `ADDED_TABLES`.
+// (`room_scoped_outgoing_join`).
 pub(crate) const ROOM_SCOPED_OUTGOING_JOINS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_outgoing_joins");
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) const TABLE_NAMES: [&str; 223] = [
     "message_archive_pending_cleanup",
     "physical_blob_owner_locators",
@@ -810,11 +811,5 @@ pub(crate) const TABLE_NAMES: [&str; 223] = [
     "account_view_touched_pairs",
     "room_scoped_outgoing_joins",
 ];
-
-/// Tables of [`TABLE_NAMES`] added after the v1 baseline: each holds local
-/// bookkeeping only and starts empty, so a store of the baseline that lacks
-/// one opens and gains it (`schema_init`), never refused. Every other table
-/// stays exact.
-pub(crate) const ADDED_TABLES: [&str; 1] = ["room_scoped_outgoing_joins"];
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";

@@ -40,8 +40,6 @@ pub enum StoreError {
     UnsupportedSchema { found: u64, supported: u64 },
     #[error("Hub database schema metadata is missing")]
     MissingSchema,
-    #[error("Hub database table set is missing, extra, or incompatible")]
-    TableSetMismatch,
     #[error("Hub durable index is corrupt: {0}")]
     Corrupt(&'static str),
     #[error("vault record does not exist")]
@@ -131,9 +129,7 @@ impl StoreError {
                 redb::TableError::Storage(storage) => storage_failure_kind(storage),
                 _ => StoreFailureKind::Other,
             },
-            Self::UnsupportedSchema { .. } | Self::MissingSchema | Self::TableSetMismatch => {
-                StoreFailureKind::Schema
-            }
+            Self::UnsupportedSchema { .. } | Self::MissingSchema => StoreFailureKind::Schema,
             Self::Corrupt(_)
             | Self::VaultCodec(_)
             | Self::VaultCorrupt { .. }

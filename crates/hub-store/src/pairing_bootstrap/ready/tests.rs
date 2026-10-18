@@ -20,7 +20,7 @@ use redb::ReadableDatabase;
 
 use super::super::bootstrap_snapshot_in_read;
 use super::*;
-use crate::{PairingCatchUpEvidence, Store, StoreError, schema};
+use crate::{PairingCatchUpEvidence, Store, schema};
 
 const MNEMONIC: &str =
     "legal winner thank year wave sausage worth useful legal winner thank yellow";
@@ -786,7 +786,7 @@ fn ready_disabled_after_writer_revoke_reopens_with_current_authority() {
 }
 
 #[test]
-fn ready_disabled_with_active_writer_fails_startup_audit() {
+fn ready_disabled_with_active_writer_is_reported_at_startup() {
     let fixture = Fixture::new();
     let (directory, store) = store_with_ready(&fixture);
     let target = fixture.disabled_manifest();
@@ -802,16 +802,14 @@ fn ready_disabled_with_active_writer_fails_startup_audit() {
     );
     drop(store);
 
-    assert!(matches!(
-        Store::open(Some(directory.path())),
-        Err(StoreError::Corrupt(
-            "pairing bootstrap startup audit failed"
-        ))
-    ));
+    let reopened = Store::open(Some(directory.path())).unwrap();
+    assert!(reopened.health().unwrap().tables.iter().any(|finding| {
+        finding.table == "pairing_bootstraps" && finding.state == crate::StoreTableState::Degraded
+    }));
 }
 
 #[test]
-fn ready_enabled_manifest_mismatch_fails_startup_audit() {
+fn ready_enabled_manifest_mismatch_is_reported_at_startup() {
     let fixture = Fixture::new();
     let (directory, store) = store_with_ready(&fixture);
     let target = fixture.advanced_manifest();
@@ -827,10 +825,8 @@ fn ready_enabled_manifest_mismatch_fails_startup_audit() {
     );
     drop(store);
 
-    assert!(matches!(
-        Store::open(Some(directory.path())),
-        Err(StoreError::Corrupt(
-            "pairing bootstrap startup audit failed"
-        ))
-    ));
+    let reopened = Store::open(Some(directory.path())).unwrap();
+    assert!(reopened.health().unwrap().tables.iter().any(|finding| {
+        finding.table == "pairing_bootstraps" && finding.state == crate::StoreTableState::Degraded
+    }));
 }

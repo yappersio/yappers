@@ -1168,6 +1168,13 @@ pub(crate) fn audit_device_routes(database: &redb::Database) -> Result<(), Store
         })
 }
 
+pub(crate) fn repair_device_routes(store: &crate::Store) -> Result<(), StoreError> {
+    state::repair_in_database(&store.database()).map_err(|error| match error {
+        DeviceRouteStoreError::Store(error) => error,
+        _ => StoreError::Corrupt("device route repair failed"),
+    })
+}
+
 pub(crate) fn bootstrap_device_route_state(database: &redb::Database) -> Result<(), StoreError> {
     state::initialize_in_database(database).map_err(|error| match error {
         DeviceRouteStoreError::Store(error) => error,

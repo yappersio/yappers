@@ -674,3 +674,69 @@ fn a_corrupt_peer_manifest_opens_degraded() {
         Some(StoreTableState::Degraded)
     );
 }
+
+/// One HubCard row that does not decode is dropped by the pass after open, and the check passes
+/// again; it never fails the open.
+#[test]
+fn an_unreadable_hub_card_row_is_dropped_after_open() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    insert_raw(&store, schema::HUB_CARDS, &[5; 100]);
+    drop(store);
+
+    let store = Store::open(Some(directory.path())).unwrap();
+    store.run_deferred_audits();
+
+    assert_eq!(
+        store.table_state("hub_cards"),
+        Some(StoreTableState::Repaired)
+    );
+    let read = store.database().begin_read().unwrap();
+    let table = read.open_table(schema::HUB_CARDS).unwrap();
+    assert!(table.get([5_u8; 100].as_slice()).unwrap().is_none());
+}
+
+/// One route row that does not decode is dropped by the open's own check, which writes the
+/// control row again from the rows left.
+#[test]
+fn an_unreadable_device_route_row_is_dropped_by_the_open() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    insert_raw(&store, schema::DEVICE_ROUTES, &[5; 10]);
+    drop(store);
+
+    let store = Store::open(Some(directory.path())).unwrap();
+
+    assert_eq!(
+        store.table_state("device_route_state"),
+        Some(StoreTableState::Repaired)
+    );
+    let read = store.database().begin_read().unwrap();
+    let table = read.open_table(schema::DEVICE_ROUTES).unwrap();
+    assert!(table.get([5_u8; 10].as_slice()).unwrap().is_none());
+    drop(table);
+    drop(read);
+    drop(store);
+    let store = Store::open(Some(directory.path())).unwrap();
+    assert_eq!(store.table_state("device_route_state"), None);
+}
+
+/// A pairing bootstrap row that does not check out is reported by the open, which succeeds, and
+/// the row is kept: it is signed install evidence.
+#[test]
+fn an_unreadable_pairing_bootstrap_row_opens_degraded_and_is_kept() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    insert_raw(&store, schema::PAIRING_BOOTSTRAPS, &[5; 32]);
+    drop(store);
+
+    let store = Store::open(Some(directory.path())).unwrap();
+
+    assert_eq!(
+        store.table_state("pairing_bootstraps"),
+        Some(StoreTableState::Degraded)
+    );
+    let read = store.database().begin_read().unwrap();
+    let table = read.open_table(schema::PAIRING_BOOTSTRAPS).unwrap();
+    assert!(table.get([5_u8; 32].as_slice()).unwrap().is_some());
+}

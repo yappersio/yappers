@@ -388,41 +388,57 @@ fn other_schema_version_is_refused_without_touching_the_store() {
     }
 }
 
-/// A store missing a table or holding an extra one is refused by its table set, before its
-/// version is read (here a newer one), repeatedly, and neither the database nor the identity
-/// and vault files beside it change.
+/// A store at this version that misses a table gains it empty, and a table this build does not
+/// know stays as it was: the table set never refuses a store.
 #[test]
-fn missing_or_extra_table_is_rejected_without_repair() {
-    for extra in [false, true] {
-        let temp = tempfile::tempdir().unwrap();
-        let database = store_at_version(temp.path(), CURRENT_SCHEMA_VERSION + 1);
-        let write = database.begin_write().unwrap();
-        let table = TableDefinition::<&[u8], &[u8]>::new(if extra {
-            "outbox_v1"
-        } else {
-            "dm_sibling_carrier"
-        });
-        if extra {
-            write.open_table(table).unwrap();
-        } else {
-            assert!(write.delete_table(table).unwrap());
-        }
-        write.commit().unwrap();
-        drop(database);
-        write_markers(temp.path());
-        let before = schema_snapshot(temp.path());
-        for _ in 0..2 {
-            assert!(matches!(
-                Store::open(Some(temp.path())),
-                Err(StoreError::TableSetMismatch)
-            ));
-            assert_eq!(schema_snapshot(temp.path()), before);
-            assert_markers(temp.path());
-        }
+fn a_missing_table_is_created_and_an_unknown_table_is_kept() {
+    let temp = tempfile::tempdir().unwrap();
+    let database = store_at_version(temp.path(), CURRENT_SCHEMA_VERSION);
+    let write = database.begin_write().unwrap();
+    let unknown = TableDefinition::<&[u8], &[u8]>::new("outbox_v1");
+    write
+        .open_table(unknown)
+        .unwrap()
+        .insert(&b"kept"[..], &b"row"[..])
+        .unwrap();
+    assert!(
+        write
+            .delete_table(TableDefinition::<&[u8], &[u8]>::new("dm_sibling_carrier"))
+            .unwrap()
+    );
+    write.commit().unwrap();
+    drop(database);
+    for _ in 0..2 {
+        let store = Store::open(Some(temp.path())).unwrap();
+        assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+        let path = store.database_path();
+        drop(store);
+        let database = redb::Database::open(path).unwrap();
+        let read = database.begin_read().unwrap();
+        let names = read
+            .list_tables()
+            .unwrap()
+            .map(|table| table.name().to_owned())
+            .collect::<BTreeSet<_>>();
+        let mut expected = EXPECTED_TABLES
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<BTreeSet<_>>();
+        expected.insert("outbox_v1".to_owned());
+        assert_eq!(names, expected);
+        assert_eq!(
+            read.open_table(unknown)
+                .unwrap()
+                .get(&b"kept"[..])
+                .unwrap()
+                .unwrap()
+                .value(),
+            b"row"
+        );
     }
 }
 
-/// #35: a baseline store from before a table added since (`ADDED_TABLES`) opens at its version
+/// #35: a baseline store from before a table added since opens at its version
 /// and gains the table, empty.
 #[test]
 fn a_baseline_store_without_an_added_table_opens_and_gains_it() {
