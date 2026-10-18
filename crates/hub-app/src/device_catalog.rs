@@ -32,6 +32,10 @@ use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 
 use crate::{HubApp, friend_ingress::validate_manifest_proof, sync::AccountDocumentDescriptor};
 
+mod contact_profiles;
+pub(crate) use contact_profiles::adopt_cards as adopt_catalog_profile_cards;
+#[cfg(test)]
+pub(crate) use contact_profiles::cards_for as catalog_profile_cards_for;
 mod summary_targets;
 
 use summary_targets::SummaryTarget;
@@ -348,6 +352,20 @@ impl std::fmt::Debug for DeviceCatalogIngress {
 }
 
 impl DeviceCatalogService for DeviceCatalogIngress {
+    async fn contact_profile_cards(
+        &self,
+        request: &CatalogRequest,
+        known: &hub_core::device_catalog::CatalogProfileRevisions,
+    ) -> Vec<hub_core::bounded::BoundedBytes<{ hub_core::limits::PROFILE_CARD_BYTES }>> {
+        crate::run_store_work(|| {
+            contact_profiles::cards_for(&self.app, request.unsigned.account_id, known)
+        })
+        .unwrap_or_else(|error| {
+            tracing::debug!(?error, "device catalog: contact profile cards unavailable");
+            Vec::new()
+        })
+    }
+
     async fn handle(
         &self,
         peer: AuthenticatedTransportPeer,
@@ -548,14 +566,16 @@ impl<'app> DeviceCatalogUseCases<'app> {
             MAX_CATALOG_SELECTED_BODY_BYTES,
         )?;
         let authority = local_authority.for_catalog_request(local_device, request.request_id)?;
-        let pages = self
+        let known_profiles = contact_profiles::known_revisions(self.app, account_id);
+        let (pages, profile_cards) = self
             .client
-            .fetch(
+            .fetch_with_profiles(
                 endpoint,
                 destination,
                 &request,
                 &authority.carrier,
                 &authority.pages,
+                known_profiles,
             )
             .await?;
         let mut entries = Vec::new();
@@ -623,6 +643,7 @@ impl<'app> DeviceCatalogUseCases<'app> {
             entries,
             manifests,
             hub_cards,
+            profile_cards: contact_profiles::decode_cards(profile_cards),
             peer_governance_summaries: response_summaries.into_inner(),
             refresh_requirements,
             evidence: PairingCatchUpEvidence {
@@ -1228,12 +1249,19 @@ pub struct FetchedDeviceCatalog {
     entries: Vec<CatalogEntry>,
     manifests: Vec<hub_core::manifest::DeviceManifest>,
     hub_cards: Vec<HubCard>,
+    /// Test round #13: contacts' signed profile cards the sibling sent, not yet verified here.
+    profile_cards: Vec<hub_core::profile_card::ProfileCard>,
     peer_governance_summaries: Vec<PeerGovernanceSummary>,
     refresh_requirements: Vec<PeerGovernanceRefreshRequirement>,
     evidence: PairingCatchUpEvidence,
 }
 
 impl FetchedDeviceCatalog {
+    #[must_use]
+    pub fn profile_cards(&self) -> &[hub_core::profile_card::ProfileCard] {
+        &self.profile_cards
+    }
+
     #[must_use]
     pub const fn account_id(&self) -> AccountId {
         self.evidence.request.unsigned.account_id

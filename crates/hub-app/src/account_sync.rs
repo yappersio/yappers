@@ -538,6 +538,17 @@ impl AccountSyncUseCases {
             return Err(AccountSyncError::FinalCheckpointNonCurrent { phase: "rebuild" });
         }
         let adoption = self.adopt_catalog_accepted_artifacts(identity.account_id(), &fetched)?;
+        // Test round #13: the contacts' profile cards the sibling sent, so names show at once.
+        if crate::device_catalog::adopt_catalog_profile_cards(
+            &self.app,
+            identity.account_id(),
+            fetched.profile_cards(),
+            observed_now_ms()?,
+        ) > 0
+        {
+            self.app
+                .notify_account_projection_changed(identity.account_id());
+        }
         let mut scopes = aggregate_sync_invalidation_scopes(
             initial_checkpoint.as_ref(),
             &final_checkpoint,
