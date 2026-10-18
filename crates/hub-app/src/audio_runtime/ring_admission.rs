@@ -196,6 +196,11 @@ impl RingAuthorityRefresh for AppRingRefresh {
             let Some(endpoint) = endpoint else {
                 return;
             };
+            // Code review P5 #6: a contact ringing again and again with a manifest this device
+            // does not know starts one network refresh per window, not one per ring.
+            if !PEER_REFRESH_GATE.admit(peer.account_id, std::time::Instant::now()) {
+                return;
+            }
             let preferred = endpoint_addr_from_id(peer.endpoint_id)
                 .ok()
                 .map(|destination| (peer.device.0, peer.device.1, destination));
@@ -265,14 +270,17 @@ fn refresh_local_authority(app: &HubApp, account_id: AccountId) {
 /// this process: rings from many peers at once share one rebuild instead of each paying it.
 const LOCAL_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
 
-static LOCAL_REFRESH_GATE: LocalRefreshGate = LocalRefreshGate::new();
+static LOCAL_REFRESH_GATE: RefreshGate = RefreshGate::new();
 
-/// Admits one own-authority rebuild per account per [`LOCAL_REFRESH_INTERVAL`].
-struct LocalRefreshGate {
+/// Peer-manifest refreshes that rings ask for, one per peer account per [`LOCAL_REFRESH_INTERVAL`].
+static PEER_REFRESH_GATE: RefreshGate = RefreshGate::new();
+
+/// Admits one refresh per account per [`LOCAL_REFRESH_INTERVAL`].
+struct RefreshGate {
     last: std::sync::Mutex<std::collections::BTreeMap<AccountId, std::time::Instant>>,
 }
 
-impl LocalRefreshGate {
+impl RefreshGate {
     const fn new() -> Self {
         Self {
             last: std::sync::Mutex::new(std::collections::BTreeMap::new()),

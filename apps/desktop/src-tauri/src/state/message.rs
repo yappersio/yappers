@@ -62,6 +62,19 @@ pub struct ConversationAroundResponse {
     has_newer: bool,
 }
 
+impl ConversationPageResponse {
+    /// The page's newest incoming DM, as when it was admitted and its text, for a background
+    /// notice (code review P5 #9).
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub(crate) fn newest_incoming(&self) -> Option<(u64, &str)> {
+        self.messages
+            .iter()
+            .filter(|message| matches!(message.direction, ConversationDirectionSnapshot::Incoming))
+            .max_by_key(|message| message.admitted_at_ms)
+            .map(|message| (message.admitted_at_ms, message.text.as_str()))
+    }
+}
+
 /// `reply_to` is the DM this one answers (test round 1, T20), `null` for
 /// one that answers nothing; `attachments` the files it carries (test round
 /// 1, T29h, `state/dm_attachments.rs`), empty for one that carries none.

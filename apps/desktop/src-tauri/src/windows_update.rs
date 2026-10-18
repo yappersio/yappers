@@ -54,28 +54,52 @@ fn copy_tree(source: &Path, destination: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn prune_completed(cache: &Path) {
+/// Update attempts kept in the cache: the newest two, finished or not. An attempt that failed
+/// before its helper wrote `result.json` -- a stage error, a helper that could not start -- is
+/// pruned as a finished one is, so no install backup stays forever (code review P5 #8). The
+/// attempt in flight is always the newest.
+const KEPT_ATTEMPTS: usize = 2;
+
+fn prune_attempts(cache: &Path) {
     let Ok(cache) = cache.canonicalize() else {
         return;
     };
     let Ok(entries) = fs::read_dir(&cache) else {
         return;
     };
-    let mut completed: Vec<_> = entries
+    let mut attempts: Vec<(u128, PathBuf)> = entries
         .flatten()
         .filter_map(|e| {
             if !e.file_type().ok()?.is_dir() {
                 return None;
             }
+            let id = e.file_name().to_str()?.parse::<u128>().ok()?;
             let path = e.path().canonicalize().ok()?;
-            (path.starts_with(&cache) && path.join("result.json").is_file()).then_some(path)
+            path.starts_with(&cache).then_some((id, path))
         })
         .collect();
-    completed.sort();
-    for path in completed.iter().take(completed.len().saturating_sub(2)) {
+    attempts.sort();
+    for (_, path) in attempts
+        .iter()
+        .take(attempts.len().saturating_sub(KEPT_ATTEMPTS))
+    {
         // Resolved absolute paths are checked against this app's explicitly named cache root.
         let _ = fs::remove_dir_all(path);
     }
+}
+
+/// The failure an earlier update left, told once: it is read and removed on the first ask of
+/// this process, and every later ask of the process answers the same.
+fn take_last_failure(cache: &Path) -> Option<String> {
+    static TOLD: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    TOLD.get_or_init(|| read_and_clear_failure(cache)).clone()
+}
+
+fn read_and_clear_failure(cache: &Path) -> Option<String> {
+    let path = cache.join("last-failure");
+    let failure = fs::read_to_string(&path).ok()?;
+    let _ = fs::remove_file(&path);
+    Some(failure)
 }
 
 pub fn stage(app: &AppHandle, bytes: &[u8], version: &str) -> Result<(), String> {
@@ -85,20 +109,35 @@ pub fn stage(app: &AppHandle, bytes: &[u8], version: &str) -> Result<(), String>
         .app_cache_dir()
         .map_err(|_| "update_disk")?
         .join("app-updates");
-    prune_completed(&cache);
+    prune_attempts(&cache);
     let id = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|_| "update_disk")?
         .as_nanos();
     let root = cache.join(id.to_string());
     fs::create_dir_all(&root).map_err(|_| "update_disk")?;
+    let staged = stage_in(app, &root, executable, bytes, version);
+    if staged.is_err() {
+        // A stage that failed leaves no backup or installer behind (code review P5 #8).
+        let _ = fs::remove_dir_all(&root);
+    }
+    staged
+}
+
+fn stage_in(
+    app: &AppHandle,
+    root: &Path,
+    executable: PathBuf,
+    bytes: &[u8],
+    version: &str,
+) -> Result<(), String> {
     // Everything that can fail before handoff is done while the current app is still running.
     copy_tree(
         executable.parent().ok_or("update_disk")?,
         &root.join("backup"),
     )
     .map_err(|_| "update_disk")?;
-    let staged_helper = helper_path(&root);
+    let staged_helper = helper_path(root);
     fs::copy(&executable, &staged_helper).map_err(|_| "update_disk")?;
     let mut file = fs::File::create(root.join("installer.exe")).map_err(|_| "update_disk")?;
     use std::io::Write;
@@ -118,7 +157,7 @@ pub fn stage(app: &AppHandle, bytes: &[u8], version: &str) -> Result<(), String>
     .map_err(|_| "update_disk")?;
     let mut helper = Command::new(staged_helper)
         .arg(SWITCH)
-        .arg(&root)
+        .arg(root)
         .spawn()
         .map_err(|_| "update_installer")?;
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -257,12 +296,46 @@ pub fn configuration_ready(app: &AppHandle) -> Option<String> {
             }
         }
     }
-    fs::read_to_string(cache.join("last-failure")).ok()
+    prune_attempts(&cache);
+    take_last_failure(&cache)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Code review P5 #8: the newest two attempts stay, finished or not; older ones go, a failed
+    /// one without `result.json` among them. A folder that is no attempt is left alone.
+    #[test]
+    fn pruning_keeps_the_newest_two_attempts_whatever_they_left() {
+        let directory = tempfile::tempdir().unwrap();
+        let cache = directory.path();
+        for id in ["5", "40", "300", "1000"] {
+            fs::create_dir_all(cache.join(id).join("backup")).unwrap();
+        }
+        fs::write(cache.join("300").join("result.json"), b"{}").unwrap();
+        fs::create_dir_all(cache.join("notes")).unwrap();
+        prune_attempts(cache);
+        let mut left = fs::read_dir(cache)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect::<Vec<_>>();
+        left.sort();
+        assert_eq!(left, ["1000", "300", "notes"]);
+    }
+
+    /// Code review P5 #8: the update-failed notice is read once and its file removed.
+    #[test]
+    fn the_last_failure_is_told_once() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(directory.path().join("last-failure"), b"update_installer").unwrap();
+        assert_eq!(
+            read_and_clear_failure(directory.path()).as_deref(),
+            Some("update_installer")
+        );
+        assert!(!directory.path().join("last-failure").exists());
+        assert_eq!(read_and_clear_failure(directory.path()), None);
+    }
 
     /// The helper is staged beside the backup: restoring the backup over the install folder
     /// brings back the installed files and nothing else.

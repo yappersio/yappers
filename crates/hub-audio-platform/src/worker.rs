@@ -24,6 +24,9 @@ pub trait AudioWorkerStreams: Send + 'static {
     fn playback_queued(&self) -> usize;
     fn fault(&self) -> Option<AudioStreamFault>;
     fn callback_report(&self) -> AudioCallbackReport;
+    /// Wakes `thread`, the worker, when capture samples land; a device without it wakes the
+    /// worker only by its [`WORKER_TICK`] deadline.
+    fn wake_on_capture(&self, _thread: thread::Thread) {}
 }
 impl AudioWorkerStreams for DesktopAudioStreams {
     fn start(&self) -> Result<(), AudioPlatformError> {
@@ -50,9 +53,16 @@ impl AudioWorkerStreams for DesktopAudioStreams {
     fn callback_report(&self) -> AudioCallbackReport {
         self.callback_report()
     }
+    fn wake_on_capture(&self, thread: thread::Thread) {
+        self.wake_on_capture(thread);
+    }
 }
 
-const WORKER_TICK: Duration = Duration::from_millis(5);
+/// The worker wakes when the device delivers capture (its period: 10 ms on WASAPI, 20 ms on
+/// Android), and at the latest this long after its last pass (code review P5 #7): playback must
+/// be topped up and faults and the stop checked even while no capture arrives (an input that
+/// stalled, a lost device), and 10 ms keeps the refill within a WASAPI period.
+const WORKER_TICK: Duration = Duration::from_millis(10);
 const CAPTURE_DRAIN_MILLIS: u32 = 40;
 const PLAYBACK_PULL_FRAMES: usize = 4;
 
@@ -143,7 +153,14 @@ impl DesktopAudioWorker {
 
     pub fn shutdown(mut self) -> Result<(), DesktopAudioWorkerError> {
         self.stop.store(true, Ordering::Release);
+        self.wake();
         self.join()
+    }
+
+    fn wake(&self) {
+        if let Some(task) = &self.task {
+            task.thread().unpark();
+        }
     }
 
     fn join(&mut self) -> Result<(), DesktopAudioWorkerError> {
@@ -157,6 +174,7 @@ impl DesktopAudioWorker {
 impl Drop for DesktopAudioWorker {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        self.wake();
     }
 }
 
@@ -173,10 +191,12 @@ fn run_worker(
         .map_err(|_| DesktopAudioWorkerError::SampleRate)?;
     let started = Instant::now();
     let mut next_timestamp_us = None;
+    let mut last_timestamp_us = 0_u64;
     // A worker opened mid-call (a device switch) restarts the capture clock while the voice
     // session's sequence runs on, so its first frame is a discontinuity for the receiver.
     let mut discontinuous = true;
     let mut previous_callback = streams.callback_report();
+    streams.wake_on_capture(thread::current());
 
     while !stop.load(Ordering::Acquire) && !bridge.is_stopped() {
         if let Some(fault) = bridge.platform_fault() {
@@ -191,27 +211,37 @@ fn run_worker(
         if callback.capture_samples_dropped > previous_callback.capture_samples_dropped {
             discontinuous = true;
         }
+        // A discontinuity restarts the capture clock, so a receiver's gap detection sees the
+        // pause (code review P5 R#29); continuous frames step exactly 20 ms.
+        if discontinuous {
+            next_timestamp_us = None;
+        }
         previous_callback = callback;
 
         if bridge.is_muted() {
             let _ = streams.drain_capture(usize::MAX);
             pipeline.clear_capture();
             discontinuous = true;
+            next_timestamp_us = None;
         } else {
             let capture = streams.drain_capture(max_capture_drain);
             pipeline.push_capture(&capture)?;
             while let Some(pcm) = pipeline.next_capture_frame() {
+                // Restarted from the clock, never behind the last frame's step.
                 let timestamp = *next_timestamp_us.get_or_insert_with(|| {
                     u64::try_from(started.elapsed().as_micros())
                         .unwrap_or(u64::MAX)
                         .saturating_add(1)
+                        .max(last_timestamp_us.saturating_add(FRAME_TIMESTAMP_STEP_US))
                 });
+                last_timestamp_us = timestamp;
                 discontinuous = !bridge.submit_capture(DesktopAudioCaptureFrame {
                     pcm,
                     capture_timestamp_us: timestamp,
                     discontinuous,
                 });
-                next_timestamp_us = Some(timestamp.saturating_add(FRAME_TIMESTAMP_STEP_US));
+                next_timestamp_us =
+                    (!discontinuous).then(|| timestamp.saturating_add(FRAME_TIMESTAMP_STEP_US));
             }
         }
 
@@ -223,7 +253,7 @@ fn run_worker(
         }
         let playback = pipeline.drain_playback_for_device(streams.playback_queued())?;
         let _ = streams.queue_playback(&playback);
-        thread::sleep(WORKER_TICK);
+        thread::park_timeout(WORKER_TICK);
     }
     streams.pause()?;
     Ok(())
@@ -245,4 +275,127 @@ pub enum DesktopAudioWorkerError {
     Platform(#[from] crate::AudioPlatformError),
     #[error(transparent)]
     Pipeline(#[from] AudioPipelineError),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AudioSampleFormat, callback_ring::CallbackRing};
+    use std::sync::Mutex;
+
+    struct FakeStreams {
+        capture: Arc<CallbackRing>,
+        selected: SelectedAudioDevices,
+    }
+
+    impl AudioWorkerStreams for FakeStreams {
+        fn start(&self) -> Result<(), AudioPlatformError> {
+            Ok(())
+        }
+        fn pause(&self) -> Result<(), AudioPlatformError> {
+            Ok(())
+        }
+        fn selected_devices(&self) -> &SelectedAudioDevices {
+            &self.selected
+        }
+        fn drain_capture(&self, maximum: usize) -> Vec<f32> {
+            self.capture.drain(maximum)
+        }
+        fn queue_playback(&self, _samples: &[f32]) -> usize {
+            0
+        }
+        fn playback_queued(&self) -> usize {
+            0
+        }
+        fn fault(&self) -> Option<AudioStreamFault> {
+            None
+        }
+        fn callback_report(&self) -> AudioCallbackReport {
+            AudioCallbackReport::default()
+        }
+        fn wake_on_capture(&self, thread: thread::Thread) {
+            self.capture.wake_on_push(thread);
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct FakeBridge {
+        muted: Arc<AtomicBool>,
+        frames: Arc<Mutex<Vec<(u64, bool)>>>,
+    }
+
+    impl DesktopAudioBridge for FakeBridge {
+        fn is_muted(&self) -> bool {
+            self.muted.load(Ordering::Acquire)
+        }
+        fn is_stopped(&self) -> bool {
+            false
+        }
+        fn fail(&mut self, _error: &DesktopAudioWorkerError) {}
+        fn submit_capture(&mut self, frame: DesktopAudioCaptureFrame) -> bool {
+            let mut frames = self.frames.lock().unwrap();
+            frames.push((frame.capture_timestamp_us, frame.discontinuous));
+            true
+        }
+        fn try_next_playout(&mut self) -> Option<DesktopAudioPlayoutFrame> {
+            None
+        }
+    }
+
+    fn wait_for_frames(bridge: &FakeBridge, count: usize) -> Vec<(u64, bool)> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let frames = bridge.frames.lock().unwrap().clone();
+            if frames.len() >= count || Instant::now() > deadline {
+                return frames;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Code review P5 R#29: after a mute the capture clock restarts, so the first frame after
+    /// it carries the pause in its timestamp, not the last frame's plus 20 ms.
+    #[test]
+    fn a_frame_after_a_mute_is_stamped_from_the_clock_and_marked_discontinuous() {
+        let capture = Arc::new(CallbackRing::new(48_000));
+        let streams = FakeStreams {
+            capture: Arc::clone(&capture),
+            selected: SelectedAudioDevices {
+                input_device_id: "in".into(),
+                output_device_id: "out".into(),
+                input_sample_rate_hz: 48_000,
+                output_sample_rate_hz: 48_000,
+                input_channels: 1,
+                output_channels: 1,
+                input_sample_format: AudioSampleFormat::F32,
+                output_sample_format: AudioSampleFormat::F32,
+            },
+        };
+        let bridge = FakeBridge::default();
+        let worker = DesktopAudioWorker::spawn(streams, bridge.clone()).unwrap();
+        // The resampler holds a little back: four frames' worth gives at least two frames.
+        capture.push_interleaved_mono(&[0.1_f32; FRAME_SAMPLES_PER_CHANNEL * 4], 1);
+        let before = wait_for_frames(&bridge, 2);
+        assert!(before.len() >= 2, "{before:?}");
+        assert_eq!(before[1].0 - before[0].0, FRAME_TIMESTAMP_STEP_US);
+        assert!(!before[1].1);
+        let last = *before.last().unwrap();
+
+        bridge.muted.store(true, Ordering::Release);
+        thread::sleep(Duration::from_millis(200));
+        let muted = bridge.frames.lock().unwrap().len();
+        bridge.muted.store(false, Ordering::Release);
+        thread::sleep(Duration::from_millis(30));
+        capture.push_interleaved_mono(&[0.1_f32; FRAME_SAMPLES_PER_CHANNEL * 4], 1);
+        let after = wait_for_frames(&bridge, muted + 1);
+        worker.shutdown().unwrap();
+        assert!(after.len() > muted, "{after:?}");
+        let (resumed, discontinuous) = after[muted];
+        assert!(discontinuous, "the first frame after the mute is a discontinuity");
+        assert!(
+            resumed - last.0 >= 150_000,
+            "stamped from the clock: {} us after the last frame",
+            resumed - last.0
+        );
+    }
 }

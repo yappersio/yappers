@@ -1,4 +1,10 @@
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::{
+    sync::{
+        OnceLock,
+        atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering},
+    },
+    thread::Thread,
+};
 
 use cpal::{FromSample, Sample};
 
@@ -38,6 +44,8 @@ pub(super) struct CallbackRing {
     /// The output side's fade-in gain, as `f32` bits: zero after an
     /// underrun, one while the queue keeps up.
     gain: AtomicU32,
+    /// The thread a device callback's capture push wakes (the audio worker), set once.
+    waker: OnceLock<Thread>,
 }
 
 impl CallbackRing {
@@ -50,7 +58,14 @@ impl CallbackRing {
             missing: AtomicU64::new(0),
             hold: AtomicU32::new(0.0_f32.to_bits()),
             gain: AtomicU32::new(0.0_f32.to_bits()),
+            waker: OnceLock::new(),
         }
+    }
+
+    /// Wakes `thread` after every capture push from now on: the worker then takes samples when
+    /// they land instead of on a fixed tick. Lock- and allocation-free in the callback.
+    pub(super) fn wake_on_push(&self, thread: Thread) {
+        let _ = self.waker.set(thread);
     }
 
     /// Samples queued, as the worker sees them.
@@ -81,6 +96,9 @@ impl CallbackRing {
                 .sum::<f32>()
                 / channels as f32
         });
+        if let Some(waker) = self.waker.get() {
+            waker.unpark();
+        }
     }
 
     /// Fills one device callback's interleaved output frames from the mono
@@ -194,6 +212,24 @@ mod tests {
     use super::*;
 
     const CAPACITY: usize = 9_600;
+
+    /// Code review P5 #7: a capture push wakes the registered worker at once.
+    #[test]
+    fn a_capture_push_wakes_the_registered_thread() {
+        let ring = std::sync::Arc::new(CallbackRing::new(CAPACITY));
+        ring.wake_on_push(std::thread::current());
+        let pusher = std::sync::Arc::clone(&ring);
+        let started = std::time::Instant::now();
+        let push = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            pusher.push_interleaved_mono(&[0.25_f32; 480], 1);
+        });
+        while ring.len() == 0 {
+            std::thread::park_timeout(std::time::Duration::from_secs(5));
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        push.join().unwrap();
+    }
 
     /// A ring whose output side already plays at full gain, as it does once
     /// the first samples have faded in.

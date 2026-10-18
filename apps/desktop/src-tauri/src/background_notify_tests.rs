@@ -171,3 +171,44 @@ fn a_policy_past_its_bounds_is_refused() {
     rules.own_names = vec![String::new(); MAX_POLICY_ENTRIES + 1];
     assert!(!rules.bounded());
 }
+
+fn view<'a>(author: &'a str, text: &'a str, at: u64) -> ChannelNoticeView<'a> {
+    ChannelNoticeView {
+        author_account_id: author,
+        blocked_author: false,
+        available: true,
+        text,
+        received_at_ms: at,
+        newcomer: false,
+        mentions_reader: false,
+    }
+}
+
+/// Code review P5 #9: the channel notice's subject, chosen over typed views: the first fresh
+/// message that mentions the reader, else the newest fresh one; own, blocked, unreadable and
+/// old messages never count.
+#[test]
+fn the_channel_notice_subject_is_the_mention_else_the_newest_fresh_message() {
+    let names = vec!["Ada".to_owned()];
+    let mut blocked = view("eve", "@Ada look", 900);
+    blocked.blocked_author = true;
+    let mut pending = view("bob", "@Ada pending", 900);
+    pending.available = false;
+    let messages = [
+        view("me", "@Ada mine", 950),
+        blocked,
+        pending,
+        view("bob", "old @Ada", 10),
+        view("bob", "hello", 600),
+        view("carl", "hi @Ada", 500),
+    ];
+    let (newest, subject, mention) = channel_subject(&messages, "me", 100, &names).unwrap();
+    assert_eq!(newest, 600);
+    assert_eq!(subject.text, "hi @Ada");
+    assert!(mention);
+
+    let plain = [view("bob", "hello", 600), view("carl", "later", 700)];
+    let (newest, subject, mention) = channel_subject(&plain, "me", 100, &names).unwrap();
+    assert_eq!((newest, subject.text, mention), (700, "later", false));
+    assert!(channel_subject(&plain, "me", 800, &names).is_none());
+}

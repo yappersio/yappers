@@ -137,6 +137,30 @@ fn install_async_runtime() {
     }
 }
 
+/// Runs `work` to its end on an async-runtime worker (8 MiB stack) and waits for it here: the
+/// caller -- the main thread at exit -- only polls a join handle, never the deep future itself
+/// on its own 1 MiB stack (code review P5 #2). `None` when the task did not finish.
+pub(crate) fn block_on_worker<T: Send + 'static>(
+    work: impl std::future::Future<Output = T> + Send + 'static,
+) -> Option<T> {
+    tauri::async_runtime::block_on(tauri::async_runtime::spawn(work)).ok()
+}
+
+/// The network shutdown at exit, on a worker, within `timeout`; `None` past it or without state.
+pub(crate) fn shutdown_on_worker(
+    app: &AppHandle,
+    timeout: std::time::Duration,
+) -> Option<state::DesktopShutdownOutcome> {
+    let app = app.clone();
+    block_on_worker(async move {
+        let state = app.try_state::<state::DesktopState>()?;
+        tokio::time::timeout(timeout, state.shutdown_network())
+            .await
+            .ok()
+    })
+    .flatten()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(windows)]
@@ -535,6 +559,7 @@ pub fn run() {
             scoped_channel_permission_commands::scoped_channel_permissions,
             scoped_channel_permission_commands::scoped_set_channel_permission_override,
             scoped_voice_commands::scoped_voice_devices,
+            scoped_voice_commands::voice_devices_changed,
             scoped_voice_commands::scoped_voice_select_devices,
             scoped_voice_commands::scoped_voice_join,
             scoped_voice_commands::scoped_voice_leave,
@@ -921,6 +946,15 @@ async fn content_gc_loop<F, Fut>(
 
 #[cfg(test)]
 mod tests {
+    /// Code review P5 #2: the exit work runs on a runtime worker, not on the calling thread.
+    #[test]
+    fn exit_work_runs_on_a_worker_and_its_result_comes_back() {
+        let caller = std::thread::current().id();
+        let ran_on = super::block_on_worker(async { std::thread::current().id() })
+            .expect("the work finishes");
+        assert_ne!(ran_on, caller);
+    }
+
     #[tokio::test]
     async fn content_gc_continues_after_failed_maintenance() {
         let (send, mut receive) = tokio::sync::mpsc::channel(2);

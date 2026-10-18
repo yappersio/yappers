@@ -558,3 +558,29 @@ async fn stream_permission_refuses_modified_sharer_and_revocation_ends_viewer_an
             .is_ok()
     );
 }
+
+/// Code review P5 #6: a sharer's ADDs for peers this viewer has no link to yet wait for at most
+/// the tree's fan-out of children; the rest are refused and never become link wants.
+#[tokio::test(start_paused = true)]
+async fn a_sharer_adding_children_past_the_fan_out_is_refused() {
+    let mut hub = hub();
+    let root = ControlsOnly::new(2);
+    hub.link_up(2, root.clone(), false);
+    let _events = watch(&mut hub, &root);
+    for index in 10..60 {
+        hub.viewer_child(
+            root.peer.peer,
+            StreamChild {
+                generation: 7,
+                child: ControlsOnly::new(index).peer.peer,
+                action: ChildAction::ADD,
+            },
+        );
+    }
+    let wants = hub.viewer_link_wants();
+    assert_eq!(
+        wants.len(),
+        usize::from(hub_core::limits::STREAM_MAX_CHILDREN),
+        "{wants:?}"
+    );
+}

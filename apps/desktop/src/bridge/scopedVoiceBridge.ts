@@ -545,6 +545,14 @@ function parseScopedVoiceChangedEvent(value: unknown): ScopedVoiceChangedEvent {
   return event.kind === "state" ? { kind: "state" } : { kind: "links" };
 }
 
+/** The system added or removed an audio device: a voice channel or call missing its device
+ * tries it again at once instead of on its backoff. */
+export function installVoiceDeviceChangeWake(): void {
+  navigator.mediaDevices?.addEventListener?.("devicechange", () => {
+    void invoke("voice_devices_changed").catch(() => undefined);
+  });
+}
+
 export async function scopedVoiceDevices(): Promise<ScopedVoiceDevicesResponse> {
   return invoke<unknown>("scoped_voice_devices").then(parseScopedVoiceDevicesResponse);
 }

@@ -64,17 +64,50 @@ pub(super) struct DesktopDeadhand {
     wiping: AtomicBool,
     wiped_at_start: bool,
     last_presence_ms: AtomicU64,
+    /// Wakes the inactivity timer: its settings, the app password or the lock changed.
+    wake: tokio::sync::Notify,
 }
 
 impl DesktopDeadhand {
-    pub(super) const fn new(wiped_at_start: bool) -> Self {
+    pub(super) fn new(wiped_at_start: bool) -> Self {
         Self {
             seq: AtomicU64::new(0),
             wiping: AtomicBool::new(false),
             wiped_at_start,
             last_presence_ms: AtomicU64::new(0),
+            wake: tokio::sync::Notify::new(),
         }
     }
+}
+
+/// The longest the inactivity timer sleeps at once: its deadlines are wall-clock times and the
+/// monotonic clock it sleeps on stops while the system sleeps (code review P5 #7).
+const MAX_DEADHAND_WAIT: Duration = Duration::from_secs(60 * 60);
+/// The shortest: a deadline already past that did not act (a presence that could not be
+/// recorded) is looked at again after this, never in a busy loop.
+const MIN_DEADHAND_WAIT: Duration = Duration::from_secs(60);
+
+/// How long the inactivity timer sleeps at `now_ms`; `None` until a change wakes it. Unlocked,
+/// it next records presence; locked, it next looks at the wipe deadline; with the timer off or
+/// no account, it waits for a change.
+fn next_deadhand_wait(
+    now_ms: u64,
+    locked: Option<bool>,
+    timer_on: bool,
+    wipe_due_at_ms: Option<u64>,
+    last_presence_ms: u64,
+) -> Option<Duration> {
+    if !timer_on {
+        return None;
+    }
+    let due_ms = match locked? {
+        true => wipe_due_at_ms?,
+        false => last_presence_ms.saturating_add(PRESENCE_INTERVAL_MS),
+    };
+    Some(
+        Duration::from_millis(due_ms.saturating_sub(now_ms))
+            .clamp(MIN_DEADHAND_WAIT, MAX_DEADHAND_WAIT),
+    )
 }
 
 /// Runs before the store in `data_dir` opens: finishes a begun wipe, or runs
@@ -402,6 +435,34 @@ impl DesktopState {
     /// which turns the triggers available or off.
     pub(super) fn deadhand_moved(&self) {
         self.deadhand.seq.fetch_add(1, Ordering::AcqRel);
+        self.deadhand_wake();
+    }
+
+    /// Wakes the inactivity timer to look at its deadline anew.
+    pub(super) fn deadhand_wake(&self) {
+        self.deadhand.wake.notify_one();
+    }
+
+    /// The inactivity timer's wake: a change of its settings, the password or the lock.
+    pub(crate) fn deadhand_woken(&self) -> &tokio::sync::Notify {
+        &self.deadhand.wake
+    }
+
+    /// How long the inactivity timer sleeps now; `None` until [`Self::deadhand_woken`].
+    pub(crate) fn deadhand_next_wait(&self) -> Option<Duration> {
+        let Ok(now) = now_ms() else {
+            return Some(MAX_DEADHAND_WAIT);
+        };
+        let Ok(settings) = self.app.deadhand_settings() else {
+            return Some(MAX_DEADHAND_WAIT);
+        };
+        next_deadhand_wait(
+            now,
+            self.app_locked(),
+            settings.inactivity_days().is_some(),
+            settings.wipe_due_at_ms(),
+            self.deadhand.last_presence_ms.load(Ordering::Acquire),
+        )
     }
 
     fn deadhand_changed(&self) -> Result<DeadhandStatusResponse, DesktopStateError> {

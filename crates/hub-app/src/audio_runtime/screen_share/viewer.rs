@@ -730,6 +730,18 @@ impl ShareHub {
         let peer = child.child;
         match child.action {
             ChildAction::ADD => {
+                // Code review P5 #6: a sharer hands at most the tree's fan-out of children; a
+                // new one past it is refused, so its ADDs cannot grow the maps or the dials.
+                let full = self.viewer.as_ref().is_some_and(|viewer| {
+                    !viewer.children.contains(&peer)
+                        && !viewer.awaiting_children.contains_key(&peer)
+                        && viewer.children.len() + viewer.awaiting_children.len()
+                            >= usize::from(hub_core::limits::STREAM_MAX_CHILDREN)
+                });
+                if full {
+                    self.refuse_child(peer);
+                    return;
+                }
                 if !self.is_blocked(peer) && self.link_of(peer).is_none() {
                     if let Some(viewer) = self.viewer.as_mut() {
                         let until = Instant::now() + LINK_WAIT;

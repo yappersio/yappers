@@ -16,8 +16,6 @@
 //! changed or removed (which makes the triggers available, or turns them
 //! off).
 
-use std::time::Duration;
-
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::commands::CommandError;
@@ -25,14 +23,14 @@ use crate::state::{DeadhandProofInput, DeadhandStatusResponse, DeadhandTick, Des
 
 pub(crate) const DEADHAND_CHANGED_EVENT: &str = "deadhand-changed";
 const MAIN_WINDOW_LABEL: &str = "main";
-/// How often the running inactivity timer looks.
-const TIMER_INTERVAL: Duration = Duration::from_secs(60);
 
 #[tauri::command]
-pub fn deadhand_status(
+pub async fn deadhand_status(
     state: State<'_, DesktopState>,
 ) -> Result<DeadhandStatusResponse, CommandError> {
-    state.deadhand_status().map_err(Into::into)
+    // Code review P5 #5: on a runtime worker, never the UI thread; the store read hands the
+    // worker's other tasks on.
+    hub_app::run_store_work(|| state.deadhand_status()).map_err(Into::into)
 }
 
 #[tauri::command]
@@ -139,15 +137,24 @@ pub(crate) fn install(app: &AppHandle) {
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let mut interval = tokio::time::interval(TIMER_INTERVAL);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // Code review P5 #7: it sleeps until its next deadline, or until its settings, the
+        // password or the lock change; with the timer off it only waits for a change.
         loop {
-            interval.tick().await;
             let state = app.state::<DesktopState>();
             if state.deadhand_tick_now() == DeadhandTick::Wipe {
                 // A refusal means another wipe runs, which restarts the app.
                 let _ = wipe_and_restart::<()>(&app, &state).await;
                 return;
+            }
+            let wait = state.deadhand_next_wait();
+            tokio::select! {
+                () = state.deadhand_woken().notified() => {}
+                () = async {
+                    match wait {
+                        Some(wait) => tokio::time::sleep(wait).await,
+                        None => std::future::pending().await,
+                    }
+                } => {}
             }
         }
     });

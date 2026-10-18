@@ -430,7 +430,7 @@ impl VoiceEngine {
         // receiver may hold another link's.
         frame.binding = speaker.binding;
         speaker.idle_ticks = 0;
-        speaker.receiver.ingest(frame, arrival_timestamp_us)?;
+        drop_refused(speaker.receiver.ingest(frame, arrival_timestamp_us));
         Ok(())
     }
 
@@ -455,7 +455,7 @@ impl VoiceEngine {
         heard.links.insert(link);
         frame.binding = heard.binding;
         heard.idle_ticks = 0;
-        heard.receiver.ingest(frame, arrival_timestamp_us)?;
+        drop_refused(heard.receiver.ingest(frame, arrival_timestamp_us));
         Ok(())
     }
 
@@ -541,6 +541,14 @@ impl VoiceEngine {
         report: ReceiverReport,
     ) -> Result<(), VoiceMediaError> {
         self.sender.apply_receiver_report(link, report)
+    }
+}
+
+/// A frame the speaker's buffer refuses -- a time out of line, a bad size, another binding -- is
+/// dropped as a lost one is: one bad frame never ends the link that carried it.
+fn drop_refused<T>(ingested: Result<T, VoiceMediaError>) {
+    if let Err(error) = ingested {
+        tracing::debug!(?error, "voice: a received frame was refused and dropped");
     }
 }
 

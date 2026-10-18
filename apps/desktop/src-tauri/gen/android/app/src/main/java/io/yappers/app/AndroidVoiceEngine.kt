@@ -76,6 +76,8 @@ internal class AndroidVoiceEngine(private val id: Long, audio: AudioManager, inp
   private external fun nativeCapture(id: Long, samples: ShortArray, count: Int)
   private external fun nativePlayback(id: Long, samples: ShortArray)
   private external fun nativeFault(id: Long, code: Int)
+  /** Codes of hub-audio-platform's one fault table: 4 permission denied, 3 device unavailable. */
+  private fun faultCode(error: Throwable): Int = if (error is SecurityException) 4 else 3
   fun outputDevice(): AudioDeviceInfo? = track.routedDevice
   fun start(capture: Boolean = true) {
     check(!closed.get())
@@ -85,7 +87,7 @@ internal class AndroidVoiceEngine(private val id: Long, audio: AudioManager, inp
     outputThread = Thread({
       val samples = ShortArray(960)
       try { while (running.get()) { nativePlayback(id, samples); var at = 0; while (at < samples.size && running.get()) { val count = track.write(samples, at, samples.size - at, AudioTrack.WRITE_BLOCKING); if (count <= 0) throw IllegalStateException("Playback stopped"); at += count } } }
-      catch (_: Throwable) { if (running.getAndSet(false)) { requestStop(); try { nativeFault(id, 1) } catch (_: LinkageError) { Log.e("HubVoiceAudio", "Native playback callback unavailable") } } }
+      catch (error: Throwable) { if (running.getAndSet(false)) { requestStop(); try { nativeFault(id, faultCode(error)) } catch (_: LinkageError) { Log.e("HubVoiceAudio", "Native playback callback unavailable") } } }
     }, "hub-android-playback").also { it.start() }
   }
   /** Serialized by the plugin IO executor; old capture thread is joined before unmuting. */
@@ -100,7 +102,7 @@ internal class AndroidVoiceEngine(private val id: Long, audio: AudioManager, inp
     inputThread = Thread({
       val samples = ShortArray(960)
       try { while (running.get() && capturing.get()) { val count = record.read(samples, 0, samples.size, AudioRecord.READ_BLOCKING); if (count < 0 && capturing.get()) throw IllegalStateException("Capture stopped"); if (count > 0 && running.get() && capturing.get()) nativeCapture(id, samples, count) } }
-      catch (_: Throwable) { if (capturing.get() && running.getAndSet(false)) { requestStop(); try { nativeFault(id, 1) } catch (_: LinkageError) { Log.e("HubVoiceAudio", "Native capture callback unavailable") } } }
+      catch (error: Throwable) { if (capturing.get() && running.getAndSet(false)) { requestStop(); try { nativeFault(id, faultCode(error)) } catch (_: LinkageError) { Log.e("HubVoiceAudio", "Native capture callback unavailable") } } }
     }, "hub-android-capture").also { it.start() }
   }
   fun requestStop() {

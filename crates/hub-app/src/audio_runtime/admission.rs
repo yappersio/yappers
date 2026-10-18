@@ -73,7 +73,7 @@ pub(super) enum AdmissionPhase {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(super) enum AdmissionError {
+pub(crate) enum AdmissionError {
     Changed,
     Unavailable,
 }
@@ -148,7 +148,7 @@ pub(super) fn load_snapshot(
 /// The view is read as every reader that presents the account reads it
 /// (`HubApp::current_account_view`): rebuilt when its evidence moved, as a
 /// contact's card import or a peer governance merge moves it.
-pub(super) fn current_local_authority(
+pub(crate) fn current_local_authority(
     app: &HubApp,
     local_account_id: AccountId,
 ) -> Result<(AccountViewCheckpoint, DeviceManifest), AdmissionError> {

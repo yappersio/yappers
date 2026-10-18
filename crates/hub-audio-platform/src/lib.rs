@@ -57,7 +57,7 @@ pub use mic_test::{MicTestBridge, MicTestControls};
     target_os = "android",
     target_os = "ios"
 ))]
-pub use native_buffers::NativeAudioBuffers;
+pub use native_buffers::{NativeAudioBuffers, NativeBufferSlots};
 pub use pipeline::{AudioPipelineError, AudioPipelineReport, DesktopAudioPipeline};
 pub use resampler::{MonoResampler, ResamplerError};
 #[cfg(any(

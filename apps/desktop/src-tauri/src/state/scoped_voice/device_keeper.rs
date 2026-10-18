@@ -38,7 +38,10 @@ use super::{DesktopVoice, shutdown_streams};
 
 /// The pause before the first retry, doubled after each until [`MAX_RETRY`].
 const FIRST_RETRY: Duration = Duration::from_millis(250);
-const MAX_RETRY: Duration = Duration::from_secs(5);
+/// The longest pause between two tries while a device is missing or lost: the backoff doubles
+/// up to it, and the system's own device change (`devices_changed`) tries at once meanwhile
+/// (code review P5 #7).
+const MAX_RETRY: Duration = Duration::from_secs(60);
 /// Streams that ran this long before a fault reopen at once.
 const STABLE_RUN: Duration = Duration::from_secs(5);
 
@@ -77,6 +80,8 @@ pub(in crate::state) struct KeptDevices {
 enum Command {
     /// Opens these devices instead, answering how they stand.
     Select(VoiceDeviceSelection, oneshot::Sender<DeviceState>),
+    /// The system added or removed an audio device.
+    DevicesChanged,
     Shutdown,
 }
 
@@ -138,6 +143,11 @@ impl KeptDevices {
     }
 
     /// Shuts the devices down and waits until they are.
+    /// The system's audio devices changed: a missing or lost device is tried again now.
+    pub(in crate::state) fn devices_changed(&self) {
+        let _ = self.commands.send(Command::DevicesChanged);
+    }
+
     pub(in crate::state) async fn shutdown(self) {
         let _ = self.commands.send(Command::Shutdown);
         let _ = self.task.await;
@@ -183,6 +193,12 @@ impl Keeper {
                         self.stop_streams().await;
                         self.attempt().await;
                         let _ = answer.send(*self.state.borrow());
+                    }
+                    Some(Command::DevicesChanged) => {
+                        if *self.state.borrow() != DeviceState::Ready {
+                            self.retry = FIRST_RETRY;
+                            self.retry_due().await;
+                        }
                     }
                     Some(Command::Shutdown) | None => break,
                 },

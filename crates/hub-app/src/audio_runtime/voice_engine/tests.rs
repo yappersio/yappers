@@ -985,3 +985,42 @@ fn the_last_encoded_frame_is_kept_for_signing_and_cleared_when_none_was() {
         .unwrap();
     assert_eq!(engine.last_encoded(), None);
 }
+
+/// Code review P5 #1: a frame the speaker's buffer refuses is dropped; the link and the
+/// speaker's next frames play on, direct or forwarded.
+#[test]
+fn a_refused_frame_is_dropped_and_the_link_plays_on() {
+    let direct = VoiceLinkId::new(1);
+    let forwarder = VoiceLinkId::new(2);
+    let mut engine = engine();
+    engine
+        .add_link(direct, VoiceLinkKind::Peer, binding(1), speaker(1))
+        .unwrap();
+    engine
+        .add_link(forwarder, VoiceLinkKind::Peer, binding(9), speaker(9))
+        .unwrap();
+    let mut near = Remote::new(1);
+    let mut far = Remote::new(2);
+    let mut heard = 0.0;
+    for tick in 0..30_u64 {
+        let mut bad = near.frame(tick);
+        bad.payload.clear();
+        engine.ingest(direct, bad, timestamp(tick)).unwrap();
+        let mut bad = far.frame(tick);
+        bad.capture_timestamp_us = 0;
+        engine
+            .ingest_forwarded(forwarder, speaker(3), bad, timestamp(tick))
+            .unwrap();
+        engine
+            .ingest(direct, near.frame(tick), timestamp(tick))
+            .unwrap();
+        engine
+            .ingest_forwarded(forwarder, speaker(3), far.frame(tick), timestamp(tick))
+            .unwrap();
+        if let Some(mix) = engine.playout(None).unwrap().filter(|_| tick >= 10) {
+            heard += tone_amplitude(&mix, 350);
+        }
+    }
+    assert!(heard > 10_000.0, "both speakers play on: {heard}");
+    assert!(engine.has_speaker(speaker(3)));
+}

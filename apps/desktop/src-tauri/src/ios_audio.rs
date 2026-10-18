@@ -62,7 +62,7 @@ unsafe extern "C" fn playback(context: *const c_void, data: *mut i16, len: u32) 
 unsafe extern "C" fn interrupted(context: *const c_void) {
     if !context.is_null() {
         let io = unsafe { &*(context.cast::<NativeAudioBuffers>()) };
-        io.report_fault(1);
+        io.report_fault(hub_audio_platform::AudioStreamFault::DeviceUnavailable);
     }
 }
 

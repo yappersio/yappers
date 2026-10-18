@@ -7,7 +7,7 @@
 //! them apart by the store: a session id with a durable audio session record
 //! is the former, any other the latter.
 
-mod admission;
+pub(crate) mod admission;
 mod media_crypto;
 pub use media_crypto::AudioMediaCipherError;
 mod media_io;
@@ -51,7 +51,7 @@ pub(crate) use screen_share::{ScreenShareRuntime, ShareScope, ShareScopeKey, Voi
 mod forward_control;
 pub(crate) use forward_control::{
     ForwardAdmission, ForwardControlInbox, ForwardControlReceiver, ForwardReplyWriter,
-    forward_control_inbox,
+    RECEIVER_REPORT_BURST, STREAM_CONTROL_BURST, forward_control_inbox,
 };
 pub(crate) use space_link::{ForwardInbound, SpaceLinkEnded, SpaceLinkSetup};
 pub use transport::{

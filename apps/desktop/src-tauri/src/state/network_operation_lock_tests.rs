@@ -829,3 +829,35 @@ async fn shutdown_teardown_does_not_block_queries_or_admit_late_commands() {
     .await
     .expect("shutdown teardown lock-narrowing test must not hang");
 }
+
+/// Code review P5 #3: a typing notice or a DM history status read that waits on `network` -- held
+/// by a network start or refresh across network I/O -- holds no `operations` meanwhile, so every
+/// other command runs on.
+#[tokio::test]
+async fn typing_and_history_status_never_hold_operations_while_waiting_on_the_network() {
+    timeout(Duration::from_secs(60), async {
+        let pair = FriendPair::open().await;
+        let refresh = pair.state_a.network.lock().await;
+        let typing_state = Arc::clone(&pair.state_a);
+        let peer = pair.account_b_id.clone();
+        let typing = tokio::spawn(async move { typing_state.send_dm_typing(peer, true).await });
+        let status_state = Arc::clone(&pair.state_a);
+        let status = tokio::spawn(async move { status_state.get_dm_history_sync_status().await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_account_queries_progress(&pair.state_a).await;
+        assert!(!typing.is_finished() && !status.is_finished());
+        drop(refresh);
+        timeout(COMMAND_WAIT, typing)
+            .await
+            .expect("typing ends once the network is free")
+            .unwrap()
+            .ok();
+        timeout(COMMAND_WAIT, status)
+            .await
+            .expect("the status read ends once the network is free")
+            .unwrap()
+            .unwrap();
+    })
+    .await
+    .expect("the test finishes");
+}

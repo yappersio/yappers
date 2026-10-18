@@ -719,3 +719,28 @@ fn a_volume_changed_while_linked_reaches_every_link_of_that_person_and_no_other(
         before[2]
     );
 }
+
+/// Code review P5 #7: only a change that may move a DM call's authority wakes a recheck, and
+/// the recheck waits for the earlier of that wake and the next link deadline.
+#[test]
+fn authority_rechecks_wake_on_account_and_route_changes_only() {
+    let change = |scope| crate::StateInvalidation {
+        sequence: 1,
+        account_id: hub_core::ids::AccountId::from_bytes([7; 32]),
+        scopes: crate::BoundedInvalidationScopes::try_from_scopes([scope]).unwrap(),
+    };
+    assert!(moves_authority(&change(
+        StateInvalidationScope::AccountProjection
+    )));
+    assert!(moves_authority(&change(
+        StateInvalidationScope::NetworkRoutes
+    )));
+    assert!(!moves_authority(&change(StateInvalidationScope::Activity)));
+    assert!(!moves_authority(&change(StateInvalidationScope::SpaceList)));
+
+    let now = Instant::now();
+    let later = now + Duration::from_secs(3);
+    assert_eq!(earliest(Some(later), Some(now)), Some(now));
+    assert_eq!(earliest(None, Some(later)), Some(later));
+    assert_eq!(earliest(None, None), None);
+}

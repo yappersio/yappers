@@ -283,11 +283,7 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
                 app.state::<QuitCoordinator>().mark_ready_to_exit();
                 return;
             };
-            let outcome = tauri::async_runtime::block_on(async {
-                tokio::time::timeout(QUIT_SHUTDOWN_TIMEOUT, state.shutdown_network())
-                    .await
-                    .ok()
-            });
+            let outcome = crate::shutdown_on_worker(app, QUIT_SHUTDOWN_TIMEOUT);
             state.consume_shutdown_outcome(outcome);
         }
         // Clicking a notification, or the Dock icon, activates a Mac app whose window sits hidden
