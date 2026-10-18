@@ -994,14 +994,18 @@ fn compaction_limit_one_removes_only_processed_payload_and_keeps_other_work_byte
 }
 
 #[test]
-fn compaction_rejects_swapped_processed_records_without_mutation() {
+/// One bad record never stops compaction: swapped records keep their rows and lose only their
+/// (derived) compaction index rows, and a good processed record behind them is compacted.
+fn compaction_skips_swapped_processed_records_and_compacts_the_rest() {
     let temp = tempfile::tempdir().unwrap();
     let fixture = Fixture::new();
     let first = fixture.packet(1, 84, 0);
     let second = fixture.packet(2, 85, 0);
+    let third = fixture.packet(3, 86, 0);
     let store = Store::open(Some(temp.path())).unwrap();
     fixture.receive(&store, &first);
     fixture.receive(&store, &second);
+    fixture.receive(&store, &third);
     for claim in store
         .inbox()
         .claim_pending_processing(1_000, 2_000, 10)
@@ -1055,10 +1059,14 @@ fn compaction_rejects_swapped_processed_records_without_mutation() {
             .collect::<Vec<_>>();
         (rows, index)
     };
-    assert!(matches!(
-        store.inbox().compact_processed_payloads(1),
-        Err(InboxStoreError::Corrupt(_))
-    ));
+    assert_eq!(store.inbox().compact_processed_payloads(3).unwrap(), 1);
+    assert_eq!(
+        store
+            .inbox()
+            .lookup_packet(third.envelope().packet_id)
+            .unwrap(),
+        None
+    );
     let after = {
         let read = store.database().begin_read().unwrap();
         let inbox = read.open_table(schema::INBOX).unwrap();
@@ -1075,7 +1083,9 @@ fn compaction_rejects_swapped_processed_records_without_mutation() {
             .collect::<Vec<_>>();
         (rows, index)
     };
-    assert_eq!(after, before);
+    assert_eq!(after.0, before.0);
+    assert!(after.1.is_empty());
+    assert_eq!(before.1.len(), 3);
 }
 
 #[test]

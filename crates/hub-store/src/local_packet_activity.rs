@@ -197,13 +197,15 @@ pub(crate) fn insert_in_write(
 ) -> Result<(), StoreError> {
     let encoded = encode_value(record)?;
     let mut table = write.open_table(schema::LOCAL_PACKET_ACTIVITY)?;
+    // A replaced row that does not decode is treated as gone: one bad row never fails a send or
+    // a receive.
     let previous = table
         .insert(record.key().as_slice(), encoded.as_slice())?
-        .map(|value| decode_row(record.key().as_slice(), value.value()))
-        .transpose()
-        .map_err(|_| StoreError::Corrupt("replaced packet activity row"))?;
+        .map(|value| decode_row(record.key().as_slice(), value.value()).ok());
     if let Some(previous) = previous {
-        if previous.packet_id != record.packet_id {
+        if let Some(previous) = previous
+            && previous.packet_id != record.packet_id
+        {
             crate::inbox::activity_receipts::evicted(write, &previous, &table)?;
         }
         return Ok(());
@@ -220,16 +222,19 @@ pub(crate) fn insert_in_write(
             .next_back()
             .transpose()?
             .map(|(key, value)| {
-                let row = decode_row(key.value(), value.value())
-                    .map_err(|_| StoreError::Corrupt("evicted packet activity row"))?;
-                Ok::<_, StoreError>((key.value().to_vec(), row))
+                (
+                    key.value().to_vec(),
+                    decode_row(key.value(), value.value()).ok(),
+                )
             })
-            .transpose()?
             .ok_or(StoreError::Corrupt(
                 "packet activity count exceeds its rows",
             ))?;
         table.remove(oldest.0.as_slice())?;
-        crate::inbox::activity_receipts::evicted(write, &oldest.1, &table)?;
+        // An oldest row that does not decode is evicted all the same, without its receipt hook.
+        if let Some(row) = &oldest.1 {
+            crate::inbox::activity_receipts::evicted(write, row, &table)?;
+        }
         count -= 1;
     }
     write_count(&mut table, record.account_id, count)

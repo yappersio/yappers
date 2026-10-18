@@ -2361,6 +2361,9 @@ impl<'store> InboxRepository<'store> {
         }
         let write = durable_write(&self.store.database())?;
         super::retention::maintain_in_write(&write, super::retention::TURN_ROWS)?;
+        // Index rows that do not lead to a compactable record: dropped from the (derived) index
+        // in this write, the record itself kept, so one bad row never stops compaction.
+        let mut unreadable = Vec::new();
         let indexed = {
             let index = write
                 .open_table(schema::INBOX_COMPACTION)
@@ -2369,17 +2372,21 @@ impl<'store> InboxRepository<'store> {
                 (std::ops::Bound::Unbounded, std::ops::Bound::Unbounded);
             let mut indexed = Vec::with_capacity(limit);
             for entry in index.range::<&[u8]>(range).map_err(StoreError::from)? {
-                let (key, value) = entry.map_err(StoreError::from)?;
-                let selector = decode_compaction_index_key(key.value())?;
-                if decode_compaction_index_value(value.value())? != selector {
-                    return Err(InboxStoreError::Corrupt(
-                        "inbox compaction index key and value disagree",
-                    ));
-                }
-                indexed.push((key.value().to_vec(), selector.0, selector.1));
-                if indexed.len() == limit {
+                if indexed.len() + unreadable.len() >= limit {
                     break;
                 }
+                let (key, value) = entry.map_err(StoreError::from)?;
+                let selector = match (
+                    decode_compaction_index_key(key.value()),
+                    decode_compaction_index_value(value.value()),
+                ) {
+                    (Ok(selector), Ok(value)) if value == selector => selector,
+                    _ => {
+                        unreadable.push(key.value().to_vec());
+                        continue;
+                    }
+                };
+                indexed.push((key.value().to_vec(), selector.0, selector.1));
             }
             indexed
         };
@@ -2388,38 +2395,32 @@ impl<'store> InboxRepository<'store> {
             let mut candidates = Vec::with_capacity(indexed.len());
             for (index_key, received_at_ms, packet_id) in indexed {
                 let key = packet_key(packet_id);
-                let bytes = inbox
+                let Some(bytes) = inbox
                     .get(key.as_slice())
                     .map_err(StoreError::from)?
-                    .ok_or(InboxStoreError::Corrupt(
-                        "inbox compaction packet is missing",
-                    ))?
-                    .value()
-                    .to_vec();
-                let record = decode_inbox_record(&bytes)?;
-                if record.envelope.packet_id != packet_id
-                    || record.receipt.unsigned.packet_id != packet_id
-                {
-                    return Err(InboxStoreError::Corrupt(
-                        "inbox compaction packet id disagrees",
-                    ));
-                }
-                if record.processing != ProcessingState::Processed {
-                    return Err(InboxStoreError::Corrupt(
-                        "inbox compaction packet is not processed",
-                    ));
-                }
-                if record.receipt.unsigned.received_at_ms != received_at_ms {
-                    return Err(InboxStoreError::Corrupt(
-                        "inbox compaction receipt ordering disagrees",
-                    ));
-                }
+                    .map(|value| value.value().to_vec())
+                else {
+                    unreadable.push(index_key);
+                    continue;
+                };
+                let Ok(record) = decode_inbox_record(&bytes) else {
+                    unreadable.push(index_key);
+                    continue;
+                };
                 let receiver = InboxReceiverSelector {
                     account_id: record.receipt.unsigned.receiver_account,
                     device_id: record.receipt.unsigned.receiving_device,
                     device_generation: record.receipt.unsigned.receiving_device_generation,
                 };
-                validate_receipt(&record.envelope, receiver, None, &record.receipt)?;
+                if record.envelope.packet_id != packet_id
+                    || record.receipt.unsigned.packet_id != packet_id
+                    || record.processing != ProcessingState::Processed
+                    || record.receipt.unsigned.received_at_ms != received_at_ms
+                    || validate_receipt(&record.envelope, receiver, None, &record.receipt).is_err()
+                {
+                    unreadable.push(index_key);
+                    continue;
+                }
                 candidates.push((
                     index_key,
                     key,
@@ -2431,6 +2432,14 @@ impl<'store> InboxRepository<'store> {
             }
             candidates
         };
+        if !unreadable.is_empty() {
+            let mut index = write
+                .open_table(schema::INBOX_COMPACTION)
+                .map_err(StoreError::from)?;
+            for key in &unreadable {
+                index.remove(key.as_slice()).map_err(StoreError::from)?;
+            }
+        }
         for (_, _, _, _, envelope, receipt) in &candidates {
             repair_receipt_index(&write, envelope, receipt, InboxCapacityClass::Typed)?;
         }

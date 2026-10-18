@@ -1729,7 +1729,8 @@ where
     {
         let (key, value) = entry.map_err(StoreError::from)?;
         let (_, document_id) = decode_document_key(key.value())?;
-        let stored = decode_stored_document(account_id, document_id, value.value())?;
+        // The header alone: the document bytes (up to MAX_DOCUMENT_BYTES) are never copied.
+        let stored = decode_stored_document_metadata(account_id, document_id, value.value())?;
         if stored.descriptor.account.is_some() {
             count = count
                 .checked_add(1)
