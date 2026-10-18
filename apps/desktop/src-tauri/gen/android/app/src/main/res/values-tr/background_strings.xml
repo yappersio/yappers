@@ -1,0 +1,5 @@
+<resources>
+  <string name="connection_channel">Arka plan bağlantısı</string>
+  <string name="connection_title">Yappers bağlı</string>
+  <string name="connection_text">Mesajlar ve aramalar arka planda da gelir.</string>
+</resources>

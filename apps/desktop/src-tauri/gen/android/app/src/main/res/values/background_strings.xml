@@ -1,0 +1,5 @@
+<resources>
+  <string name="connection_channel">Background connection</string>
+  <string name="connection_title">Yappers is connected</string>
+  <string name="connection_text">Messages and calls arrive in the background.</string>
+</resources>

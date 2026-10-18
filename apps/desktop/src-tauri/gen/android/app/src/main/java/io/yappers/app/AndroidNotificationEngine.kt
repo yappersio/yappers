@@ -1,15 +1,19 @@
 package io.yappers.app
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
@@ -20,13 +24,23 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
-/** Local OS delivery from the running Hub process. This is not a push/foreground service. */
+/**
+ * Local OS delivery from the running Hub process. The webview asks for notifications while it
+ * runs; while it is paused Rust asks through `AndroidBackgroundPlugin` (#3), and the background
+ * connection service keeps the process running for that. One notification per conversation, so
+ * a later one (the webview's after a resume) replaces it.
+ */
 class AndroidNotificationEngine(private val activity: ComponentActivity) {
   companion object {
     const val TAP_ACTION = "io.yappers.app.NOTIFICATION_TAP"
+    const val RING_EXTRA = "hubNotificationRing"
     private const val TOKEN_EXTRA = "hubNotificationReceipt"
     private const val AUDIBLE = "hub_messages_audible_v1"
     private const val SILENT = "hub_messages_silent_v1"
+    private const val CALLS = "hub_calls_v1"
+    private const val MESSAGE_ID = 1
+    private const val RING_ID = 2
+    private const val RING_TIMEOUT_MS = 60_000L
   }
   private val main = Handler(Looper.getMainLooper())
   private val manager = NotificationManagerCompat.from(activity)
@@ -35,6 +49,8 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
   private var queued: JSONObject? = null
   private var permissionReply: ((JSONObject) -> Unit)? = null
   private var closed = false
+  /** Whether an account's session runs in the webview: the background connection follows it. */
+  private var sessionActive = false
   init {
     queued = try { JSONObject(storage.getString("queuedClick", "{}") ?: "{}").takeIf { it.optLong("expires") > System.currentTimeMillis() } } catch (_: Exception) { null }
   }
@@ -44,7 +60,7 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
   }
 
   fun handle(method: String, args: JSONObject, reply: (JSONObject) -> Unit): Boolean {
-    if (!method.startsWith("notifications.")) return false
+    if (!method.startsWith("notifications.") && !method.startsWith("background.")) return false
     if (Looper.myLooper() != Looper.getMainLooper()) { main.post { handle(method, args, reply) }; return true }
     if (closed) { reply(failure("android_native_unavailable")); return true }
     try {
@@ -68,10 +84,32 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
           reply(ok(JSONObject()))
         }
         "notifications.clear" -> { clear(); reply(ok(JSONObject())) }
+        // The background connection (#3): on by default; the webview starts it for a running
+        // session and turns it off from Settings. It starts only from here, in the foreground.
+        "background.status" -> reply(ok(backgroundStatus()))
+        "background.set" -> {
+          storage.edit().putBoolean("backgroundEnabled", args.optBoolean("enabled", true)).apply()
+          applyBackground(); reply(ok(backgroundStatus()))
+        }
+        "background.session" -> { sessionActive = args.optBoolean("active", false); applyBackground(); reply(ok(backgroundStatus())) }
+        "background.batterySettings" -> {
+          activity.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+          reply(ok(JSONObject()))
+        }
         else -> reply(failure("android_native_unavailable"))
       }
     } catch (_: Exception) { reply(failure("notification_native_failed")) }
     return true
+  }
+
+  private fun backgroundEnabled() = storage.getBoolean("backgroundEnabled", true)
+  private fun applyBackground() {
+    if (backgroundEnabled() && sessionActive) AndroidConnectionService.start(activity) else AndroidConnectionService.stop(activity)
+  }
+  private fun backgroundStatus(): JSONObject {
+    val power = activity.getSystemService(PowerManager::class.java)
+    return JSONObject().put("enabled", backgroundEnabled()).put("running", AndroidConnectionService.running)
+      .put("batteryOptimized", power?.isIgnoringBatteryOptimizations(activity.packageName) == false)
   }
 
   private fun updateContext(args: JSONObject) {
@@ -100,6 +138,11 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
     native.createNotificationChannel(NotificationChannel(SILENT, bounded(args.optString("silentChannelName", fallback), 100), NotificationManager.IMPORTANCE_LOW).apply {
       setSound(null, null); enableVibration(false); lockscreenVisibility = NotificationCompat.VISIBILITY_PRIVATE
     })
+    native.createNotificationChannel(NotificationChannel(CALLS, bounded(args.optString("callChannelName", fallback), 100), NotificationManager.IMPORTANCE_HIGH).apply {
+      setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE), AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+      enableVibration(true); lockscreenVisibility = NotificationCompat.VISIBILITY_PRIVATE
+    })
   }
 
   private fun status(): JSONObject {
@@ -121,40 +164,77 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
     catch (_: Exception) { permissionReply = null; reply(failure("notification_permission_failed")) }
   }
 
+  /** The webview's own notification; `quiet` while it is on screen, where the app plays its own sound (#10). */
   private fun show(args: JSONObject): JSONObject {
-    if (args.optString("accountId") != context.optString("accountId") || args.optString("sessionId") != context.optString("sessionId") ||
-      context.optString("accountId").isEmpty() || !context.optBoolean("enabled", false) || context.optBoolean("doNotDisturb", false) || !status().optBoolean("enabled")) return JSONObject().put("shown", false)
+    if (args.optString("sessionId") != context.optString("sessionId")) return JSONObject().put("shown", false)
+    return JSONObject().put("shown", post(args.optString("accountId"), args.optString("title"), args.optString("body"),
+      args.optString("target", ""), args.optBoolean("quiet", false), null))
+  }
+
+  /** Rust's notification while the webview is paused (#3). */
+  fun showBackground(accountId: String, title: String, body: String, target: String?): Boolean =
+    !closed && post(accountId, title, body, target ?: "", false, null)
+
+  /** An incoming call while the webview is paused: full screen where allowed, else heads-up. */
+  fun ring(accountId: String, callId: String, title: String, body: String, target: String?): Boolean =
+    !closed && callId.matches(Regex("[0-9A-Za-z_.:-]{1,128}")) && post(accountId, title, body, target ?: "", false, callId)
+
+  fun cancelRing(callId: String) { manager.cancel("ring:$callId", RING_ID) }
+
+  private fun post(accountId: String, rawTitle: String, rawBody: String, targetText: String, quiet: Boolean, call: String?): Boolean {
+    if (accountId != context.optString("accountId") || context.optString("accountId").isEmpty() || !context.optBoolean("enabled", false) ||
+      context.optBoolean("doNotDisturb", false) || !status().optBoolean("enabled")) return false
     val locked = context.optBoolean("locked", true)
-    val silent = !context.optBoolean("sounds", false)
-    if (!status().optBoolean(if (silent) "silentChannelEnabled" else "audibleChannelEnabled")) return JSONObject().put("shown", false)
+    val silent = call == null && (quiet || !context.optBoolean("sounds", false))
+    if (call == null && !status().optBoolean(if (silent) "silentChannelEnabled" else "audibleChannelEnabled")) return false
     val genericTitle = bounded(context.optString("genericTitle", activity.getString(R.string.app_name)), 120)
     val genericBody = bounded(context.optString("genericBody", ""), 240)
-    val title = if (locked) genericTitle else bounded(args.optString("title", genericTitle), 120)
-    val body = if (locked) genericBody else if (!context.optBoolean("showContent", false)) bounded(context.optString("hiddenBody", genericBody), 240) else bounded(args.optString("body", ""), 240)
+    val title = if (locked) genericTitle else bounded(rawTitle.ifEmpty { genericTitle }, 120)
+    val body = if (locked && call == null) genericBody else if (!context.optBoolean("showContent", false) && call == null) bounded(context.optString("hiddenBody", genericBody), 240) else bounded(rawBody, 240)
     val token = UUID.randomUUID().toString()
     // IDs remain in the private owned receipt while visible title/body are masked.
-    val rawTarget = args.optString("target", "").takeIf { validTarget(it) }
-    val receipt = JSONObject().put("token", token).put("accountId", context.getString("accountId"))
+    val rawTarget = targetText.takeIf { validTarget(it) }
+    val tag = if (call != null) "ring:$call" else rawTarget?.let { conversationTag(it) } ?: token
+    val id = if (call != null) RING_ID else MESSAGE_ID
+    val receipt = JSONObject().put("token", token).put("tag", tag).put("accountId", context.getString("accountId"))
       .put("target", rawTarget ?: JSONObject.NULL).put("expires", System.currentTimeMillis() + 24 * 60 * 60 * 1000L)
-    val receipts = readReceipts()
+    val receipts = readReceipts().filter { it.optString("tag") != tag }.toMutableList()
     receipts.add(receipt)
-    while (receipts.size > 128) { val old = receipts.removeAt(0); manager.cancel(old.getString("token"), 1) }
+    while (receipts.size > 128) { val old = receipts.removeAt(0); cancel(old) }
     saveReceipts(receipts)
     val tap = Intent(activity, activity.javaClass).apply {
       action = TAP_ACTION; data = Uri.parse("hub-notification://tap/$token")
-      putExtra(TOKEN_EXTRA, token); addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+      putExtra(TOKEN_EXTRA, token); if (call != null) putExtra(RING_EXTRA, true)
+      addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
     }
     val pending = PendingIntent.getActivity(activity, token.hashCode(), tap, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-    val channel = if (silent) SILENT else AUDIBLE
+    val channel = if (call != null) CALLS else if (silent) SILENT else AUDIBLE
     val public = NotificationCompat.Builder(activity, channel).setSmallIcon(R.drawable.ic_notification).setContentTitle(genericTitle).setContentText(genericBody).build()
     val builder = NotificationCompat.Builder(activity, channel).setSmallIcon(R.drawable.ic_notification)
       .setContentTitle(title).setContentText(body).setContentIntent(pending).setAutoCancel(true)
       .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setPublicVersion(public).setCategory(NotificationCompat.CATEGORY_MESSAGE)
-      .setOnlyAlertOnce(true)
-    if (silent) builder.setSilent(true) else if (Build.VERSION.SDK_INT < 26) builder.setDefaults(android.app.Notification.DEFAULT_SOUND)
-    manager.notify(token, 1, builder.build())
-    return JSONObject().put("shown", true)
+      .setOnlyAlertOnce(call != null || silent)
+    if (call != null) {
+      builder.setCategory(NotificationCompat.CATEGORY_CALL).setPriority(NotificationCompat.PRIORITY_MAX).setOngoing(true).setTimeoutAfter(RING_TIMEOUT_MS)
+      val native = activity.getSystemService(NotificationManager::class.java)
+      if (Build.VERSION.SDK_INT < 34 || native.canUseFullScreenIntent()) builder.setFullScreenIntent(pending, true)
+    } else if (silent) builder.setSilent(true) else if (Build.VERSION.SDK_INT < 26) builder.setDefaults(Notification.DEFAULT_SOUND)
+    val notice = builder.build()
+    if (call != null) notice.flags = notice.flags or Notification.FLAG_INSISTENT
+    manager.notify(tag, id, notice)
+    return true
   }
+
+  /** One tag per conversation, whoever asked: the same target text from Rust or the webview. */
+  private fun conversationTag(text: String): String? = try {
+    val target = JSONObject(text)
+    when (target.optString("kind")) {
+      "direct" -> "direct:" + target.getString("peerAccountId")
+      "channel" -> "channel:" + target.getString("spaceId") + "/" + target.getString("channelId")
+      "person" -> "person:" + target.getString("accountId")
+      else -> null
+    }
+  } catch (_: Exception) { null }
 
   /** Explicit activity intent carries only an unguessable owned receipt token. */
   fun acceptIntent(intent: Intent): Boolean {
@@ -165,10 +245,17 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
     receipts.remove(receipt); saveReceipts(receipts)
     queued = JSONObject().put("accountId", receipt.getString("accountId")).put("target", receipt.opt("target") ?: JSONObject.NULL).put("expires", receipt.getLong("expires"))
     storage.edit().putString("queuedClick", queued.toString()).apply()
-    manager.cancel(token, 1)
+    cancel(receipt)
     return true
   }
 
+  /** On screen the webview rings and shows the call itself: a background ring stops. */
+  fun foreground() { readReceipts().filter { it.optString("tag").startsWith("ring:") }.forEach { cancel(it) } }
+
+  private fun cancel(receipt: JSONObject) {
+    val tag = receipt.optString("tag").ifEmpty { receipt.optString("token") }
+    manager.cancel(tag, if (tag.startsWith("ring:")) RING_ID else MESSAGE_ID)
+  }
   private fun validTarget(text: String): Boolean {
     if (text.isEmpty() || text.length > 1024) return false
     return try {
@@ -182,7 +269,7 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
     (0 until minOf(array.length(), 128)).map { array.getJSONObject(it) }.filter { it.optLong("expires") > System.currentTimeMillis() }.toMutableList()
   } catch (_: Exception) { mutableListOf() }
   private fun saveReceipts(rows: List<JSONObject>) { storage.edit().putString("receipts", JSONArray(rows).toString()).apply() }
-  private fun clear() { readReceipts().forEach { manager.cancel(it.optString("token"), 1) }; saveReceipts(emptyList()) }
+  private fun clear() { readReceipts().forEach { cancel(it) }; saveReceipts(emptyList()) }
   private fun bounded(text: String, max: Int) = text.replace(Regex("[\\p{Cntrl}]"), " ").take(max)
   private fun ok(value: Any) = JSONObject().put("ok", true).put("value", value)
   private fun failure(code: String) = JSONObject().put("ok", false).put("error", code)
