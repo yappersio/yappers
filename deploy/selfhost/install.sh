@@ -705,11 +705,11 @@ fetch() {
 # script completely and check its syntax before replacing any installed helper.
 install_cli() {
     local name base="https://raw.githubusercontent.com/$RELEASES_REPO/main/deploy/selfhost"
-    for name in install.sh uninstall.sh yappers-server; do
+    for name in install.sh uninstall.sh time-sync.sh yappers-server; do
         fetch "$base/$name" "$WORK_DIR/$name" || return 1
         bash -n "$WORK_DIR/$name" || return 1
     done
-    for name in install.sh uninstall.sh; do
+    for name in install.sh uninstall.sh time-sync.sh; do
         write_file "$LIB_DIR/$name" 0755 root root <"$WORK_DIR/$name" || true
     done
     write_file "$SERVER_CLI" 0755 root root <"$WORK_DIR/yappers-server" || true
@@ -1219,6 +1219,7 @@ main() {
     else
         note "TLS: certbot gets the Let's Encrypt certificate and renews it"
     fi
+    note "Time: four public NTP sources, a forced resync every ten minutes, source/offset in the journal."
     note "Using Let's Encrypt means accepting its Subscriber Agreement."
     if ! confirm "Go ahead?"; then
         ((${#INSTALLED[@]} == 0)) || die "stopped; only ${INSTALLED[*]} were installed, for the
@@ -1227,11 +1228,13 @@ main() {
     fi
 
     local packages=(tar nftables qrencode)
+    command -v chronyc >/dev/null 2>&1 || packages+=(systemd-timesyncd)
     [[ $TLS_MODE == certbot ]] && packages+=(certbot)
     install_packages "${packages[@]}"
     prepare_accounts
     install_release
     install_cli
+    bash "$LIB_DIR/time-sync.sh" install || warn "time sync is not set up; the mailbox answers no time until the clock is synced"
     save_state
     write_relay
     write_mailbox

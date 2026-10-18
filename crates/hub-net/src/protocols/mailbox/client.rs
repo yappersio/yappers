@@ -220,6 +220,32 @@ impl MailboxClient {
         self
     }
 
+    /// Millisecond service UTC, or Unknown while its real NTP synchronization is unavailable.
+    pub async fn time(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+        request_id: MailboxRequestId,
+    ) -> Result<hub_core::mailbox::MailboxTimeAnswer, MailboxClientError> {
+        let response = self
+            .execute(
+                endpoint,
+                destination,
+                MailboxProtocolRequest::Time {
+                    request_id,
+                    request: hub_core::mailbox::MailboxTimeRequest {
+                        version: hub_core::wire::WireVersion::new(),
+                    },
+                },
+            )
+            .await?;
+        let MailboxClientResponse::Protocol(MailboxProtocolResponse::Time { response, .. }) =
+            response
+        else {
+            return Err(MailboxClientError::InvalidResponse);
+        };
+        Ok(response)
+    }
     pub async fn resolve(
         &self,
         endpoint: &IrohEndpoint,
@@ -689,6 +715,12 @@ async fn write_request(
 ) -> Result<(), MailboxClientError> {
     let (operation, request_id) = (request.operation(), request.request_id());
     let record = match request {
+        MailboxProtocolRequest::Time { request, .. } => MailboxRecord::from_selected(
+            MailboxRecordRole::REQUEST,
+            operation,
+            request_id,
+            request,
+        )?,
         MailboxProtocolRequest::RecoveryRead { request, .. } => MailboxRecord::from_selected(
             MailboxRecordRole::REQUEST,
             operation,
@@ -807,6 +839,33 @@ async fn read_response(
     request_wire_bytes: u64,
 ) -> Result<PendingMailboxProtocolResponse, MailboxClientError> {
     match expectation {
+        ResponseExpectation::Time(request_id) => {
+            let mut budget =
+                AuthorityExchangeFrameBudget::new(FRAME_HEADER_LEN + MAILBOX_COMMAND_BODY_BYTES);
+            let phase = response_command_phase_deadline(deadline, request_wire_bytes, &budget)?;
+            let record = tokio::time::timeout_at(
+                phase,
+                read_response_record(stream, deadline, phase, &mut budget),
+            )
+            .await
+            .map_err(|_| MailboxClientError::Timeout)??;
+            if record.request_id != request_id || record.operation != MailboxOperation::TIME {
+                return Err(MailboxClientError::InvalidResponse);
+            }
+            let DecodedMailboxRecord::TimeAnswer(response) = record
+                .decode_payload()
+                .map_err(|_| MailboxClientError::InvalidResponse)?
+            else {
+                return Err(MailboxClientError::InvalidResponse);
+            };
+            Ok(PendingMailboxProtocolResponse::Ready {
+                response: MailboxProtocolResponse::Time {
+                    request_id,
+                    response,
+                },
+                phase_deadline: phase,
+            })
+        }
         ResponseExpectation::RecoveryRead(_) => Err(MailboxClientError::InvalidRequest),
         ResponseExpectation::Resolve(request_id, request) => {
             let mut frame_budget =
@@ -1506,6 +1565,12 @@ fn mutation_session_wire_bytes(
 fn request_session_wire_bytes(request: &MailboxProtocolRequest) -> Result<u64, MailboxClientError> {
     let (operation, request_id) = (request.operation(), request.request_id());
     let record = match request {
+        MailboxProtocolRequest::Time { request, .. } => MailboxRecord::from_selected(
+            MailboxRecordRole::REQUEST,
+            operation,
+            request_id,
+            request,
+        )?,
         MailboxProtocolRequest::RecoveryRead { request, .. } => MailboxRecord::from_selected(
             MailboxRecordRole::REQUEST,
             operation,

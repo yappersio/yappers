@@ -15,7 +15,7 @@ LIB_DIR=/usr/local/lib/yappers-selfhost
 SERVER_CLI=/usr/local/bin/yappers-server
 UNIT_DIR=/etc/systemd/system
 CERTBOT_NAME=yappers-selfhost
-UNITS=(yappers-mailbox.service yappers-pkarr.service yappers-relay.service
+UNITS=(yappers-time-sync.timer yappers-time-sync.service yappers-mailbox.service yappers-pkarr.service yappers-relay.service
     yappers-firewall.service)
 DATA_DIRS=(/var/lib/yappers-relay /var/lib/yappers-mailbox /var/lib/yappers-pkarr)
 USERS=(yappers-relay yappers-mailbox yappers-pkarr)
