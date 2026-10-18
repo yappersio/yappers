@@ -710,19 +710,11 @@ impl<'app> DeviceCatalogUseCases<'app> {
         local_authority: &crate::CurrentManifestAuthority,
     ) -> Result<(), DeviceCatalogError> {
         let request = &fetched.evidence.request.unsigned;
-        if local_authority.manifest().id_body.account_id != request.account_id
-            || local_authority.manifest().manifest_id != request.requester_manifest_id
-        {
-            return Err(DeviceCatalogError::AuthorityChanged);
-        }
-        ensure_governance_frontier(
+        require_unchanged_authority(
             self.app,
+            local_authority,
             request.account_id,
-            local_authority
-                .governance()
-                .reduction()
-                .governance_heads
-                .as_slice(),
+            request.requester_manifest_id,
         )?;
         let manifest = local_authority.manifest();
         let requester = active_device(
@@ -757,19 +749,11 @@ impl<'app> DeviceCatalogUseCases<'app> {
         fetched: &FetchedDeviceCatalog,
         local_authority: &crate::CurrentManifestAuthority,
     ) -> Result<(), DeviceCatalogError> {
-        if local_authority.manifest().id_body.account_id != fetched.account_id()
-            || local_authority.manifest().manifest_id != fetched.requester_manifest_id()
-        {
-            return Err(DeviceCatalogError::AuthorityChanged);
-        }
-        ensure_governance_frontier(
+        require_unchanged_authority(
             self.app,
+            local_authority,
             fetched.account_id(),
-            local_authority
-                .governance()
-                .reduction()
-                .governance_heads
-                .as_slice(),
+            fetched.requester_manifest_id(),
         )?;
         install_local_historical_manifests(self.app, local_authority, fetched.manifests())?;
         // R-SYNC-3: a catalog ships no peer's manifests. Each relationship peer's earlier
@@ -1280,6 +1264,30 @@ fn summary_target(
         manifest_id: authority.manifest().manifest_id,
         governance_heads: authority.manifest().id_body.governance_heads.clone(),
     })
+}
+
+/// The fetch was made under `local_authority`, which is still this account's: same account and
+/// manifest, and no governance stored since.
+fn require_unchanged_authority(
+    app: &HubApp,
+    local_authority: &crate::CurrentManifestAuthority,
+    account_id: AccountId,
+    manifest_id: ManifestId,
+) -> Result<(), DeviceCatalogError> {
+    if local_authority.manifest().id_body.account_id != account_id
+        || local_authority.manifest().manifest_id != manifest_id
+    {
+        return Err(DeviceCatalogError::AuthorityChanged);
+    }
+    ensure_governance_frontier(
+        app,
+        account_id,
+        local_authority
+            .governance()
+            .reduction()
+            .governance_heads
+            .as_slice(),
+    )
 }
 
 fn ensure_governance_frontier(
