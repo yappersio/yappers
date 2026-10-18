@@ -7,12 +7,18 @@ import type { Notice } from "../app/notifications/notificationText";
 import type { OsNotifier } from "../app/notifications/osNotifier";
 import type { NoticeTargetOutcome } from "../app/notifications/openNoticeTarget";
 import { scopedSpaceQueryStore } from "../features/scopedSpaces/scopedSpaceQueryStore";
+import { notificationLevelsStore } from "../app/notifications/notificationLevels";
+import { isAndroidRuntime } from "../shared/platform/mobileRuntime";
+import { pushBackgroundPolicy, type BackgroundCopy } from "./backgroundNotifyPolicy";
 import { SCOPED_SPACE_LIST_KEY } from "../features/scopedSpaces/scopedSpaceQueryRuntime";
 
 export interface AndroidNotificationStatus {
   permissionGranted: boolean; enabled: boolean; audibleChannelEnabled: boolean; silentChannelEnabled: boolean; canRequest: boolean;
 }
-interface NativeCopy { genericTitle: string; genericBody: string; hiddenBody: string; channelName: string; silentChannelName: string; }
+interface NativeCopy { genericTitle: string; genericBody: string; hiddenBody: string; channelName: string; silentChannelName: string; callChannelName: string;
+  /** The wording Rust fills while the webview is paused (#3). */
+  background: BackgroundCopy; }
+export interface BackgroundConnectionStatus { enabled: boolean; running: boolean; batteryOptimized: boolean; }
 interface Session {
   accountId: string; id: string; locked(): boolean; copy(): NativeCopy; open(target: NoticeTarget): NoticeTargetOutcome;
   ready: Promise<unknown>; stopped: boolean;
@@ -33,6 +39,14 @@ function acceptStatus(value: unknown): AndroidNotificationStatus {
 export async function refreshNativeNotificationStatus() { return acceptStatus(await requestAndroidNative("notifications.status")); }
 export async function requestNativeNotificationPermission() { return acceptStatus(await requestAndroidNative("notifications.permission")); }
 export async function openNativeNotificationSettings() { await requestAndroidNative("notifications.settings"); }
+function acceptBackground(value: unknown): BackgroundConnectionStatus {
+  if (typeof value !== "object" || value === null || !["enabled", "running", "batteryOptimized"].every(key => typeof (value as Record<string, unknown>)[key] === "boolean")) throw new Error("notification_native_failed");
+  return value as BackgroundConnectionStatus;
+}
+/** The background connection (#3): whether it is on, runs, and Android still optimizes the app's battery. */
+export async function backgroundConnectionStatus() { return acceptBackground(await requestAndroidNative("background.status")); }
+export async function setBackgroundConnection(enabled: boolean) { return acceptBackground(await requestAndroidNative("background.set", { enabled })); }
+export async function openBatteryOptimizationSettings() { await requestAndroidNative("background.batterySettings"); }
 function active(session: Session) {
   const load = canonicalStore.getState().loadState;
   return !session.stopped && current === session && load.kind === "ready" && load.snapshot.account.state === "ready" && load.snapshot.account.accountId === session.accountId;
@@ -81,9 +95,11 @@ export function syncAndroidNotifications() {
   const session = current;
   if (!session || !active(session)) return;
   const prefs = notificationPreferencesStore.getState().preferences;
+  const { background, ...copy } = session.copy();
   session.ready = requestAndroidNative("notifications.context", { accountId: session.accountId, sessionId: session.id,
     enabled: prefs.desktop, sounds: soundsAudible(prefs), showContent: prefs.showContent,
-    doNotDisturb: prefs.doNotDisturb, locked: session.locked(), ...session.copy() }).then(acceptStatus).catch(() => undefined);
+    doNotDisturb: prefs.doNotDisturb, locked: session.locked(), ...copy }).then(acceptStatus).catch(() => undefined);
+  if (isAndroidRuntime()) pushBackgroundPolicy(session.accountId, background);
   void drain(session);
 }
 export function startAndroidNotifications(accountId: string, locked: () => boolean, copy: () => NativeCopy, open: (target: NoticeTarget) => NoticeTargetOutcome): () => void {
@@ -91,8 +107,11 @@ export function startAndroidNotifications(accountId: string, locked: () => boole
   current = session;
   const changed = () => syncAndroidNotifications();
   const clicked = () => void drain(session);
-  const resumed = () => { if (document.visibilityState === "visible") { changed(); void refreshNativeNotificationStatus().catch(() => undefined); } };
+  // Leaving the screen is the last moment the webview runs: Rust gets the newest rules then.
+  const resumed = () => { if (document.visibilityState === "visible") { changed(); void refreshNativeNotificationStatus().catch(() => undefined); } else changed(); };
   const unsubscribe = notificationPreferencesStore.subscribe(changed);
+  const stopLevels = notificationLevelsStore.subscribe(changed);
+  if (isAndroidRuntime()) void requestAndroidNative("background.session", { active: true }).catch(() => undefined);
   const readinessChanged = () => { if (session.pending.some(target => targetReady(session, target))) void drain(session); };
   const stopCanonical = canonicalStore.subscribe(readinessChanged);
   const stopQueries = scopedSpaceQueryStore.subscribe(readinessChanged);
@@ -102,7 +121,7 @@ export function startAndroidNotifications(accountId: string, locked: () => boole
   document.addEventListener("visibilitychange", resumed);
   changed();
   return () => {
-    session.stopped = true; session.pending = []; session.drainAgain = false; unsubscribe(); stopCanonical(); stopQueries(); stopGroups();
+    session.stopped = true; session.pending = []; session.drainAgain = false; unsubscribe(); stopLevels(); stopCanonical(); stopQueries(); stopGroups();
     window.removeEventListener("hub:notification-click", clicked); window.removeEventListener("focus", resumed); document.removeEventListener("visibilitychange", resumed);
     if (current === session) {
       current = null;
@@ -114,6 +133,11 @@ export function startAndroidNotifications(accountId: string, locked: () => boole
       // A locked/rotated owner can remount for the same account. Clear only a
       // known reset/departure; unknown bootstrap state keeps the private held tap.
       void requestAndroidNative("notifications.context", { accountId: null, sessionId: "", enabled: false, locked: true, resetQueued }).catch(() => undefined);
+      // A locked or remounted owner keeps the background connection; a departed account ends it.
+      if (resetQueued && isAndroidRuntime()) {
+        void requestAndroidNative("background.session", { active: false }).catch(() => undefined);
+        pushBackgroundPolicy(null, session.copy().background);
+      }
     }
   };
 }
@@ -125,8 +149,10 @@ export function createAndroidOsNotifier(): OsNotifier {
       if (!active(session)) return;
       const prefs = notificationPreferencesStore.getState().preferences;
       if (!prefs.desktop || prefs.doNotDisturb) return;
+      // On screen the app plays its own sound (#10): the system one stays quiet.
       await requestAndroidNative("notifications.show", { accountId: session.accountId, sessionId: session.id,
-        title: notice.title, body: notice.body, target: notice.target ? encodeNoticeTarget(notice.target) : null });
+        title: notice.title, body: notice.body, target: notice.target ? encodeNoticeTarget(notice.target) : null,
+        quiet: document.visibilityState === "visible" });
     }).catch(() => undefined);
   } };
 }

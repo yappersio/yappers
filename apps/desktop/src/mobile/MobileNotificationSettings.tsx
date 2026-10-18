@@ -4,8 +4,10 @@ import { HubButton } from "../shared/ui/primitive/HubButton";
 import { HubSwitch } from "../shared/ui/primitive/HubSwitch";
 import { MobileSettingsGroup as SettingsGroup } from "./MobileSettingsGroup";
 import type { NotificationPreferences, NotificationSettingsPatch } from "../app/notifications/notificationPreferences";
-import { followNativeNotificationStatus, nativeNotificationStatus, openNativeNotificationSettings,
-  refreshNativeNotificationStatus, requestNativeNotificationPermission } from "./androidNotifications";
+import "./MobileSettingsPage.css";
+import { backgroundConnectionStatus, followNativeNotificationStatus, nativeNotificationStatus, openBatteryOptimizationSettings,
+  openNativeNotificationSettings, refreshNativeNotificationStatus, requestNativeNotificationPermission, setBackgroundConnection,
+  type BackgroundConnectionStatus } from "./androidNotifications";
 
 export function MobileNotificationSettings({ preferences, onUpdate }: { preferences: NotificationPreferences; onUpdate(patch: NotificationSettingsPatch): void }) {
   const { messages } = useI18n();
@@ -13,11 +15,15 @@ export function MobileNotificationSettings({ preferences, onUpdate }: { preferen
   const status = useSyncExternalStore(followNativeNotificationStatus, nativeNotificationStatus, () => null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [background, setBackground] = useState<BackgroundConnectionStatus | null>(null);
   const alive = useRef(true);
   useEffect(() => {
     let live = true;
     alive.current = true;
-    const refresh = () => void refreshNativeNotificationStatus().then(() => { if (live) setFailed(false); }, () => { if (live) setFailed(true); });
+    const refresh = () => {
+      void refreshNativeNotificationStatus().then(() => { if (live) setFailed(false); }, () => { if (live) setFailed(true); });
+      void backgroundConnectionStatus().then((value) => { if (live) setBackground(value); }, () => undefined);
+    };
     refresh(); window.addEventListener("focus", refresh);
     return () => { live = false; alive.current = false; window.removeEventListener("focus", refresh); };
   }, []);
@@ -27,10 +33,20 @@ export function MobileNotificationSettings({ preferences, onUpdate }: { preferen
     try { await requestNativeNotificationPermission(); } catch { if (alive.current) setFailed(true); }
     finally { if (alive.current) setBusy(false); }
   }
+  function changeBackground(enabled: boolean) {
+    setBackground((current) => current && { ...current, enabled });
+    void setBackgroundConnection(enabled).then((value) => { if (alive.current) setBackground(value); }, () => { if (alive.current) setFailed(true); });
+  }
   return <SettingsGroup title={text.mobileSystemTitle}>
     <HubSwitch label={text.mobileEnable} checked={preferences.desktop} onCheckedChange={(desktop) => onUpdate({ desktop })} />
     <HubSwitch label={text.showContent} description={text.showContentDescription} checked={preferences.showContent}
       disabled={!preferences.desktop} onCheckedChange={(showContent) => onUpdate({ showContent })} />
+    {background !== null && <HubSwitch label={text.backgroundConnection} description={text.backgroundConnectionDescription}
+      checked={background.enabled} onCheckedChange={changeBackground} />}
+    {background?.enabled && background.batteryOptimized && <div className="mobile-settings-hint-row">
+      <p data-type="caption">{text.batteryOptimized}</p>
+      <HubButton size="compact" variant="secondary" onClick={() => void openBatteryOptimizationSettings().catch(() => { if (alive.current) setFailed(true); })}>{text.batteryOptimizedAction}</HubButton>
+    </div>}
     <p role="status" data-type="caption">{failed ? text.mobilePermissionFailed : status === null ? text.mobilePermissionLoading :
       status.enabled ? (status.audibleChannelEnabled && status.silentChannelEnabled ? text.mobilePermissionAllowed : text.mobileChannelBlocked) : text.mobilePermissionBlocked}</p>
     {status?.canRequest && <HubButton busy={busy} onClick={() => void enable()}>{text.mobilePermissionRequest}</HubButton>}

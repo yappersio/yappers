@@ -31,6 +31,19 @@ import { notificationLevelsStore } from "./notificationLevels";
 import { notificationPreferencesStore } from "./notificationPreferences";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { startAndroidNotifications, syncAndroidNotifications } from "../../mobile/androidNotifications";
+import type { BackgroundCopy } from "../../mobile/backgroundNotifyPolicy";
+import type { MessageCatalog } from "../../i18n/types";
+
+/** The wording Rust fills while the webview is paused (#3), as templates. */
+function backgroundCopy(toast: MessageCatalog["notifications"]["toast"], calls: MessageCatalog["calls"]): BackgroundCopy {
+  return {
+    newMessage: toast.newMessage, newMention: toast.newMention,
+    channelTitle: toast.channelTitle("{space}", "{channel}"), channelOnlyTitle: toast.channelOnlyTitle("{channel}"),
+    channelBody: toast.channelBody("{sender}", "{text}"), mentionBody: toast.mentionBody("{sender}", "{text}"),
+    callTitle: calls.notificationTitle("{name}"), callTitleHidden: calls.notificationTitleHidden, callBody: calls.notificationBody,
+    lockedTitle: toast.lockedTitle, lockedBody: toast.lockedBody,
+  };
+}
 
 export function NotificationOwner({ accountId }: { accountId: string }) {
   const { messages } = useI18n();
@@ -41,6 +54,8 @@ export function NotificationOwner({ accountId }: { accountId: string }) {
   const openTarget = useNoticeTargetOpener(accountId, locked);
   const mobileCopy = useRef(messages.notifications);
   mobileCopy.current = messages.notifications;
+  const callCopy = useRef(messages.calls);
+  callCopy.current = messages.calls;
   const openTargetRef = useRef(openTarget);
   openTargetRef.current = openTarget;
 
@@ -116,9 +131,11 @@ export function NotificationOwner({ accountId }: { accountId: string }) {
       genericTitle: mobileCopy.current.toast.lockedTitle, genericBody: mobileCopy.current.toast.lockedBody,
       hiddenBody: mobileCopy.current.mobileHiddenBody,
       channelName: mobileCopy.current.mobileChannelName, silentChannelName: mobileCopy.current.mobileSilentChannelName,
+      callChannelName: mobileCopy.current.mobileCallChannelName,
+      background: backgroundCopy(mobileCopy.current.toast, callCopy.current),
     }), target => openTargetRef.current(target));
   }, [accountId]);
-  useEffect(() => { if (isMobileRuntime()) syncAndroidNotifications(); }, [messages.notifications]);
+  useEffect(() => { if (isMobileRuntime()) syncAndroidNotifications(); }, [messages.notifications, messages.calls]);
 
   return null;
 }

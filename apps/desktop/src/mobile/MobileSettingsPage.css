@@ -6,6 +6,9 @@
   :root[data-mobile-runtime] .mobile-settings-row-label { min-inline-size: 0; font: var(--mobile-section); overflow-wrap: anywhere; }
   :root[data-mobile-runtime] .mobile-settings-row-label p { margin: 4px 0 0; font: var(--mobile-caption); color: var(--hub-text-secondary); }
   :root[data-mobile-runtime] .mobile-settings-row-control { min-inline-size: 0; max-inline-size: 100%; }
+  /* A caption with its one action on the right (the battery optimization hint, #3). */
+  :root[data-mobile-runtime] .mobile-settings-hint-row { display: flex; align-items: center; gap: 12px; min-inline-size: 0; }
+  :root[data-mobile-runtime] .mobile-settings-hint-row > p { flex: 1; min-inline-size: 0; margin: 0; }
   :root[data-mobile-runtime] .mobile-settings-page-actions { display: flex; gap: 8px; flex-wrap: wrap; min-inline-size: 0; }
   :root[data-mobile-runtime] .mobile-settings-page-actions > button { flex: 1 1 120px; }
   :root[data-mobile-runtime] .mobile-settings-page :is([data-scope="surface"],[data-scope="settings-page"]) { min-inline-size: 0; max-inline-size: 100%; }
