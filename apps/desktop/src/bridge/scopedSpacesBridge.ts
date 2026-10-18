@@ -479,6 +479,46 @@ export async function scopedSpaceMembersPage(
   }).then(parseScopedSpaceMembersPage);
 }
 
+/** #52: one page of the members whose name matches a search, and the cursor of the next page. */
+export interface ScopedSpaceMemberSearch {
+  members: ScopedSpaceMember[];
+  next: string | null;
+}
+
+/** The most members one `scopedSearchSpaceMembers` returns. */
+export const SCOPED_MEMBER_SEARCH_MAX = 50;
+
+export function parseScopedSpaceMemberSearch(value: unknown): ScopedSpaceMemberSearch {
+  const page = record(value, "Scoped space member search");
+  exactKeys(page, ["members", "next"], "Scoped space member search");
+  const members = array(page.members, "Scoped space member search members").map(parseScopedSpaceMember);
+  if (page.next !== null && (typeof page.next !== "string" || !/^[0-9a-f]{2,512}$/u.test(page.next))) {
+    throw new BridgeValidationError("next is invalid");
+  }
+  return { members, next: page.next as string | null };
+}
+
+/**
+ * #52: members of `spaceId` whose name matches `query`, at most `limit` after the cursor `after`. An
+ * empty query matches no one: a picker offers Everyone and the roles then.
+ */
+export async function scopedSearchSpaceMembers(
+  spaceId: string,
+  query: string,
+  after: string | null,
+  limit: number,
+): Promise<ScopedSpaceMemberSearch> {
+  assertScopedId(spaceId, "spaceId");
+  assertSafeCount(limit, "limit", SCOPED_MEMBER_SEARCH_MAX);
+  if (query.length > 256) throw new BridgeValidationError("query is invalid");
+  return invoke<unknown>("scoped_search_space_members", {
+    spaceId,
+    query,
+    after,
+    limit,
+  }).then(parseScopedSpaceMemberSearch);
+}
+
 /** Asks the Space's sessions for the newer cards of the member rows on screen, at most 64 at once. */
 export async function scopedRequestMemberCards(
   spaceId: string,

@@ -194,7 +194,7 @@ describe("ScopedChannelAccessSection", () => {
   it("asks in the dialog for who, the permission and earlier messages, with no caption restating them", () => {
     const html = renderDialog(null);
     expect(html).toContain(">Add access<");
-    expect(html).toContain('placeholder="Choose who');
+    expect(html).toContain('placeholder="Search for a person or role"');
     // The combobox and the select are named for assistive technology, not captioned.
     expect(html).toContain('aria-label="Member or role"');
     expect(html).not.toContain(">Member or role<");

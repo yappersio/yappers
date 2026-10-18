@@ -100,6 +100,7 @@ export function ScopedCreateChannelDialog({
 
   return (
     <ScopedCreateChannelDialogView
+      spaceId={spaceId}
       open={open}
       state={state}
       categories={categories}
@@ -156,6 +157,7 @@ export function ScopedCreateChannelDialog({
  * change; the button turns into Try again, and Cancel into Skip.
  */
 export function ScopedCreateChannelDialogView({
+  spaceId,
   open,
   state,
   categories,
@@ -174,6 +176,7 @@ export function ScopedCreateChannelDialogView({
   onClose,
   portal,
 }: {
+  spaceId: string;
   open: boolean;
   state: CreateChannelState;
   categories: readonly ScopedCategorySummary[];
@@ -212,6 +215,7 @@ export function ScopedCreateChannelDialogView({
       portal={portal}
     >
       <ScopedCreateChannelFields
+        spaceId={spaceId}
         state={state}
         categories={categories}
         members={members}
@@ -237,6 +241,7 @@ export function ScopedCreateChannelDialogView({
  * locked once the channel exists.
  */
 export function ScopedCreateChannelFields({
+  spaceId,
   state,
   categories,
   members,
@@ -250,6 +255,7 @@ export function ScopedCreateChannelFields({
   onPrivateChange,
   onToggle,
 }: {
+  spaceId: string;
   state: CreateChannelState;
   categories: readonly ScopedCategorySummary[];
   members: readonly ScopedSpaceMember[];
@@ -329,6 +335,7 @@ export function ScopedCreateChannelFields({
         </HubField>
       )}
       <ScopedChannelAccessFields
+        spaceId={spaceId}
         isPrivate={state.isPrivate}
         announcement={state.channelKind === "announcement"}
         chosen={state.chosen}
