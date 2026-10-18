@@ -122,10 +122,22 @@ pub struct PendingDevicePairing {
 }
 
 impl PendingDevicePairing {
+    /// Starts a pairing on `relays`, with the default relays beside custom ones: short and
+    /// attended, with no fallback task, a custom relay that is down must not leave the code
+    /// without a home relay.
     pub async fn start(
         app: Arc<HubApp>,
         mode: EndpointMode,
         relays: &RelayChoice,
+    ) -> Result<Self, DevicePairingError> {
+        Self::start_on(app, mode, relays.with_default_relays()).await
+    }
+
+    /// [`Self::start`] on exactly `relays`.
+    async fn start_on(
+        app: Arc<HubApp>,
+        mode: EndpointMode,
+        relays: RelayChoice,
     ) -> Result<Self, DevicePairingError> {
         if app.store().local_identity()?.is_some() {
             return Err(DevicePairingError::IdentityAlreadyInitialized);
@@ -141,7 +153,7 @@ impl PendingDevicePairing {
         let endpoint_secret = IrohEndpointSecret::generate(&mut entropy)?;
         let secret_bytes = endpoint_secret.to_bytes();
         let endpoint = hub_net::EndpointConfig::new(IrohSecretKey::from_bytes(&secret_bytes), mode)
-            .relays(relays.clone())
+            .relays(relays)
             .bind()
             .await?;
         // The pairing code names the endpoint's addresses; a relay-only endpoint (privacy mode)
@@ -791,8 +803,7 @@ mod start_route_tests {
     use super::*;
 
     /// Relays nothing serves: a loopback port no socket holds right now, so
-    /// the endpoint can never connect a home relay and touches no network
-    /// beyond this machine.
+    /// the endpoint can never connect a home relay on them.
     fn unserved_relays() -> RelayChoice {
         let port = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .unwrap()
@@ -803,21 +814,27 @@ mod start_route_tests {
     }
 
     #[tokio::test]
-    async fn a_joiner_binds_the_custom_relay_choice_without_default_relays() {
+    async fn a_joiner_binds_the_custom_relays_with_the_default_ones_beside_them() {
         let directory = tempfile::tempdir().unwrap();
         let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
         let choice = unserved_relays();
         let RelayChoice::Custom(custom) = &choice else {
             unreachable!();
         };
+        // An unserved loopback relay, another host than the custom one, stands in for the
+        // defaults: no real relay is reached.
+        let stand_in: iroh::RelayUrl = "https://localhost:1".parse().unwrap();
+        let attended = choice.with_relays_after(std::slice::from_ref(&stand_in));
         // Public mode can name its direct route when the deliberately unserved
-        // relay does not connect. Inspect the actual bound endpoint's relay map,
-        // without depending on an external relay or weakening TLS for a fixture.
-        let pending = PendingDevicePairing::start(app, EndpointMode::Public, &choice)
+        // relay does not connect. Inspect the actual bound endpoint's relay map:
+        // the custom relay and every default one (here the stand-ins), which a
+        // dead custom relay leaves to home on.
+        let pending = PendingDevicePairing::start_on(app, EndpointMode::Public, attended)
             .await
             .unwrap();
         let endpoint = pending.router.endpoint();
         assert!(endpoint.remove_relay(&custom.urls()[0]).await.is_some());
+        assert!(endpoint.remove_relay(&stand_in).await.is_some());
         for url in hub_net::default_relay_map().urls::<Vec<_>>() {
             assert!(endpoint.remove_relay(&url).await.is_none());
         }

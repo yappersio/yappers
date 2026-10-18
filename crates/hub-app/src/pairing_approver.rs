@@ -34,7 +34,8 @@ impl PairingApproverServer {
         let node = app
             .unlock_local_device_platform_user()
             .await?
-            .bind_with_local_port(mode, relays, None)
+            // Attended, with no fallback task: the default relays stand beside custom ones.
+            .bind_with_local_port(mode, &relays.with_default_relays(), None)
             .await?;
         if hub_net::wait_until_reachable(
             node.endpoint(),

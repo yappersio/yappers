@@ -125,8 +125,9 @@ impl PendingPairingRecovery {
             return Err(PairingRecoveryError::IdentityMismatch);
         }
         let (device, endpoint_secret) = vault.into_parts();
+        // Attended, with no fallback task: the default relays stand beside custom ones.
         let endpoint = hub_net::EndpointConfig::new(iroh_secret(&endpoint_secret), mode)
-            .relays(relays.clone())
+            .relays(relays.with_default_relays())
             .bind()
             .await?;
         let endpoint_id = IrohEndpointId::from_bytes(*endpoint.id().as_bytes());
