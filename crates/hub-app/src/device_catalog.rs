@@ -775,25 +775,53 @@ impl<'app> DeviceCatalogUseCases<'app> {
         // R-SYNC-3: a catalog ships no peer's manifests. Each relationship peer's earlier
         // manifests are a pure function of its governance, which this pass refreshed, so they
         // are derived here and trusted under the current one.
+        // One peer whose closure is missing, stale or invalid here is skipped: the others
+        // still install, and a later pass retries it. Only a store fault stops the pass.
         for summary in fetched.peer_governance_summaries() {
             if summary.target_manifest_id.is_none() {
                 continue;
             }
-            let snapshot = self
+            let Some(snapshot) = self
                 .app
                 .store()
                 .peer_governance()
                 .snapshot(fetched.account_id(), summary.peer_account)?
                 .filter(|snapshot| !snapshot.frontier.refresh_required)
-                .ok_or(DeviceCatalogError::InvalidPeerGovernanceTarget)?;
-            let governance =
-                validate_complete_governance(summary.peer_account, &snapshot.operations)?;
-            let current = governance.authority_snapshot()?.manifest().clone();
-            let history = hub_viewbase::historical_manifests(&governance, &snapshot.operations);
-            install_historical_manifest_group(self.app, &current, &snapshot.operations, &history)?;
+            else {
+                tracing::debug!(
+                    peer = ?summary.peer_account,
+                    "device catalog: no current closure for a peer's manifest history"
+                );
+                continue;
+            };
+            let hash = snapshot.frontier.evidence_set_hash;
+            if self.app.summary_targets.history_installed(hash) {
+                continue;
+            }
+            match install_peer_history(self.app, summary.peer_account, &snapshot.operations) {
+                Ok(()) => self.app.summary_targets.mark_history_installed(hash),
+                Err(error @ DeviceCatalogError::ManifestStore(_)) => return Err(error),
+                Err(error) => tracing::debug!(
+                    peer = ?summary.peer_account,
+                    %error,
+                    "device catalog: a peer's manifest history was not installed"
+                ),
+            }
         }
         Ok(())
     }
+}
+
+/// Derives and trusts the earlier manifests of the peer whose stored closure is `operations`.
+fn install_peer_history(
+    app: &HubApp,
+    peer: AccountId,
+    operations: &[hub_core::governance::GovernanceEnvelope],
+) -> Result<(), DeviceCatalogError> {
+    let governance = validate_complete_governance(peer, operations)?;
+    let current = governance.authority_snapshot()?.manifest().clone();
+    let history = hub_viewbase::historical_manifests(&governance, operations);
+    install_historical_manifest_group(app, &current, operations, &history)
 }
 
 fn install_local_historical_manifests(
@@ -1196,13 +1224,30 @@ fn peer_governance_summary(
     app: &HubApp,
     frontier: &hub_core::peer_governance::PeerGovernanceFrontier,
 ) -> Result<PeerGovernanceSummary, DeviceCatalogError> {
-    let (target_manifest_id, target_governance_op_ids) = if frontier.refresh_required {
-        (None, hub_core::governance::GovernanceRefs::new(Vec::new())?)
+    let target = if frontier.refresh_required {
+        None
     } else {
-        let target = app
+        // A closure that does not validate here, or that moved since the checkpoint, is
+        // summarized as one this device must refresh; only a store fault fails the catalog.
+        match app
             .summary_targets
-            .target(frontier.evidence_set_hash, || summary_target(app, frontier))?;
-        (Some(target.manifest_id), target.governance_heads)
+            .target(frontier.evidence_set_hash, || summary_target(app, frontier))
+        {
+            Ok(target) => Some(target),
+            Err(error @ DeviceCatalogError::PeerGovernanceStore(_)) => return Err(error),
+            Err(error) => {
+                tracing::debug!(
+                    peer = ?frontier.peer_account,
+                    %error,
+                    "device catalog: a peer's summary target is unavailable"
+                );
+                None
+            }
+        }
+    };
+    let (target_manifest_id, target_governance_op_ids) = match target {
+        Some(target) => (Some(target.manifest_id), target.governance_heads),
+        None => (None, hub_core::governance::GovernanceRefs::new(Vec::new())?),
     };
     let summary = PeerGovernanceSummary {
         version: WireVersion::new(),
@@ -2227,6 +2272,34 @@ mod tests {
         let summary = peer_governance_summary(&app, &stale).unwrap();
         assert_eq!(summary.target_manifest_id, None);
         assert!(summary.target_governance_op_ids.is_empty());
+
+        // App-content #7: a closure that moved since the checkpoint named it no longer
+        // fails the catalog; it is summarized as one this device must refresh.
+        let moved = hub_core::peer_governance::PeerGovernanceFrontier {
+            evidence_set_hash: PeerGovernanceEvidenceSetHash::from_bytes([44; 32]),
+            ..frontier.clone()
+        };
+        let summary = peer_governance_summary(&app, &moved).unwrap();
+        assert_eq!(summary.target_manifest_id, None);
+        assert!(summary.target_governance_op_ids.is_empty());
+
+        // An installed closure's history is not installed again; an uncached one is not marked.
+        assert!(
+            !app.summary_targets
+                .history_installed(frontier.evidence_set_hash)
+        );
+        app.summary_targets
+            .mark_history_installed(frontier.evidence_set_hash);
+        assert!(
+            app.summary_targets
+                .history_installed(frontier.evidence_set_hash)
+        );
+        app.summary_targets
+            .mark_history_installed(moved.evidence_set_hash);
+        assert!(
+            !app.summary_targets
+                .history_installed(moved.evidence_set_hash)
+        );
     }
 
     #[test]

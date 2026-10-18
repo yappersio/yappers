@@ -32,6 +32,8 @@ pub(crate) struct SummaryTarget {
 
 struct CachedTarget {
     target: SummaryTarget,
+    /// Whether the peer's earlier manifests this closure derives were installed.
+    history_installed: bool,
     /// Monotonic "last used" tick for least-recently-used eviction.
     touched_at: u64,
 }
@@ -108,10 +110,28 @@ impl SummaryTargetCache {
             hash,
             CachedTarget {
                 target: target.clone(),
+                history_installed: false,
                 touched_at,
             },
         );
         Ok(target)
+    }
+
+    /// Whether the earlier manifests the closure `hash` names were installed. They are a pure
+    /// function of the closure, so an install of the same closure again is skipped.
+    pub(crate) fn history_installed(&self, hash: PeerGovernanceEvidenceSetHash) -> bool {
+        self.lock()
+            .entries
+            .get(&hash)
+            .is_some_and(|entry| entry.history_installed)
+    }
+
+    /// Records that the closure `hash` names had its earlier manifests installed. A closure
+    /// not cached is not recorded; its next install runs again.
+    pub(crate) fn mark_history_installed(&self, hash: PeerGovernanceEvidenceSetHash) {
+        if let Some(entry) = self.lock().entries.get_mut(&hash) {
+            entry.history_installed = true;
+        }
     }
 
     /// Test-only: how many lookups have built a target so far.
