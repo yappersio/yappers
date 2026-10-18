@@ -406,11 +406,11 @@ export function HubComposer({
         id={feedbackId}
         data-scope="composer"
         data-part="feedback"
-        data-state={feedback === null ? "closed" : "open"}
+        data-state={feedback === null || readOnly ? "closed" : "open"}
         data-tone={feedback?.tone}
         role="status" className="hub-has-scope hub-scope-composer hub-has-part hub-part-feedback"
       >
-        {feedback !== null && (
+        {feedback !== null && !readOnly && (
           <span data-scope="composer" data-part="feedback-text" data-type="caption" className="hub-has-scope hub-scope-composer hub-has-part hub-part-feedback-text">
             {feedback.text}
           </span>
@@ -421,7 +421,7 @@ export function HubComposer({
           {attachments}
         </div>
       )}
-      <div data-scope="composer" data-part="bar" data-trailing={trailing === undefined ? undefined : ""} className="hub-has-scope hub-scope-composer hub-has-part hub-part-bar">
+      <div data-scope="composer" data-part="bar" data-trailing={trailing === undefined || readOnly ? undefined : ""} className="hub-has-scope hub-scope-composer hub-has-part hub-part-bar">
         {onAttach !== undefined && (
           <span data-scope="composer" data-part="leading" className="hub-has-scope hub-scope-composer hub-has-part hub-part-leading">
             {isMobileRuntime() ? <MobileAttachmentButton onAttach={onAttach} disabled={readOnly || sending || attachBusy} busy={attachBusy} label={labels.attach ?? ""} icon={attachIcon}
@@ -437,7 +437,15 @@ export function HubComposer({
           </span>
         )}
         <div data-scope="composer" data-part="control" className="hub-has-scope hub-scope-composer hub-has-part hub-part-control">
-          <HubTextArea
+          {/* Locked (a new-member wait): a notice in the field's place, never a focusable read-only input that phones
+              still focus and offer a paste callout for. */}
+          {readOnly ? (
+            <p data-scope="composer" data-part="locked" data-type="caption" role="status"
+              className="hub-has-scope hub-scope-composer hub-has-part hub-part-locked"
+            >
+              {feedback?.text ?? placeholder}
+            </p>
+          ) : <HubTextArea
             ref={attachInput}
             rowsMin={1}
             rowsMax={8}
@@ -456,9 +464,9 @@ export function HubComposer({
             onKeyDown={handleInputKeyDown}
             onPaste={onPaste}
             onSelect={onInputSelect}
-          />
+          />}
         </div>
-        {trailing !== undefined && (
+        {trailing !== undefined && !readOnly && (
           <span data-scope="composer" data-part="trailing" className="hub-has-scope hub-scope-composer hub-has-part hub-part-trailing">
             {trailing}
           </span>
