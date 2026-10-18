@@ -253,6 +253,33 @@ async fn failed_republish_backoff_is_bounded_and_success_restores_periodic_refre
     task.await.unwrap();
 }
 
+/// #10: fast retries end after [`super::SHORT_CODE_RETRIES`]; the codes then wait for the next
+/// periodic pass, which retries them again.
+#[tokio::test(start_paused = true)]
+async fn fast_republish_retries_end_until_the_periodic_pass() {
+    let (_dir, app, device, registry, _code, _link) = retry_fixture(usize::MAX, false).await;
+    let (sender, receiver) = tokio::sync::watch::channel(device);
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let task =
+        super::spawn_short_code_republisher(app, registry.clone(), receiver, cancel.child_token());
+    registry.wait_for_attempts(1).await;
+    drop(sender);
+    tokio::task::yield_now().await;
+    let retries = super::SHORT_CODE_RETRIES as usize;
+    for index in 0..retries {
+        tokio::time::advance(super::SHORT_CODE_RETRY_MAX).await;
+        registry.wait_for_attempts(index + 2).await;
+    }
+    tokio::time::advance(std::time::Duration::from_secs(10 * 60)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(registry.attempts.lock().unwrap().len(), retries + 1);
+    let periodic_due = registry.attempts.lock().unwrap()[0] + super::SHORT_CODE_REPUBLISH_EVERY;
+    tokio::time::advance(periodic_due - tokio::time::Instant::now()).await;
+    registry.wait_for_attempts(retries + 2).await;
+    cancel.cancel();
+    task.await.unwrap();
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_failed_republish_retries_only_the_failed_code() {
     let (_dir, app, device, registry, failed_code, _link) = retry_fixture(1, false).await;

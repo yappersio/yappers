@@ -281,6 +281,15 @@ impl RendezvousHandler {
         )
     }
 
+    /// #2: admits `holder`'s next hint again: its retrieve kept nothing, so its device may
+    /// have gone or the root was locked, and a later hint can still find the backup.
+    pub(crate) fn release(&self, holder: AccountId) {
+        self.holders
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&holder);
+    }
+
     fn holders_full(&self) -> bool {
         self.holders
             .lock()

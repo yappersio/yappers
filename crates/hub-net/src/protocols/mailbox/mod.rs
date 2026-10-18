@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, fmt, future::Future, net::IpAddr, time::Duration};
+use std::{collections::BTreeSet, fmt, future::Future, net::IpAddr};
 
 use hub_core::{
     bounded::BoundedVec,
@@ -51,7 +51,7 @@ pub use recovery::{
     FetchedRecoveryClosure, RecoveryReadError, RecoveryReadPageSource, RecoveryReadPages,
 };
 
-const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
+use crate::resources::STREAM_FINISH_TIMEOUT as FINISH_TIMEOUT;
 /// TH-33: the most friend recovery reads of a request before it knows the
 /// request is a root read: one frame, room for a root read's command at its
 /// largest -- [`RecoveryReadRequest`](hub_core::mailbox_recovery::RecoveryReadRequest)'s

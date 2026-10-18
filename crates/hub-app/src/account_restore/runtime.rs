@@ -23,6 +23,8 @@ const LOCATOR_RENEW_DELAY: Duration = Duration::from_secs(1);
 /// One friend's history read, connection included; a silent candidate frees
 /// its slot after this.
 const FRIEND_FETCH_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long a finished restore read waits for friends' backup copies still arriving.
+const BACKUP_DRAIN: Duration = Duration::from_secs(5);
 /// How long other friends may still answer after the first verified friend history, never
 /// past the locator's lifetime; the freshest history of the window wins.
 const FRIEND_HISTORY_GRACE: Duration = Duration::from_secs(20);
@@ -489,13 +491,14 @@ async fn run(
                 if !owned(&app, owner, &cancel) {
                     break;
                 }
+                let permanent = super::AccountRestoreReason::from(reason).is_permanent();
                 match with_owned(&app, owner, &cancel, || {
                     app.store().update_account_restore(
                         status.attempt_generation,
                         Phase::Incomplete,
                         Some(reason),
-                        Some(at),
-                        true,
+                        (!permanent).then_some(at),
+                        !permanent,
                     )
                 }) {
                     Ok(next) => {
@@ -503,6 +506,9 @@ async fn run(
                         publish(&app, &sender, status.clone(), owner, &cancel);
                     }
                     Err(_) => break,
+                }
+                if permanent {
+                    break;
                 }
                 tokio::select! {
                     _ = cancel.cancelled() => break,
@@ -717,7 +723,7 @@ async fn attempt(
         // #32: a restore always looks for its trusted friends' backup offers, not only once the
         // mailbox failed: the locator goes out at once, beside the mailbox read, and the search
         // after Ready keeps looking (`super::backup_search`).
-        let early_locator = registry.clone().map(|registry| {
+        let mut early_locator = registry.clone().map(|registry| {
             let (secrets, endpoint, status) =
                 (Arc::clone(&secrets), endpoint.clone(), status.clone());
             tokio::spawn(async move {
@@ -739,6 +745,9 @@ async fn attempt(
                 mailbox_client.fetch_recovery_closure(&endpoint, destination, &request);
             tokio::pin!(mailbox_read);
             let mut active = tokio::task::JoinSet::new();
+            // #7: a friend's backup copy is fetched beside its history, never ahead of it, and
+            // is not aborted with the history reads.
+            let mut backups = tokio::task::JoinSet::new();
             let mut mailbox_error = None;
             let mut fallback_end = None;
             let mut candidates_closed = false;
@@ -761,23 +770,21 @@ async fn attempt(
                         Ok(history) => break Ok(history),
                         Err(error) => {
                             mailbox_error = Some(error);
-                            if let Some(registry) = registry.as_ref() {
-                                listen_until = publish_locator(
-                                    registry.as_ref(),
-                                    &secrets,
-                                    &endpoint,
-                                    mode,
-                                    (status.account_id, status.endpoint_id),
-                                    nonce,
-                                    RESTORE_LOCATOR_LIFETIME_MS,
-                                )
-                                .await;
-                            }
                             let soonest = tokio::time::Instant::now() + FRIEND_FALLBACK_WINDOW;
                             fallback_end = Some(listen_until.map_or(
                                 soonest,
                                 |until: tokio::time::Instant| until.max(soonest),
                             ));
+                        }
+                    },
+                    // #8: the locator the attempt published at its start is the one friends
+                    // look up; the listener then stays open for its lifetime.
+                    published = async { early_locator.as_mut().expect("guarded").await },
+                    if early_locator.is_some() => {
+                        early_locator = None;
+                        listen_until = published.ok().flatten();
+                        if let (Some(end), Some(until)) = (fallback_end.as_mut(), listen_until) {
+                            *end = (*end).max(until);
                         }
                     },
                     candidate = candidates.recv(),
@@ -810,31 +817,34 @@ async fn attempt(
                         let endpoint = endpoint.clone();
                         let (backup_app, backup_keys, claimant) =
                             (Arc::clone(app), Arc::clone(keys), status.endpoint_id);
-                        active.spawn(async move {
-                            let history = tokio::time::timeout(
-                                FRIEND_FETCH_TIMEOUT,
-                                MailboxClient::new_friend_recovery().fetch_recovery_closure(
-                                    &endpoint,
-                                    candidate.clone(),
-                                    &signed,
-                                ),
-                            )
-                            .await
-                            .unwrap_or(Err(RecoveryReadError::Unavailable));
-                            // P-ACCOUNT-BACKUP: the same friend may hold this account's backup;
-                            // a verified copy waits in the adoption journal.
+                        // P-ACCOUNT-BACKUP: the same friend may hold this account's backup; a
+                        // verified copy waits in the adoption journal.
+                        let (backup_endpoint, backup_candidate) =
+                            (endpoint.clone(), candidate.clone());
+                        backups.spawn(async move {
                             let _ = tokio::time::timeout(
                                 FRIEND_FETCH_TIMEOUT,
                                 crate::account_backup_buddies::retrieve_backup_for_restore(
                                     &backup_app,
-                                    &endpoint,
-                                    candidate,
+                                    &backup_endpoint,
+                                    backup_candidate,
                                     backup_keys.root.root(),
                                     claimant,
                                 ),
                             )
                             .await;
-                            history
+                        });
+                        active.spawn(async move {
+                            tokio::time::timeout(
+                                FRIEND_FETCH_TIMEOUT,
+                                MailboxClient::new_friend_recovery().fetch_recovery_closure(
+                                    &endpoint,
+                                    candidate,
+                                    &signed,
+                                ),
+                            )
+                            .await
+                            .unwrap_or(Err(RecoveryReadError::Unavailable))
                         });
                     },
                     result = active.join_next(), if !active.is_empty() => {
@@ -881,6 +891,14 @@ async fn attempt(
             };
             active.abort_all();
             while active.join_next().await.is_some() {}
+            // The endpoint closes next: a backup copy still coming gets a short while, and the
+            // backup search after Ready finds one cut here.
+            let _ = tokio::time::timeout(BACKUP_DRAIN, async {
+                while backups.join_next().await.is_some() {}
+            })
+            .await;
+            backups.abort_all();
+            while backups.join_next().await.is_some() {}
             result
         }; // Dropping the losing read settles its owned request lease first.
         if let Some(early_locator) = early_locator {

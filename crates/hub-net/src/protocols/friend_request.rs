@@ -1,4 +1,4 @@
-use std::{future::Future, time::Duration};
+use std::future::Future;
 
 use hub_core::{
     codec::encode_canonical_body,
@@ -35,7 +35,7 @@ use crate::{
 
 use super::artifact_authority::{InboundArtifactAuthority, OutboundArtifactAuthority};
 
-const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
+use crate::resources::STREAM_FINISH_TIMEOUT as FINISH_TIMEOUT;
 const MAX_MANIFEST_AUTHORITY_PAGE_SESSION_BYTES: usize = 128 * 1024 * 1024;
 const MAX_FRIEND_CONTROL_FRAME_BYTES: u64 =
     FRAME_HEADER_LEN as u64 + FRIEND_REQUEST_BODY_BYTES as u64;
@@ -47,7 +47,7 @@ const MAX_FRIEND_REQUEST_RESPONSE_BYTES: u64 =
 const MAX_FRIEND_REQUEST_EXCHANGE_BYTES: u64 = ARTIFACT_AUTHORITY_SESSION_BYTES as u64;
 
 #[cfg(test)]
-const fn friend_request_exchange_timeout(_: ProtocolLimits) -> Duration {
+const fn friend_request_exchange_timeout(_: ProtocolLimits) -> std::time::Duration {
     AUTHORITY_TRANSFER_HARD_MAX
 }
 

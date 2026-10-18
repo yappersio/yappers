@@ -407,6 +407,93 @@ async fn durable_authorization_stage_renews_matching_handoff_once() {
     router.shutdown().await.unwrap();
 }
 
+/// #5: a proposal whose caller is cancelled once the attempt is bound (the handler's timeout
+/// firing during the keystore publish) still ends staged, and the next proposal answers the
+/// staged one instead of a conflict that would wedge the attempt.
+#[tokio::test]
+#[cfg(windows)]
+async fn a_proposal_cancelled_after_the_bind_still_stages_its_identity() {
+    let fixture = Fixture::new();
+    let directory = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(Some(directory.path())).unwrap());
+    let clock = FixedClock::new(PairingNow::new(0, 0));
+    let service = PairingConfirmationService::with_bootstrap_store(
+        Arc::clone(&fixture.initiator),
+        IrohEndpointSecret::from_bytes(fixture.initiator_transport.to_bytes()),
+        PatternEntropy(82),
+        clock.clone(),
+        Arc::clone(&store),
+    );
+    service.create_local(fixture.qr_payload()).unwrap();
+    let server = EndpointConfig::new(fixture.initiator_transport.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(HubProtocol::Pairing, PairingHandler::new(service.clone()))
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(fixture.approver_transport.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    PairingClient::new()
+        .confirm(
+            &client,
+            router.endpoint().addr(),
+            &fixture.transcript,
+            &fixture.session_secret(),
+            fixture.approver.encryption_key(),
+            &mut PatternEntropy(75),
+        )
+        .await
+        .unwrap();
+    take_eventually(&service, fixture.session_id()).await;
+    client.close().await;
+    clock.set(PairingNow::new(1, 1));
+
+    let request = PairingAuthorizationRequest::for_transcript(&fixture.transcript).unwrap();
+    let approver = live_authenticated_peer(fixture.approver_transport.clone()).await;
+    let proposing = {
+        let (service, peer, request) = (service.clone(), approver.peer(), request.clone());
+        tokio::spawn(async move { service.authorization_proposal(peer, &request).await })
+    };
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while store
+            .bound_pairing_identity(fixture.session_id())
+            .unwrap()
+            .is_none()
+        {
+            assert!(
+                !proposing.is_finished(),
+                "the proposal ends only after its bind"
+            );
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("the attempt binds");
+    proposing.abort();
+    let staged = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if let Some(staged) = store.pending_paired_identity().unwrap() {
+                return staged;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the cancelled proposal's staging finishes");
+    let retried = service
+        .authorization_proposal(approver.peer(), &request)
+        .await
+        .unwrap();
+    assert_eq!(&retried, staged.proposal());
+
+    router.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 #[cfg(windows)]
 async fn authenticated_handoff_expires_at_monotonic_deadline() {

@@ -1743,7 +1743,7 @@ fn start_recovery_discovery(
     server: &AccountProtocolServer,
     mode: EndpointMode,
 ) -> Option<std::io::Result<AccountRecoveryDiscoveryRuntime>> {
-    if mode == EndpointMode::LocalOnly {
+    if !crate::account_recovery_discovery::runs_in(mode) {
         return None;
     }
     let context = server.recovery_context()?;
@@ -1751,6 +1751,7 @@ fn start_recovery_discovery(
         Arc::clone(app),
         server.endpoint().clone(),
         context,
+        crate::account_recovery_discovery::announce_window(app),
     ))
 }
 

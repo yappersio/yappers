@@ -168,9 +168,11 @@ async fn start_inner(
                 }
                 break;
             }
-            if outcome == Err(AccountRestoreReason::InvalidHistory) {
+            if let Err(reason) = outcome
+                && reason.is_permanent()
+            {
                 status.phase = AccountRestorePhase::Incomplete;
-                status.reason = Some(AccountRestoreReason::InvalidHistory);
+                status.reason = Some(reason);
                 status.retry_at_ms = None;
                 status.retrying = false;
                 publish(&app, owner, &sender, &status);

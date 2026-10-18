@@ -578,6 +578,15 @@ async fn sleep_until(at: Option<Instant>) {
     }
 }
 
+/// #6: `future`'s output, or `None` once `cancel` fires: a network stop or lock never waits
+/// out a publish or a reachability wait.
+async fn or_cancel<T>(cancel: &CancellationToken, future: impl Future<Output = T>) -> Option<T> {
+    tokio::select! {
+        () = cancel.cancelled() => None,
+        output = future => Some(output),
+    }
+}
+
 async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
     let Some(window) = app.upgrade().and_then(|app| read_window(&app)) else {
         return;
@@ -585,8 +594,13 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
     let deadline = Instant::now()
         + Duration::from_millis(window.until_ms.saturating_sub(unix_now_ms_saturating()));
     // A locator read straight after the bind would name no relay to dial back by.
-    let _ = hub_net::wait_until_reachable(&search.endpoint, search.mode, REACHABLE_WAIT).await;
-    let mut renew_at = search.renew().await;
+    let reachable = hub_net::wait_until_reachable(&search.endpoint, search.mode, REACHABLE_WAIT);
+    if or_cancel(&cancel, reachable).await.is_none() {
+        return;
+    }
+    let Some(mut renew_at) = or_cancel(&cancel, search.renew()).await else {
+        return;
+    };
     let mut retrieves = JoinSet::new();
     let mut grace = None;
     let mut found_from = None;
@@ -602,13 +616,19 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                 }
                 break;
             }
-            () = tokio::time::sleep_until(renew_at) => renew_at = search.renew().await,
+            () = tokio::time::sleep_until(renew_at) => {
+                let Some(next) = or_cancel(&cancel, search.renew()).await else { break };
+                renew_at = next;
+            }
             () = async {
                 match app.upgrade() {
                     Some(app) => app.account_restore.search.poke.notified().await,
                     None => std::future::pending().await,
                 }
-            } => renew_at = search.renew().await,
+            } => {
+                let Some(next) = or_cancel(&cancel, search.renew()).await else { break };
+                renew_at = next;
+            }
             candidate = search.prepared.candidates.recv(), if retrieves.len() < MAX_RETRIEVES => {
                 let (Some((candidate, holder)), Some(app)) = (candidate, app.upgrade()) else {
                     break;
@@ -622,9 +642,11 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
             Some(result) = retrieves.join_next(), if !retrieves.is_empty() => {
                 let Some(app) = app.upgrade() else { break };
                 match result.ok() {
-                    Some((None, _)) => {
+                    Some((None, holder)) => {
+                        search.prepared.handler.release(holder);
                         app.set_search_status(Some(RestoreBackupSearchStatus::NeedsUnlock));
                     }
+                    Some((Some(false), holder)) => search.prepared.handler.release(holder),
                     Some((Some(true), holder)) => {
                         found_from = Some(holder);
                         if let Some(version) = pending_version(&app) {
@@ -649,10 +671,12 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                     }
                     continue;
                 }
-                match install(&app, search.identity).await {
-                    Ok(true) => break,
-                    Ok(false) => {}
-                    Err(()) => app.set_search_status(Some(RestoreBackupSearchStatus::NeedsUnlock)),
+                match or_cancel(&cancel, install(&app, search.identity)).await {
+                    None | Some(Ok(true)) => break,
+                    Some(Ok(false)) => {}
+                    Some(Err(())) => {
+                        app.set_search_status(Some(RestoreBackupSearchStatus::NeedsUnlock));
+                    }
                 }
             }
         }
@@ -664,6 +688,23 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #6: a cancelled search never waits out a publish or a reachability wait.
+    #[tokio::test(start_paused = true)]
+    async fn a_cancelled_search_stops_waiting_at_once() {
+        let cancel = CancellationToken::new();
+        let waiting = tokio::spawn({
+            let cancel = cancel.clone();
+            async move { or_cancel(&cancel, std::future::pending::<()>()).await }
+        });
+        tokio::task::yield_now().await;
+        cancel.cancel();
+        assert_eq!(waiting.await.unwrap(), None);
+        assert_eq!(
+            or_cancel(&CancellationToken::new(), async { 7 }).await,
+            Some(7)
+        );
+    }
 
     /// A lost or torn search file is a closed search, never a lock. Skipping keeps the search
     /// open; the person's "no" closes it, stops its task and keeps when the restore happened.

@@ -1,4 +1,4 @@
-use std::{fmt, future::Future, time::Duration};
+use std::{fmt, future::Future};
 
 use hub_core::{
     account_governance::{
@@ -39,7 +39,7 @@ use super::pairing::{
     valid_account_governance_page_count,
 };
 
-const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
+use crate::resources::STREAM_FINISH_TIMEOUT as FINISH_TIMEOUT;
 const EXPORTER_BYTES: usize = 32;
 
 /// App boundary for authorized recovery preparation and governance serving.
@@ -175,7 +175,9 @@ pub(super) async fn handle_recovery_from_first<S: PairingRecoveryService>(
     service
         .finalize(pending, installed)
         .map_err(|_| PairingRecoveryProtocolError::Unavailable)?;
-    stream.finish_response(FINISH_TIMEOUT).await?;
+    stream
+        .finish_response(crate::resources::finish_timeout(connection))
+        .await?;
     Ok(())
 }
 
@@ -589,13 +591,24 @@ impl PairingRecoveryInstallSession {
         let exchange = async {
             write_wire_body(stream.send_mut(), &body, self.limits.frame_write_timeout).await?;
             stream.finish_request()?;
-            stream.require_response_end(FINISH_TIMEOUT).await?;
+            // The source finishes only after it verified this acknowledgement and durably
+            // finalized the recovery: as long as that may take, not a bare close's bound.
+            stream
+                .require_response_end(account_governance_exchange_timeout())
+                .await?;
             Ok::<(), PairingRecoveryClientError>(())
         };
         tokio::time::timeout(self.limits.connection_timeout, exchange)
             .await
             .map_err(|_| PairingRecoveryClientError::Timeout)??;
         if let Some(connection) = self.connection.take() {
+            // The source closes first once it saw its response acknowledged (see pairing's
+            // `close_pairing_result`).
+            let _ = tokio::time::timeout(
+                crate::resources::finish_timeout(&connection),
+                connection.closed(),
+            )
+            .await;
             connection.close(0u8.into(), b"pairing recovery installed");
         }
         Ok(installed)

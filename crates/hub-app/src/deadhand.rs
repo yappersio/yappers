@@ -21,6 +21,12 @@
 //!   the check needs no key: moving the clock back, or deleting the file,
 //!   defeats it. A file that does not read counts as no trigger.
 //!
+//!   The clock alone never wipes: the first check past the period only arms
+//!   the wipe ([`WIPE_GRACE_MS`]), and a check at least that long after it
+//!   wipes. A clock that jumped forward (a dead RTC battery, a time set by
+//!   hand) so leaves a day of real time, and a second start, to unlock in;
+//!   any unlock disarms.
+//!
 //! Turning a trigger on needs proof that the account outlives the wipe:
 //! three recovery words from this device's root vault, or another active
 //! device of the account. Settings are per device: another device of the
@@ -72,6 +78,10 @@ pub const MAX_PANIC_SHORTCUT_BYTES: usize = 64;
 const SETTINGS_FILE: &str = "deadhand.bin";
 const STAGED_SETTINGS_FILE: &str = "deadhand.bin.tmp";
 const WIPE_MARKER_FILE: &str = "deadhand.wipe";
+/// When the inactivity wipe was armed (see the module doc), big-endian ms.
+const ARMED_FILE: &str = "deadhand.armed";
+/// How long after the inactivity wipe is armed a check may wipe.
+pub const WIPE_GRACE_MS: u64 = DAY_MS;
 const SETTINGS_MAGIC: &[u8; 8] = b"HUBDHD1\0";
 const WIPE_MARKER: &[u8; 8] = b"HUBWIPE1";
 const MAX_SETTINGS_BYTES: usize = 512;
@@ -127,7 +137,7 @@ impl DeadhandSettings {
     #[must_use]
     pub fn wipe_due_at_ms(&self) -> Option<u64> {
         let days = self.inactivity_days?;
-        Some(due_at_ms(self.last_unlocked_ms?, days))
+        Some(due_at_ms(self.last_unlocked_ms?, days).saturating_add(WIPE_GRACE_MS))
     }
 }
 
@@ -195,10 +205,18 @@ impl HubApp {
     }
 
     /// Whether the inactivity timer's period has passed since the app was
-    /// last known unlocked. The caller wipes ([`HubApp::begin_deadhand_wipe`]).
+    /// last known unlocked, and its wipe was armed a grace ago (see the module
+    /// doc; a first check past the period arms it). The caller wipes
+    /// ([`HubApp::begin_deadhand_wipe`]).
     #[must_use]
     pub fn deadhand_inactivity_due(&self, now_ms: u64) -> bool {
-        load_settings(self.store().data_dir()).is_ok_and(|stored| stored.inactivity_due(now_ms))
+        let _file = self
+            .app_password
+            .deadhand_file
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let data_dir = self.store().data_dir();
+        load_settings(data_dir).is_ok_and(|stored| inactivity_wipe_due(data_dir, &stored, now_ms))
     }
 
     /// Records that the app is unlocked at `now_ms`, which the inactivity
@@ -474,7 +492,7 @@ pub async fn deadhand_start(
         finish_wipe(data_dir, keep).await?;
         return Ok(DeadhandStart::FinishedWipe);
     }
-    if !load_settings(data_dir).is_ok_and(|stored| stored.inactivity_due(now_ms)) {
+    if !load_settings(data_dir).is_ok_and(|stored| inactivity_wipe_due(data_dir, &stored, now_ms)) {
         return Ok(DeadhandStart::Continue);
     }
     write_wipe_marker(data_dir)?;
@@ -512,11 +530,6 @@ impl StoredDeadhand {
             inactivity_days: self.inactivity_days,
             last_unlocked_ms: self.inactivity_days.map(|_| self.last_unlocked_ms),
         }
-    }
-
-    fn inactivity_due(&self, now_ms: u64) -> bool {
-        self.inactivity_days
-            .is_some_and(|days| now_ms >= due_at_ms(self.last_unlocked_ms, days))
     }
 
     /// The magic, the trigger flags, the period in days, the last unlock,
@@ -629,6 +642,42 @@ impl<'a> Cursor<'a> {
     }
 }
 
+/// #16: whether `stored`'s inactivity wipe may run at `now_ms`: its period passed, and it was
+/// armed at least [`WIPE_GRACE_MS`] before. A first check past the period arms it and does not
+/// wipe; an arming from before the current period (or unreadable) arms anew.
+fn inactivity_wipe_due(data_dir: &Path, stored: &StoredDeadhand, now_ms: u64) -> bool {
+    let Some(days) = stored.inactivity_days else {
+        return false;
+    };
+    let due = due_at_ms(stored.last_unlocked_ms, days);
+    if now_ms < due {
+        return false;
+    }
+    let path = data_dir.join(ARMED_FILE);
+    let armed = fs::read(&path)
+        .ok()
+        .and_then(|bytes| <[u8; 8]>::try_from(bytes.as_slice()).ok())
+        .map(u64::from_be_bytes)
+        .filter(|armed| *armed >= due);
+    match armed {
+        Some(armed) => now_ms >= armed.saturating_add(WIPE_GRACE_MS),
+        None => {
+            if let Err(error) = write_synced(&path, &now_ms.to_be_bytes()) {
+                tracing::warn!(%error, "the deadhand's inactivity wipe could not be armed");
+            }
+            false
+        }
+    }
+}
+
+/// Disarms the inactivity wipe: the app was known unlocked, or the triggers changed.
+fn disarm(data_dir: &Path) -> std::io::Result<()> {
+    match fs::remove_file(data_dir.join(ARMED_FILE)) {
+        Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
 const fn due_at_ms(last_unlocked_ms: u64, days: u16) -> u64 {
     last_unlocked_ms.saturating_add(days as u64 * DAY_MS)
 }
@@ -665,6 +714,7 @@ fn load_settings(data_dir: &Path) -> Result<StoredDeadhand, DeadhandError> {
 /// is renamed over the old one. Settings with every trigger off leave no
 /// file.
 fn store_settings(data_dir: &Path, stored: &StoredDeadhand) -> Result<(), DeadhandError> {
+    disarm(data_dir).map_err(|source| io_error("disarm", data_dir, source))?;
     if stored.is_off() {
         return remove_settings_file(data_dir)
             .map_err(|source| io_error("remove settings", data_dir, source));
@@ -679,6 +729,7 @@ fn store_settings(data_dir: &Path, stored: &StoredDeadhand) -> Result<(), Deadha
 }
 
 fn remove_settings_file(data_dir: &Path) -> std::io::Result<()> {
+    disarm(data_dir)?;
     match fs::remove_file(data_dir.join(SETTINGS_FILE)) {
         Ok(()) => sync_directory(data_dir),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),

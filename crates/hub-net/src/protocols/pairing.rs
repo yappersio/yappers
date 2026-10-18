@@ -39,7 +39,7 @@ use crate::{
     ProtocolLimits, manifest_authority_exchange_timeout, read_frame, write_wire_body,
 };
 
-const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
+use crate::resources::STREAM_FINISH_TIMEOUT as FINISH_TIMEOUT;
 const EXPORTER_BYTES: usize = 32;
 /// P-DEVICE-CAP: the close code an approver ends a pairing with when its account already has
 /// its most devices, beside the generic failure code 1. An older joiner reads it as a failure.
@@ -421,7 +421,9 @@ pub(super) async fn handle_pairing_from_first<S: PairingBootstrapService>(
         .await?
         .decode_completion_for(&transcript, &initiator_confirmation)?;
     stream.require_request_end(FINISH_TIMEOUT).await?;
-    stream.finish_response(FINISH_TIMEOUT).await?;
+    stream
+        .finish_response(crate::resources::finish_timeout(connection))
+        .await?;
     pending.acknowledge()?;
     Ok(())
 }
@@ -486,7 +488,9 @@ async fn handle_bootstrap_reconnect<S: PairingBootstrapService>(
     stream
         .require_request_end(bootstrap_confirmation_read_timeout())
         .await?;
-    stream.finish_response(FINISH_TIMEOUT).await?;
+    stream
+        .finish_response(crate::resources::finish_timeout(connection))
+        .await?;
     pending.acknowledge();
     Ok(())
 }
@@ -794,7 +798,7 @@ impl PairingClient {
             Ok(result) => result,
             Err(_) => Err(PairingClientError::Timeout),
         };
-        close_pairing_result(&connection, result, b"pairing confirmation complete")
+        close_pairing_result(&connection, result, b"pairing confirmation complete").await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -844,7 +848,7 @@ impl PairingClient {
             Ok(result) => result,
             Err(_) => Err(PairingClientError::Timeout),
         };
-        close_pairing_result(&connection, result, b"pairing bootstrap complete")
+        close_pairing_result(&connection, result, b"pairing bootstrap complete").await
     }
 
     pub async fn request_authorization_proposal(
@@ -1149,13 +1153,21 @@ const fn bootstrap_confirmation_read_timeout() -> Duration {
     account_governance_exchange_timeout()
 }
 
-fn close_pairing_result(
+/// Ends a pairing connection. On success the server closes first, once it saw this side
+/// acknowledge its response: closing here at once could beat that acknowledgement, and the
+/// server would then drop what it acknowledges while this side reports success.
+async fn close_pairing_result(
     connection: &HubConnection,
     result: Result<(), PairingClientError>,
     success_reason: &'static [u8],
 ) -> Result<(), PairingClientError> {
     match result {
         Ok(()) => {
+            let _ = tokio::time::timeout(
+                crate::resources::finish_timeout(connection),
+                connection.closed(),
+            )
+            .await;
             connection.close(0u8.into(), success_reason);
             Ok(())
         }

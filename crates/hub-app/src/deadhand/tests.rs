@@ -54,7 +54,10 @@ fn the_settings_file_round_trips_and_refuses_torn_or_foreign_bytes() {
     let decoded = StoredDeadhand::decode(&encoded).unwrap();
     assert_eq!(decoded.view(), stored.view());
     assert_eq!(decoded.duress, stored.duress);
-    assert_eq!(decoded.view().wipe_due_at_ms(), Some(T0 + 14 * DAY_MS));
+    assert_eq!(
+        decoded.view().wipe_due_at_ms(),
+        Some(T0 + 14 * DAY_MS + WIPE_GRACE_MS)
+    );
     let off = StoredDeadhand::default();
     assert_eq!(
         StoredDeadhand::decode(&off.encode().unwrap())
@@ -332,7 +335,10 @@ async fn turning_a_trigger_on_needs_the_password_and_a_recovery_proof() {
         .await
         .unwrap();
     assert_eq!(changed.inactivity_days(), Some(30));
-    assert_eq!(changed.wipe_due_at_ms(), Some(T0 + 600_000 + 30 * DAY_MS));
+    assert_eq!(
+        changed.wipe_due_at_ms(),
+        Some(T0 + 600_000 + 30 * DAY_MS + WIPE_GRACE_MS)
+    );
     let off = app
         .set_deadhand_inactivity(password("app password"), None, None, T0 + 1_200_000)
         .await
@@ -510,14 +516,61 @@ async fn the_inactivity_timer_wipes_at_the_start_once_its_period_passed() {
             .unwrap(),
         DeadhandStart::Continue
     );
+    // The clock alone never wipes: the first start past the period arms the wipe.
     assert_eq!(
         deadhand_start(directory.path(), due, &["startup.lock"])
+            .await
+            .unwrap(),
+        DeadhandStart::Continue
+    );
+    assert!(directory.path().join("vault").exists());
+    assert_eq!(
+        deadhand_start(directory.path(), due + WIPE_GRACE_MS - 1, &["startup.lock"])
+            .await
+            .unwrap(),
+        DeadhandStart::Continue
+    );
+    assert_eq!(
+        deadhand_start(directory.path(), due + WIPE_GRACE_MS, &["startup.lock"])
             .await
             .unwrap(),
         DeadhandStart::InactivityWipe
     );
     // What the calling process holds stays; everything else is gone.
     assert_eq!(entries(directory.path()), ["startup.lock"]);
+}
+
+/// #16: a clock that jumped forward once arms the wipe, and a clock set right again before the
+/// grace ends never wipes; an arming left from an earlier period arms anew.
+#[tokio::test]
+async fn a_clock_jump_alone_never_wipes() {
+    let directory = tempfile::tempdir().unwrap();
+    drop(password_account(directory.path(), "app password"));
+    store(
+        directory.path(),
+        StoredDeadhand {
+            inactivity_days: Some(3),
+            last_unlocked_ms: T0,
+            ..StoredDeadhand::default()
+        },
+    );
+    let jumped = T0 + 400 * DAY_MS;
+    let start = |now_ms| deadhand_start(directory.path(), now_ms, &[]);
+    assert_eq!(start(jumped).await.unwrap(), DeadhandStart::Continue);
+    assert_eq!(start(T0 + DAY_MS).await.unwrap(), DeadhandStart::Continue);
+    assert_eq!(
+        start(T0 + DAY_MS + WIPE_GRACE_MS).await.unwrap(),
+        DeadhandStart::Continue
+    );
+    // A stale arming from before the current period does not count.
+    fs::write(
+        directory.path().join(ARMED_FILE),
+        (T0 - DAY_MS).to_be_bytes(),
+    )
+    .unwrap();
+    let due = T0 + 3 * DAY_MS;
+    assert_eq!(start(due).await.unwrap(), DeadhandStart::Continue);
+    assert!(directory.path().join("vault").exists());
 }
 
 #[tokio::test]
@@ -535,18 +588,22 @@ async fn the_inactivity_timer_counts_from_the_last_unlock_or_presence() {
             ..StoredDeadhand::default()
         },
     );
-    assert!(app.deadhand_inactivity_due(T0 + 3 * DAY_MS));
+    // Past the period the first check arms the wipe, and one a grace later wipes.
+    assert!(!app.deadhand_inactivity_due(T0 + 3 * DAY_MS));
+    assert!(app.deadhand_inactivity_due(T0 + 3 * DAY_MS + WIPE_GRACE_MS));
 
+    // An unlock disarms it and counts the period again.
     app.unlock_app_password(password("app password"), T0 + 2 * DAY_MS)
         .await
         .unwrap();
-    assert!(!app.deadhand_inactivity_due(T0 + 3 * DAY_MS));
-    assert!(app.deadhand_inactivity_due(T0 + 5 * DAY_MS));
-    app.record_deadhand_presence(T0 + 4 * DAY_MS).unwrap();
+    assert!(!app.deadhand_inactivity_due(T0 + 3 * DAY_MS + WIPE_GRACE_MS));
     assert!(!app.deadhand_inactivity_due(T0 + 5 * DAY_MS));
+    assert!(app.deadhand_inactivity_due(T0 + 5 * DAY_MS + WIPE_GRACE_MS));
+    app.record_deadhand_presence(T0 + 4 * DAY_MS).unwrap();
+    assert!(!app.deadhand_inactivity_due(T0 + 5 * DAY_MS + WIPE_GRACE_MS));
     assert_eq!(
         app.deadhand_settings().unwrap().wipe_due_at_ms(),
-        Some(T0 + 7 * DAY_MS)
+        Some(T0 + 7 * DAY_MS + WIPE_GRACE_MS)
     );
 }
 

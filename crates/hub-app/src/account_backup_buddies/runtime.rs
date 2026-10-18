@@ -1,7 +1,8 @@
-//! Meets this account's backup buddies on a coarse tick and whenever trust or this account's
+//! Meets this account's backup buddies when one is due and whenever trust or this account's
 //! own backup changes. A buddy that proved it holds the newest backup is met again only after
-//! [`VERIFIED_FOR`]; a meeting that fails retries with a doubling delay up to [`RETRY_MAX`].
-//! Buddies are met one after another, so at most one transfer runs at a time.
+//! [`VERIFIED_FOR`]; a meeting that fails retries with a doubling delay up to [`RETRY_MAX`],
+//! which a change does not cut short. Buddies are met one after another, so at most one
+//! transfer runs at a time.
 use std::{
     collections::BTreeMap,
     sync::Arc,
@@ -15,7 +16,6 @@ use tokio::time::Instant;
 use super::protocol::{BackupExchangeError, MeetOutcome, meet};
 use crate::HubApp;
 
-const TICK: Duration = Duration::from_secs(10 * 60);
 const MEETING_TIMEOUT: Duration = Duration::from_secs(120);
 const VERIFIED_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 const RETRY_MIN: Duration = Duration::from_secs(60);
@@ -31,18 +31,19 @@ impl BackupBuddyRuntime {
         let cancel = tokio_util::sync::CancellationToken::new();
         let cancellation = cancel.clone();
         let join = tokio::spawn(async move {
-            let mut tick = tokio::time::interval(TICK);
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut schedule = BTreeMap::new();
             loop {
+                let next = tokio::select! {
+                    () = cancellation.cancelled() => return,
+                    met = meet_due(&app, &endpoint, account, &mut schedule) => {
+                        // #9: an unreadable status is read again after the shortest retry.
+                        if met { next_due(&schedule) } else { Some(Instant::now() + RETRY_MIN) }
+                    }
+                };
                 tokio::select! {
                     () = cancellation.cancelled() => return,
-                    _ = tick.tick() => {}
-                    () = app.backup_buddy_wake.notified() => schedule.clear(),
-                }
-                tokio::select! {
-                    () = cancellation.cancelled() => return,
-                    () = meet_due(&app, &endpoint, account, &mut schedule) => {}
+                    () = sleep_until(next) => {}
+                    () = app.backup_buddy_wake.notified() => forget_verified(&mut schedule),
                 }
             }
         });
@@ -55,11 +56,31 @@ impl BackupBuddyRuntime {
     }
 }
 
-/// When a buddy is met next, and how many meetings in a row failed.
+/// When a buddy is met next, how many meetings in a row failed, and whether the last one
+/// verified the buddy holds the newest backup.
 #[derive(Clone, Copy)]
 struct Due {
     at: Instant,
     failures: u32,
+    verified: bool,
+}
+
+/// The soonest meeting due; `None` with no buddy to meet, until a change wakes the runtime.
+fn next_due(schedule: &BTreeMap<AccountId, Due>) -> Option<Instant> {
+    schedule.values().map(|due| due.at).min()
+}
+
+/// #9: a change (a new own backup, a trust statement) makes every verified buddy due again;
+/// a buddy in its failure or refusal backoff keeps it, and one never met has no entry.
+fn forget_verified(schedule: &mut BTreeMap<AccountId, Due>) {
+    schedule.retain(|_, due| !due.verified);
+}
+
+async fn sleep_until(at: Option<Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
 }
 
 async fn meet_due(
@@ -67,9 +88,9 @@ async fn meet_due(
     endpoint: &IrohEndpoint,
     account: AccountId,
     schedule: &mut BTreeMap<AccountId, Due>,
-) {
+) -> bool {
     let Ok(status) = app.backup_buddies_status() else {
-        return;
+        return false;
     };
     if app
         .store()
@@ -78,7 +99,8 @@ async fn meet_due(
         .flatten()
         .is_none_or(|identity| identity.account_id() != account)
     {
-        return;
+        schedule.clear();
+        return true;
     }
     let own = status.own_backup;
     schedule.retain(|peer, _| status.buddies.iter().any(|buddy| buddy.account == *peer));
@@ -108,6 +130,7 @@ async fn meet_due(
                 Due {
                     at: now + VERIFIED_FOR,
                     failures: 0,
+                    verified: true,
                 },
             );
             continue;
@@ -121,12 +144,14 @@ async fn meet_due(
             Ok(Ok(MeetOutcome::Verified | MeetOutcome::Exchanged)) => Due {
                 at: Instant::now() + VERIFIED_FOR,
                 failures: 0,
+                verified: true,
             },
             // A buddy whose every device refused the protocol with a confirmed
             // refusal is met again once its block ends (D7).
             Ok(Err(BackupExchangeError::PeerLacksProtocol { retry_after })) => Due {
                 at: Instant::now() + retry_after,
                 failures: schedule.get(&buddy.account).map_or(0, |due| due.failures),
+                verified: false,
             },
             // A refusal or an unreachable buddy is retried later, never in a tight loop.
             Ok(Ok(MeetOutcome::Refused) | Err(_)) | Err(_) => {
@@ -140,11 +165,13 @@ async fn meet_due(
                 Due {
                     at: Instant::now() + delay,
                     failures,
+                    verified: false,
                 }
             }
         };
         schedule.insert(buddy.account, next);
     }
+    true
 }
 
 /// Check timestamps are shown to the user as "verified 2 h ago"; they are wall-clock times
@@ -153,4 +180,43 @@ fn wall_clock_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_millis() as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #9: the runtime sleeps until the soonest buddy is due, and a change re-meets verified
+    /// buddies at once while one in its failure backoff keeps waiting.
+    #[test]
+    fn a_change_keeps_failure_backoff_and_the_soonest_due_wakes() {
+        let now = Instant::now();
+        let mut schedule = BTreeMap::new();
+        assert_eq!(next_due(&schedule), None);
+        let (verified, failing) = (
+            AccountId::from_bytes([1; 32]),
+            AccountId::from_bytes([2; 32]),
+        );
+        schedule.insert(
+            verified,
+            Due {
+                at: now + VERIFIED_FOR,
+                failures: 0,
+                verified: true,
+            },
+        );
+        schedule.insert(
+            failing,
+            Due {
+                at: now + RETRY_MAX,
+                failures: 9,
+                verified: false,
+            },
+        );
+        assert_eq!(next_due(&schedule), Some(now + RETRY_MAX));
+        forget_verified(&mut schedule);
+        assert!(!schedule.contains_key(&verified));
+        assert_eq!(schedule[&failing].failures, 9);
+        assert_eq!(next_due(&schedule), Some(now + RETRY_MAX));
+    }
 }
