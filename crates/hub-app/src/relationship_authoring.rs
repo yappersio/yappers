@@ -779,9 +779,7 @@ impl<'app> FriendRequestAuthoring<'app> {
         // unpublished until it completes, so the request is read once it settles.
         let (view, _) = self
             .app
-            .behind_relationship_publications(local_account, || {
-                self.app.action_projection(local_account)
-            })?;
+            .friend_view(local_account, crate::SettleWait::Wait)?;
         let checkpoint = view.checkpoint();
         let contact = checkpoint
             .snapshot
@@ -843,9 +841,7 @@ impl<'app> FriendRequestAuthoring<'app> {
         now_ms: u64,
     ) -> Result<hub_store::PreparedRelationshipGrowthAdmission, AcceptFriendRequestError> {
         for attempt in 0..2 {
-            let (view, receipt) = self
-                .app
-                .behind_relationship_publications(local, || self.app.action_projection(local))?;
+            let (view, receipt) = self.app.friend_view(local, crate::SettleWait::Wait)?;
             match self
                 .app
                 .store()
@@ -863,11 +859,12 @@ impl<'app> FriendRequestAuthoring<'app> {
                             .peer_reservation_count
                             >= hub_core::limits::MAX_RELATIONSHIP_PEERS as u32
                     {
-                        match self
-                            .app
-                            .friend_private_decisions()
-                            .evict_oldest_pending(device, peer, now_ms)
-                        {
+                        match self.app.friend_private_decisions().evict_oldest_pending(
+                            device,
+                            peer,
+                            now_ms,
+                            crate::SettleWait::Wait,
+                        ) {
                             Ok(true) => continue,
                             Ok(false) => {}
                             Err(reason) => tracing::debug!(
@@ -911,8 +908,7 @@ pub(crate) fn standing_friendships(
     local_account: AccountId,
     peer_account: AccountId,
 ) -> Result<Vec<(RelationshipEventId, FriendRequestId)>, AcceptFriendRequestError> {
-    let (view, _) = app
-        .behind_relationship_publications(local_account, || app.action_projection(local_account))?;
+    let (view, _) = app.friend_view(local_account, crate::SettleWait::Wait)?;
     let checkpoint = view.checkpoint();
     let mut accepted = BTreeMap::new();
     let mut removed = BTreeSet::new();

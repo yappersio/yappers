@@ -458,6 +458,7 @@ pub use relationship_publication_runtime::{
     RelationshipPublicationRuntimeReport, RelationshipPublicationRuntimeSnapshot,
     RelationshipPublicationRuntimeTrigger,
 };
+pub(crate) use relationship_publication_settlement::SettleWait;
 pub use retrieve::{ContactRetrieveError, ContactRetrieveReport, ContactRetrieveUseCases};
 pub use route_publication_runtime::{
     MAX_ROUTE_PUBLICATION_ATTEMPTS, ROUTE_PUBLICATION_DEBOUNCE, ROUTE_PUBLICATION_INTERVAL,

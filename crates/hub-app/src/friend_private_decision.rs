@@ -23,7 +23,7 @@ use hub_viewbase::RelationshipLaneSelector;
 
 use crate::{
     AcceptFriendRequestError, EndedFriendship, HubApp, LocalHubCardError, RebuildAccountViewError,
-    RelationshipCloseIntent, RelationshipDeliveryKey,
+    RelationshipCloseIntent, RelationshipDeliveryKey, SettleWait,
     relationship_authoring::standing_friendships,
     sync::{
         AccountDocumentDescriptor, DocumentActor, DocumentError, DocumentLimits, PublicationError,
@@ -108,9 +108,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             return Err(FriendPrivateDecisionError::LocalDeviceMismatch);
         }
         let account_id = identity.account_id();
-        let (view, _) = self.app.behind_relationship_publications(account_id, || {
-            self.app.action_projection(account_id)
-        })?;
+        let (view, _) = self.app.friend_view(account_id, SettleWait::Wait)?;
         if view.retirements().contains_key(&peer_account) {
             let retained = self.app.behind_relationship_publications(account_id, || {
                 self.app.prepare_rebuilt_account_view(account_id)
@@ -145,6 +143,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             Some(request_id),
             FriendPrivateDecisionKind::Ignored,
             created_at_ms,
+            SettleWait::Wait,
         )?;
         self.retire_ended_best_effort(device, peer_account, created_at_ms);
         Ok(outcome)
@@ -171,6 +170,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             None,
             FriendPrivateDecisionKind::Blocked,
             created_at_ms,
+            SettleWait::Wait,
         )?;
         self.retire_ended_best_effort(device, peer_account, created_at_ms);
         Ok(outcome)
@@ -230,6 +230,16 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         peer: AccountId,
         created_at_ms: u64,
     ) -> Result<Option<OperationId>, FriendPrivateDecisionError> {
+        self.retire_ended_settled(device, peer, created_at_ms, SettleWait::Wait)
+    }
+
+    fn retire_ended_settled(
+        &self,
+        device: &DeviceKeyBundle,
+        peer: AccountId,
+        created_at_ms: u64,
+        wait: SettleWait,
+    ) -> Result<Option<OperationId>, FriendPrivateDecisionError> {
         let identity = self
             .app
             .store()
@@ -242,7 +252,9 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         }
         let account = identity.account_id();
         for _ in 0..MAX_SOURCE_HEAD_RETRIES {
-            let prepared = self.app.prepare_rebuilt_account_view(account)?;
+            let prepared = self.app.settled_read(account, wait, || {
+                self.app.prepare_rebuilt_account_view(account)
+            })?;
             let view = &prepared.checkpoint;
             validate_device(&view.checkpoint().snapshot.id_body.manifest, device)?;
             if let Some(&operation) = view.retirements().get(&peer) {
@@ -270,7 +282,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                         .transpose()?
                         .unwrap_or(false);
                     if !current {
-                        self.app.rebuild_account_view(account)?;
+                        self.app.account_view_after_write(account)?;
                     }
                 }
                 return Ok(match outcome {
@@ -378,11 +390,9 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                 &proof,
             ) {
                 Ok(_) => {
-                    // One rebuild both publishes the view and shows the retirement.
-                    let rebuilt = self.app.rebuild_account_view_preparation(account)?;
-                    if rebuilt.checkpoint.retirements().get(&peer)
-                        != Some(&operation.unsigned.operation_id)
-                    {
+                    // One read after the write both publishes the view and shows the retirement.
+                    let rebuilt = self.app.account_view_after_write(account)?;
+                    if rebuilt.retirements().get(&peer) != Some(&operation.unsigned.operation_id) {
                         return Err(FriendPrivateDecisionError::OperationRejected);
                     }
                     self.app.notify_peer_account_state_changed(account, peer);
@@ -417,6 +427,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         device: &DeviceKeyBundle,
         exclude: AccountId,
         now_ms: u64,
+        wait: SettleWait,
     ) -> Result<bool, FriendPrivateDecisionError> {
         let identity = self
             .app
@@ -428,7 +439,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         else {
             return Ok(false);
         };
-        let (view, receipt) = self.app.action_projection(account)?;
+        let (view, receipt) = self.app.friend_view(account, wait)?;
         let page = self
             .app
             .store()
@@ -491,14 +502,16 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             Some(request),
             FriendPrivateDecisionKind::Ignored,
             now_ms,
+            wait,
         )?;
         budget.spend();
-        let retired = self.retire_ended(device, peer, now_ms)?.is_some();
         self.app.action_slots.eviction_cursor(account, None);
         self.app
             .action_slots
             .set_legacy_eviction_cursor(account, None);
-        Ok(retired)
+        Ok(self
+            .retire_ended_settled(device, peer, now_ms, wait)?
+            .is_some())
     }
 
     /// Ends every friendship the local account still holds with
@@ -685,6 +698,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         request_id: Option<FriendRequestId>,
         kind: FriendPrivateDecisionKind,
         created_at_ms: u64,
+        wait: SettleWait,
     ) -> Result<FriendPrivateDecisionOutcome, FriendPrivateDecisionError> {
         let identity = self
             .app
@@ -700,7 +714,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         let mut close_intent = None;
 
         for _ in 0..MAX_SOURCE_HEAD_RETRIES {
-            let prepared = self.app.behind_relationship_publications(account_id, || {
+            let prepared = self.app.settled_read(account_id, wait, || {
                 self.app.rebuild_account_view_preparation(account_id)
             })?;
             let target = prepared.core_authoring_target()?;

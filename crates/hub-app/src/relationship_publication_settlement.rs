@@ -71,6 +71,15 @@ impl RelationshipPublicationSettlement {
     }
 }
 
+/// Whether a friend operation's read waits for a relationship publication in flight to settle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SettleWait {
+    Wait,
+    /// The caller holds the account's friend admission lock: the refusal stands at once, so no
+    /// lock is held across the wait.
+    Skip,
+}
+
 impl HubApp {
     /// Runs `read`, a friend operation's read of `account_id`'s view before it writes, again
     /// each time a relationship publication in flight settles, while a publication's gate
@@ -78,6 +87,16 @@ impl HubApp {
     pub(crate) fn behind_relationship_publications<T>(
         &self,
         account_id: AccountId,
+        read: impl FnMut() -> Result<T, RebuildAccountViewError>,
+    ) -> Result<T, RebuildAccountViewError> {
+        self.settled_read(account_id, SettleWait::Wait, read)
+    }
+
+    /// [`Self::behind_relationship_publications`], or `read` once under [`SettleWait::Skip`].
+    pub(crate) fn settled_read<T>(
+        &self,
+        account_id: AccountId,
+        wait: SettleWait,
         mut read: impl FnMut() -> Result<T, RebuildAccountViewError>,
     ) -> Result<T, RebuildAccountViewError> {
         let deadline = Instant::now() + SETTLE_WAIT;
@@ -85,11 +104,30 @@ impl HubApp {
             let seen = self.relationship_publication_settlement.generation();
             match read() {
                 Err(error)
-                    if error.publication_in_flight()
+                    if wait == SettleWait::Wait
+                        && error.publication_in_flight()
                         && self.wait_for_relationship_publication(account_id, seen, deadline) => {}
                 result => return result,
             }
         }
+    }
+
+    /// The one read of `account_id`'s current view and its receipt a friend operation makes
+    /// before it writes: the published view while current, else rebuilt, behind publications
+    /// in flight as `wait` says. After its own durable write it reads
+    /// [`Self::account_view_after_write`] instead.
+    pub(crate) fn friend_view(
+        &self,
+        account_id: AccountId,
+        wait: SettleWait,
+    ) -> Result<
+        (
+            Arc<ValidatedAccountViewCheckpoint>,
+            hub_store::PublishedAccountViewReceipt,
+        ),
+        RebuildAccountViewError,
+    > {
+        self.settled_read(account_id, wait, || self.action_projection(account_id))
     }
 
     /// `account_id`'s view after a friend operation's own durable write: rebuilt and

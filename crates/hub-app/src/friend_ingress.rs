@@ -47,7 +47,7 @@ use hub_viewbase::{
 };
 
 use crate::{
-    CurrentManifestAuthority, HubApp, friend_request_policy::SourceVerdict,
+    CurrentManifestAuthority, HubApp, SettleWait, friend_request_policy::SourceVerdict,
     relationship_publication::publish_staged_relationship,
 };
 
@@ -313,7 +313,7 @@ impl FriendRequestIngress {
             .is_some();
         let (view, _) = self
             .app
-            .action_projection(local_account)
+            .friend_view(local_account, SettleWait::Skip)
             .map_err(|error| FriendIngressError::AccountView(Box::new(error)))?;
         let contacts = view.checkpoint().snapshot.id_body.contacts.as_slice();
         if !blocked
@@ -354,6 +354,7 @@ impl FriendRequestIngress {
             &self.recipient,
             peer_account,
             now_ms,
+            SettleWait::Skip,
         ) {
             Ok(evicted) => evicted,
             Err(error) => {
@@ -409,7 +410,7 @@ impl FriendRequestIngress {
     ) -> Result<bool, FriendIngressError> {
         let (view, _) = self
             .app
-            .action_projection(local_account)
+            .friend_view(local_account, SettleWait::Skip)
             .map_err(|error| FriendIngressError::AccountView(Box::new(error)))?;
         Ok(view.pending_inbound_slots() >= MAX_PENDING_INBOUND_REQUESTS)
     }
@@ -431,6 +432,12 @@ impl FriendRequestIngress {
             FriendControlBody::Request(body) => (&body.packet, PayloadKind::Request),
             FriendControlBody::Decision(body) => (&body.packet, PayloadKind::Decision),
         };
+        // The reads under the admission lock never wait for a relationship publication in
+        // flight (`SettleWait::Skip`), so the wait happens here, before the lock: a request
+        // arriving while one's live attempt failed waits for the runtime to finish it.
+        if envelope.to_account == self.recipient_manifest.id_body.account_id {
+            let _ = self.app.friend_view(envelope.to_account, SettleWait::Wait);
+        }
         // This synchronous path holds no lock across await. Include recovery/publication so
         // a second instance observes the first admission before deciding whether to reserve.
         let admission = self
@@ -567,7 +574,7 @@ impl FriendRequestIngress {
         )?;
         let (growth_view, growth_receipt) = self
             .app
-            .action_projection(envelope.to_account)
+            .friend_view(envelope.to_account, SettleWait::Skip)
             .map_err(|error| FriendIngressError::AccountView(Box::new(error)))?;
         let growth = self
             .app
