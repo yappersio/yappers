@@ -733,7 +733,8 @@ impl FriendPacketService for FriendPacketIngress {
             .admit(crate::responder_work::ResponderProtocol::FriendPacket)
             .await
             .ok_or(FriendPacketServiceError::Rejected("responder is closing"))?;
-        self.receive_with_finalized_authority(peer, body, &authority)
+        // Store, crypto and fsync work leaves the async worker's other tasks to the pool.
+        crate::run_store_work(|| self.receive_with_finalized_authority(peer, body, &authority))
             .map_err(|error| FriendPacketServiceError::Rejected(error.service_rejection()))
     }
 }

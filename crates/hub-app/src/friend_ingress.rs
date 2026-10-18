@@ -829,7 +829,8 @@ impl FriendRequestService for FriendRequestIngress {
             .admit(crate::responder_work::ResponderProtocol::FriendRequest)
             .await
             .ok_or(FriendRequestServiceError::Rejected("responder is closing"))?;
-        self.receive_with_finalized_authority(peer, body, &authority)
+        // Store, crypto and fsync work leaves the async worker's other tasks to the pool.
+        crate::run_store_work(|| self.receive_with_finalized_authority(peer, body, &authority))
             .map_err(|error| {
                 // A peer can cause it at will, so it stays at debug.
                 tracing::debug!(?error, "friend control packet refused");
