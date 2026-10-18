@@ -672,7 +672,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let app = HubApp::open(Some(directory.path())).unwrap();
         assert_eq!(app.restore_backup_search_status(), None);
-        std::fs::write(directory.path().join(SEARCH_FILE), b"HUBRBS1 torn").unwrap();
+        std::fs::write(directory.path().join(SEARCH_FILE), b"HUBRBS1\x00torn").unwrap();
         assert_eq!(read_window(&app), None);
         let now = unix_now_ms_saturating();
         app.open_restore_backup_search(now);
