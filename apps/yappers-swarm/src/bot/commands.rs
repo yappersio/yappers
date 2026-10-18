@@ -186,7 +186,10 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 Some(result) => result,
                 None => match super::moderation::dispatch(bot, other, &args).await {
                     Some(result) => result,
-                    None => Err(CmdError::new("unknown_command", cmd)),
+                    None => match super::bloat::dispatch(bot, other, &args).await {
+                        Some(result) => result,
+                        None => Err(CmdError::new("unknown_command", cmd)),
+                    },
                 },
             },
         },
@@ -453,22 +456,22 @@ async fn send_dm(bot: &Bot, a: &Args<'_>) -> CmdResult {
 
 /// The files of a send: `[{ name, size, seed }]`, written into a fresh
 /// folder and hashed.
-async fn write_files(
+pub(super) async fn write_files(
     bot: &Bot,
-    a: &Args<'_>,
+    args: &Value,
 ) -> Result<(PathBuf, Vec<PathBuf>, Vec<Value>), CmdError> {
-    let specs =
-        a.0.get("files")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+    let specs = args
+        .get("files")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
     if specs.is_empty() {
         return Err(CmdError::bad_args("no files"));
     }
     let folder = bot.work_dir.join("out").join(format!(
         "{}-{}",
         now_ms(),
-        crate::prng::fnv1a(a.0.to_string().as_bytes())
+        crate::prng::fnv1a(args.to_string().as_bytes())
     ));
     let written = tokio::task::spawn_blocking({
         let folder = folder.clone();
@@ -481,8 +484,11 @@ async fn write_files(
                 let name = spec["name"].as_str().unwrap_or("file.bin").to_owned();
                 let size = spec["size"].as_u64().unwrap_or(1024);
                 let seed = spec["seed"].as_u64().unwrap_or(0);
+                let kind = spec["kind"].as_str().unwrap_or("bin");
                 let path = folder.join(&name);
-                let sha256 = files::write_random(&path, seed, size)
+                // `kind` (the bloat scenario's): typed text, JSON or JPEG;
+                // else random bytes.
+                let (sha256, size) = files::kinds::write_kind(&path, kind, seed, size)
                     .map_err(|error| CmdError::new("work_dir", error.to_string()))?;
                 paths.push(path);
                 summaries.push(json!({ "name": name, "size": size, "sha256": sha256 }));
@@ -495,7 +501,7 @@ async fn write_files(
     Ok((folder, written.0, written.1))
 }
 
-fn selection_ref(selection: &Value) -> Value {
+pub(super) fn selection_ref(selection: &Value) -> Value {
     json!({
         "selectionToken": selection["selectionToken"],
         "generation": selection["generation"],
@@ -505,7 +511,7 @@ fn selection_ref(selection: &Value) -> Value {
 async fn send_dm_files(bot: &Bot, a: &Args<'_>) -> CmdResult {
     let peer = a.str("peer")?;
     let text = a.str("text")?;
-    let (folder, paths, summaries) = write_files(bot, a).await?;
+    let (folder, paths, summaries) = write_files(bot, a.0).await?;
     let result = async {
         let selection = to_json(
             &bot.state
@@ -686,7 +692,7 @@ async fn send_space_files(bot: &Bot, a: &Args<'_>) -> CmdResult {
     let space = a.str("spaceId")?;
     let channel = a.str("channelId")?;
     let text = a.str("text")?;
-    let (folder, paths, summaries) = write_files(bot, a).await?;
+    let (folder, paths, summaries) = write_files(bot, a.0).await?;
     let result = async {
         let selection = to_json(&bot.state.register_space_attachment_selection(
             space.clone(),

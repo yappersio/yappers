@@ -2,6 +2,7 @@
 //! drives the plan ([`exec`]), waits for convergence, verifies every view
 //! ([`verify`]) and writes `target/swarm/<run-id>/` with the report.
 
+mod bloat;
 mod chaos;
 mod exec;
 mod faults;
@@ -45,7 +46,7 @@ pub struct SwarmArgs {
     /// The small preset: about 5 people on 8 processes, a few minutes.
     /// `--spam-smoke` and `--faults` start from it anyway; `--chaos` is a
     /// preset of its own, so the two exclude each other.
-    #[arg(long, conflicts_with = "chaos")]
+    #[arg(long, conflicts_with_all = ["chaos", "bloat", "bloat_quick"])]
     pub smoke: bool,
     /// The small preset with the spammer bots on (P-SPAM-DEFENSE-2): the
     /// smoke scenario, then the spam vectors in their own phase. One preset
@@ -64,8 +65,53 @@ pub struct SwarmArgs {
     /// decisions for 35 minutes while scheduled offline/online episodes
     /// take devices and accounts away; every returning device must catch
     /// up within a deadline.
-    #[arg(long)]
+    #[arg(long, conflicts_with_all = ["bloat", "bloat_quick"])]
     pub chaos: bool,
+    /// The bloat preset: one Space with 10 channels grows for an hour under
+    /// heavy realistic use (about 5 msg/s, 30% with files up to 50 MB, each
+    /// fetched by one or two members, DMs, churn, flaky links) while the
+    /// owner bans a member every minute and a fresh account joins in its
+    /// place; the report shows every device's Space state and disk use.
+    #[arg(long, conflicts_with_all = ["spam_smoke", "faults", "bloat_quick"])]
+    pub bloat: bool,
+    /// The bloat scenario's own check: 5 minutes, 6 members, small files,
+    /// four bans, one of each fault; well under a gigabyte.
+    #[arg(long, conflicts_with_all = ["spam_smoke", "faults"])]
+    pub bloat_quick: bool,
+    /// The bloat profile: `heavy` (5 msg/s, the default) or `light` (1 msg/s).
+    #[arg(long, value_parser = ["heavy", "light"])]
+    pub profile: Option<String>,
+    /// Bloat: channel messages per second over the Space.
+    #[arg(long)]
+    pub rate: Option<f64>,
+    /// Bloat: the activity window in minutes.
+    #[arg(long)]
+    pub duration_min: Option<u64>,
+    /// Bloat: member accounts besides the owner.
+    #[arg(long)]
+    pub members: Option<u32>,
+    /// Bloat: text channels.
+    #[arg(long)]
+    pub channels: Option<u32>,
+    /// Bloat: seconds between bans (0: none).
+    #[arg(long)]
+    pub ban_every_s: Option<u64>,
+    /// Bloat: share of the files drawn 20-50 MB.
+    #[arg(long)]
+    pub large_share: Option<f64>,
+    /// Bloat: the run directory's disk budget in GB.
+    #[arg(long)]
+    pub disk_budget_gb: Option<f64>,
+    /// Bloat: the Space's history policy.
+    #[arg(long, value_parser = ["all_retained", "from_grant"])]
+    pub history: Option<String>,
+    /// Bloat: delete the blob stores' data files after the last measurement.
+    #[arg(long)]
+    pub prune_blobs: bool,
+    /// Bloat: any other field of the bloat configuration, as `field=value`
+    /// (a JSON value, else a plain string), e.g. `--bloat-set flaky_share=0.3`.
+    #[arg(long = "bloat-set", value_name = "FIELD=VALUE")]
+    pub bloat_set: Vec<String>,
     /// A JSON file merged over the preset (see docs/operations/bot-swarm.md).
     #[arg(long)]
     pub config: Option<PathBuf>,
@@ -187,6 +233,8 @@ struct Run {
     chaos: Option<Arc<chaos::Chaos>>,
     /// The moderation step, when the plan has one (`moderation.enabled`).
     moderation: Option<Arc<moderation::Moderation>>,
+    /// The bloat scenario, when `bloat.enabled`.
+    bloat: Option<Arc<bloat::Bloat>>,
 }
 
 #[derive(Default)]
@@ -212,7 +260,17 @@ async fn run(args: SwarmArgs) -> ExitCode {
         },
         None => None,
     };
-    let loaded = if args.spam_smoke {
+    let bloat_preset = args.bloat || args.bloat_quick;
+    let loaded = if bloat_preset {
+        let bloat = if args.bloat_quick {
+            crate::config::BloatConfig::quick()
+        } else if args.profile.as_deref() == Some("light") {
+            crate::config::BloatConfig::light()
+        } else {
+            crate::config::BloatConfig::heavy()
+        };
+        Config::merged(Config::bloat(bloat), overrides)
+    } else if args.spam_smoke {
         Config::merged(Config::spam_smoke(), overrides)
     } else if args.faults {
         Config::merged(Config::faults(), overrides)
@@ -240,6 +298,10 @@ async fn run(args: SwarmArgs) -> ExitCode {
     if let Some(pkarr) = &args.pkarr {
         config.network.pkarr.clone_from(pkarr);
     }
+    if bloat_preset && let Err(error) = apply_bloat_flags(&args, &mut config) {
+        eprintln!("yappers-swarm: {error}");
+        return ExitCode::from(2);
+    }
     let local_pkarr = match config.local_pkarr() {
         Ok(local) => local && !config.local_only(),
         Err(error) => {
@@ -247,7 +309,12 @@ async fn run(args: SwarmArgs) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let mut plan = plan::generate(&config);
+    let (mut plan, bloat_plan) = if config.bloat.enabled {
+        let (plan, bloat_plan) = bloat::plan::generate(&config);
+        (plan, Some(bloat_plan))
+    } else {
+        (plan::generate(&config), None)
+    };
     let fault_plan = config.faults.enabled.then(|| {
         let fault_plan = faults::plan::generate(&config, &plan);
         let adjusted = faults::plan::adjust_main_plan(&mut plan, &fault_plan);
@@ -266,7 +333,11 @@ async fn run(args: SwarmArgs) -> ExitCode {
     let run_id = format!(
         "{}-{}-s{}",
         stamp(started),
-        if args.spam_smoke {
+        if args.bloat_quick {
+            "bloat-quick"
+        } else if args.bloat {
+            "bloat"
+        } else if args.spam_smoke {
             "spam-smoke"
         } else if args.faults {
             "faults"
@@ -331,6 +402,28 @@ async fn run(args: SwarmArgs) -> ExitCode {
             chaos_plan.relay_only.len(),
             chaos_plan.relay_only.join(", ")
         );
+    }
+    if let Some(bloat_plan) = &bloat_plan {
+        write_json(&run_dir.join("bloat-plan.json"), bloat_plan);
+        #[allow(clippy::cast_precision_loss)]
+        let (unique, total) = (
+            bloat_plan.estimate.unique_attachment_bytes as f64 / 1e9,
+            bloat_plan.estimate.total_bytes as f64 / 1e9,
+        );
+        println!(
+            "bloat: {} messages ({} with files, {unique:.1} GB unique), {} follow-ups, {} downloads, {} DMs, {} bans, {} offline periods, {} flaky drops; disk estimate {total:.1} GB",
+            bloat_plan.messages.len(),
+            bloat_plan.estimate.files,
+            bloat_plan.followups.len(),
+            bloat_plan.downloads.len(),
+            bloat_plan.dms.len(),
+            bloat_plan.bans.len(),
+            bloat_plan.offline.len(),
+            bloat_plan.flaky.len(),
+        );
+        for note in &bloat_plan.notes {
+            println!("bloat: {note}");
+        }
     }
     if let Some(spam_plan) = &spam_plan {
         write_json(&run_dir.join("spam-plan.json"), spam_plan);
@@ -544,6 +637,22 @@ async fn run(args: SwarmArgs) -> ExitCode {
     let chaos = chaos_plan.map(|chaos_plan| chaos::Chaos::new(config.clone(), chaos_plan));
     let moderation = (!plan.moderation.is_empty())
         .then(|| moderation::Moderation::new(config.clone(), plan.moderation.clone()));
+    let bloat = bloat_plan.map(|bloat_plan| {
+        bloat::Bloat::new(
+            config.clone(),
+            bloat_plan,
+            run_dir.clone(),
+            Arc::clone(&fleet),
+            Arc::clone(&ledger),
+            log.clone(),
+            local_mailbox
+                .as_ref()
+                .map(hub_mailbox::MailboxService::health),
+            local_mailbox
+                .as_ref()
+                .map(|service| crate::hex(service.endpoint_id().as_bytes())),
+        )
+    });
     let run = Arc::new(Run {
         config: config.clone(),
         plan: plan.clone(),
@@ -558,6 +667,7 @@ async fn run(args: SwarmArgs) -> ExitCode {
         faults,
         chaos,
         moderation,
+        bloat,
     });
     let exec = Exec::new(config, plan, Arc::clone(&fleet), Arc::clone(&ledger), log);
     let interrupted = tokio::select! {
@@ -617,6 +727,10 @@ async fn start_local_mailbox(
 
 /// The scenario, end to end.
 async fn flow(run: &Arc<Run>, exec: &Arc<Exec>) {
+    if let Some(bloat) = &run.bloat {
+        bloat.flow(exec).await;
+        return;
+    }
     let phase = |name: &str| ledger::lock(&run.ledger).begin_phase(name);
     phase("startup");
     // The spam population sets itself up beside the main setup phases.
@@ -1145,6 +1259,63 @@ fn log_warnings(run: &Run) -> Vec<report::WarningPattern> {
     patterns
 }
 
+/// The bloat flags over the loaded configuration, then what follows from
+/// them: the window, the convergence rounds and, on the operator's pkarr
+/// relay, paced bot starts.
+fn apply_bloat_flags(args: &SwarmArgs, config: &mut Config) -> Result<(), String> {
+    let bloat = &mut config.bloat;
+    if let Some(rate) = args.rate {
+        bloat.rate_per_s = rate;
+    }
+    if let Some(minutes) = args.duration_min {
+        bloat.duration_s = minutes * 60;
+    }
+    if let Some(members) = args.members {
+        bloat.members = members;
+    }
+    if let Some(channels) = args.channels {
+        bloat.channels = channels;
+    }
+    if let Some(every) = args.ban_every_s {
+        bloat.ban_every_s = every;
+    }
+    if let Some(share) = args.large_share {
+        bloat.large_share = share;
+    }
+    if let Some(budget) = args.disk_budget_gb {
+        bloat.disk_budget_gb = budget;
+    }
+    if let Some(history) = &args.history {
+        bloat.history.clone_from(history);
+    }
+    if args.prune_blobs {
+        bloat.prune_blobs = true;
+    }
+    if !args.bloat_set.is_empty() {
+        let mut fields = serde_json::Map::new();
+        for setting in &args.bloat_set {
+            let (field, value) = setting
+                .split_once('=')
+                .ok_or_else(|| format!("--bloat-set {setting}: expected FIELD=VALUE"))?;
+            let value = serde_json::from_str::<Value>(value)
+                .unwrap_or_else(|_| Value::String(value.to_owned()));
+            fields.insert(field.to_owned(), value);
+        }
+        *config = Config::merged(
+            config.clone(),
+            Some(json!({ "bloat": Value::Object(fields) })),
+        )?;
+    }
+    let bloat = &config.bloat;
+    config.activity.duration_s = bloat.duration_s;
+    config.convergence.timeout_s = bloat.digest_timeout_s;
+    config.convergence.poll_s = bloat.digest_poll_s;
+    if config.network.pkarr == "public" && !config.local_only() {
+        config.activity.spawn_interval_ms = bloat.public_pkarr_spawn_interval_ms;
+    }
+    Ok(())
+}
+
 fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
     ledger::lock(&run.ledger).end_phases();
     let mut resources = run
@@ -1278,6 +1449,25 @@ fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
             moderation_report.findings.len()
         );
     }
+    if let Some(bloat) = &run.bloat {
+        let bloat_report = bloat::analysis::analyze(bloat, &ledger);
+        bloat::analysis::attach(
+            bloat,
+            &bloat_report,
+            &mut pass,
+            &mut json_report,
+            &mut markdown,
+        );
+        write_json(&run.run_dir.join("bloat-ledger.json"), &*bloat.records());
+        println!(
+            "[{}] bloat: {} ({} of {} live devices equal, {} findings)",
+            clock(),
+            if bloat_report.pass { "PASS" } else { "FAIL" },
+            bloat_report.equal_devices,
+            bloat_report.live_devices,
+            bloat_report.findings.len()
+        );
+    }
     if let (Some(chaos), Some(chaos_report)) = (&run.chaos, &chaos_report) {
         chaos::analysis::attach(chaos_report, &mut pass, &mut json_report, &mut markdown);
         write_json(&run.run_dir.join("chaos-ledger.json"), &chaos.records());
@@ -1359,6 +1549,11 @@ mod tests {
             &["--spam-smoke", "--chaos"],
             &["--faults", "--chaos"],
             &["--smoke", "--chaos"],
+            &["--bloat", "--faults"],
+            &["--bloat", "--chaos"],
+            &["--bloat", "--smoke"],
+            &["--bloat", "--bloat-quick"],
+            &["--bloat-quick", "--spam-smoke"],
         ] {
             let error = parse(flags).expect_err("refused");
             assert_eq!(
@@ -1374,6 +1569,16 @@ mod tests {
             &["--smoke"],
             &["--smoke", "--faults"],
             &["--smoke", "--spam-smoke"],
+            &["--bloat"],
+            &["--bloat-quick"],
+            &["--bloat", "--profile", "light", "--rate", "1"],
+            &[
+                "--bloat",
+                "--bloat-set",
+                "flaky_share=0.3",
+                "--bloat-set",
+                "history=from_grant",
+            ],
             &[],
         ] {
             assert!(parse(flags).is_ok(), "{flags:?}");
