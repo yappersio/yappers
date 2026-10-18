@@ -440,40 +440,46 @@ impl<E, C> PairingConfirmationService<E, C> {
             return Err(PairingConfirmationServiceError::IdentityStagingConflict);
         }
 
-        if let Some(bound) = store.bound_pairing_identity(transcript.offer.session_id)? {
-            if !bound.matches_authorization(transcript, proposal)
-                || bound.verified_approver_manifest() != Some(verified_approver_manifest)
-                || store.pending_paired_identity()?.is_none()
-            {
-                return Err(PairingConfirmationServiceError::IdentityStagingConflict);
-            }
-        } else {
-            let prepared = VaultRecord::prepare_device_platform_user_async(
-                proposal.requested_account_id,
-                &self.initiator,
-                endpoint_secret,
-                &mut OsEntropy,
-            )
-            .await?;
-            let identity = PairedIdentity::new_with_verified_approver_manifest(
-                prepared.record().clone(),
-                transcript.clone(),
-                proposal.clone(),
-                verified_approver_manifest.clone(),
-            )?;
-            store.bind_pairing_attempt(&identity)?;
-            let permit = store.begin_pairing_publication(transcript.offer.session_id)?;
-            let publication = tokio::spawn(async move {
-                let _permit = permit;
-                prepared.publish().await
-            });
-            let published = publication
-                .await
-                .map_err(|_| PairingConfirmationServiceError::IdentityStagingConflict)??;
-            // The durable binding owns cleanup even if staging or this caller fails.
-            let _record = published.commit();
-            store.stage_paired_identity(&identity)?;
+        // Only reached with nothing staged (the caller answers a staged identity itself): a
+        // binding left from before failed its staging, which no later proposal can finish.
+        if store
+            .bound_pairing_identity(transcript.offer.session_id)?
+            .is_some()
+        {
+            tracing::debug!("pairing: an earlier staging of this attempt failed after its bind");
+            return Err(PairingConfirmationServiceError::IdentityStagingConflict);
         }
+        let prepared = VaultRecord::prepare_device_platform_user_async(
+            proposal.requested_account_id,
+            &self.initiator,
+            endpoint_secret,
+            &mut OsEntropy,
+        )
+        .await?;
+        let identity = PairedIdentity::new_with_verified_approver_manifest(
+            prepared.record().clone(),
+            transcript.clone(),
+            proposal.clone(),
+            verified_approver_manifest.clone(),
+        )?;
+        // #5: bind, publish and stage run as one task, so a caller cancelled in between (the
+        // handler's timeout) cannot leave the attempt bound but unstaged; a later proposal then
+        // finds the staged identity.
+        let (staging_store, session_id) = (Arc::clone(store), transcript.offer.session_id);
+        let staging = tokio::spawn(async move {
+            staging_store.bind_pairing_attempt(&identity)?;
+            let permit = staging_store.begin_pairing_publication(session_id)?;
+            let published = prepared.publish().await?;
+            drop(permit);
+            // The durable binding owns cleanup even if staging fails.
+            let _record = published.commit();
+            staging_store.stage_paired_identity(&identity)?;
+            Ok::<(), PairingConfirmationServiceError>(())
+        });
+        staging.await.map_err(|error| {
+            tracing::debug!(?error, "pairing: the identity staging task failed");
+            PairingConfirmationServiceError::IdentityStagingConflict
+        })??;
 
         let pending = store
             .pending_paired_identity()?
@@ -567,7 +573,7 @@ where
         transcript: &PairingPreAuthorizationTranscript,
     ) -> Result<Self::PreAuthorizationAdmission, PairingServiceError> {
         self.reserve_for_prepare(peer, transcript)
-            .map_err(|_| PairingServiceError::Rejected)
+            .map_err(rejected("admit"))
     }
 
     fn abort_pre_authorization(&self, admission: Self::PreAuthorizationAdmission) {
@@ -594,13 +600,13 @@ where
         .await
         {
             Ok(result) => result,
-            Err(_) => return Err(PairingServiceError::Rejected),
+            Err(error) => return Err(rejected("verify task")(error)),
         };
         let verified = match verified {
             Ok(verified) => verified,
-            Err(_) => {
+            Err(error) => {
                 self.record_failed_reserved(reserved.take());
-                return Err(PairingServiceError::Rejected);
+                return Err(rejected("verify")(error));
             }
         };
         let reserved = reserved.take();
@@ -612,7 +618,7 @@ where
                 exporter_secret,
                 approver_confirmation,
             )
-            .map_err(|_| PairingServiceError::Rejected)?;
+            .map_err(rejected("prepare"))?;
         Ok(PreparedPairingResponse::new(confirmation, pending))
     }
 
@@ -622,7 +628,7 @@ where
         delivery: PairingResponseDelivery,
     ) -> Result<(), PairingServiceError> {
         self.finalize_locked(pending, delivery)
-            .map_err(|_| PairingServiceError::Rejected)
+            .map_err(rejected("finalize"))
     }
 
     async fn authorization_proposal(
@@ -632,7 +638,7 @@ where
     ) -> Result<PairingAuthorizationProposal, PairingServiceError> {
         PairingConfirmationService::authorization_proposal(self, peer, &request)
             .await
-            .map_err(|_| PairingServiceError::Rejected)
+            .map_err(rejected("authorization proposal"))
     }
 
     fn device_limit_reached(&self, peer: AuthenticatedTransportPeer) {
@@ -1002,5 +1008,15 @@ fn system_time_ms(time: SystemTime) -> u64 {
 }
 
 mod bootstrap;
+/// #13: a pairing step's refusal as the peer sees it, with its cause kept in the log.
+pub(crate) fn rejected<E: fmt::Debug>(
+    stage: &'static str,
+) -> impl FnOnce(E) -> PairingServiceError {
+    move |error| {
+        tracing::debug!(stage, ?error, "pairing: a step was refused");
+        PairingServiceError::Rejected
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests;

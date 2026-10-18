@@ -36,111 +36,133 @@ impl PairingApproverServer {
             .await?
             .bind_with_local_port(mode, relays, None)
             .await?;
-        if hub_net::wait_until_reachable(
-            node.endpoint(),
-            mode,
-            crate::pairing_joiner::pairing_relay_wait(mode),
-        )
-        .await
-        .is_err()
-        {
-            node.shutdown().await;
-            return Err(PairingApproverError::NetworkNotReady);
-        }
-        let now_ms = wall_time_ms()?;
-        let preparing_app = Arc::clone(&app);
-        let preparing_identity = node.identity();
-        let preparing_endpoint = node.endpoint().clone();
-        let preparing_device = node.shared_signing_device();
-        let preparing_qr = PairingQrPayload {
-            version: qr.version,
-            offer: qr.offer.clone(),
-            session_secret: hub_core::pairing::PairingSessionSecret::from_bytes(
-                *qr.session_secret.as_bytes(),
-            ),
-        };
-        let prepared = tokio::task::spawn_blocking(move || {
-            let mut entropy = OsEntropy;
-            preparing_app.prepare_pairing_transcript_for_active_device(
-                preparing_identity,
-                &preparing_endpoint,
-                &preparing_device,
-                &preparing_qr,
-                now_ms,
-                &mut entropy,
-            )
-        })
-        .await
-        .map_err(|_| PairingApproverError::BlockingTask)??;
+        // #12: every failure from the bind on shuts the node down; it has no Drop that would.
         let mut entropy = OsEntropy;
-        let transcript = prepared.transcript().clone();
-        let destination = prepared.destination();
-
-        PairingClient::new()
-            .confirm_with_authority_pages(
+        let authorizing = async {
+            if hub_net::wait_until_reachable(
                 node.endpoint(),
-                destination.clone(),
-                &transcript,
-                prepared.authority_pages(),
-                &qr.session_secret,
-                node.signing_device().encryption_key(),
-                &mut entropy,
+                mode,
+                crate::pairing_joiner::pairing_relay_wait(mode),
             )
-            .await?;
-        let received = app
-            .pairing_approval()
-            .request_authorization(node.endpoint(), destination.clone(), transcript)
-            .await?;
-        let prepared_authorization = app
-            .pairing_approval()
-            .prepare_root_authorization(received)?;
-        let root = app.unlock_local_root_platform_user().await?;
-        let authorizing_app = Arc::clone(&app);
-        let approver_device = node.shared_signing_device();
-        let (authorized, prepared_bootstrap) = tokio::task::spawn_blocking(move || {
-            let approval = authorizing_app.pairing_approval();
-            let authorized = approval.authorize_with_root(root, prepared_authorization)?;
-            authorizing_app
-                .activate_local_account()?
-                .ok_or(PairingApproverError::AccountNotInitialized)?;
-            let prepared_bootstrap = approval.prepare_bootstrap(approver_device, &authorized)?;
-            Ok::<_, PairingApproverError>((authorized, prepared_bootstrap))
-        })
-        .await
-        .map_err(|_| PairingApproverError::BlockingTask)??;
+            .await
+            .is_err()
+            {
+                return Err(PairingApproverError::NetworkNotReady);
+            }
+            let now_ms = wall_time_ms()?;
+            let preparing_app = Arc::clone(&app);
+            let preparing_identity = node.identity();
+            let preparing_endpoint = node.endpoint().clone();
+            let preparing_device = node.shared_signing_device();
+            let preparing_qr = PairingQrPayload {
+                version: qr.version,
+                offer: qr.offer.clone(),
+                session_secret: hub_core::pairing::PairingSessionSecret::from_bytes(
+                    *qr.session_secret.as_bytes(),
+                ),
+            };
+            let prepared = tokio::task::spawn_blocking(move || {
+                let mut entropy = OsEntropy;
+                preparing_app.prepare_pairing_transcript_for_active_device(
+                    preparing_identity,
+                    &preparing_endpoint,
+                    &preparing_device,
+                    &preparing_qr,
+                    now_ms,
+                    &mut entropy,
+                )
+            })
+            .await
+            .map_err(|_| PairingApproverError::BlockingTask)??;
+            let transcript = prepared.transcript().clone();
+            let destination = prepared.destination();
+
+            PairingClient::new()
+                .confirm_with_authority_pages(
+                    node.endpoint(),
+                    destination.clone(),
+                    &transcript,
+                    prepared.authority_pages(),
+                    &qr.session_secret,
+                    node.signing_device().encryption_key(),
+                    &mut entropy,
+                )
+                .await?;
+            let received = app
+                .pairing_approval()
+                .request_authorization(node.endpoint(), destination.clone(), transcript)
+                .await?;
+            let prepared_authorization = app
+                .pairing_approval()
+                .prepare_root_authorization(received)?;
+            let root = app.unlock_local_root_platform_user().await?;
+            let authorizing_app = Arc::clone(&app);
+            let approver_device = node.shared_signing_device();
+            let (authorized, prepared_bootstrap) = tokio::task::spawn_blocking(move || {
+                let approval = authorizing_app.pairing_approval();
+                let authorized = approval.authorize_with_root(root, prepared_authorization)?;
+                authorizing_app
+                    .activate_local_account()?
+                    .ok_or(PairingApproverError::AccountNotInitialized)?;
+                let prepared_bootstrap =
+                    approval.prepare_bootstrap(approver_device, &authorized)?;
+                Ok::<_, PairingApproverError>((authorized, prepared_bootstrap))
+            })
+            .await
+            .map_err(|_| PairingApproverError::BlockingTask)??;
+            Ok::<_, PairingApproverError>((destination, authorized, prepared_bootstrap))
+        };
+        let (destination, authorized, prepared_bootstrap) = match authorizing.await {
+            Ok(authorized) => authorized,
+            Err(error) => {
+                node.shutdown().await;
+                return Err(error);
+            }
+        };
 
         let authorized_manifest = authorized.manifest().clone();
         let (_, device, endpoint) = node.into_runtime_parts();
-        let catalog = DeviceCatalogIngress::new_with_manifest(
-            Arc::clone(&app),
-            Arc::clone(&device),
-            authorized_manifest.clone(),
-        )
-        .map_err(|error| PairingApproverError::DeviceCatalog(Box::new(error)))?;
-        let peer_governance = PeerGovernanceIngress::new_with_manifest(
-            Arc::clone(&app),
-            Arc::clone(&device),
-            authorized_manifest,
-        )?;
-        let router = HubRouterBuilder::new(endpoint)
-            .accept_handler(
-                HubProtocol::DeviceCatalog,
-                DeviceCatalogHandler::new(catalog),
-            )?
-            .accept_handler(
-                HubProtocol::DeviceSync,
-                DeviceSyncHandler::new(
-                    Arc::clone(&app),
-                    device,
-                    DeviceSyncRuntimeConfig::production(),
-                )
-                .with_local_diagnostics(authorized.account_id()),
-            )?
-            .accept_handler(
-                HubProtocol::PeerGovernance,
-                PeerGovernanceHandler::new(peer_governance),
-            )?
-            .spawn()?;
+        let closing = endpoint.clone();
+        let router = (|| {
+            let catalog = DeviceCatalogIngress::new_with_manifest(
+                Arc::clone(&app),
+                Arc::clone(&device),
+                authorized_manifest.clone(),
+            )
+            .map_err(|error| PairingApproverError::DeviceCatalog(Box::new(error)))?;
+            let peer_governance = PeerGovernanceIngress::new_with_manifest(
+                Arc::clone(&app),
+                Arc::clone(&device),
+                authorized_manifest,
+            )?;
+            let router = HubRouterBuilder::new(endpoint)
+                .accept_handler(
+                    HubProtocol::DeviceCatalog,
+                    DeviceCatalogHandler::new(catalog),
+                )?
+                .accept_handler(
+                    HubProtocol::DeviceSync,
+                    DeviceSyncHandler::new(
+                        Arc::clone(&app),
+                        device,
+                        DeviceSyncRuntimeConfig::production(),
+                    )
+                    .with_local_diagnostics(authorized.account_id()),
+                )?
+                .accept_handler(
+                    HubProtocol::PeerGovernance,
+                    PeerGovernanceHandler::new(peer_governance),
+                )?
+                .spawn()?;
+            Ok::<_, PairingApproverError>(router)
+        })();
+        let router = match router {
+            Ok(router) => router,
+            Err(error) => {
+                closing.close().await;
+                return Err(error);
+            }
+        };
         let approval = app.pairing_approval();
         let mut attempt = 1;
         let report_result = loop {

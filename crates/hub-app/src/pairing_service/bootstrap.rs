@@ -110,7 +110,7 @@ where
         session_id: hub_core::ids::PairingSessionId,
     ) -> Result<PairingPreAuthorizationTranscript, PairingServiceError> {
         self.bootstrap_transcript_for_peer(peer, session_id)
-            .map_err(|_| PairingServiceError::Rejected)
+            .map_err(super::rejected("bootstrap transcript"))
     }
 
     async fn prepare_bootstrap(
@@ -121,7 +121,7 @@ where
         envelope: PairingBootstrapEnvelope,
     ) -> Result<PreparedPairingBootstrap<Self::BootstrapPending>, PairingServiceError> {
         self.prepare_bootstrap_for_peer(peer, transcript, exporter_secret, envelope)
-            .map_err(|_| PairingServiceError::Rejected)
+            .map_err(super::rejected("prepare bootstrap"))
     }
 
     async fn verify_bootstrap_pages(
@@ -131,7 +131,7 @@ where
     ) -> Result<(), PairingServiceError> {
         self.verify_bootstrap_pages_for_install(pending, pages)
             .await
-            .map_err(|_| PairingServiceError::Rejected)
+            .map_err(super::rejected("verify bootstrap pages"))
     }
 
     async fn install_bootstrap(
@@ -140,7 +140,7 @@ where
     ) -> Result<(), PairingServiceError> {
         self.install_verified_bootstrap(pending)
             .await
-            .map_err(|_| PairingServiceError::Rejected)
+            .map_err(super::rejected("install bootstrap"))
     }
 
     async fn prepare_bootstrap_confirmation(
@@ -148,7 +148,7 @@ where
         pending: &mut Self::BootstrapPending,
     ) -> Result<PairingBootstrapConfirmation, PairingServiceError> {
         self.seal_installed_bootstrap_confirmation(pending)
-            .map_err(|_| PairingServiceError::Rejected)
+            .map_err(super::rejected("bootstrap confirmation"))
     }
 
     fn finalize_bootstrap(
@@ -336,7 +336,10 @@ where
             verify_bootstrap_governance(opened, &request, &pages)
         })
         .await
-        .map_err(|_| PairingConfirmationServiceError::InvalidBootstrap)??;
+        .map_err(|error| {
+            tracing::debug!(?error, "pairing: the bootstrap verification task failed");
+            PairingConfirmationServiceError::InvalidBootstrap
+        })??;
         pending.opened = Some(opened);
         pending.authority = Some(authority);
 

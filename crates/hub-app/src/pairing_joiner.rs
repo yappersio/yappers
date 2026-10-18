@@ -119,6 +119,9 @@ pub struct PendingDevicePairing {
     session_id: PairingSessionId,
     expires_at_ms: u64,
     pairing_code: Zeroizing<String>,
+    /// When the code was made: every wait of the attempt ends by [`stage_deadline`]'s overall
+    /// bound from here.
+    started: tokio::time::Instant,
 }
 
 impl PendingDevicePairing {
@@ -136,6 +139,7 @@ impl PendingDevicePairing {
             return Err(DevicePairingError::RecoveryRequired);
         }
 
+        let started = tokio::time::Instant::now();
         let mut entropy = OsEntropy;
         let device = Arc::new(DeviceKeyBundle::generate(1, &mut entropy)?);
         let endpoint_secret = IrohEndpointSecret::generate(&mut entropy)?;
@@ -194,6 +198,7 @@ impl PendingDevicePairing {
             session_id,
             expires_at_ms,
             pairing_code,
+            started,
         })
     }
 
@@ -267,16 +272,18 @@ impl PendingDevicePairing {
     where
         F: FnMut(DevicePairingProgress),
     {
-        let authorized = match tokio::time::timeout(
-            Duration::from_millis(PAIRING_SESSION_CONTROL_TTL_MS),
+        let control = Duration::from_millis(PAIRING_SESSION_CONTROL_TTL_MS);
+        let authorized = match tokio::time::timeout_at(
+            stage_deadline(self.started, self.started, control),
             self.wait_for_initial_stage(),
         )
         .await
         .map_err(|_| DevicePairingError::Timeout)??
         {
             PairingWait::Bootstrap(installed) => AuthorizedBootstrap::Installed(installed),
-            PairingWait::ValidationStarted => match tokio::time::timeout(
-                Duration::from_millis(PAIRING_AUTHORIZED_BOOTSTRAP_WAIT_TTL_MS),
+            // The approver's validation is bounded by the session control TTL from its start.
+            PairingWait::ValidationStarted => match tokio::time::timeout_at(
+                stage_deadline(self.started, tokio::time::Instant::now(), control),
                 self.wait_for_validation_stage(),
             )
             .await
@@ -384,6 +391,11 @@ impl PendingDevicePairing {
             self.session_id,
         );
         let asks = ask_for_bootstrap(recovery.ok());
+        let deadline = stage_deadline(
+            self.started,
+            tokio::time::Instant::now(),
+            Duration::from_millis(PAIRING_AUTHORIZED_BOOTSTRAP_WAIT_TTL_MS),
+        );
         let wait = async {
             tokio::select! {
                 biased;
@@ -403,12 +415,9 @@ impl PendingDevicePairing {
                 recovery = asks => Ok(AuthorizedBootstrap::Recovered(Box::new(recovery))),
             }
         };
-        tokio::time::timeout(
-            Duration::from_millis(PAIRING_AUTHORIZED_BOOTSTRAP_WAIT_TTL_MS),
-            wait,
-        )
-        .await
-        .map_err(|_| DevicePairingError::Timeout)?
+        tokio::time::timeout_at(deadline, wait)
+            .await
+            .map_err(|_| DevicePairingError::Timeout)?
     }
 
     async fn wait_for_initial_stage(&mut self) -> Result<PairingWait, broadcast::error::RecvError> {
@@ -566,6 +575,30 @@ fn route_cache_error_is_fatal(error: &DeviceRouteStoreError) -> bool {
 }
 
 #[cfg(test)]
+mod deadline_tests {
+    use super::*;
+
+    /// #4: the stages no longer chain fresh timeouts: however late a stage starts, every wait
+    /// ends by the code's lifetime plus the approver's staged-authorization lifetime.
+    #[test]
+    fn every_stage_ends_by_one_overall_deadline() {
+        let started = tokio::time::Instant::now();
+        let control = Duration::from_millis(PAIRING_SESSION_CONTROL_TTL_MS);
+        let authorized = Duration::from_millis(PAIRING_AUTHORIZED_BOOTSTRAP_WAIT_TTL_MS);
+        let overall = started + control + authorized;
+        assert_eq!(stage_deadline(started, started, control), started + control);
+        let validating = started + control - Duration::from_secs(1);
+        assert_eq!(
+            stage_deadline(started, validating, control),
+            validating + control
+        );
+        let staged = validating + control - Duration::from_secs(1);
+        assert_eq!(stage_deadline(started, staged, authorized), overall);
+        assert_eq!(stage_deadline(started, overall + control, control), overall);
+    }
+}
+
+#[cfg(test)]
 mod route_cache_error_tests {
     use super::*;
 
@@ -584,6 +617,19 @@ mod route_cache_error_tests {
             "pairing route test"
         )));
     }
+}
+
+/// #4: a stage's wait ends `window` after `now`, and never after the attempt's overall bound:
+/// the code's lifetime, then the approver's staged-authorization lifetime, from `started`.
+fn stage_deadline(
+    started: tokio::time::Instant,
+    now: tokio::time::Instant,
+    window: Duration,
+) -> tokio::time::Instant {
+    let overall = started
+        + Duration::from_millis(PAIRING_SESSION_CONTROL_TTL_MS)
+        + Duration::from_millis(PAIRING_AUTHORIZED_BOOTSTRAP_WAIT_TTL_MS);
+    (now + window).min(overall)
 }
 
 enum AuthorizedBootstrap {
