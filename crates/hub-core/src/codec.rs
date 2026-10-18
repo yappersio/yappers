@@ -202,6 +202,62 @@ macro_rules! extensions {
 }
 pub(crate) use extensions;
 
+/// Implements [`CanonicalBody`] for a body owned by this crate:
+///
+/// ```text
+/// canonical_body!(Type, "name-v1", MAX_BYTES[, validator [=> map]][; ext = CAP][; wire = TYPE]);
+/// ```
+///
+/// `validator` is a function of `&Type` whose error maps to `invalid name-v1`, or through `map`
+/// when given. `ext = CAP` declares the body's extension region, its field `ext`, capped at `CAP`
+/// bytes. `wire = TYPE` also implements [`WireBody`] with that message type.
+macro_rules! canonical_body {
+    (
+        $type:ty, $name:literal, $max:expr
+        $(, $validator:expr $(=> $map:expr)?)?
+        $(; ext = $ext:expr)?
+        $(; wire = $message_type:expr)?
+        $(;)?
+    ) => {
+        impl $crate::codec::private::Sealed for $type {}
+
+        impl $crate::codec::CanonicalBody for $type {
+            const BODY_NAME: &'static str = $name;
+            const MAX_BODY_BYTES: usize = $max;
+            $(
+                const MAX_EXTENSION_BYTES: usize = $ext;
+
+                fn extensions(&self) -> Option<&dyn $crate::codec::ExtensionRegion> {
+                    Some(&self.ext)
+                }
+            )?
+            $(
+                fn validate_shape(&self) -> Result<(), $crate::codec::CanonicalShapeError> {
+                    ($validator)(self).map_err($crate::codec::shape_error_map!($name $(, $map)?))
+                }
+            )?
+        }
+
+        $(
+            impl $crate::codec::WireBody for $type {
+                const MESSAGE_TYPE: $crate::message::MessageType = $message_type;
+            }
+        )?
+    };
+}
+pub(crate) use canonical_body;
+
+/// The error map [`canonical_body!`] gives a validator: the one named, or `invalid <name>`.
+macro_rules! shape_error_map {
+    ($name:literal) => {
+        |_| $crate::codec::CanonicalShapeError::new(concat!("invalid ", $name))
+    };
+    ($name:literal, $map:expr) => {
+        $map
+    };
+}
+pub(crate) use shape_error_map;
+
 extensions! {
     /// A region this build knows no field of: every extensible body that has declared none yet.
     pub struct OpaqueExtensions {}

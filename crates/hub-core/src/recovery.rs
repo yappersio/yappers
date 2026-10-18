@@ -1,5 +1,6 @@
 //! Bounded same-account recovery handshake.
 
+use crate::codec::canonical_body;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -281,19 +282,6 @@ pub fn recovery_chain_commitment(
     Ok((*hash.finalize().as_bytes(), size as u32))
 }
 
-macro_rules! recovery_body {
-    ($ty:ty, $name:literal) => {
-        impl private::Sealed for $ty {}
-        impl CanonicalBody for $ty {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = ACCOUNT_RECOVERY_BODY_BYTES;
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                self.validate_shape()
-                    .map_err(|_| CanonicalShapeError::new("invalid recovery paging body"))
-            }
-        }
-    };
-}
 macro_rules! recovery_frame {
     ($ty:ty, $name:literal) => {
         impl $ty {
@@ -305,31 +293,32 @@ macro_rules! recovery_frame {
                 Ok(())
             }
         }
-        impl private::Sealed for $ty {}
-        impl CanonicalBody for $ty {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = ACCOUNT_RECOVERY_BODY_BYTES;
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                CanonicalBody::validate_shape(&self.body)?;
-                if self.proof.as_bytes() == &[0; 32] {
-                    return Err(CanonicalShapeError::new("empty recovery proof"));
-                }
-                Ok(())
-            }
-        }
-        impl WireBody for $ty {
-            const MESSAGE_TYPE: MessageType = MessageType::AccountRecovery;
-        }
+        canonical_body!(
+            $ty,
+            $name,
+            ACCOUNT_RECOVERY_BODY_BYTES,
+            <$ty>::validate_shape;
+            wire = MessageType::AccountRecovery
+        );
     };
 }
-recovery_body!(
+canonical_body!(
     RecoveryClaimHeaderBody,
-    "account-recovery-claim-header-body-v2"
+    "account-recovery-claim-header-body-v2",
+    ACCOUNT_RECOVERY_BODY_BYTES,
+    RecoveryClaimHeaderBody::validate_shape
 );
-recovery_body!(RecoveryClaimPageBody, "account-recovery-claim-page-body-v2");
-recovery_body!(
+canonical_body!(
+    RecoveryClaimPageBody,
+    "account-recovery-claim-page-body-v2",
+    ACCOUNT_RECOVERY_BODY_BYTES,
+    RecoveryClaimPageBody::validate_shape
+);
+canonical_body!(
     RecoveryAncestryRequestBody,
-    "account-recovery-ancestry-request-body-v2"
+    "account-recovery-ancestry-request-body-v2",
+    ACCOUNT_RECOVERY_BODY_BYTES,
+    RecoveryAncestryRequestBody::validate_shape
 );
 macro_rules! recovery_header_frame {
     ($ty:ty, $name:literal) => {
@@ -343,22 +332,14 @@ macro_rules! recovery_header_frame {
                 Ok(())
             }
         }
-        impl private::Sealed for $ty {}
-        impl CanonicalBody for $ty {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = ACCOUNT_RECOVERY_BODY_BYTES;
-            const MAX_EXTENSION_BYTES: usize = RECOVERY_HEADER_EXTENSION_BYTES;
-            fn extensions(&self) -> Option<&dyn ExtensionRegion> {
-                Some(&self.ext)
-            }
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                self.validate_shape()
-                    .map_err(|_| CanonicalShapeError::new("invalid recovery header"))
-            }
-        }
-        impl WireBody for $ty {
-            const MESSAGE_TYPE: MessageType = MessageType::AccountRecovery;
-        }
+        canonical_body!(
+            $ty,
+            $name,
+            ACCOUNT_RECOVERY_BODY_BYTES,
+            <$ty>::validate_shape;
+            ext = RECOVERY_HEADER_EXTENSION_BYTES;
+            wire = MessageType::AccountRecovery
+        );
     };
 }
 recovery_header_frame!(RecoveryClaimHeader, "account-recovery-claim-header-v2");

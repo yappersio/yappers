@@ -1,5 +1,6 @@
 //! Versioned account-domain operation bodies carried by signed device operations.
 
+use crate::codec::canonical_body;
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
@@ -303,24 +304,12 @@ impl CanonicalBody for ProfileSet {
     }
 }
 
-macro_rules! canonical_domain_body {
-    ($($type:ty => $name:literal),+ $(,)?) => {
-        $(
-            impl private::Sealed for $type {}
-            impl CanonicalBody for $type {
-                const BODY_NAME: &'static str = $name;
-                const MAX_BODY_BYTES: usize = ACCOUNT_OPERATION_BODY_BYTES;
-                const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
-
-                fn extensions(&self) -> Option<&dyn ExtensionRegion> {
-                    Some(&self.ext)
-                }
-            }
-        )+
-    };
-}
-
-canonical_domain_body!(DeviceFeatures => "device-features-v1");
+canonical_body!(
+    DeviceFeatures,
+    "device-features-v1",
+    ACCOUNT_OPERATION_BODY_BYTES;
+    ext = SMALL_EXTENSION_BYTES
+);
 
 /// Whether a Space directory record's room and incarnation are both
 /// nonzero.

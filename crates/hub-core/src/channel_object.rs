@@ -1,10 +1,9 @@
 //! Pre-encryption object identity and immutable ciphertext commitments.
 //! No publication, reference, key-possession or authority proof is established here.
 
+use crate::codec::canonical_body;
 use crate::{
-    codec::{
-        CanonicalBody, CanonicalShapeError, CanonicalWireError, encode_canonical_body, private,
-    },
+    codec::{CanonicalWireError, encode_canonical_body},
     content::{CONTENT_AEAD_TAG_BYTES, CONTENT_CONTAINER_PREFIX_BYTES, ContentDescriptorBinding},
     domains::IdentifierDomain,
     ids::{
@@ -185,33 +184,23 @@ pub fn derive_channel_object_commitment_digest(
     ))
 }
 
-macro_rules! canonical {
-    ($ty:ty,$name:literal,$limit:expr) => {
-        impl private::Sealed for $ty {}
-        impl CanonicalBody for $ty {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $limit;
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                self.validate_shape()
-                    .map_err(|_| CanonicalShapeError::new("invalid channel object body"))
-            }
-        }
-    };
-}
-canonical!(
+canonical_body!(
     RoomScopedMessageIdBody,
     "room-scoped-message-id-body-v1",
-    ROOM_SCOPED_MESSAGE_ID_BODY_BYTES
+    ROOM_SCOPED_MESSAGE_ID_BODY_BYTES,
+    RoomScopedMessageIdBody::validate_shape
 );
-canonical!(
+canonical_body!(
     ChannelObjectIdentity,
     "channel-object-identity-v1",
-    CHANNEL_OBJECT_IDENTITY_BYTES
+    CHANNEL_OBJECT_IDENTITY_BYTES,
+    ChannelObjectIdentity::validate_shape
 );
-canonical!(
+canonical_body!(
     ChannelObjectCommitment,
     "channel-object-commitment-v1",
-    CHANNEL_OBJECT_COMMITMENT_BYTES
+    CHANNEL_OBJECT_COMMITMENT_BYTES,
+    ChannelObjectCommitment::validate_shape
 );
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

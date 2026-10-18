@@ -40,6 +40,7 @@
 //! [`VOICE_LINK_KEY_ROTATION_MS`]: crate::limits::VOICE_LINK_KEY_ROTATION_MS
 //! [`VOICE_LINK_HEARTBEAT_INTERVAL_MS`]: crate::limits::VOICE_LINK_HEARTBEAT_INTERVAL_MS
 
+use crate::codec::canonical_body;
 use std::fmt;
 
 use serde::{
@@ -863,44 +864,35 @@ fn all_zero(bytes: &[u8]) -> bool {
     bytes.iter().all(|byte| *byte == 0)
 }
 
-macro_rules! canonical {
-    ($ty:ty, $name:literal, $limit:expr) => {
-        impl private::Sealed for $ty {}
-        impl CanonicalBody for $ty {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $limit;
-
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                <$ty>::validate_shape(self)
-                    .map_err(|_| CanonicalShapeError::new(concat!("invalid ", $name)))
-            }
-        }
-    };
-}
-canonical!(
+canonical_body!(
     VoiceLinkHello,
     "voice-link-hello-v1",
-    VOICE_LINK_HELLO_BYTES
+    VOICE_LINK_HELLO_BYTES,
+    VoiceLinkHello::validate_shape
 );
-canonical!(
+canonical_body!(
     VoiceLinkTranscript,
     "voice-link-transcript-v1",
-    VOICE_LINK_TRANSCRIPT_BYTES
+    VOICE_LINK_TRANSCRIPT_BYTES,
+    VoiceLinkTranscript::validate_shape
 );
-canonical!(
+canonical_body!(
     VoiceLinkProofUnsigned,
     "voice-link-proof-unsigned-v1",
-    VOICE_LINK_PROOF_UNSIGNED_BYTES
+    VOICE_LINK_PROOF_UNSIGNED_BYTES,
+    VoiceLinkProofUnsigned::validate_shape
 );
-canonical!(
+canonical_body!(
     SignedVoiceLinkProof,
     "voice-link-proof-v1",
-    VOICE_LINK_PROOF_BYTES
+    VOICE_LINK_PROOF_BYTES,
+    SignedVoiceLinkProof::validate_shape
 );
-canonical!(
+canonical_body!(
     VoiceLinkReady,
     "voice-link-ready-v1",
-    VOICE_LINK_READY_BYTES
+    VOICE_LINK_READY_BYTES,
+    VoiceLinkReady::validate_shape
 );
 
 impl private::Sealed for VoiceLinkFrame {}

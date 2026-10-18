@@ -27,6 +27,7 @@
 //! record naming one is opaque to this build
 //! ([`GovernanceRecord::decode_action`]).
 
+use crate::codec::canonical_body;
 use std::fmt;
 
 use crate::room_permission_controls::RoomPermissionOverrideTarget;
@@ -1085,49 +1086,35 @@ pub enum RoomScopedGovernanceShapeError {
     UnknownSubjectTag,
 }
 
-macro_rules! canonical {
-    ($body:ty, $name:literal, $limit:ident, $validate:ident) => {
-        impl private::Sealed for $body {}
-        impl CanonicalBody for $body {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $limit;
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                <$body>::$validate(self)
-                    .map_err(|_| CanonicalShapeError::new("invalid room-scoped governance value"))
-            }
-        }
-    };
-}
-
-canonical!(
+canonical_body!(
     SubjectKey,
     "governance-subject-key-v1",
     SUBJECT_KEY_BYTES,
-    validate_shape
+    SubjectKey::validate_shape
 );
-canonical!(
+canonical_body!(
     SubjectClock,
     "governance-subject-clock-v1",
     SUBJECT_CLOCK_BYTES,
-    validate_shape
+    SubjectClock::validate_shape
 );
-canonical!(
+canonical_body!(
     SubjectWrite,
     "governance-subject-write-v1",
     SUBJECT_WRITE_BYTES,
-    validate_shape
+    SubjectWrite::validate_shape
 );
-canonical!(
+canonical_body!(
     SubjectRead,
     "governance-subject-read-v1",
     SUBJECT_READ_BYTES,
-    validate_shape
+    SubjectRead::validate_shape
 );
-canonical!(
+canonical_body!(
     GovernanceHeader,
     "governance-header-v1",
     GOVERNANCE_HEADER_BODY_BYTES,
-    validate_shape
+    GovernanceHeader::validate_shape
 );
 impl private::Sealed for GovernanceRecord {}
 impl CanonicalBody for GovernanceRecord {
@@ -1146,9 +1133,9 @@ impl CanonicalBody for GovernanceRecord {
             .map_err(|_| CanonicalShapeError::new("invalid room-scoped governance value"))
     }
 }
-canonical!(
+canonical_body!(
     RoomScopedChainRefIdBody,
     "room-scoped-chain-ref-id-body-v1",
     ROOM_SCOPED_CHAIN_REF_ID_BODY_BYTES,
-    validate_shape
+    RoomScopedChainRefIdBody::validate_shape
 );

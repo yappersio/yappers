@@ -35,6 +35,7 @@
 //! requester asks again with [`RoomJoinLinkWork`]. Only the link device
 //! checks it, before anything else of the join; no record carries it.
 
+use crate::codec::canonical_body;
 use crate::{
     codec::{
         CanonicalBody, CanonicalShapeError, ExtensionRegion, OpaqueExtensions,
@@ -363,32 +364,19 @@ impl RoomJoinLinkWork {
     }
 }
 
-macro_rules! join_link_body {
-    ($body:ty, $name:literal, $limit:ident) => {
-        impl private::Sealed for $body {}
-        impl CanonicalBody for $body {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $limit;
-            const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
-            fn extensions(&self) -> Option<&dyn ExtensionRegion> {
-                Some(&self.ext)
-            }
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                <$body>::validate_shape(self)
-            }
-        }
-    };
-}
-
-join_link_body!(
+canonical_body!(
     RoomJoinLinkCreatedAction,
     "room-join-link-created-action-v1",
-    ROOM_JOIN_LINK_CREATED_ACTION_BYTES
+    ROOM_JOIN_LINK_CREATED_ACTION_BYTES,
+    RoomJoinLinkCreatedAction::validate_shape => std::convert::identity;
+    ext = SMALL_EXTENSION_BYTES
 );
-join_link_body!(
+canonical_body!(
     RoomJoinLinkRevokedAction,
     "room-join-link-revoked-action-v1",
-    ROOM_JOIN_LINK_REVOKED_ACTION_BYTES
+    ROOM_JOIN_LINK_REVOKED_ACTION_BYTES,
+    RoomJoinLinkRevokedAction::validate_shape => std::convert::identity;
+    ext = SMALL_EXTENSION_BYTES
 );
 
 impl private::Sealed for RoomJoinLinkPossession {}

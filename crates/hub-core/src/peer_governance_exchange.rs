@@ -1,10 +1,10 @@
+use crate::codec::canonical_body;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::{BoundedBytes, BoundedVec, LimitError},
     codec::{
-        CanonicalBody, CanonicalShapeError, CanonicalWireError, WireBody, decode_canonical_body,
-        encode_canonical_body, private,
+        CanonicalBody, CanonicalWireError, WireBody, decode_canonical_body, encode_canonical_body,
     },
     governance::GovernanceEnvelope,
     ids::{
@@ -339,51 +339,37 @@ fn validate_envelopes(
     Ok(())
 }
 
-macro_rules! canonical {
-    ($type:ty, $name:literal, $max:expr, $validator:expr) => {
-        impl private::Sealed for $type {}
-        impl CanonicalBody for $type {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $max;
-
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                ($validator)(self).map_err(|_| CanonicalShapeError::new(concat!("invalid ", $name)))
-            }
-        }
-    };
-}
-
-canonical!(
+canonical_body!(
     PeerGovernanceRequestUnsigned,
     "peer-governance-request-unsigned-v1",
     MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES,
     PeerGovernanceRequestUnsigned::validate_shape
 );
-canonical!(
+canonical_body!(
     PeerGovernanceRequest,
     "peer-governance-request-v1",
     MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES,
     PeerGovernanceRequest::validate_shape
 );
-canonical!(
+canonical_body!(
     PeerGovernanceClosureIdBody,
     "peer-governance-closure-id-body-v1",
     64 * 1024,
     PeerGovernanceClosureIdBody::validate_shape
 );
-canonical!(
+canonical_body!(
     PeerGovernancePageUnsigned,
     "peer-governance-page-unsigned-v1",
     MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES,
     PeerGovernancePageUnsigned::validate_shape
 );
-canonical!(
+canonical_body!(
     PeerGovernancePage,
     "peer-governance-page-v1",
     MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES,
     PeerGovernancePage::validate_shape
 );
-canonical!(
+canonical_body!(
     PeerGovernanceBody,
     "peer-governance-body-v1",
     MAX_PEER_GOVERNANCE_WIRE_BODY_BYTES,

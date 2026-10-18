@@ -3,13 +3,12 @@
 //! Shape/integrity checks do not authenticate a proof, authorize a grant, or
 //! validate a payload. Admission must replay exact scoped signed closure.
 
+use crate::codec::canonical_body;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use crate::{
     bounded::BoundedVec,
-    codec::{
-        CanonicalBody, CanonicalShapeError, CanonicalWireError, encode_canonical_body, private,
-    },
+    codec::{CanonicalWireError, encode_canonical_body},
     domains::IdentifierDomain,
     ids::{AccountId, DeviceId, ManifestId, RoomOperationId},
     limits::{
@@ -315,55 +314,41 @@ pub fn derive_room_scoped_content_fingerprint(inputs: &[u8]) -> [u8; 16] {
     fingerprint
 }
 
-macro_rules! canonical {
-    ($body:ty, $name:literal, $limit:ident, $validate:ident) => {
-        impl private::Sealed for $body {}
-        impl CanonicalBody for $body {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $limit;
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                <$body>::$validate(self)
-                    .map_err(|_| CanonicalShapeError::new("invalid scoped room operation"))
-            }
-        }
-    };
-}
-
-canonical!(
+canonical_body!(
     RoomScopedAnchor,
     "room-scoped-anchor-v1",
     ROOM_SCOPED_ANCHOR_BYTES,
-    validate_shape
+    RoomScopedAnchor::validate_shape
 );
-canonical!(
+canonical_body!(
     RoomScopeProofReference,
     "room-scope-proof-reference-v1",
     ROOM_SCOPE_PROOF_REF_BYTES,
-    validate_shape
+    RoomScopeProofReference::validate_shape
 );
-canonical!(
+canonical_body!(
     RoomScopedOperationAuthority,
     "room-scoped-operation-authority-v1",
     ROOM_SCOPED_AUTHORITY_BYTES,
-    validate_shape
+    RoomScopedOperationAuthority::validate_shape
 );
-canonical!(
+canonical_body!(
     RoomScopedOperationIdBody,
     "room-scoped-operation-id-body-v1",
     SIGNED_ROOM_OPERATION_BYTES,
-    validate_shape
+    RoomScopedOperationIdBody::validate_shape
 );
-canonical!(
+canonical_body!(
     RoomScopedOperationUnsigned,
     "room-scoped-operation-unsigned-v1",
     SIGNED_ROOM_OPERATION_BYTES,
-    validate_integrity
+    RoomScopedOperationUnsigned::validate_integrity
 );
-canonical!(
+canonical_body!(
     SignedRoomScopedOperation,
     "signed-room-scoped-operation-v1",
     SIGNED_ROOM_OPERATION_BYTES,
-    validate_integrity
+    SignedRoomScopedOperation::validate_integrity
 );
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

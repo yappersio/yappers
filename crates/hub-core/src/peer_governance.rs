@@ -1,10 +1,9 @@
+use crate::codec::canonical_body;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::{BoundedVec, LimitError},
-    codec::{
-        CanonicalBody, CanonicalShapeError, CanonicalWireError, encode_canonical_body, private,
-    },
+    codec::{CanonicalWireError, encode_canonical_body},
     governance::GovernanceEnvelope,
     ids::{AccountId, GovernanceOpId, PeerGovernanceEnvelopeDigest, PeerGovernanceEvidenceSetHash},
     wire::WireVersion,
@@ -110,20 +109,6 @@ pub enum PeerGovernanceError {
     InvalidEvidenceSet,
     #[error("peer-governance frontier is invalid")]
     InvalidFrontier,
-}
-
-macro_rules! canonical_body {
-    ($type:ty, $name:literal, $max:expr, $validator:expr) => {
-        impl private::Sealed for $type {}
-        impl CanonicalBody for $type {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $max;
-
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                ($validator)(self).map_err(|_| CanonicalShapeError::new(concat!("invalid ", $name)))
-            }
-        }
-    };
 }
 
 canonical_body!(

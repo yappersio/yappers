@@ -1,13 +1,11 @@
 //! Frozen V1 encrypted-packet bodies from ADR 0007.
 
+use crate::codec::canonical_body;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::{BoundedBytes, BoundedVec},
-    codec::{
-        CanonicalBody, CanonicalShapeError, CanonicalWireError, WireBody, encode_canonical_body,
-        private,
-    },
+    codec::{CanonicalWireError, WireBody, encode_canonical_body},
     domains::IdentifierDomain,
     ids::{AccountId, DeliveryId, DeviceId, EncryptionKeyId, ManifestId, PacketId},
     limits::{
@@ -303,41 +301,40 @@ pub enum PacketShapeError {
     IdentifierEncodingFailed,
 }
 
-macro_rules! canonical_body {
-    ($type:ty, $name:literal, $validator:expr) => {
-        impl private::Sealed for $type {}
-
-        impl CanonicalBody for $type {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = PACKET_BODY_BYTES;
-
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                ($validator)(self).map_err(|_| CanonicalShapeError::new(concat!("invalid ", $name)))
-            }
-        }
-    };
-}
-
-canonical_body!(PacketAad, "packet-aad-v1", PacketAad::validate_shape);
-canonical_body!(KeySlotAad, "key-slot-aad-v1", KeySlotAad::validate_shape);
+canonical_body!(
+    PacketAad,
+    "packet-aad-v1",
+    PACKET_BODY_BYTES,
+    PacketAad::validate_shape
+);
+canonical_body!(
+    KeySlotAad,
+    "key-slot-aad-v1",
+    PACKET_BODY_BYTES,
+    KeySlotAad::validate_shape
+);
 canonical_body!(
     PacketIdBody,
     "packet-id-body-v1",
+    PACKET_BODY_BYTES,
     PacketIdBody::validate_shape
 );
 canonical_body!(
     PacketSignable,
     "packet-signable-v1",
+    PACKET_BODY_BYTES,
     PacketSignable::validate_integrity
 );
 canonical_body!(
     PacketEnvelope,
     "packet-envelope-v1",
+    PACKET_BODY_BYTES,
     PacketEnvelope::validate_integrity
 );
 canonical_body!(
     PayloadDescriptor,
     "payload-descriptor-v1",
+    PACKET_BODY_BYTES,
     PayloadDescriptor::validate_shape
 );
 

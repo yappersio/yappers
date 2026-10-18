@@ -3,15 +3,14 @@
 //! This proves a complete committed set, not signatures, causality or authority.
 //! Admission must replay the retained signed predecessor closure separately.
 
+use crate::codec::canonical_body;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::BoundedVec,
-    codec::{
-        CanonicalBody, CanonicalShapeError, CanonicalWireError, encode_canonical_body, private,
-    },
+    codec::{CanonicalWireError, encode_canonical_body},
     domains::IdentifierDomain,
     ids::{RoomOperationId, RoomScopeId},
     limits::{
@@ -85,29 +84,17 @@ impl RoomScopeFrontierManifest {
     }
 }
 
-macro_rules! frontier_body {
-    ($body:ty, $name:literal, $limit:ident) => {
-        impl private::Sealed for $body {}
-        impl CanonicalBody for $body {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $limit;
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                <$body>::validate_shape(self)
-                    .map_err(|_| CanonicalShapeError::new("invalid room scope frontier"))
-            }
-        }
-    };
-}
-
-frontier_body!(
+canonical_body!(
     RoomScopeFrontierPage,
     "room-scope-frontier-page-v1",
-    ROOM_SCOPE_FRONTIER_PAGE_BYTES
+    ROOM_SCOPE_FRONTIER_PAGE_BYTES,
+    RoomScopeFrontierPage::validate_shape
 );
-frontier_body!(
+canonical_body!(
     RoomScopeFrontierManifest,
     "room-scope-frontier-manifest-v1",
-    ROOM_SCOPE_FRONTIER_MANIFEST_BYTES
+    ROOM_SCOPE_FRONTIER_MANIFEST_BYTES,
+    RoomScopeFrontierManifest::validate_shape
 );
 
 pub fn derive_room_scope_frontier_page_hash(

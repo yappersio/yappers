@@ -1,15 +1,13 @@
 //! Current-carriage authority for immutable packets and receipts.
 
+use crate::codec::canonical_body;
 use std::{cmp::Ordering, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::BoundedVec,
-    codec::{
-        CanonicalBody, CanonicalShapeError, WireBody, decode_canonical_body, encode_canonical_body,
-        private,
-    },
+    codec::{WireBody, decode_canonical_body, encode_canonical_body},
     frame::FRAME_HEADER_LEN,
     governance::GovernanceEnvelope,
     ids::{ArtifactSubjectId, DeviceId, GovernanceOpId, PacketId, ReceiptAuthoritySubjectId},
@@ -794,44 +792,31 @@ fn compare_commitments(
     Ok(commitment_bytes(left)?.cmp(&commitment_bytes(right)?))
 }
 
-macro_rules! canonical {
-    ($type:ty, $name:literal, $max:expr, $validator:expr) => {
-        impl private::Sealed for $type {}
-        impl CanonicalBody for $type {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $max;
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                ($validator)(self).map_err(|_| CanonicalShapeError::new(concat!("invalid ", $name)))
-            }
-        }
-    };
-}
-
-canonical!(
+canonical_body!(
     CurrentCarriageProofUnsigned,
     "current-carriage-proof-unsigned-v1",
     16 * 1024,
     CurrentCarriageProofUnsigned::validate_shape
 );
-canonical!(
+canonical_body!(
     CurrentCarriageProof,
     "current-carriage-proof-v1",
     16 * 1024,
     CurrentCarriageProof::validate_shape
 );
-canonical!(
+canonical_body!(
     ArtifactAuthorityEvidence,
     "artifact-authority-evidence-v1",
     crate::limits::MANIFEST_PROOF_BYTES + 8 * 1024,
     ArtifactAuthorityEvidence::validate_shape
 );
-canonical!(
+canonical_body!(
     ArtifactAuthorityCarrier,
     "artifact-authority-carrier-v1",
     ARTIFACT_AUTHORITY_CARRIER_BODY_BYTES,
     ArtifactAuthorityCarrier::validate_shape
 );
-canonical!(
+canonical_body!(
     ArtifactAuthorityPage,
     "artifact-authority-page-v1",
     ARTIFACT_AUTHORITY_PAGE_BODY_BYTES,

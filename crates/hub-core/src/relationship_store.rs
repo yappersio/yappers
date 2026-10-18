@@ -1,14 +1,13 @@
 //! Canonical persisted relationship event-set and lane-reduction records.
 
+use crate::codec::canonical_body;
 use std::cmp::Ordering;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use crate::{
     bounded::{BoundedVec, LimitError},
-    codec::{
-        CanonicalBody, CanonicalShapeError, CanonicalWireError, encode_canonical_body, private,
-    },
+    codec::{CanonicalWireError, encode_canonical_body},
     document::{RelationshipDocumentIdBody, derive_relationship_document_id},
     ids::{AccountId, DeviceId, DocumentId, OperationId, RelationshipEventId},
     limits::{RELATIONSHIP_LANE_EVENTS, SIGNED_OP_DOMAIN_PAYLOAD_BYTES},
@@ -966,20 +965,6 @@ pub enum RelationshipStoreBuildError {
     Limit(#[from] LimitError),
     #[error(transparent)]
     Shape(#[from] RelationshipStoreShapeError),
-}
-
-macro_rules! canonical_body {
-    ($type:ty, $name:literal, $max:expr, $validator:expr) => {
-        impl private::Sealed for $type {}
-        impl CanonicalBody for $type {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $max;
-
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                ($validator)(self).map_err(|_| CanonicalShapeError::new(concat!("invalid ", $name)))
-            }
-        }
-    };
 }
 
 canonical_body!(

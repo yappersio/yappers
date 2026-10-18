@@ -1,5 +1,6 @@
 //! Immutable support enumeration. Neither pages nor cursors establish authority.
 
+use crate::codec::canonical_body;
 use std::fmt;
 
 use serde::{
@@ -10,9 +11,7 @@ use serde::{
 
 use crate::{
     bounded::BoundedVec,
-    codec::{
-        CanonicalBody, CanonicalShapeError, CanonicalWireError, encode_canonical_body, private,
-    },
+    codec::{CanonicalBody, CanonicalWireError, encode_canonical_body, private},
     domains::IdentifierDomain,
     ids::RoomOperationId,
     room_scope::RoomScopeIdBody,
@@ -335,48 +334,41 @@ pub fn derive_room_scoped_support_page_key(index: u64) -> Result<[u8; 32], Canon
     ))
 }
 
-macro_rules! canonical {
-    ($ty:ty, $name:literal, $limit:expr) => {
-        impl private::Sealed for $ty {}
-        impl CanonicalBody for $ty {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $limit;
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                self.validate_shape()
-                    .map_err(|_| CanonicalShapeError::new("invalid scoped support body"))
-            }
-        }
-    };
-}
-canonical!(
+canonical_body!(
     RoomScopedSupportOperation,
     "room-scoped-support-operation-v1",
-    ROOM_SCOPED_SUPPORT_OPERATION_BYTES
+    ROOM_SCOPED_SUPPORT_OPERATION_BYTES,
+    RoomScopedSupportOperation::validate_shape
 );
-canonical!(
+canonical_body!(
     RoomScopedSupportDocument,
     "room-scoped-support-document-v1",
-    ROOM_SCOPED_SUPPORT_DOCUMENT_BYTES
+    ROOM_SCOPED_SUPPORT_DOCUMENT_BYTES,
+    RoomScopedSupportDocument::validate_shape
 );
-canonical!(
+canonical_body!(
     RoomScopedSupportRecord,
     "room-scoped-support-record-v1",
-    ROOM_SCOPED_SUPPORT_RECORD_BYTES
+    ROOM_SCOPED_SUPPORT_RECORD_BYTES,
+    RoomScopedSupportRecord::validate_shape
 );
-canonical!(
+canonical_body!(
     RoomScopedSupportPage,
     "room-scoped-support-page-v1",
-    ROOM_SCOPED_SUPPORT_PAGE_BYTES
+    ROOM_SCOPED_SUPPORT_PAGE_BYTES,
+    RoomScopedSupportPage::validate_shape
 );
-canonical!(
+canonical_body!(
     RoomScopedSupportManifest,
     "room-scoped-support-manifest-v1",
-    ROOM_SCOPED_SUPPORT_MANIFEST_BYTES
+    ROOM_SCOPED_SUPPORT_MANIFEST_BYTES,
+    RoomScopedSupportManifest::validate_shape
 );
-canonical!(
+canonical_body!(
     RoomScopedSupportCursor,
     "room-scoped-support-cursor-v1",
-    ROOM_SCOPED_SUPPORT_CURSOR_BYTES
+    ROOM_SCOPED_SUPPORT_CURSOR_BYTES,
+    RoomScopedSupportCursor::validate_shape
 );
 
 #[derive(Debug, thiserror::Error)]

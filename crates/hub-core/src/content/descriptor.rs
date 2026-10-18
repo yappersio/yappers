@@ -1,10 +1,10 @@
+use crate::codec::canonical_body;
 use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use crate::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
-    codec::{CanonicalBody, CanonicalShapeError, private},
     ids::{AccountId, CiphertextBlobHash, ContentId, DeviceId, EncryptionKeyId, ManifestId},
     limits::{
         CONTENT_CONTROL_BODY_BYTES, CONTENT_FILE_NAME_BYTES, CONTENT_KEY_SLOTS,
@@ -308,21 +308,6 @@ fn content_slot_selector(slot: &ContentKeySlot) -> (DeviceId, u32, EncryptionKey
         slot.target_device_generation,
         slot.encryption_key_id,
     )
-}
-
-macro_rules! canonical_body {
-    ($type:ty, $name:literal, $limit:expr, $validator:expr) => {
-        impl private::Sealed for $type {}
-
-        impl CanonicalBody for $type {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $limit;
-
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                ($validator)(self).map_err(|_| CanonicalShapeError::new(concat!("invalid ", $name)))
-            }
-        }
-    };
 }
 
 canonical_body!(

@@ -1,5 +1,6 @@
 //! Canonical relationship lane-map commitments over maintained sparse Merkle trees.
 
+use crate::codec::canonical_body;
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
@@ -16,7 +17,6 @@ pub use crate::sparse_merkle::{
 
 use crate::{
     bounded::BoundedVec,
-    codec::{CanonicalBody, CanonicalShapeError, private},
     domains::IdentifierDomain,
     ids::{AccountId, DeviceId, GovernanceOpId, RelationshipEventId},
     limits::{
@@ -511,20 +511,6 @@ impl From<crate::sparse_merkle::SparseMerkleProofError> for RelationshipSmtError
             }
         }
     }
-}
-
-macro_rules! canonical_body {
-    ($type:ty, $name:literal, $max:expr, $validator:expr) => {
-        impl private::Sealed for $type {}
-        impl CanonicalBody for $type {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $max;
-
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                ($validator)(self).map_err(|_| CanonicalShapeError::new(concat!("invalid ", $name)))
-            }
-        }
-    };
 }
 
 canonical_body!(

@@ -1,14 +1,13 @@
 //! Canonical account-view checkpoints and complete evidence frontiers.
 
+use crate::codec::canonical_body;
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::BoundedVec,
-    codec::{
-        CanonicalBody, CanonicalShapeError, CanonicalWireError, encode_canonical_body, private,
-    },
+    codec::{CanonicalWireError, encode_canonical_body},
     device_sync::SyncHeads,
     document::SyncDocumentDescriptor,
     domains::IdentifierDomain,
@@ -426,39 +425,25 @@ impl From<CanonicalWireError> for AccountViewError {
     }
 }
 
-macro_rules! canonical {
-    ($type:ty, $name:literal, $max:expr, $validator:expr) => {
-        impl private::Sealed for $type {}
-        impl CanonicalBody for $type {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $max;
-
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                ($validator)(self).map_err(|_| CanonicalShapeError::new(concat!("invalid ", $name)))
-            }
-        }
-    };
-}
-
-canonical!(
+canonical_body!(
     AccountViewIdBody,
     "account-view-id-body-v1",
     ACCOUNT_VIEW_SNAPSHOT_BYTES,
     AccountViewIdBody::validate_shape
 );
-canonical!(
+canonical_body!(
     AccountViewSnapshot,
     "account-view-snapshot-v1",
     ACCOUNT_VIEW_SNAPSHOT_BYTES,
     AccountViewSnapshot::validate_integrity
 );
-canonical!(
+canonical_body!(
     AccountEvidenceFrontier,
     "account-evidence-frontier-v1",
     ACCOUNT_EVIDENCE_FRONTIER_BYTES,
     AccountEvidenceFrontier::validate_shape
 );
-canonical!(
+canonical_body!(
     AccountViewCheckpoint,
     "account-view-checkpoint-v1",
     ACCOUNT_VIEW_CHECKPOINT_BYTES,

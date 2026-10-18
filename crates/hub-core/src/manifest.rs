@@ -1,5 +1,6 @@
 //! Stable device authority, expiring route, and manifest wire bodies.
 
+use crate::codec::canonical_body;
 use std::{cmp::Ordering, fmt};
 
 use serde::{
@@ -10,7 +11,7 @@ use serde::{
 
 use crate::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
-    codec::{CanonicalBody, CanonicalShapeError, CanonicalWireError, WireBody, private},
+    codec::{CanonicalWireError, WireBody},
     domains::IdentifierDomain,
     governance::{GovernanceEnvelope, GovernanceRefs},
     ids::{
@@ -595,29 +596,6 @@ pub fn derive_device_route_envelope_digest(
         "hub.device-route-envelope-digest.v1",
         &canonical,
     )))
-}
-
-macro_rules! canonical_body {
-    ($type:ty, $name:literal, $max:expr) => {
-        impl private::Sealed for $type {}
-
-        impl CanonicalBody for $type {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $max;
-        }
-    };
-    ($type:ty, $name:literal, $max:expr, $validator:expr) => {
-        impl private::Sealed for $type {}
-
-        impl CanonicalBody for $type {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $max;
-
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                ($validator)(self).map_err(|_| CanonicalShapeError::new(concat!("invalid ", $name)))
-            }
-        }
-    };
 }
 
 canonical_body!(

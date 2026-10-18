@@ -1,5 +1,6 @@
 //! Private relationship policies and deterministic overflow witnesses.
 
+use crate::codec::canonical_body;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -454,19 +455,6 @@ pub enum RelationshipPolicyError {
     WitnessNotSmallestCandidateSet,
 }
 
-macro_rules! canonical {
-    ($type:ty, $name:literal, $max:expr $(, $validator:expr)?) => {
-        impl private::Sealed for $type {}
-        impl CanonicalBody for $type {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $max;
-            $(fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                ($validator)(self).map_err(|_| CanonicalShapeError::new(concat!("invalid ", $name)))
-            })?
-        }
-    };
-}
-
 impl private::Sealed for PrivateRelationshipPolicyPayload {}
 impl CanonicalBody for PrivateRelationshipPolicyPayload {
     const BODY_NAME: &'static str = "private-relationship-policy-v1";
@@ -498,59 +486,48 @@ impl CanonicalBody for RelationshipRetired {
             .map_err(|_| CanonicalShapeError::new("retirement peer account must be nonzero"))
     }
 }
-canonical!(
+canonical_body!(
     RequestIgnored,
     "request-ignored-v1",
     PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES
 );
-canonical!(
+canonical_body!(
     ContactBlocked,
     "contact-blocked-v1",
     PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES
 );
-canonical!(
+canonical_body!(
     ContactUnblocked,
     "contact-unblocked-v1",
     PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES
 );
-canonical!(
+canonical_body!(
     RequestExpired,
     "request-expired-v1",
     PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES
 );
-canonical!(
+canonical_body!(
     RelationshipLaneOverflowed,
     "relationship-lane-overflowed-v1",
     PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES,
     RelationshipLaneOverflowed::validate_shape
 );
-canonical!(
+canonical_body!(
     RelationshipSelectorOverflowed,
     "relationship-selector-overflowed-v1",
     PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES,
     RelationshipSelectorOverflowed::validate_shape
 );
 
-macro_rules! canonical_body {
-    ($type:ty, $name:literal, $validator:expr) => {
-        impl private::Sealed for $type {}
-        impl CanonicalBody for $type {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = SIGNED_OP_DOMAIN_PAYLOAD_BYTES;
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                ($validator)(self).map_err(|_| CanonicalShapeError::new(concat!("invalid ", $name)))
-            }
-        }
-    };
-}
-
 canonical_body!(
     RelationshipLaneOverflowWitnessBody,
     "relationship-lane-overflow-witness-body-v1",
+    SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
     RelationshipLaneOverflowWitnessBody::validate_shape
 );
 canonical_body!(
     RelationshipSelectorOverflowWitnessBody,
     "relationship-selector-overflow-witness-body-v1",
+    SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
     RelationshipSelectorOverflowWitnessBody::validate_shape
 );

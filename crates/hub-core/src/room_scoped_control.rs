@@ -1,6 +1,7 @@
 //! Access, invitation and denial controls carried by scoped signed operations.
 //! These checks bind canonical shape and partition, not effective authority.
 
+use crate::codec::canonical_body;
 pub use crate::room_join_link::{RoomJoinLinkCreatedAction, RoomJoinLinkRevokedAction};
 pub use crate::room_moderation_controls::{
     RoomChannelSlowModeSetAction, RoomContentPrunedAction, RoomMemberPurgedAction,
@@ -3157,22 +3158,25 @@ fn control_shape_error(
 
 /// A governance action: its own core, then its extension region.
 macro_rules! canonical {
-    ($body:ty, $name:literal, $limit:ident, $reason:literal) => {
-        impl private::Sealed for $body {}
-        impl CanonicalBody for $body {
-            const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = $limit + SMALL_EXTENSION_BYTES;
-            const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
-            fn extensions(&self) -> Option<&dyn ExtensionRegion> {
-                Some(&self.ext)
-            }
-            fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-                <$body>::validate_shape(self).map_err(|error| control_shape_error(error, $reason))
-            }
-        }
+    ($body:ty, $name:literal, $limit:ident $(, $reason:literal)?) => {
+        canonical_body!(
+            $body,
+            $name,
+            $limit + SMALL_EXTENSION_BYTES,
+            <$body>::validate_shape => |error| {
+                control_shape_error(error, control_reason!($($reason)?))
+            };
+            ext = SMALL_EXTENSION_BYTES
+        );
     };
-    ($body:ty, $name:literal, $limit:ident) => {
-        canonical!($body, $name, $limit, "invalid scoped control body");
+}
+
+macro_rules! control_reason {
+    () => {
+        "invalid scoped control body"
+    };
+    ($reason:literal) => {
+        $reason
     };
 }
 
