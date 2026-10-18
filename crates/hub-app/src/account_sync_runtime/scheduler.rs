@@ -105,16 +105,11 @@ pub(super) fn spawn_runtime(
 fn initial_route_map(
     routes: Vec<AccountSyncRoute>,
 ) -> Result<BTreeMap<RouteKey, AccountSyncRoute>, AccountSyncRuntimeError> {
-    if routes.len() > MAX_ACCOUNT_SYNC_ROUTES {
-        return Err(AccountSyncRuntimeError::RouteCapacityExceeded);
-    }
-    let mut indexed = BTreeMap::new();
-    for route in routes {
-        if indexed.insert(route.key(), route).is_some() {
-            return Err(AccountSyncRuntimeError::DuplicateInitialRoute);
-        }
-    }
-    Ok(indexed)
+    Ok(crate::runtime_actor::index_routes(
+        routes,
+        MAX_ACCOUNT_SYNC_ROUTES,
+        AccountSyncRoute::key,
+    )?)
 }
 
 /// The anti-entropy delay of a route whose last pass found nothing to exchange: ten
@@ -128,25 +123,15 @@ fn idle_resync_delay(interval: Duration) -> Duration {
 }
 
 /// The wait before retrying a route after its `attempts`th consecutive failed pass, spread
-/// per route by up to a quarter, so siblings that failed together do not retry in step.
-fn failure_retry_delay(key: RouteKey, attempts: u8) -> Duration {
+/// by up to a quarter (OsEntropy), so siblings that failed together do not retry in step.
+fn failure_retry_delay(attempts: u8) -> Duration {
     let delay = crate::backoff::capped_doubling(
         u32::from(attempts),
         FAILURE_RETRY_BASE,
         8,
         FAILURE_RETRY_CAP,
     );
-    let sample = u32::from_le_bytes(
-        key.1.as_bytes()[..4]
-            .try_into()
-            .expect("device id is 32 bytes"),
-    );
-    let spread_ms = u64::try_from(delay.as_millis() / 4).unwrap_or(u64::MAX);
-    let jitter_ms =
-        u64::from(sample.wrapping_add(u32::from(attempts))) % spread_ms.saturating_add(1);
-    delay
-        .saturating_add(Duration::from_millis(jitter_ms))
-        .min(FAILURE_RETRY_CAP)
+    crate::backoff::spread_up(delay, 4, FAILURE_RETRY_CAP)
 }
 
 /// A wake of a route: the earliest start of its pass, and what woke it.
@@ -299,10 +284,7 @@ impl PendingRoutes {
             .map_or(1, |(attempts, _)| attempts.saturating_add(1));
         self.failures.insert(
             key,
-            (
-                attempts,
-                Instant::now() + failure_retry_delay(key, attempts),
-            ),
+            (attempts, Instant::now() + failure_retry_delay(attempts)),
         );
     }
 
@@ -413,23 +395,27 @@ async fn run_runtime(
         BTreeMap::<RouteKey, Vec<oneshot::Sender<Result<(), AccountSyncRuntimeError>>>>::new();
     let mut pending = PendingRoutes::default();
     let mut active_routes = BTreeSet::new();
-    let mut interval = tokio::time::interval_at(Instant::now() + config.interval, config.interval);
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // Every turn starts the routes that may run with the same state.
+    macro_rules! spawn_routes {
+        ($trigger:expr) => {
+            spawn_available_routes(
+                &mut syncs,
+                &mut task_owners,
+                &mut cancellations,
+                &app,
+                &endpoint,
+                identity,
+                &local_device,
+                &routes,
+                &mut pending,
+                &mut active_routes,
+                config.attempt_timeout,
+                $trigger,
+            )
+        };
+    }
     pending.queue(routes.keys().copied());
-    spawn_available_routes(
-        &mut syncs,
-        &mut task_owners,
-        &mut cancellations,
-        &app,
-        &endpoint,
-        identity,
-        &local_device,
-        &routes,
-        &mut pending,
-        &mut active_routes,
-        config.attempt_timeout,
-        AccountSyncTrigger::Startup,
-    );
+    spawn_routes!(AccountSyncTrigger::Startup);
 
     loop {
         let retry_deadline = pending.retry_deadline();
@@ -457,20 +443,7 @@ async fn run_runtime(
                             upsert_waiters.entry(key).or_default().push(reply);
                             continue;
                         }
-                        spawn_available_routes(
-                            &mut syncs,
-                            &mut task_owners,
-                            &mut cancellations,
-                            &app,
-                            &endpoint,
-                            identity,
-                            &local_device,
-                            &routes,
-                            &mut pending,
-                            &mut active_routes,
-                            config.attempt_timeout,
-                            AccountSyncTrigger::RouteUpsert,
-                        );
+                        spawn_routes!(AccountSyncTrigger::RouteUpsert);
                         let _ = reply.send(Ok(()));
                     }
                 }
@@ -512,20 +485,7 @@ async fn run_runtime(
                     for key in routes.keys().copied() {
                         pending.wake(key, now, AccountSyncTrigger::AccountMutation);
                     }
-                    spawn_available_routes(
-                        &mut syncs,
-                        &mut task_owners,
-                        &mut cancellations,
-                        &app,
-                        &endpoint,
-                        identity,
-                        &local_device,
-                        &routes,
-                        &mut pending,
-                        &mut active_routes,
-                        config.attempt_timeout,
-                        AccountSyncTrigger::AccountMutation,
-                    );
+                    spawn_routes!(AccountSyncTrigger::AccountMutation);
                 }
                 Ok(_) => {}
                 Err(broadcast::error::RecvError::Lagged(_)) => {
@@ -533,20 +493,7 @@ async fn run_runtime(
                     for key in routes.keys().copied() {
                         pending.wake(key, now, AccountSyncTrigger::AccountMutation);
                     }
-                    spawn_available_routes(
-                        &mut syncs,
-                        &mut task_owners,
-                        &mut cancellations,
-                        &app,
-                        &endpoint,
-                        identity,
-                        &local_device,
-                        &routes,
-                        &mut pending,
-                        &mut active_routes,
-                        config.attempt_timeout,
-                        AccountSyncTrigger::AccountMutation,
-                    );
+                    spawn_routes!(AccountSyncTrigger::AccountMutation);
                 }
                 Err(broadcast::error::RecvError::Closed) => {
                     abort_all_and_join(&mut syncs).await;
@@ -566,55 +513,12 @@ async fn run_runtime(
                     for key in routes.keys().copied() {
                         pending.wake(key, now, AccountSyncTrigger::SiblingAhead);
                     }
-                    spawn_available_routes(
-                        &mut syncs,
-                        &mut task_owners,
-                        &mut cancellations,
-                        &app,
-                        &endpoint,
-                        identity,
-                        &local_device,
-                        &routes,
-                        &mut pending,
-                        &mut active_routes,
-                        config.attempt_timeout,
-                        AccountSyncTrigger::SiblingAhead,
-                    );
+                    spawn_routes!(AccountSyncTrigger::SiblingAhead);
                 }
                 Err(_) => sibling_wakes_open = false,
             },
-            _ = interval.tick() => {
-                pending.queue(routes.keys().copied());
-                spawn_available_routes(
-                    &mut syncs,
-                    &mut task_owners,
-                    &mut cancellations,
-                    &app,
-                    &endpoint,
-                    identity,
-                    &local_device,
-                    &routes,
-                    &mut pending,
-                    &mut active_routes,
-                    config.attempt_timeout,
-                    AccountSyncTrigger::Interval,
-                );
-            },
             _ = wait_retry_deadline(retry_deadline) => {
-                spawn_available_routes(
-                    &mut syncs,
-                    &mut task_owners,
-                    &mut cancellations,
-                    &app,
-                    &endpoint,
-                    identity,
-                    &local_device,
-                    &routes,
-                    &mut pending,
-                    &mut active_routes,
-                    config.attempt_timeout,
-                    AccountSyncTrigger::RecoveryCoalesced,
-                );
+                spawn_routes!(AccountSyncTrigger::RecoveryCoalesced);
             },
             completion = syncs.join_next_with_id(), if !syncs.is_empty() => {
                 match completion {
@@ -657,11 +561,24 @@ async fn run_runtime(
                                     pending.park(completion.key);
                                 } else {
                                     pending.failed(completion.key);
+                                    pending.queue([completion.key]);
                                 }
                             } else {
+                                // Code review P1: no ticker re-queues routes. A finished route
+                                // stays queued behind its own delay: the idle resync, or, after a
+                                // pass that changed something, one interval.
+                                let quiet = completion.report.changed_routes == 0;
+                                let current = pending.activity_generation(completion.key)
+                                    == completion.activity_generation;
                                 pending.completed(completion.key, completion.activity_generation,
-                                    completion.report.changed_routes == 0,
+                                    quiet,
                                     config.interval);
+                                if !quiet && current {
+                                    pending
+                                        .idle_until
+                                        .insert(completion.key, Instant::now() + config.interval);
+                                }
+                                pending.queue([completion.key]);
                             }
                             tracing::debug!(
                                 local = %short_device(identity.device_id()),
@@ -699,6 +616,7 @@ async fn run_runtime(
                             let cancelled = cancelled_routes.remove(&key);
                             if !cancelled {
                                 pending.failed(key);
+                                pending.queue([key]);
                                 snapshots.send_replace(Some(AccountSyncRuntimeSnapshot {
                                     trigger,
                                     report: runtime_task_failure_report(1),
@@ -735,26 +653,12 @@ async fn run_runtime(
                     }
                     None => {}
                 }
-                spawn_available_routes(
-                    &mut syncs,
-                    &mut task_owners,
-                    &mut cancellations,
-                    &app,
-                    &endpoint,
-                    identity,
-                    &local_device,
-                    &routes,
-                    &mut pending,
-                    &mut active_routes,
-                    config.attempt_timeout,
-                    AccountSyncTrigger::RecoveryCoalesced,
-                );
+                spawn_routes!(AccountSyncTrigger::RecoveryCoalesced);
             },
         }
     }
 }
 
-/// The first four bytes of a device id, for diagnostics.
 /// Whether the sibling of `key` is inactive (`own_devices`).
 fn sibling_inactive(app: &Weak<HubApp>, key: RouteKey) -> bool {
     let Some(app) = app.upgrade() else {
@@ -771,6 +675,7 @@ fn unpark_seen(app: &Weak<HubApp>, pending: &mut PendingRoutes) {
     }
 }
 
+/// The first four bytes of a device id, for diagnostics.
 fn short_device(device: hub_core::ids::DeviceId) -> String {
     device.as_bytes()[..4]
         .iter()

@@ -1258,3 +1258,95 @@ async fn a_failed_route_pass_leaves_its_retry_to_the_failure_backoff() {
     runtime.shutdown().await.unwrap();
     mailbox.close().await;
 }
+
+/// Code review P1 #1: more friends than the old 512-route cap still start the network.
+#[tokio::test]
+async fn an_account_with_more_than_512_contacts_starts_its_network() {
+    let mut fixture = Fixture::new();
+    fixture.unrouted = true;
+    fixture.grow(520);
+    let (runtime, mailbox) = start_fixture(&fixture).await;
+    assert_eq!(runtime.route_report.delivery_routes, 520);
+    assert_eq!(runtime.delivery_peers.len(), 520);
+    runtime.shutdown().await.unwrap();
+    mailbox.close().await;
+}
+
+/// Code review P1 #2: a sibling whose endpoint id is no usable key is skipped; the contact
+/// routes and the start do not fail with it.
+#[test]
+fn a_sibling_with_an_unusable_endpoint_does_not_fail_the_route_build() {
+    let mut fixture = Fixture::new();
+    fixture.grow(1);
+    let local = fixture.identity.account_id();
+    let peer = fixture.peers[0].root.account_id();
+    let unusable = (0_u8..=255)
+        .map(|byte| IrohEndpointId::from_bytes([byte; 32]))
+        .find(|id| hub_net::endpoint_addr_from_device_route(*id, None).is_err())
+        .expect("some 32-byte pattern is no ed25519 point");
+    let before = fixture.app.current_manifest_authority(local).unwrap();
+    let extra = DeviceKeyBundle::generate(
+        1,
+        &mut Entropy {
+            seed: 9998,
+            turn: 0,
+        },
+    )
+    .unwrap();
+    let parents = before
+        .manifest()
+        .id_body
+        .governance_heads
+        .as_slice()
+        .to_vec();
+    let authorize = fixture
+        .root
+        .authorize_device(
+            &extra,
+            unusable,
+            before.manifest().id_body.mailbox_inbox_id,
+            GovernanceRefs::new(parents.clone()).unwrap(),
+            1,
+        )
+        .unwrap();
+    fixture
+        .app
+        .store()
+        .governance()
+        .append(&authorize, &parents)
+        .unwrap();
+    let current = fixture.app.current_manifest_authority(local).unwrap();
+    let mut catalog = ManifestCatalog::new();
+    catalog
+        .validate_and_insert(current.manifest(), current.operations())
+        .unwrap();
+    fixture
+        .app
+        .persist_validated_manifest(&catalog, current.manifest().manifest_id)
+        .unwrap();
+    let routes = build_routes(
+        &fixture.app,
+        fixture.identity,
+        Arc::clone(&fixture.device),
+        &current,
+    )
+    .expect("one unusable sibling never fails the build");
+    assert!(routes.delivery_peers.contains(&peer));
+    assert!(
+        routes.account_sync.is_empty(),
+        "the only sibling has no usable route"
+    );
+}
+
+/// Code review P1 #3: a peer whose planning fails waits out its own doubling backoff.
+#[test]
+fn a_failed_peer_is_deferred_by_its_own_backoff() {
+    let mut book = RouteReconcileBook::default();
+    let peer = AccountId::from_bytes([4; 32]);
+    let error = AccountNetworkRuntimeError::ClockUnavailable;
+    defer_failed_peer(&mut book, peer, 1_000, &error);
+    assert_eq!(book.peer_deadline[&peer], 3_000);
+    defer_failed_peer(&mut book, peer, 3_000, &error);
+    assert_eq!(book.peer_deadline[&peer], 7_000);
+    assert_eq!(book.deadlines.len(), 1, "one deadline per peer");
+}

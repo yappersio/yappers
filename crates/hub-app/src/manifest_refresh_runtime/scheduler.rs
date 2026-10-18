@@ -22,21 +22,29 @@ use super::{
 
 const MAX_ROUTES_PER_TRIGGER: usize = 4;
 
+/// Failed refreshes of one account in a row before its routes are dropped: the end state,
+/// left by the next route change (an upsert arms the account again).
+const MAX_REFRESH_ATTEMPTS: u8 = 12;
+const REFRESH_RETRY_CAP: Duration = Duration::from_secs(300);
+
 #[derive(Default)]
 struct AccountBackoffs(BTreeMap<hub_core::ids::AccountId, (u8, tokio::time::Instant)>);
 
 impl AccountBackoffs {
-    fn failed(&mut self, account: hub_core::ids::AccountId, base: Duration) {
+    /// Records a failed refresh of `account`; says whether it has used up its attempts.
+    fn failed(&mut self, account: hub_core::ids::AccountId, base: Duration) -> bool {
         let attempts = self
             .0
             .get(&account)
             .map_or(1, |(attempts, _)| attempts.saturating_add(1));
-        let delay = base
-            .max(Duration::from_secs(1))
-            .saturating_mul(1_u32 << u32::from(attempts.saturating_sub(1)).min(8))
-            .min(Duration::from_secs(300));
+        let delay = crate::backoff::jittered(
+            base.max(Duration::from_secs(1)),
+            REFRESH_RETRY_CAP,
+            u32::from(attempts),
+        );
         self.0
             .insert(account, (attempts, tokio::time::Instant::now() + delay));
+        attempts >= MAX_REFRESH_ATTEMPTS
     }
 
     fn ready(&self, account: hub_core::ids::AccountId) -> bool {
@@ -44,6 +52,42 @@ impl AccountBackoffs {
             .get(&account)
             .is_none_or(|(_, deadline)| *deadline <= tokio::time::Instant::now())
     }
+}
+
+/// The routes of one account, found by range rather than a scan of every route.
+fn account_routes(
+    routes: &BTreeMap<RouteKey, ManifestRefreshRetryRoute>,
+    account: hub_core::ids::AccountId,
+) -> impl Iterator<Item = RouteKey> + '_ {
+    use hub_core::ids::DeviceId;
+    routes
+        .range(
+            (account, DeviceId::from_bytes([0; 32]), 0)
+                ..=(account, DeviceId::from_bytes([0xff; 32]), u32::MAX),
+        )
+        .map(|(key, _)| *key)
+}
+
+/// When the next refresh is due by itself: now while an account with routes waits for no
+/// backoff, else the earliest backoff; never while there are no routes (code review P1 #11).
+fn next_due(
+    routes: &BTreeMap<RouteKey, ManifestRefreshRetryRoute>,
+    backoffs: &AccountBackoffs,
+) -> Option<tokio::time::Instant> {
+    let mut earliest = None::<tokio::time::Instant>;
+    let mut last_account = None;
+    for (account, _, _) in routes.keys() {
+        if last_account == Some(*account) {
+            continue;
+        }
+        last_account = Some(*account);
+        let at = match backoffs.0.get(account) {
+            Some((_, deadline)) => *deadline,
+            None => return Some(tokio::time::Instant::now()),
+        };
+        earliest = Some(earliest.map_or(at, |earliest| earliest.min(at)));
+    }
+    earliest
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -77,16 +121,11 @@ pub(super) fn spawn_runtime(
 fn initial_route_map(
     routes: Vec<ManifestRefreshRetryRoute>,
 ) -> Result<BTreeMap<RouteKey, ManifestRefreshRetryRoute>, ManifestRefreshRetryRuntimeError> {
-    if routes.len() > MAX_MANIFEST_REFRESH_RETRY_ROUTES {
-        return Err(ManifestRefreshRetryRuntimeError::RouteCapacityExceeded);
-    }
-    let mut indexed = BTreeMap::new();
-    for route in routes {
-        if indexed.insert(route.key(), route).is_some() {
-            return Err(ManifestRefreshRetryRuntimeError::DuplicateInitialRoute);
-        }
-    }
-    Ok(indexed)
+    Ok(crate::runtime_actor::index_routes(
+        routes,
+        MAX_MANIFEST_REFRESH_RETRY_ROUTES,
+        ManifestRefreshRetryRoute::key,
+    )?)
 }
 
 struct RuntimeInputs {
@@ -120,11 +159,23 @@ async fn run_runtime(
     let mut refreshes = JoinSet::<RefreshCompletion>::new();
     let mut active_accounts = BTreeSet::new();
     let mut interval_pending = false;
-    let mut interval = tokio::time::interval_at(
-        tokio::time::Instant::now() + config.interval,
-        config.interval,
-    );
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // Every turn starts the due refreshes with the same state.
+    macro_rules! spawn_pending {
+        () => {
+            spawn_pending_if_idle(
+                &mut refreshes,
+                &mut active_accounts,
+                &app,
+                &endpoint,
+                &local_device,
+                &routes,
+                &account_revisions,
+                &backoffs,
+                &mut cursor,
+                &mut interval_pending,
+            )
+        };
+    }
     spawn_refresh(
         &mut refreshes,
         &mut active_accounts,
@@ -138,6 +189,7 @@ async fn run_runtime(
     );
 
     loop {
+        let due = next_due(&routes, &backoffs);
         tokio::select! {
             command = command_rx.recv() => match command {
                 Some(RuntimeCommand::Upsert { route, reply }) => {
@@ -167,25 +219,14 @@ async fn run_runtime(
                     let _ = reply.send(result);
                     if start_now {
                         interval_pending = true;
-                        spawn_pending_if_idle(
-                            &mut refreshes,
-                            &mut active_accounts,
-                            &app,
-                            &endpoint,
-                            &local_device,
-                            &routes,
-                            &account_revisions,
-                            &backoffs,
-                            &mut cursor,
-                            &mut interval_pending,
-                        );
+                        spawn_pending!();
                     }
                 }
                 Some(RuntimeCommand::Remove { key, reply }) => {
                     let removed = routes.remove(&key).is_some();
                     if removed
                         && !active_accounts.contains(&key.0)
-                        && !routes.keys().any(|(account_id, _, _)| *account_id == key.0)
+                        && account_routes(&routes, key.0).next().is_none()
                     {
                         account_revisions.remove(&key.0);
                         backoffs.0.remove(&key.0);
@@ -211,20 +252,14 @@ async fn run_runtime(
                 }
                 None => return,
             },
-            _ = interval.tick() => {
+            () = async {
+                match due {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            }, if refreshes.is_empty() => {
                 interval_pending = true;
-                spawn_pending_if_idle(
-                    &mut refreshes,
-                    &mut active_accounts,
-                    &app,
-                    &endpoint,
-                    &local_device,
-                    &routes,
-                    &account_revisions,
-                    &backoffs,
-                    &mut cursor,
-                    &mut interval_pending,
-                );
+                spawn_pending!();
             },
             completion = refreshes.join_next(), if !refreshes.is_empty() => {
                 active_accounts.clear();
@@ -238,18 +273,7 @@ async fn run_runtime(
                         completion,
                     );
                 }
-                spawn_pending_if_idle(
-                    &mut refreshes,
-                    &mut active_accounts,
-                    &app,
-                    &endpoint,
-                    &local_device,
-                    &routes,
-                    &account_revisions,
-                    &backoffs,
-                    &mut cursor,
-                    &mut interval_pending,
-                );
+                spawn_pending!();
             },
         }
     }
@@ -350,12 +374,13 @@ fn spawn_refresh(
         })
         .collect::<BTreeMap<_, _>>();
     refreshes.spawn(async move {
-        let (report, successful_account, failed_routes) =
+        let (report, successful_account, failed_routes, terminal_routes) =
             refresh_routes(app, endpoint, local_device, routes).await;
         RefreshCompletion {
             trigger,
             report,
             failed_routes,
+            terminal_routes,
             successful_account: successful_account.and_then(|account_id| {
                 observed_revisions
                     .get(&account_id)
@@ -371,6 +396,8 @@ struct RefreshCompletion {
     report: ManifestRefreshRetryReport,
     successful_account: Option<(hub_core::ids::AccountId, u64)>,
     failed_routes: Vec<ManifestRefreshRetryRoute>,
+    /// Routes whose contact is gone: they end at once.
+    terminal_routes: Vec<ManifestRefreshRetryRoute>,
     reply: Option<
         oneshot::Sender<Result<ManifestRefreshRetryReport, ManifestRefreshRetryRuntimeError>>,
     >,
@@ -384,6 +411,13 @@ fn finish_completion(
     snapshots: &watch::Sender<Option<ManifestRefreshRetrySnapshot>>,
     completion: RefreshCompletion,
 ) {
+    let mut touched = BTreeSet::new();
+    for route in &completion.terminal_routes {
+        if routes.get(&route.key()) == Some(route) {
+            routes.remove(&route.key());
+            touched.insert(route.account_id);
+        }
+    }
     let failed_accounts = completion
         .failed_routes
         .iter()
@@ -391,24 +425,36 @@ fn finish_completion(
         .map(|route| route.account_id)
         .collect::<BTreeSet<_>>();
     for account in failed_accounts {
-        backoffs.failed(account, base);
+        touched.insert(account);
+        if backoffs.failed(account, base) {
+            tracing::warn!(
+                peer = ?account,
+                attempts = MAX_REFRESH_ATTEMPTS,
+                "manifest authority refresh: giving up until the contact's route changes"
+            );
+            for key in account_routes(routes, account).collect::<Vec<_>>() {
+                routes.remove(&key);
+            }
+        }
     }
     if let Some((account, _)) = completion.successful_account {
+        touched.insert(account);
         backoffs.0.remove(&account);
     }
     if let Some((account_id, observed_revision)) = completion.successful_account
         && account_revisions.get(&account_id) == Some(&observed_revision)
     {
-        routes.retain(|(route_account, _, _), _| *route_account != account_id);
+        for key in account_routes(routes, account_id).collect::<Vec<_>>() {
+            routes.remove(&key);
+        }
     }
-    account_revisions.retain(|account_id, _| {
-        routes
-            .keys()
-            .any(|(route_account, _, _)| route_account == account_id)
-    });
-    backoffs
-        .0
-        .retain(|account, _| routes.keys().any(|(target, _, _)| target == account));
+    // Only the accounts this completion touched can have lost their last route.
+    for account in touched {
+        if account_routes(routes, account).next().is_none() {
+            account_revisions.remove(&account);
+            backoffs.0.remove(&account);
+        }
+    }
     snapshots.send_replace(Some(ManifestRefreshRetrySnapshot {
         trigger: completion.trigger,
         report: completion.report,
@@ -427,15 +473,17 @@ async fn refresh_routes(
     ManifestRefreshRetryReport,
     Option<hub_core::ids::AccountId>,
     Vec<ManifestRefreshRetryRoute>,
+    Vec<ManifestRefreshRetryRoute>,
 ) {
     let mut report = ManifestRefreshRetryReport::default();
     let Some(app) = app.upgrade() else {
         report.routes_considered = u32::try_from(routes.len()).unwrap_or(u32::MAX);
         report.failed = report.routes_considered;
-        return (report, None, routes);
+        return (report, None, routes, Vec::new());
     };
     let mut successful_account = None;
     let mut failed_routes = Vec::new();
+    let mut terminal_routes = Vec::new();
     for route in routes {
         report.routes_considered = report.routes_considered.saturating_add(1);
         let mut entropy = OsEntropy;
@@ -446,6 +494,14 @@ async fn refresh_routes(
                 successful_account = Some(route.account_id);
                 break;
             }
+            Err(RefreshRouteError::ContactUnavailable) => {
+                tracing::info!(
+                    peer = ?route.account_id,
+                    "manifest authority refresh: the contact is gone; its route ends"
+                );
+                report.failed = report.failed.saturating_add(1);
+                terminal_routes.push(route);
+            }
             Err(error) => {
                 tracing::warn!(peer = ?route.account_id, ?error, "manifest authority refresh failed");
                 report.failed = report.failed.saturating_add(1);
@@ -454,7 +510,7 @@ async fn refresh_routes(
         }
     }
     drop(app);
-    (report, successful_account, failed_routes)
+    (report, successful_account, failed_routes, terminal_routes)
 }
 
 #[derive(Debug, thiserror::Error)]

@@ -7,11 +7,10 @@ use tokio::time::Instant;
 use super::{
     MAX_ROUTE_PUBLICATION_ATTEMPTS, ROUTE_PUBLICATION_DEBOUNCE,
     ROUTE_PUBLICATION_REFRESH_HORIZON_MS, ROUTE_PUBLICATION_SHUTDOWN_DEADLINE,
-    RoutePublicationRuntime, RoutePublicationRuntimeConfig, RoutePublicationTrigger,
-    RuntimeCommand,
+    RoutePublicationRuntime, RoutePublicationTrigger, RuntimeCommand,
     scheduler::{
         FailedAttempts, StartupReplyGate, consume_due, earliest_deadline, publication_due,
-        record_prepare_failure, retry_delay_ms,
+        record_prepare_failure, refresh_deadline, retry_delay_ms,
     },
 };
 
@@ -80,39 +79,6 @@ fn publication_refresh_horizon_covers_hint_and_one_carrier_sweep() {
 #[test]
 fn publication_never_extends_signed_route_lifetime() {
     const { assert!(ROUTE_PUBLICATION_REFRESH_HORIZON_MS <= 600_000) };
-    assert!(RoutePublicationRuntimeConfig::default().validate().is_ok());
-    assert!(
-        RoutePublicationRuntimeConfig {
-            refresh_horizon_ms: 600_001,
-            ..RoutePublicationRuntimeConfig::default()
-        }
-        .validate()
-        .is_err()
-    );
-    assert!(
-        RoutePublicationRuntimeConfig {
-            debounce: Duration::from_millis(999),
-            ..RoutePublicationRuntimeConfig::default()
-        }
-        .validate()
-        .is_err()
-    );
-    assert!(
-        RoutePublicationRuntimeConfig {
-            interval: Duration::from_secs(61),
-            ..RoutePublicationRuntimeConfig::default()
-        }
-        .validate()
-        .is_err()
-    );
-    assert!(
-        RoutePublicationRuntimeConfig {
-            shutdown_deadline: Duration::from_secs(4),
-            ..RoutePublicationRuntimeConfig::default()
-        }
-        .validate()
-        .is_err()
-    );
 }
 
 #[test]
@@ -192,9 +158,31 @@ fn injected_repeated_preparation_failure_stops_after_exactly_nine_attempts() {
 
 #[test]
 fn publication_shutdown_bounded_and_restart_rederives_latest() {
-    assert_eq!(
-        RoutePublicationRuntimeConfig::default().shutdown_deadline,
-        Duration::from_secs(3)
+    assert_eq!(ROUTE_PUBLICATION_SHUTDOWN_DEADLINE, Duration::from_secs(3));
+}
+
+/// Code review P1 #14: a fresh 10-minute route is signed again once, four minutes on, and
+/// a route already inside its horizon at least a second later (never a busy loop).
+#[test]
+fn the_route_is_signed_again_at_expiry_minus_the_horizon() {
+    let now_ms = hub_core::time::unix_now_ms_saturating();
+    let start = Instant::now();
+    let wait = refresh_deadline(now_ms + 600_000) - start;
+    assert!(
+        wait >= Duration::from_secs(239) && wait <= Duration::from_secs(241),
+        "{wait:?}"
+    );
+    assert!(refresh_deadline(now_ms) - start >= Duration::from_millis(999));
+}
+
+#[test]
+fn retry_jitter_differs_between_draws() {
+    let draws = (0..16)
+        .map(|_| retry_delay_ms(8))
+        .collect::<std::collections::BTreeSet<_>>();
+    assert!(
+        draws.len() > 1,
+        "the jitter is random, not the same on every device"
     );
 }
 

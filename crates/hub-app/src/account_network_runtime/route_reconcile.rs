@@ -184,13 +184,6 @@ impl RouteReconcileBook {
         now: u64,
     ) -> (Vec<(AccountId, bool)>, u64) {
         let (dirty, unknown, epoch) = app.network_route_changes.drain(local, POINT_BUDGET);
-        #[cfg(test)]
-        eprintln!(
-            "route selection: local={local:?} now={now} dirty={dirty:?} unknown={unknown} next_deadline={:?} audit={} after={:?}",
-            self.deadlines.first(),
-            self.audit_active,
-            self.audit_after,
-        );
         if unknown {
             if self.audit_active {
                 self.audit_again = true;
@@ -209,8 +202,6 @@ impl RouteReconcileBook {
             }
             self.deadlines.remove(&(at, peer));
             self.peer_deadline.remove(&peer);
-            #[cfg(test)]
-            eprintln!("route selection expiry: peer={peer:?} deadline={at} now={now}");
             selected.entry(peer).or_insert(false);
         }
         if self.audit_active {
@@ -241,8 +232,6 @@ impl RouteReconcileBook {
                     break;
                 };
                 self.audit_after = Some(peer);
-                #[cfg(test)]
-                eprintln!("route selection audit: peer={peer:?}");
                 selected.entry(peer).or_insert(false);
             }
         }
@@ -354,28 +343,6 @@ async fn reconcile_inner(
             .map_err(crate::RebuildAccountViewError::from)?,
         None => false,
     };
-    #[cfg(test)]
-    {
-        let revision = runtime.app.store().account_views().evidence_revision(local);
-        let reason = match cached.as_ref() {
-            None => "no cached publication",
-            Some(_) if current => "current",
-            Some((_, receipt))
-                if revision
-                    .as_ref()
-                    .is_ok_and(|value| *value != receipt.revision()) =>
-            {
-                "evidence revision changed"
-            }
-            Some(_) => "publication token changed or checkpoint absent",
-        };
-        eprintln!(
-            "route publication: local={local:?} receipt={:?} evidence_revision={revision:?} current={current} reason={reason}",
-            cached
-                .as_ref()
-                .map(|(_, receipt)| (receipt.generation(), receipt.revision())),
-        );
-    }
     let (projection, receipt) = if current {
         cached.expect("current cached projection exists")
     } else {
@@ -449,19 +416,25 @@ async fn reconcile_inner(
             .is_some_and(|c| c.state == ContactState::PENDING || c.state == ContactState::ACCEPTED);
         let mut removal_only = false;
         if !ordinary && contact.is_none_or(|c| c.state != ContactState::BLOCKED) {
-            let Some(found) = runtime.route_reconcile.scan_removal(
+            let found = match runtime.route_reconcile.scan_removal(
                 &runtime.app,
                 &runtime.server.signing_device(),
                 &projection,
                 peer,
                 now,
-            )?
-            else {
+            ) {
+                Ok(found) => found,
+                Err(error) => {
+                    defer_failed_peer(&mut runtime.route_reconcile, peer, now, &error);
+                    continue;
+                }
+            };
+            let Some(found) = found else {
                 continue;
             };
             removal_only = found;
         }
-        let mut planned = plan_peer(
+        let mut planned = match plan_peer(
             &runtime.app,
             identity,
             runtime.server.signing_device(),
@@ -473,8 +446,14 @@ async fn reconcile_inner(
             removal_only,
             now,
             &mut runtime.route_reconcile,
-        )?;
-        if planned.3.unresolved_delivery_peers == 0 {
+        ) {
+            Ok(planned) => planned,
+            Err(error) => {
+                defer_failed_peer(&mut runtime.route_reconcile, peer, now, &error);
+                continue;
+            }
+        };
+        if planned.report.unresolved_delivery_peers == 0 {
             runtime.route_reconcile.unresolved_backoff.remove(&peer);
         }
         if runtime.app.network_route_changes.peer_epoch(local, peer) != epoch
@@ -489,21 +468,21 @@ async fn reconcile_inner(
             runtime.app.notify_network_route_peer_changed(local, peer);
             continue;
         }
-        let unchanged = planned.3.unresolved_delivery_peers == 0
+        let unchanged = planned.report.unresolved_delivery_peers == 0
             && runtime
                 .route_reconcile
                 .states
                 .get(&peer)
                 .is_some_and(|old| {
-                    old.input_hash == planned.4
-                        && match (&old.route, &planned.0) {
+                    old.input_hash == planned.input_hash
+                        && match (&old.route, &planned.route) {
                             (Some(a), Some(b)) => a.same_route_as(b),
                             (None, None) => true,
                             _ => false,
                         }
                 });
         if unchanged {
-            if planned.3.unresolved_delivery_peers == 0
+            if planned.report.unresolved_delivery_peers == 0
                 && runtime.route_reconcile.peer_deadline.get(&peer)
                     == Some(&now.saturating_add(2000))
             {
@@ -520,9 +499,16 @@ async fn reconcile_inner(
             let _ = entered.send(());
             let _ = release.await;
         }
-        if let Some(route) = planned.0.as_ref() {
-            if runtime.delivery_retry.upsert_route(route.clone()).await? {
-                runtime.app.signal_delivery_retry(local, peer);
+        if let Some(route) = planned.route.as_ref() {
+            match runtime.delivery_retry.upsert_route(route.clone()).await {
+                Ok(true) => runtime.app.signal_delivery_retry(local, peer),
+                Ok(false) => {}
+                Err(error @ DeliveryRetryRuntimeError::RouteCapacityExceeded) => {
+                    let error = AccountNetworkRuntimeError::from(error);
+                    defer_failed_peer(&mut runtime.route_reconcile, peer, now, &error);
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
             }
             runtime.delivery_peers.insert(peer);
             result.delivery_routes_applied += 1;
@@ -539,7 +525,7 @@ async fn reconcile_inner(
             .map(|(key, _)| *key)
             .collect::<Vec<_>>();
         for key in stale {
-            if !planned.1.contains_key(&key) {
+            if !planned.refresh.contains_key(&key) {
                 runtime
                     .manifest_refresh
                     .remove_route(key.0, key.1, key.2)
@@ -548,7 +534,7 @@ async fn reconcile_inner(
                 result.manifest_routes_removed += 1;
             }
         }
-        for (key, route) in std::mem::take(&mut planned.1) {
+        for (key, route) in std::mem::take(&mut planned.refresh) {
             runtime.manifest_refresh.upsert_route(route.clone()).await?;
             runtime.manifest_routes.insert(key, route);
             result.manifest_routes_applied += 1;
@@ -565,7 +551,7 @@ async fn reconcile_inner(
             runtime.app.notify_network_route_peer_changed(local, peer);
             continue;
         }
-        if planned.3.unresolved_delivery_peers == 0
+        if planned.report.unresolved_delivery_peers == 0
             && runtime.route_reconcile.peer_deadline.get(&peer) == Some(&now.saturating_add(2000))
         {
             runtime.route_reconcile.peer_deadline.remove(&peer);
@@ -576,7 +562,7 @@ async fn reconcile_inner(
         }
         runtime
             .route_reconcile
-            .update_endpoints(&runtime.app, peer, planned.2);
+            .update_endpoints(&runtime.app, peer, planned.endpoints);
         runtime
             .app
             .network_route_changes
@@ -584,29 +570,29 @@ async fn reconcile_inner(
         let old = runtime
             .route_reconcile
             .reports
-            .insert(peer, planned.3)
+            .insert(peer, planned.report)
             .unwrap_or_default();
         runtime.route_report.delivery_routes = runtime
             .route_report
             .delivery_routes
             .saturating_sub(old.delivery_routes)
-            .saturating_add(planned.3.delivery_routes);
+            .saturating_add(planned.report.delivery_routes);
         runtime.route_report.direct_only_peers = runtime
             .route_report
             .direct_only_peers
             .saturating_sub(old.direct_only_peers)
-            .saturating_add(planned.3.direct_only_peers);
+            .saturating_add(planned.report.direct_only_peers);
         runtime.route_report.unresolved_delivery_peers = runtime
             .route_report
             .unresolved_delivery_peers
             .saturating_sub(old.unresolved_delivery_peers)
-            .saturating_add(planned.3.unresolved_delivery_peers);
+            .saturating_add(planned.report.unresolved_delivery_peers);
         runtime.route_report.manifest_refresh_routes = runtime.manifest_routes.len() as u16;
         runtime.route_reconcile.states.insert(
             peer,
             PeerState {
-                input_hash: planned.4,
-                route: planned.0,
+                input_hash: planned.input_hash,
+                route: planned.route,
             },
         );
         // Route installation/removal is complete and no book/close/registry
@@ -689,21 +675,6 @@ async fn reconcile_inner(
             let _ = rebuilt;
         }
     }
-    #[cfg(test)]
-    if let Some((_, final_receipt)) = runtime.app.network_route_changes.published(local) {
-        eprintln!(
-            "route publication after pass: local={local:?} receipt=({}, {}) evidence_revision={:?} current={:?} pending={}",
-            final_receipt.generation(),
-            final_receipt.revision(),
-            runtime.app.store().account_views().evidence_revision(local),
-            runtime
-                .app
-                .store()
-                .account_views()
-                .receipt_is_current(&final_receipt),
-            runtime.app.network_route_changes.has_pending(local),
-        );
-    }
     result.routes = runtime.route_report;
     Ok(result)
 }
@@ -738,13 +709,34 @@ fn retirement_possible(
     (1..=MAX_RETIREMENT_HEADS).contains(&heads.len())
 }
 
-type PointPlan = (
-    Option<DeliveryRetryRoute>,
-    BTreeMap<(AccountId, DeviceId, u32), ManifestRefreshRetryRoute>,
-    BTreeSet<IrohEndpointId>,
-    AccountNetworkRouteReport,
-    [u8; 32],
-);
+/// What one peer's point pass plans: its delivery route, its contact refresh routes, the
+/// endpoints it makes known, its report, and the hash of the inputs it was planned from.
+#[derive(Default)]
+struct PointPlan {
+    route: Option<DeliveryRetryRoute>,
+    refresh: BTreeMap<(AccountId, DeviceId, u32), ManifestRefreshRetryRoute>,
+    endpoints: BTreeSet<IrohEndpointId>,
+    report: AccountNetworkRouteReport,
+    input_hash: [u8; 32],
+}
+
+/// One peer's planning or install failed: it waits out its own doubling backoff while the
+/// rest of the batch goes on (one bad record never fails a pass).
+fn defer_failed_peer(
+    book: &mut RouteReconcileBook,
+    peer: AccountId,
+    now: u64,
+    error: &AccountNetworkRuntimeError,
+) {
+    let wait = book.next_unresolved_retry(peer);
+    tracing::warn!(
+        ?peer,
+        ?error,
+        retry_in_ms = wait,
+        "account network: a peer's route is deferred"
+    );
+    book.deadline(peer, now.saturating_add(wait));
+}
 
 #[allow(clippy::too_many_arguments)]
 fn plan_peer(
@@ -840,17 +832,17 @@ fn plan_peer(
                 {
                     book.work.builds += 1;
                 }
-                (
-                    Some(route),
-                    BTreeMap::new(),
+                PointPlan {
+                    route: Some(route),
+                    refresh: BTreeMap::new(),
                     endpoints,
-                    AccountNetworkRouteReport {
+                    report: AccountNetworkRouteReport {
                         delivery_routes: 1,
                         direct_only_peers: u16::from(direct_only),
                         ..Default::default()
                     },
-                    *hash.finalize().as_bytes(),
-                )
+                    input_hash: *hash.finalize().as_bytes(),
+                }
             }
             Err(error) if is_unresolved_contact_route(&error) => {
                 let chosen = BTreeSet::from([peer]);
@@ -871,24 +863,18 @@ fn plan_peer(
                 )?;
                 let wait = book.next_unresolved_retry(peer);
                 book.deadline(peer, now.saturating_add(wait));
-                (
-                    routes.delivery.into_iter().next(),
-                    routes.manifest_refresh,
-                    routes.known_endpoints,
-                    routes.report,
-                    [0; 32],
-                )
+                PointPlan {
+                    route: routes.delivery.into_iter().next(),
+                    refresh: routes.manifest_refresh,
+                    endpoints: routes.known_endpoints,
+                    report: routes.report,
+                    input_hash: [0; 32],
+                }
             }
             Err(error) => return Err(error.into()),
         }
     } else {
-        (
-            None,
-            BTreeMap::new(),
-            BTreeSet::new(),
-            AccountNetworkRouteReport::default(),
-            [0; 32],
-        )
+        PointPlan::default()
     };
 
     Ok(planned)

@@ -13,7 +13,7 @@ use hub_core::{
     manifest::ActiveDeviceEntry,
     wire::ContactState,
 };
-use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
+use hub_crypto::DeviceKeyBundle;
 use hub_net::{
     EndpointMode, FilesystemBlobStore, IrohEndpoint, IrohEndpointAddr, IrohScopedDialer,
     KnownPeerGroup, RelayChoice, RelayFallbackTask, RelayFallbackTimings, RelayRouteStatus,
@@ -28,7 +28,6 @@ use crate::account_attachment_fetcher::AccountAttachmentFetcher;
 use crate::account_recovery_discovery::AccountRecoveryDiscoveryRuntime;
 use crate::account_restore::service::AccountRestoreServiceRuntime;
 use crate::account_scoped_sessions::AccountScopedSessions;
-use crate::backoff::capped_doubling;
 use crate::inbox_processing_runtime::InboxProcessingRuntime;
 use crate::profile_publication::ProfilePublicationRuntime;
 use crate::route_publication_runtime::RoutePublicationRuntime;
@@ -48,12 +47,17 @@ use crate::{
     ManifestRefreshRetryRoute, ManifestRefreshRetryRuntime, ManifestRefreshRetryRuntimeConfig,
     ManifestRefreshRetryRuntimeError, RelationshipPublicationRuntime,
     RelationshipPublicationRuntimeConfig, RelationshipPublicationRuntimeError,
-    RelationshipPublicationRuntimeSnapshot, RoutePublicationRuntimeConfig,
-    RoutePublicationRuntimeError,
+    RelationshipPublicationRuntimeSnapshot, RoutePublicationRuntimeError,
 };
 
+#[path = "account_network_runtime/degradation.rs"]
+mod degradation;
+#[path = "account_network_runtime/route_build.rs"]
+mod route_build;
 #[path = "account_network_runtime/route_reconcile.rs"]
 mod route_reconcile;
+pub use degradation::*;
+use route_build::*;
 
 const MAX_ROUTE_REBUILD_RACE_ATTEMPTS: usize = 4;
 /// R-NET-4: the first retry of an optional subsystem that did not start, and
@@ -118,7 +122,6 @@ pub struct AccountNetworkRuntimeConfig {
     pub account_sync: AccountSyncRuntimeConfig,
     pub relationship_publication: RelationshipPublicationRuntimeConfig,
     pub inbox_processing: InboxProcessingRuntimeConfig,
-    pub route_publication: RoutePublicationRuntimeConfig,
     /// The relays the account endpoint uses (plan slice N1). A custom choice
     /// on a transport with relays runs the fallback monitor with the
     /// runtime; the local-only transport uses no relay whatever the choice.
@@ -187,112 +190,21 @@ fn observe_child_shutdown(
     }
 }
 
-/// R-NET-4: an optional subsystem of a running account network that did not
-/// start, or stopped working. The network runs without it; a retried one
-/// starts again once it can.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AccountNetworkDegradation {
-    pub child: AccountNetworkChildRuntime,
-    pub error: String,
-    /// Whether the runtime tries it again, with bounded backoff.
-    pub retrying: bool,
-}
+/// Stops a runtime's children one after another, in the caller's order, and remembers the
+/// first one whose shutdown failed.
+#[derive(Default)]
+struct ChildShutdowns(Option<AccountNetworkChildRuntime>);
 
-/// The optional subsystems a runtime runs without, and when each retried one
-/// is due again.
-#[derive(Debug, Default)]
-struct Degradations(BTreeMap<AccountNetworkChildRuntime, Degraded>);
-
-#[derive(Debug)]
-struct Degraded {
-    error: String,
-    failures: u32,
-    retry_at: Option<Instant>,
-}
-
-impl Degradations {
-    /// Records that `child` failed with `error`, warning of it; a retried
-    /// one is due again after a backoff that doubles with each failure, up
-    /// to [`MAX_OPTIONAL_RETRIES`] times.
-    fn note(&mut self, child: AccountNetworkChildRuntime, error: impl Display, retry: bool) {
-        let failures = self
-            .0
-            .get(&child)
-            .map_or(1, |degraded| degraded.failures.saturating_add(1));
-        let retry = retry && failures <= MAX_OPTIONAL_RETRIES;
-        let retry_at = retry.then(|| Instant::now() + optional_retry_delay(failures));
-        tracing::warn!(
-            child = child.as_code(),
-            %error,
-            failures,
-            retry,
-            "account network: running without an optional subsystem"
-        );
-        self.0.insert(
-            child,
-            Degraded {
-                error: error.to_string(),
-                failures,
-                retry_at,
-            },
-        );
-    }
-
-    fn clear(&mut self, child: AccountNetworkChildRuntime) {
-        if self.0.remove(&child).is_some() {
-            tracing::info!(
-                child = child.as_code(),
-                "account network: an optional subsystem runs again"
-            );
+impl ChildShutdowns {
+    async fn stop<E>(
+        &mut self,
+        child: AccountNetworkChildRuntime,
+        shutdown: Option<impl std::future::Future<Output = Result<(), E>>>,
+    ) {
+        if let Some(shutdown) = shutdown {
+            observe_child_shutdown(&mut self.0, child, shutdown.await.is_err());
         }
     }
-
-    /// Whether a retried `child` is due at `now`.
-    fn due(&self, child: AccountNetworkChildRuntime, now: Instant) -> bool {
-        self.0
-            .get(&child)
-            .and_then(|degraded| degraded.retry_at)
-            .is_some_and(|retry_at| retry_at <= now)
-    }
-
-    fn next_retry(&self) -> Option<Instant> {
-        self.0
-            .values()
-            .filter_map(|degraded| degraded.retry_at)
-            .min()
-    }
-
-    fn report(&self) -> impl Iterator<Item = AccountNetworkDegradation> + '_ {
-        self.0
-            .iter()
-            .map(|(child, degraded)| AccountNetworkDegradation {
-                child: *child,
-                error: degraded.error.clone(),
-                retrying: degraded.retry_at.is_some(),
-            })
-    }
-}
-
-/// The wait before the `failures`th retry: doubling from
-/// [`OPTIONAL_RETRY_BASE`] up to [`OPTIONAL_RETRY_CAP`], then somewhere from
-/// half of it to all of it, so devices that failed together do not retry in
-/// step.
-pub(crate) fn optional_retry_delay(failures: u32) -> Duration {
-    jittered_retry_delay(failures, OPTIONAL_RETRY_BASE, OPTIONAL_RETRY_CAP)
-}
-
-/// The wait before the `failures`th retry: doubling from `first` up to
-/// `cap`, then somewhere from half of it to all of it.
-pub(crate) fn jittered_retry_delay(failures: u32, first: Duration, cap: Duration) -> Duration {
-    let base = capped_doubling(failures, first, 16, cap);
-    let half_ms = u64::try_from(base.as_millis() / 2).unwrap_or(u64::MAX);
-    let mut bytes = [0_u8; 8];
-    let jitter_ms = if OsEntropy.fill(&mut bytes).is_ok() {
-        u64::from_le_bytes(bytes) % half_ms.saturating_add(1)
-    } else {
-        half_ms
-    };
-    Duration::from_millis(half_ms.saturating_add(jitter_ms))
 }
 
 pub struct AccountNetworkRuntime {
@@ -312,7 +224,6 @@ pub struct AccountNetworkRuntime {
     /// backoff ([`Self::degradations`]).
     mailbox_poll: Option<MailboxPollRuntime>,
     mailbox_poll_config: MailboxPollRuntimeConfig,
-    route_publication_config: RoutePublicationRuntimeConfig,
     restore_service: Option<AccountRestoreServiceRuntime>,
     /// R-NET-4: the optional subsystems this runtime runs without.
     degradations: Degradations,
@@ -595,7 +506,6 @@ impl AccountNetworkRuntime {
             delivery_retry: backgrounds.delivery_retry,
             mailbox_poll: backgrounds.mailbox_poll,
             mailbox_poll_config: config.mailbox_poll,
-            route_publication_config: config.route_publication,
             restore_service: backgrounds.restore_service,
             degradations,
             manifest_refresh: backgrounds.manifest_refresh,
@@ -847,7 +757,6 @@ impl AccountNetworkRuntime {
                 identity,
                 Arc::clone(&device),
                 mailbox.clone(),
-                config.route_publication,
             ) {
                 Ok(runtime) => runtime,
                 Err(error) => return Err(backgrounds.fail(error.into()).await),
@@ -1183,7 +1092,6 @@ impl AccountNetworkRuntime {
                 self.identity(),
                 self.server.signing_device(),
                 mailbox,
-                self.route_publication_config,
             );
             let mut publication = match started {
                 Ok(publication) => publication,
@@ -1373,17 +1281,25 @@ impl AccountNetworkRuntime {
         let mailbox_destinations_changed = self
             .replace_mailbox_destinations(identity.account_id())
             .await;
-        for route in routes.delivery {
-            let peer_account = route.peer_account();
-            if self.delivery_retry.upsert_route(route).await? {
-                self.app
-                    .signal_delivery_retry(identity.account_id(), peer_account);
-            }
-        }
+        // Stale routes go first, so the new ones fit under the cap.
         for peer_account in &stale_delivery {
             self.delivery_retry
                 .remove_route(identity.account_id(), *peer_account)
                 .await?;
+        }
+        for route in routes.delivery {
+            let peer_account = route.peer_account();
+            match self.delivery_retry.upsert_route(route).await {
+                Ok(true) => self
+                    .app
+                    .signal_delivery_retry(identity.account_id(), peer_account),
+                Ok(false) => {}
+                Err(error @ DeliveryRetryRuntimeError::RouteCapacityExceeded) => {
+                    tracing::warn!(peer = ?peer_account, ?error, "account network: a delivery route did not fit");
+                    routes.delivery_peers.remove(&peer_account);
+                }
+                Err(error) => return Err(error.into()),
+            }
         }
         let mut account_sync_routes_removed = 0_u16;
         for (account_id, device_id, device_generation) in &stale_manifest {
@@ -1460,116 +1376,121 @@ impl AccountNetworkRuntime {
             ..
         } = self;
         drop(route_reconcile);
-        let mut first_failed = None;
-        if let Some(mirrors) = cached_mirrors {
-            observe_child_shutdown(
-                &mut first_failed,
+        let mut first_failed = ChildShutdowns::default();
+        first_failed
+            .stop(
                 AccountNetworkChildRuntime::CachedMirrors,
-                mirrors.shutdown().await.is_err(),
-            );
-        }
-        if let Some(service) = restore_service {
-            observe_child_shutdown(
-                &mut first_failed,
+                cached_mirrors.map(|child| child.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
                 AccountNetworkChildRuntime::AccountRestoreService,
-                service.shutdown().await.is_err(),
-            );
-        }
-        observe_child_shutdown(
-            &mut first_failed,
-            AccountNetworkChildRuntime::DmHistory,
-            dm_history.shutdown().await.is_err(),
-        );
-        observe_child_shutdown(
-            &mut first_failed,
-            AccountNetworkChildRuntime::ProfilePhotos,
-            profile_photos.shutdown().await.is_err(),
-        );
-        observe_child_shutdown(
-            &mut first_failed,
-            AccountNetworkChildRuntime::BackupBuddies,
-            backup_buddies.shutdown().await.is_err(),
-        );
-        observe_child_shutdown(
-            &mut first_failed,
-            AccountNetworkChildRuntime::ProfilePublication,
-            profile_publication.shutdown().await.is_err(),
-        );
+                restore_service.map(|child| child.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::DmHistory,
+                Some(dm_history.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::ProfilePhotos,
+                Some(profile_photos.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::BackupBuddies,
+                Some(backup_buddies.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::ProfilePublication,
+                Some(profile_publication.shutdown()),
+            )
+            .await;
         // Plan slice N1: the relay map stays as it is for the rest.
-        if let Some(relay_fallback) = relay_fallback {
-            observe_child_shutdown(
-                &mut first_failed,
+        first_failed
+            .stop(
                 AccountNetworkChildRuntime::RelayFallback,
-                relay_fallback.shutdown().await.is_err(),
-            );
-        }
-        if let Some(mailbox_poll) = mailbox_poll {
-            observe_child_shutdown(
-                &mut first_failed,
+                relay_fallback.map(|child| child.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
                 AccountNetworkChildRuntime::MailboxPoll,
-                mailbox_poll.shutdown().await.is_err(),
-            );
-        }
-        if let Some(recovery_discovery) = recovery_discovery {
-            observe_child_shutdown(
-                &mut first_failed,
+                mailbox_poll.map(|child| child.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
                 AccountNetworkChildRuntime::AccountRecoveryDiscovery,
-                recovery_discovery.shutdown().await.is_err(),
-            );
-        }
-        observe_child_shutdown(
-            &mut first_failed,
-            AccountNetworkChildRuntime::ScopedRoomSessions,
-            scoped_room_sessions.shutdown().await.is_err(),
-        );
-        observe_child_shutdown(
-            &mut first_failed,
-            AccountNetworkChildRuntime::AccountSync,
-            account_sync.shutdown().await.is_err(),
-        );
-        if let Some(route_publication) = route_publication {
-            observe_child_shutdown(
-                &mut first_failed,
+                recovery_discovery.map(|child| child.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::ScopedRoomSessions,
+                Some(scoped_room_sessions.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::AccountSync,
+                Some(account_sync.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
                 AccountNetworkChildRuntime::RoutePublication,
-                route_publication.shutdown().await.is_err(),
-            );
-        }
-        observe_child_shutdown(
-            &mut first_failed,
-            AccountNetworkChildRuntime::ManifestRefresh,
-            manifest_refresh.shutdown().await.is_err(),
-        );
-        observe_child_shutdown(
-            &mut first_failed,
-            AccountNetworkChildRuntime::DeliveryRetry,
-            delivery_retry.shutdown().await.is_err(),
-        );
-        observe_child_shutdown(
-            &mut first_failed,
-            AccountNetworkChildRuntime::InboxProcessing,
-            inbox_processing.shutdown().await.is_err(),
-        );
-        observe_child_shutdown(
-            &mut first_failed,
-            AccountNetworkChildRuntime::RelationshipPublication,
-            relationship_publication.shutdown().await.is_err(),
-        );
+                route_publication.map(|child| child.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::ManifestRefresh,
+                Some(manifest_refresh.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::DeliveryRetry,
+                Some(delivery_retry.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::InboxProcessing,
+                Some(inbox_processing.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::RelationshipPublication,
+                Some(relationship_publication.shutdown()),
+            )
+            .await;
         if let Some(content) = content {
             let child = content.shutdown(server).await;
-            if first_failed.is_none() {
-                first_failed = child;
+            if first_failed.0.is_none() {
+                first_failed.0 = child;
             }
         } else {
-            observe_child_shutdown(
-                &mut first_failed,
-                AccountNetworkChildRuntime::ProtocolServer,
-                server.shutdown().await.is_err(),
-            );
+            first_failed
+                .stop(
+                    AccountNetworkChildRuntime::ProtocolServer,
+                    Some(server.shutdown()),
+                )
+                .await;
         }
         if let Some(relay_status) = relay_status {
             relay_status.publish(&relays, RelayRouteStatus::Off);
         }
-        if let Some(child) = first_failed {
+        if let Some(child) = first_failed.0 {
             return Err(AccountNetworkRuntimeError::Shutdown { child });
         }
         Ok(())
@@ -1739,21 +1660,21 @@ struct AccountContentRuntimes {
 
 impl AccountContentRuntimes {
     async fn shutdown(self, server: AccountProtocolServer) -> Option<AccountNetworkChildRuntime> {
-        let mut first_failed = None;
-        if let Some(lifecycle) = self.lifecycle {
-            observe_child_shutdown(
-                &mut first_failed,
-                AccountNetworkChildRuntime::DmAttachmentMaintenance,
-                lifecycle.shutdown().await.is_err(),
-            );
-        }
-        observe_child_shutdown(
-            &mut first_failed,
-            AccountNetworkChildRuntime::ProtocolServer,
-            server.shutdown().await.is_err(),
-        );
-        self.serve.shutdown().await;
+        let mut first_failed = ChildShutdowns::default();
         first_failed
+            .stop(
+                AccountNetworkChildRuntime::DmAttachmentMaintenance,
+                self.lifecycle.map(|child| child.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::ProtocolServer,
+                Some(server.shutdown()),
+            )
+            .await;
+        self.serve.shutdown().await;
+        first_failed.0
     }
 }
 
@@ -1976,143 +1897,80 @@ impl StartingBackgrounds {
     }
 
     async fn shutdown(self) -> Option<AccountNetworkChildRuntime> {
-        let mut first_failed = None;
-        if let Some(service) = self.restore_service {
-            observe_child_shutdown(
-                &mut first_failed,
-                AccountNetworkChildRuntime::AccountRestoreService,
-                service.shutdown().await.is_err(),
-            );
-        }
-        if let Some(profile_publication) = self.profile_publication {
-            observe_child_shutdown(
-                &mut first_failed,
-                AccountNetworkChildRuntime::ProfilePublication,
-                profile_publication.shutdown().await.is_err(),
-            );
-        }
-        if let Some(mailbox_poll) = self.mailbox_poll {
-            observe_child_shutdown(
-                &mut first_failed,
-                AccountNetworkChildRuntime::MailboxPoll,
-                mailbox_poll.shutdown().await.is_err(),
-            );
-        }
-        if let Some(recovery_discovery) = self.recovery_discovery {
-            observe_child_shutdown(
-                &mut first_failed,
-                AccountNetworkChildRuntime::AccountRecoveryDiscovery,
-                recovery_discovery.shutdown().await.is_err(),
-            );
-        }
-        if let Some(scoped_room_sessions) = self.scoped_room_sessions {
-            observe_child_shutdown(
-                &mut first_failed,
-                AccountNetworkChildRuntime::ScopedRoomSessions,
-                scoped_room_sessions.shutdown().await.is_err(),
-            );
-        }
-        if let Some(account_sync) = self.account_sync {
-            observe_child_shutdown(
-                &mut first_failed,
-                AccountNetworkChildRuntime::AccountSync,
-                account_sync.shutdown().await.is_err(),
-            );
-        }
-        if let Some(route_publication) = self.route_publication {
-            observe_child_shutdown(
-                &mut first_failed,
-                AccountNetworkChildRuntime::RoutePublication,
-                route_publication.shutdown().await.is_err(),
-            );
-        }
-        if let Some(manifest_refresh) = self.manifest_refresh {
-            observe_child_shutdown(
-                &mut first_failed,
-                AccountNetworkChildRuntime::ManifestRefresh,
-                manifest_refresh.shutdown().await.is_err(),
-            );
-        }
-        if let Some(delivery_retry) = self.delivery_retry {
-            observe_child_shutdown(
-                &mut first_failed,
-                AccountNetworkChildRuntime::DeliveryRetry,
-                delivery_retry.shutdown().await.is_err(),
-            );
-        }
+        let mut first_failed = ChildShutdowns::default();
         first_failed
+            .stop(
+                AccountNetworkChildRuntime::AccountRestoreService,
+                self.restore_service.map(|child| child.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::ProfilePublication,
+                self.profile_publication.map(|child| child.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::MailboxPoll,
+                self.mailbox_poll.map(|child| child.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::AccountRecoveryDiscovery,
+                self.recovery_discovery.map(|child| child.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::ScopedRoomSessions,
+                self.scoped_room_sessions.map(|child| child.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::AccountSync,
+                self.account_sync.map(|child| child.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::RoutePublication,
+                self.route_publication.map(|child| child.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::ManifestRefresh,
+                self.manifest_refresh.map(|child| child.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::DeliveryRetry,
+                self.delivery_retry.map(|child| child.shutdown()),
+            )
+            .await;
+        first_failed.0
     }
 }
 
 impl AccountNetworkBackgrounds {
     async fn shutdown(self) -> Option<AccountNetworkChildRuntime> {
-        let Self {
-            delivery_retry,
-            mailbox_poll,
-            restore_service,
-            manifest_refresh,
-            account_sync,
-            route_publication,
-            scoped_room_sessions,
-            profile_publication,
-            recovery_discovery,
-            ..
-        } = self;
-        let mut first_failed = None;
-        if let Some(service) = restore_service {
-            observe_child_shutdown(
-                &mut first_failed,
-                AccountNetworkChildRuntime::AccountRestoreService,
-                service.shutdown().await.is_err(),
-            );
+        StartingBackgrounds {
+            delivery_retry: Some(self.delivery_retry),
+            mailbox_poll: self.mailbox_poll,
+            restore_service: self.restore_service,
+            manifest_refresh: Some(self.manifest_refresh),
+            account_sync: Some(self.account_sync),
+            route_publication: self.route_publication,
+            scoped_room_sessions: Some(self.scoped_room_sessions),
+            profile_publication: Some(self.profile_publication),
+            recovery_discovery: self.recovery_discovery,
         }
-        observe_child_shutdown(
-            &mut first_failed,
-            AccountNetworkChildRuntime::ProfilePublication,
-            profile_publication.shutdown().await.is_err(),
-        );
-        if let Some(mailbox_poll) = mailbox_poll {
-            observe_child_shutdown(
-                &mut first_failed,
-                AccountNetworkChildRuntime::MailboxPoll,
-                mailbox_poll.shutdown().await.is_err(),
-            );
-        }
-        if let Some(recovery_discovery) = recovery_discovery {
-            observe_child_shutdown(
-                &mut first_failed,
-                AccountNetworkChildRuntime::AccountRecoveryDiscovery,
-                recovery_discovery.shutdown().await.is_err(),
-            );
-        }
-        observe_child_shutdown(
-            &mut first_failed,
-            AccountNetworkChildRuntime::ScopedRoomSessions,
-            scoped_room_sessions.shutdown().await.is_err(),
-        );
-        observe_child_shutdown(
-            &mut first_failed,
-            AccountNetworkChildRuntime::AccountSync,
-            account_sync.shutdown().await.is_err(),
-        );
-        if let Some(route_publication) = route_publication {
-            observe_child_shutdown(
-                &mut first_failed,
-                AccountNetworkChildRuntime::RoutePublication,
-                route_publication.shutdown().await.is_err(),
-            );
-        }
-        observe_child_shutdown(
-            &mut first_failed,
-            AccountNetworkChildRuntime::ManifestRefresh,
-            manifest_refresh.shutdown().await.is_err(),
-        );
-        observe_child_shutdown(
-            &mut first_failed,
-            AccountNetworkChildRuntime::DeliveryRetry,
-            delivery_retry.shutdown().await.is_err(),
-        );
-        first_failed
+        .shutdown()
+        .await
     }
 }
 
@@ -2143,494 +2001,6 @@ impl ScopedListener for ChannelScopedListener {
             receiver.recv().await.ok_or(ScopedLinkError::ListenerClosed)
         })
     }
-}
-
-struct AccountNetworkRoutes {
-    authority_manifest_id: ManifestId,
-    delivery_peers: BTreeSet<AccountId>,
-    report: AccountNetworkRouteReport,
-    delivery: Vec<DeliveryRetryRoute>,
-    /// One route per other active device of the account, by the device.
-    manifest_refresh: BTreeMap<(AccountId, DeviceId, u32), ManifestRefreshRetryRoute>,
-    account_sync: Vec<AccountSyncRoute>,
-    /// R-NET-1: the endpoints of the account's other active devices and of
-    /// its accepted contacts' active devices.
-    known_endpoints: BTreeSet<IrohEndpointId>,
-    peer_endpoints: BTreeMap<AccountId, BTreeSet<IrohEndpointId>>,
-    peer_reports: BTreeMap<AccountId, AccountNetworkRouteReport>,
-    sibling_endpoints: BTreeSet<IrohEndpointId>,
-}
-
-/// Test round 1, T1: the manifest refresh routes a reconcile arms of
-/// `current`, the account's other active devices' routes as just built:
-/// only one for a device `armed` holds no route of, or another one -- a
-/// device new to this runtime, or one whose destination moved. Every
-/// same-account refresh adopts the sibling's HubCard as the account's card
-/// here, which this device's route publication then replaces with its own
-/// card at once, and a refresh that changed anything asks for a reconcile.
-/// Arming every route on every reconcile therefore had each device of a
-/// paired account refresh from the other on every refresh interval, without
-/// end, each refresh telling the network its routes changed.
-/// Unresolved contacts are re-armed so a completed in-flight refresh cannot
-/// hide a newer refresh requirement with the same signer and destination.
-fn manifest_refresh_routes_to_arm(
-    armed: &BTreeMap<(AccountId, DeviceId, u32), ManifestRefreshRetryRoute>,
-    current: &BTreeMap<(AccountId, DeviceId, u32), ManifestRefreshRetryRoute>,
-) -> Vec<ManifestRefreshRetryRoute> {
-    current
-        .iter()
-        .filter(|(device, route)| route.is_contact() || armed.get(*device) != Some(*route))
-        .map(|(_, route)| route.clone())
-        .collect()
-}
-
-fn build_routes(
-    app: &Arc<HubApp>,
-    identity: LocalIdentity,
-    device: Arc<hub_crypto::DeviceKeyBundle>,
-    authority: &crate::CurrentManifestAuthority,
-) -> Result<AccountNetworkRoutes, AccountNetworkRuntimeError> {
-    let checkpoint = app.rebuild_account_view(identity.account_id())?;
-    let removal_peers =
-        crate::queued_friend_control::owned_removal_peers(app, &device, identity.account_id())
-            .map_err(|error| {
-                DeliveryRetryRuntimeError::Delivery(crate::DeliveryRetryError::OwnedControlSource(
-                    Box::new(error),
-                ))
-            })?;
-    build_routes_selected(
-        app,
-        identity,
-        device,
-        authority,
-        &checkpoint,
-        None,
-        &removal_peers,
-        true,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn build_routes_selected(
-    app: &Arc<HubApp>,
-    identity: LocalIdentity,
-    device: Arc<hub_crypto::DeviceKeyBundle>,
-    authority: &crate::CurrentManifestAuthority,
-    checkpoint: &hub_core::account_view::AccountViewCheckpoint,
-    selected: Option<&BTreeSet<AccountId>>,
-    removal_peers: &BTreeSet<AccountId>,
-    include_siblings: bool,
-) -> Result<AccountNetworkRoutes, AccountNetworkRuntimeError> {
-    let manifest = authority.manifest();
-    if checkpoint.snapshot.id_body.manifest.manifest_id != manifest.manifest_id {
-        return Err(AccountNetworkRuntimeError::AuthorityChanged {
-            started_manifest_id: manifest.manifest_id,
-            current_manifest_id: checkpoint.snapshot.id_body.manifest.manifest_id,
-        });
-    }
-    let mut delivery = Vec::new();
-    let mut delivery_peers = BTreeSet::new();
-    let mut known_endpoints = BTreeSet::new();
-    let mut direct_only_peers = 0_u16;
-    let mut unresolved_delivery_peers = 0_u16;
-    let mut contact_refresh = Vec::new();
-    let contacts = checkpoint.snapshot.id_body.contacts.as_slice();
-    let selected_contact = |peer: &AccountId| {
-        contacts
-            .binary_search_by_key(peer, |contact| contact.peer_account)
-            .ok()
-            .map(|index| &contacts[index])
-    };
-    let ordinary_peers = match selected {
-        Some(peers) => peers
-            .iter()
-            .filter(|peer| {
-                selected_contact(peer).is_some_and(|contact| {
-                    contact.state == ContactState::PENDING
-                        || contact.state == ContactState::ACCEPTED
-                })
-            })
-            .copied()
-            .collect::<BTreeSet<_>>(),
-        None => contacts
-            .iter()
-            .filter(|contact| {
-                contact.state == ContactState::PENDING || contact.state == ContactState::ACCEPTED
-            })
-            .map(|contact| contact.peer_account)
-            .collect(),
-    };
-    let accepted_peers = ordinary_peers
-        .iter()
-        .filter(|peer| {
-            selected_contact(peer).is_some_and(|contact| contact.state == ContactState::ACCEPTED)
-        })
-        .copied()
-        .collect::<BTreeSet<_>>();
-    let mut peer_endpoints = BTreeMap::new();
-    let mut peer_reports = BTreeMap::new();
-    let mut sibling_endpoints = BTreeSet::new();
-    for peer_account in ordinary_peers.union(&removal_peers).copied() {
-        let before = (
-            delivery.len(),
-            direct_only_peers,
-            unresolved_delivery_peers,
-            contact_refresh.len(),
-        );
-        (|| -> Result<(), AccountNetworkRuntimeError> {
-            let removal_only = !ordinary_peers.contains(&peer_account);
-            let snapshot = match app.store().hub_cards().current(peer_account) {
-                Ok(snapshot) => snapshot,
-                Err(error) if is_peer_card_authority_conflict(&error) => {
-                    tracing::warn!(peer = ?peer_account, ?error, "account network: contact card authority conflicts");
-                    unresolved_delivery_peers = unresolved_delivery_peers.saturating_add(1);
-                    return Ok(());
-                }
-                Err(error) => return Err(error.into()),
-            };
-            let Some(snapshot) = snapshot else {
-                unresolved_delivery_peers = unresolved_delivery_peers.saturating_add(1);
-                return Ok(());
-            };
-            if accepted_peers.contains(&peer_account) {
-                peer_endpoints.insert(
-                    peer_account,
-                    snapshot
-                        .manifest()
-                        .id_body
-                        .active_devices
-                        .as_slice()
-                        .iter()
-                        .map(|entry| entry.iroh_endpoint_id)
-                        .collect::<BTreeSet<_>>(),
-                );
-                known_endpoints.extend(
-                    snapshot
-                        .manifest()
-                        .id_body
-                        .active_devices
-                        .as_slice()
-                        .iter()
-                        .map(|entry| entry.iroh_endpoint_id),
-                );
-            }
-            let Some(card) = snapshot.cards().first() else {
-                unresolved_delivery_peers = unresolved_delivery_peers.saturating_add(1);
-                return Ok(());
-            };
-            let Some(entry) = card_signer_entry(
-                snapshot.manifest().id_body.active_devices.as_slice(),
-                card.unsigned.signer_device_id,
-                card.unsigned.signer_device_generation,
-            ) else {
-                unresolved_delivery_peers = unresolved_delivery_peers.saturating_add(1);
-                return Ok(());
-            };
-            let mailbox = endpoint_addr_from_hints(
-                card.unsigned.mailbox_service_endpoint_id,
-                &card.unsigned.mailbox_service_direct_addresses,
-                &card.unsigned.mailbox_service_relay_urls,
-            );
-            let observed_now_ms = now_ms()?;
-            let prepared_route = (|| {
-                let route = DeliveryRetryRoute::new_for_peer_card(
-                    app,
-                    Arc::clone(&device),
-                    identity.account_id(),
-                    peer_account,
-                    observed_now_ms,
-                    card,
-                )?
-                .with_manifest_refresh(
-                    Arc::clone(app),
-                    Arc::clone(&device),
-                    entry.device_id,
-                    entry.device_generation,
-                )?;
-                match mailbox {
-                    Ok(mailbox) => route.with_mailbox(app, mailbox, Arc::clone(&device)),
-                    Err(_) => {
-                        direct_only_peers = direct_only_peers.saturating_add(1);
-                        Ok(route)
-                    }
-                }
-            })();
-            let route = match prepared_route {
-                Ok(route) => route,
-                Err(error) if is_unresolved_contact_route(&error) => {
-                    tracing::warn!(peer = ?peer_account, ?error, "account network: a contact has no delivery route");
-                    unresolved_delivery_peers = unresolved_delivery_peers.saturating_add(1);
-                    let accepted =
-                        checkpoint
-                            .snapshot
-                            .id_body
-                            .contacts
-                            .as_slice()
-                            .iter()
-                            .any(|contact| {
-                                contact.peer_account == peer_account
-                                    && contact.state == ContactState::ACCEPTED
-                            });
-                    if accepted {
-                        let candidates =
-                            match crate::delivery_retry::recipient_devices::refresh_candidates(
-                                app,
-                                identity.account_id(),
-                                peer_account,
-                                observed_now_ms,
-                            ) {
-                                Ok(candidates) => candidates,
-                                Err(error) => {
-                                    tracing::warn!(
-                                        ?peer_account,
-                                        ?error,
-                                        "account network: current contact refresh candidates are unavailable; retaining the verified historical signer route"
-                                    );
-                                    Vec::new()
-                                }
-                            };
-                        let candidate = candidates
-                            .iter()
-                            .find(|candidate| {
-                                candidate.device_id == entry.device_id
-                                    && candidate.generation == entry.device_generation
-                            })
-                            .or_else(|| candidates.first());
-                        if let Some(candidate) = candidate {
-                            contact_refresh.push((
-                                (peer_account, candidate.device_id, candidate.generation),
-                                ManifestRefreshRetryRoute::new_for_contact(
-                                    identity.account_id(),
-                                    peer_account,
-                                    candidate.device_id,
-                                    candidate.generation,
-                                    candidate.destination.clone(),
-                                ),
-                            ));
-                        } else {
-                            match device_destination(
-                                entry.iroh_endpoint_id,
-                                card.unsigned.route.as_ref(),
-                            ) {
-                                Ok(destination) => contact_refresh.push((
-                                    (peer_account, entry.device_id, entry.device_generation),
-                                    ManifestRefreshRetryRoute::new_for_contact(
-                                        identity.account_id(),
-                                        peer_account,
-                                        entry.device_id,
-                                        entry.device_generation,
-                                        destination,
-                                    ),
-                                )),
-                                Err(error) => tracing::warn!(
-                                    ?peer_account,
-                                    ?error,
-                                    "account network: historical contact refresh hints are invalid"
-                                ),
-                            }
-                        }
-                        // Background refresh remains armed independently; this route can only
-                        // submit freshly encrypted GENERIC work to the verified historical broker.
-                        for mailbox_card in snapshot.cards() {
-                            if let Ok(mailbox_destination) = endpoint_addr_from_hints(
-                                mailbox_card.unsigned.mailbox_service_endpoint_id,
-                                &mailbox_card.unsigned.mailbox_service_direct_addresses,
-                                &mailbox_card.unsigned.mailbox_service_relay_urls,
-                            ) {
-                                match DeliveryRetryRoute::new_mailbox_fallback(
-                                    app,
-                                    Arc::clone(&device),
-                                    identity.account_id(),
-                                    peer_account,
-                                    mailbox_destination,
-                                ) {
-                                    Ok(route) => {
-                                        delivery.push(route);
-                                        delivery_peers.insert(peer_account);
-                                        break;
-                                    }
-                                    Err(error) => tracing::warn!(
-                                        ?peer_account,
-                                        ?error,
-                                        "account network: historical mailbox capability is unavailable"
-                                    ),
-                                }
-                            }
-                        }
-                        return Ok(());
-                    }
-                    match device_destination(entry.iroh_endpoint_id, card.unsigned.route.as_ref()) {
-                        Ok(destination) => contact_refresh.push((
-                            (peer_account, entry.device_id, entry.device_generation),
-                            ManifestRefreshRetryRoute::new_for_contact(
-                                identity.account_id(),
-                                peer_account,
-                                entry.device_id,
-                                entry.device_generation,
-                                destination,
-                            ),
-                        )),
-                        Err(error) => {
-                            tracing::warn!(
-                                ?error,
-                                "account network: contact refresh hints are invalid"
-                            )
-                        }
-                    }
-                    return Ok(());
-                }
-                Err(error) => return Err(error.into()),
-            };
-            let route = if removal_only {
-                route.for_owned_removals()
-            } else {
-                route
-            };
-            delivery.push(route);
-            delivery_peers.insert(peer_account);
-            Ok(())
-        })()?;
-        peer_reports.insert(
-            peer_account,
-            AccountNetworkRouteReport {
-                delivery_routes: (delivery.len() - before.0) as u16,
-                direct_only_peers: direct_only_peers.saturating_sub(before.1),
-                unresolved_delivery_peers: unresolved_delivery_peers.saturating_sub(before.2),
-                manifest_refresh_routes: (contact_refresh.len() - before.3) as u16,
-                ..AccountNetworkRouteReport::default()
-            },
-        );
-    }
-
-    let mut manifest_refresh = BTreeMap::new();
-    let mut account_sync = Vec::new();
-    let unresolved_manifest_devices = 0_u16;
-    let route_authority = authority
-        .governance()
-        .authority_snapshot()
-        .map_err(crate::ManifestAuthorityError::from)?;
-    let observed_now_ms = now_ms()?;
-    if include_siblings {
-        for entry in manifest.id_body.active_devices.as_slice() {
-            if entry.device_id == identity.device_id()
-                && entry.device_generation == identity.device_generation()
-            {
-                continue;
-            }
-            known_endpoints.insert(entry.iroh_endpoint_id);
-            sibling_endpoints.insert(entry.iroh_endpoint_id);
-            let selector = DeviceRouteSelector {
-                account_id: identity.account_id(),
-                device_id: entry.device_id,
-                device_generation: entry.device_generation,
-            };
-            let route = match app.store().device_routes().selected_for_dial(
-                &route_authority,
-                selector,
-                observed_now_ms,
-            ) {
-                Ok(selected) => Some(selected.route().clone()),
-                Err(
-                    hub_store::DeviceRouteStoreError::RouteUnavailable
-                    | hub_store::DeviceRouteStoreError::RouteExpired { .. }
-                    | hub_store::DeviceRouteStoreError::RouteGenerationConflicted { .. },
-                ) => None,
-                Err(error) => return Err(error.into()),
-            };
-            let destination = device_destination(entry.iroh_endpoint_id, route.as_ref())?;
-            account_sync.push(AccountSyncRoute::new(
-                identity.account_id(),
-                entry.device_id,
-                entry.device_generation,
-                destination.clone(),
-            ));
-            manifest_refresh.insert(
-                (
-                    identity.account_id(),
-                    entry.device_id,
-                    entry.device_generation,
-                ),
-                ManifestRefreshRetryRoute::new(
-                    identity.account_id(),
-                    entry.device_id,
-                    entry.device_generation,
-                    destination,
-                ),
-            );
-        }
-    }
-    for (key, route) in contact_refresh {
-        manifest_refresh.insert(key, route);
-    }
-
-    let report = AccountNetworkRouteReport {
-        delivery_routes: delivery.len() as u16,
-        direct_only_peers,
-        unresolved_delivery_peers,
-        manifest_refresh_routes: manifest_refresh.len() as u16,
-        unresolved_manifest_devices,
-        account_sync_routes: account_sync.len() as u16,
-        unresolved_account_sync_devices: unresolved_manifest_devices,
-    };
-    Ok(AccountNetworkRoutes {
-        authority_manifest_id: manifest.manifest_id,
-        delivery_peers,
-        report,
-        delivery,
-        manifest_refresh,
-        account_sync,
-        known_endpoints,
-        peer_endpoints,
-        peer_reports,
-        sibling_endpoints,
-    })
-}
-
-fn is_peer_card_authority_conflict(error: &hub_store::HubCardStoreError) -> bool {
-    matches!(
-        error,
-        hub_store::HubCardStoreError::ManifestLineageConflicted
-            | hub_store::HubCardStoreError::RotationEpochConflicted { .. }
-            | hub_store::HubCardStoreError::RouteGenerationConflicted { .. }
-            | hub_store::HubCardStoreError::EndpointIdConflicted
-            | hub_store::HubCardStoreError::DivergentHighWater
-    )
-}
-
-fn is_unresolved_contact_route(error: &DeliveryRetryRuntimeError) -> bool {
-    use crate::DeliveryRetryError;
-    use hub_store::PeerDestinationStoreError;
-
-    matches!(
-        error,
-        DeliveryRetryRuntimeError::Delivery(
-            DeliveryRetryError::PeerDestination(
-                PeerDestinationStoreError::CurrentCardUnavailable
-                    | PeerDestinationStoreError::CurrentAuthorityUnavailable
-                    | PeerDestinationStoreError::RefreshRequired
-                    | PeerDestinationStoreError::AuthorityMismatch
-                    | PeerDestinationStoreError::RequiredCardNotCurrent
-                    | PeerDestinationStoreError::SignerNotActive
-                    | PeerDestinationStoreError::PreparedStateChanged
-            ) | DeliveryRetryError::PeerRouteUnavailable
-                | DeliveryRetryError::InvalidManifestRefreshContext
-                | DeliveryRetryError::EndpointHints(_)
-        )
-    ) || matches!(
-        error,
-        DeliveryRetryRuntimeError::Delivery(DeliveryRetryError::HubCard(error))
-            if is_peer_card_authority_conflict(error)
-    )
-}
-
-fn card_signer_entry(
-    entries: &[hub_core::manifest::ActiveDeviceEntry],
-    signer_device_id: DeviceId,
-    signer_device_generation: u32,
-) -> Option<&hub_core::manifest::ActiveDeviceEntry> {
-    entries.iter().find(|entry| {
-        entry.device_id == signer_device_id && entry.device_generation == signer_device_generation
-    })
 }
 
 #[cfg(test)]
@@ -2718,13 +2088,6 @@ mod card_signer_entry_tests {
         let moved = IrohEndpointId::from_bytes([101; 32]);
         assert!(!carries_local_device(&[local_entry], &local, moved));
     }
-}
-
-fn device_destination(
-    endpoint_id: hub_core::ids::IrohEndpointId,
-    route: Option<&hub_core::manifest::DeviceRouteEnvelope>,
-) -> Result<IrohEndpointAddr, hub_net::EndpointHintError> {
-    endpoint_addr_from_device_route(endpoint_id, route)
 }
 
 fn now_ms() -> Result<u64, AccountNetworkRuntimeError> {

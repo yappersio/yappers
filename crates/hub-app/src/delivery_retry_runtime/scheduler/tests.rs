@@ -12,8 +12,8 @@ use super::{
 };
 
 #[test]
-fn idle_pending_selection_is_flat_from_64_to_512_real_routes_and_clones_none() {
-    use super::super::{DeliveryRetryRoute, ROUTE_CLONES};
+fn idle_pending_selection_is_flat_from_64_to_512_real_routes() {
+    use super::super::DeliveryRetryRoute;
     use super::{PendingRouteSelector, initial_route_map};
     use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource};
     use std::sync::Arc;
@@ -56,7 +56,6 @@ fn idle_pending_selection_is_flat_from_64_to_512_real_routes_and_clones_none() {
             selector.add(key);
         }
         assert_eq!(selector.locals[&local], count);
-        ROUTE_CLONES.set(0);
         let mut owners = PeerOwnerQueue::default();
         for _ in 0..3 {
             owners.queue(
@@ -77,9 +76,9 @@ fn idle_pending_selection_is_flat_from_64_to_512_real_routes_and_clones_none() {
         let selected = owners.take_available(8, |key| routes.get(key).cloned());
         assert!(selected.is_empty());
         assert!(owners.pending.is_empty());
-        costs.push((selector.examined_rows, ROUTE_CLONES.get(), selected.len()));
+        costs.push((selector.examined_rows, selected.len()));
     }
-    assert_eq!(costs, [(0, 0, 0), (0, 0, 0)]);
+    assert_eq!(costs, [(0, 0), (0, 0)]);
 }
 
 #[test]
@@ -572,4 +571,46 @@ fn new_work_and_continuations_take_only_due_deliveries() {
         assert!(!trigger.resets_backoff(), "{trigger:?}");
     }
     assert!(DeliveryRetryTrigger::RecoveryCoalesced.resets_backoff());
+}
+
+/// Code review P1 #9: an idle runtime's due sweeps space out to five minutes; a deferred
+/// delivery's retry time and found work bring the next sweep back.
+#[tokio::test(start_paused = true)]
+async fn idle_sweeps_double_to_the_cap_and_a_known_retry_wakes_them_sooner() {
+    use super::{IDLE_SWEEP_CAP, SweepClock};
+    use std::time::Duration;
+    let base = Duration::from_secs(5);
+    let mut clock = SweepClock::new(base);
+    let mut waits = Vec::new();
+    for _ in 0..10 {
+        let start = tokio::time::Instant::now();
+        clock.swept(false);
+        waits.push((clock.at - start).as_secs());
+    }
+    assert_eq!(waits, [10, 20, 40, 80, 160, 300, 300, 300, 300, 300]);
+    assert_eq!(IDLE_SWEEP_CAP, Duration::from_secs(300));
+
+    let now = tokio::time::Instant::now();
+    clock.flushed(&DeliveryRetryRuntimeReport {
+        next_retry_at_ms: Some(hub_core::time::unix_now_ms_saturating() + 20_000),
+        ..DeliveryRetryRuntimeReport::default()
+    });
+    let wait = clock.at - now;
+    assert!(
+        wait >= Duration::from_secs(19) && wait <= Duration::from_secs(21),
+        "the deferred delivery's retry is the next sweep: {wait:?}"
+    );
+
+    clock.swept(false);
+    clock.flushed(&DeliveryRetryRuntimeReport {
+        attempted: 1,
+        ..DeliveryRetryRuntimeReport::default()
+    });
+    assert_eq!(clock.at - tokio::time::Instant::now(), base);
+    clock.swept(false);
+    assert_eq!(
+        clock.at - tokio::time::Instant::now(),
+        base * 2,
+        "found work starts the idle doubling over"
+    );
 }

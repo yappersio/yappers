@@ -2,10 +2,7 @@ use std::{sync::Arc, time::Duration};
 
 use hub_core::{hub_card::HubCard, ids::AccountId};
 use hub_net::{IrohEndpoint, IrohEndpointAddr};
-use tokio::{
-    sync::{broadcast, mpsc, oneshot, watch},
-    task::JoinHandle,
-};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use crate::{
     DeliveryMailboxTarget, DeliveryRetryError, DeliveryRetryTarget, HubApp, RetryPolicy,
@@ -16,42 +13,108 @@ use crate::{
 };
 
 mod mailbox_recovery;
+use crate::runtime_actor::{ActorError, ActorHandle};
 mod scheduler;
 use mailbox_recovery::MailboxRecoveryRegistration;
 
-pub const MAX_DELIVERY_RETRY_ROUTES: usize = 512;
+/// One route per relationship peer: friends and pending requests (removal-only peers past it are
+/// left out by the network runtime, never fail its start).
+pub const MAX_DELIVERY_RETRY_ROUTES: usize = hub_core::limits::MAX_RELATIONSHIP_PEERS;
 const COMMAND_CAPACITY: usize = 64;
-const WAKE_CAPACITY: usize = 64;
+type WakeKey = (AccountId, AccountId);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct DeliveryRetryWake {
-    local_account: AccountId,
-    peer_account: AccountId,
-    /// The peer was seen reachable, which ends its direct backoff; else new
-    /// work for it was queued.
-    peer_seen: bool,
+/// One running retry runtime's wakes (code review P1 #5): the routes it holds, and the wakes
+/// for them not yet taken. A wake for a peer without a route costs one set lookup and is
+/// dropped; repeated wakes for one route coalesce into one entry, so a Space's presence
+/// burst neither overflows anything nor makes the runtime rescan every route.
+#[derive(Default)]
+pub(super) struct WakeInbox {
+    state: std::sync::Mutex<WakeState>,
+    notify: tokio::sync::Notify,
+}
+
+#[derive(Default)]
+struct WakeState {
+    routes: std::collections::BTreeSet<WakeKey>,
+    /// Woken routes, and whether the peer was seen reachable.
+    pending: std::collections::BTreeMap<WakeKey, bool>,
+}
+
+impl WakeInbox {
+    fn state(&self) -> std::sync::MutexGuard<'_, WakeState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(super) fn set_route(&self, key: WakeKey, present: bool) {
+        let mut state = self.state();
+        if present {
+            state.routes.insert(key);
+        } else {
+            state.routes.remove(&key);
+            state.pending.remove(&key);
+        }
+    }
+
+    fn signal(&self, key: WakeKey, peer_seen: bool) {
+        let mut state = self.state();
+        if !state.routes.contains(&key) {
+            return;
+        }
+        *state.pending.entry(key).or_default() |= peer_seen;
+        drop(state);
+        self.notify.notify_one();
+    }
+
+    pub(super) fn take(&self) -> std::collections::BTreeMap<WakeKey, bool> {
+        std::mem::take(&mut self.state().pending)
+    }
+
+    pub(super) async fn notified(&self) {
+        self.notify.notified().await;
+    }
+
+    #[cfg(test)]
+    pub(super) fn pending_len(&self) -> usize {
+        self.state().pending.len()
+    }
 }
 
 pub(crate) struct DeliveryRetryWakeRegistry {
-    sender: broadcast::Sender<DeliveryRetryWake>,
+    inboxes: std::sync::Mutex<Vec<std::sync::Weak<WakeInbox>>>,
 }
 
 impl DeliveryRetryWakeRegistry {
     pub(crate) fn new() -> Self {
-        let (sender, _) = broadcast::channel(WAKE_CAPACITY);
-        Self { sender }
+        Self {
+            inboxes: std::sync::Mutex::new(Vec::new()),
+        }
     }
 
-    fn subscribe(&self) -> broadcast::Receiver<DeliveryRetryWake> {
-        self.sender.subscribe()
+    pub(super) fn subscribe(&self, routes: impl IntoIterator<Item = WakeKey>) -> Arc<WakeInbox> {
+        let inbox = Arc::new(WakeInbox::default());
+        inbox.state().routes.extend(routes);
+        let mut inboxes = self
+            .inboxes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        inboxes.retain(|inbox| inbox.strong_count() > 0);
+        inboxes.push(Arc::downgrade(&inbox));
+        inbox
     }
 
     fn signal(&self, local_account: AccountId, peer_account: AccountId, peer_seen: bool) {
-        let _ = self.sender.send(DeliveryRetryWake {
-            local_account,
-            peer_account,
-            peer_seen,
-        });
+        let inboxes = self
+            .inboxes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter_map(std::sync::Weak::upgrade)
+            .collect::<Vec<_>>();
+        for inbox in inboxes {
+            inbox.signal((local_account, peer_account), peer_seen);
+        }
     }
 }
 
@@ -82,7 +145,7 @@ impl HubApp {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct DeliveryRetryRoute {
     local_device: Arc<hub_crypto::DeviceKeyBundle>,
     local_account: AccountId,
@@ -92,28 +155,6 @@ pub struct DeliveryRetryRoute {
     manifest_refresh: Option<DeliveryManifestRefreshContext>,
     owned_removals_only: bool,
     mailbox_only: bool,
-}
-
-#[cfg(test)]
-thread_local! {
-    static ROUTE_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-impl Clone for DeliveryRetryRoute {
-    fn clone(&self) -> Self {
-        #[cfg(test)]
-        ROUTE_CLONES.set(ROUTE_CLONES.get() + 1);
-        Self {
-            local_device: Arc::clone(&self.local_device),
-            local_account: self.local_account,
-            peer_account: self.peer_account,
-            destination: self.destination.clone(),
-            mailbox: self.mailbox.clone(),
-            manifest_refresh: self.manifest_refresh.clone(),
-            owned_removals_only: self.owned_removals_only,
-            mailbox_only: self.mailbox_only,
-        }
-    }
 }
 
 impl DeliveryRetryRoute {
@@ -479,6 +520,8 @@ pub struct DeliveryRetryRuntimeReport {
     /// Swarm spam run 3: a route had more due deliveries than its batch took.
     pub more_due: bool,
     pub failed_routes: u32,
+    /// The earliest retry time of a delivery the flushes left pending.
+    pub next_retry_at_ms: Option<u64>,
     pub exact: ExactDeliveryRetryDiagnostics,
 }
 
@@ -592,11 +635,9 @@ pub struct DeliveryRetryRuntimeSnapshot {
 }
 
 pub struct DeliveryRetryRuntime {
-    commands: mpsc::Sender<RuntimeCommand>,
+    actor:
+        ActorHandle<RuntimeCommand, Result<DeliveryRetryRuntimeReport, DeliveryRetryRuntimeError>>,
     snapshots: watch::Receiver<Option<DeliveryRetryRuntimeSnapshot>>,
-    startup:
-        Option<oneshot::Receiver<Result<DeliveryRetryRuntimeReport, DeliveryRetryRuntimeError>>>,
-    join: Option<JoinHandle<()>>,
 }
 
 impl DeliveryRetryRuntime {
@@ -609,7 +650,9 @@ impl DeliveryRetryRuntime {
         config: DeliveryRetryRuntimeConfig,
     ) -> Result<Self, DeliveryRetryRuntimeError> {
         DeliveryRetryRuntimeConfig::new(config.interval, config.batch_limit, config.policy)?;
-        let wake_rx = app.delivery_retry_wakes.subscribe();
+        let wakes = app
+            .delivery_retry_wakes
+            .subscribe(initial_routes.iter().map(DeliveryRetryRoute::key));
         let (commands, command_rx) = mpsc::channel(COMMAND_CAPACITY);
         let (snapshot_tx, snapshots) = watch::channel(None);
         let (startup_reply, startup) = oneshot::channel();
@@ -618,16 +661,14 @@ impl DeliveryRetryRuntime {
             endpoint,
             initial_routes,
             config,
-            wake_rx,
+            wakes,
             command_rx,
             snapshot_tx,
             startup_reply,
         )?;
         Ok(Self {
-            commands,
+            actor: ActorHandle::new(commands, Some(startup), join),
             snapshots,
-            startup: Some(startup),
-            join: Some(join),
         })
     }
 
@@ -639,11 +680,7 @@ impl DeliveryRetryRuntime {
     pub async fn wait_startup(
         &mut self,
     ) -> Result<DeliveryRetryRuntimeReport, DeliveryRetryRuntimeError> {
-        self.startup
-            .take()
-            .ok_or(DeliveryRetryRuntimeError::StartupAlreadyObserved)?
-            .await
-            .map_err(|_| DeliveryRetryRuntimeError::RuntimeClosed)?
+        self.actor.wait_startup().await?
     }
 
     pub(crate) async fn attach_mailbox_recovery(
@@ -652,38 +689,28 @@ impl DeliveryRetryRuntime {
         completions: broadcast::Receiver<crate::MailboxPollRuntimeSnapshot>,
         initial: Option<crate::MailboxPollRuntimeSnapshot>,
     ) -> Result<(), DeliveryRetryRuntimeError> {
-        let (reply, response) = oneshot::channel();
-        self.commands
-            .send(RuntimeCommand::AttachMailboxRecovery {
-                registration: Box::new(MailboxRecoveryRegistration {
-                    local_account,
-                    completions,
-                    initial,
-                }),
+        let registration = Box::new(MailboxRecoveryRegistration {
+            local_account,
+            completions,
+            initial,
+        });
+        Ok(self
+            .actor
+            .request(|reply| RuntimeCommand::AttachMailboxRecovery {
+                registration,
                 reply,
             })
-            .await
-            .map_err(|_| DeliveryRetryRuntimeError::RuntimeClosed)?;
-        response
-            .await
-            .map_err(|_| DeliveryRetryRuntimeError::RuntimeClosed)
+            .await?)
     }
 
     pub async fn upsert_route(
         &self,
         route: DeliveryRetryRoute,
     ) -> Result<bool, DeliveryRetryRuntimeError> {
-        let (reply, response) = oneshot::channel();
-        self.commands
-            .send(RuntimeCommand::Upsert {
-                route: Box::new(route),
-                reply,
-            })
-            .await
-            .map_err(|_| DeliveryRetryRuntimeError::RuntimeClosed)?;
-        response
-            .await
-            .map_err(|_| DeliveryRetryRuntimeError::RuntimeClosed)?
+        let route = Box::new(route);
+        self.actor
+            .request(|reply| RuntimeCommand::Upsert { route, reply })
+            .await?
     }
 
     pub async fn remove_route(
@@ -691,31 +718,20 @@ impl DeliveryRetryRuntime {
         local_account: AccountId,
         peer_account: AccountId,
     ) -> Result<bool, DeliveryRetryRuntimeError> {
-        let (reply, response) = oneshot::channel();
-        self.commands
-            .send(RuntimeCommand::Remove {
-                key: (local_account, peer_account),
-                reply,
-            })
-            .await
-            .map_err(|_| DeliveryRetryRuntimeError::RuntimeClosed)?;
-        response
-            .await
-            .map_err(|_| DeliveryRetryRuntimeError::RuntimeClosed)
+        let key = (local_account, peer_account);
+        Ok(self
+            .actor
+            .request(|reply| RuntimeCommand::Remove { key, reply })
+            .await?)
     }
 
     pub async fn flush_now(
         &self,
         now_ms: u64,
     ) -> Result<DeliveryRetryRuntimeReport, DeliveryRetryRuntimeError> {
-        let (reply, response) = oneshot::channel();
-        self.commands
-            .send(RuntimeCommand::FlushAll { now_ms, reply })
-            .await
-            .map_err(|_| DeliveryRetryRuntimeError::RuntimeClosed)?;
-        response
-            .await
-            .map_err(|_| DeliveryRetryRuntimeError::RuntimeClosed)?
+        self.actor
+            .request(|reply| RuntimeCommand::FlushAll { now_ms, reply })
+            .await?
     }
 
     pub async fn flush_delivery_now(
@@ -725,42 +741,40 @@ impl DeliveryRetryRuntime {
         delivery_id: hub_core::ids::DeliveryId,
         now_ms: u64,
     ) -> Result<DeliveryRetryRuntimeReport, DeliveryRetryRuntimeError> {
-        let (reply, response) = oneshot::channel();
-        self.commands
-            .send(RuntimeCommand::FlushDelivery {
-                key: (local_account, peer_account),
+        let key = (local_account, peer_account);
+        self.actor
+            .request(|reply| RuntimeCommand::FlushDelivery {
+                key,
                 delivery_id,
                 now_ms,
                 reply,
             })
-            .await
-            .map_err(|_| DeliveryRetryRuntimeError::RuntimeClosed)?;
-        response
-            .await
-            .map_err(|_| DeliveryRetryRuntimeError::RuntimeClosed)?
+            .await?
     }
 
     pub async fn shutdown(mut self) -> Result<(), DeliveryRetryRuntimeError> {
-        let (reply, response) = oneshot::channel();
-        self.commands
-            .send(RuntimeCommand::Shutdown { reply })
-            .await
-            .map_err(|_| DeliveryRetryRuntimeError::RuntimeClosed)?;
-        response
-            .await
-            .map_err(|_| DeliveryRetryRuntimeError::RuntimeClosed)?;
-        if let Some(join) = self.join.take() {
-            join.await
-                .map_err(|_| DeliveryRetryRuntimeError::RuntimeJoin)?;
-        }
-        Ok(())
+        Ok(self
+            .actor
+            .shutdown(|reply| RuntimeCommand::Shutdown { reply })
+            .await?)
     }
 }
 
-impl Drop for DeliveryRetryRuntime {
-    fn drop(&mut self) {
-        if let Some(join) = self.join.take() {
-            join.abort();
+impl From<crate::runtime_actor::RouteIndexError> for DeliveryRetryRuntimeError {
+    fn from(error: crate::runtime_actor::RouteIndexError) -> Self {
+        match error {
+            crate::runtime_actor::RouteIndexError::CapacityExceeded => Self::RouteCapacityExceeded,
+            crate::runtime_actor::RouteIndexError::Duplicate => Self::DuplicateInitialRoute,
+        }
+    }
+}
+
+impl From<ActorError> for DeliveryRetryRuntimeError {
+    fn from(error: ActorError) -> Self {
+        match error {
+            ActorError::Closed => Self::RuntimeClosed,
+            ActorError::StartupAlreadyObserved => Self::StartupAlreadyObserved,
+            ActorError::Join => Self::RuntimeJoin,
         }
     }
 }
@@ -821,4 +835,55 @@ pub enum DeliveryRetryRuntimeError {
     Delivery(#[from] DeliveryRetryError),
     #[error(transparent)]
     HubCard(#[from] hub_store::HubCardStoreError),
+}
+
+#[cfg(test)]
+mod wake_tests {
+    use super::*;
+
+    fn account(byte: u8) -> AccountId {
+        AccountId::from_bytes([byte; 32])
+    }
+
+    /// Code review P1 #5: a Space presence burst for peers without a route queues nothing,
+    /// and any number of wakes for one route coalesce into one entry.
+    #[test]
+    fn presence_bursts_coalesce_and_unrouted_wakes_cost_nothing() {
+        let registry = DeliveryRetryWakeRegistry::new();
+        let local = account(1);
+        let routed = account(2);
+        let inbox = registry.subscribe([(local, routed)]);
+        for index in 0..5_000_u32 {
+            let mut bytes = [9_u8; 32];
+            bytes[..4].copy_from_slice(&index.to_le_bytes());
+            registry.signal(local, AccountId::from_bytes(bytes), true);
+        }
+        assert_eq!(inbox.pending_len(), 0);
+        for index in 0..200 {
+            registry.signal(local, routed, index == 100);
+        }
+        assert_eq!(inbox.pending_len(), 1);
+        assert_eq!(
+            inbox.take(),
+            std::collections::BTreeMap::from([((local, routed), true)])
+        );
+        inbox.set_route((local, routed), false);
+        registry.signal(local, routed, false);
+        assert_eq!(inbox.pending_len(), 0, "a removed route takes no wakes");
+    }
+
+    #[tokio::test]
+    async fn a_wake_before_the_runtime_waits_is_not_lost() {
+        let registry = DeliveryRetryWakeRegistry::new();
+        let key = (account(1), account(2));
+        let inbox = registry.subscribe([key]);
+        registry.signal(key.0, key.1, false);
+        tokio::time::timeout(std::time::Duration::from_secs(5), inbox.notified())
+            .await
+            .expect("the stored permit wakes the runtime");
+        assert_eq!(inbox.take().get(&key), Some(&false));
+        drop(inbox);
+        registry.signal(key.0, key.1, false);
+        assert!(registry.subscribe([]).take().is_empty());
+    }
 }
