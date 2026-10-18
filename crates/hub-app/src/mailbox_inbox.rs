@@ -706,7 +706,7 @@ impl MailboxInbox {
         false
     }
 
-    fn authorized_request<T: CanonicalBody>(
+    pub(crate) fn authorized_request<T: CanonicalBody>(
         &self,
         operation: MailboxOperation,
         request_id: MailboxRequestId,
@@ -743,7 +743,10 @@ impl MailboxInbox {
         Ok(authority.manifest().id_body.mailbox_inbox_id)
     }
 
-    fn validate_current(&self, endpoint: &IrohEndpoint) -> Result<(), MailboxInboxError> {
+    pub(crate) fn validate_current(
+        &self,
+        endpoint: &IrohEndpoint,
+    ) -> Result<(), MailboxInboxError> {
         if endpoint.id().as_bytes() != self.endpoint_id.as_bytes() {
             return Err(MailboxInboxError::EndpointMismatch);
         }
