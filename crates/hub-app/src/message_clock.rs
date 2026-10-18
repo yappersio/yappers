@@ -44,8 +44,12 @@ const MAX_RETRIES: u32 = 5;
 const MIN_ROUND_GAP: Duration = Duration::from_secs(60);
 /// How long one time request may take.
 const SAMPLE_TIMEOUT: Duration = Duration::from_secs(5);
-/// From this offset on, it is logged: no clock is a day off by drift.
+/// From this offset on, it is logged and never applied: no clock is a day off by drift, and a
+/// server pair must not move every DM stamp further (code review app-sync-dm #12). The user is
+/// still told, through [`MessageClock::notice_offset_ms`].
 const IMPLAUSIBLE_OFFSET_MS: u64 = 24 * 60 * 60 * 1_000;
+/// How long the relay's health check may take as a whole.
+const RELAY_CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, Debug)]
 struct Agreed {
@@ -62,9 +66,16 @@ pub struct MessageClock {
 }
 
 impl MessageClock {
-    /// The agreed offset (server minus local, ms) at the local time `raw_ms`, while it stands.
+    /// The agreed offset (server minus local, ms) at the local time `raw_ms`, while it stands
+    /// and is plausible enough to correct stamps by.
     #[must_use]
     pub fn offset_ms(&self, raw_ms: u64) -> Option<i64> {
+        self.held_offset_ms(raw_ms)
+            .filter(|offset| offset.unsigned_abs() <= IMPLAUSIBLE_OFFSET_MS)
+    }
+
+    /// The agreed offset at the local time `raw_ms`, while it stands, however large.
+    fn held_offset_ms(&self, raw_ms: u64) -> Option<i64> {
         let mut agreed = self.agreed.lock().unwrap_or_else(PoisonError::into_inner);
         let held = (*agreed)?;
         let elapsed = held.at.elapsed();
@@ -95,7 +106,7 @@ impl MessageClock {
     /// The agreed offset when it is large enough to tell the user about.
     #[must_use]
     pub fn notice_offset_ms(&self, raw_ms: u64) -> Option<i64> {
-        self.offset_ms(raw_ms)
+        self.held_offset_ms(raw_ms)
             .filter(|offset| offset.unsigned_abs() >= CLOCK_NOTICE_MS.unsigned_abs())
     }
 
@@ -105,7 +116,7 @@ impl MessageClock {
         {
             tracing::warn!(
                 offset_ms,
-                "message clock: our servers put this device's clock a day off or more"
+                "message clock: our servers put this device's clock a day off or more;                  stamps keep the local clock"
             );
         }
         *self.agreed.lock().unwrap_or_else(PoisonError::into_inner) =
@@ -309,7 +320,10 @@ async fn sample(
     }
     let mailbox = mailbox_offset(&samples);
     let relay = match mailbox {
-        Some(_) => relay_clock_offset(endpoint, relay).await,
+        Some(_) => tokio::time::timeout(RELAY_CHECK_TIMEOUT, relay_clock_offset(endpoint, relay))
+            .await
+            .ok()
+            .flatten(),
         None => None,
     };
     match agreed_offset(mailbox, relay) {
@@ -338,6 +352,21 @@ mod tests {
     use super::*;
 
     const RAW: u64 = 1_760_000_000_000;
+
+    #[test]
+    fn an_offset_a_day_or_more_is_shown_but_never_applied() {
+        let clock = MessageClock::default();
+        let day = i64::try_from(IMPLAUSIBLE_OFFSET_MS).unwrap();
+        clock.set(Some(day + 60 * 60 * 1_000), RAW);
+        assert_eq!(clock.offset_ms(RAW), None);
+        assert_eq!(clock.now_ms(RAW), RAW, "stamps keep the local clock");
+        assert_eq!(clock.notice_offset_ms(RAW), Some(day + 60 * 60 * 1_000));
+        clock.set(Some(-(day - 60 * 60 * 1_000)), RAW);
+        assert_eq!(
+            clock.now_ms(RAW),
+            RAW - (IMPLAUSIBLE_OFFSET_MS - 60 * 60 * 1_000)
+        );
+    }
 
     #[test]
     fn an_agreed_offset_corrects_stamps_until_the_wall_clock_steps() {

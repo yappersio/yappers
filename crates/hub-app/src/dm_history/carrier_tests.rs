@@ -1286,3 +1286,81 @@ async fn session_records_want_cursors_and_converged_heads_as_confirmations() {
     assert_eq!(held(&author, author_log, 1), author_head);
     router.shutdown().await.unwrap();
 }
+
+/// Code review app-sync-dm #7: a copy the mailbox refuses is dropped and the round carries the
+/// next intent at once; it never holds the intents behind it.
+#[tokio::test]
+async fn a_refused_copy_is_dropped_and_the_next_intent_goes_out_in_the_same_round() {
+    let account = Account::new(2);
+    let dir = tempfile::tempdir().unwrap();
+    let author = account.install(0, dir.path());
+    let endpoint = bind(IrohSecretKey::from_bytes(&endpoint_secret(0))).await;
+    install_own_route(&author, &endpoint, &account.devices[0]);
+    tokio::time::pause();
+    let clock = test_clock();
+    let other = AccountId::from_bytes([98; 32]);
+    let first = incoming(&author, &account.devices[0], account.id(), PEER, 71);
+    let second = incoming(&author, &account.devices[0], account.id(), other, 72);
+    read(&author, account.id(), PEER, first, clock.now_ms().unwrap());
+    read(
+        &author,
+        account.id(),
+        other,
+        second,
+        clock.now_ms().unwrap(),
+    );
+    assert_eq!(intents(&author, account.id()).len(), 2);
+    let mailbox = Mailbox::answering([Some(MailboxOutcome::REJECTED)]);
+    let worker = Worker::start(
+        &author,
+        &endpoint,
+        &account.devices[0],
+        clock,
+        mailbox.hook(),
+    );
+    mailbox.wait_for(2).await;
+    let times = mailbox.times();
+    assert!(
+        times[1] - times[0] < Duration::from_millis(50),
+        "no backoff"
+    );
+    let copies = mailbox.copies();
+    assert_ne!(
+        copies[0].envelope.delivery_id,
+        copies[1].envelope.delivery_id
+    );
+    assert!(intents(&author, account.id()).is_empty());
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    worker.stop().await;
+    assert_eq!(mailbox.count(), 2);
+}
+
+/// Code review app-sync-dm #7: an intent older than a mailbox copy's lifetime ends unsent.
+#[tokio::test]
+async fn an_intent_past_the_copy_lifetime_is_dropped_without_a_submit() {
+    let account = Account::new(2);
+    let dir = tempfile::tempdir().unwrap();
+    let author = account.install(0, dir.path());
+    let endpoint = bind(IrohSecretKey::from_bytes(&endpoint_secret(0))).await;
+    install_own_route(&author, &endpoint, &account.devices[0]);
+    tokio::time::pause();
+    let written_ms = wall_now_ms();
+    let seq = incoming(&author, &account.devices[0], account.id(), PEER, 81);
+    read(&author, account.id(), PEER, seq, written_ms);
+    assert_eq!(intents(&author, account.id()).len(), 1);
+    let mailbox = Mailbox::default();
+    let worker = Worker::start(
+        &author,
+        &endpoint,
+        &account.devices[0],
+        CarrierClock::Tokio {
+            wall_ms: written_ms + hub_core::limits::DEFAULT_MAILBOX_COPY_TTL_MS + 1,
+            at: Instant::now(),
+        },
+        mailbox.hook(),
+    );
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    worker.stop().await;
+    assert_eq!(mailbox.count(), 0);
+    assert!(intents(&author, account.id()).is_empty());
+}

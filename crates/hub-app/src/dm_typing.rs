@@ -571,7 +571,7 @@ impl LocalTypingBinding {
     }
 }
 /// MEDIUM-2: a typing notice's contact check. Typing is best effort and its
-/// authority work runs in the shared document CPU lane, so it reads the
+/// authority work runs in the typing CPU lane, so it reads the
 /// stored current account view only -- or, with none, the last published
 /// view's contact while neither the account's evidence nor the pair's has
 /// changed since (MEDIUM-4): anything else is no contact at once, never a
@@ -810,7 +810,7 @@ pub(crate) async fn send(
 ) -> Result<DmTypingSendOutcome, DmTypingError> {
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
     let admission = app
-        .document_cpu_lane
+        .typing_cpu_lane
         .admit(deadline)
         .await
         .map_err(|_| DmTypingError::Closed)?;
@@ -896,6 +896,27 @@ pub(crate) async fn send(
 #[cfg(test)]
 mod bounded_work_tests {
     use super::*;
+    #[tokio::test]
+    async fn a_full_typing_lane_leaves_the_account_document_lane_free() {
+        let fixture = crate::friend_private_decision::lifecycle_tests::AcceptedFixture::new();
+        let app = &fixture.app;
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let running = app.typing_cpu_lane.admit(deadline).await.unwrap();
+        let lane = Arc::clone(&app.typing_cpu_lane);
+        let queued = tokio::spawn(async move { lane.admit(deadline).await.is_ok() });
+        while app.typing_cpu_lane.available_queued_for_test() != 0 {
+            tokio::task::yield_now().await;
+        }
+        assert!(matches!(
+            app.typing_cpu_lane.admit(deadline).await,
+            Err(crate::sync::cpu_lane::CpuLaneError::Full)
+        ));
+        assert_eq!(app.document_cpu_lane.available_running_for_test(), 2);
+        let first = app.document_cpu_lane.admit(deadline).await.unwrap();
+        let second = app.document_cpu_lane.admit(deadline).await.unwrap();
+        drop((first, second, running));
+        assert!(queued.await.unwrap());
+    }
     #[tokio::test(start_paused = true)]
     async fn multi_peer_notice_and_ordered_expiry_visit_only_one_peer_and64_due_entries() {
         let fixture = crate::friend_private_decision::lifecycle_tests::AcceptedFixture::new();

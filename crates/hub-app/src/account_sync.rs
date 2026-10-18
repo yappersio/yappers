@@ -346,8 +346,12 @@ impl AccountSyncUseCases {
             BackgroundSyncPlan::Full
         };
         if background_plan == BackgroundSyncPlan::DeferToPeer {
-            let adoption =
-                self.adopt_catalog_accepted_artifacts(identity.account_id(), &fetched)?;
+            let adoption = self.adopt_catalog_once(
+                identity.account_id(),
+                peer_device_id,
+                peer_device_generation,
+                &fetched,
+            )?;
             let mut scopes = adoption.invalidation_scopes();
             // Each adopted peer was notified precisely at its durable commit.
             // Keep projection publication without manufacturing an unknown route audit.
@@ -463,6 +467,8 @@ impl AccountSyncUseCases {
         let local_entries = self.local_catalog_entries(identity.account_id())?;
         entries = self.union_entries(&local_entries, &fetched)?;
 
+        let failures = &self.app.relationship_sync_failures;
+        let mut skipped_documents = 0_u32;
         for entry in entries
             .values()
             .filter(|entry| entry.descriptor.account.is_some() && !is_account_core(entry))
@@ -473,15 +479,69 @@ impl AccountSyncUseCases {
             )? {
                 continue;
             }
-            let sync = self
-                .sync_entry(node, target.clone(), identity.account_id(), entry)
-                .await?;
+            let body = entry
+                .descriptor
+                .account
+                .clone()
+                .ok_or(AccountSyncError::InvalidCatalogEntry)?;
+            let descriptor = AccountDocumentDescriptor::new(identity.account_id(), body)
+                .map_err(|_| AccountSyncError::InvalidCatalogEntry)?;
+            if descriptor.document_id != entry.document_id {
+                return Err(AccountSyncError::InvalidCatalogEntry);
+            }
+            // Code review app-sync-dm #2: one account document this pass cannot apply is
+            // skipped with the relationships' keyed backoff; the other documents still apply.
+            let key = (
+                identity.account_id(),
+                peer_device_id,
+                peer_device_generation,
+                entry.document_id,
+            );
+            let fingerprint = relationship_failures::fingerprint(
+                local_entries.get(&entry.document_id),
+                remote_entries.get(&entry.document_id).copied(),
+                authority.manifest().manifest_id,
+                None,
+                self.app.store().relationship_repair_epoch(),
+            );
+            if !failures.should_attempt(key, fingerprint, Instant::now()) {
+                skipped_documents = skipped_documents.saturating_add(1);
+                continue;
+            }
+            let sync = match self
+                .client
+                .sync_managed_document(
+                    &self.app,
+                    node.endpoint(),
+                    target.clone(),
+                    node.signing_device(),
+                    descriptor,
+                )
+                .await
+            {
+                Ok(sync) => {
+                    failures.succeeded(key);
+                    sync
+                }
+                Err(error) if relationship_failures::is_local_failure(&error) => {
+                    return Err(error.into());
+                }
+                Err(error) => {
+                    skipped_documents = skipped_documents.saturating_add(1);
+                    if failures.reject(key, fingerprint, Instant::now()) {
+                        tracing::warn!(
+                            ?error,
+                            "account sync: an account document was skipped; the rest apply"
+                        );
+                    }
+                    continue;
+                }
+            };
             reports.push(AccountDocumentSyncReport {
                 document_id: entry.document_id,
                 sync,
             });
         }
-        let mut skipped_relationships = 0_u32;
         for entry in entries
             .values()
             .filter(|entry| entry.descriptor.relationship.is_some())
@@ -524,9 +584,8 @@ impl AccountSyncUseCases {
                     .as_ref(),
                 self.app.store().relationship_repair_epoch(),
             );
-            let failures = &self.app.relationship_sync_failures;
             if !failures.should_attempt(key, fingerprint, Instant::now()) {
-                skipped_relationships = skipped_relationships.saturating_add(1);
+                skipped_documents = skipped_documents.saturating_add(1);
                 continue;
             }
             let sync = match self
@@ -558,7 +617,7 @@ impl AccountSyncUseCases {
                     return Err(error.into());
                 }
                 Err(error) => {
-                    skipped_relationships = skipped_relationships.saturating_add(1);
+                    skipped_documents = skipped_documents.saturating_add(1);
                     if failures.reject(key, fingerprint, Instant::now()) {
                         tracing::warn!(
                             ?error,
@@ -578,17 +637,46 @@ impl AccountSyncUseCases {
         }) {
             return Err(AccountSyncError::InvalidCatalogEntry);
         }
-        let final_checkpoint = self.app.rebuild_account_view(identity.account_id())?;
-        if self
-            .app
-            .store()
-            .account_views()
-            .load_current_checkpoint(identity.account_id())?
-            != Some(final_checkpoint.clone())
-        {
-            return Err(AccountSyncError::FinalCheckpointNonCurrent { phase: "rebuild" });
-        }
-        let adoption = self.adopt_catalog_accepted_artifacts(identity.account_id(), &fetched)?;
+        // Code review app-sync-dm #6: a pass that changed nothing keeps the current view.
+        let unchanged = reports.is_empty()
+            && !manifest_refreshed
+            && refreshed_peer_governance == 0
+            && self
+                .app
+                .store()
+                .account_views()
+                .evidence_revision(identity.account_id())?
+                == initial_revision;
+        let current = if unchanged {
+            self.app
+                .store()
+                .account_views()
+                .load_current_checkpoint(identity.account_id())?
+        } else {
+            None
+        };
+        let final_checkpoint = match current {
+            Some(checkpoint) => checkpoint,
+            None => {
+                let rebuilt = self.app.rebuild_account_view(identity.account_id())?;
+                if self
+                    .app
+                    .store()
+                    .account_views()
+                    .load_current_checkpoint(identity.account_id())?
+                    != Some(rebuilt.clone())
+                {
+                    return Err(AccountSyncError::FinalCheckpointNonCurrent { phase: "rebuild" });
+                }
+                rebuilt
+            }
+        };
+        let adoption = self.adopt_catalog_once(
+            identity.account_id(),
+            peer_device_id,
+            peer_device_generation,
+            &fetched,
+        )?;
         // Test round #13: the contacts' profile cards the sibling sent, so names show at once.
         if crate::device_catalog::adopt_catalog_profile_cards(
             &self.app,
@@ -654,7 +742,7 @@ impl AccountSyncUseCases {
             documents: reports,
             account_core_document_id: Some(core_document_id),
             changed,
-            disposition: if skipped_relationships == 0 {
+            disposition: if skipped_documents == 0 {
                 AccountSyncDisposition::Converged
             } else {
                 AccountSyncDisposition::PartiallyConverged
@@ -698,6 +786,53 @@ impl AccountSyncUseCases {
             return Ok(BackgroundSyncPlan::Full);
         }
         Ok(plan)
+    }
+
+    /// [`Self::adopt_catalog_accepted_artifacts`], unless this route's last clean adoption was
+    /// of the same catalog under the same local evidence (code review app-sync-dm #6).
+    fn adopt_catalog_once(
+        &self,
+        local_account: AccountId,
+        peer_device_id: DeviceId,
+        peer_device_generation: u32,
+        fetched: &FetchedDeviceCatalog,
+    ) -> Result<CatalogAdoptionOutcome, AccountSyncError> {
+        let key = (local_account, peer_device_id, peer_device_generation);
+        let revision = self
+            .app
+            .store()
+            .account_views()
+            .evidence_revision(local_account)?;
+        let adopted = self
+            .app
+            .catalog_adoptions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&key)
+            == Some(&(fetched.catalog_id(), revision));
+        if adopted {
+            return Ok(CatalogAdoptionOutcome::default());
+        }
+        let outcome = self.adopt_catalog_accepted_artifacts(local_account, fetched)?;
+        let mut memo = self
+            .app
+            .catalog_adoptions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if outcome.skipped_contacts == 0 && !outcome.governance_changed {
+            let revision = self
+                .app
+                .store()
+                .account_views()
+                .evidence_revision(local_account)?;
+            if memo.len() >= hub_core::limits::ACTIVE_DEVICES && !memo.contains_key(&key) {
+                memo.clear();
+            }
+            memo.insert(key, (fetched.catalog_id(), revision));
+        } else {
+            memo.remove(&key);
+        }
+        Ok(outcome)
     }
 
     /// Adopts the sibling catalog's accepted-contact cards one contact at a time. A contact's

@@ -505,7 +505,7 @@ async fn edit_delete_and_read_reach_registered_sibling() {
 }
 
 #[tokio::test]
-async fn partial_page_failure_keeps_cursor_and_replays_committed_entries() {
+async fn a_refused_entry_is_parked_and_the_page_advances_past_it() {
     let fixture = Fixture::new().await;
     let first = fixture.message(1, 110, LocalMessageDirection::Outgoing);
     let conflict = fixture.message(1, 111, LocalMessageDirection::Outgoing);
@@ -547,13 +547,10 @@ async fn partial_page_failure_keeps_cursor_and_replays_committed_entries() {
             local_head,
         )
         .unwrap();
-    assert!(matches!(
-        fixture.try_sync().await,
-        Err(DmHistoryError::Store(
-            hub_store::MessageArchiveStoreError::DeliveryConflict
-        ))
-    ));
-    let (remote_log, _) = fixture.apps[1]
+    // Code review app-sync-dm #3: the conflicting copy is parked, not the page failed; the
+    // other entry is archived and the cursor passes both.
+    assert!(fixture.sync().await.converged);
+    let (remote_log, remote_head) = fixture.apps[1]
         .store()
         .message_archive()
         .history_log()
@@ -569,7 +566,18 @@ async fn partial_page_failure_keeps_cursor_and_replays_committed_entries() {
                 remote_log
             )
             .unwrap(),
-        0
+        remote_head
+    );
+    assert_eq!(
+        fixture.apps[0]
+            .store()
+            .parked_unknown(
+                hub_store::ParkedUnknownCategory::DirectMessageHistory,
+                fixture.peer
+            )
+            .unwrap()
+            .len(),
+        1
     );
     assert!(
         fixture.apps[0]
@@ -691,6 +699,50 @@ async fn partial_page_failure_keeps_cursor_and_replays_committed_entries() {
             .message(fixture.account, first)
             .unwrap()
             .is_some()
+    );
+    fixture.router.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_row_the_server_cannot_open_is_left_out_of_its_page() {
+    let fixture = Fixture::new().await;
+    // A row on the serving side sealed under the other device's key: it cannot open it.
+    let unreadable = DeliveryId::from_bytes([131; 16]);
+    fixture.apps[1]
+        .store()
+        .message_archive()
+        .admit_copied(
+            &fixture.devices[0],
+            fixture.account,
+            CopiedArchiveMessage {
+                sibling_device_id: fixture.devices[0].device_id(),
+                sibling_device_generation: 1,
+                peer_account_id: fixture.peer,
+                direction: LocalMessageDirection::Outgoing,
+                delivery_id: unreadable,
+                packet_id: PacketId::from_bytes([131; 32]),
+                created_at_ms: 1_131,
+                content_type: MESSAGE_ARCHIVE_CONTENT_TYPE,
+                body: b"sealed for another device",
+            },
+            2_000,
+            &mut Entropy(131),
+        )
+        .unwrap();
+    let readable = fixture.message(1, 132, LocalMessageDirection::Outgoing);
+    assert!(fixture.sync().await.converged);
+    let archive = fixture.apps[0].store().message_archive();
+    assert!(
+        archive
+            .message(fixture.account, readable)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        archive
+            .message(fixture.account, unreadable)
+            .unwrap()
+            .is_none()
     );
     fixture.router.shutdown().await.unwrap();
 }

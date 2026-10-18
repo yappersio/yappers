@@ -602,6 +602,8 @@ pub struct HubApp {
     document_owners: Arc<sync::DocumentOwners>,
     document_cache: Arc<sync::VerifiedDocumentCache>,
     document_cpu_lane: Arc<sync::cpu_lane::DocumentCpuLane>,
+    /// DM typing authority work: one running, one waiting, apart from account sync.
+    typing_cpu_lane: Arc<sync::cpu_lane::DocumentCpuLane>,
     room_owners: sync::RoomOwners,
     delivery_locks: Mutex<BTreeMap<hub_core::ids::DeliveryId, Weak<tokio::sync::Mutex<()>>>>,
     friend_request_locks: FriendRequestLocks,
@@ -618,6 +620,16 @@ pub struct HubApp {
         relationship_publication_settlement::RelationshipPublicationSettlement,
     /// Test round #32/#43: the relationship documents account sync skips, and when it retries.
     relationship_sync_failures: account_sync::RelationshipSyncFailures,
+    /// Each sibling route's last clean catalog adoption: its catalog and the local evidence
+    /// revision then (code review app-sync-dm #6).
+    /// When an unverifiable mailbox copy last woke account sync (code review app-sync-dm #13).
+    unverified_copy_wake: Mutex<Option<tokio::time::Instant>>,
+    catalog_adoptions: Mutex<
+        BTreeMap<
+            (hub_core::ids::AccountId, hub_core::ids::DeviceId, u32),
+            (hub_core::ids::CatalogId, u64),
+        >,
+    >,
     /// Test round #32: answering an accepted friend's new request ([`friend_resync`]).
     friend_resync: friend_resync::FriendResyncState,
     /// LOW-5 (TH-32): each inbound protocol's work permits.
@@ -644,7 +656,8 @@ pub struct HubApp {
     physical_gc_recovery_cursor: Mutex<Option<hub_store::PhysicalBlobKey>>,
     dm_attachment_audience_owner: Mutex<std::sync::Weak<dm_attachment_audience::DmServeContext>>,
     dm_pin_cleanup_requested: std::sync::atomic::AtomicBool,
-    dm_pin_cleanup_after: std::sync::atomic::AtomicU64,
+    /// Wakes DM attachment maintenance for a [`Self::request_dm_pin_cleanup`].
+    dm_pin_cleanup_wake: tokio::sync::Notify,
     /// Audit BE-03: an own attachment upload may lack its pin, so the next
     /// content maintenance pass runs `repair_scoped_attachment_pins`. Set at
     /// start and by a pin failure after an attachment send committed.
@@ -788,6 +801,7 @@ impl HubApp {
             document_owners: Arc::new(sync::DocumentOwners::default()),
             document_cache: Arc::new(sync::VerifiedDocumentCache::default()),
             document_cpu_lane: Arc::new(sync::cpu_lane::DocumentCpuLane::default()),
+            typing_cpu_lane: Arc::new(sync::cpu_lane::DocumentCpuLane::with_capacity(1, 1)),
             room_owners: sync::RoomOwners::default(),
             delivery_locks: Mutex::new(BTreeMap::new()),
             friend_request_locks: Mutex::new(BTreeMap::new()),
@@ -801,6 +815,8 @@ impl HubApp {
             ),
             relationship_publication_settlement: Default::default(),
             relationship_sync_failures: Default::default(),
+            catalog_adoptions: Mutex::new(BTreeMap::new()),
+            unverified_copy_wake: Mutex::new(None),
             friend_resync: Default::default(),
             responder_work: Default::default(),
             delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry::new(),
@@ -819,7 +835,7 @@ impl HubApp {
             physical_gc_recovery_cursor: Mutex::new(None),
             dm_attachment_audience_owner: Mutex::new(std::sync::Weak::new()),
             dm_pin_cleanup_requested: std::sync::atomic::AtomicBool::new(true),
-            dm_pin_cleanup_after: std::sync::atomic::AtomicU64::new(0),
+            dm_pin_cleanup_wake: tokio::sync::Notify::new(),
             scoped_pin_repair_requested: std::sync::atomic::AtomicBool::new(true),
             state_invalidations: state_invalidation::StateInvalidationPublisher::new(),
             scoped_room_runtime: scoped_room::registry::ScopedRoomRuntime::default(),
@@ -878,7 +894,19 @@ impl HubApp {
         now_ms: u64,
     ) -> usize {
         crate::dm_pin_reconciliation::maybe_reconcile(self, device, account_id, now_ms, true)
-            .unwrap_or(0)
+            .map_or(0, |reconciled| reconciled.removed)
+    }
+
+    /// A DM went away: its files may have lost their last reference. DM attachment maintenance
+    /// reconciles the pins on this wake (code review app-sync-dm #11).
+    pub(crate) fn request_dm_pin_cleanup(&self) {
+        self.dm_pin_cleanup_requested
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.dm_pin_cleanup_wake.notify_one();
+    }
+
+    pub(crate) async fn dm_pin_cleanup_requested(&self) {
+        self.dm_pin_cleanup_wake.notified().await;
     }
 
     pub fn subscribe_state_invalidations(
@@ -984,6 +1012,27 @@ impl HubApp {
             self.account_sync_wakes
                 .send_modify(|generation| *generation = generation.wrapping_add(1));
         }
+    }
+
+    /// [`Self::wake_account_sync_from_sibling`] for a mailbox copy naming an own manifest this
+    /// device does not hold, so nothing about it is verified: at most once a minute.
+    pub(crate) fn wake_account_sync_for_unverified_copy(
+        &self,
+        claimed_account: hub_core::ids::AccountId,
+    ) {
+        const SPACING: std::time::Duration = std::time::Duration::from_secs(60);
+        let now = tokio::time::Instant::now();
+        {
+            let mut last = self
+                .unverified_copy_wake
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if last.is_some_and(|last| now.saturating_duration_since(last) < SPACING) {
+                return;
+            }
+            *last = Some(now);
+        }
+        self.wake_account_sync_from_sibling(claimed_account);
     }
 
     pub(crate) fn subscribe_account_sync_wakes(&self) -> tokio::sync::watch::Receiver<u64> {

@@ -224,6 +224,7 @@ export const messagesMessages = {
   yesterday: "Yesterday",
   newMessagesDivider: "New messages",
   needsNewerVersion: "This message needs a newer version of Yappers",
+  unreadableMessage: "This message can't be read",
   jumpToNew: (count: number) =>
     count === 0
       ? "Jump to the newest"
@@ -395,6 +396,7 @@ export const messagesMessages = {
   messageInfoClockNote: "Sent is the author's time; Received is this device's.",
   clockOff: (amount: string, behind: boolean) => (behind ? `This device's clock is ~${amount} behind` : `This device's clock is ~${amount} ahead`),
   clockOffDetail: "Messages use the server's time meanwhile, so their order stays right.",
+  clockOffUncorrected: (amount: string) => `Messages carry this device's time, ~${amount} off. Set the right time.`,
   clockAmount: (unit: "second" | "minute" | "hour", value: number) =>
     unit === "second" ? `${value} s` : unit === "minute" ? `${value} min` : `${value} h`,
   clockHowToFix: "How to fix",

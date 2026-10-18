@@ -276,26 +276,6 @@ pub(super) async fn run(
                 }
                 let page: DmHistoryPage = frame.decode()?;
                 validate_page(&page, &want, remote.head_seq, frame.body().len())?;
-                // Validate the entire page before any side effect; partial store failures replay.
-                for entry in page.entries.as_slice() {
-                    if entry.peer == identity.account_id() {
-                        return Err(DmHistoryError::InvalidPage("entry about the own account"));
-                    }
-                    match entry.decode() {
-                        Ok(DecodedDmHistoryEntry::Reaction(reaction)) => {
-                            if reaction.reactor != identity.account_id()
-                                && reaction.reactor != entry.peer
-                            {
-                                return Err(DmHistoryError::InvalidPage("reaction by an outsider"));
-                            }
-                            // Archive admission authenticates and seals outside
-                            // the writer; its atomic pending/group settlement
-                            // must succeed before this page's cursor can advance.
-                        }
-                        Ok(_) | Err(hub_core::codec::CanonicalWireError::Unknown(_)) => {}
-                        Err(error) => return Err(error.into()),
-                    }
-                }
                 let admitted_at_ms = u64::try_from(
                     std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
@@ -303,56 +283,84 @@ pub(super) async fn run(
                         .as_millis(),
                 )
                 .map_err(|_| DmHistoryError::Identity)?;
+                // Code review app-sync-dm #3: an entry this device refuses is parked with the
+                // page's cursor, as an unknown one is, and the page goes on; only local failures
+                // fail it. Archive admission authenticates and seals outside the writer; its
+                // atomic pending/group settlement must succeed before the cursor can advance.
                 let mut parked = Vec::new();
                 for entry in page.entries.as_slice() {
-                    if matches!(
-                        entry.decode(),
-                        Err(hub_core::codec::CanonicalWireError::Unknown(_))
-                    ) {
-                        authorization::revalidate(app, identity, device, &context)?;
-                        parked.push(hub_store::PreparedParkedHistory::new(
-                            device,
-                            hub_crypto::local_history::LocalHistoryScope {
-                                account: identity.account_id(),
-                                local_device: identity.device_id(),
-                                local_generation: identity.device_generation(),
-                                sibling_device: context.peer_device_id(),
-                                sibling_generation: context.peer_device_generation(),
-                                sibling_endpoint: context.authenticated_endpoint_id(),
-                                log_id: remote.log_id,
-                                seq: entry.seq,
-                                peer: entry.peer,
-                            },
-                            entry,
-                            admitted_at_ms,
-                            hub_core::FORMAT_LEVEL,
-                            &mut hub_crypto::OsEntropy,
-                        )?);
-                    }
-                }
-                for entry in page.entries.as_slice() {
+                    let refused = if entry.peer == identity.account_id() {
+                        Some(DmHistoryError::InvalidPage("entry about the own account"))
+                    } else {
+                        match entry.decode() {
+                            Ok(DecodedDmHistoryEntry::Reaction(reaction))
+                                if reaction.reactor != identity.account_id()
+                                    && reaction.reactor != entry.peer =>
+                            {
+                                Some(DmHistoryError::InvalidPage("reaction by an outsider"))
+                            }
+                            Ok(_) => None,
+                            Err(hub_core::codec::CanonicalWireError::Unknown(_)) => {
+                                authorization::revalidate(app, identity, device, &context)?;
+                                parked.push(park_entry(
+                                    device,
+                                    identity,
+                                    &context,
+                                    remote.log_id,
+                                    entry,
+                                    admitted_at_ms,
+                                )?);
+                                continue;
+                            }
+                            Err(error) => Some(error.into()),
+                        }
+                    };
                     authorization::revalidate(app, identity, device, &context)?;
-                    if admission::apply(
-                        app,
-                        identity,
-                        device,
-                        admission::CopySource::Session(&context),
-                        entry,
-                        endpoint,
-                    )
-                    .await?
-                    {
-                        // A later entry may fail: already committed rows still need a nudge.
-                        app.notify_dm_history_changed(identity.account_id());
-                        let _ = app.publish_state_invalidation(
-                            identity.account_id(),
-                            [
-                                crate::StateInvalidationScope::Conversation {
-                                    peer_account_id: entry.peer,
-                                },
-                                crate::StateInvalidationScope::Activity,
-                            ],
-                        );
+                    let applied = match refused {
+                        Some(error) => Err(error),
+                        None => {
+                            admission::apply(
+                                app,
+                                identity,
+                                device,
+                                admission::CopySource::Session(&context),
+                                entry,
+                                endpoint,
+                            )
+                            .await
+                        }
+                    };
+                    match applied {
+                        Ok(false) => {}
+                        Ok(true) => {
+                            // A later entry may fail: already committed rows still need a nudge.
+                            app.notify_dm_history_changed(identity.account_id());
+                            let _ = app.publish_state_invalidation(
+                                identity.account_id(),
+                                [
+                                    crate::StateInvalidationScope::Conversation {
+                                        peer_account_id: entry.peer,
+                                    },
+                                    crate::StateInvalidationScope::Activity,
+                                ],
+                            );
+                        }
+                        Err(error) if error.refuses_entry() => {
+                            tracing::warn!(
+                                %error,
+                                seq = entry.seq,
+                                "dm history: a refused entry was parked; the page goes on"
+                            );
+                            parked.push(park_entry(
+                                device,
+                                identity,
+                                &context,
+                                remote.log_id,
+                                entry,
+                                admitted_at_ms,
+                            )?);
+                        }
+                        Err(error) => return Err(error),
                     }
                 }
                 authorization::revalidate(app, identity, device, &context)?;
@@ -494,7 +502,18 @@ fn serve_page(
         if entry.history_seq() > head {
             break;
         }
-        let encoded = app.message_history().history_entry(device, entry)?;
+        // Code review app-sync-dm #3: a row this device cannot open is left out, not the page.
+        let encoded = match app.message_history().history_entry(device, entry) {
+            Ok(encoded) => encoded,
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    seq = entry.history_seq(),
+                    "dm history: an unreadable row was left out of the page"
+                );
+                continue;
+            }
+        };
         let row_bytes = postcard::experimental::serialized_size(&encoded)
             .map_err(hub_core::codec::CanonicalWireError::Encode)?;
         if encoded_bytes.saturating_add(row_bytes) > DM_HISTORY_PAGE_BODY_BYTES {
@@ -510,6 +529,35 @@ fn serve_page(
     page.entries = BoundedVec::new(entries).expect("store bounded page");
     page.validate_shape()?;
     Ok(page)
+}
+
+/// `entry` sealed for the parked-history table under its sibling source.
+fn park_entry(
+    device: &Arc<DeviceKeyBundle>,
+    identity: LocalIdentity,
+    context: &AuthorizedPeerContext,
+    log_id: hub_core::dm_history::DmHistoryLogId,
+    entry: &hub_core::dm_history::DmHistoryEntry,
+    admitted_at_ms: u64,
+) -> Result<hub_store::PreparedParkedHistory, DmHistoryError> {
+    Ok(hub_store::PreparedParkedHistory::new(
+        device,
+        hub_crypto::local_history::LocalHistoryScope {
+            account: identity.account_id(),
+            local_device: identity.device_id(),
+            local_generation: identity.device_generation(),
+            sibling_device: context.peer_device_id(),
+            sibling_generation: context.peer_device_generation(),
+            sibling_endpoint: context.authenticated_endpoint_id(),
+            log_id,
+            seq: entry.seq,
+            peer: entry.peer,
+        },
+        entry,
+        admitted_at_ms,
+        hub_core::FORMAT_LEVEL,
+        &mut hub_crypto::OsEntropy,
+    )?)
 }
 
 fn validate_page(

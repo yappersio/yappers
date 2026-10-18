@@ -20,6 +20,14 @@ export function clockAmountParts(offsetMs: number): { unit: "second" | "minute" 
   return { unit: "hour", value: Math.round(minutes / 60) };
 }
 
+/** From this offset on the backend keeps this device's own time on messages (code review #12). */
+export const CLOCK_UNCORRECTED_MS = 24 * 60 * 60 * 1_000;
+
+/** Whether messages use the server's time for `offsetMs`, or this device's own. */
+export function clockCorrected(offsetMs: number): boolean {
+  return Math.abs(offsetMs) < CLOCK_UNCORRECTED_MS;
+}
+
 export type ClockPlatform = "windows" | "macos" | "linux" | "android" | "ios";
 
 /** The platform whose steps the help shows, from the user agent. */

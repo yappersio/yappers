@@ -296,9 +296,7 @@ impl<'app> FriendPacketAuthoring<'app> {
         crate::dm_attachment_audience::note_authored_dm(self.app, device, &delivery);
         if deletes_dm {
             // A deleted DM's files lose their pins unless another DM names them.
-            self.app
-                .dm_pin_cleanup_requested
-                .store(true, std::sync::atomic::Ordering::Release);
+            self.app.request_dm_pin_cleanup();
         }
         // The enqueue wrote the packet's activity row (P-ACCOUNT-LOG AL2), and an edit or delete
         // changed the conversation.

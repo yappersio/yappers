@@ -360,6 +360,46 @@ async fn page_decrypts_outgoing_and_incoming_in_newest_first_pages() {
     assert_eq!(second.next_before, None);
 }
 
+/// Code review app-sync-dm #4: a DM this device cannot open shows as unreadable in its page;
+/// the readable ones around it still open.
+#[tokio::test]
+async fn an_unreadable_dm_is_a_placeholder_and_the_page_still_opens() {
+    let fixture = Fixture::new().await;
+    fixture.send_outgoing(b"before", 2_800, 100);
+    let other_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(77)).unwrap();
+    fixture
+        .app
+        .store()
+        .message_archive()
+        .admit_copied(
+            &other_device,
+            fixture.local_account_id(),
+            hub_store::CopiedArchiveMessage {
+                sibling_device_id: other_device.device_id(),
+                sibling_device_generation: 1,
+                peer_account_id: fixture.peer_account_id(),
+                direction: LocalMessageDirection::Outgoing,
+                delivery_id: DeliveryId::from_bytes([77; 16]),
+                packet_id: hub_core::ids::PacketId::from_bytes([77; 32]),
+                created_at_ms: 2_900,
+                content_type: MESSAGE_ARCHIVE_CONTENT_TYPE,
+                body: b"sealed for another device",
+            },
+            2_900,
+            &mut PatternEntropy(78),
+        )
+        .unwrap();
+    fixture.send_outgoing(b"after", 3_000, 110);
+    let messages = conversation(&fixture);
+    assert_eq!(
+        messages
+            .iter()
+            .map(|message| (message.text.as_str(), message.unreadable))
+            .collect::<Vec<_>>(),
+        [("after", false), ("", true), ("before", false)]
+    );
+}
+
 /// Test round 1, T20: every DM of the conversation, newest first.
 fn conversation(fixture: &Fixture) -> Vec<ConversationMessage> {
     fixture

@@ -111,6 +111,7 @@ async fn run_live(
     mut commands: mpsc::UnboundedReceiver<LinkCommand>,
     events: LinkEvents,
 ) {
+    let mut seen = SignalGate::default();
     let media = loop {
         tokio::select! {
             command = commands.recv() => match command {
@@ -161,6 +162,9 @@ async fn run_live(
                     close(&session);
                     return;
                 };
+                if !seen.admit(signal) {
+                    continue;
+                }
                 let _ = events.send((id, LinkEvent::Signal(signal)));
                 if signal.is_final() {
                     close(&session);
@@ -191,6 +195,20 @@ async fn run_live(
             authority_changed,
         },
     ));
+}
+
+/// The signal kinds a link already reported: an honest peer sends each at most once, so a
+/// repeat is dropped before it reaches the call and its store reads (code review
+/// app-sync-dm #8). The call's events are thereby bounded by the kinds per link.
+#[derive(Default)]
+struct SignalGate(u8);
+impl SignalGate {
+    fn admit(&mut self, signal: CallSignal) -> bool {
+        let bit = 1_u8 << (signal.code() % 8);
+        let fresh = self.0 & bit == 0;
+        self.0 |= bit;
+        fresh
+    }
 }
 
 fn authority_lost(
@@ -234,4 +252,27 @@ fn close(session: &LiveAudioSession<HubAudioAuthority>) {
     session
         .connection()
         .close(VarInt::from_u32(RING_CLOSE_CODE), b"dm call ring ended");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_repeated_signal_kind_is_reported_once() {
+        let mut gate = SignalGate::default();
+        assert!(gate.admit(CallSignal::Ringing));
+        assert!(!gate.admit(CallSignal::Ringing));
+        for signal in [
+            CallSignal::Busy,
+            CallSignal::Accept,
+            CallSignal::Decline,
+            CallSignal::Connect,
+            CallSignal::Cancel,
+            CallSignal::AnsweredElsewhere,
+        ] {
+            assert!(gate.admit(signal));
+            assert!(!gate.admit(signal));
+        }
+    }
 }

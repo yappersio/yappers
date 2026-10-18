@@ -101,8 +101,7 @@ fn replay(app: &HubApp, device: &DeviceKeyBundle, row: &ParkedUnknown) -> Result
                 }
             }
             if known == SupportedFriendPacketContent::DirectMessageDelete {
-                app.dm_pin_cleanup_requested
-                    .store(true, std::sync::atomic::Ordering::Release);
+                app.request_dm_pin_cleanup();
             }
             let _ = app.publish_state_invalidation(
                 envelope.to_account,

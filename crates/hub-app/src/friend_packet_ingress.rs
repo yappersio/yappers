@@ -552,9 +552,7 @@ impl FriendPacketIngress {
         if outcome.kind == InboxReceiveKind::NewDelivery && !dropped {
             if content == SupportedFriendPacketContent::DirectMessageDelete {
                 // A deleted DM's files lose their pins unless another DM names them.
-                self.app
-                    .dm_pin_cleanup_requested
-                    .store(true, std::sync::atomic::Ordering::Release);
+                self.app.request_dm_pin_cleanup();
             }
             let shows_row = match content {
                 SupportedFriendPacketContent::TextPlain
@@ -678,12 +676,12 @@ impl FriendPacketService for FriendPacketIngress {
     ) -> Result<(), FriendPacketServiceError> {
         let at = tokio::time::Instant::now();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        // The shared account CPU lane admits at most two running/four queued
-        // jobs BEFORE captures. Its permit moves INSIDE run_until's actual
+        // The typing CPU lane (one running, one queued, apart from account sync)
+        // admits BEFORE captures. Its permit moves INSIDE run_until's actual
         // non-abortable closure and survives every caller timeout/cancellation.
         let admission = self
             .app
-            .document_cpu_lane
+            .typing_cpu_lane
             .admit(deadline)
             .await
             .map_err(|_| {

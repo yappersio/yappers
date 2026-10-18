@@ -1,5 +1,9 @@
 //! Current DM source-pin maintenance. No legacy offer/provider-book traffic.
-use crate::{ContentResourceSignals, HubApp};
+//!
+//! Code review app-sync-dm #11 / app-runtimes #17: no timer. A DM removal's request wakes it; a
+//! pass that found a source not settled yet retries with a capped backoff, and after
+//! [`MAX_RETRIES`] waits for the next request.
+use crate::{ContentResourceSignals, HubApp, dm_pin_reconciliation::Reconciled};
 use hub_crypto::DeviceKeyBundle;
 use std::{
     sync::Arc,
@@ -7,16 +11,21 @@ use std::{
 };
 use tokio::{
     sync::{mpsc, oneshot, watch},
-    time::{Instant, MissedTickBehavior},
+    time::Instant,
 };
 
+/// Retries of a pass that stays pending before the runtime waits for the next request.
+const MAX_RETRIES: u32 = 6;
+const RETRY_CAP: Duration = Duration::from_secs(30 * 60);
+
 pub(crate) struct DmAttachmentMaintenanceRuntimeConfig {
-    pub(crate) interval: Duration,
+    /// The first retry of a pending pass; later ones double up to [`RETRY_CAP`].
+    pub(crate) retry_base: Duration,
 }
 impl Default for DmAttachmentMaintenanceRuntimeConfig {
     fn default() -> Self {
         Self {
-            interval: Duration::from_secs(60),
+            retry_base: Duration::from_secs(60),
         }
     }
 }
@@ -33,7 +42,7 @@ impl DmAttachmentMaintenanceRuntime {
         signals: watch::Receiver<ContentResourceSignals>,
         config: DmAttachmentMaintenanceRuntimeConfig,
     ) -> Result<Self, DmAttachmentMaintenanceRuntimeError> {
-        if config.interval.is_zero() {
+        if config.retry_base.is_zero() {
             return Err(DmAttachmentMaintenanceRuntimeError::InvalidConfig);
         }
         let (commands, rx) = mpsc::channel(1);
@@ -65,16 +74,19 @@ impl From<crate::runtime_actor::ActorError> for DmAttachmentMaintenanceRuntimeEr
 async fn run(
     app: Arc<HubApp>,
     device: Arc<DeviceKeyBundle>,
-    mut signals: watch::Receiver<ContentResourceSignals>,
+    signals: watch::Receiver<ContentResourceSignals>,
     config: DmAttachmentMaintenanceRuntimeConfig,
     mut commands: mpsc::Receiver<oneshot::Sender<()>>,
     startup: oneshot::Sender<Result<usize, DmAttachmentMaintenanceRuntimeError>>,
 ) {
     let first = reconcile(Arc::clone(&app), Arc::clone(&device), true).await;
-    let _ = startup.send(settle_startup_result(first));
-    let mut ticker = tokio::time::interval_at(Instant::now() + config.interval, config.interval);
-    ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut signals_open = true;
+    let mut attempts = 0;
+    let mut retry_at = next_retry(first.as_ref().ok(), &mut attempts, config.retry_base);
+    let _ = startup.send(settle_startup_result(
+        first.map(|reconciled| reconciled.removed),
+    ));
+    // Resource signals (network, battery) change nothing about which DM names a file.
+    drop(signals);
     loop {
         tokio::select! {
             shutdown = commands.recv() => {
@@ -83,22 +95,49 @@ async fn run(
                 }
                 break;
             },
-            _ = ticker.tick() => {
-                if let Err(error) = reconcile(Arc::clone(&app), Arc::clone(&device), false).await {
-                    tracing::warn!(?error, "DM attachment pin maintenance deferred");
-                }
-            },
-            changed = signals.changed(), if signals_open => {
-                if changed.is_err() {
-                    signals_open = false;
-                    continue;
-                }
-                signals.borrow_and_update();
-                if let Err(error) = reconcile(Arc::clone(&app), Arc::clone(&device), false).await {
-                    tracing::warn!(?error, "DM attachment pin maintenance deferred");
-                }
-            }
+            () = app.dm_pin_cleanup_requested() => attempts = 0,
+            () = sleep_until(retry_at) => {}
         }
+        let result = reconcile(Arc::clone(&app), Arc::clone(&device), true).await;
+        if let Err(error) = &result {
+            tracing::warn!(?error, "DM attachment pin maintenance deferred");
+        }
+        retry_at = next_retry(result.as_ref().ok(), &mut attempts, config.retry_base);
+    }
+}
+
+/// When a pass that is pending or failed (`None`) runs again: doubling from `base` up to
+/// [`RETRY_CAP`], and not at all after [`MAX_RETRIES`] until the next request.
+fn next_retry(
+    reconciled: Option<&Reconciled>,
+    attempts: &mut u32,
+    base: Duration,
+) -> Option<Instant> {
+    if reconciled.is_some_and(|reconciled| !reconciled.pending) {
+        *attempts = 0;
+        return None;
+    }
+    *attempts = attempts.saturating_add(1);
+    (*attempts <= MAX_RETRIES).then(|| {
+        Instant::now() + crate::backoff::capped_doubling(*attempts, base, MAX_RETRIES, RETRY_CAP)
+    })
+}
+
+/// [`next_retry`]'s delay from now, for its schedule test.
+#[cfg(test)]
+pub(crate) fn next_retry_for_test(
+    reconciled: Option<&Reconciled>,
+    attempts: &mut u32,
+    base: Duration,
+) -> Option<Duration> {
+    let now = Instant::now();
+    next_retry(reconciled, attempts, base).map(|at| at - now)
+}
+
+async fn sleep_until(at: Option<Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
     }
 }
 // Only deferrable pin cleanup is nonfatal at startup. maybe_reconcile owns
@@ -155,7 +194,7 @@ async fn reconcile(
     app: Arc<HubApp>,
     device: Arc<DeviceKeyBundle>,
     force: bool,
-) -> Result<usize, DmAttachmentMaintenanceRuntimeError> {
+) -> Result<Reconciled, DmAttachmentMaintenanceRuntimeError> {
     tokio::task::spawn_blocking(move || {
         let account = require_current_device(&app, &device)?;
         let now_ms = u64::try_from(
@@ -166,7 +205,7 @@ async fn reconcile(
         )
         .map_err(|_| DmAttachmentMaintenanceRuntimeError::Clock)?;
         match crate::dm_pin_reconciliation::maybe_reconcile(&app, &device, account, now_ms, force) {
-            Ok(count) => Ok(count),
+            Ok(reconciled) => Ok(reconciled),
             Err(()) => {
                 // A device/authority change during the scan is fatal, rather than
                 // accidentally hidden inside the helper's opaque cleanup error.

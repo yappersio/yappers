@@ -13,12 +13,29 @@ use hub_crypto::{
 use hub_store::ContentPinReason;
 use std::collections::BTreeSet;
 
+/// What one reconciliation did: the pins it released, and whether a source it needs was not
+/// settled yet (the index backfill, a pending DM it cannot read, a concurrent change), so its
+/// runtime tries again later (code review app-sync-dm #11).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Reconciled {
+    pub(crate) removed: usize,
+    pub(crate) pending: bool,
+}
+
+const PENDING: Reconciled = Reconciled {
+    removed: 0,
+    pending: true,
+};
+
+/// The most pending outbox rows one pass reads; past it every pin is kept and the pass waits.
+const MAX_PENDING_SCAN: usize = 10_000;
+
 pub(crate) fn reconcile(
     app: &HubApp,
     device: &DeviceKeyBundle,
     account: AccountId,
     now_ms: u64,
-) -> Result<usize, ()> {
+) -> Result<Reconciled, ()> {
     let current = app.current_manifest_authority(account).map_err(|_| ())?;
     if !current
         .manifest()
@@ -44,7 +61,7 @@ pub(crate) fn reconcile(
         .map_err(|_| ())?
         .is_some()
     {
-        return Ok(0);
+        return Ok(PENDING);
     }
     let before = app
         .store()
@@ -62,8 +79,8 @@ pub(crate) fn reconcile(
             .pending_account_page(account, cursor, 100)
             .map_err(|_| ())?;
         scanned += page.len();
-        if scanned > 10_000 {
-            return Err(());
+        if scanned > MAX_PENDING_SCAN {
+            return Ok(PENDING);
         }
         for delivery in page {
             let packet = &delivery.envelope;
@@ -111,7 +128,7 @@ pub(crate) fn reconcile(
     }
     // Unknown key, missing old plaintext, malformed evidence: keep all candidate references, never guess orphanhood.
     if !complete {
-        return Ok(0);
+        return Ok(PENDING);
     }
     let after = app
         .store()
@@ -119,9 +136,11 @@ pub(crate) fn reconcile(
         .dm_source_fingerprint(account)
         .map_err(|_| ())?;
     if before != after {
-        return Ok(0);
+        return Ok(PENDING);
     }
     let mut candidates = Vec::new();
+    // A file only a pending DM still names is released once that DM settles: try again then.
+    let mut pending = false;
     for record in app.store().content_pins().list().map_err(|_| ())? {
         // The archived DMs that carry this file, from the store's audience index.
         let archived = app
@@ -139,12 +158,15 @@ pub(crate) fn reconcile(
                 ContentPinReason::OutgoingTransfer,
             ),
         ] {
-            let referenced = archived
+            if archived
                 .iter()
                 .any(|row| row.direction == direction && row.content_id == record.content_id)
-                || (direction == LocalMessageDirection::Outgoing
-                    && outgoing.contains(&record.content_id));
-            if referenced {
+            {
+                continue;
+            }
+            if direction == LocalMessageDirection::Outgoing && outgoing.contains(&record.content_id)
+            {
+                pending = true;
                 continue;
             }
             let owner = crate::dm_attachments::pin_owner(direction, record.content_id);
@@ -156,7 +178,10 @@ pub(crate) fn reconcile(
         }
     }
     if candidates.is_empty() {
-        return Ok(0);
+        return Ok(Reconciled {
+            removed: 0,
+            pending,
+        });
     }
     let count = candidates.len();
     let result = app.content_lifecycle.when_idle(|| {
@@ -165,27 +190,30 @@ pub(crate) fn reconcile(
             .remove_dm_references_if_sources_match(account, before, &candidates, now_ms)
     });
     match result {
-        Some(Ok(true)) => Ok(count),
-        Some(Ok(false)) | None => Ok(0),
+        Some(Ok(true)) => Ok(Reconciled {
+            removed: count,
+            pending,
+        }),
+        Some(Ok(false)) | None => Ok(PENDING),
         Some(Err(_)) => Err(()),
     }
 }
+
+/// Reconciles when a DM removal asked for it ([`HubApp::request_dm_pin_cleanup`]) or `force`;
+/// otherwise does nothing. A failed pass keeps the request.
 pub(crate) fn maybe_reconcile(
     app: &HubApp,
     device: &DeviceKeyBundle,
     account: AccountId,
     now_ms: u64,
     force: bool,
-) -> Result<usize, ()> {
+) -> Result<Reconciled, ()> {
     use std::sync::atomic::Ordering;
     let requested = app.dm_pin_cleanup_requested.swap(false, Ordering::AcqRel);
-    if !force && !requested && now_ms < app.dm_pin_cleanup_after.load(Ordering::Acquire) {
-        return Ok(0);
+    if !force && !requested {
+        return Ok(Reconciled::default());
     }
     let result = reconcile(app, device, account, now_ms);
-    // Bounded periodic retry covers the resolution of Pending sources and the end of the backfill.
-    app.dm_pin_cleanup_after
-        .store(now_ms.saturating_add(60_000), Ordering::Release);
     if result.is_err() {
         app.dm_pin_cleanup_requested.store(true, Ordering::Release);
     }

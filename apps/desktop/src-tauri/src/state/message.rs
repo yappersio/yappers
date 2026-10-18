@@ -80,6 +80,8 @@ struct ConversationMessageSnapshot {
     page_cursor: String,
     text: String,
     edited_at_ms: Option<u64>,
+    /// This device cannot open the DM; the timeline shows a placeholder.
+    unreadable: bool,
     reply_to: Option<ConversationReplySnapshot>,
     attachments: Vec<DmAttachmentSnapshot>,
     reactions: Vec<ConversationReactionSnapshot>,
@@ -608,6 +610,7 @@ impl ConversationMessageSnapshot {
             page_cursor: message.page_cursor,
             text: message.text,
             edited_at_ms: message.edited_at_ms,
+            unreadable: message.unreadable,
             reactions: message
                 .reactions
                 .into_iter()
@@ -693,6 +696,7 @@ mod tests {
             page_cursor: "184467440737095516164".to_owned(),
             text: "coming".to_owned(),
             edited_at_ms: None,
+            unreadable: false,
             reply_to,
             attachments: Vec::new(),
             reactions: Vec::new(),

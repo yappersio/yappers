@@ -155,8 +155,7 @@ pub(super) async fn apply(
             };
             drop(guard);
             if changed {
-                app.dm_pin_cleanup_requested
-                    .store(true, std::sync::atomic::Ordering::Release);
+                app.request_dm_pin_cleanup();
             }
             if cancelled {
                 let _ = app.publish_state_invalidation(
@@ -212,8 +211,7 @@ pub(super) async fn apply(
                 now,
             )?;
             if changed {
-                app.dm_pin_cleanup_requested
-                    .store(true, std::sync::atomic::Ordering::Release);
+                app.request_dm_pin_cleanup();
             }
             changed
         }

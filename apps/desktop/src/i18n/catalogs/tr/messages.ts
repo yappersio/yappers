@@ -243,6 +243,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
   yesterday: "Dün",
   newMessagesDivider: "Yeni mesajlar",
   needsNewerVersion: "Bu mesaj için Yappers'ın daha yeni bir sürümü gerekiyor",
+  unreadableMessage: "Bu mesaj okunamıyor",
   jumpToNew: (count: number) =>
     count === 0 ? "En yeniye git" : `${count} yeni mesaj`,
   newMessagesFrom: (name: string, count: number) => `${name} kişisinden ${count} yeni mesaj`,
@@ -406,6 +407,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
   messageInfoClockNote: "Gönderilme saati gönderenin, alınma saati bu cihazın saatine göre.",
   clockOff: (amount: string, behind: boolean) => (behind ? `Bu cihazın saati ~${amount} geride` : `Bu cihazın saati ~${amount} ileride`),
   clockOffDetail: "Mesajlar sunucunun saatini kullanır; sıraları doğru kalır.",
+  clockOffUncorrected: (amount: string) => `Mesajlar bu cihazın ~${amount} kaymış saatini taşır. Saati düzelt.`,
   clockAmount: (unit: "second" | "minute" | "hour", value: number) =>
     unit === "second" ? `${value} sn` : unit === "minute" ? `${value} dk` : `${value} sa`,
   clockHowToFix: "Nasıl düzeltilir",
