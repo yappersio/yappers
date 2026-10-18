@@ -134,6 +134,7 @@ impl Driver {
         let mut actions = machine.observe(Instant::now(), connected(&watcher.get()));
         loop {
             for action in std::mem::take(&mut actions) {
+                tracing::info!(?action, "last resort");
                 match action {
                     Action::AddLastResort => {
                         for config in self.last_resort.relays::<Vec<_>>() {
@@ -165,7 +166,10 @@ impl Driver {
                 _ = &mut stopped => break,
                 () = &mut closed => break,
                 update = watcher.updated() => match update {
-                    Ok(statuses) => machine.observe(Instant::now(), connected(&statuses)),
+                    Ok(statuses) => {
+                        tracing::debug!(?statuses, "last resort: the home relays changed");
+                        machine.observe(Instant::now(), connected(&statuses))
+                    }
                     Err(_) => break,
                 },
                 () = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)),
@@ -173,6 +177,7 @@ impl Driver {
                 answered = async { probe.as_mut().expect("a probe runs").as_mut().await },
                     if probe.is_some() =>
                 {
+                    tracing::info!(answered, "last resort: a probe of our relays ended");
                     probe = None;
                     machine.probe_finished(Instant::now(), answered)
                 }
@@ -263,9 +268,15 @@ impl LastResortMachine {
             self.ours_since = None;
         }
         match self.phase {
-            Phase::Watching { .. } => {
+            // A relay that keeps reconnecting and failing reports again and again: the
+            // grace runs from the first time none was connected.
+            Phase::Watching { unconnected_since } => {
                 self.phase = Phase::Watching {
-                    unconnected_since: if home.is_some() { None } else { Some(now) },
+                    unconnected_since: if home.is_some() {
+                        None
+                    } else {
+                        unconnected_since.or(Some(now))
+                    },
                 };
                 Vec::new()
             }
@@ -397,6 +408,24 @@ mod tests {
             vec![Action::RemoveLastResort]
         );
         assert!(!machine.in_use());
+    }
+
+    /// A relay that keeps reconnecting reports "not connected" again and again; the
+    /// grace still runs from the first report.
+    #[test]
+    fn repeated_reports_do_not_restart_the_grace() {
+        let start = Instant::now();
+        let grace = LastResortTimings::default().grace;
+        let mut machine = machine(start);
+        machine.observe(start, Some(url("https://eu-1.example.org")));
+        machine.observe(start + Duration::from_secs(1), None);
+        for second in 2..60 {
+            machine.observe(start + Duration::from_secs(second), None);
+        }
+        assert_eq!(
+            machine.deadline(),
+            Some(start + Duration::from_secs(1) + grace)
+        );
     }
 
     /// A probe of ours that answers keeps n0 out: the device itself was offline.

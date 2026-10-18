@@ -49,6 +49,25 @@ pub struct DhtSettings {
     pub bind_address: Option<std::net::Ipv4Addr>,
 }
 
+impl DhtSettings {
+    /// The settings for this process's node: a build with the test-only
+    /// `swarm-hooks` feature bootstraps from the run's own local DHT when
+    /// `swarm_hooks::DHT_BOOTSTRAP_ENV` names one, on loopback and without a
+    /// node cache; otherwise unchanged.
+    #[must_use]
+    pub fn for_process(self) -> Self {
+        #[cfg(feature = "swarm-hooks")]
+        if let Some(bootstrap) = crate::swarm_hooks::dht_bootstrap() {
+            return Self {
+                bootstrap: Some(bootstrap),
+                node_cache: None,
+                bind_address: Some(std::net::Ipv4Addr::LOCALHOST),
+            };
+        }
+        self
+    }
+}
+
 /// Why the DHT could not do what was asked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum DhtError {

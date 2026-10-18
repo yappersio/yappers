@@ -74,6 +74,22 @@ pub const DEFAULT_RELAYS_ENV: &str = "HUB_SWARM_DEFAULT_RELAYS";
 /// place of n0's (Wave R3, R4).
 pub const LAST_RESORT_RELAYS_ENV: &str = "HUB_SWARM_LAST_RESORT_RELAYS";
 
+/// The environment variable the DHT nodes a bot bootstraps from come from
+/// (the run's own local DHT, Wave R4): `ip:port`, separated by commas.
+pub const DHT_BOOTSTRAP_ENV: &str = "HUB_SWARM_DHT_BOOTSTRAP";
+
+/// The DHT bootstrap nodes [`DHT_BOOTSTRAP_ENV`] names, if any.
+pub(crate) fn dht_bootstrap() -> Option<Vec<String>> {
+    let value = std::env::var(DHT_BOOTSTRAP_ENV).ok()?;
+    let nodes: Vec<String> = value
+        .split(',')
+        .map(str::trim)
+        .filter(|node| !node.is_empty())
+        .map(str::to_owned)
+        .collect();
+    (!nodes.is_empty()).then_some(nodes)
+}
+
 /// The relays `variable` names, comma-separated; `None` when it is unset or
 /// empty. A URL that does not parse stops the process, as for the pkarr
 /// relays.
