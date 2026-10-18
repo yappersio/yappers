@@ -1,5 +1,4 @@
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
-import { readChatPreferences } from "../../features/groups/chatPreferences";
 import { Navigate, createMemoryRouter, type RouteObject } from "react-router";
 
 import { DesktopShell } from "../shell/DesktopShell";
@@ -104,7 +103,7 @@ export async function activateProductAccount(accountId: string): Promise<void> {
   }
   activationGeneration += 1;
   const generation = activationGeneration;
-  await productRouter.navigate(isMobileRuntime() && readChatPreferences(accountId).mode === "lite" ? "/messages/classic" : productRoutePaths.home, {
+  await productRouter.navigate(isMobileRuntime() ? "/messages/classic" : productRoutePaths.home, {
     replace: true,
     state: productLocationState(accountId),
   });
