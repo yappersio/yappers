@@ -391,7 +391,7 @@ where
             .authority
             .as_ref()
             .ok_or(PairingConfirmationServiceError::InvalidBootstrapState)?;
-        let install_outcome = match store
+        match store
             .pairing_bootstraps()
             .install_opened_for_pending_identity_platform_user(opened, authority.operations())
             .await
@@ -401,8 +401,10 @@ where
             {
                 // SW-17: another bundle for this very authorization is installed already --
                 // through pairing recovery, while this approver was slow. This device holds the
-                // device the bundle authorizes, so the delivery is confirmed, not failed. Its own
-                // install event went out with that install.
+                // device the bundle authorizes, so the delivery is confirmed, not failed. A
+                // recovery install sends no install event and its acknowledgement may not reach
+                // this approver, so the event goes out with this confirmation: the running
+                // attempt then catches up from the approver.
                 hub_store::PairingBootstrapInstallOutcome::AlreadyInstalled
             }
             outcome => outcome?,
@@ -416,13 +418,11 @@ where
         pending.activation = Some(activation);
         pending.authority = Some(active_authority);
         pending.installed = true;
-        if install_outcome == hub_store::PairingBootstrapInstallOutcome::Installed {
-            pending
-                .handoff
-                .as_mut()
-                .ok_or(PairingConfirmationServiceError::InvalidBootstrapState)?
-                .bootstrap_install_event_pending = true;
-        }
+        pending
+            .handoff
+            .as_mut()
+            .ok_or(PairingConfirmationServiceError::InvalidBootstrapState)?
+            .bootstrap_install_event_pending = true;
         Ok(())
     }
 
