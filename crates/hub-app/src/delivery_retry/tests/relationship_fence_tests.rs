@@ -1133,3 +1133,45 @@ fn space_member_closure_keeps_friend_accepted() {
         .unwrap()
     );
 }
+
+/// Code review P1 #4: a delivery whose attempt fails (here: mailbox-only with no mailbox
+/// route) is deferred by its own backoff, and the sweep goes on to the next one.
+#[tokio::test]
+async fn one_failing_delivery_is_deferred_and_the_route_sweep_goes_on() {
+    let fixture = AcceptedDeliveryFixture::new();
+    let first = fixture.enqueue_generic(72);
+    let second = fixture.enqueue_generic(73);
+    let endpoint = fixture.endpoint().await;
+    let destination = endpoint.addr();
+    let report = fixture
+        .app
+        .delivery_retry()
+        .flush_route_configured(
+            &endpoint,
+            DeliveryRetryTarget {
+                destination: &destination,
+                mailbox: None,
+                local_device: fixture.local_device.as_ref(),
+                local_account: fixture.local_account,
+                peer_account: fixture.peer_account,
+            },
+            None,
+            DeliveryRetryBatch::route(10, 100, true).with_mailbox_only(true),
+        )
+        .await
+        .expect("one failing delivery never fails the sweep");
+    assert_eq!(report.deferred, 2);
+    for delivery in [first, second] {
+        let after = fixture
+            .app
+            .store()
+            .outbox()
+            .get(delivery.envelope.delivery_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(after.state, OutboxState::Pending);
+        assert_eq!(after.attempt_count, delivery.attempt_count + 1);
+        assert!(after.next_retry_at_ms > 10, "its own backoff advanced");
+    }
+    endpoint.close().await;
+}

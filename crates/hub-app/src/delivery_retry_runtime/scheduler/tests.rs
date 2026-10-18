@@ -573,3 +573,45 @@ fn new_work_and_continuations_take_only_due_deliveries() {
     }
     assert!(DeliveryRetryTrigger::RecoveryCoalesced.resets_backoff());
 }
+
+/// Code review P1 #9: an idle runtime's due sweeps space out to five minutes; a deferred
+/// delivery's retry time and found work bring the next sweep back.
+#[tokio::test(start_paused = true)]
+async fn idle_sweeps_double_to_the_cap_and_a_known_retry_wakes_them_sooner() {
+    use super::{IDLE_SWEEP_CAP, SweepClock};
+    use std::time::Duration;
+    let base = Duration::from_secs(5);
+    let mut clock = SweepClock::new(base);
+    let mut waits = Vec::new();
+    for _ in 0..10 {
+        let start = tokio::time::Instant::now();
+        clock.swept(false);
+        waits.push((clock.at - start).as_secs());
+    }
+    assert_eq!(waits, [10, 20, 40, 80, 160, 300, 300, 300, 300, 300]);
+    assert_eq!(IDLE_SWEEP_CAP, Duration::from_secs(300));
+
+    let now = tokio::time::Instant::now();
+    clock.flushed(&DeliveryRetryRuntimeReport {
+        next_retry_at_ms: Some(hub_core::time::unix_now_ms_saturating() + 20_000),
+        ..DeliveryRetryRuntimeReport::default()
+    });
+    let wait = clock.at - now;
+    assert!(
+        wait >= Duration::from_secs(19) && wait <= Duration::from_secs(21),
+        "the deferred delivery's retry is the next sweep: {wait:?}"
+    );
+
+    clock.swept(false);
+    clock.flushed(&DeliveryRetryRuntimeReport {
+        attempted: 1,
+        ..DeliveryRetryRuntimeReport::default()
+    });
+    assert_eq!(clock.at - tokio::time::Instant::now(), base);
+    clock.swept(false);
+    assert_eq!(
+        clock.at - tokio::time::Instant::now(),
+        base * 2,
+        "found work starts the idle doubling over"
+    );
+}

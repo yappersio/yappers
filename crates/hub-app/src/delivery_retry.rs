@@ -179,6 +179,9 @@ pub struct DeliveryRetryReport {
     /// Swarm spam run 3: the route had more due deliveries than this batch
     /// took, which the retry runtime takes next ([`DeliveryRetryBatch`]).
     pub more_due: bool,
+    /// The earliest retry time of a delivery this flush left pending, which the retry
+    /// runtime sleeps until instead of sweeping on a timer.
+    pub next_retry_at_ms: Option<u64>,
     pub(crate) exact_outcome: Option<ExactDeliveryRetryOutcome>,
 }
 
@@ -432,6 +435,12 @@ async fn hedge_step(hedge: Option<&mut MailboxHedge<'_>>) -> FanOutEvent {
 
 /// D1.3 of P-MULTI-DEVICE-DM: a delivered friend packet still needs a mailbox copy while some
 /// slot device of it gave no receipt.
+/// What a route sweep does after one delivery.
+enum DeliveryFlow {
+    Next,
+    Stop,
+}
+
 fn leaves_unanswered_devices(
     envelope: &hub_core::packet::PacketEnvelope,
     answered: &[(DeviceId, u32)],
@@ -1197,537 +1206,584 @@ impl<'app> DeliveryRetry<'app> {
         }
         for queued_delivery in due {
             let delivery_id = queued_delivery.envelope.delivery_id;
-            let lock = self
-                .app
-                .delivery_lock(delivery_id)
-                .ok_or(DeliveryRetryError::CoordinationUnavailable)?;
-            let guard = lock.lock().await;
-            let Some(mut delivery) = self.app.store().outbox().get(delivery_id)? else {
-                report.exact_outcome =
-                    exact_lane.map(|_| ExactDeliveryRetryOutcome::DeliveryChanged);
-                continue;
-            };
-            if delivery.state != OutboxState::Pending {
-                report.exact_outcome = exact_lane.map(|_| ExactDeliveryRetryOutcome::Resolved);
-                continue;
-            }
-            delivery = self
-                .app
-                .store()
-                .outbox()
-                .require_pending_delivery_for_route(local_account, peer_account, delivery_id)?;
-            if owned_removals_only
-                && !crate::queued_friend_control::is_owned_pending_removal(
-                    self.app,
-                    local_device,
-                    local_account,
-                    &delivery,
-                )
-                .map_err(|error| DeliveryRetryError::OwnedControlSource(Box::new(error)))?
-            {
-                Self::classify_unsupported_friend_packet_content(&mut report, exact_lane);
-                continue;
-            }
-            match self.validate_final_friend_packet_content(&delivery.envelope) {
-                Ok(()) => {}
-                Err(DeliveryRetryError::UnsupportedFriendPacketContent) => {
-                    Self::classify_unsupported_friend_packet_content(&mut report, exact_lane);
-                    continue;
-                }
-                Err(error) => return Err(error),
-            }
-            if !reset_backoff && delivery.next_retry_at_ms > now_ms {
-                report.exact_outcome = exact_lane.map(|lane| {
-                    ExactDeliveryRetryOutcome::BackoffWaiting(exact_backoff(
-                        lane,
-                        delivery.attempt_count,
-                        now_ms,
-                        delivery.next_retry_at_ms,
-                    ))
-                });
-                continue;
-            }
-            if self.expire_session_control_if_due(&delivery, now_ms)? {
-                report.exact_outcome = exact_lane.map(|_| ExactDeliveryRetryOutcome::Resolved);
-                continue;
-            }
-            let mut snapshot = DeliverySnapshot::new(&delivery);
-            drop(guard);
-
-            let mut direct_destination = destination.clone();
-            // This lane has no direct/private-protocol permit. Historical card material can
-            // only locate a broker while current root evidence supplies encryption authority.
-            if restricted_mailbox_only
-                && (delivery.envelope.kind != PacketKind::GENERIC || owned_removals_only)
-            {
-                Self::classify_unsupported_friend_packet_content(&mut report, exact_lane);
-                continue;
-            }
-            let mailbox_only = restricted_mailbox_only
-                || (delivery.envelope.kind == PacketKind::GENERIC
-                    && !owned_removals_only
-                    && matches!(
-                        self.app.store().peer_destinations().prepare_current(
-                            local_account,
-                            peer_account,
-                            None
-                        ),
-                        Err(hub_store::PeerDestinationStoreError::AuthorityMismatch)
-                    ));
-            if mailbox_only {
-                let target = mailbox.ok_or(DeliveryRetryError::MailboxRouteStale)?;
-                target.validate_current(self.app)?;
-                if !self.contact_is_accepted(local_account, peer_account)? {
+            // One delivery that fails never fails the route's sweep: it is deferred by its own
+            // backoff and the next one goes (an exact retry still reports its error).
+            let deferred_before = report.deferred;
+            let attempt = async {
+                let lock = self
+                    .app
+                    .delivery_lock(delivery_id)
+                    .ok_or(DeliveryRetryError::CoordinationUnavailable)?;
+                let guard = lock.lock().await;
+                let Some(mut delivery) = self.app.store().outbox().get(delivery_id)? else {
                     report.exact_outcome =
-                        exact_lane.map(|_| ExactDeliveryRetryOutcome::RelationshipClosed);
-                    continue;
-                }
-            }
-            let reseal_device = refresh
-                .filter(|_| refreshes_stale_recipient_manifest(delivery.envelope.kind))
-                .map(|context| Arc::clone(&context.local_device))
-                .or_else(|| {
-                    mailbox_only
-                        .then(|| Arc::clone(&mailbox.expect("mailbox-only was validated").sender))
-                });
-            // Test round 1, N3: a friend request or decision the recipient's
-            // current manifest no longer opens is re-encrypted as a generic
-            // packet is, so a recipient that added a device meanwhile still
-            // gets it.
-            if let Some(reseal_device) = reseal_device {
-                let current_manifest_id = if delivery.envelope.kind == PacketKind::GENERIC {
-                    recipient_devices::current_manifest(self.app, local_account, peer_account)?
-                        .manifest_id
-                } else {
-                    current_peer_manifest_id(self.app, peer_account)?
+                        exact_lane.map(|_| ExactDeliveryRetryOutcome::DeliveryChanged);
+                    return Ok(DeliveryFlow::Next);
                 };
-                if delivery.envelope.recipient_manifest_id != current_manifest_id {
-                    if !self
-                        .retire_mailbox_copy(endpoint, mailbox, &delivery, snapshot, now_ms)
-                        .await?
-                    {
-                        let guard = lock.lock().await;
-                        let refresh_exit = if let Some(current) = self.current_if_exact(snapshot)? {
-                            report.mailbox_failed = report.mailbox_failed.saturating_add(1);
-                            self.record_deferred(&current, now_ms)?;
-                            report.deferred = report.deferred.saturating_add(1);
-                            ManifestRefreshExit::Deferred
-                        } else {
-                            ManifestRefreshExit::DeliveryChanged
-                        };
-                        drop(guard);
-                        report.exact_outcome =
-                            exact_manifest_refresh_outcome(exact_lane, refresh_exit);
-                        continue;
-                    }
-                    let mut entropy = OsEntropy;
-                    match self
-                        .refresh_delivery_or_defer_missing_source(
-                            snapshot,
-                            Arc::clone(&reseal_device),
-                            &mut entropy,
-                            now_ms,
-                        )
-                        .await?
-                    {
-                        DeliveryRefreshOutcome::Ready(_) => {}
-                        DeliveryRefreshOutcome::Changed => {
-                            report.exact_outcome =
-                                exact_lane.map(|_| ExactDeliveryRetryOutcome::DeliveryChanged);
-                            continue;
-                        }
-                        DeliveryRefreshOutcome::MissingSourceDeferred => {
-                            report.deferred = report.deferred.saturating_add(1);
-                            report.exact_outcome = exact_manifest_refresh_outcome(
-                                exact_lane,
-                                ManifestRefreshExit::Deferred,
-                            );
-                            continue;
-                        }
-                    }
-                    let guard = lock.lock().await;
-                    let Some(current) = self.app.store().outbox().get(delivery_id)? else {
-                        report.exact_outcome =
-                            exact_lane.map(|_| ExactDeliveryRetryOutcome::DeliveryChanged);
-                        continue;
-                    };
-                    delivery = current;
-                    if delivery.state != OutboxState::Pending {
-                        report.exact_outcome =
-                            exact_lane.map(|_| ExactDeliveryRetryOutcome::Resolved);
-                        continue;
-                    }
-                    if self.expire_session_control_if_due(&delivery, now_ms)? {
-                        report.exact_outcome =
-                            exact_lane.map(|_| ExactDeliveryRetryOutcome::Resolved);
-                        continue;
-                    }
-                    snapshot = DeliverySnapshot::new(&delivery);
-                    if !mailbox_only && let Some(refresh) = refresh {
-                        direct_destination = refresh.current_peer_destination(
-                            local_account,
-                            peer_account,
-                            now_ms,
-                            Some(destination),
-                        )?;
-                    }
-                    drop(guard);
+                if delivery.state != OutboxState::Pending {
+                    report.exact_outcome = exact_lane.map(|_| ExactDeliveryRetryOutcome::Resolved);
+                    return Ok(DeliveryFlow::Next);
                 }
-            }
-
-            let mut envelope = delivery.envelope.clone();
-            if !matches!(
-                envelope.kind,
-                PacketKind::FRIEND_REQUEST | PacketKind::FRIEND_DECISION | PacketKind::GENERIC
-            ) {
-                report.unsupported = report.unsupported.saturating_add(1);
-                report.exact_outcome = exact_lane.map(|lane| {
-                    ExactDeliveryRetryOutcome::Failed(
-                        DirectSendFailure::Unsupported.diagnostic(lane),
-                    )
-                });
-                continue;
-            }
-            match self.validate_final_friend_packet_content(&envelope) {
-                Ok(()) => {}
-                Err(DeliveryRetryError::UnsupportedFriendPacketContent) => {
-                    Self::classify_unsupported_friend_packet_content(&mut report, exact_lane);
-                    continue;
-                }
-                Err(error) => return Err(error),
-            }
-            // A peer known unreachable is not dialed, so no direct outcome
-            // is recorded for this delivery.
-            let undialed_unreachable = skip_direct && !mailbox_only;
-            let (direct_candidates, live_link) = if mailbox_only || skip_direct {
-                (Vec::new(), false)
-            } else if let Some(refresh) = refresh {
-                refresh
-                    .current_peer_candidates(
-                        endpoint,
-                        local_account,
-                        peer_account,
-                        now_ms,
-                        &direct_destination,
-                    )
-                    .await?
-            } else {
-                let live_link =
-                    recipient_devices::has_live_link(endpoint, direct_destination.id).await;
-                (vec![direct_destination.clone()], live_link)
-            };
-
-            let hedge = self.mailbox_hedge(
-                endpoint,
-                mailbox,
-                &delivery,
-                now_ms,
-                &direct_candidates,
-                live_link,
-            );
-            let fan_out = self
-                .direct_fan_out(
-                    DirectFanOut {
-                        endpoint,
+                delivery = self
+                    .app
+                    .store()
+                    .outbox()
+                    .require_pending_delivery_for_route(local_account, peer_account, delivery_id)?;
+                if owned_removals_only
+                    && !crate::queued_friend_control::is_owned_pending_removal(
+                        self.app,
                         local_device,
-                        envelope: &envelope,
-                        snapshot,
-                        exact_lane,
-                        now_ms,
-                    },
-                    direct_candidates,
-                    hedge,
-                )
-                .await?;
-            let Some(fan_out) = Self::record_fan_out_exit(&mut report, exact_lane, fan_out) else {
-                continue;
-            };
-            if let Some(current) = fan_out.latest {
-                delivery = current;
-            }
-            let mut hedged = fan_out.hedged;
-            if fan_out.delivered {
-                self.record_direct_diagnostic(
-                    local_account,
-                    &envelope,
-                    now_ms,
-                    fan_out.diagnostic_outcome,
-                );
-                match hedged {
-                    Some(hedged) => count_mailbox_copy(&mut report, &hedged.copied),
-                    None => {
-                        self.copy_for_unanswered_devices(
-                            endpoint,
-                            mailbox,
-                            &delivery,
-                            &fan_out.answered,
+                        local_account,
+                        &delivery,
+                    )
+                    .map_err(|error| DeliveryRetryError::OwnedControlSource(Box::new(error)))?
+                {
+                    Self::classify_unsupported_friend_packet_content(&mut report, exact_lane);
+                    return Ok(DeliveryFlow::Next);
+                }
+                match self.validate_final_friend_packet_content(&delivery.envelope) {
+                    Ok(()) => {}
+                    Err(DeliveryRetryError::UnsupportedFriendPacketContent) => {
+                        Self::classify_unsupported_friend_packet_content(&mut report, exact_lane);
+                        return Ok(DeliveryFlow::Next);
+                    }
+                    Err(error) => return Err(error),
+                }
+                if !reset_backoff && delivery.next_retry_at_ms > now_ms {
+                    report.exact_outcome = exact_lane.map(|lane| {
+                        ExactDeliveryRetryOutcome::BackoffWaiting(exact_backoff(
+                            lane,
+                            delivery.attempt_count,
                             now_ms,
-                            &mut report,
-                        )
-                        .await;
+                            delivery.next_retry_at_ms,
+                        ))
+                    });
+                    return Ok(DeliveryFlow::Next);
+                }
+                if self.expire_session_control_if_due(&delivery, now_ms)? {
+                    report.exact_outcome = exact_lane.map(|_| ExactDeliveryRetryOutcome::Resolved);
+                    return Ok(DeliveryFlow::Next);
+                }
+                let mut snapshot = DeliverySnapshot::new(&delivery);
+                drop(guard);
+
+                let mut direct_destination = destination.clone();
+                // This lane has no direct/private-protocol permit. Historical card material can
+                // only locate a broker while current root evidence supplies encryption authority.
+                if restricted_mailbox_only
+                    && (delivery.envelope.kind != PacketKind::GENERIC || owned_removals_only)
+                {
+                    Self::classify_unsupported_friend_packet_content(&mut report, exact_lane);
+                    return Ok(DeliveryFlow::Next);
+                }
+                let mailbox_only = restricted_mailbox_only
+                    || (delivery.envelope.kind == PacketKind::GENERIC
+                        && !owned_removals_only
+                        && matches!(
+                            self.app.store().peer_destinations().prepare_current(
+                                local_account,
+                                peer_account,
+                                None
+                            ),
+                            Err(hub_store::PeerDestinationStoreError::AuthorityMismatch)
+                        ));
+                if mailbox_only {
+                    let target = mailbox.ok_or(DeliveryRetryError::MailboxRouteStale)?;
+                    target.validate_current(self.app)?;
+                    if !self.contact_is_accepted(local_account, peer_account)? {
+                        report.exact_outcome =
+                            exact_lane.map(|_| ExactDeliveryRetryOutcome::RelationshipClosed);
+                        return Ok(DeliveryFlow::Next);
                     }
                 }
-                continue;
-            }
-            let mut diagnostic_outcome = fan_out.diagnostic_outcome;
-            let mut exact_failure = fan_out.exact_failure;
-            if !fan_out.attempted && !mailbox_only {
-                replace_exact_attempt_failure(&mut exact_failure, exact_lane, None, Some(50));
-            }
-            if fan_out.attempted && !fan_out.reached {
-                report.direct_unreachable = report.direct_unreachable.saturating_add(1);
-                skip_direct = true;
-            }
-            #[cfg(test)]
-            if let Some(hook) = &self.after_direct_hook {
-                hook(delivery_id);
-            }
-
-            // Asking the responder for its manifest needs an accepted contact
-            // on both sides, which a friend request or decision in flight
-            // lacks, so control packets refresh only above, from a manifest
-            // this device learned otherwise.
-            // A peer no dial reached answers no manifest refresh either.
-            if !mailbox_only
-                && !skip_direct
-                && let Some(refresh) = refresh.filter(|_| envelope.kind == PacketKind::GENERIC)
-            {
-                let before = current_peer_manifest_id(self.app, peer_account)?;
-                if before == envelope.recipient_manifest_id {
-                    let mut entropy = OsEntropy;
-                    let refresh_attempt = self
-                        .run_packet_network_attempt(
-                            &envelope,
-                            refresh
-                                .app
-                                .manifest_refresh()
-                                .refresh_accepted_contact_any_device(
-                                    endpoint,
-                                    local_account,
-                                    refresh.local_device.as_ref(),
-                                    peer_account,
-                                    None,
-                                    &mut entropy,
-                                ),
-                        )
-                        .await;
-                    let Some(refreshed) = Self::finish_network_attempt(refresh_attempt)? else {
-                        report.exact_outcome = exact_manifest_refresh_outcome(
-                            exact_lane,
-                            ManifestRefreshExit::RelationshipClosed,
-                        );
-                        continue;
+                let reseal_device = refresh
+                    .filter(|_| refreshes_stale_recipient_manifest(delivery.envelope.kind))
+                    .map(|context| Arc::clone(&context.local_device))
+                    .or_else(|| {
+                        mailbox_only.then(|| {
+                            Arc::clone(&mailbox.expect("mailbox-only was validated").sender)
+                        })
+                    });
+                // Test round 1, N3: a friend request or decision the recipient's
+                // current manifest no longer opens is re-encrypted as a generic
+                // packet is, so a recipient that added a device meanwhile still
+                // gets it.
+                if let Some(reseal_device) = reseal_device {
+                    let current_manifest_id = if delivery.envelope.kind == PacketKind::GENERIC {
+                        recipient_devices::current_manifest(self.app, local_account, peer_account)?
+                            .manifest_id
+                    } else {
+                        current_peer_manifest_id(self.app, peer_account)?
                     };
-                    let guard = lock.lock().await;
-                    let Some(current) = self.current_if_exact(snapshot)? else {
-                        report.exact_outcome = exact_manifest_refresh_outcome(
-                            exact_lane,
-                            ManifestRefreshExit::DeliveryChanged,
-                        );
-                        continue;
-                    };
-                    delivery = current;
-                    drop(guard);
-                    if refreshed.is_ok()
-                        && current_peer_manifest_id(self.app, peer_account)?
-                            != envelope.recipient_manifest_id
-                    {
-                        if self
+                    if delivery.envelope.recipient_manifest_id != current_manifest_id {
+                        if !self
                             .retire_mailbox_copy(endpoint, mailbox, &delivery, snapshot, now_ms)
                             .await?
                         {
-                            delivery = match self
-                                .refresh_delivery_or_defer_missing_source(
-                                    snapshot,
-                                    Arc::clone(&refresh.local_device),
-                                    &mut entropy,
-                                    now_ms,
-                                )
-                                .await?
-                            {
-                                DeliveryRefreshOutcome::Ready(delivery) => *delivery,
-                                DeliveryRefreshOutcome::Changed => {
-                                    report.exact_outcome = exact_manifest_refresh_outcome(
-                                        exact_lane,
-                                        ManifestRefreshExit::DeliveryChanged,
-                                    );
-                                    continue;
-                                }
-                                DeliveryRefreshOutcome::MissingSourceDeferred => {
+                            let guard = lock.lock().await;
+                            let refresh_exit =
+                                if let Some(current) = self.current_if_exact(snapshot)? {
+                                    report.mailbox_failed = report.mailbox_failed.saturating_add(1);
+                                    self.record_deferred(&current, now_ms)?;
                                     report.deferred = report.deferred.saturating_add(1);
-                                    report.exact_outcome = exact_manifest_refresh_outcome(
-                                        exact_lane,
-                                        ManifestRefreshExit::Deferred,
-                                    );
-                                    continue;
-                                }
-                            };
-                            if delivery.state != OutboxState::Pending {
+                                    ManifestRefreshExit::Deferred
+                                } else {
+                                    ManifestRefreshExit::DeliveryChanged
+                                };
+                            drop(guard);
+                            report.exact_outcome =
+                                exact_manifest_refresh_outcome(exact_lane, refresh_exit);
+                            return Ok(DeliveryFlow::Next);
+                        }
+                        let mut entropy = OsEntropy;
+                        match self
+                            .refresh_delivery_or_defer_missing_source(
+                                snapshot,
+                                Arc::clone(&reseal_device),
+                                &mut entropy,
+                                now_ms,
+                            )
+                            .await?
+                        {
+                            DeliveryRefreshOutcome::Ready(_) => {}
+                            DeliveryRefreshOutcome::Changed => {
+                                report.exact_outcome =
+                                    exact_lane.map(|_| ExactDeliveryRetryOutcome::DeliveryChanged);
+                                return Ok(DeliveryFlow::Next);
+                            }
+                            DeliveryRefreshOutcome::MissingSourceDeferred => {
+                                report.deferred = report.deferred.saturating_add(1);
                                 report.exact_outcome = exact_manifest_refresh_outcome(
                                     exact_lane,
-                                    ManifestRefreshExit::Resolved,
+                                    ManifestRefreshExit::Deferred,
                                 );
-                                continue;
+                                return Ok(DeliveryFlow::Next);
                             }
-                            snapshot = DeliverySnapshot::new(&delivery);
-                            envelope = delivery.envelope.clone();
-                            match self.validate_final_friend_packet_content(&envelope) {
-                                Ok(()) => {}
-                                Err(DeliveryRetryError::UnsupportedFriendPacketContent) => {
-                                    Self::classify_unsupported_friend_packet_content(
-                                        &mut report,
-                                        exact_lane,
-                                    );
-                                    continue;
-                                }
-                                Err(error) => return Err(error),
-                            }
-                            let (candidates, live_link) = refresh
-                                .current_peer_candidates(
-                                    endpoint,
-                                    local_account,
-                                    peer_account,
-                                    now_ms,
-                                    destination,
-                                )
-                                .await?;
-                            let hedge = self.mailbox_hedge(
+                        }
+                        let guard = lock.lock().await;
+                        let Some(current) = self.app.store().outbox().get(delivery_id)? else {
+                            report.exact_outcome =
+                                exact_lane.map(|_| ExactDeliveryRetryOutcome::DeliveryChanged);
+                            return Ok(DeliveryFlow::Next);
+                        };
+                        delivery = current;
+                        if delivery.state != OutboxState::Pending {
+                            report.exact_outcome =
+                                exact_lane.map(|_| ExactDeliveryRetryOutcome::Resolved);
+                            return Ok(DeliveryFlow::Next);
+                        }
+                        if self.expire_session_control_if_due(&delivery, now_ms)? {
+                            report.exact_outcome =
+                                exact_lane.map(|_| ExactDeliveryRetryOutcome::Resolved);
+                            return Ok(DeliveryFlow::Next);
+                        }
+                        snapshot = DeliverySnapshot::new(&delivery);
+                        if !mailbox_only && let Some(refresh) = refresh {
+                            direct_destination = refresh.current_peer_destination(
+                                local_account,
+                                peer_account,
+                                now_ms,
+                                Some(destination),
+                            )?;
+                        }
+                        drop(guard);
+                    }
+                }
+
+                let mut envelope = delivery.envelope.clone();
+                if !matches!(
+                    envelope.kind,
+                    PacketKind::FRIEND_REQUEST | PacketKind::FRIEND_DECISION | PacketKind::GENERIC
+                ) {
+                    report.unsupported = report.unsupported.saturating_add(1);
+                    report.exact_outcome = exact_lane.map(|lane| {
+                        ExactDeliveryRetryOutcome::Failed(
+                            DirectSendFailure::Unsupported.diagnostic(lane),
+                        )
+                    });
+                    return Ok(DeliveryFlow::Next);
+                }
+                match self.validate_final_friend_packet_content(&envelope) {
+                    Ok(()) => {}
+                    Err(DeliveryRetryError::UnsupportedFriendPacketContent) => {
+                        Self::classify_unsupported_friend_packet_content(&mut report, exact_lane);
+                        return Ok(DeliveryFlow::Next);
+                    }
+                    Err(error) => return Err(error),
+                }
+                // A peer known unreachable is not dialed, so no direct outcome
+                // is recorded for this delivery.
+                let undialed_unreachable = skip_direct && !mailbox_only;
+                let (direct_candidates, live_link) = if mailbox_only || skip_direct {
+                    (Vec::new(), false)
+                } else if let Some(refresh) = refresh {
+                    refresh
+                        .current_peer_candidates(
+                            endpoint,
+                            local_account,
+                            peer_account,
+                            now_ms,
+                            &direct_destination,
+                        )
+                        .await?
+                } else {
+                    let live_link =
+                        recipient_devices::has_live_link(endpoint, direct_destination.id).await;
+                    (vec![direct_destination.clone()], live_link)
+                };
+
+                let hedge = self.mailbox_hedge(
+                    endpoint,
+                    mailbox,
+                    &delivery,
+                    now_ms,
+                    &direct_candidates,
+                    live_link,
+                );
+                let fan_out = self
+                    .direct_fan_out(
+                        DirectFanOut {
+                            endpoint,
+                            local_device,
+                            envelope: &envelope,
+                            snapshot,
+                            exact_lane,
+                            now_ms,
+                        },
+                        direct_candidates,
+                        hedge,
+                    )
+                    .await?;
+                let Some(fan_out) = Self::record_fan_out_exit(&mut report, exact_lane, fan_out)
+                else {
+                    return Ok(DeliveryFlow::Next);
+                };
+                if let Some(current) = fan_out.latest {
+                    delivery = current;
+                }
+                let mut hedged = fan_out.hedged;
+                if fan_out.delivered {
+                    self.record_direct_diagnostic(
+                        local_account,
+                        &envelope,
+                        now_ms,
+                        fan_out.diagnostic_outcome,
+                    );
+                    match hedged {
+                        Some(hedged) => count_mailbox_copy(&mut report, &hedged.copied),
+                        None => {
+                            self.copy_for_unanswered_devices(
                                 endpoint,
                                 mailbox,
                                 &delivery,
+                                &fan_out.answered,
                                 now_ms,
-                                &candidates,
-                                live_link,
-                            );
-                            let fan_out = self
-                                .direct_fan_out(
-                                    DirectFanOut {
+                                &mut report,
+                            )
+                            .await;
+                        }
+                    }
+                    return Ok(DeliveryFlow::Next);
+                }
+                let mut diagnostic_outcome = fan_out.diagnostic_outcome;
+                let mut exact_failure = fan_out.exact_failure;
+                if !fan_out.attempted && !mailbox_only {
+                    replace_exact_attempt_failure(&mut exact_failure, exact_lane, None, Some(50));
+                }
+                if fan_out.attempted && !fan_out.reached {
+                    report.direct_unreachable = report.direct_unreachable.saturating_add(1);
+                    skip_direct = true;
+                }
+                #[cfg(test)]
+                if let Some(hook) = &self.after_direct_hook {
+                    hook(delivery_id);
+                }
+
+                // Asking the responder for its manifest needs an accepted contact
+                // on both sides, which a friend request or decision in flight
+                // lacks, so control packets refresh only above, from a manifest
+                // this device learned otherwise.
+                // A peer no dial reached answers no manifest refresh either.
+                if !mailbox_only
+                    && !skip_direct
+                    && let Some(refresh) = refresh.filter(|_| envelope.kind == PacketKind::GENERIC)
+                {
+                    let before = current_peer_manifest_id(self.app, peer_account)?;
+                    if before == envelope.recipient_manifest_id {
+                        let mut entropy = OsEntropy;
+                        let refresh_attempt = self
+                            .run_packet_network_attempt(
+                                &envelope,
+                                refresh
+                                    .app
+                                    .manifest_refresh()
+                                    .refresh_accepted_contact_any_device(
                                         endpoint,
-                                        local_device,
-                                        envelope: &envelope,
+                                        local_account,
+                                        refresh.local_device.as_ref(),
+                                        peer_account,
+                                        None,
+                                        &mut entropy,
+                                    ),
+                            )
+                            .await;
+                        let Some(refreshed) = Self::finish_network_attempt(refresh_attempt)? else {
+                            report.exact_outcome = exact_manifest_refresh_outcome(
+                                exact_lane,
+                                ManifestRefreshExit::RelationshipClosed,
+                            );
+                            return Ok(DeliveryFlow::Next);
+                        };
+                        let guard = lock.lock().await;
+                        let Some(current) = self.current_if_exact(snapshot)? else {
+                            report.exact_outcome = exact_manifest_refresh_outcome(
+                                exact_lane,
+                                ManifestRefreshExit::DeliveryChanged,
+                            );
+                            return Ok(DeliveryFlow::Next);
+                        };
+                        delivery = current;
+                        drop(guard);
+                        if refreshed.is_ok()
+                            && current_peer_manifest_id(self.app, peer_account)?
+                                != envelope.recipient_manifest_id
+                        {
+                            if self
+                                .retire_mailbox_copy(endpoint, mailbox, &delivery, snapshot, now_ms)
+                                .await?
+                            {
+                                delivery = match self
+                                    .refresh_delivery_or_defer_missing_source(
                                         snapshot,
-                                        exact_lane,
+                                        Arc::clone(&refresh.local_device),
+                                        &mut entropy,
                                         now_ms,
-                                    },
-                                    candidates,
-                                    hedge,
-                                )
-                                .await?;
-                            let Some(fan_out) =
-                                Self::record_fan_out_exit(&mut report, exact_lane, fan_out)
-                            else {
-                                continue;
-                            };
-                            if let Some(current) = fan_out.latest {
-                                delivery = current;
-                            }
-                            // The first attempt's copy served the retired revision.
-                            hedged = fan_out.hedged;
-                            if fan_out.delivered {
-                                self.record_direct_diagnostic(
-                                    local_account,
-                                    &envelope,
-                                    now_ms,
-                                    fan_out.diagnostic_outcome,
-                                );
-                                match hedged {
-                                    Some(hedged) => {
-                                        count_mailbox_copy(&mut report, &hedged.copied);
+                                    )
+                                    .await?
+                                {
+                                    DeliveryRefreshOutcome::Ready(delivery) => *delivery,
+                                    DeliveryRefreshOutcome::Changed => {
+                                        report.exact_outcome = exact_manifest_refresh_outcome(
+                                            exact_lane,
+                                            ManifestRefreshExit::DeliveryChanged,
+                                        );
+                                        return Ok(DeliveryFlow::Next);
                                     }
-                                    None => {
-                                        self.copy_for_unanswered_devices(
-                                            endpoint,
-                                            mailbox,
-                                            &delivery,
-                                            &fan_out.answered,
-                                            now_ms,
-                                            &mut report,
-                                        )
-                                        .await;
+                                    DeliveryRefreshOutcome::MissingSourceDeferred => {
+                                        report.deferred = report.deferred.saturating_add(1);
+                                        report.exact_outcome = exact_manifest_refresh_outcome(
+                                            exact_lane,
+                                            ManifestRefreshExit::Deferred,
+                                        );
+                                        return Ok(DeliveryFlow::Next);
                                     }
+                                };
+                                if delivery.state != OutboxState::Pending {
+                                    report.exact_outcome = exact_manifest_refresh_outcome(
+                                        exact_lane,
+                                        ManifestRefreshExit::Resolved,
+                                    );
+                                    return Ok(DeliveryFlow::Next);
                                 }
-                                continue;
+                                snapshot = DeliverySnapshot::new(&delivery);
+                                envelope = delivery.envelope.clone();
+                                match self.validate_final_friend_packet_content(&envelope) {
+                                    Ok(()) => {}
+                                    Err(DeliveryRetryError::UnsupportedFriendPacketContent) => {
+                                        Self::classify_unsupported_friend_packet_content(
+                                            &mut report,
+                                            exact_lane,
+                                        );
+                                        return Ok(DeliveryFlow::Next);
+                                    }
+                                    Err(error) => return Err(error),
+                                }
+                                let (candidates, live_link) = refresh
+                                    .current_peer_candidates(
+                                        endpoint,
+                                        local_account,
+                                        peer_account,
+                                        now_ms,
+                                        destination,
+                                    )
+                                    .await?;
+                                let hedge = self.mailbox_hedge(
+                                    endpoint,
+                                    mailbox,
+                                    &delivery,
+                                    now_ms,
+                                    &candidates,
+                                    live_link,
+                                );
+                                let fan_out = self
+                                    .direct_fan_out(
+                                        DirectFanOut {
+                                            endpoint,
+                                            local_device,
+                                            envelope: &envelope,
+                                            snapshot,
+                                            exact_lane,
+                                            now_ms,
+                                        },
+                                        candidates,
+                                        hedge,
+                                    )
+                                    .await?;
+                                let Some(fan_out) =
+                                    Self::record_fan_out_exit(&mut report, exact_lane, fan_out)
+                                else {
+                                    return Ok(DeliveryFlow::Next);
+                                };
+                                if let Some(current) = fan_out.latest {
+                                    delivery = current;
+                                }
+                                // The first attempt's copy served the retired revision.
+                                hedged = fan_out.hedged;
+                                if fan_out.delivered {
+                                    self.record_direct_diagnostic(
+                                        local_account,
+                                        &envelope,
+                                        now_ms,
+                                        fan_out.diagnostic_outcome,
+                                    );
+                                    match hedged {
+                                        Some(hedged) => {
+                                            count_mailbox_copy(&mut report, &hedged.copied);
+                                        }
+                                        None => {
+                                            self.copy_for_unanswered_devices(
+                                                endpoint,
+                                                mailbox,
+                                                &delivery,
+                                                &fan_out.answered,
+                                                now_ms,
+                                                &mut report,
+                                            )
+                                            .await;
+                                        }
+                                    }
+                                    return Ok(DeliveryFlow::Next);
+                                }
+                                if fan_out.attempted {
+                                    diagnostic_outcome = fan_out.diagnostic_outcome;
+                                    exact_failure = fan_out.exact_failure;
+                                }
+                            } else {
+                                report.mailbox_failed = report.mailbox_failed.saturating_add(1);
                             }
-                            if fan_out.attempted {
-                                diagnostic_outcome = fan_out.diagnostic_outcome;
-                                exact_failure = fan_out.exact_failure;
-                            }
-                        } else {
-                            report.mailbox_failed = report.mailbox_failed.saturating_add(1);
                         }
                     }
                 }
-            }
-            match self.validate_final_friend_packet_content(&envelope) {
-                Ok(()) => {}
-                Err(DeliveryRetryError::UnsupportedFriendPacketContent) => {
-                    Self::classify_unsupported_friend_packet_content(&mut report, exact_lane);
-                    continue;
-                }
-                Err(error) => return Err(error),
-            }
-            // A copy the attempt already started alongside its dials is this attempt's one.
-            let (copied, recorded) = match hedged.take() {
-                Some(HedgedCopy { copied, recorded }) => (copied, recorded),
-                None => (
-                    run_bounded_mailbox_work(
-                        self.maintain_mailbox_after_direct(endpoint, mailbox, &delivery, now_ms),
-                    )
-                    .await,
-                    false,
-                ),
-            };
-            let mailbox_result = match copied {
-                Ok(result) => result,
-                Err(()) => Ok(MailboxMaintenance::Failed),
-            };
-            let mailbox_result = match mailbox_result {
-                Err(DeliveryRetryError::RelationshipClosed(_)) => {
-                    report.exact_outcome = exact_failure.map_or_else(
-                        || exact_lane.map(|_| ExactDeliveryRetryOutcome::RelationshipClosed),
-                        |failure| Some(ExactDeliveryRetryOutcome::Failed(failure)),
-                    );
-                    continue;
-                }
-                result => result,
-            };
-            let guard = lock.lock().await;
-            let Some(current) = self.current_if_exact(snapshot)? else {
-                report.exact_outcome =
-                    exact_lane.map(|_| ExactDeliveryRetryOutcome::DeliveryChanged);
-                continue;
-            };
-            let mailbox_refused = matches!(mailbox_result, Ok(MailboxMaintenance::Failed) | Err(_));
-            match mailbox_result {
-                Ok(MailboxMaintenance::NotDue) => {}
-                Ok(MailboxMaintenance::Acknowledged(copy)) => {
-                    if !recorded {
-                        self.app
-                            .deliveries()
-                            .record_mailbox_acknowledgement(delivery_id, copy)?;
+                match self.validate_final_friend_packet_content(&envelope) {
+                    Ok(()) => {}
+                    Err(DeliveryRetryError::UnsupportedFriendPacketContent) => {
+                        Self::classify_unsupported_friend_packet_content(&mut report, exact_lane);
+                        return Ok(DeliveryFlow::Next);
                     }
-                    report.mailbox_acknowledged = report.mailbox_acknowledged.saturating_add(1);
+                    Err(error) => return Err(error),
                 }
-                Ok(MailboxMaintenance::Failed) => {
-                    report.mailbox_failed = report.mailbox_failed.saturating_add(1);
+                // A copy the attempt already started alongside its dials is this attempt's one.
+                let (copied, recorded) =
+                    match hedged.take() {
+                        Some(HedgedCopy { copied, recorded }) => (copied, recorded),
+                        None => (
+                            run_bounded_mailbox_work(self.maintain_mailbox_after_direct(
+                                endpoint, mailbox, &delivery, now_ms,
+                            ))
+                            .await,
+                            false,
+                        ),
+                    };
+                let mailbox_result = match copied {
+                    Ok(result) => result,
+                    Err(()) => Ok(MailboxMaintenance::Failed),
+                };
+                let mailbox_result = match mailbox_result {
+                    Err(DeliveryRetryError::RelationshipClosed(_)) => {
+                        report.exact_outcome = exact_failure.map_or_else(
+                            || exact_lane.map(|_| ExactDeliveryRetryOutcome::RelationshipClosed),
+                            |failure| Some(ExactDeliveryRetryOutcome::Failed(failure)),
+                        );
+                        return Ok(DeliveryFlow::Next);
+                    }
+                    result => result,
+                };
+                let guard = lock.lock().await;
+                let Some(current) = self.current_if_exact(snapshot)? else {
+                    report.exact_outcome =
+                        exact_lane.map(|_| ExactDeliveryRetryOutcome::DeliveryChanged);
+                    return Ok(DeliveryFlow::Next);
+                };
+                let mailbox_refused =
+                    matches!(mailbox_result, Ok(MailboxMaintenance::Failed) | Err(_));
+                match mailbox_result {
+                    Ok(MailboxMaintenance::NotDue) => {}
+                    Ok(MailboxMaintenance::Acknowledged(copy)) => {
+                        if !recorded {
+                            self.app
+                                .deliveries()
+                                .record_mailbox_acknowledgement(delivery_id, copy)?;
+                        }
+                        report.mailbox_acknowledged = report.mailbox_acknowledged.saturating_add(1);
+                    }
+                    Ok(MailboxMaintenance::Failed) => {
+                        report.mailbox_failed = report.mailbox_failed.saturating_add(1);
+                    }
+                    Err(DeliveryRetryError::Outbox(error)) => return Err(error.into()),
+                    Err(_) => report.mailbox_failed = report.mailbox_failed.saturating_add(1),
                 }
-                Err(DeliveryRetryError::Outbox(error)) => return Err(error.into()),
-                Err(_) => report.mailbox_failed = report.mailbox_failed.saturating_add(1),
+                self.record_deferred(&current, now_ms)?;
+                report.deferred = report.deferred.saturating_add(1);
+                if !undialed_unreachable {
+                    self.record_direct_diagnostic(
+                        local_account,
+                        &envelope,
+                        now_ms,
+                        diagnostic_outcome,
+                    );
+                }
+                report.exact_outcome = exact_failure.map_or_else(
+                    || exact_lane.map(|_| ExactDeliveryRetryOutcome::Attempted),
+                    |failure| Some(ExactDeliveryRetryOutcome::Failed(failure)),
+                );
+                drop(guard);
+                if skip_direct && mailbox_refused {
+                    // The mailbox turned one down -- a rate limit, a full inbox,
+                    // no route: the rest wait for their own retries.
+                    return Ok(DeliveryFlow::Stop);
+                }
+                Ok::<_, DeliveryRetryError>(DeliveryFlow::Next)
             }
-            self.record_deferred(&current, now_ms)?;
-            report.deferred = report.deferred.saturating_add(1);
-            if !undialed_unreachable {
-                self.record_direct_diagnostic(local_account, &envelope, now_ms, diagnostic_outcome);
+            .await;
+            // A delivery this attempt deferred tells the runtime when its retry is due.
+            if attempt.is_ok() && report.deferred > deferred_before {
+                self.note_next_retry(&mut report, delivery_id)?;
             }
-            report.exact_outcome = exact_failure.map_or_else(
-                || exact_lane.map(|_| ExactDeliveryRetryOutcome::Attempted),
-                |failure| Some(ExactDeliveryRetryOutcome::Failed(failure)),
-            );
-            drop(guard);
-            if skip_direct && mailbox_refused {
-                // The mailbox turned one down -- a rate limit, a full inbox,
-                // no route: the rest wait for their own retries.
-                break;
+            match attempt {
+                Ok(DeliveryFlow::Next) => {}
+                Ok(DeliveryFlow::Stop) => break,
+                Err(error)
+                    if exact_lane.is_some()
+                        || matches!(
+                            error,
+                            DeliveryRetryError::Outbox(_)
+                                | DeliveryRetryError::CoordinationUnavailable
+                        ) =>
+                {
+                    return Err(error);
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        delivery = ?delivery_id,
+                        peer = ?peer_account,
+                        ?error,
+                        "delivery retry: one delivery failed; the route goes on"
+                    );
+                    if self.defer_failed_delivery(delivery_id, now_ms).await? {
+                        report.deferred = report.deferred.saturating_add(1);
+                        self.note_next_retry(&mut report, delivery_id)?;
+                    }
+                }
             }
         }
         debug_assert!(exact_lane.is_none() || report.exact_outcome.is_some());
@@ -2438,6 +2494,46 @@ impl<'app> DeliveryRetry<'app> {
         };
         self.maintain_mailbox_copy(endpoint, &current_mailbox, delivery, now_ms)
             .await
+    }
+
+    fn note_next_retry(
+        &self,
+        report: &mut DeliveryRetryReport,
+        delivery_id: DeliveryId,
+    ) -> Result<(), DeliveryRetryError> {
+        if let Some(current) = self.app.store().outbox().get(delivery_id)?
+            && current.state == OutboxState::Pending
+        {
+            report.next_retry_at_ms = Some(
+                report
+                    .next_retry_at_ms
+                    .map_or(current.next_retry_at_ms, |at| {
+                        at.min(current.next_retry_at_ms)
+                    }),
+            );
+        }
+        Ok(())
+    }
+
+    /// Defers a delivery whose attempt failed, under its lock, if it is still pending; says
+    /// whether it did.
+    async fn defer_failed_delivery(
+        &self,
+        delivery_id: DeliveryId,
+        now_ms: u64,
+    ) -> Result<bool, DeliveryRetryError> {
+        let lock = self
+            .app
+            .delivery_lock(delivery_id)
+            .ok_or(DeliveryRetryError::CoordinationUnavailable)?;
+        let _guard = lock.lock().await;
+        match self.app.store().outbox().get(delivery_id)? {
+            Some(current) if current.state == OutboxState::Pending => {
+                self.record_deferred(&current, now_ms)?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
     }
 
     fn record_deferred(

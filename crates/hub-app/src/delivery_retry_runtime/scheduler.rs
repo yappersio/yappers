@@ -16,7 +16,7 @@ use crate::HubApp;
 use super::{
     DeliveryRetryRoute, DeliveryRetryRuntimeConfig, DeliveryRetryRuntimeError,
     DeliveryRetryRuntimeReport, DeliveryRetryRuntimeSnapshot, DeliveryRetryTrigger,
-    DeliveryRetryWake, MAX_DELIVERY_RETRY_ROUTES, RuntimeCommand,
+    MAX_DELIVERY_RETRY_ROUTES, RuntimeCommand, WakeInbox,
 };
 
 use super::mailbox_recovery::MailboxRecoveryAttachment;
@@ -201,7 +201,7 @@ pub(super) fn spawn_runtime(
     endpoint: IrohEndpoint,
     initial_routes: Vec<DeliveryRetryRoute>,
     config: DeliveryRetryRuntimeConfig,
-    wake_rx: broadcast::Receiver<DeliveryRetryWake>,
+    wakes: Arc<WakeInbox>,
     command_rx: mpsc::Receiver<RuntimeCommand>,
     snapshots: watch::Sender<Option<DeliveryRetryRuntimeSnapshot>>,
     startup_reply: oneshot::Sender<Result<DeliveryRetryRuntimeReport, DeliveryRetryRuntimeError>>,
@@ -213,7 +213,7 @@ pub(super) fn spawn_runtime(
         RuntimeInputs {
             routes,
             config,
-            wake_rx,
+            wakes,
             command_rx,
             snapshots,
             startup_reply,
@@ -233,6 +233,54 @@ fn initial_route_map(
         }
     }
     Ok(indexed)
+}
+
+/// The longest an idle runtime waits between two due sweeps.
+const IDLE_SWEEP_CAP: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// When the next due sweep runs (code review P1 #9): at the earliest retry time a flush
+/// left pending, else after an idle wait that starts at the configured interval and doubles
+/// with each sweep that found nothing, up to [`IDLE_SWEEP_CAP`]. Work found starts it over.
+/// New work and reachable peers come by wakes, never by this sweep.
+struct SweepClock {
+    base: std::time::Duration,
+    idle: std::time::Duration,
+    at: tokio::time::Instant,
+}
+
+impl SweepClock {
+    fn new(base: std::time::Duration) -> Self {
+        Self {
+            base,
+            idle: base,
+            at: tokio::time::Instant::now() + base,
+        }
+    }
+
+    fn swept(&mut self, found_work: bool) {
+        self.idle = if found_work {
+            self.base
+        } else {
+            self.idle
+                .saturating_mul(2)
+                .min(IDLE_SWEEP_CAP.max(self.base))
+        };
+        self.at = tokio::time::Instant::now() + self.idle;
+    }
+
+    fn flushed(&mut self, report: &DeliveryRetryRuntimeReport) {
+        let now = tokio::time::Instant::now();
+        if report.attempted > 0 || report.deferred > 0 || report.more_due {
+            self.idle = self.base;
+            self.at = self.at.min(now + self.base);
+        }
+        if let Some(retry_at_ms) = report.next_retry_at_ms {
+            let wait = retry_at_ms.saturating_sub(unix_now_ms_saturating());
+            self.at = self
+                .at
+                .min(now + std::time::Duration::from_millis(wait).max(self.base));
+        }
+    }
 }
 
 /// Swarm spam run 3: a peer no dial reached lately, and when it is dialed
@@ -387,7 +435,7 @@ struct ExplicitRetryRequest {
 struct RuntimeInputs {
     routes: BTreeMap<(AccountId, AccountId), DeliveryRetryRoute>,
     config: DeliveryRetryRuntimeConfig,
-    wake_rx: broadcast::Receiver<DeliveryRetryWake>,
+    wakes: Arc<WakeInbox>,
     command_rx: mpsc::Receiver<RuntimeCommand>,
     snapshots: watch::Sender<Option<DeliveryRetryRuntimeSnapshot>>,
     startup_reply: oneshot::Sender<Result<DeliveryRetryRuntimeReport, DeliveryRetryRuntimeError>>,
@@ -397,7 +445,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
     let RuntimeInputs {
         mut routes,
         config,
-        mut wake_rx,
+        wakes,
         mut command_rx,
         snapshots,
         startup_reply,
@@ -425,11 +473,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
     };
     let mut explicit_retries = BTreeMap::<(RetryRouteKey, DeliveryId), ExplicitRetryRequest>::new();
     let mut observed_addr = endpoint.addr();
-    let mut interval = tokio::time::interval_at(
-        tokio::time::Instant::now() + config.interval,
-        config.interval,
-    );
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut sweeps = SweepClock::new(config.interval);
     owners.queue(startup_keys, DeliveryRetryTrigger::Startup);
     spawn_available_peer_owners(
         &mut flushes,
@@ -462,6 +506,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                             .is_none_or(|existing| !existing.same_route_as(&route));
                         if routes.insert(key, *route).is_none() {
                             selector.add(key);
+                            wakes.set_route(key, true);
                         }
                         if changed {
                             peer_backoff.remove(&key);
@@ -475,6 +520,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                     let mut reply = Some(reply);
                     let mut deferred_reply = None;
                     if removed {
+                        wakes.set_route(key, false);
                         selector.remove(key);
                         owners.remove(&key);
                         peer_backoff.remove(&key);
@@ -591,35 +637,29 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                     Err(broadcast::error::RecvError::Closed) => mailbox_recovery=None,
                 }
             }
-            wake = wake_rx.recv() => match wake {
-                Ok(wake) => {
-                    let key = (wake.local_account, wake.peer_account);
-                    if routes.contains_key(&key) {
-                        if wake.peer_seen {
-                            peer_backoff.remove(&key);
-                            owners.queue([key], DeliveryRetryTrigger::RecoveryCoalesced);
-                        } else {
-                            owners.queue([key], DeliveryRetryTrigger::NewWork);
-                        }
+            () = wakes.notified() => {
+                for (key, peer_seen) in wakes.take() {
+                    if !routes.contains_key(&key) {
+                        continue;
                     }
-                    spawn_available_peer_owners(
-                        &mut flushes,
-                        &mut owners,
-                        &app,
-                        &endpoint,
-                        &routes,
-                        &explicit_retries,
-                        &mut active_cancellations,
-        &peer_backoff,
-                        config,
-                    );
+                    if peer_seen {
+                        peer_backoff.remove(&key);
+                        owners.queue([key], DeliveryRetryTrigger::RecoveryCoalesced);
+                    } else {
+                        owners.queue([key], DeliveryRetryTrigger::NewWork);
+                    }
                 }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                    // A lost wake may have been a peer seen reachable.
-                    peer_backoff.clear();
-                    selector.recover_all(DeliveryRetryTrigger::RecoveryCoalesced);
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                spawn_available_peer_owners(
+                    &mut flushes,
+                    &mut owners,
+                    &app,
+                    &endpoint,
+                    &routes,
+                    &explicit_retries,
+                    &mut active_cancellations,
+                    &peer_backoff,
+                    config,
+                );
             },
             changed = wait_for_endpoint_addr_change(&endpoint, observed_addr.clone()) => {
                 let Some(changed) = changed else { return; };
@@ -653,7 +693,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                     config,
                 );
             },
-            _ = interval.tick() => {
+            () = tokio::time::sleep_until(sweeps.at) => {
                 let selected = match selector.due(&app, unix_now_ms_saturating()) {
                     Ok(keys) => keys.into_iter().filter(|key| routes.contains_key(key)).collect::<Vec<_>>(),
                     Err(error) => {
@@ -661,6 +701,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                         Vec::new()
                     }
                 };
+                sweeps.swept(!selected.is_empty() || !selector.due_cursors.is_empty());
                 if selected.is_empty() {
                     publish_snapshot(
                         &snapshots,
@@ -722,6 +763,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                         );
                     }
                     if !completed.cancelled {
+                        sweeps.flushed(&completed.report);
                         publish_snapshot(&snapshots, completed.trigger, completed.report);
                     }
                     if let Some(waiters) = remove_waiters.remove(&completed.key) {
@@ -929,7 +971,10 @@ async fn flush_explicit_delivery(
         .await
     {
         Ok(delivery) => merge_generic_delivery_report(&mut report, delivery),
-        Err(_) => report.failed_routes = 1,
+        Err(error) => {
+            tracing::warn!(?error, "delivery retry: an exact delivery retry failed");
+            report.failed_routes = 1;
+        }
     }
     report
 }
@@ -951,6 +996,7 @@ fn merge_report(total: &mut DeliveryRetryRuntimeReport, report: DeliveryRetryRun
         .saturating_add(report.direct_unreachable);
     total.more_due |= report.more_due;
     total.failed_routes = total.failed_routes.saturating_add(report.failed_routes);
+    total.next_retry_at_ms = earliest_ms(total.next_retry_at_ms, report.next_retry_at_ms);
     total.exact.merge(report.exact);
 }
 
@@ -970,6 +1016,7 @@ fn merge_generic_delivery_report(
         .direct_unreachable
         .saturating_add(report.direct_unreachable);
     total.more_due |= report.more_due;
+    total.next_retry_at_ms = earliest_ms(total.next_retry_at_ms, report.next_retry_at_ms);
     total.exact.absorb_report(report);
 }
 
@@ -1020,12 +1067,21 @@ async fn flush_routes(
     while let Some(result) = attempts.join_next().await {
         match result {
             Ok(Ok(route_report)) => merge_generic_delivery_report(&mut report, route_report),
-            Ok(Err(_)) | Err(_) => {
+            Ok(Err(error)) => {
+                tracing::warn!(?error, "delivery retry: a route flush failed");
+                report.failed_routes = report.failed_routes.saturating_add(1);
+            }
+            Err(error) => {
+                tracing::warn!(?error, "delivery retry: a route flush task failed");
                 report.failed_routes = report.failed_routes.saturating_add(1);
             }
         }
     }
     report
+}
+
+fn earliest_ms(left: Option<u64>, right: Option<u64>) -> Option<u64> {
+    left.into_iter().chain(right).min()
 }
 
 fn publish_snapshot(

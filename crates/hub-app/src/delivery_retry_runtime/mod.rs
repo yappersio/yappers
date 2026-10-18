@@ -19,39 +19,104 @@ mod mailbox_recovery;
 mod scheduler;
 use mailbox_recovery::MailboxRecoveryRegistration;
 
-pub const MAX_DELIVERY_RETRY_ROUTES: usize = 512;
+/// One route per relationship peer: friends and pending requests (removal-only peers past it are
+/// left out by the network runtime, never fail its start).
+pub const MAX_DELIVERY_RETRY_ROUTES: usize = hub_core::limits::MAX_RELATIONSHIP_PEERS;
 const COMMAND_CAPACITY: usize = 64;
-const WAKE_CAPACITY: usize = 64;
+type WakeKey = (AccountId, AccountId);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct DeliveryRetryWake {
-    local_account: AccountId,
-    peer_account: AccountId,
-    /// The peer was seen reachable, which ends its direct backoff; else new
-    /// work for it was queued.
-    peer_seen: bool,
+/// One running retry runtime's wakes (code review P1 #5): the routes it holds, and the wakes
+/// for them not yet taken. A wake for a peer without a route costs one set lookup and is
+/// dropped; repeated wakes for one route coalesce into one entry, so a Space's presence
+/// burst neither overflows anything nor makes the runtime rescan every route.
+#[derive(Default)]
+pub(super) struct WakeInbox {
+    state: std::sync::Mutex<WakeState>,
+    notify: tokio::sync::Notify,
+}
+
+#[derive(Default)]
+struct WakeState {
+    routes: std::collections::BTreeSet<WakeKey>,
+    /// Woken routes, and whether the peer was seen reachable.
+    pending: std::collections::BTreeMap<WakeKey, bool>,
+}
+
+impl WakeInbox {
+    fn state(&self) -> std::sync::MutexGuard<'_, WakeState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(super) fn set_route(&self, key: WakeKey, present: bool) {
+        let mut state = self.state();
+        if present {
+            state.routes.insert(key);
+        } else {
+            state.routes.remove(&key);
+            state.pending.remove(&key);
+        }
+    }
+
+    fn signal(&self, key: WakeKey, peer_seen: bool) {
+        let mut state = self.state();
+        if !state.routes.contains(&key) {
+            return;
+        }
+        *state.pending.entry(key).or_default() |= peer_seen;
+        drop(state);
+        self.notify.notify_one();
+    }
+
+    pub(super) fn take(&self) -> std::collections::BTreeMap<WakeKey, bool> {
+        std::mem::take(&mut self.state().pending)
+    }
+
+    pub(super) async fn notified(&self) {
+        self.notify.notified().await;
+    }
+
+    #[cfg(test)]
+    pub(super) fn pending_len(&self) -> usize {
+        self.state().pending.len()
+    }
 }
 
 pub(crate) struct DeliveryRetryWakeRegistry {
-    sender: broadcast::Sender<DeliveryRetryWake>,
+    inboxes: std::sync::Mutex<Vec<std::sync::Weak<WakeInbox>>>,
 }
 
 impl DeliveryRetryWakeRegistry {
     pub(crate) fn new() -> Self {
-        let (sender, _) = broadcast::channel(WAKE_CAPACITY);
-        Self { sender }
+        Self {
+            inboxes: std::sync::Mutex::new(Vec::new()),
+        }
     }
 
-    fn subscribe(&self) -> broadcast::Receiver<DeliveryRetryWake> {
-        self.sender.subscribe()
+    pub(super) fn subscribe(&self, routes: impl IntoIterator<Item = WakeKey>) -> Arc<WakeInbox> {
+        let inbox = Arc::new(WakeInbox::default());
+        inbox.state().routes.extend(routes);
+        let mut inboxes = self
+            .inboxes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        inboxes.retain(|inbox| inbox.strong_count() > 0);
+        inboxes.push(Arc::downgrade(&inbox));
+        inbox
     }
 
     fn signal(&self, local_account: AccountId, peer_account: AccountId, peer_seen: bool) {
-        let _ = self.sender.send(DeliveryRetryWake {
-            local_account,
-            peer_account,
-            peer_seen,
-        });
+        let inboxes = self
+            .inboxes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter_map(std::sync::Weak::upgrade)
+            .collect::<Vec<_>>();
+        for inbox in inboxes {
+            inbox.signal((local_account, peer_account), peer_seen);
+        }
     }
 }
 
@@ -479,6 +544,8 @@ pub struct DeliveryRetryRuntimeReport {
     /// Swarm spam run 3: a route had more due deliveries than its batch took.
     pub more_due: bool,
     pub failed_routes: u32,
+    /// The earliest retry time of a delivery the flushes left pending.
+    pub next_retry_at_ms: Option<u64>,
     pub exact: ExactDeliveryRetryDiagnostics,
 }
 
@@ -609,7 +676,9 @@ impl DeliveryRetryRuntime {
         config: DeliveryRetryRuntimeConfig,
     ) -> Result<Self, DeliveryRetryRuntimeError> {
         DeliveryRetryRuntimeConfig::new(config.interval, config.batch_limit, config.policy)?;
-        let wake_rx = app.delivery_retry_wakes.subscribe();
+        let wakes = app
+            .delivery_retry_wakes
+            .subscribe(initial_routes.iter().map(DeliveryRetryRoute::key));
         let (commands, command_rx) = mpsc::channel(COMMAND_CAPACITY);
         let (snapshot_tx, snapshots) = watch::channel(None);
         let (startup_reply, startup) = oneshot::channel();
@@ -618,7 +687,7 @@ impl DeliveryRetryRuntime {
             endpoint,
             initial_routes,
             config,
-            wake_rx,
+            wakes,
             command_rx,
             snapshot_tx,
             startup_reply,
@@ -821,4 +890,55 @@ pub enum DeliveryRetryRuntimeError {
     Delivery(#[from] DeliveryRetryError),
     #[error(transparent)]
     HubCard(#[from] hub_store::HubCardStoreError),
+}
+
+#[cfg(test)]
+mod wake_tests {
+    use super::*;
+
+    fn account(byte: u8) -> AccountId {
+        AccountId::from_bytes([byte; 32])
+    }
+
+    /// Code review P1 #5: a Space presence burst for peers without a route queues nothing,
+    /// and any number of wakes for one route coalesce into one entry.
+    #[test]
+    fn presence_bursts_coalesce_and_unrouted_wakes_cost_nothing() {
+        let registry = DeliveryRetryWakeRegistry::new();
+        let local = account(1);
+        let routed = account(2);
+        let inbox = registry.subscribe([(local, routed)]);
+        for index in 0..5_000_u32 {
+            let mut bytes = [9_u8; 32];
+            bytes[..4].copy_from_slice(&index.to_le_bytes());
+            registry.signal(local, AccountId::from_bytes(bytes), true);
+        }
+        assert_eq!(inbox.pending_len(), 0);
+        for index in 0..200 {
+            registry.signal(local, routed, index == 100);
+        }
+        assert_eq!(inbox.pending_len(), 1);
+        assert_eq!(
+            inbox.take(),
+            std::collections::BTreeMap::from([((local, routed), true)])
+        );
+        inbox.set_route((local, routed), false);
+        registry.signal(local, routed, false);
+        assert_eq!(inbox.pending_len(), 0, "a removed route takes no wakes");
+    }
+
+    #[tokio::test]
+    async fn a_wake_before_the_runtime_waits_is_not_lost() {
+        let registry = DeliveryRetryWakeRegistry::new();
+        let key = (account(1), account(2));
+        let inbox = registry.subscribe([key]);
+        registry.signal(key.0, key.1, false);
+        tokio::time::timeout(std::time::Duration::from_secs(5), inbox.notified())
+            .await
+            .expect("the stored permit wakes the runtime");
+        assert_eq!(inbox.take().get(&key), Some(&false));
+        drop(inbox);
+        registry.signal(key.0, key.1, false);
+        assert!(registry.subscribe([]).take().is_empty());
+    }
 }

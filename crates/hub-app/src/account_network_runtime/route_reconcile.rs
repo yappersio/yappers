@@ -449,19 +449,25 @@ async fn reconcile_inner(
             .is_some_and(|c| c.state == ContactState::PENDING || c.state == ContactState::ACCEPTED);
         let mut removal_only = false;
         if !ordinary && contact.is_none_or(|c| c.state != ContactState::BLOCKED) {
-            let Some(found) = runtime.route_reconcile.scan_removal(
+            let found = match runtime.route_reconcile.scan_removal(
                 &runtime.app,
                 &runtime.server.signing_device(),
                 &projection,
                 peer,
                 now,
-            )?
-            else {
+            ) {
+                Ok(found) => found,
+                Err(error) => {
+                    defer_failed_peer(&mut runtime.route_reconcile, peer, now, &error);
+                    continue;
+                }
+            };
+            let Some(found) = found else {
                 continue;
             };
             removal_only = found;
         }
-        let mut planned = plan_peer(
+        let mut planned = match plan_peer(
             &runtime.app,
             identity,
             runtime.server.signing_device(),
@@ -473,7 +479,13 @@ async fn reconcile_inner(
             removal_only,
             now,
             &mut runtime.route_reconcile,
-        )?;
+        ) {
+            Ok(planned) => planned,
+            Err(error) => {
+                defer_failed_peer(&mut runtime.route_reconcile, peer, now, &error);
+                continue;
+            }
+        };
         if planned.3.unresolved_delivery_peers == 0 {
             runtime.route_reconcile.unresolved_backoff.remove(&peer);
         }
@@ -521,8 +533,15 @@ async fn reconcile_inner(
             let _ = release.await;
         }
         if let Some(route) = planned.0.as_ref() {
-            if runtime.delivery_retry.upsert_route(route.clone()).await? {
-                runtime.app.signal_delivery_retry(local, peer);
+            match runtime.delivery_retry.upsert_route(route.clone()).await {
+                Ok(true) => runtime.app.signal_delivery_retry(local, peer),
+                Ok(false) => {}
+                Err(error @ DeliveryRetryRuntimeError::RouteCapacityExceeded) => {
+                    let error = AccountNetworkRuntimeError::from(error);
+                    defer_failed_peer(&mut runtime.route_reconcile, peer, now, &error);
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
             }
             runtime.delivery_peers.insert(peer);
             result.delivery_routes_applied += 1;
@@ -745,6 +764,24 @@ type PointPlan = (
     AccountNetworkRouteReport,
     [u8; 32],
 );
+
+/// One peer's planning or install failed: it waits out its own doubling backoff while the
+/// rest of the batch goes on (one bad record never fails a pass).
+fn defer_failed_peer(
+    book: &mut RouteReconcileBook,
+    peer: AccountId,
+    now: u64,
+    error: &AccountNetworkRuntimeError,
+) {
+    let wait = book.next_unresolved_retry(peer);
+    tracing::warn!(
+        ?peer,
+        ?error,
+        retry_in_ms = wait,
+        "account network: a peer's route is deferred"
+    );
+    book.deadline(peer, now.saturating_add(wait));
+}
 
 #[allow(clippy::too_many_arguments)]
 fn plan_peer(
