@@ -25,6 +25,7 @@ function settings(overrides: Record<string, unknown> = {}) {
   return {
     choice: "default",
     urls: [],
+    pkarr: null,
     status: { kind: "default", home: null, seq: 1 },
     applies: true,
     ...overrides,

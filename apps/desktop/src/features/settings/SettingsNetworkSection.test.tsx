@@ -35,6 +35,7 @@ const RELAY = "https://relay.example.org/";
 const DEFAULT_SETTINGS: RelaySettings = {
   choice: "default",
   urls: [],
+  pkarr: null,
   status: { kind: "default", home: null, seq: 1 },
   applies: true,
 };
@@ -42,6 +43,7 @@ const DEFAULT_SETTINGS: RelaySettings = {
 const CUSTOM_SETTINGS: RelaySettings = {
   choice: "custom",
   urls: [RELAY, "https://second.example.org/"],
+  pkarr: null,
   status: { kind: "custom", home: RELAY, seq: 1 },
   applies: true,
 };
@@ -133,11 +135,11 @@ describe("NetworkSettingsView", () => {
     expect(html).toContain("Using the default relays.");
   });
 
-  it("says the default relays are Yappers's own", () => {
+  it("says the default relays are the Yappers relays", () => {
     const html = render();
-    expect(option(html, "default")).toContain("Yappers&#x27;s own relay (relay1.yappers.io).");
+    expect(option(html, "default")).toContain("The Yappers relays (Europe, US).");
     expect(option(render({ locale: "tr" }), "default")).toContain(
-      "Yappers&#x27;ın sunucusu (relay1.yappers.io).",
+      "Yappers sunucuları (Avrupa, ABD).",
     );
   });
 

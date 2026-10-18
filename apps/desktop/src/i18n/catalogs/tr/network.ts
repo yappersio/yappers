@@ -17,8 +17,7 @@ export const networkMessages: MessageCatalog["network"] = {
     "Başkaları hangi sunucuyu kullanırsa kullansın sana ulaşır. Sunucun yanıt vermezse Yappers varsayılanlara geçer, sunucun dönünce ona döner.",
   choicesLabel: "Aktarma sunucularını seç",
   defaultRelays: "Varsayılan aktarma sunucuları",
-  defaultRelaysHint: (host: string) =>
-    `Yappers'ın sunucusu (${host}). Kurulum gerekmez.`,
+  defaultRelaysHint: "Yappers sunucuları (Avrupa, ABD). Kurulum gerekmez.",
   ownRelays: "Kendi aktarma sunucuların",
   ownRelaysHint: "Senin işlettiğin en fazla üç sunucu.",
   statusOff: "Ağ çalışmadığı için aktarma sunucuları kapalı.",
@@ -30,6 +29,9 @@ export const networkMessages: MessageCatalog["network"] = {
   statusFallenBack:
     "Sunucun yanıt vermiyor; şimdilik varsayılan sunucular kullanılıyor.",
   statusApplying: "Uygulanıyor…",
+  statusTesting: "Sunucuların deneniyor…",
+  pkarrLabel: "Adres arama",
+  relayUnreachable: (host: string) => `${host} yanıt vermedi; hiçbir şey kaydedilmedi.`,
   urlLabel: (position: number) => `${position}. sunucu`,
   urlPlaceholder: "https://relay.example.org",
   addRelay: "Sunucu ekle",
@@ -46,6 +48,17 @@ export const networkMessages: MessageCatalog["network"] = {
   dropCustomTitle: "Varsayılan sunucular kullanılsın mı?",
   dropCustomDescription: "Kendi aktarma sunucuların bu cihazdan kaldırılır.",
   dropCustomConfirm: "Varsayılanları kullan",
+  dropCustomMailboxDescription:
+    "Kendi aktarma sunucuların bu cihazdan kaldırılır. Sunucunun posta kutusu hâlâ kullanılıyor.",
+  dropCustomMailboxSwitch: "Yappers posta kutusunu da kullan",
+  mailboxLabel: "Posta kutusu",
+  mailboxChecking: "Denetleniyor…",
+  mailboxAnswering: "Yanıt veriyor",
+  mailboxNotAnswering: "Yanıt vermiyor",
+  mailboxDownNote: "Sana gelen mesajlar sunucun dönene kadar orada bekler.",
+  mailboxUseDefault: "Yappers posta kutusunu kullan",
+  toastMailboxDefault: "Yappers posta kutusu kullanılıyor.",
+  toastServerDefault: "Varsayılan sunucular ve Yappers posta kutusu kullanılıyor.",
   loadError: "Ağ ayarları yüklenemedi.",
   restartTitle: "Ağ bağlantısı yeniden başlatılsın mı?",
   restartDescription:
@@ -69,7 +82,7 @@ export const networkMessages: MessageCatalog["network"] = {
   serverUse: "Bu sunucuyu kullan",
   serverApplied: "Sunucun kullanılıyor.",
   serverConfirmTitle: "Bu sunucu kullanılsın mı?",
-  serverConfirmDescription: "Bu cihaz bundan sonra onun aktarma sunucusunu ve posta kutusunu kullanır.",
+  serverConfirmDescription: "Hesabın onun posta kutusunu, bu cihaz da aktarma sunucusunu kullanır.",
   serverConfirmRelays: (hosts: string) => `Aktarma sunucusu: ${hosts}`,
   serverConfirmMailbox: (hosts: string) => `Posta kutusu: ${hosts}`,
   serverRelayRefused: (host: string) =>

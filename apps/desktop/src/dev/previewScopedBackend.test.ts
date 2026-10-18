@@ -722,6 +722,7 @@ describe("preview scoped backend writes", () => {
     expect(await getRelaySettings()).toEqual({
       choice: "default",
       urls: [],
+      pkarr: null,
       status: { kind: "default", home: null, seq: 1 },
       applies: true,
     });

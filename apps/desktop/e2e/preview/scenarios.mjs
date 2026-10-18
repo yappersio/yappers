@@ -88,6 +88,10 @@ export const PREVIEW_SCENARIOS = {
   "screen-share-native": "Like screen-share-voice, on a Mac: Rust captures, the system's picker chooses, no local preview",
   "screen-share-native-denied": "Like screen-share-native, with Screen Recording not allowed: Go live says where to allow it",
   "screen-share-dm": "Like dm-call-in-call, with Aiko sharing her screen in the call",
+  "server-in-use":
+    "Like default, with a self-hosted server's relay, pkarr relay and mailbox in use: the Relays settings",
+  "server-down":
+    "Like server-in-use, with the server down: the relays fell back and its mailbox does not answer",
   "message-body": "Like default, with a message-lab channel in Tokyo Crew and Aiko's conversation full of formatted text, links, cards and replies",
 };
 
@@ -218,7 +222,29 @@ function onboardingSnapshot() {
   };
 }
 
-function mailboxFor({ offline, onboarding }) {
+/** The self-hosted server of `server-in-use` and `server-down`. */
+const PREVIEW_SERVER = {
+  relay: "https://relay.example.org/",
+  pkarr: "https://relay.example.org:8443/pkarr",
+  route: {
+    endpoint_id: "5".repeat(64),
+    direct_addresses: ["203.0.113.7:7843"],
+    relay_urls: ["https://relay.example.org/"],
+  },
+};
+
+function mailboxFor({ offline, onboarding, server }) {
+  if (server) {
+    return {
+      choice: "custom",
+      customRoute: structuredClone(PREVIEW_SERVER.route),
+      operatorAvailable: true,
+      effective: "custom",
+      effectiveEndpointId: PREVIEW_SERVER.route.endpoint_id,
+      fallbackReason: null,
+      graceEndsAtMs: null,
+    };
+  }
   if (onboarding) {
     return {
       choice: "operator",
@@ -241,11 +267,23 @@ function mailboxFor({ offline, onboarding }) {
   };
 }
 
-/** The relay settings: the default relays, in use unless the network is down. */
-function relaysFor({ offline, onboarding }) {
+/** The relay settings: the default relays, in use unless the network is down; a server's, up or down. */
+function relaysFor({ offline, onboarding, server, serverDown }) {
+  if (server) {
+    return {
+      choice: "custom",
+      urls: [PREVIEW_SERVER.relay],
+      pkarr: PREVIEW_SERVER.pkarr,
+      status: serverDown
+        ? { kind: "fallen_back", home: "https://eu-1.relay.yappers.io/", seq: 1 }
+        : { kind: "custom", home: PREVIEW_SERVER.relay, seq: 1 },
+      applies: true,
+    };
+  }
   return {
     choice: "default",
     urls: [],
+    pkarr: null,
     status: { kind: offline || onboarding ? "off" : "default", home: null, seq: 1 },
     applies: true,
   };
@@ -436,7 +474,11 @@ export function buildPreviewWorld(scenario, options = {}) {
     "syncing-space": "/spaces",
     "network-starting": "/home",
     "network-cold-start": "/home",
+    "server-in-use": "/settings/network",
+    "server-down": "/settings/network",
   };
+  const server = scenario === "server-in-use" || scenario === "server-down";
+  const serverDown = scenario === "server-down";
   return {
     scenario,
     defaultRoute: defaultRoutes[scenario] ?? null,
@@ -486,8 +528,10 @@ export function buildPreviewWorld(scenario, options = {}) {
     screenShare: screenShareWorldFor(scenario),
     voice,
     syncingSpaces: scenario === "syncing-space" ? SYNCING_PLACEHOLDERS : [],
-    mailbox: mailboxFor({ offline, onboarding }),
-    relays: relaysFor({ offline, onboarding }),
+    mailbox: mailboxFor({ offline, onboarding, server }),
+    relays: relaysFor({ offline, onboarding, server, serverDown }),
+    // The server's relay and mailbox answer no probe (`server-down`).
+    serverDown,
   };
 }
 

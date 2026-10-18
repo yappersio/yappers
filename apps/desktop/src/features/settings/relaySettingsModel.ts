@@ -79,13 +79,29 @@ export function checkRelayUrl(text: string): RelayUrlCheck {
   return { ok: true, url: url.href };
 }
 
+/**
+ * `text` with a scheme when the person typed a bare host (`relay.example.org`, `localhost:3340`):
+ * `http://` for `localhost` or a loopback address, `https://` for any other host. Text that
+ * already names a scheme, or that is no host at all, is returned trimmed, for
+ * {@link checkRelayUrl} to judge. The rules themselves stay those of `hub-net`.
+ */
+export function withRelayScheme(text: string): string {
+  const trimmed = text.trim();
+  if (trimmed === "" || trimmed.includes("://")) return trimmed;
+  const host = /^(\[[0-9a-fA-F:.]+\]|[^/:?#\s]+)(:\d{1,5})?\/?$/u.exec(trimmed)?.[1];
+  if (host === undefined) return trimmed;
+  const loopback = isLoopbackHost(host.toLowerCase());
+  if (!loopback && !host.includes(".") && !host.startsWith("[")) return trimmed;
+  return `${loopback ? "http" : "https"}://${trimmed}`;
+}
+
 /** One to {@link MAX_CUSTOM_RELAYS} entries, each passing {@link checkRelayUrl} and differing from every earlier one. */
 export function checkRelayUrls(texts: readonly string[]): RelayListCheck {
   if (texts.length === 0) return { ok: false, error: "empty", entry: null };
   if (texts.length > MAX_CUSTOM_RELAYS) return { ok: false, error: "too_many", entry: null };
   const urls: string[] = [];
   for (const [entry, text] of texts.entries()) {
-    const checked = checkRelayUrl(text);
+    const checked = checkRelayUrl(withRelayScheme(text));
     if (!checked.ok) return { ok: false, error: checked.error, entry };
     if (urls.includes(checked.url)) return { ok: false, error: "duplicate", entry };
     urls.push(checked.url);
@@ -106,9 +122,6 @@ export function relayHost(url: string): string {
 export function latestRelayStatus(held: RelayStatus | null, received: RelayStatus): RelayStatus {
   return held === null || received.seq > held.seq ? received : held;
 }
-
-/** Hub's own relay, the first default one: mirrors hub-net's `BUNDLED_RELAY_URLS`. */
-export const BUNDLED_RELAY_HOST = "relay1.yappers.io";
 
 /** What the status line says, before its wording. */
 export type RelayStatusLine =
@@ -248,9 +261,14 @@ export function relayDraftReducer(draft: RelayDraft, action: RelayDraftAction): 
 
 // -- Applying the draft --
 
-/** Why the last save did not take: a field or the list broke the rules (checked here or by the backend), or the backend refused with another code. */
+/**
+ * Why the last save did not take: a field or the list broke the rules (checked here or by the
+ * backend), the relay at `entry` did not answer the backend's probe, or the backend refused with
+ * another code.
+ */
 export type RelayApplyError =
   | { kind: "field"; entry: number; error: RelayUrlError }
+  | { kind: "unreachable"; entry: number }
   | { kind: "list"; error: RelayListError }
   | { kind: "refused"; code: string };
 
@@ -273,6 +291,7 @@ const REFUSED_LIST_CODES: Readonly<Record<string, RelayListError>> = {
 /** A `set_relay_settings` rejection as the section shows it. */
 export function relayApplyError(rejection: unknown): RelayApplyError {
   const { code, entry } = relaySettingsRefusal(rejection);
+  if (code === "relay_unreachable" && entry !== null) return { kind: "unreachable", entry };
   const urlError = REFUSED_URL_CODES[code];
   if (urlError !== undefined && entry !== null) return { kind: "field", entry, error: urlError };
   const listError = REFUSED_LIST_CODES[code];
