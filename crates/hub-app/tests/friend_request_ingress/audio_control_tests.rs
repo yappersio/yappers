@@ -1038,8 +1038,16 @@ async fn dm_call_until(
 }
 
 async fn dm_call_records(side: &DmCallSide, count: usize) -> Vec<DmCallRecord> {
+    dm_call_records_within(side, count, Duration::from_secs(10)).await
+}
+
+async fn dm_call_records_within(
+    side: &DmCallSide,
+    count: usize,
+    bound: Duration,
+) -> Vec<DmCallRecord> {
     let mut records = side.records.clone();
-    timeout(Duration::from_secs(10), async {
+    timeout(bound, async {
         loop {
             if records.borrow_and_update().len() >= count {
                 return records.borrow().clone();
@@ -1168,8 +1176,9 @@ async fn dm_call_declined_over_live_audio_ends_both_sides_and_strangers_and_offl
         "only an accepted contact can be called"
     );
 
-    // Where the callee's only device cannot be found, the call is
-    // unavailable at once and nothing rings later.
+    // Where the callee's only device cannot be found, the call keeps calling
+    // (test round #8: redials at 10 s and 20 s) and ends unavailable when the
+    // 30 s ring ends; nothing rings on the callee.
     let _offline = caller.app.dm_calls().attach_network(
         caller.router.endpoint().clone(),
         pair.caller_account,
@@ -1183,7 +1192,7 @@ async fn dm_call_declined_over_live_audio_ends_both_sides_and_strangers_and_offl
         .start(pair.callee_account, io)
         .unwrap();
     assert_eq!(
-        dm_call_records(caller, 2).await[1].outcome,
+        dm_call_records_within(caller, 2, Duration::from_secs(45)).await[1].outcome,
         DmCallOutcome::Unavailable
     );
     assert!(callee.app.dm_calls().current().is_none());
