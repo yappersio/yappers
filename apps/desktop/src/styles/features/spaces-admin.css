@@ -401,6 +401,13 @@
   pointer-events: auto;
 }
 
+/* The row's end holds one thing at a time (#53): where a look shows the path and round trip there,
+ * the hover/focus tools take its place instead of stacking on it. */
+.hub-scope-space-members.hub-part-row:is(:hover, :focus-within) .hub-part-link,
+.hub-scope-space-members.hub-part-row:has(.hub-part-tools [aria-expanded="true"]) .hub-part-link {
+  visibility: hidden;
+}
+
 .hub-scope-space-members.hub-part-alone {
   margin: 8px 10px;
   color: var(--hub-text-tertiary);
