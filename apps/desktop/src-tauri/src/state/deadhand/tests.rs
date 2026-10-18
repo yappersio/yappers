@@ -103,7 +103,11 @@ async fn the_status_follows_the_app_password_and_every_change_moves_it_on() {
     assert!(timer.seq > ready.seq);
     assert_eq!(timer.inactivity_days, Some(7));
     let last = timer.last_unlocked_at_ms.unwrap();
-    assert_eq!(timer.wipe_due_at_ms, Some(last + 7 * DAY_MS));
+    assert_eq!(
+        timer.wipe_due_at_ms,
+        Some(last + 8 * DAY_MS),
+        "7 days and the grace"
+    );
 }
 
 #[tokio::test]
@@ -302,8 +306,9 @@ async fn the_inactivity_timer_wipes_at_a_start_before_the_store_opens() {
             .unwrap()
     );
     assert!(directory.path().join("vault").exists());
+    // The start at `due - 1` armed the wipe; one a grace later wipes.
     assert!(
-        prepare_deadhand_start(Some(directory.path()), due)
+        prepare_deadhand_start(Some(directory.path()), due - 1 + DAY_MS)
             .await
             .unwrap()
     );
@@ -350,13 +355,18 @@ async fn the_running_timer_wipes_only_while_locked_and_counts_from_the_presence(
         state.deadhand_tick(locked_at + 3 * DAY_MS - 1),
         DeadhandTick::Idle
     );
+    // The first tick past the period arms the wipe; one a grace later wipes.
     assert_eq!(
         state.deadhand_tick(locked_at + 3 * DAY_MS),
+        DeadhandTick::Idle
+    );
+    assert_eq!(
+        state.deadhand_tick(locked_at + 4 * DAY_MS),
         DeadhandTick::Wipe
     );
     state.deadhand_wipe().await.unwrap();
     assert_eq!(
-        state.deadhand_tick(locked_at + 4 * DAY_MS),
+        state.deadhand_tick(locked_at + 5 * DAY_MS),
         DeadhandTick::Idle
     );
 }
