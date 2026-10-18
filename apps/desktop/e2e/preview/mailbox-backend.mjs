@@ -68,7 +68,9 @@ export function mailboxHandlers(context) {
     },
     test_mailbox(args) {
       if (!validRoute(args.route)) return { ok: false, connectMs: null, error: "invalid_route" };
-      if (context.offline) return { ok: false, connectMs: null, error: "unreachable" };
+      if (context.offline || context.world.serverDown) {
+        return { ok: false, connectMs: null, error: "unreachable" };
+      }
       return { ok: true, connectMs: 312, error: null };
     },
   };

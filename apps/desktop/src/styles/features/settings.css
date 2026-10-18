@@ -508,6 +508,34 @@ span.hub-scope-settings-page.hub-part-home-place-thumb {
   background: var(--hub-text-muted);
 }
 
+/* The custom mailbox's status, at the right of its row: the same dot, then the word. */
+.hub-scope-settings-network.hub-part-mailbox-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  color: var(--hub-text-primary);
+  white-space: nowrap;
+}
+
+.hub-scope-settings-network.hub-part-pkarr {
+  color: var(--hub-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+:is(.hub-part-status, .hub-part-mailbox-status).hub-scope-settings-network[data-tone="positive"]
+  .hub-part-status-dot {
+  background: var(--hub-positive);
+}
+
+:is(.hub-part-status, .hub-part-mailbox-status).hub-scope-settings-network[data-tone="warning"]
+  .hub-part-status-dot {
+  background: var(--hub-warning);
+}
+
+.hub-scope-settings-network.hub-part-mailbox-status[data-tone="busy"] .hub-part-status-dot {
+  background: var(--hub-accent);
+}
+
 .hub-scope-settings-network.hub-part-status[data-tone="positive"] .hub-part-status-dot {
   background: var(--hub-positive);
 }

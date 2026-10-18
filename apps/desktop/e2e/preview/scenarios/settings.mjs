@@ -12,4 +12,24 @@ export const SETTINGS_SCENARIOS = [
   { id: "settings-mailbox", world: "default", route: "/settings/mailbox" },
   { id: "settings-devices", world: "default", route: "/settings/devices" },
   { id: "settings-about", world: "default", route: "/settings/about" },
+  // The Relays settings with a self-hosted server (custom relays from 2026-10-18): in use, with
+  // its pkarr relay; down, its mailbox not answering; and the question when its relays go.
+  { id: "settings-network", world: "default", route: "/settings/network" },
+  { id: "settings-network-server", world: "server-in-use", route: "/settings/network" },
+  {
+    id: "settings-network-server-down",
+    world: "server-down",
+    route: "/settings/network",
+    steps: [{ kind: "wait", ms: 400 }],
+  },
+  {
+    id: "settings-network-drop-server",
+    world: "server-in-use",
+    route: "/settings/network",
+    steps: [
+      { kind: "click", role: "radio", nameKey: "network.defaultRelays" },
+      { kind: "click", role: "button", nameKey: "network.save" },
+      { kind: "wait", ms: 600 },
+    ],
+  },
 ];

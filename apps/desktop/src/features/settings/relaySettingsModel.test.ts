@@ -15,6 +15,7 @@ import {
   relayStatusLine,
   relayStatusTone,
   toRelayDraft,
+  withRelayScheme,
   type RelayUrlCheck,
 } from "./relaySettingsModel";
 
@@ -62,6 +63,7 @@ const SHARED_CASES: [string, RelayUrlCheck][] = [
 const SETTINGS: RelaySettings = {
   choice: "custom",
   urls: ["https://relay.example.org/"],
+  pkarr: null,
   status: { kind: "custom", home: "https://relay.example.org/", seq: 1 },
   applies: true,
 };
@@ -104,6 +106,38 @@ describe("checkRelayUrls", () => {
       error: "scheme",
       entry: 1,
     });
+  });
+});
+
+describe("withRelayScheme", () => {
+  it("adds https to a bare host, http to a loopback one, and leaves the rest to the rules", () => {
+    const cases: [string, string][] = [
+      ["relay.example.org", "https://relay.example.org"],
+      ["  relay.example.org:8443/ ", "https://relay.example.org:8443/"],
+      ["localhost:3340", "http://localhost:3340"],
+      ["127.0.0.1:3340", "http://127.0.0.1:3340"],
+      ["[::1]:3340", "http://[::1]:3340"],
+      ["[2001:db8::7]", "https://[2001:db8::7]"],
+      ["https://relay.example.org", "https://relay.example.org"],
+      ["http://relay.example.org", "http://relay.example.org"],
+      ["relay", "relay"],
+      ["relay.example.org/path", "relay.example.org/path"],
+      ["", ""],
+    ];
+    for (const [text, expected] of cases) expect(withRelayScheme(text), text).toBe(expected);
+  });
+
+  it("lets a bare host pass the shared rules, but never a refused scheme", () => {
+    expect(checkRelayUrls(["relay.example.org", "localhost:3340"])).toEqual({
+      ok: true,
+      urls: ["https://relay.example.org/", "http://localhost:3340/"],
+    });
+    expect(checkRelayUrls(["http://relay.example.org"])).toEqual({
+      ok: false,
+      error: "scheme",
+      entry: 0,
+    });
+    expect(checkRelayUrls(["relay"])).toEqual({ ok: false, error: "invalid", entry: 0 });
   });
 });
 
@@ -253,6 +287,10 @@ describe("applyRelayDraft", () => {
     expect(relayApplyError({ code: "relay_settings_unavailable" })).toEqual({
       kind: "refused",
       code: "relay_settings_unavailable",
+    });
+    expect(relayApplyError({ code: "relay_unreachable", entry: 1 })).toEqual({
+      kind: "unreachable",
+      entry: 1,
     });
     // A field code without its entry has no field to go to.
     expect(relayApplyError({ code: "relay_url_invalid" })).toEqual({

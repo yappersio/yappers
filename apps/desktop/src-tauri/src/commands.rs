@@ -44,7 +44,8 @@ impl From<DesktopStateError> for CommandError {
         }
         let entry = match &error {
             DesktopStateError::RelayUrlsInvalid(error) => error.index(),
-            DesktopStateError::ServerLinkRelayUnreachable { index } => Some(*index),
+            DesktopStateError::ServerLinkRelayUnreachable { index }
+            | DesktopStateError::RelayUnreachable { index } => Some(*index),
             _ => None,
         };
         let retry_at_ms = match &error {
@@ -200,6 +201,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::RelaySettingsUnavailable => "relay_settings_unavailable",
             DesktopStateError::ServerLinkInvalid(error) => error.code(),
             DesktopStateError::ServerLinkRelayUnreachable { .. } => "server_link_relay_unreachable",
+            DesktopStateError::RelayUnreachable { .. } => "relay_unreachable",
             DesktopStateError::PresenceSettingsUnavailable => "presence_settings_unavailable",
             DesktopStateError::Scoped(kind) => kind.code(),
             DesktopStateError::DmCall(kind) => kind.code(),
@@ -2100,6 +2102,13 @@ mod tests {
             ))
             .unwrap(),
             serde_json::json!({ "code": "relay_settings_unavailable" })
+        );
+        assert_eq!(
+            serde_json::to_value(CommandError::from(DesktopStateError::RelayUnreachable {
+                index: 2
+            }))
+            .unwrap(),
+            serde_json::json!({ "code": "relay_unreachable", "entry": 2 })
         );
     }
 

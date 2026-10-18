@@ -77,6 +77,7 @@ const SYNC: AccountSyncDiagnostic = {
 const CUSTOM_RELAY: RelaySettings = {
   choice: "custom",
   urls: [RELAY],
+  pkarr: null,
   status: { kind: "custom", home: RELAY, seq: 1 },
   applies: true,
 };
@@ -200,6 +201,7 @@ describe("DiagnosticsView", () => {
     const defaultRelays: RelaySettings = {
       choice: "default",
       urls: [],
+      pkarr: null,
       status: { kind: "default", home: null, seq: 1 },
       applies: true,
     };

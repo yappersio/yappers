@@ -203,3 +203,32 @@ async fn a_probe_of_a_closed_port_is_unreachable() {
         "{probed:?}"
     );
 }
+
+/// The attended endpoints' choice: the custom relays first, then the default
+/// ones that are not among them, the pkarr relay kept; the default choice as
+/// it is.
+#[test]
+fn attended_endpoints_add_the_default_relays_to_custom_ones() {
+    let pkarr: Url = "https://relay.example.org:8443/pkarr".parse().unwrap();
+    let custom = CustomRelays::parse(&["https://relay.example.org", BUNDLED_RELAY_URLS[0]])
+        .unwrap()
+        .with_pkarr(Some(pkarr.clone()));
+    let RelayChoice::Custom(attended) = RelayChoice::Custom(custom.clone()).with_default_relays()
+    else {
+        panic!("custom relays stay custom");
+    };
+    let mut expected = custom.urls().to_vec();
+    for url in default_relay_map().urls::<Vec<RelayUrl>>() {
+        if !expected.contains(&url) {
+            expected.push(url);
+        }
+    }
+    assert_eq!(attended.urls(), expected.as_slice());
+    assert_eq!(&attended.urls()[..2], custom.urls());
+    assert_eq!(attended.pkarr(), Some(&pkarr));
+    assert_eq!(
+        RelayChoice::Default.with_default_relays(),
+        RelayChoice::Default
+    );
+    assert_eq!(RelayChoice::Default.pkarr(), None);
+}

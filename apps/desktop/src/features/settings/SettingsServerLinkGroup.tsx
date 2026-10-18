@@ -2,7 +2,7 @@ import { Server } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import type { MailboxTestResult } from "../../bridge/mailboxSettingsBridge";
-import type { RelaySettings } from "../../bridge/relaySettingsBridge";
+import type { ServerLinkApplied } from "../../bridge/serverLinkBridge";
 import { formatNumber } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../i18n/types";
@@ -10,6 +10,7 @@ import { AlertIcon } from "../../shared/ui/icons/HubIcons";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubTextArea } from "../../shared/ui/primitive/HubTextArea";
+import { toast } from "../../shared/ui/overlay/toast";
 import { singleFlight, useNetworkRestartGuard } from "./networkRestart";
 import { relayHost } from "./relaySettingsModel";
 import {
@@ -38,8 +39,8 @@ export function SettingsServerLinkGroup({
   onApplied,
 }: {
   applies: boolean;
-  /** The relay settings the link left, for the section above. */
-  onApplied(relays: RelaySettings): void;
+  /** The relay and mailbox settings the link left, for the section above. */
+  onApplied(applied: ServerLinkApplied): void;
 }) {
   const [text, setText] = useState("");
   const [test, setTest] = useState<ServerLinkTest>(IDLE_SERVER_LINK_TEST);
@@ -126,8 +127,9 @@ export function SettingsServerLinkGroup({
       setHosts(relayHosts);
       setOutcome(answer.value);
       if (answer.value.kind === "applied") {
-        onApplied(answer.value.applied.relays);
+        onApplied(answer.value.applied);
         setText("");
+        toast.show({ tone: "positive", title: copy.serverApplied, owner: "settings-save" });
       }
     });
   }
@@ -224,9 +226,6 @@ export function ServerLinkGroupView({
             ))}
             <ServerTestLine {...mailboxLine(test.mailbox, messages.mailbox, localeTag)} />
           </ul>
-        )}
-        {outcome?.kind === "applied" && (
-          <SettingsResult tone="success">{copy.serverApplied}</SettingsResult>
         )}
         {outcome?.kind === "relay_unreachable" && (
           <SettingsResult tone="error" icon={<AlertIcon aria-hidden="true" size={17} />}>

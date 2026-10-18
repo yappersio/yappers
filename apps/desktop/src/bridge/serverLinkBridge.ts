@@ -5,7 +5,8 @@ import { BridgeValidationError } from "./commandErrors";
 // `src-tauri/src/server_link_commands.rs`, whose decoding, DTOs and apply
 // live in `src-tauri/src/state/server_link.rs`: `read_server_link` decodes a
 // link only, `apply_server_link` makes its relays and its mailbox this
-// device's custom choices with one network restart. The link's rules are the
+// device's custom choices with one network restart, and `use_default_server`
+// takes both back to the defaults with one restart. The link's rules are the
 // backend's; nothing here decodes it.
 
 import { invoke } from "@tauri-apps/api/core";
@@ -95,4 +96,12 @@ export async function applyServerLink(link: string): Promise<ServerLinkApplied> 
   return invoke<unknown>("apply_server_link", { link: linkArgument(link) }).then(
     parseServerLinkApplied,
   );
+}
+
+/**
+ * Makes the default relays and the Yappers mailbox this device's choices together, with one
+ * network restart; a refusal rejects with a mailbox or relay settings code.
+ */
+export async function applyDefaultServer(): Promise<ServerLinkApplied> {
+  return invoke<unknown>("use_default_server").then(parseServerLinkApplied);
 }

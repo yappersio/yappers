@@ -888,6 +888,11 @@ pub enum DesktopStateError {
     ServerLinkRelayUnreachable {
         index: usize,
     },
+    /// The custom relay at `index` of a relay choice being saved did not
+    /// answer its probe; nothing was saved.
+    RelayUnreachable {
+        index: usize,
+    },
     /// The presence settings could not be saved (plan slice S44f).
     PresenceSettingsUnavailable,
     Scoped(ScopedErrorKind),

@@ -131,6 +131,16 @@ const IMPLICIT_ROLE_SELECTORS: Record<string, string> = {
 function accessibleName(element: Element): string {
   const label = element.getAttribute("aria-label");
   if (label !== null && label.trim().length > 0) return label.trim();
+  // A control named by other elements (a radio by its option's label).
+  const labelledBy = element.getAttribute("aria-labelledby");
+  if (labelledBy !== null) {
+    const named = labelledBy
+      .split(/\s+/u)
+      .map((id) => document.getElementById(id)?.textContent?.trim() ?? "")
+      .join(" ")
+      .trim();
+    if (named.length > 0) return named;
+  }
   return (element.textContent ?? "").trim();
 }
 

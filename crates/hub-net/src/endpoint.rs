@@ -12,7 +12,7 @@ use hub_core::{
 };
 
 use iroh::{
-    Endpoint, EndpointId, RelayMode, RelayUrl, SecretKey,
+    Endpoint, EndpointId, RelayMap, RelayMode, RelayUrl, SecretKey,
     address_lookup::{
         AddrFilter, AddressLookup, EndpointInfo, Error as AddressLookupError,
         Item as AddressLookupItem, PkarrResolver,
@@ -127,7 +127,7 @@ impl EndpointConfig {
     /// Chooses the relays [`EndpointMode::Public`] and [`EndpointMode::RelayOnly`]
     /// use (plan slice N1); [`EndpointMode::LocalOnly`] uses none whatever the
     /// choice. Address lookup on the operator's pkarr relays stays with
-    /// custom relays.
+    /// custom relays, and their own pkarr relay, if any, joins it.
     #[must_use]
     pub fn relays(mut self, relays: RelayChoice) -> Self {
         self.relays = relays;
@@ -148,14 +148,23 @@ impl EndpointConfig {
         self
     }
 
-    /// The pkarr relays the public modes look addresses up on: the bundled
-    /// ones outside tests.
+    /// The pkarr relays the public modes publish to and look addresses up
+    /// on: the bundled ones (a test's own in tests), then the relay choice's
+    /// pkarr relay where it is another.
     fn pkarr_relays(&self) -> Vec<Url> {
         #[cfg(test)]
-        if let Some(relays) = &self.pkarr_relays {
-            return relays.clone();
+        let mut relays = self
+            .pkarr_relays
+            .clone()
+            .unwrap_or_else(bundled_pkarr_relays);
+        #[cfg(not(test))]
+        let mut relays = bundled_pkarr_relays();
+        if let Some(extra) = self.relays.pkarr()
+            && !relays.contains(extra)
+        {
+            relays.push(extra.clone());
         }
-        bundled_pkarr_relays()
+        relays
     }
 
     #[must_use]
@@ -178,9 +187,11 @@ impl EndpointConfig {
         let relay_mode = self.relay_mode();
         let lookup = AddressLookupConfig {
             pkarr_relays: self.pkarr_relays(),
+            // The map the endpoint binds on itself: its clones share one map,
+            // so the hint follows a fallback's changes to it.
             home_relays: match &relay_mode {
-                Some(RelayMode::Custom(map)) => map.urls(),
-                _ => Vec::new(),
+                Some(RelayMode::Custom(map)) => Some(map.clone()),
+                _ => None,
             },
         };
         let builder = match self.mode {
@@ -276,7 +287,7 @@ struct AddressLookupConfig {
     pkarr_relays: Vec<Url>,
     /// The relays the endpoint uses itself, where a peer most likely homes
     /// ([`HomeRelayHint`]).
-    home_relays: Vec<RelayUrl>,
+    home_relays: Option<RelayMap>,
 }
 
 impl AddressLookupConfig {
@@ -288,10 +299,8 @@ impl AddressLookupConfig {
                 })
                 .address_lookup(PkarrResolver::builder(relay));
         }
-        if !self.home_relays.is_empty() {
-            builder = builder.address_lookup(HomeRelayHint {
-                relays: self.home_relays,
-            });
+        if let Some(relays) = self.home_relays {
+            builder = builder.address_lookup(HomeRelayHint { relays });
         }
         builder
     }
@@ -306,10 +315,12 @@ impl AddressLookupConfig {
 /// home relay where it differs, so it is only the fallback: a pkarr relay
 /// slow to take records (its limit on writes from one address, which many
 /// devices behind one address share) or down delays no dial to a peer on
-/// the same relays.
+/// the same relays. It reads the endpoint's relay map at each lookup, so
+/// while the default relays stand in for custom ones that are down
+/// (`crate::relays::spawn_relay_fallback`), it names those.
 #[derive(Debug)]
 struct HomeRelayHint {
-    relays: Vec<RelayUrl>,
+    relays: RelayMap,
 }
 
 /// The provenance a [`HomeRelayHint`] answer carries in iroh's path sources.
@@ -320,11 +331,14 @@ impl AddressLookup for HomeRelayHint {
         &self,
         endpoint_id: EndpointId,
     ) -> Option<BoxStream<Result<AddressLookupItem, AddressLookupError>>> {
-        let info = self
-            .relays
-            .iter()
+        let relays = self.relays.urls::<Vec<RelayUrl>>();
+        if relays.is_empty() {
+            return None;
+        }
+        let info = relays
+            .into_iter()
             .fold(EndpointInfo::new(endpoint_id), |info, relay| {
-                info.with_relay_url(relay.clone())
+                info.with_relay_url(relay)
             });
         let item = AddressLookupItem::new(info, HOME_RELAY_HINT, None);
         Some(Box::pin(n0_future::stream::once(Ok(item))))

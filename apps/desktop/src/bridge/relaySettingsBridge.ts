@@ -57,6 +57,7 @@ export type RelaySettingsErrorCode =
   | "relay_url_scheme"
   | "relay_url_too_long"
   | "relay_url_duplicate"
+  | "relay_unreachable"
   | "relay_settings_unavailable";
 
 export const RELAY_STATUS_CHANGED_EVENT = "relay-status-changed";
@@ -73,6 +74,8 @@ export interface RelaySettings {
   choice: RelayChoice;
   /** The custom relays, canonical, while they are the choice. */
   urls: string[];
+  /** Their server's pkarr relay (from a server link), used beside the bundled one. */
+  pkarr: string | null;
   status: RelayStatus;
   /** `false` on the local-only network, which uses no relays. */
   applies: boolean;
@@ -123,7 +126,7 @@ export function parseRelayStatus(value: unknown, field: string): RelayStatus {
 export function parseRelaySettings(value: unknown): RelaySettings {
   const context = "Relay settings response";
   const settings = record(value, context);
-  exactKeys(settings, ["choice", "urls", "status", "applies"], context);
+  exactKeys(settings, ["choice", "urls", "pkarr", "status", "applies"], context);
   assertClosedValue(settings.choice, RELAY_CHOICES, `${context} choice`);
   const urls = stringList(settings.urls, `${context} urls`);
   const urlsFit =
@@ -134,9 +137,14 @@ export function parseRelaySettings(value: unknown): RelaySettings {
     throw new BridgeValidationError(`${context} urls are invalid`);
   }
   assertBoolean(settings.applies, `${context} applies`);
+  const pkarr = settings.pkarr === null ? null : nonEmptyString(settings.pkarr, `${context} pkarr`);
+  if (pkarr !== null && settings.choice !== "custom") {
+    throw new BridgeValidationError(`${context} pkarr is invalid`);
+  }
   return {
     choice: settings.choice,
     urls,
+    pkarr,
     status: parseRelayStatus(settings.status, `${context} status`),
     applies: settings.applies,
   };
@@ -197,7 +205,11 @@ export async function getRelaySettings(): Promise<RelaySettings> {
   return invoke<unknown>("relay_settings").then(parseRelaySettings);
 }
 
-/** Persists and applies a relay choice; a refusal rejects with the backend's `{ code, entry? }` (see {@link relaySettingsRefusal}). */
+/**
+ * Persists and applies a relay choice once every changed custom relay answered a probe; a refusal
+ * rejects with the backend's `{ code, entry? }` (see {@link relaySettingsRefusal}), such as
+ * `relay_unreachable` naming the silent relay.
+ */
 export async function setRelaySettings(input: RelaySettingInput): Promise<RelaySettings> {
   const settings = relaySettingArgument(input);
   return invoke<unknown>("set_relay_settings", { settings }).then(parseRelaySettings);

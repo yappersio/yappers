@@ -2,11 +2,12 @@
 //! 60).
 //!
 //! A device uses either the build's default relays or one to three relays its
-//! user runs ([`RelayChoice`]). The choice replaces only the relay transport:
+//! user runs ([`RelayChoice`]). The choice replaces the relay transport:
 //! address lookup on the operator's pkarr relay ([`BUNDLED_PKARR_RELAY_URLS`])
-//! stays, and iroh dials a peer's home relay whether or not that relay is in
-//! this device's own relay map, so devices on different relays still reach
-//! each other.
+//! stays, a server link's own pkarr relay ([`CustomRelays::with_pkarr`]) is
+//! published to and resolved from beside it, and iroh dials a peer's home
+//! relay whether or not that relay is in this device's own relay map, so
+//! devices on different relays still reach each other.
 //!
 //! With custom relays, [`spawn_relay_fallback`] follows the endpoint's home
 //! relay: while no custom relay is connected, the default relays take the
@@ -16,12 +17,12 @@
 //! [`RelayStatusPublisher`], numbered so a reader keeps the newest.
 //! [`probe_relay`] checks one relay from a throwaway endpoint.
 //!
-//! Only the account runtime's endpoint takes the choice. The endpoints other
-//! flows bind for themselves keep the default relays: a device being paired
-//! or recovering its account (short, attended flows) and the embedded
-//! mailbox (a separate service). Approving a pairing or serving a recovering
-//! device runs on the account endpoint and dials the other side's relay
-//! whatever relays it uses itself.
+//! The account runtime's endpoint takes the choice with the fallback above.
+//! The short, attended endpoints of pairing (joiner and approver) and of a
+//! recovering device bind no fallback task, so they take the choice with the
+//! default relays added ([`RelayChoice::with_default_relays`]): a custom
+//! relay that is down never leaves their code without a home relay. The
+//! embedded mailbox (a separate service) keeps the default relays.
 
 mod fallback;
 
@@ -46,10 +47,14 @@ pub const MAX_CUSTOM_RELAYS: usize = 3;
 const MAX_RELAY_URL_INPUT_BYTES: usize = 4 * RELAY_URL_BYTES;
 
 /// One to [`MAX_CUSTOM_RELAYS`] distinct relay URLs a user runs, each checked
-/// by [`CustomRelays::parse`].
+/// by [`CustomRelays::parse`], and the pkarr relay of the server they came
+/// with, if any.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CustomRelays {
     urls: Vec<RelayUrl>,
+    /// A second pkarr relay the endpoint publishes its address record to and
+    /// looks peers up on, beside the bundled ones.
+    pkarr: Option<Url>,
 }
 
 impl CustomRelays {
@@ -73,7 +78,21 @@ impl CustomRelays {
             }
             urls.push(url);
         }
-        Ok(Self { urls })
+        Ok(Self { urls, pkarr: None })
+    }
+
+    /// These relays with `pkarr`, the pkarr relay of the server they came
+    /// with (a server link's `pkarr`), as a second publisher and resolver.
+    #[must_use]
+    pub fn with_pkarr(mut self, pkarr: Option<Url>) -> Self {
+        self.pkarr = pkarr;
+        self
+    }
+
+    /// The pkarr relay these relays came with, if any.
+    #[must_use]
+    pub const fn pkarr(&self) -> Option<&Url> {
+        self.pkarr.as_ref()
     }
 
     /// The relays in the order the user gave them, canonical.
@@ -177,6 +196,45 @@ pub enum RelayChoice {
 }
 
 impl RelayChoice {
+    /// The choice for an endpoint that binds no fallback task (pairing and
+    /// recovery): custom relays with the default relays after them, so a
+    /// custom relay that is down still leaves a home relay; the default
+    /// choice as it is. The pkarr relay stays.
+    #[must_use]
+    pub fn with_default_relays(&self) -> Self {
+        self.with_relays_after(&default_relay_map().urls::<Vec<RelayUrl>>())
+    }
+
+    /// [`Self::with_default_relays`] with `defaults` in the bundled relays'
+    /// place.
+    #[must_use]
+    pub fn with_relays_after(&self, defaults: &[RelayUrl]) -> Self {
+        match self {
+            Self::Default => Self::Default,
+            Self::Custom(custom) => {
+                let mut urls = custom.urls.clone();
+                for url in defaults.iter().cloned() {
+                    if !urls.contains(&url) {
+                        urls.push(url);
+                    }
+                }
+                Self::Custom(CustomRelays {
+                    urls,
+                    pkarr: custom.pkarr.clone(),
+                })
+            }
+        }
+    }
+
+    /// The pkarr relay this choice adds beside the bundled ones.
+    #[must_use]
+    pub fn pkarr(&self) -> Option<&Url> {
+        match self {
+            Self::Default => None,
+            Self::Custom(custom) => custom.pkarr(),
+        }
+    }
+
     /// The relay mode an endpoint binds with: the build's default relays
     /// ([`default_relay_map`]) or the user's own.
     pub(crate) fn relay_mode(&self) -> Option<RelayMode> {
@@ -188,19 +246,28 @@ impl RelayChoice {
 }
 
 /// The operator's relays the build ships with (plan milestone M15): the
-/// project's own `iroh-relay` 1.3.0 on its VPS, under the project's domain.
-/// Each serves HTTPS on 443 and QUIC address discovery on the default port.
-pub const BUNDLED_RELAY_URLS: &[&str] = &["https://relay1.yappers.io"];
+/// project's own `iroh-relay` 1.3.0 on its regional nodes, named
+/// `<region>-<n>.relay.yappers.io` (`deploy/selfhost/relay-node.sh`), Europe
+/// first. Each serves HTTPS on 443 and QUIC address discovery on the default
+/// port. iroh homes a device on the one with the lowest recent latency.
+pub const BUNDLED_RELAY_URLS: &[&str] = &[
+    "https://eu-1.relay.yappers.io",
+    "https://us-1.relay.yappers.io",
+];
 
 /// The operator's pkarr relays the build ships with: the project's own
-/// `iroh-dns-server` 1.3.0 on the same VPS, serving pkarr over HTTPS on port
-/// 8443, and the only ones the build uses. Every public endpoint publishes
-/// its address record there and looks peers up there (`crate::endpoint`),
-/// and short codes live there (`crate::short_code_registry`). It keeps a
-/// record for 30 days and takes two writes from one IP address at once, then
-/// one every four seconds. Each URL ends without a slash: iroh's client
-/// appends the record key as one more path segment.
-pub const BUNDLED_PKARR_RELAY_URLS: &[&str] = &["https://relay1.yappers.io:8443/pkarr"];
+/// `iroh-dns-server` 1.3.0 on each regional node, serving pkarr over HTTPS on
+/// port 8443 behind nginx, and the only ones the build uses. Every public
+/// endpoint publishes its address record to each and looks peers up on all
+/// of them at once (`crate::endpoint`), and short codes are written to each
+/// and read from all (`crate::short_code_registry`). Each keeps a record for
+/// 30 days and limits writes per IP address (1 a second, a burst of 60).
+/// Each URL ends without a slash: iroh's client appends the record key as
+/// one more path segment.
+pub const BUNDLED_PKARR_RELAY_URLS: &[&str] = &[
+    "https://eu-1.relay.yappers.io:8443/pkarr",
+    "https://us-1.relay.yappers.io:8443/pkarr",
+];
 
 /// [`BUNDLED_PKARR_RELAY_URLS`], parsed, the most preferred first: the pkarr
 /// relays every public endpoint and every short-code registry uses. Only a

@@ -3,6 +3,13 @@ import { useEffect, useReducer, useRef, useState, type FormEvent, type ReactNode
 
 import { commandErrorCode } from "../../bridge/backend";
 import {
+  getMailboxSettings,
+  setMailboxSettings,
+  testMailbox,
+  type MailboxRoute,
+  type MailboxSettings,
+} from "../../bridge/mailboxSettingsBridge";
+import {
   getRelaySettings,
   listenForRelayStatus,
   MAX_CUSTOM_RELAYS,
@@ -11,6 +18,7 @@ import {
   type RelaySettings,
   type RelayStatus,
 } from "../../bridge/relaySettingsBridge";
+import { applyDefaultServer, type ServerLinkApplied } from "../../bridge/serverLinkBridge";
 import { formatNumber } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../i18n/types";
@@ -20,17 +28,19 @@ import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubRadioGroup, type HubRadioOption } from "../../shared/ui/primitive/HubRadioGroup";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
+import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
+import { toast } from "../../shared/ui/overlay/toast";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { applyBehindRestartWarning, singleFlight, useNetworkRestartGuard } from "./networkRestart";
 import {
   applyRelayDraft,
-  BUNDLED_RELAY_HOST,
   checkRelayUrl,
   latestRelayStatus,
   relayDraftChanges,
   relayDraftDirty,
   relayDraftDropsCustom,
   relayDraftReducer,
+  relayHost,
   relayStatusLine,
   relayStatusTone,
   type RelayApplyError,
@@ -38,8 +48,9 @@ import {
   type RelayField,
   type RelayFieldTest,
   type RelayStatusLine,
+  withRelayScheme,
 } from "./relaySettingsModel";
-import { SettingsGroup, SettingsPage, SettingsResult, SettingsSaveBar } from "./SettingsPage";
+import { SettingsGroup, SettingsPage, SettingsResult, SettingsRow, SettingsSaveBar } from "./SettingsPage";
 import { SettingsServerLinkGroup } from "./SettingsServerLinkGroup";
 
 /** The draft before the settings arrive; replaced by them, its field ids never reused. */
@@ -49,6 +60,37 @@ const INITIAL_DRAFT: RelayDraft = {
   nextId: 1,
 };
 
+/** How often the custom mailbox's status row probes it again while the section is open. */
+const MAILBOX_PROBE_EVERY_MS = 60_000;
+
+/** What the custom mailbox's status row knows: probing, answering, or silent. */
+export type MailboxProbe = "checking" | "answering" | "down";
+
+/** The custom mailbox's route while the account uses it, else `null`. */
+function customMailboxRoute(mailbox: MailboxSettings | null): MailboxRoute | null {
+  return mailbox !== null && mailbox.choice === "custom" ? mailbox.customRoute : null;
+}
+
+/** The host a mailbox route names: its first relay's, else its first direct address's. */
+function mailboxRouteHost(route: MailboxRoute): string {
+  const relay = route.relay_urls[0];
+  if (relay !== undefined) return relayHost(relay);
+  const address = route.direct_addresses[0] ?? "";
+  const port = address.lastIndexOf(":");
+  return port > 0 ? address.slice(0, port) : address;
+}
+
+/** One write's outcome, its refusal's code kept for the toast. */
+type WriteOutcome<T> = { ok: true; value: T } | { ok: false; code: string };
+
+async function written<T>(write: () => Promise<T>): Promise<WriteOutcome<T>> {
+  try {
+    return { ok: true, value: await write() };
+  } catch (error) {
+    return { ok: false, code: commandErrorCode(error) };
+  }
+}
+
 /**
  * The settings page's network section (plan slice N1): the default relays
  * or up to three of the user's own, each testable, applied on this device,
@@ -56,10 +98,14 @@ const INITIAL_DRAFT: RelayDraft = {
  * it. A changed choice restarts a running network, so the person is warned
  * first (test round 1, T39; see `networkRestart.ts`). Below it, "Add your
  * server" takes a self-hosted server's link, its relays and mailbox at once
- * (`SettingsServerLinkGroup.tsx`).
+ * (`SettingsServerLinkGroup.tsx`). While the account uses a custom mailbox
+ * (a server's), a status row probes it now and then and, when it is silent, offers the Yappers
+ * mailbox; dropping the custom relays offers to drop that mailbox with them, in one restart.
  */
 export function SettingsNetworkSection() {
   const [settings, setSettings] = useState<RelaySettings | null>(null);
+  const [mailbox, setMailbox] = useState<MailboxSettings | null>(null);
+  const [mailboxProbe, setMailboxProbe] = useState<MailboxProbe | null>(null);
   const [status, setStatus] = useState<RelayStatus | null>(null);
   const [draft, dispatch] = useReducer(relayDraftReducer, INITIAL_DRAFT);
   const [loading, setLoading] = useState(true);
@@ -84,9 +130,14 @@ export function SettingsNetworkSection() {
     readBusy.current = true;
     setLoading(true);
     try {
-      const value = await getRelaySettings();
+      const [value, mailboxValue] = await Promise.all([
+        getRelaySettings(),
+        // The mailbox row is extra: the relays show without it.
+        getMailboxSettings().catch(() => null),
+      ]);
       if (!mounted.current || loadGeneration.current !== generation) return;
       setSettings(value);
+      setMailbox(mailboxValue);
       setStatus((held) => latestRelayStatus(held, value.status));
       dispatch({ type: "reset", settings: value });
       setLoadError(null);
@@ -125,14 +176,81 @@ export function SettingsNetworkSection() {
     };
   }, []);
 
+  const probedRoute = customMailboxRoute(mailbox);
+  const probedRouteKey = probedRoute === null ? null : JSON.stringify(probedRoute);
+  const statusKind = status?.kind ?? null;
+  // Probed when the section opens, again when the relays change what they do (a fallback above
+  // all), and every minute while it stays open.
+  useEffect(() => {
+    if (probedRoute === null) {
+      setMailboxProbe(null);
+      return;
+    }
+    let disposed = false;
+    const route = probedRoute;
+    async function probe() {
+      setMailboxProbe((held) => held ?? "checking");
+      let next: MailboxProbe | null;
+      try {
+        const result = await testMailbox(route);
+        next = result.ok
+          ? "answering"
+          : result.error === "unreachable" || result.error === "not_a_mailbox"
+            ? "down"
+            : null;
+      } catch {
+        next = null;
+      }
+      if (!disposed) setMailboxProbe(next);
+    }
+    void probe();
+    const timer = window.setInterval(() => void probe(), MAILBOX_PROBE_EVERY_MS);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+    };
+    // The route's content, not its object identity, decides a new probe.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [probedRouteKey, statusKind]);
+
   function changed() {
     setApplyError(null);
     setApplied(false);
   }
 
+  /** The default relays and the Yappers mailbox took over (one restart). */
+  function tookDefaultServer(applied: ServerLinkApplied) {
+    loadGeneration.current += 1;
+    setSettings(applied.relays);
+    setMailbox(applied.mailbox);
+    setStatus((held) => latestRelayStatus(held, applied.relays.status));
+    dispatch({ type: "reset", settings: applied.relays });
+    toast.show({ tone: "positive", title: messages.network.toastServerDefault, owner: "settings-save" });
+  }
+
+  async function switchToYappersMailbox() {
+    if (settings === null) return;
+    await once(async () => {
+      const generation = actionGeneration.current + 1;
+      actionGeneration.current = generation;
+      const current = () => actionGeneration.current === generation;
+      const guarded = await applyBehindRestartWarning(guard, settings.applies, current, () =>
+        written(() => setMailboxSettings({ choice: "operator" })),
+      );
+      if (guarded.status !== "done" || !current()) return;
+      const outcome = guarded.value;
+      if (outcome.ok) {
+        setMailbox(outcome.value);
+        toast.show({ tone: "positive", title: messages.network.toastMailboxDefault, owner: "settings-save" });
+      } else {
+        toast.show({ tone: "danger", title: messages.mailbox.refusal(outcome.code, null), owner: "settings-save" });
+      }
+    });
+  }
+
   async function test(field: RelayField) {
     const { id, revision } = field;
-    const checked = checkRelayUrl(field.text);
+    const checked = checkRelayUrl(withRelayScheme(field.text));
     if (!checked.ok) {
       dispatch({ type: "test", id, revision, test: { kind: "refused", error: checked.error } });
       return;
@@ -157,14 +275,44 @@ export function SettingsNetworkSection() {
       const generation = actionGeneration.current + 1;
       actionGeneration.current = generation;
       const current = () => actionGeneration.current === generation;
+      let withMailbox = false;
       if (relayDraftDropsCustom(draft, settings)) {
+        const serverMailbox = customMailboxRoute(mailbox) !== null;
+        // The switch inside the question writes here; on by default.
+        const choice = { mailbox: serverMailbox };
         const answer = await confirm({
           title: messages.network.dropCustomTitle,
-          description: messages.network.dropCustomDescription,
+          description: serverMailbox
+            ? messages.network.dropCustomMailboxDescription
+            : messages.network.dropCustomDescription,
+          details: serverMailbox ? (
+            <AlsoMailboxSwitch
+              label={messages.network.dropCustomMailboxSwitch}
+              onChange={(on) => {
+                choice.mailbox = on;
+              }}
+            />
+          ) : undefined,
           confirmLabel: messages.network.dropCustomConfirm,
           tone: "danger",
         });
         if (answer.status !== "confirmed" || !current()) return;
+        withMailbox = serverMailbox && choice.mailbox;
+      }
+      if (withMailbox) {
+        const both = await applyBehindRestartWarning(guard, settings.applies, current, async () => {
+          setApplying(true);
+          changed();
+          try {
+            return await written(applyDefaultServer);
+          } finally {
+            if (current()) setApplying(false);
+          }
+        });
+        if (both.status !== "done" || !current()) return;
+        if (both.value.ok) tookDefaultServer(both.value.value);
+        else setApplyError({ kind: "refused", code: both.value.code });
+        return;
       }
       const guarded = await applyBehindRestartWarning(
         guard,
@@ -200,10 +348,11 @@ export function SettingsNetworkSection() {
       serverLink={settings === null ? null : (
         <SettingsServerLinkGroup
           applies={settings.applies}
-          onApplied={(relays) => {
+          onApplied={({ relays, mailbox: linked }) => {
             // As a save's answer: newer than any read under way.
             loadGeneration.current += 1;
             setSettings(relays);
+            setMailbox(linked);
             setStatus((held) => latestRelayStatus(held, relays.status));
             dispatch({ type: "reset", settings: relays });
             changed();
@@ -212,6 +361,9 @@ export function SettingsNetworkSection() {
       )}
       settings={settings}
       status={status}
+      mailboxRoute={customMailboxRoute(mailbox)}
+      mailboxProbe={mailboxProbe}
+      onUseYappersMailbox={() => void switchToYappersMailbox()}
       draft={draft}
       dirty={settings !== null && relayDraftDirty(draft, settings)}
       loading={loading}
@@ -270,6 +422,9 @@ function statusText(line: RelayStatusLine, text: MessageCatalog["network"]): str
 export function NetworkSettingsView({
   settings,
   status,
+  mailboxRoute = null,
+  mailboxProbe = null,
+  onUseYappersMailbox = () => {},
   draft,
   dirty,
   loading,
@@ -290,6 +445,11 @@ export function NetworkSettingsView({
   settings: RelaySettings | null;
   /** The newest relay status, by its `seq`, from the settings, a save's answer or the event. */
   status: RelayStatus | null;
+  /** The custom mailbox the account uses, whose status row shows; `null` for none. */
+  mailboxRoute?: MailboxRoute | null;
+  /** Its last probe, `null` before one or when the probe could not run. */
+  mailboxProbe?: MailboxProbe | null;
+  onUseYappersMailbox?(): void;
   draft: RelayDraft;
   /** The draft differs from the settings: Save has something to do. */
   dirty: boolean;
@@ -324,7 +484,7 @@ export function NetworkSettingsView({
     {
       value: "default",
       label: text.defaultRelays,
-      description: text.defaultRelaysHint(BUNDLED_RELAY_HOST),
+      description: text.defaultRelaysHint,
     },
     { value: "custom", label: text.ownRelays, description: text.ownRelaysHint },
   ];
@@ -362,6 +522,7 @@ export function NetworkSettingsView({
             <RelayStatusRow
               line={relayStatusLine(status, settings.applies)}
               applying={applying}
+              testing={applying && draft.choice === "custom"}
               text={text}
             />
           )}
@@ -370,6 +531,15 @@ export function NetworkSettingsView({
           >
             {text.explanation}
           </p>
+          {mailboxRoute !== null && (
+            <MailboxStatusGroup
+              host={mailboxRouteHost(mailboxRoute)}
+              probe={mailboxProbe}
+              disabled={applying}
+              onUseYappersMailbox={onUseYappersMailbox}
+              text={text}
+            />
+          )}
           <SettingsGroup>
             <HubRadioGroup
               legend={text.choicesLabel}
@@ -394,7 +564,9 @@ export function NetworkSettingsView({
                     error={
                       applyError?.kind === "field" && applyError.entry === index
                         ? text.urlError(applyError.error)
-                        : null
+                        : applyError?.kind === "unreachable" && applyError.entry === index
+                          ? text.relayUnreachable(relayHost(withRelayScheme(field.text)))
+                          : null
                     }
                     onEdit={onEdit}
                     onRemove={onRemove}
@@ -413,6 +585,15 @@ export function NetworkSettingsView({
                   </SettingsResult>
                 )}
               </div>
+              {settings.pkarr !== null && (
+                <SettingsRow label={text.pkarrLabel}>
+                  <span data-scope="settings-network" data-part="pkarr" data-selectable=""
+                    className="hub-has-scope hub-scope-settings-network hub-has-part hub-part-pkarr"
+                  >
+                    {relayHost(settings.pkarr)}
+                  </span>
+                </SettingsRow>
+              )}
             </SettingsGroup>
           )}
           <SettingsSaveBar
@@ -442,10 +623,13 @@ export function NetworkSettingsView({
 function RelayStatusRow({
   line,
   applying,
+  testing,
   text,
 }: {
   line: RelayStatusLine;
   applying: boolean;
+  /** A custom choice is applying: the backend probes its relays first. */
+  testing: boolean;
   text: MessageCatalog["network"];
 }) {
   return (
@@ -456,8 +640,75 @@ function RelayStatusRow({
       <span data-scope="settings-network" data-part="status-dot" aria-hidden="true"
         className="hub-has-scope hub-scope-settings-network hub-has-part hub-part-status-dot"
       />
-      {applying ? text.statusApplying : statusText(line, text)}
+      {testing ? text.statusTesting : applying ? text.statusApplying : statusText(line, text)}
     </p>
+  );
+}
+
+/**
+ * The custom mailbox the account uses and whether it answers; when it does not, a second row
+ * offers the Yappers mailbox. Labels left, value and button right.
+ */
+function MailboxStatusGroup({
+  host,
+  probe,
+  disabled,
+  onUseYappersMailbox,
+  text,
+}: {
+  host: string;
+  probe: MailboxProbe | null;
+  disabled: boolean;
+  onUseYappersMailbox(): void;
+  text: MessageCatalog["network"];
+}) {
+  const value =
+    probe === "answering"
+      ? text.mailboxAnswering
+      : probe === "down"
+        ? text.mailboxNotAnswering
+        : probe === "checking"
+          ? text.mailboxChecking
+          : null;
+  const tone = probe === "answering" ? "positive" : probe === "down" ? "warning" : "busy";
+  return (
+    <SettingsGroup>
+      <SettingsRow label={text.mailboxLabel} description={host}>
+        {value !== null && (
+          <span data-scope="settings-network" data-part="mailbox-status" data-tone={tone}
+            aria-live="polite"
+            className="hub-has-scope hub-scope-settings-network hub-has-part hub-part-mailbox-status"
+          >
+            <span data-scope="settings-network" data-part="status-dot" aria-hidden="true"
+              className="hub-has-scope hub-scope-settings-network hub-has-part hub-part-status-dot"
+            />
+            {value}
+          </span>
+        )}
+      </SettingsRow>
+      {probe === "down" && (
+        <SettingsRow label={text.mailboxDownNote}>
+          <HubButton type="button" size="compact" disabled={disabled} onClick={onUseYappersMailbox}>
+            {text.mailboxUseDefault}
+          </HubButton>
+        </SettingsRow>
+      )}
+    </SettingsGroup>
+  );
+}
+
+/** The switch in the drop-relays question: also leave the server's mailbox; on at first. */
+function AlsoMailboxSwitch({ label, onChange }: { label: string; onChange(on: boolean): void }) {
+  const [on, setOn] = useState(true);
+  return (
+    <HubSwitch
+      checked={on}
+      label={label}
+      onCheckedChange={(next) => {
+        setOn(next);
+        onChange(next);
+      }}
+    />
   );
 }
 

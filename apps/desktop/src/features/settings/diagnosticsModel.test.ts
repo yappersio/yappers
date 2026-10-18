@@ -154,6 +154,7 @@ function relaySettings(
   return {
     choice: status.kind === "default" || status.kind === "off" ? "default" : "custom",
     urls: status.kind === "default" || status.kind === "off" ? [] : [RELAY],
+    pkarr: null,
     status,
     applies: true,
     ...overrides,

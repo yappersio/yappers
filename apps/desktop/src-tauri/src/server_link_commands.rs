@@ -20,6 +20,17 @@ pub fn read_server_link(link: String) -> Result<ServerLinkResponse, CommandError
         .map_err(|error| DesktopStateError::ServerLinkInvalid(error).into())
 }
 
+/// The default relays and the operator's mailbox together, in one restart.
+#[tauri::command]
+pub async fn use_default_server(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<ServerLinkAppliedResponse, CommandError> {
+    let result = state.use_default_server().await;
+    emit_revision(&app, state.revision());
+    result.map_err(Into::into)
+}
+
 #[tauri::command]
 pub async fn apply_server_link(
     link: String,

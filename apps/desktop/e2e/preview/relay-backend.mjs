@@ -3,8 +3,12 @@
 // all offline), and the `relay-status-changed` event a change sends, each
 // status numbered by `seq` as the backend's publisher numbers them. A server
 // link (`serverLinkBridge.ts`) is read with a short copy of the backend's
-// rules and applied as both custom choices, its mailbox refused offline.
+// rules and applied as both custom choices, its mailbox refused offline, and
+// `use_default_server` takes both back. A changed custom choice is probed
+// first, as the backend does: offline, or with the server down, its first
+// relay stays silent.
 
+import { OPERATOR_MAILBOX_ENDPOINT_ID } from "./mailbox-backend.mjs";
 import { refuse } from "./scoped-context.mjs";
 
 export const RELAY_STATUS_CHANGED_EVENT = "relay-status-changed";
@@ -101,6 +105,7 @@ export function relayHandlers(context) {
         case "default":
           relays.choice = "default";
           relays.urls = [];
+          relays.pkarr = null;
           if (running) publish("default", null);
           break;
         case "custom": {
@@ -114,6 +119,11 @@ export function relayHandlers(context) {
             if (canonical.includes(next)) refuseEntry("relay_url_duplicate", entry);
             canonical.push(next);
           });
+          const unchanged =
+            relays.choice === "custom" &&
+            relays.urls.length === canonical.length &&
+            relays.urls.every((url, index) => url === canonical[index]);
+          if (!unchanged && (context.offline || context.world.serverDown)) refuseEntry("relay_unreachable", 0);
           relays.choice = "custom";
           relays.urls = canonical;
           if (running) {
@@ -148,6 +158,7 @@ export function relayHandlers(context) {
       const relays = state.relays;
       relays.choice = "custom";
       relays.urls = link.relays;
+      relays.pkarr = link.pkarr;
       if (relays.applies) {
         const [home] = link.relays;
         publish("custom_connecting", null);
@@ -157,11 +168,27 @@ export function relayHandlers(context) {
       }
       return { relays: structuredClone(relays), mailbox: structuredClone(mailbox) };
     },
+    use_default_server() {
+      const mailbox = state.mailbox;
+      mailbox.choice = "operator";
+      mailbox.customRoute = null;
+      mailbox.effective = "operator";
+      mailbox.effectiveEndpointId = OPERATOR_MAILBOX_ENDPOINT_ID;
+      mailbox.fallbackReason = null;
+      const relays = state.relays;
+      relays.choice = "default";
+      relays.urls = [];
+      relays.pkarr = null;
+      if (relays.applies && !context.offline) publish("default", null);
+      return { relays: structuredClone(relays), mailbox: structuredClone(mailbox) };
+    },
     test_relay(args) {
       if (canonicalRelayUrl(args.url) === null) {
         return { ok: false, connectMs: null, error: "invalid_url" };
       }
-      if (context.offline) return { ok: false, connectMs: null, error: "unreachable" };
+      if (context.offline || context.world.serverDown) {
+        return { ok: false, connectMs: null, error: "unreachable" };
+      }
       return { ok: true, connectMs: 284, error: null };
     },
   };

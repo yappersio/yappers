@@ -19,15 +19,19 @@
 //! `relays` are one to three relays as `hub_net::CustomRelays::parse` takes
 //! them; `mailbox` is the mailbox's route file as `hub-mailbox
 //! --write-client-config` writes it (`hub_mailbox::MailboxRouteFile`);
-//! `pkarr`, the operator's pkarr relay, is optional and only carried: this
-//! build looks addresses up on its bundled pkarr relays. Every URL must use
+//! `pkarr`, the operator's pkarr relay, is optional: the device publishes its
+//! address record there and looks peers up there too, beside the bundled
+//! pkarr relays, for as long as these relays are its choice (short codes stay
+//! on the bundled ones, which everyone redeeming a code knows). Every URL must use
 //! `https`. A link over [`MAX_SERVER_LINK_BYTES`] is never decoded, an unknown
 //! key anywhere is refused, and a version other than 1 is refused as such
 //! before the rest is read.
 //!
 //! Applying a link sets the custom relays and the custom mailbox together,
 //! with one network restart, after the mailbox answered a probe
-//! ([`DesktopState::apply_server_link`]).
+//! ([`DesktopState::apply_server_link`]). Going back to the build's default
+//! relays and the operator's mailbox is one step too
+//! ([`DesktopState::use_default_server`]).
 
 use data_encoding::BASE64URL_NOPAD;
 use hub_core::limits::RELAY_URL_BYTES;
@@ -125,7 +129,7 @@ impl ServerLink {
 
 /// `text` as a canonical `https` URL with a host and no user info, query or
 /// fragment, within [`RELAY_URL_BYTES`]; `None` otherwise.
-fn https_url(text: &str) -> Option<String> {
+pub(super) fn https_url(text: &str) -> Option<String> {
     if text.len() > RELAY_URL_BYTES {
         return None;
     }
@@ -185,18 +189,38 @@ impl DesktopState {
         link: &str,
     ) -> Result<ServerLinkAppliedResponse, DesktopStateError> {
         let ServerLink {
-            relays, mailbox, ..
+            relays,
+            mailbox,
+            pkarr,
         } = ServerLink::decode(link).map_err(DesktopStateError::ServerLinkInvalid)?;
         for (index, url) in relays.urls().iter().enumerate() {
             if !self.test_relay(url.to_string()).await.connected_ok() {
                 return Err(DesktopStateError::ServerLinkRelayUnreachable { index });
             }
         }
+        let pkarr = pkarr.map(|url| Url::parse(&url).expect("a decoded pkarr relay is a URL"));
         self.apply_mailbox_setting(
             MailboxSetting::Custom { route: mailbox },
-            Some(RelayChoice::Custom(relays)),
+            Some(RelayChoice::Custom(relays.with_pkarr(pkarr))),
         )
         .await?;
+        Ok(ServerLinkAppliedResponse {
+            relays: self.relay_settings().await?,
+            mailbox: self.mailbox_settings().await?,
+        })
+    }
+}
+
+impl DesktopState {
+    /// Makes the build's default relays and the operator's mailbox this
+    /// device's choices together, with one network restart: what the relay
+    /// settings offer when custom relays from a server link go while its
+    /// mailbox is still the choice. Refused as `set_mailbox_settings` refuses
+    /// the operator's mailbox (a rotation in its grace, settings that cannot
+    /// be saved), with nothing changed.
+    pub async fn use_default_server(&self) -> Result<ServerLinkAppliedResponse, DesktopStateError> {
+        self.apply_mailbox_setting(MailboxSetting::Operator, Some(RelayChoice::Default))
+            .await?;
         Ok(ServerLinkAppliedResponse {
             relays: self.relay_settings().await?,
             mailbox: self.mailbox_settings().await?,
@@ -559,9 +583,14 @@ mod tests {
         assert_eq!(applied["relays"]["urls"], serde_json::json!([RELAY]));
         assert_eq!(applied["mailbox"]["choice"], "custom");
         assert_eq!(applied["mailbox"]["customRoute"], mailbox(9));
+        // The link's pkarr relay goes with its relays.
+        assert_eq!(
+            applied["relays"]["pkarr"],
+            "https://relay.example.org:8443/pkarr"
+        );
         assert_eq!(
             std::fs::read_to_string(&relay_file).unwrap(),
-            r#"{"choice":"custom","urls":["https://relay.example.org/"]}"#
+            r#"{"choice":"custom","urls":["https://relay.example.org/"],"pkarr":"https://relay.example.org:8443/pkarr"}"#
         );
         assert!(mailbox_file.exists());
     }
@@ -594,6 +623,28 @@ mod tests {
 
         state.relay_settings.stub_probes(&[]);
         assert!(state.apply_server_link(&link(&value)).await.is_ok());
+    }
+
+    /// The way back from a server: the default relays and the operator's
+    /// mailbox together.
+    #[tokio::test]
+    async fn the_default_server_takes_back_both_choices() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        let data_dir = state.app.store().data_dir().to_path_buf();
+        state.relay_settings.stub_probes(&[]);
+        state.mailbox_settings.stub_probe(StubbedProbe::Answers);
+        state.apply_server_link(&link(&json(12))).await.unwrap();
+
+        let back = serde_json::to_value(state.use_default_server().await.unwrap()).unwrap();
+        assert_eq!(back["relays"]["choice"], "default");
+        assert_eq!(back["relays"]["pkarr"], serde_json::Value::Null);
+        assert_eq!(back["mailbox"]["choice"], "operator");
+        assert_eq!(state.relay_settings.choice(), RelayChoice::Default);
+        assert_eq!(
+            std::fs::read_to_string(data_dir.join("relay-settings.json")).unwrap(),
+            r#"{"choice":"default"}"#
+        );
     }
 
     /// A mailbox that cannot be saved takes the link's relays back with it.
