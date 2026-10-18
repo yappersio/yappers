@@ -12,6 +12,7 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { HubSheet } from "../../shared/ui/overlay/HubSheet";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { useMobileLayer } from "../../mobile/useMobileLayer";
 
 import { ScopedSpaceSettingsSections, type MobileSpaceSettingsPage } from "./ScopedSpaceSettingsSections";
 import type { ScopedQueryEntry } from "./scopedSpaceQueryStore";
@@ -63,6 +64,9 @@ export function ScopedSpaceSettingsPanel({
   // On a phone each section is a page pushed inside the sheet, Back left of its title (#46).
   const mobile = isMobileRuntime();
   const [page, setPage] = useState<MobileSpaceSettingsPage | null>(null);
+  // Android Back and the edge swipe pop a section page before they close the sheet: the page is one
+  // more entry in the shell's own back order (useMobileLayer), above the sheet's.
+  useMobileLayer(mobile && page !== null, () => setPage(null));
   const pageTitle = page === null ? null
     : page === "name" ? messages.scopedSpaces.spaceNameLabel : messages.spaceAdmin.sectionTitles[page];
   const menuLabel =
