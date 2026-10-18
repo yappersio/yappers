@@ -56,13 +56,14 @@ class AndroidFileEngine(private val activity: ComponentActivity) {
 
   /** Replies are exactly the value envelope; MainActivity adds the request id. Call on main. */
   fun handle(method: String, args: JSONObject, reply: (JSONObject) -> Unit): Boolean {
-    if (method !in setOf("files.save", "files.view", "files.discard")) return false
+    if (method !in setOf("files.save", "files.view", "files.share", "files.discard")) return false
     if (Looper.myLooper() != Looper.getMainLooper()) { main.post { handle(method, args, reply) }; return true }
     if (closed) { reply(failure("mobile_files_unavailable")); return true }
     try {
       when (method) {
         "files.save" -> if (args.optBoolean("prepareOnly", false)) prepare(args, reply) else write(args, reply)
         "files.view" -> open(args, reply)
+        "files.share" -> share(args, reply)
         "files.discard" -> {
           val token = args.optString("requestId", "")
           writes[token]?.cancelled = true
@@ -168,6 +169,27 @@ class AndroidFileEngine(private val activity: ComponentActivity) {
       main.postDelayed({ if (viewedUri == uri) clearView() }, ttlMs)
       reply(ok(JSONObject().put("destination", uri.toString())))
     } catch (_: Exception) { viewActive = false; clearView(); reply(failure("mobile_file_handler_unavailable")) }
+  }
+
+  /**
+   * Hands a staged file to the system share sheet (#58: Save logs). The receiving app reads it
+   * later and on its own schedule, so the file is not deleted on return: the stale sweep at the
+   * next start removes it with the other owned leftovers.
+   */
+  private fun share(args: JSONObject, reply: (JSONObject) -> Unit) {
+    val file = checkedFile(args.getString("path"))
+    val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.mobileexports", file)
+    val title = args.optString("title", "").replace(Regex("[\\p{Cntrl}]"), " ").take(120)
+    try {
+      val send = Intent(Intent.ACTION_SEND).apply {
+        type = mime(args.optString("mime", ""))
+        putExtra(Intent.EXTRA_STREAM, uri)
+        clipData = ClipData.newRawUri("", uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      }
+      activity.startActivity(Intent.createChooser(send, title.ifBlank { null }))
+      reply(ok(JSONObject().put("destination", uri.toString())))
+    } catch (_: Exception) { deleteStaged(file); reply(failure("mobile_file_handler_unavailable")) }
   }
 
   private fun checkedFile(path: String, enforceReadLimit: Boolean = true): File {

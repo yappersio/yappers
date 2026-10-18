@@ -342,6 +342,30 @@ async fn pick_destination(
 
 // -- The commands --
 
+/// Android has no file path for a save dialog's pick (#58): the logs go to a fresh private
+/// folder of the export cache, and the native side hands that file to the share sheet
+/// (`files.share` in `AndroidFileEngine.kt`). The answer names the staged file.
+#[cfg(target_os = "android")]
+async fn stage_logs_for_share(
+    diagnostics: String,
+    app: AppHandle,
+) -> Result<SavedFile, SaveFileError> {
+    check_diagnostics(&diagnostics)?;
+    let folder = crate::received_file_safety::mobile_export_destination(&app).map_err(|error| {
+        tracing::warn!(?error, "the logs export folder is unavailable");
+        SaveFileError::Unavailable
+    })?;
+    tokio::task::spawn_blocking(move || {
+        let seconds = unix_seconds();
+        let path = folder.join(logs_file_name(seconds));
+        let text = compose_logs_file(&diagnostics, &log_capture::recent_logs(), seconds);
+        write_private_file(&path, &text)?;
+        Ok(SavedFile::at(&path))
+    })
+    .await
+    .map_err(|_| SaveFileError::WriteFailed)?
+}
+
 /// Saves the diagnostics report (`diagnostics`, plain text made in the webview from typed fields)
 /// and the recent log, secrets cut out, to a file the user picks.
 #[tauri::command]
@@ -349,11 +373,14 @@ pub async fn save_logs(
     diagnostics: String,
     app: AppHandle,
 ) -> Result<Option<SavedFile>, SaveFileCommandError> {
-    save_logs_to_picked_file(diagnostics, app)
-        .await
-        .map_err(Into::into)
+    #[cfg(target_os = "android")]
+    let saved = stage_logs_for_share(diagnostics, app).await.map(Some);
+    #[cfg(not(target_os = "android"))]
+    let saved = save_logs_to_picked_file(diagnostics, app).await;
+    saved.map_err(Into::into)
 }
 
+#[cfg(not(target_os = "android"))]
 async fn save_logs_to_picked_file(
     diagnostics: String,
     app: AppHandle,
