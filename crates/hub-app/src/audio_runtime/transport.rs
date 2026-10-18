@@ -371,6 +371,11 @@ impl DirectLink {
         }
     }
 
+    /// The Unix millisecond the call ends at the latest.
+    pub(super) const fn absolute_deadline_ms(&self) -> u64 {
+        self.parameters.absolute_deadline_ms
+    }
+
     /// Rechecks the call's authority and deadline: `Some` when the link ends.
     pub(super) fn recheck(
         &self,

@@ -36,6 +36,7 @@ use hub_core::{
 };
 use hub_net::live_audio::LiveAudioSession;
 use tokio::{
+    sync::broadcast,
     sync::{mpsc, oneshot},
     time::{Instant, MissedTickBehavior, interval_at, sleep_until},
 };
@@ -55,9 +56,15 @@ use super::{
         plan::ForwardingPlan,
     },
 };
-use crate::HubApp;
+use crate::{HubApp, StateInvalidation, StateInvalidationScope};
 
-const AUTHORITY_RECHECK_INTERVAL: Duration = Duration::from_secs(5);
+/// A change that may move a call's authority (an account projection or route change, or a
+/// lost one) rechecks it this long after the first such change: a burst costs one recheck
+/// (code review P5 #7).
+const AUTHORITY_RECHECK_COALESCE: Duration = Duration::from_secs(1);
+/// While a session runs, its authority is also rechecked this often: the backstop for a store
+/// write that moved it without publishing a change.
+const AUTHORITY_BACKSTOP_INTERVAL: Duration = Duration::from_secs(60);
 /// How often every link rotates its outgoing media key (`docs/mvp-plan.md`
 /// section 3.7: "her 60 saniyede").
 const KEY_ROTATION_INTERVAL: Duration = Duration::from_secs(60);
@@ -208,6 +215,8 @@ pub struct VoiceSession {
     stream_audio: Arc<StreamAudioOutput>,
     commands: Option<mpsc::Receiver<LinkCommand>>,
     events: mpsc::Receiver<LinkEvent>,
+    /// The app's state changes, which wake an authority recheck; `None` once closed.
+    invalidations: Option<broadcast::Receiver<StateInvalidation>>,
     _claim: VoiceDeviceClaim,
 }
 
@@ -362,6 +371,15 @@ impl SessionLink {
         }
     }
 
+    /// The Unix millisecond a DIRECT call ends at the latest; a Space voice link's is kept by
+    /// whoever added it.
+    const fn deadline_ms(&self) -> Option<u64> {
+        match self {
+            Self::Direct(direct) => Some(direct.absolute_deadline_ms()),
+            Self::Space(_) => None,
+        }
+    }
+
     /// `Some` when the link ends. A Space voice link's authority is kept by
     /// whoever added it, who removes it once it lapses.
     fn recheck(&self, now_ms: u64) -> Result<Option<LiveAudioSessionEnd>, LiveAudioTransportError> {
@@ -435,6 +453,7 @@ impl VoiceSession {
             stream_audio: app.screen_share_runtime.stream_audio(),
             commands,
             events,
+            invalidations: Some(app.subscribe_state_invalidations()),
             _claim: claim,
         })
     }
@@ -455,16 +474,17 @@ impl VoiceSession {
         let report_interval = Duration::from_millis(hub_audio::RECEIVER_REPORT_INTERVAL_MS.into());
         let mut playout_tick = interval_at(started + frame_interval, frame_interval);
         let mut report_tick = interval_at(started + report_interval, report_interval);
-        let mut recheck_tick = interval_at(
-            started + AUTHORITY_RECHECK_INTERVAL,
-            AUTHORITY_RECHECK_INTERVAL,
+        let mut backstop_tick = interval_at(
+            started + AUTHORITY_BACKSTOP_INTERVAL,
+            AUTHORITY_BACKSTOP_INTERVAL,
         );
+        let mut recheck_due: Option<Instant> = None;
         let mut rotation_tick = interval_at(started + KEY_ROTATION_INTERVAL, KEY_ROTATION_INTERVAL);
         // Playout catches up on ticks a busy runtime delayed, so the device
         // still gets one frame per 20 ms and every receiver's delay stays
         // where its jitter buffer put it.
         playout_tick.set_missed_tick_behavior(MissedTickBehavior::Burst);
-        for tick in [&mut report_tick, &mut recheck_tick, &mut rotation_tick] {
+        for tick in [&mut report_tick, &mut backstop_tick, &mut rotation_tick] {
             tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         }
         let mut commands = self.commands.take();
@@ -478,9 +498,22 @@ impl VoiceSession {
             tokio::select! {
                 biased;
                 () = self.media.stop_token().cancelled() => break Ok(()),
-                _ = recheck_tick.tick() => {
+                // Authority is rechecked on a change that may move it, at the earliest link
+                // deadline, and on the slow backstop; never on a short tick.
+                () = until(earliest(recheck_due, self.core.next_deadline())) => {
+                    recheck_due = None;
                     if let Err(error) = self.core.recheck_links() {
                         break Err(error);
+                    }
+                }
+                _ = backstop_tick.tick() => {
+                    if let Err(error) = self.core.recheck_links() {
+                        break Err(error);
+                    }
+                }
+                changed = next_invalidation(&mut self.invalidations) => {
+                    if changed && recheck_due.is_none() {
+                        recheck_due = Some(Instant::now() + AUTHORITY_RECHECK_COALESCE);
                     }
                 }
                 work = async {tokio::select! {
@@ -930,9 +963,24 @@ impl SessionCore {
         self.finish_failed(failed)
     }
 
+    /// When the earliest link reaches its call's deadline; `None` without a deadline.
+    fn next_deadline(&self) -> Option<Instant> {
+        let deadline_ms = self
+            .links
+            .values()
+            .filter_map(SessionLink::deadline_ms)
+            .min()?;
+        let now_ms = runtime_time_ms().ok()?;
+        Some(Instant::now() + Duration::from_millis(deadline_ms.saturating_sub(now_ms)))
+    }
+
     /// Rechecks every link's authority and deadline, ending the links that
-    /// lost either.
+    /// lost either. The check reads the store, which hands the worker's other tasks on.
     fn recheck_links(&mut self) -> Result<(), LiveAudioTransportError> {
+        crate::run_store_work(|| self.recheck_links_now())
+    }
+
+    fn recheck_links_now(&mut self) -> Result<(), LiveAudioTransportError> {
         let now_ms = runtime_time_ms()?;
         let mut ended = Vec::new();
         for (link, entry) in &self.links {
@@ -1056,6 +1104,42 @@ fn ingest_bundle(
         }
     }
     Ok(())
+}
+
+/// The next state change; `true` when it may move a call's authority (or changes were lost).
+/// Pending forever once the channel closed, which is then dropped so the arm never spins.
+async fn next_invalidation(
+    invalidations: &mut Option<broadcast::Receiver<StateInvalidation>>,
+) -> bool {
+    let Some(receiver) = invalidations.as_mut() else {
+        return std::future::pending().await;
+    };
+    match receiver.recv().await {
+        Ok(invalidation) => moves_authority(&invalidation),
+        Err(broadcast::error::RecvError::Lagged(_)) => true,
+        Err(broadcast::error::RecvError::Closed) => {
+            *invalidations = None;
+            false
+        }
+    }
+}
+
+/// Whether `invalidation` may move a DM call's authority: the account projection (contacts,
+/// blocks, manifests) or its routes.
+fn moves_authority(invalidation: &StateInvalidation) -> bool {
+    invalidation.scopes.as_slice().iter().any(|scope| {
+        matches!(
+            scope,
+            StateInvalidationScope::AccountProjection | StateInvalidationScope::NetworkRoutes
+        )
+    })
+}
+
+fn earliest(first: Option<Instant>, second: Option<Instant>) -> Option<Instant> {
+    match (first, second) {
+        (Some(first), Some(second)) => Some(first.min(second)),
+        (first, second) => first.or(second),
+    }
 }
 
 /// Resolves at `deadline`, or never without one.
