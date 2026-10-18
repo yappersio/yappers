@@ -28,10 +28,26 @@
   .group-form > label { display: grid; gap: 8px; color: var(--hub-text-primary); font-size: 14px; }
   .group-description-input { inline-size: 100%; padding: 12px; color: var(--hub-text-primary); background: var(--hub-field-bg); border: 1px solid var(--hub-line-default); border-radius: var(--hub-radius-control); font: inherit; resize: vertical; }
   .group-description-input:focus-visible { outline: var(--hub-focus-width) var(--hub-focus-style) var(--hub-focus-ring); outline-offset: var(--hub-focus-offset); }
-  .group-contact-picker { max-block-size: 40vh; overflow: auto; display: grid; gap: 12px; padding-block: 10px; }
+  /* #11: the people picker -- chips of the picked people, then rows: avatar, name, round check. */
+  .group-create-people { display: grid; gap: var(--hub-space-3); min-inline-size: 0; }
+  .group-picked { display: flex; gap: var(--hub-space-2); margin: 0; padding: 0; list-style: none; overflow-x: auto; scrollbar-width: none; }
+  .group-picked-chip { display: inline-flex; align-items: center; gap: var(--hub-space-1-5); max-inline-size: 180px; min-block-size: 36px; padding: 2px var(--hub-space-2) 2px 2px; border: 1px solid var(--hub-line-default); border-radius: var(--hub-radius-pill); background: var(--hub-surface-raised); color: var(--hub-text-primary); cursor: pointer; }
+  .group-picked-chip > span { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .group-picked-chip > svg { flex: none; color: var(--hub-text-secondary); }
+  .group-picked-count { margin: 0; color: var(--hub-text-tertiary); font-size: 12px; text-align: end; }
+  .group-contact-picker { max-block-size: 40vh; overflow: auto; display: grid; gap: 0; }
+  .group-person-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--hub-space-3); inline-size: 100%; min-block-size: 52px; padding: var(--hub-space-1) var(--hub-space-1); border: 0; border-radius: var(--hub-radius-md); background: transparent; color: var(--hub-text-primary); text-align: start; cursor: pointer; }
+  .group-person-row:hover:not(:disabled) { background: var(--hub-surface-hover); }
+  .group-person-row:focus-visible { outline: var(--hub-focus-width) var(--hub-focus-style) var(--hub-focus-ring); outline-offset: calc(-1 * var(--hub-focus-width)); }
+  .group-person-row:disabled { opacity: .5; cursor: default; }
+  .group-person-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .group-person-check { display: grid; place-items: center; inline-size: 22px; block-size: 22px; border: 2px solid var(--hub-line-strong); border-radius: 50%; color: var(--hub-text-on-accent); }
+  .group-person-check[data-checked] { border-color: var(--hub-accent); background: var(--hub-accent); }
   .group-invite-result { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding-block: 10px; border-block-end: 1px solid var(--hub-line-subtle); }
-  .group-invite-result > span:first-child { flex: 1; min-inline-size: 90px; overflow-wrap: anywhere; }
-  .group-invite-result > span:nth-child(2) { font-size: 12px; color: var(--hub-text-secondary); }
+  .group-invite-result > span:nth-child(2) { flex: 1; min-inline-size: 90px; overflow-wrap: anywhere; }
+  .group-invite-result > span:nth-child(3) { font-size: 12px; color: var(--hub-text-secondary); }
+  /* On a phone the picker is a page: its list takes the height the page leaves. */
+  :root[data-mobile-runtime] [data-mobile-page] .group-contact-picker { max-block-size: none; }
   .group-share-text { display: grid; gap: 8px; margin-block: 14px; }
   .group-info-identity { display: flex; align-items: center; gap: 16px; padding-block-end: 12px; }
   .group-info-identity > div { min-inline-size: 0; }

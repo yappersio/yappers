@@ -71,7 +71,7 @@ export function ScopedChannelSettingsPanel({
       title={title}
       closeLabel={text.closePanel}
       size="lg"
-      contentProps={{ "data-channel-settings": "" }}
+      contentProps={{ "data-channel-settings": "", "data-mobile-page": "" }}
     >
       {isMobileRuntime() ? (
         <div data-scope="space-channel-settings" data-part="body"
