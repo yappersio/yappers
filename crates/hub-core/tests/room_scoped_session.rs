@@ -3856,3 +3856,228 @@ fn object_have_meets_its_exact_bound_and_needs_sorted_nonzero_ids() {
         ));
     }
 }
+
+// ---------------------------------------------------------------------------
+// Every frame kind's encoding, pinned.
+// ---------------------------------------------------------------------------
+
+/// One value of every frame kind, by tag, with distinct non-trivial fields.
+fn every_frame_kind() -> Vec<RoomScopedFrameKind> {
+    let id = RoomOperationId::from_bytes;
+    vec![
+        heads_kind(),
+        ops_push_kind(),
+        want_ops_kind(),
+        RoomScopedFrameKind::SupportFetchRequest(support_fetch_request()),
+        RoomScopedFrameKind::SupportFetchResponse(support_fetch_response()),
+        object_fetch_kind(),
+        objects_kind(),
+        join_request_kind(),
+        join_accepted_kind(),
+        RoomScopedFrameKind::Close {
+            code: RoomScopedCloseCode::BUSY,
+            retry_after_ms: Some(1_000),
+        },
+        authority_page_kind(),
+        attachment_permit_request_kind(),
+        attachment_permit_response_granted_kind(),
+        join_link_request_with_note_kind(true),
+        join_link_response_invited_kind(),
+        authority_request_kind(),
+        authority_response_page_kind(),
+        authority_unavailable_kind(),
+        gossip_push_kind(),
+        gossip_ihave_kind(),
+        gossip_graft_kind(),
+        gossip_prune_kind(),
+        heads_digest_kind(),
+        voice_state_kind(),
+        voice_state_request_kind(),
+        ops_admitted_kind(),
+        presence_state_kind(),
+        presence_request_kind(true),
+        typing_kind(),
+        RoomScopedFrameKind::JoinAlreadyMember,
+        member_profiles_kind(),
+        topic_pull_kind(),
+        topic_pull_end_kind(),
+        RoomScopedFrameKind::Unsupported { kind: 99 },
+        presence_push_kind(),
+        presence_ihave_kind(),
+        presence_graft_kind(),
+        presence_prune_kind(),
+        presence_request_end_kind(),
+        presence_query_kind(vec![account(5), account(6)]),
+        presence_query_answer_kind(7, vec![account(8)]),
+        viewing_kind(Some(RoomChannelId::from_bytes([0x21; 32]))),
+        RoomScopedFrameKind::ViewersQuery {
+            topic: channel_topic(),
+        },
+        viewers_kind(vec![account(9), account(10)]),
+        member_cards_request_kind(vec![wanted_card(11, 3), wanted_card(12, 4)]),
+        mention_notice_kind(),
+        object_have_kind(vec![content(0x0c), content(0x0d)]),
+        RoomScopedFrameKind::KeyBundleFetch {
+            hash: [0x31; 32],
+            parts: BoundedVec::new(vec![0, 4]).unwrap(),
+        },
+        RoomScopedFrameKind::KeyBundlePart {
+            hash: [0x32; 32],
+            index: 4,
+            bytes: BoundedBytes::new(vec![9, 8, 7]).unwrap(),
+        },
+        RoomScopedFrameKind::CheckpointAttestations {
+            topic: space_topic(),
+            attestations: BoundedVec::new(Vec::new()).unwrap(),
+        },
+        RoomScopedFrameKind::CheckpointPagesRequest(RoomScopedCheckpointPagesRequest {
+            checkpoint: id([0x33; 32]),
+            list: 2,
+            page: 5,
+            ext: Default::default(),
+        }),
+        RoomScopedFrameKind::CheckpointPages(RoomScopedCheckpointPages {
+            checkpoint: id([0x34; 32]),
+            list: 1,
+            page: 2,
+            page_count: 3,
+            page_bytes: BoundedBytes::new(vec![1, 2, 3, 4]).unwrap(),
+            proof: BoundedVec::new(vec![[0x35; 32]]).unwrap(),
+            stub_details: BoundedVec::new(vec![RoomScopedCheckpointStubDetail {
+                operation: id([0x36; 32]),
+                scope: space_scope(),
+                account: account(13),
+                device: DeviceId::from_bytes([0x37; 32]),
+                generation: 2,
+                depth: 6,
+                body_bytes: 700,
+            }])
+            .unwrap(),
+            ext: Default::default(),
+        }),
+        RoomScopedFrameKind::HistoryPull(RoomScopedHistoryPull {
+            topic: channel_topic(),
+            since_ms: 1_700_000_000_000,
+            before: Some((42, id([0x38; 32]))),
+            max_ops: 64,
+            ext: Default::default(),
+        }),
+        RoomScopedFrameKind::HistoryPage(RoomScopedHistoryPage {
+            topic: channel_topic(),
+            operations: BoundedVec::new(vec![space_operation()]).unwrap(),
+            objects: BoundedVec::new(Vec::new()).unwrap(),
+            next: Some((41, id([0x39; 32]))),
+            floors: BoundedVec::new(vec![RoomScopedHistoryFloor {
+                chain: hub_core::ids::ChainRef::from_bytes([0x3a; 32]),
+                seq: 9,
+                operation_id: id([0x3b; 32]),
+            }])
+            .unwrap(),
+            ext: Default::default(),
+        }),
+        RoomScopedFrameKind::JoinRequestRelay {
+            topic: space_topic(),
+            entries: BoundedVec::new(Vec::new()).unwrap(),
+            ext: Default::default(),
+        },
+        RoomScopedFrameKind::MemberInviteRequest { nonce: [43; 16] },
+        member_invite_response_kind(Some(vec![7; 40])),
+    ]
+}
+
+/// The tag, length and BLAKE3 digest of every kind in [`every_frame_kind`], as the hand-unrolled
+/// codec before the `frame_kinds!` table wrote them (commit b353f9a8b).
+#[rustfmt::skip]
+const FRAME_KIND_GOLDEN: &[(u16, usize, &str)] = &[
+    (1, 169, "1308147ae9a6449386cbb6e8308065216e0e1ed62c19e92fa48f8e2289015f7b"),
+    (2, 3396, "929906cbac5ab95f3cee71a67e3a8b22a32ad38951bcb190c0f749e5deea0ebf"),
+    (3, 66, "6ca9d69c499f9311a4b0e36a30d5c60e72288152698aa3f40f894cb750189275"),
+    (4, 139, "1af41b2c5935f1b1385298d8e93ca33ef8ed8ec9c2158242970e5bad85b881b6"),
+    (5, 139, "4bcc54c7a6e762f38b1302496447fb1ece77ade70921950b004a54586e4db195"),
+    (6, 66, "bdea2c75572add0db595ece7099102807578433ea0a7167970fa8e1258709e6e"),
+    (7, 2313, "aa0aac26e992600c98ccea0040fe10e0e7fcac0c10e623162ccf3b9459280a9f"),
+    (8, 294, "db60a92b8053e6e71ff77f8fe739aeaff8d6843a37b2e789f9f4f6313bfb9501"),
+    (9, 1082, "341e78ff60391b4706e92ee977e8f80f01685d4cb8a37ee0b15e75327579e40c"),
+    (10, 5, "aea8ca5890ceee6355c9c820b2a005419b4b686f52445774bc2bb2ba4b896030"),
+    (11, 436, "e5a515ceaaa98cdd07f85eb3a233a86f88bea763a95eea90905515ebf27e39a6"),
+    (12, 71, "992e4bb2bdd8db461ff2ec4a9754167024b8e0eb43b58ecc4a6ae6c47adca59c"),
+    (13, 132, "7112ae62b5ba8b1a5c4090bde708cc654b0d9a1559fbe91c85302db39bcd7d91"),
+    (14, 41, "6c64670e629e15f3b74ff46c4daf4f5c3cdd6104b2b57513221e84105c8d50bf"),
+    (15, 1083, "9d4a4277e04a3b6cc678bd8e75808d07b60d7cf8dfe7cb615832de39ae237521"),
+    (16, 65, "d875963cbedc2e070e4430f2f6b53cfb9263e0774c4b5064ff6a92c9ebabae9a"),
+    (17, 500, "632ccd5efcfa19d636690631d8ced4d93f6556a1707d3cf7a8e9fabd4609e019"),
+    (18, 65, "ee800caa2c6b77c1906473aaab62c410b05de6733fafff499749f7bc3a115aef"),
+    (19, 3428, "aa671bbd7c070144acd7563b0916a9adf0b4583ebd7fed6647e2b203670a7226"),
+    (20, 101, "baf6090cb654c7721b1d1bd4b9657087f0073c6aab9cd41fd63a31d11e1849ca"),
+    (21, 68, "c64f2e6c4d661fe8f4de4530ebdc15be3be6e6619a1602fe90072d219350aa6b"),
+    (22, 33, "3c2ab1ab7239b29cb6fb8680ed9a1f20dd648a72e1245a875a840f40350e3d26"),
+    (23, 66, "c251c910880ab5f1643d3012e184d60a863f4b32f00920012705a8a26c17fdae"),
+    (24, 474, "1bf7ec66d6b0aba86fd97830bd11073605cf1093a70adb49f044dc251a52555a"),
+    (25, 33, "4972aefa3b63aaad883bf0424ea65f3a8d65e056415d3bbd251f712827c443a6"),
+    (26, 199, "beff8056c39b2fbce22c1f93e91066c78679bed36475319fd632bd73f26d7b7c"),
+    (27, 410, "ee5195a0a00f014a0d49f18299f232b6c3f5d238eb08f864a0e83160f6ae1680"),
+    (28, 35, "1d93cb69596f7b65d3e88c0826ce1c4b842a8f1609faef89d1fd2d04f722e456"),
+    (29, 235, "e7823a4a5df2fb58fc12eac2fdcbf2ddfd72ff42a1bfcf2d99d77af34c86f85e"),
+    (30, 1, "eb90b747c2c48c2fdadb4af4823eec7db9d2d818efbcc165f3ef36c97853ae36"),
+    (31, 514, "8d9f8d1a287544b70d55b1b5cec54acc7aea140eab81bd2bc1151a835dcc6e07"),
+    (33, 147, "4660badafbca42ea84c11f5f3bb9d80281b89262bf159d66ead4794247b4472d"),
+    (34, 36, "dbadbd81c2ffe53f75e065fc8b63ffcb05b2e7295f0607221007fcf2778014a0"),
+    (35, 2, "6bf060db8cf8de24d4905a11a548ebb40cdadba9e3ad836f4b7713a256815a5e"),
+    (36, 224, "124711d8f1304349a0907b2b8b58c9af7cc32e920b438857bd6e04d9f3bc9b48"),
+    (37, 67, "6e14a5a69e7436048edaffbcdc0def627ceaf1d9ec0b05dda2f08365d7cbaa81"),
+    (38, 67, "ad185f146b321f2f6d9d3844072a46d012251ed269960e687f0f64b5a78c09e6"),
+    (39, 33, "b2440323901e83cceb5c9a52ece45f37f29200f76b11818e97fe92096a748dd7"),
+    (40, 66, "f0d022911d5aa3323406969633f994990909ea23aa0835a1182d295b8ef3e1fa"),
+    (41, 98, "0005072ab751253c23b58e726df267bf75f2ca1997f86d75642083cef037a597"),
+    (42, 67, "1a75b5172e2fb0deb1019fb09e9c1ac6a45e5b5a7304852af17415f68f047725"),
+    (43, 66, "7edd7f1e4f0d0013f82b0ab31f03e9ac2c9cc6f170a3638a86dedc68825b8b35"),
+    (44, 33, "4b21836b1ffccf3b55fd26c9fce2e2c155f44db6b8ae038ef14fe007e79d333a"),
+    (45, 98, "d7574f3fdb04da649aaa0b61e365c98566abe9fe56f21ca1f194e63f7fd66f78"),
+    (46, 100, "6e478b9f0d1520b3baa9f13a1a4d9d1a92b029c1dbf60ac6df21d84b2d347465"),
+    (47, 65, "2379483b0ea8f3ebae2109fd38908fd2638e54d061c317fd44755a596379d57a"),
+    (48, 98, "a650a190bf3cfb81076bccdc673649307f5f6f414d925502e1d59904fc2b5192"),
+    (49, 36, "e75449f3ea18030ac344cbdcbf9dc7ccdc5f6c6981f41f0dc7dfade405ef60cb"),
+    (50, 38, "9c8cb1f3d8d67dcb8097783b1113745af85a1924a60cb1a9e0fd74052fb67ab8"),
+    (51, 34, "dbe69599a619ad5cf55a1c39e435b8864be20b5a4c2233ceead1a038b63ab395"),
+    (52, 36, "37af248229deeeaca80bf7345d7dad1f6992ea5807e2c01eeb91c0a270ab5d1c"),
+    (53, 213, "c5b4e55d00ccffd5e9c90a5655cf0d249c4ae283fcd2f68fc9b0a30f2fdcb1d1"),
+    (54, 75, "cb07d4dca9cfacc3c6f87121e2f7e849fe8d88f71dde74e8886f1a2633a3fb5f"),
+    (55, 523, "4495776d0580f8707080d5eb867ae45f020478fe8d43cb4a9ab482e5081215fc"),
+    (56, 35, "ddddbab807ba77f8bd41feb90c2a3e013a48fa27f1e6c99105bd618f5c10bbb7"),
+    (57, 17, "1225c24e3ea3b9247bfc6d523db34183a91c6e92fefaa731cefc08dabdb5456c"),
+    (58, 59, "ffafbedba03100b996ab50b06310b67e3ba623a04e9ab1df392d5673f2bf7941"),
+];
+
+fn frame_kind_digests() -> Vec<(u16, usize, String)> {
+    every_frame_kind()
+        .iter()
+        .map(|kind| {
+            let bytes = postcard::to_allocvec(kind).unwrap();
+            let tag = postcard::take_from_bytes::<u16>(&bytes).unwrap().0;
+            (tag, bytes.len(), blake3::hash(&bytes).to_hex().to_string())
+        })
+        .collect()
+}
+
+#[test]
+fn every_frame_kind_keeps_its_pinned_bytes_and_round_trips() {
+    let digests = frame_kind_digests();
+    let tags: Vec<u16> = digests.iter().map(|(tag, _, _)| *tag).collect();
+    assert_eq!(tags.len(), 57);
+    assert_eq!(
+        tags,
+        (1..=58).filter(|tag| *tag != 32).collect::<Vec<u16>>()
+    );
+    let golden: Vec<(u16, usize, String)> = FRAME_KIND_GOLDEN
+        .iter()
+        .map(|(tag, len, digest)| (*tag, *len, (*digest).to_owned()))
+        .collect();
+    assert_eq!(digests, golden);
+    for kind in every_frame_kind() {
+        let bytes = postcard::to_allocvec(&kind).unwrap();
+        assert_eq!(
+            postcard::from_bytes::<RoomScopedFrameKind>(&bytes).unwrap(),
+            kind
+        );
+    }
+}
