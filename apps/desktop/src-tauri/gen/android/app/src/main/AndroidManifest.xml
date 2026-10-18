@@ -50,6 +50,7 @@
         </activity>
 
         <activity android:name=".QrScannerActivity" android:exported="false"
+            android:screenOrientation="portrait"
             android:theme="@style/Theme.hub_desktop" />
 
         <provider android:name="androidx.core.content.FileProvider"
