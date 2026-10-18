@@ -34,6 +34,7 @@ import { spaceHandlers } from "./scoped-spaces.mjs";
 import { wordFilterHandlers } from "./scoped-word-filter.mjs";
 import { voiceBackend } from "./scoped-voice.mjs";
 import { shortCodeHandlers } from "./short-code-backend.mjs";
+import { pushSettingsHandlers } from "./push-settings.mjs";
 
 /**
  * `world` is `buildPreviewWorld(scenario)`; `host` is described on
@@ -65,6 +66,7 @@ export function createScopedBackend(world, host) {
     ...relayHandlers(context),
     ...saveFileHandlers(context),
     ...shortCodeHandlers(context),
+    ...pushSettingsHandlers(context),
   };
 
   return {

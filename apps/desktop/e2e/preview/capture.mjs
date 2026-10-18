@@ -104,6 +104,7 @@ const ROUTES = {
       "profile",
       "appearance",
       "language",
+      "notifications",
       "privacy",
       "contribution",
       "voice",
@@ -118,6 +119,7 @@ const ROUTES = {
 
 /** The routes each committed world makes sense on, when `--scenario` names a bare world rather than a catalogue id. */
 const SCENARIO_ROUTES = {
+  "push-privacy": ["settings-notifications"],
   default: Object.keys(ROUTES).filter(
     (key) => key !== "entry" && !key.startsWith("sunday-hikes"),
   ),
