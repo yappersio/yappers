@@ -38,6 +38,7 @@ function environment(
   const asked: VideoEncoderConfig[] = [];
   const env: ProbeEnvironment = {
     hasCapture: true,
+    hasCamera: true,
     encoderSupported: async (config) => {
       asked.push(config);
       return supports(config);
@@ -285,6 +286,7 @@ describe("the loader", () => {
     streamAudio: false,
     streamVolume: { gainPercent: 100, muted: false },
     presets: presets(),
+    camera: false,
   });
 
   it("probes at the first ask and keeps the answer", async () => {

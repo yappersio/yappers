@@ -11,6 +11,10 @@
 //     Baseline, at the level the preset needs; then VP8. A preset no encoder takes is not
 //     offered. (Windows N editions lack the H.264 encoder without the Media Feature Pack: the
 //     probe finds that and falls back to VP8.)
+//   - The camera (a DM call's, `cameraPreset`): where the host allows it (Windows, Android) and the
+//     webview has `getUserMedia`, `MediaStreamTrackProcessor`, `VideoEncoder` and workers, the
+//     camera preset (720p at 15 fps) is probed like any other, H.264 only: a software VP8 encoder
+//     runs a phone hot.
 //   - The codecs this device decodes -- H.264 at 1080p30's level, and VP8 -- are what a watch tells
 //     the sharer, which refuses a viewer that decodes the codec it sends.
 
@@ -45,12 +49,19 @@ export interface ScreenShareCapabilities {
   presets: PresetCapability[];
   /** The codecs this device decodes, H.264 first. */
   decoders: ScreenShareCodec[];
+  /** The preset a DM call's camera is sent at, `null` where this device sends no camera. */
+  cameraPreset: PresetCapability | null;
 }
+
+/** The camera's quality: 720p at most, 15 fps. */
+export const CAMERA_QUALITY = { resolution: "p720", frameRate: 15 } as const;
 
 /** What the probe needs of the webview, so a test can stand in for it. */
 export interface ProbeEnvironment {
   /** `getDisplayMedia`, `MediaStreamTrackProcessor`, `VideoEncoder` and workers are all there. */
   hasCapture: boolean;
+  /** `getUserMedia`, `MediaStreamTrackProcessor`, `VideoEncoder` and workers are all there. */
+  hasCamera: boolean;
   encoderSupported(config: VideoEncoderConfig): Promise<boolean>;
   decoderSupported(config: VideoDecoderConfig): Promise<boolean>;
 }
@@ -82,14 +93,15 @@ function supportedOf(support: Promise<{ supported?: boolean }>): Promise<boolean
 export function browserProbeEnvironment(): ProbeEnvironment {
   const hasEncoder = typeof VideoEncoder !== "undefined";
   const hasDecoder = typeof VideoDecoder !== "undefined";
+  const readsFrames =
+    hasEncoder &&
+    typeof Worker !== "undefined" &&
+    typeof (globalThis as { MediaStreamTrackProcessor?: unknown }).MediaStreamTrackProcessor !==
+      "undefined" &&
+    typeof navigator !== "undefined";
   return {
-    hasCapture:
-      hasEncoder &&
-      typeof Worker !== "undefined" &&
-      typeof (globalThis as { MediaStreamTrackProcessor?: unknown }).MediaStreamTrackProcessor !==
-        "undefined" &&
-      typeof navigator !== "undefined" &&
-      typeof navigator.mediaDevices?.getDisplayMedia === "function",
+    hasCapture: readsFrames && typeof navigator.mediaDevices?.getDisplayMedia === "function",
+    hasCamera: readsFrames && typeof navigator.mediaDevices?.getUserMedia === "function",
     encoderSupported: (config) =>
       hasEncoder
         ? withTimeout(supportedOf(VideoEncoder.isConfigSupported(config)))
@@ -153,6 +165,7 @@ export async function probeScreenShareCapabilities(
   presets: readonly ScreenSharePreset[],
   capture: ScreenShareCaptureKind,
   environment: ProbeEnvironment,
+  camera = false,
 ): Promise<ScreenShareCapabilities> {
   const native = capture === "native";
   const webview = capture === "webview" && environment.hasCapture;
@@ -165,12 +178,28 @@ export async function probeScreenShareCapabilities(
     ),
     probeDecoders(environment),
   ]);
+  const offered = presets.map((preset, index) => ({ ...preset, encoder: encoders[index] ?? null }));
   return {
     canCapture: (native || webview) && encoders.some((encoder) => encoder !== null),
     native,
-    presets: presets.map((preset, index) => ({ ...preset, encoder: encoders[index] ?? null })),
+    presets: offered,
     decoders,
+    cameraPreset: camera && environment.hasCamera ? await probeCamera(presets, environment) : null,
   };
+}
+
+/** The camera preset with an H.264 encoder for it, or `null`. */
+async function probeCamera(
+  presets: readonly ScreenSharePreset[],
+  environment: ProbeEnvironment,
+): Promise<PresetCapability | null> {
+  const preset = presets.find(
+    (each) =>
+      each.resolution === CAMERA_QUALITY.resolution && each.frameRate === CAMERA_QUALITY.frameRate,
+  );
+  if (preset === undefined) return null;
+  const encoder = await chooseEncoder(preset, environment);
+  return encoder?.codec === "h264_annexb" ? { ...preset, encoder } : null;
 }
 
 /** The preset of `resolution` at `frameRate`, if the host lists it. */
@@ -207,10 +236,11 @@ export function createCapabilityLoader(dependencies: {
             settings.presets,
             settings.capture,
             dependencies.environment(),
+            settings.camera,
           ),
         )
         .then((capabilities) => {
-          if (!capabilities.canCapture) probed = null;
+          if (!capabilities.canCapture && capabilities.cameraPreset === null) probed = null;
           return capabilities;
         })
         .catch((error: unknown) => {

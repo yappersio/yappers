@@ -33,6 +33,10 @@
 //     `<video>` with it as `srcObject` shows it.
 //   - `state.ended` says why the last share ended until the next start or `dismissEnded()`; a
 //     stop by the user leaves it `null`.
+//   - A DM call's camera (`surface: "camera"`) is a share like a screen's: `getUserMedia` at the
+//     camera preset (`capabilities.cameraPreset`) with the front camera first, its stream info
+//     saying `camera`. `changeSource` flips to the other camera (`state.facing`); the stream goes
+//     on, and the next frame is a keyframe. A refused camera answers `capture_denied`.
 //   - A frame the share cannot take, or turns back, breaks the chain a viewer decodes: frames
 //     are dropped up to the next keyframe, which the encoder is asked for. The capture never
 //     waits for a push.
@@ -66,6 +70,12 @@ import { contentHintFor, fitSize, type EncoderChoice, type Size } from "./screen
 
 export type ShareSurface = "monitor" | "window";
 
+/** What a share sends: a screen surface, or (a DM call's) camera. */
+export type ShareSource = ShareSurface | "camera";
+
+/** Which camera a camera share sends: the front one, or the back one. */
+export type CameraFacing = "user" | "environment";
+
 export type SharePhase = "idle" | "picking" | "starting" | "live" | "stopping";
 
 /**
@@ -90,7 +100,7 @@ export interface ShareEncoding {
 
 export interface ShareControllerState {
   phase: SharePhase;
-  surface: ShareSurface | null;
+  surface: ShareSource | null;
   quality: ShareQuality | null;
   /** The share's number, as decimal text, once it is live. */
   generation: string | null;
@@ -110,10 +120,12 @@ export interface ShareControllerState {
   sound: boolean;
   /** The host can capture the system's sound: the sound can be turned on and off. */
   soundAvailable: boolean;
+  /** The camera a camera share sends, `null` for a screen. */
+  facing: CameraFacing | null;
 }
 
 export interface StartRequest {
-  surface: ShareSurface;
+  surface: ShareSource;
   quality: ShareQuality;
   capabilities: ScreenShareCapabilities;
   /** Whether the host can capture the system's sound (`ScreenShareSettings.streamAudio`). */
@@ -156,6 +168,7 @@ export interface ShareControllerDependencies {
   disarm(): Promise<void>;
   start(settings: ShareSettings, handlers: SharerHandlers): Promise<ShareHandle>;
   getDisplayMedia(options: DisplayMediaStreamOptions): Promise<MediaStream>;
+  getUserMedia(constraints: MediaStreamConstraints): Promise<MediaStream>;
   /** The frames of a capture track, for the encode worker. */
   readFrames(track: MediaStreamTrack): ReadableStream<VideoFrame>;
   createEncoder(handlers: EncodeHandlers): EncodeClient;
@@ -180,12 +193,13 @@ const IDLE: ShareControllerState = {
   preview: null,
   sound: false,
   soundAvailable: false,
+  facing: null,
 };
 
 /** Everything one share holds while it runs. */
 interface Session {
   request: StartRequest;
-  surface: ShareSurface;
+  surface: ShareSource;
   quality: ShareQuality;
   choice: EncoderChoice;
   /** The size preset the encoder works at: the quality's, or one below it. */
@@ -201,6 +215,8 @@ interface Session {
   /** The share carries the system's sound. */
   sound: boolean;
   soundAvailable: boolean;
+  /** The camera it sends, `null` for a screen. */
+  facing: CameraFacing | null;
   encoder: EncodeClient | null;
   handle: ShareHandle | null;
   /** The share is over: nothing of it is used any more. */
@@ -261,14 +277,51 @@ export function createShareController(
   /** Whether `candidate` is the share that runs now. */
   const running = (candidate: Session) => session === candidate && !candidate.over;
 
-  /** The largest size the preset of `resolution` encodes at. */
+  /** The largest size the preset of `resolution` encodes at; a portrait camera's stands up. */
   const capOf = (candidate: Session, resolution: ShareResolution): Size => {
+    const cap = presetCap(candidate, resolution);
+    return candidate.facing === null ? cap : upright(cap, candidate.sourceSize);
+  };
+
+  /** The preset's own cap, as the host lists it. */
+  const presetCap = (candidate: Session, resolution: ShareResolution): Size => {
     const preset = candidate.request.capabilities.presets.find(
       (each) => each.resolution === resolution,
     );
     return preset === undefined
       ? candidate.sourceSize
       : { width: preset.maxWidth, height: preset.maxHeight };
+  };
+
+  /** Asks for the camera facing `facing`, about 640 x 360 and inside `cap`, at `fps`. */
+  const captureCamera = async (facing: CameraFacing, cap: Size, fps: number): Promise<Captured> => {
+    // Either way up: a phone held upright sends portrait frames.
+    const longest = Math.max(cap.width, cap.height);
+    try {
+      const stream = await dependencies.getUserMedia({
+        video: {
+          facingMode: { ideal: facing },
+          width: { ideal: CAMERA_IDEAL.width, max: longest },
+          height: { ideal: CAMERA_IDEAL.height, max: longest },
+          frameRate: { ideal: fps, max: CAMERA_MAX_FPS },
+        },
+        audio: false,
+      });
+      const [track] = stream.getVideoTracks();
+      if (track === undefined) {
+        stopStream(stream);
+        return { ok: false, failure: { reason: "capture_failed", name: "NoVideoTrack" } };
+      }
+      track.contentHint = "motion";
+      return { ok: true, stream, track };
+    } catch (error) {
+      const name = error instanceof Error ? error.name : "UnknownError";
+      // A refused camera is no closed picker: it is shown.
+      if (name === "NotAllowedError" || name === "SecurityError") {
+        return { ok: false, failure: { reason: "capture_denied" } };
+      }
+      return { ok: false, failure: { reason: "capture_failed", name } };
+    }
   };
 
   /** Asks the platform's picker for a source of `surface` under `cap` at `fps`. */
@@ -379,6 +432,7 @@ export function createShareController(
       height: candidate.size.height,
       fps: candidate.quality.frameRate,
       audio: candidate.sound,
+      source: candidate.facing === null ? "screen" : "camera",
     },
   });
 
@@ -431,8 +485,12 @@ export function createShareController(
     current: { cancelRequested: boolean },
   ): Promise<ShareResult> => {
     const { surface, quality } = request;
+    const facing: CameraFacing | null = surface === "camera" ? "user" : null;
     const cap = { width: preset.maxWidth, height: preset.maxHeight };
-    const captured = await capture(surface, cap, preset.frameRate);
+    const captured =
+      surface === "camera"
+        ? await captureCamera("user", cap, preset.frameRate)
+        : await capture(surface, cap, preset.frameRate);
     if (!captured.ok) {
       idle();
       return { ok: false, ...captured.failure };
@@ -444,6 +502,7 @@ export function createShareController(
     }
 
     const sourceSize = sizeOf(captured.track, cap);
+    const encodeCap = facing === null ? cap : upright(cap, sourceSize);
     const candidate: Session = {
       request,
       surface,
@@ -453,11 +512,12 @@ export function createShareController(
       stream: captured.stream,
       track: captured.track,
       sourceSize,
-      size: fitSize(sourceSize, cap),
+      size: fitSize(sourceSize, encodeCap),
       fps: preset.frameRate,
       bitrateBps: preset.targetBps,
       sound: request.soundAvailable === true && request.sound === true,
       soundAvailable: request.soundAvailable === true,
+      facing,
       encoder: null,
       handle: null,
       over: false,
@@ -520,6 +580,7 @@ export function createShareController(
       preview: candidate.stream,
       sound: candidate.sound,
       soundAvailable: candidate.soundAvailable,
+      facing: candidate.facing,
     });
     return { ok: true };
   };
@@ -527,8 +588,11 @@ export function createShareController(
   const start = async (request: StartRequest): Promise<ShareResult> => {
     if (attempt !== null || session !== null) return { ok: false, reason: "busy" };
     const { surface, quality, capabilities } = request;
-    const preset = presetOf(capabilities, quality.resolution, quality.frameRate);
-    if (!capabilities.canCapture || preset === undefined || preset.encoder === null) {
+    const camera = surface === "camera";
+    const preset = camera
+      ? (capabilities.cameraPreset ?? undefined)
+      : presetOf(capabilities, quality.resolution, quality.frameRate);
+    if ((!camera && !capabilities.canCapture) || preset === undefined || preset.encoder === null) {
       return { ok: false, reason: "unsupported" };
     }
     const current = { cancelRequested: false };
@@ -549,8 +613,16 @@ export function createShareController(
     candidate.busy = true;
     update({ changing: true });
     try {
-      const cap = capOf(candidate, candidate.quality.resolution);
-      const captured = await capture(candidate.surface, cap, candidate.quality.frameRate);
+      const facing = flipped(candidate.facing);
+      const cap =
+        facing === null
+          ? capOf(candidate, candidate.quality.resolution)
+          : presetCap(candidate, candidate.quality.resolution);
+      const surface = candidate.surface;
+      const captured =
+        surface === "camera"
+          ? await captureCamera(facing ?? "user", cap, candidate.quality.frameRate)
+          : await capture(surface, cap, candidate.quality.frameRate);
       if (!captured.ok) return { ok: false, ...captured.failure };
       if (!running(candidate) || candidate.encoder === null || candidate.handle === null) {
         stopStream(captured.stream);
@@ -563,6 +635,7 @@ export function createShareController(
       candidate.track = captured.track;
       listenForEnd(candidate, captured.track);
       candidate.sourceSize = sizeOf(captured.track, cap);
+      candidate.facing = facing;
       candidate.encoder.replaceSource(dependencies.readFrames(captured.track));
       const size = fitSize(candidate.sourceSize, capOf(candidate, candidate.resolution));
       const resized = size.width !== candidate.size.width || size.height !== candidate.size.height;
@@ -576,7 +649,7 @@ export function createShareController(
       }
       void limitCapture(captured.track, capOf(candidate, candidate.resolution), candidate.fps);
       stopStream(previous);
-      update({ preview: captured.stream, encoding: encodingOf(candidate) });
+      update({ preview: captured.stream, encoding: encodingOf(candidate), facing });
       if (resized) {
         await candidate.handle.update(streamSettings(candidate)).catch(() => undefined);
       }
@@ -721,6 +794,24 @@ export function createShareController(
   };
 }
 
+/** The size a camera is asked for: enough for a phone's call view, light on its battery. */
+const CAMERA_IDEAL: Size = { width: 640, height: 360 };
+/** The most frames a second a camera is asked for; the encoder keeps the preset's. */
+const CAMERA_MAX_FPS = 24;
+
+/** `cap` turned to stand up when `source` is portrait, as a phone held upright sends. */
+function upright(cap: Size, source: Size): Size {
+  const portrait = source.height > source.width;
+  const tall = cap.height > cap.width;
+  return portrait === tall ? cap : { width: cap.height, height: cap.width };
+}
+
+/** The other camera; `null` (a screen) stays a screen. */
+function flipped(facing: CameraFacing | null): CameraFacing | null {
+  if (facing === null) return null;
+  return facing === "user" ? "environment" : "user";
+}
+
 interface TrackProcessor {
   readable: ReadableStream<VideoFrame>;
 }
@@ -742,6 +833,7 @@ function browserDependencies(): ShareControllerDependencies {
     disarm: disarmScreenCapture,
     start: startScreenShare,
     getDisplayMedia: (options) => navigator.mediaDevices.getDisplayMedia(options),
+    getUserMedia: (constraints) => navigator.mediaDevices.getUserMedia(constraints),
     readFrames: (track) => new (trackProcessorConstructor())({ track }).readable,
     createEncoder: (handlers) => createEncodeClient(handlers),
     errorCode: commandErrorCode,

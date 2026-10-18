@@ -149,6 +149,19 @@ export const screenShareMessages = {
   watchFailure: (code: string): string => commandErrorMessage("en", code, "screenShare.watchFailure"),
   streamEndedBeforeWatch: "The stream ended before you could watch",
 
+  // A DM call's camera.
+  camera: "Camera",
+  cameraOn: "Turn camera on",
+  cameraOff: "Turn camera off",
+  flipCamera: "Flip camera",
+  selfCameraLabel: "Your camera",
+  peerCameraLabel: (name: string) => `${name}'s camera`,
+  cameraDenied: "Camera access denied",
+  cameraFailed: "The camera couldn't start",
+  cameraBackground: "Camera turned off in the background",
+  screenStoppedForCamera: "Screen share stopped: it can't run with the camera",
+  cameraStoppedForScreen: "Camera turned off: it can't run with screen share",
+
   // Settings > Voice.
   helpRelay: "Help relay calls and streams",
   helpRelayHint:

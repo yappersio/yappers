@@ -66,3 +66,11 @@ export function useAnnouncedSharer(accountId: string): StreamPeer | null {
   );
   return stream?.sharer ?? null;
 }
+
+/** The device `accountId` shares its screen from, `null` while it shares none (a camera is none). */
+export function useAnnouncedScreenSharer(accountId: string): StreamPeer | null {
+  const stream = useStore(screenShareStore, (store) =>
+    announcedStreamOf(store.state.streams, accountId),
+  );
+  return stream === null || stream.info.source === "camera" ? null : stream.sharer;
+}

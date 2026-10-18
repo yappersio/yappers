@@ -24,7 +24,7 @@ function state(streams: StreamPeer[]): ScreenShareState {
     watching: null,
     streams: streams.map((sharer) => ({
       sharer,
-      info: { generation: "5", codec: "vp8", width: 1_280, height: 720, fps: 30, audio: false },
+      info: { generation: "5", codec: "vp8", width: 1_280, height: 720, fps: 30, audio: false, source: "screen" },
     })),
   };
 }

@@ -61,7 +61,7 @@ function capabilities(
       return { ...preset, encoder: encoderOf(preset) };
     }),
   );
-  return { canCapture, native: false, presets, decoders: ["h264_annexb", "vp8"] };
+  return { canCapture, native: false, presets, decoders: ["h264_annexb", "vp8"], cameraPreset: null };
 }
 
 const Q1080: ShareQuality = { resolution: "p1080", frameRate: 30 };
@@ -196,6 +196,10 @@ function harness(options: { caps?: ScreenShareCapabilities } = {}) {
     getDisplayMedia: (constraints) => {
       order.push("pick");
       return pick.getDisplayMedia(constraints);
+    },
+    getUserMedia: (constraints) => {
+      order.push("camera");
+      return pick.getDisplayMedia(constraints as DisplayMediaStreamOptions);
     },
     readFrames: vi.fn((track) => ({ track }) as unknown as ReadableStream<VideoFrame>),
     createEncoder: (given) => {
@@ -332,6 +336,7 @@ describe("going live", () => {
           height: expected[1],
           fps: 30,
           audio: false,
+          source: "screen",
         },
       });
     }
@@ -428,6 +433,7 @@ describe("a picker or a start that does not end in a share", () => {
       disarm: vi.fn(async () => undefined),
       start: h.backendStart,
       getDisplayMedia: h.pick.getDisplayMedia as never,
+      getUserMedia: h.pick.getDisplayMedia as never,
       readFrames: vi.fn(),
       createEncoder: vi.fn(),
       errorCode: (error) => (error as { code: string }).code,
@@ -541,7 +547,7 @@ describe("what the share tells its sharer", () => {
     h.handlers().onTargets(targetsOf({ bitrateBps: 1_000_000, fps: 15, resolution: "p720" }));
     expect(h.handle.update).toHaveBeenCalledExactlyOnceWith({
       quality: Q1080,
-      stream: { codec: "h264_annexb", width: 1_280, height: 720, fps: 30, audio: false },
+      stream: { codec: "h264_annexb", width: 1_280, height: 720, fps: 30, audio: false , source: "screen" },
     });
     expect(track.constraints.at(-1)).toEqual({
       width: { max: 1_280 },
@@ -832,7 +838,7 @@ describe("changing the source", () => {
     });
     expect(h.handle.update).toHaveBeenCalledExactlyOnceWith({
       quality: Q1080,
-      stream: { codec: "h264_annexb", width: 1_280, height: 800, fps: 30, audio: false },
+      stream: { codec: "h264_annexb", width: 1_280, height: 800, fps: 30, audio: false , source: "screen" },
     });
   });
 
@@ -919,7 +925,7 @@ describe("changing the quality", () => {
     });
     expect(h.handle.update).toHaveBeenCalledExactlyOnceWith({
       quality: Q720_15,
-      stream: { codec: "h264_annexb", width: 1_280, height: 720, fps: 15, audio: false },
+      stream: { codec: "h264_annexb", width: 1_280, height: 720, fps: 15, audio: false , source: "screen" },
     });
     expect(h.controller.getState()).toMatchObject({
       phase: "live",
@@ -1116,5 +1122,69 @@ describe("the share's sound", () => {
       sound: false,
       soundAvailable: false,
     });
+  });
+});
+
+describe("the camera", () => {
+  function cameraCaps(): ScreenShareCapabilities {
+    const caps = capabilities();
+    const preset = caps.presets.find((each) => each.resolution === "p720" && each.frameRate === 15);
+    return { ...caps, canCapture: false, cameraPreset: preset ?? null };
+  }
+
+  async function cameraLive(native = { width: 360, height: 640 }) {
+    const h = harness({ caps: cameraCaps() });
+    const track = new FakeTrack(native);
+    const started = h.controller.start({ surface: "camera", quality: Q720_15, capabilities: h.caps });
+    await tick();
+    h.pick.answers.at(-1)?.resolve(new FakeStream(track));
+    return { h, track, result: await started };
+  }
+
+  it("asks for the front camera without arming the screen capture, and says it is a camera", async () => {
+    const { h, track, result } = await cameraLive();
+    expect(result).toEqual({ ok: true });
+    expect(h.order).toEqual(["camera", "start"]);
+    expect(h.pick.asked[0]).toEqual({
+      video: {
+        facingMode: { ideal: "user" },
+        width: { ideal: 640, max: 1_280 },
+        height: { ideal: 360, max: 1_280 },
+        frameRate: { ideal: 15, max: 24 },
+      },
+      audio: false,
+    });
+    expect(track.contentHint).toBe("motion");
+    // A phone held upright: the portrait picture keeps its size under the stood-up cap.
+    expect(h.backendStart.mock.calls[0]?.[0]).toEqual({
+      quality: Q720_15,
+      stream: { codec: "h264_annexb", width: 360, height: 640, fps: 15, audio: false, source: "camera" },
+    });
+    expect(h.controller.getState()).toMatchObject({ phase: "live", surface: "camera", facing: "user" });
+  });
+
+  it("flips to the back camera and back, the stream going on", async () => {
+    const { h } = await cameraLive();
+    const flipped = h.controller.changeSource();
+    await tick();
+    expect(h.pick.asked[1]?.video).toMatchObject({ facingMode: { ideal: "environment" } });
+    h.pick.answers.at(-1)?.resolve(new FakeStream(new FakeTrack({ width: 360, height: 640 })));
+    expect(await flipped).toEqual({ ok: true });
+    expect(h.controller.getState().facing).toBe("environment");
+    expect(h.encoder().named("replaceSource")).toHaveLength(1);
+    expect(h.backendStart).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers a refused camera as denied, and a device without a camera preset as unsupported", async () => {
+    const h = harness({ caps: cameraCaps() });
+    const started = h.controller.start({ surface: "camera", quality: Q720_15, capabilities: h.caps });
+    await tick();
+    h.pick.answers.at(-1)?.reject(Object.assign(new Error("no"), { name: "NotAllowedError" }));
+    expect(await started).toEqual({ ok: false, reason: "capture_denied" });
+    expect(h.backendStart).not.toHaveBeenCalled();
+
+    const none = harness();
+    const refused = await none.controller.start({ surface: "camera", quality: Q720_15, capabilities: none.caps });
+    expect(refused).toEqual({ ok: false, reason: "unsupported" });
   });
 });

@@ -68,7 +68,7 @@ const GENERATION = "18446744073709551615";
 
 const settings: ShareSettings = {
   quality: { resolution: "p1080", frameRate: 30 },
-  stream: { codec: "h264_annexb", width: 1_920, height: 1_080, fps: 30, audio: false },
+  stream: { codec: "h264_annexb", width: 1_920, height: 1_080, fps: 30, audio: false, source: "screen" },
 };
 
 const streamInfo = {
@@ -78,6 +78,7 @@ const streamInfo = {
   height: 1_080,
   fps: 30,
   audio: false,
+  source: "screen",
 };
 
 function presetsFixture() {
@@ -103,12 +104,13 @@ const settingsResponse = {
   streamAudio: true,
   streamVolume: { gainPercent: 100, muted: false },
   presets: presetsFixture(),
+  camera: false,
 };
 
 const liveShare = {
   generation: GENERATION,
   quality: { resolution: "p1080", frameRate: 30 },
-  stream: { codec: "h264_annexb", width: 1_920, height: 1_080, fps: 30, audio: false },
+  stream: { codec: "h264_annexb", width: 1_920, height: 1_080, fps: 30, audio: false, source: "screen" },
   viewers: [
     { peer: VIEWER, parent: null, depth: 1 },
     { peer: SHARER, parent: VIEWER, depth: 2 },
@@ -583,7 +585,7 @@ describe("a share's handle", () => {
     vi.mocked(invoke).mockResolvedValue(null);
     const next: ShareSettings = {
       quality: { resolution: "p720", frameRate: 15 },
-      stream: { codec: "vp8", width: 1_280, height: 720, fps: 15, audio: false },
+      stream: { codec: "vp8", width: 1_280, height: 720, fps: 15, audio: false, source: "screen" },
     };
     await handle.update(next);
     expect(invoke).toHaveBeenLastCalledWith("screen_share_update", { settings: next });

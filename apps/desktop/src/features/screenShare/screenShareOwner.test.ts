@@ -13,7 +13,7 @@ function announced(...sharers: (typeof AIKO)[]): ScreenShareState {
     watching: null,
     streams: sharers.map((sharer) => ({
       sharer,
-      info: { generation: "9", codec: "vp8", width: 1_280, height: 720, fps: 30, audio: false },
+      info: { generation: "9", codec: "vp8", width: 1_280, height: 720, fps: 30, audio: false, source: "screen" },
     })),
   };
 }
