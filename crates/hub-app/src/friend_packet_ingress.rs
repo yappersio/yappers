@@ -97,21 +97,16 @@ impl FriendPacketIngress {
         clock: Clock,
     ) -> Result<Self, FriendPacketIngressError> {
         let manifest = recipient_authority.manifest();
-        let entry = manifest
-            .id_body
-            .active_devices
-            .as_slice()
-            .iter()
-            .find(|entry| {
-                entry.device_id == recipient.device_id()
-                    && entry.device_generation == recipient.generation()
-            })
-            .ok_or(FriendPacketIngressError::RecipientDeviceInactive)?;
-        if entry.signing_public_key != recipient.signing_key().public_key()
-            || entry.encryption_public_key != recipient.encryption_key().public_key()
-        {
-            return Err(FriendPacketIngressError::RecipientKeyMismatch);
-        }
+        crate::friend_ingress::check_local_device(manifest, &recipient).map_err(
+            |check| match check {
+                crate::friend_ingress::LocalDeviceCheck::Inactive => {
+                    FriendPacketIngressError::RecipientDeviceInactive
+                }
+                crate::friend_ingress::LocalDeviceCheck::KeyMismatch => {
+                    FriendPacketIngressError::RecipientKeyMismatch
+                }
+            },
+        )?;
         let recipient_manifest = manifest.clone();
         Ok(Self {
             typing_epoch: app.dm_typing.epoch(),

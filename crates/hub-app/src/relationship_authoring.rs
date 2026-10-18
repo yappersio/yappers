@@ -1048,22 +1048,16 @@ fn validate_local_device(
     local: &ValidatedManifestAuthority,
     device: &DeviceKeyBundle,
 ) -> Result<(), AcceptFriendRequestError> {
-    let entry = local
-        .manifest
-        .id_body
-        .active_devices
-        .as_slice()
-        .iter()
-        .find(|entry| {
-            entry.device_id == device.device_id() && entry.device_generation == device.generation()
-        })
-        .ok_or(AcceptFriendRequestError::LocalDeviceInactive)?;
-    if entry.signing_public_key != device.signing_key().public_key()
-        || entry.encryption_public_key != device.encryption_key().public_key()
-    {
-        return Err(AcceptFriendRequestError::LocalDeviceKeyMismatch);
-    }
-    Ok(())
+    crate::friend_ingress::check_local_device(&local.manifest, device).map_err(
+        |check| match check {
+            crate::friend_ingress::LocalDeviceCheck::Inactive => {
+                AcceptFriendRequestError::LocalDeviceInactive
+            }
+            crate::friend_ingress::LocalDeviceCheck::KeyMismatch => {
+                AcceptFriendRequestError::LocalDeviceKeyMismatch
+            }
+        },
+    )
 }
 
 #[derive(Debug)]

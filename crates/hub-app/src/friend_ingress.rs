@@ -199,21 +199,10 @@ impl FriendRequestIngress {
         clock: Clock,
     ) -> Result<Self, FriendIngressError> {
         let manifest = recipient_authority.manifest();
-        let entry = manifest
-            .id_body
-            .active_devices
-            .as_slice()
-            .iter()
-            .find(|entry| {
-                entry.device_id == recipient.device_id()
-                    && entry.device_generation == recipient.generation()
-            })
-            .ok_or(FriendIngressError::RecipientDeviceInactive)?;
-        if entry.signing_public_key != recipient.signing_key().public_key()
-            || entry.encryption_public_key != recipient.encryption_key().public_key()
-        {
-            return Err(FriendIngressError::RecipientKeyMismatch);
-        }
+        check_local_device(manifest, &recipient).map_err(|check| match check {
+            LocalDeviceCheck::Inactive => FriendIngressError::RecipientDeviceInactive,
+            LocalDeviceCheck::KeyMismatch => FriendIngressError::RecipientKeyMismatch,
+        })?;
         let recipient_manifest = manifest.clone();
         Ok(Self {
             app,
@@ -911,6 +900,34 @@ pub(crate) fn validate_manifest_authority(
         governance,
         catalog,
     })
+}
+
+/// Why a local device does not match the manifest that should name it.
+pub(crate) enum LocalDeviceCheck {
+    Inactive,
+    KeyMismatch,
+}
+
+/// Whether `manifest` names `device` active at its generation, with both of its keys.
+pub(crate) fn check_local_device(
+    manifest: &DeviceManifest,
+    device: &DeviceKeyBundle,
+) -> Result<(), LocalDeviceCheck> {
+    let entry = manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| {
+            entry.device_id == device.device_id() && entry.device_generation == device.generation()
+        })
+        .ok_or(LocalDeviceCheck::Inactive)?;
+    if entry.signing_public_key != device.signing_key().public_key()
+        || entry.encryption_public_key != device.encryption_key().public_key()
+    {
+        return Err(LocalDeviceCheck::KeyMismatch);
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_local_manifest_authority(

@@ -480,21 +480,14 @@ pub(crate) fn validate_local_device(
     if trusted != *manifest || frontier != manifest.id_body.governance_heads.as_slice() {
         return Err(FriendPacketAuthoringError::LocalManifestStale);
     }
-    let entry = manifest
-        .id_body
-        .active_devices
-        .as_slice()
-        .iter()
-        .find(|entry| {
-            entry.device_id == device.device_id() && entry.device_generation == device.generation()
-        })
-        .ok_or(FriendPacketAuthoringError::LocalDeviceInactive)?;
-    if entry.signing_public_key != device.signing_key().public_key()
-        || entry.encryption_public_key != device.encryption_key().public_key()
-    {
-        return Err(FriendPacketAuthoringError::LocalDeviceKeyMismatch);
-    }
-    Ok(())
+    crate::friend_ingress::check_local_device(manifest, device).map_err(|check| match check {
+        crate::friend_ingress::LocalDeviceCheck::Inactive => {
+            FriendPacketAuthoringError::LocalDeviceInactive
+        }
+        crate::friend_ingress::LocalDeviceCheck::KeyMismatch => {
+            FriendPacketAuthoringError::LocalDeviceKeyMismatch
+        }
+    })
 }
 
 /// SW-19: how long a send waits to join another reader's account-view

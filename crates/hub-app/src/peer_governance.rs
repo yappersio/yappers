@@ -610,13 +610,8 @@ fn require_device(
     manifest: &DeviceManifest,
     device: &DeviceKeyBundle,
 ) -> Result<(), PeerGovernanceError> {
-    let entry = active_device(manifest, device.device_id(), device.generation())?;
-    if entry.signing_public_key != device.signing_key().public_key()
-        || entry.encryption_public_key != device.encryption_key().public_key()
-    {
-        return Err(PeerGovernanceError::Unauthorized);
-    }
-    Ok(())
+    crate::friend_ingress::check_local_device(manifest, device)
+        .map_err(|_| PeerGovernanceError::Unauthorized)
 }
 
 fn active_device(
