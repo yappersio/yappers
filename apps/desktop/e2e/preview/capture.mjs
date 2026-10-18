@@ -16,7 +16,8 @@
 //     [--browser edge|chromium|webkit] [--settle ms]
 //     [--delay ms] (existing preview read-latency control)
 //     [--keyboard] [--forced-colors] [--reduced-motion] [--material solid]
-//     [--zoom 2] [--browser-keys] [--layout-shift] [--mobile] [--chat-mode lite|spaces] [--list]
+//     [--zoom 2] [--browser-keys] [--layout-shift] [--mobile] [--chat-mode lite|spaces]
+//     [--overflow-report] [--list]
 //
 // `--scenario` accepts committed world names, scenario-catalogue ids
 // (section 6.3), `package:<id>` (every catalogue id that package's
@@ -25,7 +26,7 @@
 // route already. `--theme` is `--look`'s alias, matching the URL contract.
 
 import { spawn } from "node:child_process";
-import { access, mkdir } from "node:fs/promises";
+import { access, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -160,6 +161,7 @@ function parseArgs(argv) {
     forcedColors: false,
     reducedMotion: false,
     mobile: false,
+    overflowReport: false,
     chatMode: null,
     material: null,
     zoom: null,
@@ -173,6 +175,7 @@ function parseArgs(argv) {
     "--forced-colors": () => (options.forcedColors = true),
     "--reduced-motion": () => (options.reducedMotion = true),
     "--mobile": () => (options.mobile = true),
+    "--overflow-report": () => (options.overflowReport = true),
     "--browser-keys": () => (options.browserKeys = true),
     "--layout-shift": () => (options.layoutShift = true),
   };
@@ -529,7 +532,41 @@ async function auditBrowserKeys(page) {
   return problems;
 }
 
-async function capture(browser, testCase, options) {
+/**
+ * `--overflow-report`: visible text that does not fit its box -- content wider than the element under
+ * hidden/clipped/visible overflow, or a text box running past the viewport's right edge. Deliberate
+ * truncation (`text-overflow: ellipsis`, line clamps) and scroll containers are skipped.
+ */
+async function auditTextOverflow(page) {
+  return page.evaluate(() => {
+    const found = [];
+    const describe = (el) => {
+      const scope = el.getAttribute("data-scope"), part = el.getAttribute("data-part");
+      const cls = typeof el.className === "string" ? el.className.split(/\s+/u).filter((c) => c && !c.startsWith("hub-has-")).slice(0, 3).join(".") : "";
+      return `${el.tagName.toLowerCase()}${scope ? `[${scope}/${part ?? ""}]` : cls ? `.${cls}` : ""}`;
+    };
+    for (const el of document.body.querySelectorAll("*")) {
+      if (!(el instanceof HTMLElement) || el.closest("[aria-hidden='true'], [hidden], .hub-visually-hidden")) continue;
+      const ownText = [...el.childNodes].some((node) => node.nodeType === 3 && node.textContent.trim() !== "");
+      if (!ownText) continue;
+      const css = getComputedStyle(el);
+      if (css.display === "none" || css.visibility !== "visible" || Number(css.opacity) === 0) continue;
+      const box = el.getBoundingClientRect();
+      if (box.width <= 1 || box.height <= 1 || box.bottom < 0 || box.top > innerHeight) continue;
+      if (css.textOverflow === "ellipsis" || css.webkitLineClamp !== "none" && css.webkitLineClamp !== "") continue;
+      if (/(auto|scroll)/u.test(css.overflowX)) continue;
+      const text = el.textContent.trim().replace(/\s+/gu, " ").slice(0, 60);
+      if (el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0) {
+        found.push({ kind: "overflow", element: describe(el), text, by: el.scrollWidth - el.clientWidth });
+      } else if (box.right > innerWidth + 1 || box.left < -1) {
+        found.push({ kind: "offscreen", element: describe(el), text, by: Math.round(Math.max(box.right - innerWidth, -box.left)) });
+      }
+    }
+    return found;
+  });
+}
+
+async function capture(browser, testCase, options, overflow = []) {
   const context = await browser.newContext({
     viewport: { width: testCase.width, height: testCase.height },
     deviceScaleFactor: testCase.scale,
@@ -586,6 +623,7 @@ async function capture(browser, testCase, options) {
       problems.push(...(await auditKeyboard(page, client, outDir, testCase.name)));
     }
     if (options.browserKeys) problems.push(...(await auditBrowserKeys(page)));
+    if (options.overflowReport) overflow.push(...(await auditTextOverflow(page)).map((entry) => ({ case: testCase.name, ...entry })));
   } finally {
     await context.close();
   }
@@ -605,10 +643,11 @@ const server = await startServer(options.port);
 let browser = null;
 let failures = 0;
 const byScenario = new Map();
+const overflow = [];
 try {
   browser = await launchBrowser(options.browser);
   for (const testCase of cases) {
-    const { errors, problems } = await capture(browser, testCase, options);
+    const { errors, problems } = await capture(browser, testCase, options, overflow);
     failures += errors.length > 0 || problems.length > 0 ? 1 : 0;
     process.stdout.write(
       `${errors.length + problems.length > 0 ? "ERR " : "ok  "}${testCase.name}${
@@ -621,6 +660,11 @@ try {
   }
   for (const [scenario, group] of byScenario) {
     await buildContactSheet({ scenario, cases: group, outDir: path.join(here, "out", options.out) });
+  }
+  if (options.overflowReport) {
+    const lines = overflow.map((entry) => `${entry.case}\t${entry.kind} +${entry.by}px\t${entry.element}\t${entry.text}`);
+    await writeFile(path.join(here, "out", options.out, "overflow-report.txt"), lines.length > 0 ? `${lines.join("\n")}\n` : "");
+    process.stdout.write(`overflow report: ${overflow.length} entr${overflow.length === 1 ? "y" : "ies"}\n`);
   }
 } finally {
   await browser?.close();
