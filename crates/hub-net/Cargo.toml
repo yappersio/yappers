@@ -28,6 +28,8 @@ iroh.workspace = true
 iroh-blobs.workspace = true
 iroh-dns.workspace = true
 iroh-gossip.workspace = true
+# The Mainline DHT, the discovery fallback (Wave R1): client mode, async API only.
+mainline = { version = "=7.0.0", default-features = false, features = ["async"] }
 n0-future.workspace = true
 postcard.workspace = true
 rand_core.workspace = true
