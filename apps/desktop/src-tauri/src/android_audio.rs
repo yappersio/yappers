@@ -96,12 +96,9 @@ pub(crate) fn route_state(
     Ok(state)
 }
 
-static STREAMS: OnceLock<
-    Mutex<std::collections::BTreeMap<u64, std::sync::Weak<hub_audio_platform::NativeAudioBuffers>>>,
-> = OnceLock::new();
-fn buffers(id: u64) -> Option<Arc<hub_audio_platform::NativeAudioBuffers>> {
-    STREAMS.get()?.lock().ok()?.get(&id)?.upgrade()
-}
+/// The buffers the JNI callbacks find by stream id, lock-free (code review P5 #9).
+static STREAMS: hub_audio_platform::NativeBufferSlots =
+    hub_audio_platform::NativeBufferSlots::new();
 pub(crate) struct AndroidNativeStreams {
     id: u64,
     session: u64,
@@ -120,16 +117,8 @@ impl AndroidNativeStreams {
             .clone();
         let id = crate::voice_audio::next_audio_session();
         let io = Arc::new(hub_audio_platform::NativeAudioBuffers::new());
-        {
-            let mut map = STREAMS
-                .get_or_init(|| Mutex::new(std::collections::BTreeMap::new()))
-                .lock()
-                .map_err(|_| VoiceAudioError::Failed)?;
-            map.retain(|_, value| value.strong_count() > 0);
-            if map.len() >= 2 {
-                return Err(VoiceAudioError::DeviceBusy);
-            }
-            map.insert(id, Arc::downgrade(&io));
+        if !STREAMS.insert(id, &io) {
+            return Err(VoiceAudioError::DeviceBusy);
         }
         let stream = Self {
             id,
@@ -221,15 +210,14 @@ impl hub_audio_platform::AudioWorkerStreams for AndroidNativeStreams {
     fn callback_report(&self) -> hub_audio_platform::AudioCallbackReport {
         self.io.report()
     }
+    fn wake_on_capture(&self, thread: std::thread::Thread) {
+        self.io.wake_on_capture(thread);
+    }
 }
 impl Drop for AndroidNativeStreams {
     fn drop(&mut self) {
         let _ = self.command("stopStreams");
-        if let Some(map) = STREAMS.get() {
-            if let Ok(mut map) = map.lock() {
-                map.remove(&self.id);
-            }
-        }
+        STREAMS.remove(self.id);
     }
 }
 
@@ -244,13 +232,12 @@ pub extern "system" fn Java_io_yappers_app_AndroidVoiceEngine_nativeCapture(
     if !(1..=960).contains(&count) || !AVAILABLE.load(Ordering::Acquire) {
         return;
     }
-    let Some(io) = buffers(id as u64) else { return };
     let mut data = [0i16; 960];
     if env
         .get_short_array_region(&array, 0, &mut data[..count as usize])
         .is_ok()
     {
-        io.capture_pcm16(&data[..count as usize]);
+        STREAMS.with(id as u64, |io| io.capture_pcm16(&data[..count as usize]));
     }
 }
 #[unsafe(no_mangle)]
@@ -262,9 +249,7 @@ pub extern "system" fn Java_io_yappers_app_AndroidVoiceEngine_nativePlayback(
 ) {
     let mut data = [0i16; 960];
     if AVAILABLE.load(Ordering::Acquire) {
-        if let Some(io) = buffers(id as u64) {
-            io.playback_pcm16(&mut data);
-        }
+        STREAMS.with(id as u64, |io| io.playback_pcm16(&mut data));
     }
     let _ = env.set_short_array_region(&array, 0, &data);
 }
@@ -275,9 +260,9 @@ pub extern "system" fn Java_io_yappers_app_AndroidVoiceEngine_nativeFault(
     id: tauri::tao::platform::android::prelude::jni::sys::jlong,
     code: tauri::tao::platform::android::prelude::jni::sys::jint,
 ) {
-    if let Some(io) = buffers(id as u64) {
-        io.report_fault(code as u8);
-    }
+    STREAMS.with(id as u64, |io| {
+        io.report_fault(AudioStreamFault::from_native_code(code));
+    });
 }
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_yappers_app_AndroidAudioPlugin_nativeAction(
@@ -595,10 +580,16 @@ pub extern "system" fn Java_io_yappers_app_AndroidAudioPlugin_nativeInitialize(
     if CONTEXT.set(global).is_err() {
         return JNI_FALSE;
     }
+    let vm = vm.get_java_vm_pointer().cast();
     // SAFETY: one process-wide initialization under CONTEXT_LOCK. The VM and application
     // context are held for the process lifetime, including Activity recreation and CPAL threads.
-    unsafe {
-        ndk_context::initialize_android_context(vm.get_java_vm_pointer().cast(), object.cast());
+    // ndk-context asserts a single initialization: a context another crate (tao) set first
+    // already serves CPAL, and its panic must never unwind across this JNI boundary.
+    let initialized = std::panic::catch_unwind(|| unsafe {
+        ndk_context::initialize_android_context(vm, object.cast());
+    });
+    if initialized.is_err() {
+        tracing::debug!("android audio: the ndk context was initialized elsewhere already");
     }
     INITIALIZED.store(true, Ordering::Release);
     JNI_TRUE

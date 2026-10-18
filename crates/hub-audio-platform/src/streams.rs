@@ -65,6 +65,18 @@ pub enum AudioStreamFault {
     Backend,
 }
 
+impl AudioStreamFault {
+    /// The fault a native audio callback (Android's JNI, iOS) reports by its code in the one
+    /// table; a code the table does not know is a device that became unavailable.
+    #[must_use]
+    pub fn from_native_code(code: i32) -> Self {
+        u8::try_from(code)
+            .ok()
+            .and_then(decode_fault)
+            .unwrap_or(Self::DeviceUnavailable)
+    }
+}
+
 pub struct DesktopAudioStreams {
     input: Stream,
     output: Stream,
@@ -153,6 +165,11 @@ impl DesktopAudioStreams {
     #[must_use]
     pub const fn selected_devices(&self) -> &SelectedAudioDevices {
         &self.selected
+    }
+
+    /// Wakes `thread` whenever the input callback delivered samples.
+    pub fn wake_on_capture(&self, thread: std::thread::Thread) {
+        self.capture.wake_on_push(thread);
     }
 
     pub fn drain_capture(&self, max_samples: usize) -> Vec<f32> {
@@ -385,7 +402,8 @@ fn map_fault(kind: ErrorKind) -> AudioStreamFault {
     }
 }
 
-const fn encode_fault(fault: AudioStreamFault) -> u8 {
+/// The one fault code table, shared by the CPAL callbacks and the native (Android, iOS) ones.
+pub(crate) const fn encode_fault(fault: AudioStreamFault) -> u8 {
     match fault {
         AudioStreamFault::DeviceBusy => 1,
         AudioStreamFault::DeviceChanged => 2,
@@ -399,7 +417,7 @@ const fn encode_fault(fault: AudioStreamFault) -> u8 {
     }
 }
 
-const fn decode_fault(code: u8) -> Option<AudioStreamFault> {
+pub(crate) const fn decode_fault(code: u8) -> Option<AudioStreamFault> {
     match code {
         1 => Some(AudioStreamFault::DeviceBusy),
         2 => Some(AudioStreamFault::DeviceChanged),
