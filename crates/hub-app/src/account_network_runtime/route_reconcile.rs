@@ -184,13 +184,6 @@ impl RouteReconcileBook {
         now: u64,
     ) -> (Vec<(AccountId, bool)>, u64) {
         let (dirty, unknown, epoch) = app.network_route_changes.drain(local, POINT_BUDGET);
-        #[cfg(test)]
-        eprintln!(
-            "route selection: local={local:?} now={now} dirty={dirty:?} unknown={unknown} next_deadline={:?} audit={} after={:?}",
-            self.deadlines.first(),
-            self.audit_active,
-            self.audit_after,
-        );
         if unknown {
             if self.audit_active {
                 self.audit_again = true;
@@ -209,8 +202,6 @@ impl RouteReconcileBook {
             }
             self.deadlines.remove(&(at, peer));
             self.peer_deadline.remove(&peer);
-            #[cfg(test)]
-            eprintln!("route selection expiry: peer={peer:?} deadline={at} now={now}");
             selected.entry(peer).or_insert(false);
         }
         if self.audit_active {
@@ -241,8 +232,6 @@ impl RouteReconcileBook {
                     break;
                 };
                 self.audit_after = Some(peer);
-                #[cfg(test)]
-                eprintln!("route selection audit: peer={peer:?}");
                 selected.entry(peer).or_insert(false);
             }
         }
@@ -354,28 +343,6 @@ async fn reconcile_inner(
             .map_err(crate::RebuildAccountViewError::from)?,
         None => false,
     };
-    #[cfg(test)]
-    {
-        let revision = runtime.app.store().account_views().evidence_revision(local);
-        let reason = match cached.as_ref() {
-            None => "no cached publication",
-            Some(_) if current => "current",
-            Some((_, receipt))
-                if revision
-                    .as_ref()
-                    .is_ok_and(|value| *value != receipt.revision()) =>
-            {
-                "evidence revision changed"
-            }
-            Some(_) => "publication token changed or checkpoint absent",
-        };
-        eprintln!(
-            "route publication: local={local:?} receipt={:?} evidence_revision={revision:?} current={current} reason={reason}",
-            cached
-                .as_ref()
-                .map(|(_, receipt)| (receipt.generation(), receipt.revision())),
-        );
-    }
     let (projection, receipt) = if current {
         cached.expect("current cached projection exists")
     } else {
@@ -707,21 +674,6 @@ async fn reconcile_inner(
             #[cfg(not(test))]
             let _ = rebuilt;
         }
-    }
-    #[cfg(test)]
-    if let Some((_, final_receipt)) = runtime.app.network_route_changes.published(local) {
-        eprintln!(
-            "route publication after pass: local={local:?} receipt=({}, {}) evidence_revision={:?} current={:?} pending={}",
-            final_receipt.generation(),
-            final_receipt.revision(),
-            runtime.app.store().account_views().evidence_revision(local),
-            runtime
-                .app
-                .store()
-                .account_views()
-                .receipt_is_current(&final_receipt),
-            runtime.app.network_route_changes.has_pending(local),
-        );
     }
     result.routes = runtime.route_report;
     Ok(result)

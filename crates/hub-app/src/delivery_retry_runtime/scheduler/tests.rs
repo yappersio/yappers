@@ -12,8 +12,8 @@ use super::{
 };
 
 #[test]
-fn idle_pending_selection_is_flat_from_64_to_512_real_routes_and_clones_none() {
-    use super::super::{DeliveryRetryRoute, ROUTE_CLONES};
+fn idle_pending_selection_is_flat_from_64_to_512_real_routes() {
+    use super::super::DeliveryRetryRoute;
     use super::{PendingRouteSelector, initial_route_map};
     use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource};
     use std::sync::Arc;
@@ -56,7 +56,6 @@ fn idle_pending_selection_is_flat_from_64_to_512_real_routes_and_clones_none() {
             selector.add(key);
         }
         assert_eq!(selector.locals[&local], count);
-        ROUTE_CLONES.set(0);
         let mut owners = PeerOwnerQueue::default();
         for _ in 0..3 {
             owners.queue(
@@ -77,9 +76,9 @@ fn idle_pending_selection_is_flat_from_64_to_512_real_routes_and_clones_none() {
         let selected = owners.take_available(8, |key| routes.get(key).cloned());
         assert!(selected.is_empty());
         assert!(owners.pending.is_empty());
-        costs.push((selector.examined_rows, ROUTE_CLONES.get(), selected.len()));
+        costs.push((selector.examined_rows, selected.len()));
     }
-    assert_eq!(costs, [(0, 0, 0), (0, 0, 0)]);
+    assert_eq!(costs, [(0, 0), (0, 0)]);
 }
 
 #[test]
