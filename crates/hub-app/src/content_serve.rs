@@ -687,13 +687,13 @@ impl ServeAdmission {
                 .content_pins()
                 .renew_lease(content_id, token, now_ms, MAX_CONTENT_LEASE_TTL_MS)
                 .map(|_| ())
-                .map_err(|_| ()),
+                .map_err(|error| tracing::debug!(%error, "content provider: lease renewal failed")),
             DurableServeLease::ScopedAttachment(token) => app
                 .store()
                 .physical_blobs()
                 .renew_lease(token, now_ms, MAX_PHYSICAL_BLOB_LEASE_TTL_MS)
                 .map(|_| ())
-                .map_err(|_| ()),
+                .map_err(|error| tracing::debug!(%error, "content provider: lease renewal failed")),
         }
     }
 
@@ -766,7 +766,7 @@ async fn admit_get_with_dm(
             .physical_blobs()
             .get(PhysicalBlobKey::from_bytes(*hash.as_bytes()))
     })
-    .map_err(|_| AbortReason::Permission)?
+    .map_err(store_fault(AbortReason::Permission))?
     .ok_or(AbortReason::Permission)?;
     match physical.serve_class {
         Some(PhysicalBlobServeClass::Generic) => {
@@ -790,7 +790,7 @@ async fn admit_get_with_dm(
             // own S23b2 doc explains why), and only a blob the owner ledger
             // shows a scoped attachment owns is ever served under it.
             let class = crate::run_store_work(|| scoped_attachment_serve_class(app, hash))
-                .map_err(|_| AbortReason::Permission)?
+                .map_err(store_fault(AbortReason::Permission))?
                 .ok_or(AbortReason::Permission)?;
             admit_scoped_attachment_get(
                 app,
@@ -917,7 +917,7 @@ async fn admit_content_get(
     let _operation = app.acquire_physical_blob_operation().await;
     let locked_now_ms = system_now_ms().map_err(|_| AbortReason::Permission)?;
     let current = crate::run_store_work(|| exact_live_pin(app, hash, locked_now_ms))
-        .map_err(|_| AbortReason::Permission)?;
+        .map_err(store_fault(AbortReason::Permission))?;
     let current_class = serve_class(&current, locked_now_ms);
     if current.content_id != record.content_id
         || current.hash != record.hash
@@ -944,7 +944,7 @@ async fn admit_content_get(
             MAX_CONTENT_LEASE_TTL_MS,
         )
     })
-    .map_err(|_| AbortReason::RateLimited)?;
+    .map_err(store_fault(AbortReason::RateLimited))?;
     let blob = match blobs.acquire_ciphertext_lease(hash).await {
         Ok(blob) => blob,
         Err(_) => {
@@ -1422,6 +1422,15 @@ fn record_provider_activity(
             observation,
         )
     });
+}
+
+/// Maps a store error that refuses a GET to `reason`, keeping its cause in the log: a store
+/// fault is otherwise indistinguishable from a refused requester.
+fn store_fault<E: std::fmt::Display>(reason: AbortReason) -> impl FnOnce(E) -> AbortReason {
+    move |error| {
+        tracing::debug!(%error, ?reason, "content provider: a store read or write refused a GET");
+        reason
+    }
 }
 
 fn prefix(bytes: &[u8]) -> [u8; 8] {
