@@ -766,6 +766,47 @@ impl DesktopState {
         self.dm_call_state().await
     }
 
+    /// Declines the incoming call `call_id` while it still rings here, as the device that owns the
+    /// ring: the Android lock-screen call screen has no webview owner of its own. Anything else
+    /// (another call, an answered or ended one) is left alone.
+    #[cfg(target_os = "android")]
+    pub(crate) async fn dm_call_decline_ringing(
+        &self,
+        call_id: &str,
+    ) -> Result<(), DesktopStateError> {
+        let view = *self.subscribe_dm_call().borrow();
+        let Some(view) = view.filter(|view| {
+            view.direction == DmCallDirection::Incoming
+                && view.phase == DmCallPhase::Ringing
+                && encode_id(view.call_id.as_bytes()) == call_id
+        }) else {
+            return Ok(());
+        };
+        self.dm_call_decline(call_id.to_owned(), owner_dto(view.owner))
+            .await
+            .map(|_| ())
+    }
+
+    /// Accepts the incoming call `call_id` while it still rings here, as the device that owns the
+    /// ring: the user accepted it on the Android lock-screen call screen and then unlocked.
+    #[cfg(target_os = "android")]
+    pub(crate) async fn dm_call_accept_ringing(
+        &self,
+        call_id: &str,
+    ) -> Result<(), DesktopStateError> {
+        let view = *self.subscribe_dm_call().borrow();
+        let Some(view) = view.filter(|view| {
+            view.direction == DmCallDirection::Incoming
+                && view.phase == DmCallPhase::Ringing
+                && encode_id(view.call_id.as_bytes()) == call_id
+        }) else {
+            return Ok(());
+        };
+        self.dm_call_accept(call_id.to_owned(), owner_dto(view.owner))
+            .await
+            .map(|_| ())
+    }
+
     /// Hangs up the current call, whatever its phase; nothing without one.
     pub async fn dm_call_hang_up(
         &self,
