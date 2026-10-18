@@ -377,8 +377,10 @@ fn route_token_reports_a_new_conflict_for_its_exact_principal() {
     ));
 }
 
+/// A token proves its own row only: another principal's route commit, even a conflict, leaves
+/// it valid (review store #3).
 #[test]
-fn route_token_keeps_an_unrelated_principal_conflict_as_table_change() {
+fn route_token_survives_an_unrelated_principal_conflict() {
     let temp = tempfile::tempdir().unwrap();
     let fixture = Fixture::new(42);
     let other = DeviceKeyBundle::generate(1, &mut PatternEntropy(43)).unwrap();
@@ -447,10 +449,12 @@ fn route_token_keeps_an_unrelated_principal_conflict_as_table_change() {
         DeviceRouteInstallOutcome::Conflicted
     );
 
-    assert!(matches!(
-        repository.recheck_token(&authority, &token, fixture.endpoint_id, 400),
-        Err(DeviceRouteStoreError::RouteChanged)
-    ));
+    assert_eq!(
+        repository
+            .recheck_token(&authority, &token, fixture.endpoint_id, 400)
+            .unwrap(),
+        selected
+    );
 }
 
 #[test]

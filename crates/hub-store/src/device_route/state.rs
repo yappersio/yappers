@@ -261,6 +261,28 @@ where
     Ok((stored, usage))
 }
 
+/// The stored table state and the usage its catalog records, read from the control row alone:
+/// no route row is decoded, so one bad row of another account never fails a write.
+pub(super) fn state_and_usage<T>(
+    table: &T,
+) -> Result<(DeviceRouteTableState, TableUsage), DeviceRouteStoreError>
+where
+    T: ReadableTable<&'static [u8], &'static [u8]>,
+{
+    let state = read_state(table)?;
+    let mut usage = TableUsage::default();
+    for row in &state.rows {
+        let selector = selector_from_key(&row.key)?;
+        let bytes = row.value_len as usize;
+        usage.rows += 1;
+        usage.bytes += bytes;
+        let account = usage.accounts.entry(selector.account_id).or_default();
+        account.rows += 1;
+        account.bytes += bytes;
+    }
+    Ok((state, usage))
+}
+
 pub(super) fn write_state(
     table: &mut redb::Table<&[u8], &[u8]>,
     expected: &DeviceRouteTableState,

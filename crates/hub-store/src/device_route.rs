@@ -75,13 +75,11 @@ impl SelectedDeviceRoute {
     }
 }
 
-/// Opaque proof of one exact selected route row and exact route-table state.
+/// Opaque proof of one exact selected route row. Another selector's route commit never changes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceRouteCommitToken {
     selector: DeviceRouteSelector,
     expected_record: Vec<u8>,
-    state_revision: u64,
-    state_fingerprint: [u8; 32],
 }
 
 pub struct DeviceRouteRepository<'store> {
@@ -150,7 +148,6 @@ impl<'store> DeviceRouteRepository<'store> {
         let table = read
             .open_table(schema::DEVICE_ROUTES)
             .map_err(StoreError::from)?;
-        state::audit_table(&table)?;
         table
             .get(selector_key(selector).as_slice())
             .map_err(StoreError::from)?
@@ -189,69 +186,36 @@ impl<'store> DeviceRouteRepository<'store> {
             return Err(DeviceRouteStoreError::AuthenticatedEndpointMismatch);
         }
 
-        let mut write = self
+        let read = self
             .store
             .database()
-            .begin_write()
+            .begin_read()
             .map_err(StoreError::from)?;
-        configure_durable_write(&mut write)?;
-        ensure_current_authority_in_write(&write, authority)?;
-        let selected;
-        {
-            let mut table = write
-                .open_table(schema::DEVICE_ROUTES)
-                .map_err(StoreError::from)?;
-            let (expected_table_state, _) = state::audit_table(&table)?;
-            let key = selector_key(selector);
-            let expected = table
-                .get(key.as_slice())
-                .map_err(StoreError::from)?
-                .map(|value| value.value().to_vec())
-                .ok_or(DeviceRouteStoreError::RouteUnavailable)?;
-            let current = decode_record(&expected, selector)?;
-            if !current.conflict_digests().is_empty() {
-                return Err(DeviceRouteStoreError::RouteGenerationConflicted {
-                    generation: current.maximum_generation(),
-                });
-            }
-            if current.expired() {
-                return Err(DeviceRouteStoreError::RouteExpired {
-                    generation: current.maximum_generation(),
-                });
-            }
-            let envelope = current
-                .selected_envelope()
-                .ok_or(DeviceRouteStoreError::Corrupt(
-                    "selected device route is missing",
-                ))?;
-            validate_stored_selection(authority, selector, envelope)?;
-            if route_is_expired(&current, observed_now_ms)? {
-                persist_expired_route(
-                    &mut table,
-                    &expected_table_state,
-                    selector,
-                    &current,
-                    observed_now_ms,
-                )?;
-                selected = Err(DeviceRouteStoreError::RouteExpired {
-                    generation: current.maximum_generation(),
-                });
-            } else {
-                selected = Ok((
-                    envelope.clone(),
-                    DeviceRouteCommitToken {
-                        selector,
-                        expected_record: expected,
-                        state_revision: expected_table_state.revision(),
-                        state_fingerprint: expected_table_state.fingerprint(),
-                    },
-                ));
+        ensure_current_authority_in_read(&read, authority)?;
+        let table = read
+            .open_table(schema::DEVICE_ROUTES)
+            .map_err(StoreError::from)?;
+        let expected = table
+            .get(selector_key(selector).as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| value.value().to_vec())
+            .ok_or(DeviceRouteStoreError::RouteUnavailable)?;
+        drop(table);
+        drop(read);
+        let token = DeviceRouteCommitToken {
+            selector,
+            expected_record: expected,
+        };
+        match checked_token_route(authority, &token, observed_now_ms)? {
+            TokenRoute::Fresh(route) => Ok((route, token)),
+            TokenRoute::Expired(_) => {
+                Err(self.persist_observed_expiry(authority, &token, observed_now_ms))
             }
         }
-        write.commit().map_err(StoreError::from)?;
-        selected
     }
 
+    /// Selection and recheck read only; they write only the expiry tombstone they observed, if
+    /// the row is still the one they read, and return the error the dial reports.
     pub fn recheck_token(
         &self,
         authority: &GovernanceAuthoritySnapshot,
@@ -260,21 +224,47 @@ impl<'store> DeviceRouteRepository<'store> {
         observed_now_ms: u64,
     ) -> Result<DeviceRouteEnvelope, DeviceRouteStoreError> {
         validate_token_authority(authority, token.selector, authenticated_endpoint_id)?;
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        configure_durable_write(&mut write)?;
-        let checked = recheck_token_in_write(
-            &write,
-            authority,
-            token,
-            authenticated_endpoint_id,
-            observed_now_ms,
-        );
-        write.commit().map_err(StoreError::from)?;
-        checked
+        {
+            let read = self
+                .store
+                .database()
+                .begin_read()
+                .map_err(StoreError::from)?;
+            ensure_current_authority_in_read(&read, authority)?;
+            let table = read
+                .open_table(schema::DEVICE_ROUTES)
+                .map_err(StoreError::from)?;
+            enforce_token_in_table(&table, token)?;
+        }
+        match checked_token_route(authority, token, observed_now_ms)? {
+            TokenRoute::Fresh(route) => Ok(route),
+            TokenRoute::Expired(_) => {
+                Err(self.persist_observed_expiry(authority, token, observed_now_ms))
+            }
+        }
+    }
+
+    fn persist_observed_expiry(
+        &self,
+        authority: &GovernanceAuthoritySnapshot,
+        token: &DeviceRouteCommitToken,
+        observed_now_ms: u64,
+    ) -> DeviceRouteStoreError {
+        let written = (|| {
+            let mut write = self
+                .store
+                .database()
+                .begin_write()
+                .map_err(StoreError::from)?;
+            configure_durable_write(&mut write)?;
+            let outcome = recheck_token_in_write(&write, authority, token, observed_now_ms);
+            write.commit().map_err(StoreError::from)?;
+            outcome.map(drop)
+        })();
+        match written {
+            Ok(()) => DeviceRouteStoreError::RouteChanged,
+            Err(error) => error,
+        }
     }
 
     /// Resolve one exact current peer device for dialing in one durable write.
@@ -296,7 +286,7 @@ impl<'store> DeviceRouteRepository<'store> {
             .map_err(StoreError::from)?;
         configure_durable_write(&mut write)?;
         authority.assert_in_write(&write)?;
-        let selected = resolve_peer_route_in_write(
+        let (selected, changed) = resolve_peer_route_in_write(
             &write,
             authority.authority(),
             authority.selector(),
@@ -304,7 +294,11 @@ impl<'store> DeviceRouteRepository<'store> {
             authority.advertised_route(),
             observed_now_ms,
         )?;
-        write.commit().map_err(StoreError::from)?;
+        // A dial that changes no route commits nothing: dropping the write aborts it, with no
+        // fsync and no wait behind it for the next writer.
+        if changed {
+            write.commit().map_err(StoreError::from)?;
+        }
         Ok(selected)
     }
 
@@ -326,7 +320,7 @@ impl<'store> DeviceRouteRepository<'store> {
             .map_err(StoreError::from)?;
         configure_durable_write(&mut write)?;
         authority.assert_in_write(&write)?;
-        let selected = resolve_peer_route_in_write(
+        let (selected, changed) = resolve_peer_route_in_write(
             &write,
             authority.authority(),
             authority.selector(),
@@ -334,7 +328,11 @@ impl<'store> DeviceRouteRepository<'store> {
             authority.advertised_route(),
             observed_now_ms,
         )?;
-        write.commit().map_err(StoreError::from)?;
+        // A dial that changes no route commits nothing: dropping the write aborts it, with no
+        // fsync and no wait behind it for the next writer.
+        if changed {
+            write.commit().map_err(StoreError::from)?;
+        }
         Ok(selected)
     }
 
@@ -359,7 +357,7 @@ impl<'store> DeviceRouteRepository<'store> {
             .map_err(StoreError::from)?;
         configure_durable_write(&mut write)?;
         authority.assert_in_write(&write)?;
-        let selected = resolve_peer_route_in_write(
+        let (selected, changed) = resolve_peer_route_in_write(
             &write,
             authority.authority(),
             authority.selector(),
@@ -368,7 +366,9 @@ impl<'store> DeviceRouteRepository<'store> {
             observed_now_ms,
         )?;
         let rejection = failover_route_rejection_in_write(&write, authority.selector())?;
-        write.commit().map_err(StoreError::from)?;
+        if changed {
+            write.commit().map_err(StoreError::from)?;
+        }
         if let Some(rejection) = rejection {
             return Err(rejection.into());
         }
@@ -390,7 +390,7 @@ pub(crate) fn admit_in_write(
     let mut table = write
         .open_table(schema::DEVICE_ROUTES)
         .map_err(StoreError::from)?;
-    let (expected_table_state, usage) = state::audit_table(&table)?;
+    let (expected_table_state, usage) = state::state_and_usage(&table)?;
     let key = selector_key(selector);
     let expected = table
         .get(key.as_slice())
@@ -424,37 +424,55 @@ pub(crate) fn admit_in_write(
     Ok(classified)
 }
 
-pub(crate) fn recheck_token_in_write(
+/// Re-reads the token's row in `write` and writes its expiry tombstone when the route expired.
+fn recheck_token_in_write(
     write: &WriteTransaction,
     authority: &GovernanceAuthoritySnapshot,
     token: &DeviceRouteCommitToken,
-    authenticated_endpoint_id: IrohEndpointId,
     observed_now_ms: u64,
 ) -> Result<DeviceRouteEnvelope, DeviceRouteStoreError> {
-    validate_token_authority(authority, token.selector, authenticated_endpoint_id)?;
     ensure_current_authority_in_write(write, authority)?;
     let mut table = write
         .open_table(schema::DEVICE_ROUTES)
         .map_err(StoreError::from)?;
-    let (expected_table_state, _) = state::audit_table(&table)?;
-    if let Some(generation) = changed_token_conflict_generation(&table, token)? {
-        return Err(DeviceRouteStoreError::RouteGenerationConflicted { generation });
-    }
     enforce_token_in_table(&table, token)?;
+    match checked_token_route(authority, token, observed_now_ms)? {
+        TokenRoute::Fresh(route) => Ok(route),
+        TokenRoute::Expired(route_state) => {
+            let (expected_table_state, _) = state::state_and_usage(&table)?;
+            persist_expired_route(
+                &mut table,
+                &expected_table_state,
+                token.selector,
+                &route_state,
+                observed_now_ms,
+            )?;
+            Err(DeviceRouteStoreError::RouteExpired {
+                generation: route_state.maximum_generation(),
+            })
+        }
+    }
+}
+
+enum TokenRoute {
+    Fresh(DeviceRouteEnvelope),
+    Expired(DeviceRouteState),
+}
+
+/// The token's route, checked against `authority` and the clock: a conflicted or tombstoned
+/// generation is an error, an expired one is returned for its tombstone.
+fn checked_token_route(
+    authority: &GovernanceAuthoritySnapshot,
+    token: &DeviceRouteCommitToken,
+    observed_now_ms: u64,
+) -> Result<TokenRoute, DeviceRouteStoreError> {
     let route_state = decode_record(&token.expected_record, token.selector)?;
     if !route_state.conflict_digests().is_empty() {
         return Err(DeviceRouteStoreError::RouteGenerationConflicted {
             generation: route_state.maximum_generation(),
         });
     }
-    if route_state.expired() || route_is_expired(&route_state, observed_now_ms)? {
-        persist_expired_route(
-            &mut table,
-            &expected_table_state,
-            token.selector,
-            &route_state,
-            observed_now_ms,
-        )?;
+    if route_state.expired() {
         return Err(DeviceRouteStoreError::RouteExpired {
             generation: route_state.maximum_generation(),
         });
@@ -462,9 +480,14 @@ pub(crate) fn recheck_token_in_write(
     let route = route_state
         .selected_envelope()
         .cloned()
-        .ok_or(DeviceRouteStoreError::RouteUnavailable)?;
+        .ok_or(DeviceRouteStoreError::Corrupt(
+            "selected device route is missing",
+        ))?;
     validate_stored_selection(authority, token.selector, &route)?;
-    Ok(route)
+    if route_is_expired(&route_state, observed_now_ms)? {
+        return Ok(TokenRoute::Expired(route_state));
+    }
+    Ok(TokenRoute::Fresh(route))
 }
 
 fn changed_token_conflict_generation<T>(
@@ -495,7 +518,7 @@ fn resolve_peer_route_in_write(
     stable_endpoint: IrohEndpointId,
     advertised: Option<&DeviceRouteEnvelope>,
     observed_now_ms: u64,
-) -> Result<PeerDialSelection, DeviceRouteStoreError> {
+) -> Result<(PeerDialSelection, bool), DeviceRouteStoreError> {
     let advertised_digest = advertised
         .map(|route| {
             let candidate = validate_route_candidate(authority, route, observed_now_ms)?;
@@ -509,7 +532,7 @@ fn resolve_peer_route_in_write(
     let mut table = write
         .open_table(schema::DEVICE_ROUTES)
         .map_err(StoreError::from)?;
-    let (expected_table_state, usage) = state::audit_table(&table)?;
+    let (expected_table_state, usage) = state::state_and_usage(&table)?;
     let key = selector_key(selector);
     let expected = table
         .get(key.as_slice())
@@ -532,9 +555,12 @@ fn resolve_peer_route_in_write(
         }
         None if current.is_none() => {
             state::enforce_state(&table, &expected_table_state)?;
-            return Ok(PeerDialSelection::EndpointOnly {
-                endpoint: stable_endpoint,
-            });
+            return Ok((
+                PeerDialSelection::EndpointOnly {
+                    endpoint: stable_endpoint,
+                },
+                false,
+            ));
         }
         None => current.expect("checked current route state exists"),
     };
@@ -569,7 +595,7 @@ fn resolve_peer_route_in_write(
 
     if expected.as_deref() == Some(proposed_record.as_slice()) {
         state::enforce_state(&table, &expected_table_state)?;
-        return Ok(selection);
+        return Ok((selection, false));
     }
     match expected.as_ref() {
         None => validate_insert_usage(&usage, selector.account_id, proposed_record.len())?,
@@ -589,7 +615,7 @@ fn resolve_peer_route_in_write(
         .insert(key.as_slice(), proposed_record.as_slice())
         .map_err(StoreError::from)?;
     state::write_state(&mut table, &expected_table_state, &proposed_table_state)?;
-    Ok(selection)
+    Ok((selection, true))
 }
 
 fn failover_route_rejection_in_write(
@@ -599,7 +625,6 @@ fn failover_route_rejection_in_write(
     let table = write
         .open_table(schema::DEVICE_ROUTES)
         .map_err(StoreError::from)?;
-    state::audit_table(&table)?;
     let Some(current) = table
         .get(selector_key(selector).as_slice())
         .map_err(StoreError::from)?
@@ -656,12 +681,9 @@ where
         .map_err(StoreError::from)?
         .map(|value| value.value().to_vec());
     if actual.as_deref() != Some(token.expected_record.as_slice()) {
-        return Err(DeviceRouteStoreError::RouteChanged);
-    }
-    let table_state = state::read_state(table)?;
-    if table_state.revision() != token.state_revision
-        || table_state.fingerprint() != token.state_fingerprint
-    {
+        if let Some(generation) = changed_token_conflict_generation(table, token)? {
+            return Err(DeviceRouteStoreError::RouteGenerationConflicted { generation });
+        }
         return Err(DeviceRouteStoreError::RouteChanged);
     }
     Ok(())
@@ -1187,7 +1209,22 @@ pub(crate) fn ensure_current_authority_in_write(
     authority: &GovernanceAuthoritySnapshot,
 ) -> Result<(), DeviceRouteStoreError> {
     let snapshot = crate::governance::snapshot_in_write(write, authority.account_id())?;
-    let current = validate_complete_governance(authority.account_id(), &snapshot.operations)
+    ensure_current_authority(authority, &snapshot.operations)
+}
+
+fn ensure_current_authority_in_read(
+    read: &redb::ReadTransaction,
+    authority: &GovernanceAuthoritySnapshot,
+) -> Result<(), DeviceRouteStoreError> {
+    let snapshot = crate::governance::snapshot_in_read(read, authority.account_id())?;
+    ensure_current_authority(authority, &snapshot.operations)
+}
+
+fn ensure_current_authority(
+    authority: &GovernanceAuthoritySnapshot,
+    operations: &[hub_core::governance::GovernanceEnvelope],
+) -> Result<(), DeviceRouteStoreError> {
+    let current = validate_complete_governance(authority.account_id(), operations)
         .map_err(|_| DeviceRouteStoreError::CurrentAuthorityUnavailable)?
         .authority_snapshot()
         .map_err(|_| DeviceRouteStoreError::CurrentAuthorityUnavailable)?;

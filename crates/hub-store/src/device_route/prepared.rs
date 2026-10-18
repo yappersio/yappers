@@ -59,7 +59,6 @@ pub(crate) struct PreparedScopedRouteSelection {
     endpoint_id: IrohEndpointId,
     route: DeviceRouteEnvelope,
     expected_record: Vec<u8>,
-    expected_state: DeviceRouteTableState,
     digest: [u8; 32],
 }
 
@@ -134,7 +133,7 @@ fn prepare_route_admission_in_table<T: ReadableTable<&'static [u8], &'static [u8
 ) -> Result<PreparedRouteAdmission, DeviceRouteStoreError> {
     let selector = validate_route_candidate(authority, route, observed_now_ms)?;
     let route_digest = derive_device_route_envelope_digest(route)?;
-    let (expected_state, usage) = state::audit_table(table)?;
+    let (expected_state, usage) = state::state_and_usage(table)?;
     let key = selector_key(selector);
     let expected_record = table
         .get(key.as_slice())
@@ -204,7 +203,6 @@ pub(crate) fn prepare_exact_route_admission_in_read(
     let table = read
         .open_table(crate::schema::DEVICE_ROUTES)
         .map_err(crate::StoreError::from)?;
-    state::audit_table(&table)?;
     let current = table
         .get(selector_key(selector).as_slice())
         .map_err(crate::StoreError::from)?
@@ -263,7 +261,6 @@ pub(crate) fn prepare_scoped_route_selection_in_read(
     let table = read
         .open_table(crate::schema::DEVICE_ROUTES)
         .map_err(crate::StoreError::from)?;
-    let (expected_state, _) = state::audit_table(&table)?;
     let expected_record = table
         .get(selector_key(selector).as_slice())
         .map_err(crate::StoreError::from)?
@@ -292,7 +289,6 @@ pub(crate) fn prepare_scoped_route_selection_in_read(
         endpoint_id,
         route,
         expected_record,
-        expected_state,
         digest: [0; 32],
     };
     prepared.digest = scoped_selection_digest(&prepared)?;
@@ -307,8 +303,6 @@ fn scoped_selection_digest(
     hasher.update(prepared.selector.device_id.as_bytes());
     hasher.update(&prepared.selector.device_generation.to_be_bytes());
     hasher.update(prepared.endpoint_id.as_bytes());
-    hasher.update(&prepared.expected_state.revision().to_be_bytes());
-    hasher.update(&prepared.expected_state.fingerprint());
     hasher.update(&(prepared.expected_record.len() as u64).to_be_bytes());
     hasher.update(&prepared.expected_record);
     hasher.update(derive_device_route_envelope_digest(&prepared.route)?.as_bytes());
