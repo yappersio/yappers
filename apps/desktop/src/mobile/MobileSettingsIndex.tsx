@@ -4,12 +4,14 @@ import { productLocationState, buildSettingsRoute } from "../app/router/routeDes
 import { settingsGroupIds, settingsSectionsOf } from "../features/settings/settingsSections";
 import { groupLabel, sectionLabel } from "../features/settings/settingsLabels";
 import { useI18n } from "../i18n/I18nProvider";
+import { MobileChatModeRow } from "./MobileChatModeRow";
 import "./MobileSettings.css";
 
 export function MobileSettingsIndex({ accountId }: { accountId: string }) {
   const { messages } = useI18n();
   const navigate = useNavigate();
   return <div className="mobile-settings-index">
+    <MobileChatModeRow accountId={accountId} />
     {settingsGroupIds.map(group => <section key={group}>
       <h2>{groupLabel(group, messages.settings)}</h2>
       {settingsSectionsOf(group).map(({ id, icon: Icon }) => <button key={id} type="button"

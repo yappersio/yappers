@@ -52,14 +52,13 @@ export function useNoticeTargetOpener(
         const captured = currentSessions.getSnapshot();
         void groupInfo(target.spaceId).then(group => {
           if (!captured?.current() || locked.current || group.textChannelId !== target.channelId || group.archived) return;
-          if (isMobileRuntime()) setChatMode(accountId, "lite");
           void latest.current.navigate(`/messages/groups/${group.groupId}`, {state: productLocationState(accountId)});
         }, () => { if(!captured?.current() || locked.current)return;if(facts.spaces===null){if(isMobileRuntime())setChatMode(accountId,"spaces");latest.current.travelToSpace({spaceId:target.spaceId,channelId:target.channelId});return;}toast.show({tone:"info",title:latest.current.messages.notifications.conversationGone,dedupeKey:"notification-target-gone",owner:"notifications"}); });
         return "opened";
       }
       return openNoticeTarget(target, facts, {
         openChannel: (spaceId, channelId) => { if (isMobileRuntime()) setChatMode(accountId, "spaces"); latest.current.travelToSpace({ spaceId, channelId }); },
-        openDirect: (peerAccountId) => { if (isMobileRuntime()) setChatMode(accountId, "lite"); latest.current.travelToPeer({ peerAccountId }); },
+        openDirect: (peerAccountId) => { latest.current.travelToPeer({ peerAccountId }); },
         openFriend: (peerAccountId) => {
           openPeople();
           void latest.current.openInspector({

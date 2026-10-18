@@ -1,8 +1,6 @@
 
 import { useGroupsCopy } from "../features/groups/groupsCopy";
-import { MobileModeToggle } from "./MobileModeToggle";
 import { useChatPreferences, setChatMode } from "../features/groups/chatPreferences";
-import { useCanonicalStore } from "../state/canonical/canonicalStore";
 import { Activity, ArrowLeft, Building2, ChevronRight, Home, LogIn, Menu, MessageCircle, MoreHorizontal, Plus, Settings, Users } from "lucide-react";
 import { CloseIcon } from "../shared/ui/icons/HubIcons";
 
@@ -39,8 +37,6 @@ import { MobileHeaderBackContext } from "./MobileHeaderBack";
 import { homePlace, placeOfSpace, spaceIdOfPath } from "../app/shell/spaceTravel";
 import { useMobileKit, useMobileSlot } from "../shared/theme/mobileKit";
 
-const EMPTY_CONTACTS: readonly import("../bridge/backend").ContactSnapshot[] = [];
-
 function createHosts(): RegionHosts {
   return Object.fromEntries(["navHeader", "nav", "stageHeader", "stageNotice", "context", "mobileActions", "mobileSearch", "mobilePrimary"].map((key) => {
     const host = document.createElement("div");
@@ -57,7 +53,6 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
   const { messages } = useI18n();
   const lite = useChatPreferences(accountId).mode === "lite";
   const groupCopy = useGroupsCopy();
-  const contacts = useCanonicalStore(s => s.loadState.kind === "ready" && s.loadState.snapshot.account.state === "ready" ? s.loadState.snapshot.account.contacts : EMPTY_CONTACTS);
   const copy = useMobileCopy();
   const location = useLocation();
   const navigate = useNavigate();
@@ -221,7 +216,6 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
               <div ref={mountHost(hosts.mobilePrimary ?? null)} className="mobile-header-primary" hidden={!primaryVisible} />
               <span className="mobile-title-fallback" hidden={primaryVisible} lang={featureTitleVisible ? featureTitle?.lang : undefined} dir="auto">{featureTitleVisible && featureTitle ? featureTitle.text : spacesList ? messages.shell.routes.spaces : settingsIndex ? messages.settings.routeTitle : homeOpen ? messages.shell.routes.home : title}</span>
             </div>}
-            <MobileModeToggle accountId={accountId} contacts={contacts} />
             <div ref={mountHost(hosts.mobileSearch ?? null)} className="mobile-header-search" hidden={headerSearch === null} />
             {!headerSearch?.open && (homeOpen ? <HubIconButton label={messages.shell.routes.settings} icon={<Settings size={22} />} data-mobile-action="settings" onClick={() => go(productRoutePaths.settings)} />
               : messagesList ? <HubIconButton label={messages.people.title} icon={<Users size={24} />} data-mobile-action="people" onClick={() => go(productRoutePaths.people)} />

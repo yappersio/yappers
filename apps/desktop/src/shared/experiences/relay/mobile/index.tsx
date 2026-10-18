@@ -1,4 +1,3 @@
-import { ModeArt } from "./ModeArt";
 // Relay's phone kit: poster doors, terminal chrome, voice tiles and a split-door trip.
 // Loaded lazily, only by the mobile runtime (shared/theme/mobileKit.ts).
 
@@ -22,7 +21,7 @@ function TabGlyph({ id }: MobileSlotProps["MobileTabGlyph"]) {
 }
 
 export const relayMobileKit: MobileKit = {
-  slots: { MobileModeToggleArt: ModeArt, MobileTabGlyph: TabGlyph, MobileDockItem: DockItem, MobileHeaderArt: HeaderArt,
+  slots: { MobileTabGlyph: TabGlyph, MobileDockItem: DockItem, MobileHeaderArt: HeaderArt,
     MobileHomeHero: HomeHero, MobileVoiceStage: VoiceStage, MobileTabBed: TabBed },
   fonts: { "--hub-font-ui":'"Inter",system-ui,sans-serif', "--hub-font-display":'"Hub Bahnschrift","Inter",sans-serif' },
   motion: {

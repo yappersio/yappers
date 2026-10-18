@@ -1,4 +1,3 @@
-import { ModeArt } from "./ModeArt";
 import type { MobileKit } from "../../../theme/mobileKit";
 import { LENS_MOTION } from "../motionProfile";
 import { Backdrop, DockItem, HeaderArt, HomeHero, TabBed, TabMarker, VoiceStage } from "./slots";
@@ -8,7 +7,7 @@ import "./mobile.css";
 /** Aperture on a phone: a frame around one sheet, metal lenses, an iris and a quiet reading rhythm. */
 export const lensMobileKit: MobileKit = {
   backdrop: "stage",
-  slots: { MobileModeToggleArt: ModeArt, MobileHeaderArt: HeaderArt, MobileDockItem: DockItem, MobileHomeHero: HomeHero,
+  slots: { MobileHeaderArt: HeaderArt, MobileDockItem: DockItem, MobileHomeHero: HomeHero,
     MobileTabMarker: TabMarker, MobileTabBed: TabBed, MobileBackdrop: Backdrop, MobileVoiceStage: VoiceStage },
   fonts: { "--hub-font-ui": '"Inter", system-ui, sans-serif',
     "--hub-font-display": '"Inter", system-ui, sans-serif' },

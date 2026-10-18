@@ -1,4 +1,3 @@
-import { ModeArt } from "./ModeArt";
 // Pixel City's phone kit: the landmark dock with its icon sign, the pixel tab glyphs and the
 // whole-pixel profile banner. Loaded lazily, only by the mobile runtime (shared/theme/mobileKit.ts).
 
@@ -42,7 +41,7 @@ function ProfileBanner({ place }: MobileSlotProps["MobileProfileBanner"]) {
 }
 
 export const pixelMobileKit: MobileKit = {
-  slots: { MobileModeToggleArt: ModeArt, MobileTabGlyph: TabGlyph, MobileDockItem: DockItem, MobileProfileBanner: ProfileBanner,
+  slots: { MobileTabGlyph: TabGlyph, MobileDockItem: DockItem, MobileProfileBanner: ProfileBanner,
     MobileHeaderArt: HeaderArt, MobileTabBed: TabBed, MobileHomeHero: HomeHero, MobileVoiceStage: VoiceStage },
   fonts: { "--hub-font-ui": '"Inter", system-ui, sans-serif' },
   motion: {

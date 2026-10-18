@@ -16,7 +16,7 @@ import { productLocationState } from "../../app/router/routeDescriptors";
 import { declineGroupCall } from "../../bridge/groupsBridge";
 import { currentSessions } from "../../state/session/currentSession";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
-import { useChatPreferences, setChatMode } from "./chatPreferences";
+import { useChatPreferences } from "./chatPreferences";
 import { useGroups, refreshGroups } from "./groupData";
 import { useGroupsCopy } from "./groupsCopy";
 
@@ -52,7 +52,7 @@ export function GroupCallNotice({accountId}:{accountId:string}) {
   if(!group)return null;
   async function act(join:boolean) {
     if(!group || busy)return;const captured=currentSessions.getSnapshot();setBusy(true);setError(null);
-    try {if(join) {const joined=await joinGroupConversationCall(group);if(!captured?.current())return;if(!joined){setError(copy.failed);return;}if(isMobileRuntime())setChatMode(accountId,"lite");void navigate(`/messages/groups/${group.groupId}`,{state:productLocationState(accountId)});}else await declineGroupCall(group.groupId);refreshGroups();}
+    try {if(join) {const joined=await joinGroupConversationCall(group);if(!captured?.current())return;if(!joined){setError(copy.failed);return;}void navigate(`/messages/groups/${group.groupId}`,{state:productLocationState(accountId)});}else await declineGroupCall(group.groupId);refreshGroups();}
     catch{if(captured?.current())setError(copy.callBusy);}finally{if(captured?.current())setBusy(false);}
   }
   return <aside className="group-incoming-call" role="alert" aria-label={copy.incoming}><Phone aria-hidden="true"/><div><strong dir="auto">{group.name}</strong><span>{copy.incoming}</span>{error&&<span>{error}</span>}</div>

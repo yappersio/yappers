@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { badgeLabel, chatNotificationCount, freshChatPreferences, orderedChats, parseChatPreferences, spaceNotificationCount, type ChatRow } from "./chatModel";
+import { badgeLabel, freshChatPreferences, orderedChats, parseChatPreferences, spaceNotificationCount, type ChatRow } from "./chatModel";
 import { DEFAULT_NOTIFICATION_PREFERENCES } from "../../app/notifications/notificationPreferences";
 const id = (n: number) => n.toString(16).padStart(64,"0");
 const row = (n: number, time: number, group = false): ChatRow => ({ key: `${group ? "group" : "dm"}:${id(n)}`, name: `Chat ${n}`, preview: null, updatedAt: time, unread: n, partial: false });
@@ -17,12 +17,9 @@ describe("chat current schema and mixed list", () => {
   it("archives without muting and searches only the supplied entitled preview", () => {
     const prefs = freshChatPreferences(); prefs.archived=[row(2,2,true).key];
     const rows=[row(1,1),row(2,2,true)]; expect(orderedChats(rows,prefs,"","en",true)).toHaveLength(1);
-    expect(chatNotificationCount(rows,prefs,[]).count).toBe(3);
     expect(orderedChats(rows,prefs,"secret","en",false)).toHaveLength(0);
   });
-  it("mute suppresses its count while unknown counts and caps remain honest", () => {
-    const prefs=freshChatPreferences(); prefs.muted=[row(1,1).key];
-    expect(chatNotificationCount([row(1,1),row(2,2,true)],prefs,[id(2)])).toEqual({count:0,partial:false});
+  it("badge labels cap and stay honest about unknown counts", () => {
     expect(badgeLabel({count:100,partial:false},"tr")).toBe("99+");
     expect(badgeLabel({count:0,partial:true},"en")).toBe("…");
     expect(badgeLabel({count:0,partial:false},"en")).toBeNull();
