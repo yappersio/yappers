@@ -49,9 +49,6 @@ pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
             &[0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0][..],
         )?;
         write
-            .open_table(schema::PACKET_EVIDENCE_USAGE)?
-            .insert("count", &[0, 1, 0, 0, 0, 0, 0, 0, 0, 0][..])?;
-        write
             .open_table(schema::META)?
             .insert(schema::SCHEMA_VERSION_KEY, CURRENT_SCHEMA_VERSION)?;
     }
@@ -113,9 +110,6 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::OUTBOX_TERMINAL_INDEX)?;
     write.open_table(schema::OUTBOX_PENDING_ROUTES)?;
     write.open_table(schema::PACKET_ALLOCATORS)?;
-    write.open_table(schema::PACKET_NONCES)?;
-    write.open_table(schema::PACKET_SEQUENCES)?;
-    write.open_table(schema::PACKET_EVIDENCE_USAGE)?;
     write.open_table(schema::INBOX)?;
     write.open_table(schema::INBOX_USAGE)?;
     write.open_table(schema::INBOX_RETENTION)?;

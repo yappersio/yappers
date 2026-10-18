@@ -1,73 +1,9 @@
 use super::*;
 use redb::ReadableTableMetadata;
 
-pub(super) fn validate_allocator_evidence<S, N>(
-    sequences: &S,
-    nonces: &N,
-    sender: SenderSelector,
-    persisted_allocator: Option<u64>,
-) -> Result<(), OutboxStoreError>
-where
-    S: ReadableTable<&'static [u8], &'static [u8]>,
-    N: ReadableTable<&'static [u8], &'static [u8]>,
-{
-    let Some(last_seq) = persisted_allocator else {
-        let mut start = sender_key(sender);
-        start.extend_from_slice(&0_u64.to_be_bytes());
-        let mut end = sender_key(sender);
-        end.extend_from_slice(&u64::MAX.to_be_bytes());
-        let sequence_exists = sequences
-            .range(start.as_slice()..=end.as_slice())
-            .map_err(StoreError::from)?
-            .next()
-            .transpose()
-            .map_err(StoreError::from)?
-            .is_some();
-        let mut nonce_start = sender_key(sender);
-        nonce_start.extend_from_slice(&[0; 24]);
-        let mut nonce_end = sender_key(sender);
-        nonce_end.extend_from_slice(&[0xff; 24]);
-        let nonce_exists = nonces
-            .range(nonce_start.as_slice()..=nonce_end.as_slice())
-            .map_err(StoreError::from)?
-            .next()
-            .transpose()
-            .map_err(StoreError::from)?
-            .is_some();
-        if sequence_exists || nonce_exists {
-            return Err(OutboxStoreError::Corrupt(
-                "packet allocator is missing for existing sequence evidence",
-            ));
-        }
-        return Ok(());
-    };
-    let sequence_key = sequence_key(sender, last_seq);
-    let sequence = sequences
-        .get(sequence_key.as_slice())
-        .map_err(StoreError::from)?
-        .ok_or(OutboxStoreError::Corrupt(
-            "latest packet sequence evidence is missing",
-        ))?;
-    let (nonce, packet_id) = decode_sequence_evidence(sequence.value())?;
-    let nonce_key = nonce_key(sender, &nonce);
-    let nonce_evidence = nonces
-        .get(nonce_key.as_slice())
-        .map_err(StoreError::from)?
-        .ok_or(OutboxStoreError::Corrupt(
-            "latest packet nonce evidence is missing",
-        ))?;
-    if decode_nonce_evidence(nonce_evidence.value())? != (last_seq, packet_id) {
-        return Err(OutboxStoreError::Corrupt(
-            "latest packet allocation evidence is inconsistent",
-        ));
-    }
-    Ok(())
-}
-
-pub(super) fn audit_indexes<O, R, N>(
+pub(super) fn audit_indexes<O, R>(
     outbox: &O,
     revisions: &R,
-    nonces: &N,
     persisted_usage: Option<Usage>,
     sender: SenderSelector,
     persisted_allocator: Option<u64>,
@@ -75,7 +11,6 @@ pub(super) fn audit_indexes<O, R, N>(
 where
     O: ReadableTable<&'static [u8], &'static [u8]>,
     R: ReadableTable<&'static [u8], &'static [u8]>,
-    N: ReadableTable<&'static [u8], &'static [u8]>,
 {
     let mut actual_usage = Usage::default();
     let mut sender_max_seq = None::<u64>;
@@ -129,19 +64,6 @@ where
                 meta.to_account,
             )
             .map_err(|_| OutboxStoreError::Corrupt("stored envelope identity is invalid"))?;
-            let nonce_key = nonce_key(meta.sender, envelope.nonce.as_bytes());
-            let evidence = nonces
-                .get(nonce_key.as_slice())
-                .map_err(StoreError::from)?
-                .ok_or(OutboxStoreError::Corrupt(
-                    "packet nonce evidence is missing",
-                ))?;
-            if decode_nonce_evidence(evidence.value())? != (envelope.packet_seq, envelope.packet_id)
-            {
-                return Err(OutboxStoreError::Corrupt(
-                    "packet nonce evidence references the wrong packet",
-                ));
-            }
             if meta.sender == sender {
                 sender_max_seq = Some(sender_max_seq.map_or(envelope.packet_seq, |current| {
                     current.max(envelope.packet_seq)
@@ -171,28 +93,10 @@ where
         None if actual_usage == Usage::default() => {}
         _ => return Err(OutboxStoreError::Corrupt("outbox usage index mismatch")),
     }
-    let mut nonce_range_start = sender_key(sender);
-    nonce_range_start.extend_from_slice(&[0; 24]);
-    let mut nonce_range_end = sender_key(sender);
-    nonce_range_end.extend_from_slice(&[0xff; 24]);
-    let mut evidence_max_seq = None::<u64>;
-    for entry in nonces
-        .range(nonce_range_start.as_slice()..=nonce_range_end.as_slice())
-        .map_err(StoreError::from)?
-    {
-        let (_, value) = entry.map_err(StoreError::from)?;
-        let (packet_seq, _) = decode_nonce_evidence(value.value())?;
-        evidence_max_seq =
-            Some(evidence_max_seq.map_or(packet_seq, |current| current.max(packet_seq)));
-    }
-    let required_allocator = match (sender_max_seq, evidence_max_seq) {
-        (Some(outbox_seq), Some(evidence_seq)) => Some(outbox_seq.max(evidence_seq)),
-        (Some(seq), None) | (None, Some(seq)) => Some(seq),
-        (None, None) => None,
-    };
-    match (required_allocator, persisted_allocator) {
+    // An allocator may run ahead of the pending rows (sent or cancelled packets), never behind.
+    match (sender_max_seq, persisted_allocator) {
         (Some(max_seq), Some(allocator)) if allocator >= max_seq => {}
-        (None, None) => {}
+        (None, _) => {}
         _ => {
             return Err(OutboxStoreError::Corrupt(
                 "packet allocator is missing or behind outbox rows",
@@ -225,13 +129,6 @@ pub(super) fn allocate_delivery_id(
 /// practice: at one packet a microsecond it lasts over 500,000 years.
 pub(super) fn next_packet_seq(last_seq: u64) -> Result<u64, OutboxStoreError> {
     last_seq
-        .checked_add(1)
-        .ok_or(OutboxStoreError::SequenceQuotaExceeded)
-}
-
-/// The packet evidence count after one more allocation.
-pub(super) fn next_evidence_count(count: u64) -> Result<u64, OutboxStoreError> {
-    count
         .checked_add(1)
         .ok_or(OutboxStoreError::SequenceQuotaExceeded)
 }

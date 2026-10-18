@@ -1,106 +1,50 @@
 use super::*;
 
-pub(crate) fn audit_packet_evidence(database: &redb::Database) -> Result<(), StoreError> {
-    let read = database.begin_read()?;
-    let allocators = read.open_table(schema::PACKET_ALLOCATORS)?;
-    let sequences = read.open_table(schema::PACKET_SEQUENCES)?;
-    let nonces = read.open_table(schema::PACKET_NONCES)?;
-    let evidence_usage = read.open_table(schema::PACKET_EVIDENCE_USAGE)?;
-    let mut total_sequences = 0_u64;
-
-    for entry in allocators.iter()? {
-        let (key, value) = entry?;
-        let sender_key = key.value();
-        if sender_key.len() != 68 {
-            return Err(StoreError::Corrupt(
+/// Every allocator row decodes, and every pending delivery's packet sequence has its sender's
+/// allocator at or past it, so the next enqueue never reuses a sequence. Reads the allocators (one
+/// per local sender) and the pending rows (bounded by the pending quota).
+pub(crate) fn audit_packet_allocators(database: &redb::Database) -> Result<(), OutboxStoreError> {
+    let read = database.begin_read().map_err(StoreError::from)?;
+    let outbox = read.open_table(schema::OUTBOX).map_err(StoreError::from)?;
+    let revisions = read
+        .open_table(schema::OUTBOX_REVISIONS)
+        .map_err(StoreError::from)?;
+    let allocators = read
+        .open_table(schema::PACKET_ALLOCATORS)
+        .map_err(StoreError::from)?;
+    for entry in allocators.iter().map_err(StoreError::from)? {
+        let (key, value) = entry.map_err(StoreError::from)?;
+        if key.value().len() != 68 {
+            return Err(OutboxStoreError::Corrupt(
                 "packet allocator key length is invalid",
             ));
         }
-        let last_seq = decode_allocator(value.value())
-            .map_err(|_| StoreError::Corrupt("packet allocator value is invalid"))?;
-        total_sequences = total_sequences
-            .checked_add(last_seq)
-            .ok_or(StoreError::Corrupt("packet evidence count overflow"))?;
-        for packet_seq in 1..=last_seq {
-            let mut sequence_key = sender_key.to_vec();
-            sequence_key.extend_from_slice(&packet_seq.to_be_bytes());
-            let sequence = sequences
-                .get(sequence_key.as_slice())?
-                .ok_or(StoreError::Corrupt("packet sequence evidence has a gap"))?;
-            let (nonce, packet_id) = decode_sequence_evidence(sequence.value())
-                .map_err(|_| StoreError::Corrupt("packet sequence evidence is invalid"))?;
-            let mut nonce_key = sender_key.to_vec();
-            nonce_key.extend_from_slice(&nonce);
-            let nonce_evidence = nonces
-                .get(nonce_key.as_slice())?
-                .ok_or(StoreError::Corrupt("packet nonce evidence is missing"))?;
-            if decode_nonce_evidence(nonce_evidence.value())
-                .map_err(|_| StoreError::Corrupt("packet nonce evidence is invalid"))?
-                != (packet_seq, packet_id)
-            {
-                return Err(StoreError::Corrupt(
-                    "packet allocation evidence is inconsistent",
-                ));
-            }
-        }
+        decode_allocator(value.value())?;
     }
-
-    let mut observed_sequences = 0_u64;
-    for entry in sequences.iter()? {
-        let (key, _) = entry?;
-        let key = key.value();
-        if key.len() != 76 {
-            return Err(StoreError::Corrupt("packet sequence key length is invalid"));
+    for entry in outbox.iter().map_err(StoreError::from)? {
+        let (key, value) = entry.map_err(StoreError::from)?;
+        let meta = decode_meta(value.value())?;
+        if meta.state != OutboxState::Pending {
+            continue;
         }
-        observed_sequences += 1;
+        let delivery_id = decode_delivery_id_key(key.value())?;
+        let revision = revisions
+            .get(revision_key(delivery_id, meta.active_revision).as_slice())
+            .map_err(StoreError::from)?
+            .ok_or(OutboxStoreError::Corrupt(
+                "active outbox revision is missing",
+            ))?;
+        let envelope = decode_revision(revision.value())?;
         let allocator = allocators
-            .get(&key[..68])?
-            .ok_or(StoreError::Corrupt("packet sequence has no allocator"))?;
-        let last_seq = decode_allocator(allocator.value())
-            .map_err(|_| StoreError::Corrupt("packet allocator value is invalid"))?;
-        let packet_seq = u64::from_be_bytes(key[68..].try_into().expect("fixed sequence key"));
-        if packet_seq == 0 || packet_seq > last_seq {
-            return Err(StoreError::Corrupt("packet sequence exceeds allocator"));
-        }
-    }
-    if observed_sequences != total_sequences {
-        return Err(StoreError::Corrupt(
-            "packet sequence evidence count mismatch",
-        ));
-    }
-    let mut observed_nonces = 0_u64;
-    for entry in nonces.iter()? {
-        let (key, value) = entry?;
-        let key = key.value();
-        if key.len() != 92 {
-            return Err(StoreError::Corrupt("packet nonce key length is invalid"));
-        }
-        observed_nonces += 1;
-        let (packet_seq, packet_id) = decode_nonce_evidence(value.value())
-            .map_err(|_| StoreError::Corrupt("packet nonce evidence is invalid"))?;
-        let mut sequence_key = key[..68].to_vec();
-        sequence_key.extend_from_slice(&packet_seq.to_be_bytes());
-        let sequence = sequences
-            .get(sequence_key.as_slice())?
-            .ok_or(StoreError::Corrupt("packet nonce has no sequence evidence"))?;
-        let (nonce, sequence_packet_id) = decode_sequence_evidence(sequence.value())
-            .map_err(|_| StoreError::Corrupt("packet sequence evidence is invalid"))?;
-        if nonce.as_slice() != &key[68..] || sequence_packet_id != packet_id {
-            return Err(StoreError::Corrupt(
-                "packet nonce reverse index is inconsistent",
+            .get(sender_key(meta.sender).as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| decode_allocator(value.value()))
+            .transpose()?;
+        if allocator.is_none_or(|last_seq| last_seq < envelope.packet_seq) {
+            return Err(OutboxStoreError::Corrupt(
+                "packet allocator is missing or behind a pending delivery",
             ));
         }
-    }
-    if observed_nonces != observed_sequences {
-        return Err(StoreError::Corrupt("packet nonce evidence count mismatch"));
-    }
-    let persisted_count = evidence_usage
-        .get(EVIDENCE_USAGE_KEY)?
-        .ok_or(StoreError::Corrupt("packet evidence usage is missing"))?;
-    let persisted_count = decode_evidence_usage(persisted_count.value())
-        .map_err(|_| StoreError::Corrupt("packet evidence usage is invalid"))?;
-    if persisted_count != total_sequences {
-        return Err(StoreError::Corrupt("packet evidence usage count mismatch"));
     }
     Ok(())
 }

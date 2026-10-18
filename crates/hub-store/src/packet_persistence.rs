@@ -27,9 +27,6 @@ impl Store {
         let outbox_attempts = read.open_table(schema::OUTBOX_ATTEMPTS)?;
         let outbox_usage = read.open_table(schema::OUTBOX_USAGE)?;
         let packet_allocators = read.open_table(schema::PACKET_ALLOCATORS)?;
-        let packet_nonces = read.open_table(schema::PACKET_NONCES)?;
-        let packet_sequences = read.open_table(schema::PACKET_SEQUENCES)?;
-        let packet_evidence_usage = read.open_table(schema::PACKET_EVIDENCE_USAGE)?;
         let replay = read.open_table(schema::REPLAY)?;
         let replay_bindings = read.open_table(schema::REPLAY_BINDINGS)?;
         let receipt_allocators = read.open_table(schema::RECEIPT_ALLOCATORS)?;
@@ -42,13 +39,6 @@ impl Store {
         hash_table(&mut hasher, b"outbox-attempts", &outbox_attempts)?;
         hash_str_table(&mut hasher, b"outbox-usage", &outbox_usage)?;
         hash_table(&mut hasher, b"packet-allocators", &packet_allocators)?;
-        hash_table(&mut hasher, b"packet-nonces", &packet_nonces)?;
-        hash_table(&mut hasher, b"packet-sequences", &packet_sequences)?;
-        hash_str_table(
-            &mut hasher,
-            b"packet-evidence-usage",
-            &packet_evidence_usage,
-        )?;
         hash_table(&mut hasher, b"replay", &replay)?;
         hash_table(&mut hasher, b"replay-bindings", &replay_bindings)?;
         hash_table(&mut hasher, b"receipt-allocators", &receipt_allocators)?;

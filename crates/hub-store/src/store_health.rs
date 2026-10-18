@@ -236,8 +236,8 @@ const DEFERRED_AUDITS: &[StoreCheck] = &[
             })
         }),
     },
-    degraded("outbox_packet_evidence", |store| {
-        crate::outbox::audit_packet_evidence(&store.database()).map_err(reason)
+    degraded("packet_allocators", |store| {
+        crate::outbox::audit_packet_allocators(&store.database()).map_err(reason)
     }),
     degraded("outbox_delivery_history", |store| {
         crate::outbox::audit_delivery_history(&store.database()).map_err(reason)

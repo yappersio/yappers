@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 const CONTEXT: &str = "hub.persisted-rows-fingerprint.v1";
 // Explicit byte-family inventory. Schema additions/type changes must update this
 // diagnostic, and cannot be silently treated as absent or skipped tables.
-const BYTE_TABLE_NAMES: [&str; 207] = [
+const BYTE_TABLE_NAMES: [&str; 205] = [
     "account_backup_adoptions",
     "account_block_intervals",
     "account_blocks",
@@ -97,8 +97,6 @@ const BYTE_TABLE_NAMES: [&str; 207] = [
     "own_account_backup_versions",
     "own_room_link_keys",
     "packet_allocators",
-    "packet_nonces",
-    "packet_sequences",
     "pairing_bootstrap_state",
     "pairing_bootstraps",
     "pairing_catch_up",
@@ -250,7 +248,7 @@ impl Store {
         for name in &actual {
             let rows = match name.as_str() {
                 "content_pin_usage" | "meta" => hash_table::<&str, u64>(&read, &mut hasher, name)?,
-                "content_resource_policy" | "outbox_usage" | "packet_evidence_usage" => {
+                "content_resource_policy" | "outbox_usage" => {
                     hash_table::<&str, &[u8]>(&read, &mut hasher, name)?
                 }
                 "account_evidence_revision"
@@ -329,7 +327,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(Some(dir.path())).unwrap();
         let first = store.persisted_rows_fingerprint().unwrap();
-        assert_eq!(first.table_count, 223);
+        assert_eq!(first.table_count, 220);
         assert_eq!(first.table_count, schema::TABLE_NAMES.len());
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();

@@ -553,14 +553,6 @@ fn outbox_rechecks_writer_disable_after_packet_preparation_without_durable_alloc
                 .unwrap()
                 .len()
                 .unwrap(),
-            read.open_table(schema::PACKET_NONCES)
-                .unwrap()
-                .len()
-                .unwrap(),
-            read.open_table(schema::PACKET_SEQUENCES)
-                .unwrap()
-                .len()
-                .unwrap(),
         ]
     };
     let before = counts();

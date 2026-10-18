@@ -8,13 +8,7 @@ enum ReceiptSettlementAuthority<'authority> {
 
 struct EnqueuePreflightSnapshot {
     allocation: OutboxAllocation,
-    usage: Usage,
-    evidence_count: u64,
     allocator: Option<u64>,
-    delivery_absent: bool,
-    revision_absent: bool,
-    sequence_absent: bool,
-    nonce_absent: bool,
 }
 
 impl<'store> OutboxRepository<'store> {
@@ -348,6 +342,13 @@ impl<'store> OutboxRepository<'store> {
             &mut E,
         ) -> Result<(PacketEnvelope, Option<Vec<u8>>), OutboxStoreError>,
     {
+        // One enqueue of a sender at a time in this process (the store's instance lock keeps
+        // other processes out): its sequence read before the build is still the sender's
+        // newest at the write, so a concurrent send never makes it rebuild and encrypt again.
+        let sender_lock = self.store.outbox_sender_lock(sender);
+        let _serial = sender_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut attempts = 0;
         loop {
             attempts += 1;
@@ -417,20 +418,8 @@ impl<'store> OutboxRepository<'store> {
                 },
             )?;
             let outbox = read.open_table(schema::OUTBOX).map_err(StoreError::from)?;
-            let revisions = read
-                .open_table(schema::OUTBOX_REVISIONS)
-                .map_err(StoreError::from)?;
             let allocators = read
                 .open_table(schema::PACKET_ALLOCATORS)
-                .map_err(StoreError::from)?;
-            let nonces = read
-                .open_table(schema::PACKET_NONCES)
-                .map_err(StoreError::from)?;
-            let sequences = read
-                .open_table(schema::PACKET_SEQUENCES)
-                .map_err(StoreError::from)?;
-            let evidence_usage = read
-                .open_table(schema::PACKET_EVIDENCE_USAGE)
                 .map_err(StoreError::from)?;
             let usage_table = read
                 .open_table(schema::OUTBOX_USAGE)
@@ -443,16 +432,6 @@ impl<'store> OutboxRepository<'store> {
                 .map(decode_usage)
                 .transpose()?
                 .ok_or(OutboxStoreError::Corrupt("outbox usage index is missing"))?;
-            let evidence_count = evidence_usage
-                .get(EVIDENCE_USAGE_KEY)
-                .map_err(StoreError::from)?
-                .map(|value| value.value().to_vec())
-                .as_deref()
-                .map(decode_evidence_usage)
-                .transpose()?
-                .ok_or(OutboxStoreError::Corrupt(
-                    "packet evidence usage is missing",
-                ))?;
             let allocator_key = sender_key(sender);
             let persisted_allocator = allocators
                 .get(allocator_key.as_slice())
@@ -461,7 +440,6 @@ impl<'store> OutboxRepository<'store> {
                 .as_deref()
                 .map(decode_allocator)
                 .transpose()?;
-            validate_allocator_evidence(&sequences, &nonces, sender, persisted_allocator)?;
             if usage.count >= MAX_PENDING_DELIVERIES {
                 return Err(OutboxStoreError::CountQuotaExceeded);
             }
@@ -475,39 +453,9 @@ impl<'store> OutboxRepository<'store> {
                 packet_seq,
                 nonce: PacketNonce::from_bytes(nonce),
             };
-            let delivery_absent = outbox
-                .get(delivery_id.as_bytes().as_slice())
-                .map_err(StoreError::from)?
-                .is_none();
-            let revision_absent = revisions
-                .get(revision_key(delivery_id, 0).as_slice())
-                .map_err(StoreError::from)?
-                .is_none();
-            let sequence_absent = sequences
-                .get(sequence_key(sender, packet_seq).as_slice())
-                .map_err(StoreError::from)?
-                .is_none();
-            let nonce_absent = nonces
-                .get(nonce_key(sender, allocation.nonce.as_bytes()).as_slice())
-                .map_err(StoreError::from)?
-                .is_none();
-            if !nonce_absent {
-                return Err(OutboxStoreError::NonceReuse);
-            }
-            if !delivery_absent || !revision_absent || !sequence_absent {
-                return Err(OutboxStoreError::Corrupt(
-                    "outbox enqueue preflight candidate is already present",
-                ));
-            }
             EnqueuePreflightSnapshot {
                 allocation,
-                usage,
-                evidence_count,
                 allocator: persisted_allocator,
-                delivery_absent,
-                revision_absent,
-                sequence_absent,
-                nonce_absent,
             }
         };
         let allocation = preflight.allocation;
@@ -525,14 +473,6 @@ impl<'store> OutboxRepository<'store> {
             });
         let envelope_bytes =
             u64::try_from(envelope_bytes).map_err(|_| OutboxStoreError::ByteQuotaExceeded)?;
-        let next_bytes = preflight
-            .usage
-            .bytes
-            .checked_add(envelope_bytes)
-            .ok_or(OutboxStoreError::ByteQuotaExceeded)?;
-        if next_bytes > MAX_PENDING_BYTES {
-            return Err(OutboxStoreError::ByteQuotaExceeded);
-        }
         let prepared_message_archive = message_archive
             .map(|hook| {
                 crate::message_archive::prepare_direct_message(
@@ -582,15 +522,6 @@ impl<'store> OutboxRepository<'store> {
             let mut allocators = write
                 .open_table(schema::PACKET_ALLOCATORS)
                 .map_err(StoreError::from)?;
-            let mut nonces = write
-                .open_table(schema::PACKET_NONCES)
-                .map_err(StoreError::from)?;
-            let mut sequences = write
-                .open_table(schema::PACKET_SEQUENCES)
-                .map_err(StoreError::from)?;
-            let mut evidence_usage = write
-                .open_table(schema::PACKET_EVIDENCE_USAGE)
-                .map_err(StoreError::from)?;
             let mut usage_table = write
                 .open_table(schema::OUTBOX_USAGE)
                 .map_err(StoreError::from)?;
@@ -604,14 +535,6 @@ impl<'store> OutboxRepository<'store> {
                 .map(decode_usage)
                 .transpose()?
                 .ok_or(OutboxStoreError::Corrupt("outbox usage index is missing"))?;
-            let evidence_count = evidence_usage
-                .get(EVIDENCE_USAGE_KEY)
-                .map_err(StoreError::from)?
-                .map(|value| value.value().to_vec())
-                .ok_or(OutboxStoreError::Corrupt(
-                    "packet evidence usage is missing",
-                ))?;
-            let evidence_count = decode_evidence_usage(&evidence_count)?;
             let allocator_key = sender_key(sender);
             let allocator_bytes = allocators
                 .get(allocator_key.as_slice())
@@ -621,14 +544,9 @@ impl<'store> OutboxRepository<'store> {
                 .as_deref()
                 .map(decode_allocator)
                 .transpose()?;
-            validate_allocator_evidence(&sequences, &nonces, sender, persisted_allocator)?;
-            if !preflight.delivery_absent
-                || !preflight.revision_absent
-                || !preflight.sequence_absent
-                || !preflight.nonce_absent
-                || usage != preflight.usage
-                || evidence_count != preflight.evidence_count
-                || persisted_allocator != preflight.allocator
+            // Only this sender's own allocation is compared: other senders' enqueues and acks
+            // move the global counters and never invalidate this packet.
+            if persisted_allocator != preflight.allocator
                 || outbox
                     .get(allocation.delivery_id.as_bytes().as_slice())
                     .map_err(StoreError::from)?
@@ -637,20 +555,17 @@ impl<'store> OutboxRepository<'store> {
                     .get(revision_key(allocation.delivery_id, 0).as_slice())
                     .map_err(StoreError::from)?
                     .is_some()
-                || sequences
-                    .get(sequence_key(sender, allocation.packet_seq).as_slice())
-                    .map_err(StoreError::from)?
-                    .is_some()
-                || nonces
-                    .get(nonce_key(sender, allocation.nonce.as_bytes()).as_slice())
-                    .map_err(StoreError::from)?
-                    .is_some()
             {
                 return Err(OutboxStoreError::EnqueuePreflightChanged);
             }
             if usage.count >= MAX_PENDING_DELIVERIES {
                 return Err(OutboxStoreError::CountQuotaExceeded);
             }
+            let next_bytes = usage
+                .bytes
+                .checked_add(envelope_bytes)
+                .filter(|bytes| *bytes <= MAX_PENDING_BYTES)
+                .ok_or(OutboxStoreError::ByteQuotaExceeded)?;
             if envelope.kind == PacketKind::GENERIC {
                 require_accepted_contact(&write, sender.account_id, to_account)?;
             }
@@ -663,7 +578,6 @@ impl<'store> OutboxRepository<'store> {
                 },
                 envelope.sender_manifest_id,
             )?;
-            let nonce_key = nonce_key(sender, envelope.nonce.as_bytes());
             let meta = DeliveryMeta {
                 state: OutboxState::Pending,
                 sender,
@@ -702,20 +616,6 @@ impl<'store> OutboxRepository<'store> {
             }
             allocators
                 .insert(allocator_key.as_slice(), allocator_value.as_slice())
-                .map_err(StoreError::from)?;
-            let nonce_evidence = encode_nonce_evidence(allocation.packet_seq, envelope.packet_id);
-            nonces
-                .insert(nonce_key.as_slice(), nonce_evidence.as_slice())
-                .map_err(StoreError::from)?;
-            let sequence_key = sequence_key(sender, allocation.packet_seq);
-            let sequence_evidence =
-                encode_sequence_evidence(envelope.nonce.as_bytes(), envelope.packet_id);
-            sequences
-                .insert(sequence_key.as_slice(), sequence_evidence.as_slice())
-                .map_err(StoreError::from)?;
-            let evidence_usage_value = encode_evidence_usage(next_evidence_count(evidence_count)?);
-            evidence_usage
-                .insert(EVIDENCE_USAGE_KEY, evidence_usage_value.as_slice())
                 .map_err(StoreError::from)?;
             usage_table
                 .insert(USAGE_KEY, usage_value.as_slice())
@@ -979,15 +879,6 @@ impl<'store> OutboxRepository<'store> {
             let mut allocators = write
                 .open_table(schema::PACKET_ALLOCATORS)
                 .map_err(StoreError::from)?;
-            let mut nonces = write
-                .open_table(schema::PACKET_NONCES)
-                .map_err(StoreError::from)?;
-            let mut sequences = write
-                .open_table(schema::PACKET_SEQUENCES)
-                .map_err(StoreError::from)?;
-            let mut evidence_usage = write
-                .open_table(schema::PACKET_EVIDENCE_USAGE)
-                .map_err(StoreError::from)?;
             let mut usage_table = write
                 .open_table(schema::OUTBOX_USAGE)
                 .map_err(StoreError::from)?;
@@ -1062,15 +953,6 @@ impl<'store> OutboxRepository<'store> {
                 .value()
                 .to_vec();
             let usage = decode_usage(&usage_bytes)?;
-            let evidence_bytes = evidence_usage
-                .get(EVIDENCE_USAGE_KEY)
-                .map_err(StoreError::from)?
-                .ok_or(OutboxStoreError::Corrupt(
-                    "packet evidence usage is missing",
-                ))?
-                .value()
-                .to_vec();
-            let evidence_count = next_evidence_count(decode_evidence_usage(&evidence_bytes)?)?;
             let allocator_key = sender_key(meta.sender);
             let allocator_bytes = allocators
                 .get(allocator_key.as_slice())
@@ -1081,7 +963,6 @@ impl<'store> OutboxRepository<'store> {
                 .value()
                 .to_vec();
             let last_seq = decode_allocator(&allocator_bytes)?;
-            validate_allocator_evidence(&sequences, &nonces, meta.sender, Some(last_seq))?;
             let packet_seq = next_packet_seq(last_seq)?;
             let mut nonce = [0_u8; 24];
             entropy.fill(&mut nonce)?;
@@ -1139,14 +1020,6 @@ impl<'store> OutboxRepository<'store> {
                 .and_then(|bytes| bytes.checked_add(replacement_source_bytes))
                 .filter(|bytes| *bytes <= MAX_PENDING_BYTES)
                 .ok_or(OutboxStoreError::ByteQuotaExceeded)?;
-            let nonce_key = nonce_key(meta.sender, envelope.nonce.as_bytes());
-            if nonces
-                .get(nonce_key.as_slice())
-                .map_err(StoreError::from)?
-                .is_some()
-            {
-                return Err(OutboxStoreError::NonceReuse);
-            }
             revisions
                 .insert(revision_key.as_slice(), encoded_revision.as_slice())
                 .map_err(StoreError::from)?;
@@ -1158,20 +1031,6 @@ impl<'store> OutboxRepository<'store> {
             let allocator_value = encode_allocator(packet_seq);
             allocators
                 .insert(allocator_key.as_slice(), allocator_value.as_slice())
-                .map_err(StoreError::from)?;
-            let nonce_value = encode_nonce_evidence(packet_seq, envelope.packet_id);
-            nonces
-                .insert(nonce_key.as_slice(), nonce_value.as_slice())
-                .map_err(StoreError::from)?;
-            let sequence_key = sequence_key(meta.sender, packet_seq);
-            let sequence_value =
-                encode_sequence_evidence(envelope.nonce.as_bytes(), envelope.packet_id);
-            sequences
-                .insert(sequence_key.as_slice(), sequence_value.as_slice())
-                .map_err(StoreError::from)?;
-            let evidence_value = encode_evidence_usage(evidence_count);
-            evidence_usage
-                .insert(EVIDENCE_USAGE_KEY, evidence_value.as_slice())
                 .map_err(StoreError::from)?;
             let usage_value = encode_usage(Usage {
                 count: usage.count,
@@ -1225,12 +1084,6 @@ impl<'store> OutboxRepository<'store> {
         let revisions = read
             .open_table(schema::OUTBOX_REVISIONS)
             .map_err(StoreError::from)?;
-        let sequences = read
-            .open_table(schema::PACKET_SEQUENCES)
-            .map_err(StoreError::from)?;
-        let nonces = read
-            .open_table(schema::PACKET_NONCES)
-            .map_err(StoreError::from)?;
         let meta_bytes = outbox
             .get(delivery_id.as_bytes().as_slice())
             .map_err(StoreError::from)?
@@ -1261,32 +1114,6 @@ impl<'store> OutboxRepository<'store> {
             meta.to_account,
         )
         .map_err(|_| OutboxStoreError::Corrupt("stored envelope identity is invalid"))?;
-        let sequence_key = sequence_key(meta.sender, envelope.packet_seq);
-        let sequence = sequences
-            .get(sequence_key.as_slice())
-            .map_err(StoreError::from)?
-            .ok_or(OutboxStoreError::Corrupt(
-                "outbox packet sequence evidence is missing",
-            ))?;
-        if decode_sequence_evidence(sequence.value())?
-            != (*envelope.nonce.as_bytes(), envelope.packet_id)
-        {
-            return Err(OutboxStoreError::Corrupt(
-                "outbox packet sequence evidence is inconsistent",
-            ));
-        }
-        let nonce_key = nonce_key(meta.sender, envelope.nonce.as_bytes());
-        let nonce = nonces
-            .get(nonce_key.as_slice())
-            .map_err(StoreError::from)?
-            .ok_or(OutboxStoreError::Corrupt(
-                "outbox packet nonce evidence is missing",
-            ))?;
-        if decode_nonce_evidence(nonce.value())? != (envelope.packet_seq, envelope.packet_id) {
-            return Err(OutboxStoreError::Corrupt(
-                "outbox packet nonce evidence is inconsistent",
-            ));
-        }
         Ok(Some(OutboxDelivery {
             state: meta.state,
             envelope,
@@ -1311,17 +1138,9 @@ impl<'store> OutboxRepository<'store> {
         let revisions = read
             .open_table(schema::OUTBOX_REVISIONS)
             .map_err(StoreError::from)?;
-        let sequences = read
-            .open_table(schema::PACKET_SEQUENCES)
-            .map_err(StoreError::from)?;
-        let nonces = read
-            .open_table(schema::PACKET_NONCES)
-            .map_err(StoreError::from)?;
         require_pending_delivery_for_route_in_read(
             &outbox,
             &revisions,
-            &sequences,
-            &nonces,
             local_account_id,
             peer_account_id,
             delivery_id,
@@ -2081,9 +1900,6 @@ impl<'store> OutboxRepository<'store> {
         let revisions = read
             .open_table(schema::OUTBOX_REVISIONS)
             .map_err(StoreError::from)?;
-        let nonces = read
-            .open_table(schema::PACKET_NONCES)
-            .map_err(StoreError::from)?;
         let usage = read
             .open_table(schema::OUTBOX_USAGE)
             .map_err(StoreError::from)?;
@@ -2107,7 +1923,6 @@ impl<'store> OutboxRepository<'store> {
         audit_indexes(
             &outbox,
             &revisions,
-            &nonces,
             persisted_usage,
             sender,
             persisted_allocator,
@@ -2360,11 +2175,9 @@ fn apply_receipt_in_write(
     })
 }
 
-fn require_pending_delivery_for_route_in_read<O, R, S, N>(
+fn require_pending_delivery_for_route_in_read<O, R>(
     outbox: &O,
     revisions: &R,
-    sequences: &S,
-    nonces: &N,
     local_account_id: AccountId,
     peer_account_id: AccountId,
     delivery_id: DeliveryId,
@@ -2372,8 +2185,6 @@ fn require_pending_delivery_for_route_in_read<O, R, S, N>(
 where
     O: ReadableTable<&'static [u8], &'static [u8]>,
     R: ReadableTable<&'static [u8], &'static [u8]>,
-    S: ReadableTable<&'static [u8], &'static [u8]>,
-    N: ReadableTable<&'static [u8], &'static [u8]>,
 {
     let meta = outbox
         .get(delivery_id.as_bytes().as_slice())
@@ -2406,30 +2217,6 @@ where
         meta.to_account,
     )
     .map_err(|_| OutboxStoreError::Corrupt("stored envelope identity is invalid"))?;
-    let sequence = sequences
-        .get(sequence_key(meta.sender, envelope.packet_seq).as_slice())
-        .map_err(StoreError::from)?
-        .ok_or(OutboxStoreError::Corrupt(
-            "outbox packet sequence evidence is missing",
-        ))?;
-    if decode_sequence_evidence(sequence.value())?
-        != (*envelope.nonce.as_bytes(), envelope.packet_id)
-    {
-        return Err(OutboxStoreError::Corrupt(
-            "outbox packet sequence evidence is inconsistent",
-        ));
-    }
-    let nonce = nonces
-        .get(nonce_key(meta.sender, envelope.nonce.as_bytes()).as_slice())
-        .map_err(StoreError::from)?
-        .ok_or(OutboxStoreError::Corrupt(
-            "outbox packet nonce evidence is missing",
-        ))?;
-    if decode_nonce_evidence(nonce.value())? != (envelope.packet_seq, envelope.packet_id) {
-        return Err(OutboxStoreError::Corrupt(
-            "outbox packet nonce evidence is inconsistent",
-        ));
-    }
     Ok(OutboxDelivery {
         state: OutboxState::Pending,
         envelope,

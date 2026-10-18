@@ -8,18 +8,6 @@ pub(super) fn sender_key(sender: SenderSelector) -> Vec<u8> {
     key
 }
 
-pub(super) fn nonce_key(sender: SenderSelector, nonce: &[u8; 24]) -> Vec<u8> {
-    let mut key = sender_key(sender);
-    key.extend_from_slice(nonce);
-    key
-}
-
-pub(super) fn sequence_key(sender: SenderSelector, packet_seq: u64) -> Vec<u8> {
-    let mut key = sender_key(sender);
-    key.extend_from_slice(&packet_seq.to_be_bytes());
-    key
-}
-
 pub(super) fn revision_key(delivery_id: DeliveryId, revision: u32) -> [u8; 20] {
     let mut key = [0_u8; 20];
     key[..16].copy_from_slice(delivery_id.as_bytes());
@@ -116,56 +104,6 @@ pub(super) fn decode_allocator(bytes: &[u8]) -> Result<u64, OutboxStoreError> {
     Ok(last_seq)
 }
 
-pub(super) fn encode_nonce_evidence(packet_seq: u64, packet_id: PacketId) -> [u8; 42] {
-    let mut bytes = [0_u8; 42];
-    bytes[..2].copy_from_slice(&VALUE_VERSION.to_be_bytes());
-    bytes[2..10].copy_from_slice(&packet_seq.to_be_bytes());
-    bytes[10..].copy_from_slice(packet_id.as_bytes());
-    bytes
-}
-
-pub(super) fn decode_nonce_evidence(bytes: &[u8]) -> Result<(u64, PacketId), OutboxStoreError> {
-    note_history_row_read();
-    if bytes.len() != 42 || bytes[..2] != VALUE_VERSION.to_be_bytes() {
-        return Err(OutboxStoreError::Corrupt(
-            "packet nonce evidence is invalid",
-        ));
-    }
-    let packet_seq = u64::from_be_bytes(bytes[2..10].try_into().expect("fixed nonce sequence"));
-    if packet_seq == 0 {
-        return Err(OutboxStoreError::Corrupt(
-            "packet nonce evidence has zero sequence",
-        ));
-    }
-    Ok((
-        packet_seq,
-        PacketId::from_bytes(bytes[10..].try_into().expect("fixed nonce evidence")),
-    ))
-}
-
-pub(super) fn encode_sequence_evidence(nonce: &[u8; 24], packet_id: PacketId) -> [u8; 58] {
-    let mut bytes = [0_u8; 58];
-    bytes[..2].copy_from_slice(&VALUE_VERSION.to_be_bytes());
-    bytes[2..26].copy_from_slice(nonce);
-    bytes[26..].copy_from_slice(packet_id.as_bytes());
-    bytes
-}
-
-pub(super) fn decode_sequence_evidence(
-    bytes: &[u8],
-) -> Result<([u8; 24], PacketId), OutboxStoreError> {
-    note_history_row_read();
-    if bytes.len() != 58 || bytes[..2] != VALUE_VERSION.to_be_bytes() {
-        return Err(OutboxStoreError::Corrupt(
-            "packet sequence evidence is invalid",
-        ));
-    }
-    Ok((
-        bytes[2..26].try_into().expect("fixed sequence nonce"),
-        PacketId::from_bytes(bytes[26..].try_into().expect("fixed sequence packet id")),
-    ))
-}
-
 pub(super) fn encode_usage(usage: Usage) -> [u8; USAGE_BYTES] {
     let mut bytes = [0_u8; USAGE_BYTES];
     bytes[..2].copy_from_slice(&VALUE_VERSION.to_be_bytes());
@@ -186,24 +124,6 @@ pub(super) fn decode_usage(bytes: &[u8]) -> Result<Usage, OutboxStoreError> {
         return Err(OutboxStoreError::Corrupt("outbox usage exceeds quota"));
     }
     Ok(usage)
-}
-
-pub(super) fn encode_evidence_usage(count: u64) -> [u8; 10] {
-    let mut bytes = [0_u8; 10];
-    bytes[..2].copy_from_slice(&VALUE_VERSION.to_be_bytes());
-    bytes[2..].copy_from_slice(&count.to_be_bytes());
-    bytes
-}
-
-pub(super) fn decode_evidence_usage(bytes: &[u8]) -> Result<u64, OutboxStoreError> {
-    if bytes.len() != 10 || bytes[..2] != VALUE_VERSION.to_be_bytes() {
-        return Err(OutboxStoreError::Corrupt(
-            "packet evidence usage is invalid",
-        ));
-    }
-    Ok(u64::from_be_bytes(
-        bytes[2..].try_into().expect("fixed evidence usage"),
-    ))
 }
 
 pub(super) fn encode_meta(meta: DeliveryMeta) -> [u8; META_BYTES] {

@@ -63,6 +63,8 @@ pub struct Store {
     pub(crate) account_evidence_oracle:
         Mutex<std::collections::BTreeMap<hub_core::ids::AccountId, (u64, [u8; 32])>>,
     content_lease_clock: Instant,
+    /// One lock per outbox sender: its enqueues run one at a time (see `outbox`).
+    outbox_sender_locks: Mutex<Vec<(crate::SenderSelector, std::sync::Arc<Mutex<()>>)>>,
     _lock: InstanceLock,
 }
 
@@ -118,6 +120,7 @@ impl Store {
             #[cfg(test)]
             account_evidence_oracle: Mutex::new(std::collections::BTreeMap::new()),
             content_lease_clock: Instant::now(),
+            outbox_sender_locks: Mutex::new(Vec::new()),
             _lock: instance_lock,
         };
         // Identity and key material: without them the account cannot exist, so these stay fatal.
@@ -128,6 +131,24 @@ impl Store {
         store.run_open_checks();
         store.recover_process_leases();
         Ok(store)
+    }
+
+    /// The lock that runs one outbox enqueue of `sender` at a time. A process has a handful of
+    /// local senders, so the list stays short.
+    pub(crate) fn outbox_sender_lock(
+        &self,
+        sender: crate::SenderSelector,
+    ) -> std::sync::Arc<Mutex<()>> {
+        let mut locks = self
+            .outbox_sender_locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, lock)) = locks.iter().find(|(known, _)| *known == sender) {
+            return std::sync::Arc::clone(lock);
+        }
+        let lock = std::sync::Arc::new(Mutex::new(()));
+        locks.push((sender, std::sync::Arc::clone(&lock)));
+        lock
     }
 
     #[must_use]
