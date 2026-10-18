@@ -700,15 +700,7 @@ impl ServeAdmission {
     async fn release(self, app: &HubApp) {
         // Release durable custody before `_blob` drops its filesystem barrier.
         // A collector can then claim in redb and wait for the exact read lease.
-        let now_ms = system_now_ms().unwrap_or(1);
-        match self.durable {
-            DurableServeLease::Content { content_id, token } => {
-                release_content_lease(app, content_id, token, now_ms);
-            }
-            DurableServeLease::ScopedAttachment(token) => {
-                release_physical_lease(app, token, now_ms);
-            }
-        }
+        self.durable.release(app, system_now_ms().unwrap_or(1));
         if self.class == ServeClass::Policy {
             self.active_policy_serves.fetch_sub(1, Ordering::AcqRel);
         }
@@ -933,20 +925,22 @@ async fn admit_content_get(
         )
     })
     .map_err(store_fault(AbortReason::RateLimited))?;
-    let blob = match blobs.acquire_ciphertext_lease(hash).await {
-        Ok(blob) => blob,
-        Err(_) => {
-            release_content_lease(app, record.content_id, token, locked_now_ms);
-            return Err(AbortReason::Permission);
-        }
-    };
-    let final_now_ms = match system_now_ms() {
-        Ok(now_ms) => now_ms,
-        Err(()) => {
-            release_content_lease(app, current.content_id, token, locked_now_ms);
-            return Err(AbortReason::Permission);
-        }
-    };
+    let mut lease = HeldLease::new(
+        app,
+        DurableServeLease::Content {
+            content_id: record.content_id,
+            token,
+        },
+        locked_now_ms,
+    );
+    lease.blob = Some(
+        blobs
+            .acquire_ciphertext_lease(hash)
+            .await
+            .map_err(|_| AbortReason::Permission)?,
+    );
+    let final_now_ms = system_now_ms().map_err(|()| AbortReason::Permission)?;
+    lease.now_ms = final_now_ms;
     let final_record = crate::run_store_work(|| exact_live_pin(app, hash, final_now_ms));
     let final_class = final_record
         .as_ref()
@@ -959,22 +953,21 @@ async fn admit_content_get(
             && final_class == Some(class)
     });
     if !final_matches {
-        release_content_lease(app, current.content_id, token, final_now_ms);
         return Err(AbortReason::Permission);
     }
-    if class == ServeClass::Policy
-        && let Err(reason) = require_policy_admission(
+    if class == ServeClass::Policy {
+        require_policy_admission(
             app,
             *signals.borrow(),
             active_policy_serves.load(Ordering::Acquire),
-        )
-    {
-        release_content_lease(app, current.content_id, token, final_now_ms);
-        return Err(reason);
+        )?;
     }
     if class == ServeClass::Policy {
         active_policy_serves.fetch_add(1, Ordering::AcqRel);
     }
+    let Some((durable, blob)) = lease.keep() else {
+        return Err(AbortReason::Permission);
+    };
     Ok(ServeAdmission {
         content_id: Some(record.content_id),
         hash: record.hash,
@@ -982,10 +975,7 @@ async fn admit_content_get(
         authorized_peer_account_id: None,
         scoped: None,
         dm: None,
-        durable: DurableServeLease::Content {
-            content_id: record.content_id,
-            token,
-        },
+        durable,
         _blob: blob,
         active_policy_serves,
     })
@@ -1069,6 +1059,11 @@ async fn admit_scoped_attachment_get(
                 "scoped attachment GET physical lease was refused");
         AbortReason::RateLimited
     })?;
+    let mut lease = HeldLease::new(
+        app,
+        DurableServeLease::ScopedAttachment(token),
+        locked_now_ms,
+    );
     let pin = ScopedAttachmentPin {
         content_id: permit.content_id,
         hash: permit.ciphertext_blob_hash,
@@ -1101,42 +1096,35 @@ async fn admit_scoped_attachment_get(
             .acquire_verified_scoped_attachment_lease(pin, permit.ciphertext_bytes)
             .await
     };
-    let blob = match local_pin.await {
-        Ok(blob) => blob,
+    lease.blob = match local_pin.await {
+        Ok(blob) => Some(blob),
         Err(error) => {
             tracing::warn!(room = ?permit.room_id, origin = ?permit.origin_operation_id, ?error,
                 "scoped attachment GET ciphertext lease was refused");
-            release_physical_lease(app, token, locked_now_ms);
             return Err(AbortReason::Permission);
         }
     };
-    let final_now_ms = match system_now_ms() {
-        Ok(now_ms) => now_ms,
-        Err(()) => {
-            release_physical_lease(app, token, locked_now_ms);
-            return Err(AbortReason::Permission);
-        }
-    };
+    let final_now_ms = system_now_ms().map_err(|()| AbortReason::Permission)?;
+    lease.now_ms = final_now_ms;
     if !crate::run_store_work(|| {
         app.scoped_rooms()
             .revalidate_scoped_attachment_permit(&permit)
     })
     .unwrap_or(false)
     {
-        release_physical_lease(app, token, final_now_ms);
         return Err(AbortReason::Permission);
     }
     if class == ServeClass::Policy {
-        if let Err(reason) = require_policy_admission(
+        require_policy_admission(
             app,
             *signals.borrow(),
             active_policy_serves.load(Ordering::Acquire),
-        ) {
-            release_physical_lease(app, token, final_now_ms);
-            return Err(reason);
-        }
+        )?;
         active_policy_serves.fetch_add(1, Ordering::AcqRel);
     }
+    let Some((durable, blob)) = lease.keep() else {
+        return Err(AbortReason::Permission);
+    };
     Ok(ServeAdmission {
         content_id: Some(permit.content_id),
         hash: permit.ciphertext_blob_hash,
@@ -1144,10 +1132,61 @@ async fn admit_scoped_attachment_get(
         authorized_peer_account_id: Some(permit.requester_account_id),
         scoped: Some(Arc::new(ScopedTransferAuthority::new(permit))),
         dm: None,
-        durable: DurableServeLease::ScopedAttachment(token),
+        durable,
         _blob: blob,
         active_policy_serves,
     })
+}
+
+impl DurableServeLease {
+    /// Gives the lease back (store work).
+    fn release(self, app: &HubApp, now_ms: u64) {
+        match self {
+            Self::Content { content_id, token } => {
+                release_content_lease(app, content_id, token, now_ms);
+            }
+            Self::ScopedAttachment(token) => release_physical_lease(app, token, now_ms),
+        }
+    }
+}
+
+/// A durable serve lease an admission took, and then the blob's read lease, given back at
+/// `now_ms` unless the admission succeeds and keeps them. The durable lease goes first, before
+/// the blob's filesystem barrier, as [`ServeAdmission::release`] orders them.
+struct HeldLease<'app> {
+    app: &'app HubApp,
+    lease: DurableServeLease,
+    blob: Option<CiphertextBlobLease>,
+    now_ms: u64,
+    armed: bool,
+}
+
+impl HeldLease<'_> {
+    fn new(app: &HubApp, lease: DurableServeLease, now_ms: u64) -> HeldLease<'_> {
+        HeldLease {
+            app,
+            lease,
+            blob: None,
+            now_ms,
+            armed: true,
+        }
+    }
+
+    /// The durable lease and the blob's read lease, for the admission that keeps them.
+    fn keep(mut self) -> Option<(DurableServeLease, CiphertextBlobLease)> {
+        let blob = self.blob.take()?;
+        self.armed = false;
+        Some((self.lease, blob))
+    }
+}
+
+impl Drop for HeldLease<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.lease.release(self.app, self.now_ms);
+        }
+        // `blob`, a field, drops after this body: after the durable lease is given back.
+    }
 }
 
 /// Gives back a content serve lease an admission took (store work).
