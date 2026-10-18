@@ -184,6 +184,23 @@ fn observe_child_shutdown(
     }
 }
 
+/// Stops a runtime's children one after another, in the caller's order, and remembers the
+/// first one whose shutdown failed.
+#[derive(Default)]
+struct ChildShutdowns(Option<AccountNetworkChildRuntime>);
+
+impl ChildShutdowns {
+    async fn stop<E>(
+        &mut self,
+        child: AccountNetworkChildRuntime,
+        shutdown: Option<impl std::future::Future<Output = Result<(), E>>>,
+    ) {
+        if let Some(shutdown) = shutdown {
+            observe_child_shutdown(&mut self.0, child, shutdown.await.is_err());
+        }
+    }
+}
+
 /// R-NET-4: an optional subsystem of a running account network that did not
 /// start, or stopped working. The network runs without it; a retried one
 /// starts again once it can.
@@ -1447,116 +1464,121 @@ impl AccountNetworkRuntime {
             ..
         } = self;
         drop(route_reconcile);
-        let mut first_failed = None;
-        if let Some(mirrors) = cached_mirrors {
-            observe_child_shutdown(
-                &mut first_failed,
+        let mut first_failed = ChildShutdowns::default();
+        first_failed
+            .stop(
                 AccountNetworkChildRuntime::CachedMirrors,
-                mirrors.shutdown().await.is_err(),
-            );
-        }
-        if let Some(service) = restore_service {
-            observe_child_shutdown(
-                &mut first_failed,
+                cached_mirrors.map(|child| child.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
                 AccountNetworkChildRuntime::AccountRestoreService,
-                service.shutdown().await.is_err(),
-            );
-        }
-        observe_child_shutdown(
-            &mut first_failed,
-            AccountNetworkChildRuntime::DmHistory,
-            dm_history.shutdown().await.is_err(),
-        );
-        observe_child_shutdown(
-            &mut first_failed,
-            AccountNetworkChildRuntime::ProfilePhotos,
-            profile_photos.shutdown().await.is_err(),
-        );
-        observe_child_shutdown(
-            &mut first_failed,
-            AccountNetworkChildRuntime::BackupBuddies,
-            backup_buddies.shutdown().await.is_err(),
-        );
-        observe_child_shutdown(
-            &mut first_failed,
-            AccountNetworkChildRuntime::ProfilePublication,
-            profile_publication.shutdown().await.is_err(),
-        );
+                restore_service.map(|child| child.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::DmHistory,
+                Some(dm_history.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::ProfilePhotos,
+                Some(profile_photos.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::BackupBuddies,
+                Some(backup_buddies.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::ProfilePublication,
+                Some(profile_publication.shutdown()),
+            )
+            .await;
         // Plan slice N1: the relay map stays as it is for the rest.
-        if let Some(relay_fallback) = relay_fallback {
-            observe_child_shutdown(
-                &mut first_failed,
+        first_failed
+            .stop(
                 AccountNetworkChildRuntime::RelayFallback,
-                relay_fallback.shutdown().await.is_err(),
-            );
-        }
-        if let Some(mailbox_poll) = mailbox_poll {
-            observe_child_shutdown(
-                &mut first_failed,
+                relay_fallback.map(|child| child.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
                 AccountNetworkChildRuntime::MailboxPoll,
-                mailbox_poll.shutdown().await.is_err(),
-            );
-        }
-        if let Some(recovery_discovery) = recovery_discovery {
-            observe_child_shutdown(
-                &mut first_failed,
+                mailbox_poll.map(|child| child.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
                 AccountNetworkChildRuntime::AccountRecoveryDiscovery,
-                recovery_discovery.shutdown().await.is_err(),
-            );
-        }
-        observe_child_shutdown(
-            &mut first_failed,
-            AccountNetworkChildRuntime::ScopedRoomSessions,
-            scoped_room_sessions.shutdown().await.is_err(),
-        );
-        observe_child_shutdown(
-            &mut first_failed,
-            AccountNetworkChildRuntime::AccountSync,
-            account_sync.shutdown().await.is_err(),
-        );
-        if let Some(route_publication) = route_publication {
-            observe_child_shutdown(
-                &mut first_failed,
+                recovery_discovery.map(|child| child.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::ScopedRoomSessions,
+                Some(scoped_room_sessions.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::AccountSync,
+                Some(account_sync.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
                 AccountNetworkChildRuntime::RoutePublication,
-                route_publication.shutdown().await.is_err(),
-            );
-        }
-        observe_child_shutdown(
-            &mut first_failed,
-            AccountNetworkChildRuntime::ManifestRefresh,
-            manifest_refresh.shutdown().await.is_err(),
-        );
-        observe_child_shutdown(
-            &mut first_failed,
-            AccountNetworkChildRuntime::DeliveryRetry,
-            delivery_retry.shutdown().await.is_err(),
-        );
-        observe_child_shutdown(
-            &mut first_failed,
-            AccountNetworkChildRuntime::InboxProcessing,
-            inbox_processing.shutdown().await.is_err(),
-        );
-        observe_child_shutdown(
-            &mut first_failed,
-            AccountNetworkChildRuntime::RelationshipPublication,
-            relationship_publication.shutdown().await.is_err(),
-        );
+                route_publication.map(|child| child.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::ManifestRefresh,
+                Some(manifest_refresh.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::DeliveryRetry,
+                Some(delivery_retry.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::InboxProcessing,
+                Some(inbox_processing.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::RelationshipPublication,
+                Some(relationship_publication.shutdown()),
+            )
+            .await;
         if let Some(content) = content {
             let child = content.shutdown(server).await;
-            if first_failed.is_none() {
-                first_failed = child;
+            if first_failed.0.is_none() {
+                first_failed.0 = child;
             }
         } else {
-            observe_child_shutdown(
-                &mut first_failed,
-                AccountNetworkChildRuntime::ProtocolServer,
-                server.shutdown().await.is_err(),
-            );
+            first_failed
+                .stop(
+                    AccountNetworkChildRuntime::ProtocolServer,
+                    Some(server.shutdown()),
+                )
+                .await;
         }
         if let Some(relay_status) = relay_status {
             relay_status.publish(&relays, RelayRouteStatus::Off);
         }
-        if let Some(child) = first_failed {
+        if let Some(child) = first_failed.0 {
             return Err(AccountNetworkRuntimeError::Shutdown { child });
         }
         Ok(())
@@ -1726,21 +1748,21 @@ struct AccountContentRuntimes {
 
 impl AccountContentRuntimes {
     async fn shutdown(self, server: AccountProtocolServer) -> Option<AccountNetworkChildRuntime> {
-        let mut first_failed = None;
-        if let Some(lifecycle) = self.lifecycle {
-            observe_child_shutdown(
-                &mut first_failed,
-                AccountNetworkChildRuntime::DmAttachmentMaintenance,
-                lifecycle.shutdown().await.is_err(),
-            );
-        }
-        observe_child_shutdown(
-            &mut first_failed,
-            AccountNetworkChildRuntime::ProtocolServer,
-            server.shutdown().await.is_err(),
-        );
-        self.serve.shutdown().await;
+        let mut first_failed = ChildShutdowns::default();
         first_failed
+            .stop(
+                AccountNetworkChildRuntime::DmAttachmentMaintenance,
+                self.lifecycle.map(|child| child.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::ProtocolServer,
+                Some(server.shutdown()),
+            )
+            .await;
+        self.serve.shutdown().await;
+        first_failed.0
     }
 }
 
@@ -1963,143 +1985,80 @@ impl StartingBackgrounds {
     }
 
     async fn shutdown(self) -> Option<AccountNetworkChildRuntime> {
-        let mut first_failed = None;
-        if let Some(service) = self.restore_service {
-            observe_child_shutdown(
-                &mut first_failed,
-                AccountNetworkChildRuntime::AccountRestoreService,
-                service.shutdown().await.is_err(),
-            );
-        }
-        if let Some(profile_publication) = self.profile_publication {
-            observe_child_shutdown(
-                &mut first_failed,
-                AccountNetworkChildRuntime::ProfilePublication,
-                profile_publication.shutdown().await.is_err(),
-            );
-        }
-        if let Some(mailbox_poll) = self.mailbox_poll {
-            observe_child_shutdown(
-                &mut first_failed,
-                AccountNetworkChildRuntime::MailboxPoll,
-                mailbox_poll.shutdown().await.is_err(),
-            );
-        }
-        if let Some(recovery_discovery) = self.recovery_discovery {
-            observe_child_shutdown(
-                &mut first_failed,
-                AccountNetworkChildRuntime::AccountRecoveryDiscovery,
-                recovery_discovery.shutdown().await.is_err(),
-            );
-        }
-        if let Some(scoped_room_sessions) = self.scoped_room_sessions {
-            observe_child_shutdown(
-                &mut first_failed,
-                AccountNetworkChildRuntime::ScopedRoomSessions,
-                scoped_room_sessions.shutdown().await.is_err(),
-            );
-        }
-        if let Some(account_sync) = self.account_sync {
-            observe_child_shutdown(
-                &mut first_failed,
-                AccountNetworkChildRuntime::AccountSync,
-                account_sync.shutdown().await.is_err(),
-            );
-        }
-        if let Some(route_publication) = self.route_publication {
-            observe_child_shutdown(
-                &mut first_failed,
-                AccountNetworkChildRuntime::RoutePublication,
-                route_publication.shutdown().await.is_err(),
-            );
-        }
-        if let Some(manifest_refresh) = self.manifest_refresh {
-            observe_child_shutdown(
-                &mut first_failed,
-                AccountNetworkChildRuntime::ManifestRefresh,
-                manifest_refresh.shutdown().await.is_err(),
-            );
-        }
-        if let Some(delivery_retry) = self.delivery_retry {
-            observe_child_shutdown(
-                &mut first_failed,
-                AccountNetworkChildRuntime::DeliveryRetry,
-                delivery_retry.shutdown().await.is_err(),
-            );
-        }
+        let mut first_failed = ChildShutdowns::default();
         first_failed
+            .stop(
+                AccountNetworkChildRuntime::AccountRestoreService,
+                self.restore_service.map(|child| child.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::ProfilePublication,
+                self.profile_publication.map(|child| child.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::MailboxPoll,
+                self.mailbox_poll.map(|child| child.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::AccountRecoveryDiscovery,
+                self.recovery_discovery.map(|child| child.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::ScopedRoomSessions,
+                self.scoped_room_sessions.map(|child| child.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::AccountSync,
+                self.account_sync.map(|child| child.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::RoutePublication,
+                self.route_publication.map(|child| child.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::ManifestRefresh,
+                self.manifest_refresh.map(|child| child.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::DeliveryRetry,
+                self.delivery_retry.map(|child| child.shutdown()),
+            )
+            .await;
+        first_failed.0
     }
 }
 
 impl AccountNetworkBackgrounds {
     async fn shutdown(self) -> Option<AccountNetworkChildRuntime> {
-        let Self {
-            delivery_retry,
-            mailbox_poll,
-            restore_service,
-            manifest_refresh,
-            account_sync,
-            route_publication,
-            scoped_room_sessions,
-            profile_publication,
-            recovery_discovery,
-            ..
-        } = self;
-        let mut first_failed = None;
-        if let Some(service) = restore_service {
-            observe_child_shutdown(
-                &mut first_failed,
-                AccountNetworkChildRuntime::AccountRestoreService,
-                service.shutdown().await.is_err(),
-            );
+        StartingBackgrounds {
+            delivery_retry: Some(self.delivery_retry),
+            mailbox_poll: self.mailbox_poll,
+            restore_service: self.restore_service,
+            manifest_refresh: Some(self.manifest_refresh),
+            account_sync: Some(self.account_sync),
+            route_publication: self.route_publication,
+            scoped_room_sessions: Some(self.scoped_room_sessions),
+            profile_publication: Some(self.profile_publication),
+            recovery_discovery: self.recovery_discovery,
         }
-        observe_child_shutdown(
-            &mut first_failed,
-            AccountNetworkChildRuntime::ProfilePublication,
-            profile_publication.shutdown().await.is_err(),
-        );
-        if let Some(mailbox_poll) = mailbox_poll {
-            observe_child_shutdown(
-                &mut first_failed,
-                AccountNetworkChildRuntime::MailboxPoll,
-                mailbox_poll.shutdown().await.is_err(),
-            );
-        }
-        if let Some(recovery_discovery) = recovery_discovery {
-            observe_child_shutdown(
-                &mut first_failed,
-                AccountNetworkChildRuntime::AccountRecoveryDiscovery,
-                recovery_discovery.shutdown().await.is_err(),
-            );
-        }
-        observe_child_shutdown(
-            &mut first_failed,
-            AccountNetworkChildRuntime::ScopedRoomSessions,
-            scoped_room_sessions.shutdown().await.is_err(),
-        );
-        observe_child_shutdown(
-            &mut first_failed,
-            AccountNetworkChildRuntime::AccountSync,
-            account_sync.shutdown().await.is_err(),
-        );
-        if let Some(route_publication) = route_publication {
-            observe_child_shutdown(
-                &mut first_failed,
-                AccountNetworkChildRuntime::RoutePublication,
-                route_publication.shutdown().await.is_err(),
-            );
-        }
-        observe_child_shutdown(
-            &mut first_failed,
-            AccountNetworkChildRuntime::ManifestRefresh,
-            manifest_refresh.shutdown().await.is_err(),
-        );
-        observe_child_shutdown(
-            &mut first_failed,
-            AccountNetworkChildRuntime::DeliveryRetry,
-            delivery_retry.shutdown().await.is_err(),
-        );
-        first_failed
+        .shutdown()
+        .await
     }
 }
 
