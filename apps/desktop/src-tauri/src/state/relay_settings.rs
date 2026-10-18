@@ -7,17 +7,27 @@
 //! `relay-settings.json` in the data directory holds this machine's choice:
 //! `{ "choice": "default" }`, the default, or `{ "choice": "custom", "urls":
 //! [...] }` with URLs `hub_net::CustomRelays::parse` accepts, stored in their
-//! canonical form, and written durably (`settings_file.rs`). A missing file
-//! is the default; one that does not read, parse or pass those rules is
-//! logged and the default, never fatal.
+//! canonical form, and written durably (`settings_file.rs`). A custom choice
+//! from a server link adds `"pkarr"`, the link's pkarr relay, published to
+//! and resolved from beside the bundled ones; a manual save of custom relays
+//! keeps it, the default choice drops it. A missing file is the default; one
+//! that does not read, parse or pass those rules is logged and the default,
+//! never fatal; a pkarr URL alone that is not usable is logged and dropped,
+//! the relays kept.
 //!
 //! ## Applying it
 //!
 //! Every full network start binds the account endpoint on the choice. A
 //! changed choice restarts a running network with it; an unchanged one
 //! restarts nothing. The local-only network uses no relays, so the choice
-//! applies once a public one starts. Fresh and resumed pairing endpoints also
-//! use this choice. The embedded mailbox keeps the default relays.
+//! applies once a public one starts. Fresh and resumed pairing endpoints, the
+//! approver's and a recovering device's use this choice with the default
+//! relays beside it (`hub_net::RelayChoice::with_default_relays`). The
+//! embedded mailbox keeps the default relays.
+//!
+//! A changed custom choice is saved only after each of its relays answered
+//! a probe, as the relay test does; one that does not is refused with
+//! [`DesktopStateError::RelayUnreachable`] and changes nothing.
 //!
 //! ## Status and tests
 //!
@@ -58,15 +68,30 @@ pub enum RelaySetting {
     Default,
     Custom {
         urls: Vec<String>,
+        /// The pkarr relay of the server link the relays came with.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pkarr: Option<String>,
     },
 }
 
 impl RelaySetting {
-    /// The choice this setting names, its URLs checked.
+    /// The choice this setting names, its URLs checked; a pkarr URL that is
+    /// not usable is logged and dropped.
     fn resolve(self) -> Result<RelayChoice, CustomRelaysError> {
         match self {
             Self::Default => Ok(RelayChoice::Default),
-            Self::Custom { urls } => CustomRelays::parse(&urls).map(RelayChoice::Custom),
+            Self::Custom { urls, pkarr } => {
+                let pkarr = pkarr.and_then(|text| {
+                    let url = super::server_link::https_url(&text)
+                        .and_then(|url| reqwest::Url::parse(&url).ok());
+                    if url.is_none() {
+                        eprintln!("Hub desktop relay settings: unusable pkarr relay dropped");
+                    }
+                    url
+                });
+                CustomRelays::parse(&urls)
+                    .map(|relays| RelayChoice::Custom(relays.with_pkarr(pkarr)))
+            }
         }
     }
 
@@ -76,6 +101,7 @@ impl RelaySetting {
             RelayChoice::Default => Self::Default,
             RelayChoice::Custom(custom) => Self::Custom {
                 urls: relay_urls(custom),
+                pkarr: custom.pkarr().map(ToString::to_string),
             },
         }
     }
@@ -196,16 +222,37 @@ impl DesktopState {
 
     /// Persists `setting` and applies it (see the module doc): refused with
     /// [`DesktopStateError::RelayUrlsInvalid`], before anything changes, when
-    /// a custom URL breaks the rules. A running public network restarts with
-    /// a changed choice, keeping the network state the frontend reads current
+    /// a custom URL breaks the rules, and with
+    /// [`DesktopStateError::RelayUnreachable`] when a relay of a changed
+    /// custom choice does not answer. Custom relays saved without a pkarr
+    /// relay keep the current one. A running public network restarts with a
+    /// changed choice, keeping the network state the frontend reads current
     /// through the restart.
     pub async fn set_relay_settings(
         &self,
         setting: RelaySetting,
     ) -> Result<RelaySettingsResponse, DesktopStateError> {
-        let choice = setting
+        let choice = match setting
             .resolve()
-            .map_err(DesktopStateError::RelayUrlsInvalid)?;
+            .map_err(DesktopStateError::RelayUrlsInvalid)?
+        {
+            RelayChoice::Custom(custom) if custom.pkarr().is_none() => {
+                let current = self.relay_settings.choice().pkarr().cloned();
+                RelayChoice::Custom(custom.with_pkarr(current))
+            }
+            choice => choice,
+        };
+        // Probed before any lock, as a server link's relays are: a relay that
+        // does not answer changes nothing.
+        if let RelayChoice::Custom(custom) = &choice
+            && choice != self.relay_settings.choice()
+        {
+            for (index, url) in custom.urls().iter().enumerate() {
+                if !self.test_relay(url.to_string()).await.connected_ok() {
+                    return Err(DesktopStateError::RelayUnreachable { index });
+                }
+            }
+        }
         let generation = {
             let _operation = self.operations.lock().await;
             if self.shutting_down.load(Ordering::Acquire) {
@@ -314,6 +361,8 @@ pub struct RelaySettingsResponse {
     choice: &'static str,
     /// The custom relays, canonical, while they are the choice.
     urls: Vec<String>,
+    /// Their server's pkarr relay, used beside the bundled ones, if any.
+    pkarr: Option<String>,
     status: RelayStatusDto,
     /// `false` on the local-only network, which uses no relays.
     applies: bool,
@@ -321,13 +370,18 @@ pub struct RelaySettingsResponse {
 
 impl RelaySettingsResponse {
     fn new(choice: &RelayChoice, status: &RelayStatusUpdate, applies: bool) -> Self {
-        let (choice, urls) = match choice {
-            RelayChoice::Default => ("default", Vec::new()),
-            RelayChoice::Custom(custom) => ("custom", relay_urls(custom)),
+        let (choice, urls, pkarr) = match choice {
+            RelayChoice::Default => ("default", Vec::new(), None),
+            RelayChoice::Custom(custom) => (
+                "custom",
+                relay_urls(custom),
+                custom.pkarr().map(ToString::to_string),
+            ),
         };
         Self {
             choice,
             urls,
+            pkarr,
             status: status.into(),
             applies,
         }
@@ -375,7 +429,18 @@ mod tests {
     fn custom(urls: &[&str]) -> RelaySetting {
         RelaySetting::Custom {
             urls: urls.iter().map(|url| (*url).to_owned()).collect(),
+            pkarr: None,
         }
+    }
+
+    const PKARR: &str = "https://relay.example.org:8443/pkarr";
+
+    /// `urls` from a server link whose pkarr relay is [`PKARR`].
+    fn linked(urls: &[&str]) -> RelayChoice {
+        let RelayChoice::Custom(relays) = custom(urls).resolve().unwrap() else {
+            unreachable!();
+        };
+        RelayChoice::Custom(relays.with_pkarr(Some(PKARR.parse().unwrap())))
     }
 
     #[test]
@@ -462,6 +527,7 @@ mod tests {
     async fn setting_the_same_relays_again_saves_nothing() {
         let directory = tempfile::tempdir().unwrap();
         let state = DesktopState::open(Some(directory.path())).unwrap();
+        state.relay_settings.stub_probes(&[]);
         let path = state.app.store().data_dir().join(RELAY_SETTINGS_FILE);
 
         let settings = state
@@ -473,6 +539,7 @@ mod tests {
             serde_json::json!({
                 "choice": "custom",
                 "urls": ["https://relay.example.org/"],
+                "pkarr": null,
                 "status": { "kind": "off", "home": null, "seq": 0 },
                 "applies": true,
             })
@@ -498,6 +565,97 @@ mod tests {
             ))
         ));
         assert!(!path.exists());
+    }
+
+    /// A server link's pkarr relay is saved with its relays and read back; a
+    /// file from before it reads as it did, and one whose pkarr relay alone is
+    /// unusable keeps the relays without it.
+    #[test]
+    fn the_pkarr_relay_reads_back_and_an_unusable_one_is_dropped() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(RELAY_SETTINGS_FILE);
+        let settings = DesktopRelaySettings::open(directory.path());
+        settings
+            .save(linked(&["https://relay.example.org"]))
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            format!(
+                r#"{{"choice":"custom","urls":["https://relay.example.org/"],"pkarr":"{PKARR}"}}"#
+            )
+        );
+        assert_eq!(
+            DesktopRelaySettings::open(directory.path()).choice(),
+            linked(&["https://relay.example.org"])
+        );
+        let plain = custom(&["https://relay.example.org"]).resolve().unwrap();
+        for contents in [
+            r#"{"choice":"custom","urls":["https://relay.example.org/"]}"#,
+            r#"{"choice":"custom","urls":["https://relay.example.org/"],"pkarr":"http://relay.example.org:8443/pkarr"}"#,
+            r#"{"choice":"custom","urls":["https://relay.example.org/"],"pkarr":"not a url"}"#,
+        ] {
+            std::fs::write(&path, contents).unwrap();
+            assert_eq!(
+                DesktopRelaySettings::open(directory.path()).choice(),
+                plain,
+                "{contents}"
+            );
+        }
+    }
+
+    /// Custom relays saved by hand keep the server link's pkarr relay; the
+    /// default relays drop it.
+    #[tokio::test]
+    async fn a_manual_save_keeps_the_pkarr_relay_and_the_default_drops_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state.relay_settings.stub_probes(&[]);
+        state
+            .relay_settings
+            .save(linked(&["https://relay.example.org"]))
+            .unwrap();
+        let settings = state
+            .set_relay_settings(custom(&[
+                "https://relay.example.org",
+                "https://b.example.org",
+            ]))
+            .await
+            .unwrap();
+        assert_eq!(serde_json::to_value(settings).unwrap()["pkarr"], PKARR);
+        assert_eq!(
+            state.relay_settings.choice(),
+            linked(&["https://relay.example.org", "https://b.example.org"])
+        );
+        state
+            .set_relay_settings(RelaySetting::Default)
+            .await
+            .unwrap();
+        state
+            .set_relay_settings(custom(&["https://relay.example.org"]))
+            .await
+            .unwrap();
+        assert_eq!(state.relay_settings.choice().pkarr(), None);
+    }
+
+    /// A changed custom choice is saved only once every relay answered; the
+    /// first silent one is named and nothing changes.
+    #[tokio::test]
+    async fn a_relay_that_does_not_answer_is_not_saved() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        let path = state.app.store().data_dir().join(RELAY_SETTINGS_FILE);
+        state
+            .relay_settings
+            .stub_probes(&["https://b.example.org/"]);
+        let refused = state
+            .set_relay_settings(custom(&["https://a.example.org", "https://b.example.org"]))
+            .await;
+        assert!(matches!(
+            refused,
+            Err(DesktopStateError::RelayUnreachable { index: 1 })
+        ));
+        assert!(!path.exists());
+        assert_eq!(state.relay_settings.choice(), RelayChoice::Default);
     }
 
     #[tokio::test]

@@ -604,6 +604,7 @@ pub fn run() {
             relay_commands::test_relay,
             server_link_commands::read_server_link,
             server_link_commands::apply_server_link,
+            server_link_commands::use_default_server,
             short_code_commands::current_friend_short_code,
             short_code_commands::friend_short_code,
             short_code_commands::rotate_friend_short_code,
