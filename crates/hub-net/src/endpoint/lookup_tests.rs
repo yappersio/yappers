@@ -187,3 +187,100 @@ async fn a_new_home_relay_is_published_at_once() {
     first_server.shutdown().await.expect("stop the test relay");
     second_server.shutdown().await.expect("stop the test relay");
 }
+
+/// The custom relays' own pkarr relay (a server link's) joins the bundled
+/// ones, once.
+#[test]
+fn a_custom_choices_pkarr_relay_joins_the_bundled_ones() {
+    let ours: Url = "http://127.0.0.1:1/pkarr".parse().unwrap();
+    let theirs: Url = "https://relay.example.org:8443/pkarr".parse().unwrap();
+    let relays = |pkarr: &Url| {
+        RelayChoice::Custom(
+            CustomRelays::parse(&["https://relay.example.org"])
+                .unwrap()
+                .with_pkarr(Some(pkarr.clone())),
+        )
+    };
+    let config = EndpointConfig::new(SecretKey::from_bytes(&[0x57; 32]), EndpointMode::Public)
+        .relays(relays(&theirs))
+        .test_pkarr_relays(vec![ours.clone()]);
+    assert_eq!(config.pkarr_relays(), vec![ours.clone(), theirs]);
+    let config = EndpointConfig::new(SecretKey::from_bytes(&[0x57; 32]), EndpointMode::Public)
+        .relays(relays(&ours))
+        .test_pkarr_relays(vec![ours.clone()]);
+    assert_eq!(config.pkarr_relays(), vec![ours]);
+}
+
+/// A listener on a server link's relays publishes to both pkarr relays, and
+/// a dialer on other relays finds it through the link's pkarr relay while
+/// the bundled one is down.
+#[tokio::test]
+async fn a_server_links_pkarr_relay_publishes_and_resolves_beside_ours() {
+    let (_map, theirs, their_server) = run_relay_server().await.expect("start a local test relay");
+    let (_map, ours, our_server) = run_relay_server().await.expect("start a local test relay");
+    let bundled = LocalPkarrRelay::start().await.unwrap();
+    let link_pkarr = LocalPkarrRelay::start().await.unwrap();
+    let on_link = |key: u8, relay: &RelayUrl, bundled: &Url| {
+        EndpointConfig::new(SecretKey::from_bytes(&[key; 32]), EndpointMode::RelayOnly)
+            .relays(RelayChoice::Custom(
+                CustomRelays::parse(&[relay.as_str()])
+                    .unwrap()
+                    .with_pkarr(Some(link_pkarr.url().clone())),
+            ))
+            .insecure_test_relays()
+            .test_pkarr_relays(vec![bundled.clone()])
+    };
+    let listener = on_link(0x58, &theirs, bundled.url()).bind().await.unwrap();
+    record_naming(&bundled, listener.id(), &theirs).await;
+    record_naming(&link_pkarr, listener.id(), &theirs).await;
+
+    let dialer = on_link(0x59, &ours, &closed_pkarr_relay())
+        .bind()
+        .await
+        .unwrap();
+    dial_bare_id(&dialer, &listener).await;
+    dialer.close().await;
+    listener.close().await;
+    their_server.shutdown().await.expect("stop the test relay");
+    our_server.shutdown().await.expect("stop the test relay");
+}
+
+/// The relays the endpoint's [`HomeRelayHint`] names for any peer.
+async fn hinted_relays(endpoint: &Endpoint) -> Vec<RelayUrl> {
+    let peer = SecretKey::from_bytes(&[0x5b; 32]).public();
+    let mut answers = Box::pin(endpoint.address_lookup().unwrap().resolve(peer));
+    loop {
+        let answer = tokio::time::timeout(TEST_TIMEOUT, n0_future::StreamExt::next(&mut answers))
+            .await
+            .expect("an answer in time")
+            .expect("the hint answers before the lookups end");
+        if let Ok(Ok(item)) = answer
+            && item.provenance() == HOME_RELAY_HINT
+        {
+            return item.endpoint_info().relay_urls().cloned().collect();
+        }
+    }
+}
+
+/// The hint of the endpoint's own relays reads its relay map at each lookup:
+/// once the fallback swaps the relays (here by hand), it names the new ones.
+#[tokio::test]
+async fn the_home_relay_hint_follows_the_endpoints_relay_map() {
+    let (_map, first, first_server) = run_relay_server().await.expect("start a local test relay");
+    let (second_map, second, second_server) =
+        run_relay_server().await.expect("start a local test relay");
+    let endpoint = config(EndpointMode::RelayOnly, 0x5a, &first, &closed_pkarr_relay())
+        .bind()
+        .await
+        .unwrap();
+    assert_eq!(hinted_relays(&endpoint).await, vec![first.clone()]);
+
+    endpoint
+        .insert_relay(second.clone(), second_map.get(&second).unwrap())
+        .await;
+    endpoint.remove_relay(&first).await;
+    assert_eq!(hinted_relays(&endpoint).await, vec![second]);
+    endpoint.close().await;
+    first_server.shutdown().await.expect("stop the test relay");
+    second_server.shutdown().await.expect("stop the test relay");
+}

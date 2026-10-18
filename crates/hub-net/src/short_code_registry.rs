@@ -14,8 +14,10 @@
 //! the [`ShortCodePublishReport`] names the relays that did not. A lookup
 //! asks every relay at once too and takes the newest signed packet by its
 //! timestamp, so a relay that missed a republish never serves a stale record
-//! over a fresh one; it finds no record only when every relay answered that
-//! it holds none. Each relay's request is bounded by
+//! over a fresh one: once one relay returned a record, the others get
+//! [`RESOLVE_GRACE`] more to answer, so a silent relay costs a found code
+//! about that long. A lookup finds no record only when every relay answered
+//! that it holds none. Each relay's request is bounded by
 //! [`SHORT_CODE_REGISTRY_TIMEOUT`] and the relays run side by side, so a slow
 //! or silent relay delays a call by that long at most and never stalls the
 //! other.
@@ -82,6 +84,9 @@ pub const SHORT_CODE_RECORD_TTL_S: u32 = 300;
 /// How long one publish or lookup may take at one relay; the relays run side
 /// by side.
 pub const SHORT_CODE_REGISTRY_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a lookup still waits for the other relays once one returned a
+/// record, so the newest record wins when they all answer.
+pub const RESOLVE_GRACE: Duration = Duration::from_secs(1);
 
 /// How many writes from one address iroh-dns-server takes at once.
 pub const RELAY_WRITE_BURST: u32 = 2;
@@ -473,13 +478,50 @@ impl PkarrShortCodeRegistry {
         Ok(ShortCodePublishReport { failed_relays })
     }
 
+    /// The answers of every relay asked for `key` at once, in preference
+    /// order: the packets they returned, and whether any did not answer. Once
+    /// a packet came, the others get [`RESOLVE_GRACE`] more, and a relay still
+    /// silent then counts as not having answered.
+    async fn resolve_all(
+        &self,
+        key: iroh::PublicKey,
+    ) -> Vec<Result<Option<SignedPacket>, ShortCodeRegistryError>> {
+        let mut pending: FuturesUnordered<_> = self
+            .relays
+            .iter()
+            .enumerate()
+            .map(|(index, relay)| async move { (index, relay.resolve(key).await) })
+            .collect();
+        let mut answers: Vec<_> = self
+            .relays
+            .iter()
+            .map(|_| Err(ShortCodeRegistryError::Unreachable))
+            .collect();
+        let mut grace_ends: Option<Instant> = None;
+        loop {
+            let next = match grace_ends {
+                None => pending.next().await,
+                Some(at) => match tokio::time::timeout_at(at, pending.next()).await {
+                    Ok(next) => next,
+                    Err(_) => break,
+                },
+            };
+            let Some((index, answer)) = next else { break };
+            if matches!(answer, Ok(Some(_))) {
+                grace_ends.get_or_insert_with(|| Instant::now() + RESOLVE_GRACE);
+            }
+            answers[index] = answer;
+        }
+        answers
+    }
+
     /// The newest packet any relay holds under `key`; `None` only when every
     /// relay answered that it holds none.
     async fn resolve_newest(
         &self,
         key: iroh::PublicKey,
     ) -> Result<Option<SignedPacket>, ShortCodeRegistryError> {
-        let answers = join_all(self.relays.iter().map(|relay| relay.resolve(key))).await;
+        let answers = self.resolve_all(key).await;
         let mut newest: Option<SignedPacket> = None;
         let mut unavailable = false;
         for answer in answers {
@@ -510,6 +552,8 @@ impl PkarrShortCodeRegistry {
     /// ([`crate::relays::BUNDLED_PKARR_RELAY_URLS`]), reached with
     /// `endpoint`'s TLS configuration and DNS resolver; refused
     /// [`ShortCodeRegistryError::Unreachable`] once the endpoint is closed.
+    /// A server link's own pkarr relay is left out on purpose: whoever
+    /// redeems a code knows only the bundled relays.
     pub fn new(endpoint: &IrohEndpoint) -> Result<Self, ShortCodeRegistryError> {
         Self::with_relays(endpoint, &bundled_pkarr_relays())
     }
@@ -605,7 +649,7 @@ impl ShortCodeRegistry for PkarrShortCodeRegistry {
     ) -> ShortCodeRegistryFuture<'a, Result<Option<Vec<u8>>, ShortCodeRegistryError>> {
         Box::pin(async move {
             let key = record_key(seed);
-            let answers = join_all(self.relays.iter().map(|relay| relay.resolve(key))).await;
+            let answers = self.resolve_all(key).await;
             let mut packets = Vec::new();
             let mut unreachable = false;
             for answer in answers {
@@ -1310,12 +1354,22 @@ mod tests {
         theirs.store(&short_code_packet(&seed(9), b"there").unwrap());
         let registry = PkarrShortCodeRegistry::over_simulated(&[&ours, &theirs]);
 
+        // A found record waits for the silent relay only the grace.
         let started = tokio::time::Instant::now();
         assert_eq!(
             registry.resolve(&seed(9)).await.unwrap(),
             Some(b"there".to_vec())
         );
-        assert!(is_one_timeout(started.elapsed()));
+        assert!(
+            started.elapsed() >= RESOLVE_GRACE,
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(
+            started.elapsed() < 2 * RESOLVE_GRACE,
+            "{:?}",
+            started.elapsed()
+        );
 
         let started = tokio::time::Instant::now();
         let report = registry.publish(&seed(9), b"fresh").await.unwrap();
