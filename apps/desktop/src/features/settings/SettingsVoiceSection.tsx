@@ -38,12 +38,8 @@ export function SettingsVoiceSection() {
       <SettingsGroup>
         <HelpRelaySwitch />
       </SettingsGroup>
-      {isMobileRuntime() ? (
-        <p data-scope="settings-page" data-part="note" data-type="caption"
-          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note">
-          {text.voiceDesktopOnly}
-        </p>
-      ) : <SettingsKeyboardGroup />}
+      {/* Mute and deafen keys need a keyboard: a phone has none to bind (#30). */}
+      {!isMobileRuntime() && <SettingsKeyboardGroup />}
     </SettingsPage>
   );
 }

@@ -51,6 +51,7 @@ import {
   type ScopedVoicePeerVolumesStore,
 } from "./scopedVoicePeerVolumes";
 import { createScopedVoicePushToTalk, type ScopedVoicePushToTalk } from "./scopedVoicePushToTalk";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { scopedVoiceStore, useScopedVoiceStore, type ScopedVoiceStore } from "./scopedVoiceStore";
 
 export interface ScopedVoiceOwnerDependencies {
@@ -159,6 +160,14 @@ export function useScopedVoiceOwner(accountId: string): void {
   useScopedVoicePushToTalkController();
 }
 
+/** The mounted push-to-talk controller, for the phone's on-screen button. */
+let mountedPushToTalk: ScopedVoicePushToTalk | null = null;
+
+/** The phone's push-to-talk button is held or let go (#30); nothing while push-to-talk is off. */
+export function holdScreenPushToTalk(held: boolean): void {
+  mountedPushToTalk?.screen(held);
+}
+
 function useScopedVoicePushToTalkController(): void {
   const pushToTalk = useScopedVoiceStore((state) => state.voice?.pushToTalk === true);
   const inVoiceChannel = useScopedVoiceStore((state) => state.voice?.channel != null);
@@ -176,9 +185,11 @@ function useScopedVoicePushToTalkController(): void {
       onGlobalStatus: (status) => scopedVoiceStore.getState().setGlobalShortcutStatus(status),
     });
     controllerRef.current = controller;
+    mountedPushToTalk = controller;
     return () => {
       controller.dispose();
       controllerRef.current = null;
+      if (mountedPushToTalk === controller) mountedPushToTalk = null;
     };
   }, []);
 
@@ -186,7 +197,8 @@ function useScopedVoicePushToTalkController(): void {
     controllerRef.current?.configure({
       active,
       binding: shortcut.binding,
-      global: shortcut.global,
+      // A phone registers no system-wide key; its button and the window's keys remain.
+      global: shortcut.global && !isMobileRuntime(),
     });
   }, [active, shortcut]);
 }

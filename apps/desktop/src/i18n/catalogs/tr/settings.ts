@@ -170,8 +170,6 @@ export const settingsMessages: MessageCatalog["settings"] = {
   voiceDescription:
     "Space ses kanallarının kullandığı mikrofon ve hoparlör ile nasıl konuştuğun. Yalnızca bu cihazda saklanır.",
   voiceKeyboardTitle: "Klavye",
-  voiceDesktopOnly: "Klavye kısayolları ve bas konuş masaüstünde kullanılabilir.",
-  advancedSecurityDesktopOnly: "Mobil v1'de panik kısayolları, baskı altında kullanılan parola ve hareketsizlik temizliği masaüstünde kullanılabilir.",
   aboutTitle: "Hakkında",
   windowsStartupTitle: "Başlangıç",
   startWithWindows: "Windows ile başlat",

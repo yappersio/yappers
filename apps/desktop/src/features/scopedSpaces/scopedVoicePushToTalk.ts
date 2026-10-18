@@ -11,7 +11,9 @@
 // closes when the last one lets go, so a platform that delivers the key to
 // both never sends a second hold or an early release. A window that loses
 // focus lets its own hold go, so a key released elsewhere never leaves the
-// gate stuck open. Dependencies are injected, like
+// gate stuck open. A phone has no key to hold: its on-screen button is a
+// third source (`screen`, #30), let go with the window's focus too.
+// Dependencies are injected, like
 // `createScopedInvalidationOwner`'s, so the logic runs under test without a
 // window or the plugin.
 
@@ -52,10 +54,12 @@ export interface ScopedVoicePushToTalkDependencies {
 
 export interface ScopedVoicePushToTalk {
   configure(config: ScopedVoicePushToTalkConfig): void;
+  /** The on-screen button is held (`true`) or let go (`false`). */
+  screen(held: boolean): void;
   dispose(): void;
 }
 
-type HoldSource = "window" | "global";
+type HoldSource = "window" | "global" | "screen";
 
 export function createScopedVoicePushToTalk(
   dependencies: ScopedVoicePushToTalkDependencies,
@@ -103,6 +107,7 @@ export function createScopedVoicePushToTalk(
 
   function handleBlur() {
     release("window");
+    release("screen");
   }
 
   function listen(on: boolean) {
@@ -176,5 +181,10 @@ export function createScopedVoicePushToTalk(
     configure({ ...config, active: false });
   }
 
-  return { configure, dispose };
+  function screen(next: boolean) {
+    if (next) hold("screen");
+    else release("screen");
+  }
+
+  return { configure, screen, dispose };
 }
