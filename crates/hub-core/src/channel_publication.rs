@@ -36,15 +36,14 @@ impl ChannelPublicationKind {
     pub const MESSAGE_CREATED: Self = Self(2);
     pub const MESSAGE_EDITED: Self = Self(3);
     pub const ATTACHMENT: Self = Self(4);
-    /// ADR 0055 plan slice S42a: a reaction to the message create its
-    /// `original_create_operation_id` names, whose emoji and present flag
-    /// only its encrypted object carries.
-    pub const REACTION: Self = Self(5);
+    // 5 named a lane reaction, retired by #51 for the latest-state record
+    // (`crate::room_scoped_reaction`): it decodes as a kind this build does
+    // not know. Never reuse it.
     pub const fn code(self) -> u16 {
         self.0
     }
     pub const fn is_known(self) -> bool {
-        matches!(self.0, 1..=5)
+        matches!(self.0, 1..=4)
     }
     pub const fn from_code(code: u16) -> Result<Self, ChannelPublicationError> {
         if Self(code).is_known() {
@@ -97,16 +96,12 @@ impl ChannelObjectPublication {
                 ChannelObjectKind::MESSAGE_REVISION
             }
             ChannelPublicationKind::ATTACHMENT => ChannelObjectKind::ATTACHMENT,
-            ChannelPublicationKind::REACTION => ChannelObjectKind::REACTION,
             _ => return Err(ChannelPublicationError::InvalidShape),
         };
         if self.commitment.identity.kind != expected {
             return Err(ChannelPublicationError::InvalidShape);
         }
-        let names_create = matches!(
-            self.kind,
-            ChannelPublicationKind::MESSAGE_EDITED | ChannelPublicationKind::REACTION
-        );
+        let names_create = self.kind == ChannelPublicationKind::MESSAGE_EDITED;
         match (names_create, self.original_create_operation_id) {
             (true, Some(id)) if id.as_bytes() != &[0; 32] => Ok(()),
             (false, None) => Ok(()),

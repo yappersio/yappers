@@ -25,6 +25,7 @@ use std::{
 };
 
 use hub_core::{
+    bounded::BoundedBytes,
     channel_object::{ChannelObjectCommitment, ChannelObjectIdentity, derive_channel_object_id},
     codec::{CanonicalWireError, encode_canonical_body},
     content::{
@@ -32,6 +33,10 @@ use hub_core::{
         ContentFormatError, ContentKind,
     },
     ids::{ChannelKeyEpochId, CiphertextBlobHash},
+    room_scoped_reaction::{
+        REACTION_SET_NONCE_BYTES, REACTION_SET_PAYLOAD_BYTES, ReactionSealHeader,
+        RoomScopedReactionStateUnsigned, SealedReactionSet,
+    },
     wire::{ChannelKeyHistoryLink, KeyWrapSuite, WireVersion},
 };
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
@@ -50,6 +55,7 @@ const CHANNEL_MESSAGE_KEY_DOMAIN: &str = "hub.channel-message-key.v1";
 const CHANNEL_EPOCH_KEY_COMMITMENT_DOMAIN: &str = "hub.channel-epoch-key-commitment.v1";
 const CHANNEL_HISTORY_KEY_COMMITMENT_DOMAIN: &str = "hub.channel-history-key-commitment.v1";
 const CHANNEL_HISTORY_LINK_DOMAIN: &str = "hub.channel-history-link.v1";
+const CHANNEL_REACTION_SET_KEY_DOMAIN: &str = "hub.channel-reaction-set-key.v1";
 
 /// A channel's current-epoch symmetric key. Sealed once per currently
 /// authorized device by [`crate::seal_compact_key_grant`]; every
@@ -316,6 +322,65 @@ pub fn open_channel_object_with_epoch(
 ) -> Result<Vec<u8>, ChannelObjectCryptoError> {
     let content_key = derive_channel_message_key(epoch_key, &commitment.identity)?;
     open_channel_object(commitment, ciphertext, &content_key)
+}
+
+/// #51: the key one reactor's emoji set on one message seals under:
+/// BLAKE3 derive-key over the target message's epoch key and the clear
+/// (room, channel, target, reactor) the state names.
+fn reaction_set_key(
+    epoch_key: &ChannelEpochKey,
+    header: &ReactionSealHeader,
+) -> Zeroizing<[u8; 32]> {
+    let mut material = Zeroizing::new([0_u8; 32 + 128]);
+    material[..32].copy_from_slice(epoch_key.as_bytes());
+    material[32..].copy_from_slice(&header.key_material());
+    Zeroizing::new(blake3::derive_key(
+        CHANNEL_REACTION_SET_KEY_DOMAIN,
+        &material[..],
+    ))
+}
+
+/// #51: seals `plaintext`, a canonical reaction set, for the state `aad`
+/// binds ([`hub_core::room_scoped_reaction::seal_aad`]), under its target's
+/// epoch key, with a fresh nonce.
+pub fn seal_reaction_set(
+    epoch_key: &ChannelEpochKey,
+    header: &ReactionSealHeader,
+    aad: &[u8],
+    plaintext: &[u8],
+    entropy: &mut impl EntropySource,
+) -> Result<SealedReactionSet, CryptoError> {
+    if plaintext.len() > REACTION_SET_PAYLOAD_BYTES {
+        return Err(CryptoError::InvalidProtocolBody);
+    }
+    let mut nonce = [0_u8; REACTION_SET_NONCE_BYTES];
+    entropy.fill(&mut nonce)?;
+    let key = reaction_set_key(epoch_key, header);
+    let ciphertext = seal_payload(&key, &nonce, plaintext, aad)?;
+    Ok(SealedReactionSet {
+        nonce,
+        ciphertext: BoundedBytes::new(ciphertext).map_err(|_| CryptoError::InvalidProtocolBody)?,
+    })
+}
+
+/// #51: opens the set `unsigned` seals under its target's epoch key.
+pub fn open_reaction_set(
+    epoch_key: &ChannelEpochKey,
+    unsigned: &RoomScopedReactionStateUnsigned,
+) -> Result<Vec<u8>, CryptoError> {
+    let header = ReactionSealHeader {
+        room_id: unsigned.room_id,
+        channel_id: unsigned.channel_id,
+        target_create_operation_id: unsigned.target_create_operation_id,
+        reactor_account_id: unsigned.reactor_account_id,
+    };
+    let key = reaction_set_key(epoch_key, &header);
+    open_payload(
+        &key,
+        &unsigned.sealed.nonce,
+        unsigned.sealed.ciphertext.as_slice(),
+        &unsigned.seal_aad(),
+    )
 }
 
 /// A locally decrypted, size-verified ATTACHMENT (ADR 0055 plan slice S23,

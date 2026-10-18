@@ -48,13 +48,13 @@ impl ChannelObjectKind {
     pub const CHANNEL_METADATA: Self = Self(1);
     pub const MESSAGE_REVISION: Self = Self(2);
     pub const ATTACHMENT: Self = Self(3);
-    /// ADR 0055 plan slice S42a: one reaction's encrypted emoji and present
-    /// flag, in its reactor's own writer lane like an attachment.
-    pub const REACTION: Self = Self(4);
     pub const fn code(self) -> u16 {
         self.0
     }
     pub const fn from_code(code: u16) -> Result<Self, ChannelObjectShapeError> {
+        // 4 named a lane reaction's object, retired by #51: it still decodes,
+        // so an old reaction publication reads as one of a kind this build
+        // does not know (its own kind is checked first), never as malformed.
         match code {
             1..=4 => Ok(Self(code)),
             _ => Err(ChannelObjectShapeError::UnknownKind),
@@ -100,14 +100,12 @@ impl ChannelObjectIdentity {
             ChannelObjectKind::CHANNEL_METADATA
                 if self.scope.kind == RoomScopeKind::CHANNEL_AUTHORITY
                     && self.message.is_none() => {}
-            ChannelObjectKind::MESSAGE_REVISION
-            | ChannelObjectKind::ATTACHMENT
-            | ChannelObjectKind::REACTION
+            ChannelObjectKind::MESSAGE_REVISION | ChannelObjectKind::ATTACHMENT
                 if self.scope.kind == RoomScopeKind::WRITER_LANE
                     && self.scope.subject_account_id == Some(self.author_account_id) =>
             {
                 match (self.kind, self.message) {
-                    (ChannelObjectKind::ATTACHMENT | ChannelObjectKind::REACTION, None) => {}
+                    (ChannelObjectKind::ATTACHMENT, None) => {}
                     (ChannelObjectKind::MESSAGE_REVISION, Some(message)) => {
                         message.validate_shape()?;
                         if message.room_id != self.scope.room_id
