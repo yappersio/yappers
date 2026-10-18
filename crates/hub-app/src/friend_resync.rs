@@ -15,6 +15,10 @@ use std::{
 };
 
 use hub_core::{
+    account_view::AccountViewCheckpoint,
+    view::{ContactView, TrustedRelationshipLaneHead},
+};
+use hub_core::{
     codec::decode_canonical_body,
     document::RelationshipDocumentIdBody,
     friend::FRIEND_DECISION_HISTORY_EVENTS,
@@ -50,7 +54,12 @@ enum Check {
 pub(crate) struct FriendResyncState {
     queue: Mutex<Option<mpsc::Sender<Check>>>,
     awaiting_manifest: Mutex<BTreeSet<(AccountId, AccountId)>>,
+    /// Checks that found the account view unreadable; the next settled publication of the
+    /// account requeues them (`None`: every friend).
+    awaiting_view: Mutex<BTreeSet<(AccountId, Option<AccountId>)>>,
     answered: Mutex<BTreeMap<(AccountId, AccountId), (Instant, u8)>>,
+    /// Peers at their answer limit with a check armed for the end of their window.
+    requeue_armed: Mutex<BTreeSet<(AccountId, AccountId)>>,
 }
 
 impl HubApp {
@@ -84,20 +93,25 @@ impl HubApp {
 
     /// Queues a check of `peer`'s requests; called after a friend request was admitted.
     pub(crate) fn schedule_friend_resync(&self, local: AccountId, peer: AccountId) {
+        self.queue_friend_resync(Check::Peer(local, peer));
+    }
+
+    fn queue_friend_resync(&self, check: Check) {
         if let Some(queue) = self
             .friend_resync
             .queue
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
-            && queue.try_send(Check::Peer(local, peer)).is_err()
+            && queue.try_send(check).is_err()
         {
             tracing::debug!("friend re-sync: check queue full; the next start repeats it");
         }
     }
 
-    /// A peer's account state changed (its manifest was refreshed): a request that waited for
-    /// it is checked now.
+    /// A peer's account state changed (its manifest was refreshed, or a publication of the
+    /// account settled): a request that waited for it is checked now, and so is every check
+    /// that found the account's view unreadable.
     pub(crate) fn friend_resync_peer_changed(&self, local: AccountId, peer: AccountId) {
         let waited = self
             .friend_resync
@@ -108,50 +122,108 @@ impl HubApp {
         if waited {
             self.schedule_friend_resync(local, peer);
         }
+        let parked = take_parked(&self.friend_resync, local);
+        for (local, peer) in parked {
+            self.queue_friend_resync(
+                peer.map_or(Check::All(local), |peer| Check::Peer(local, peer)),
+            );
+        }
     }
 }
 
-fn run_check(app: &HubApp, device: &DeviceKeyBundle, check: Check) {
-    let (local, peers) = match check {
-        Check::Peer(local, peer) => (local, vec![peer]),
-        Check::All(local) => {
-            let peers = app
-                .store()
-                .account_views()
-                .load_current_checkpoint(local)
-                .ok()
-                .flatten()
-                .map(|checkpoint| {
-                    checkpoint
-                        .snapshot
-                        .id_body
-                        .contacts
-                        .as_slice()
-                        .iter()
-                        .filter(|contact| contact.state == ContactState::ACCEPTED)
-                        .map(|contact| contact.peer_account)
-                        .collect()
-                })
-                .unwrap_or_default();
-            (local, peers)
+/// Takes the checks of `local` that wait for its view to settle.
+fn take_parked(state: &FriendResyncState, local: AccountId) -> Vec<(AccountId, Option<AccountId>)> {
+    let mut awaiting = state
+        .awaiting_view
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let parked: Vec<_> = awaiting
+        .iter()
+        .filter(|(account, _)| *account == local)
+        .copied()
+        .collect();
+    for check in &parked {
+        awaiting.remove(check);
+    }
+    parked
+}
+
+fn run_check(app: &Arc<HubApp>, device: &DeviceKeyBundle, check: Check) {
+    let (local, only) = match check {
+        Check::Peer(local, peer) => (local, Some(peer)),
+        Check::All(local) => (local, None),
+    };
+    let view = match app.friend_view(local, crate::SettleWait::Wait) {
+        Ok((view, _)) => view,
+        Err(error) => {
+            tracing::warn!(%error, "friend re-sync: the account view is unreadable; checked again once it settles");
+            let mut awaiting = app
+                .friend_resync
+                .awaiting_view
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if awaiting.len() < MAX_AWAITING {
+                awaiting.insert((local, only));
+            }
+            return;
         }
     };
+    let checkpoint = view.checkpoint();
+    let peers = match only {
+        Some(peer) => vec![peer],
+        None => checkpoint
+            .snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .filter(|contact| {
+                contact.state == ContactState::ACCEPTED
+                    && may_have_newer_request(
+                        checkpoint.snapshot.id_body.relationship_heads.as_slice(),
+                        local,
+                        contact,
+                    )
+            })
+            .map(|contact| contact.peer_account)
+            .collect(),
+    };
     for peer in peers {
-        if let Err(error) = answer_peer(app, device, local, peer) {
+        if let Err(error) = answer_peer(app, device, checkpoint, local, peer) {
             tracing::warn!(%error, "friend re-sync: an accepted friend's request stays unanswered");
         }
     }
 }
 
+/// Whether the friend's lanes toward this account head with anything but the friendship's own
+/// request or acceptance: only then can a newer request stand, so only then is its document read.
+fn may_have_newer_request(
+    heads: &[TrustedRelationshipLaneHead],
+    local: AccountId,
+    contact: &ContactView,
+) -> bool {
+    let own = [contact.requested.as_ref(), contact.accepted.as_ref()];
+    heads
+        .iter()
+        .filter(|head| head.event_account == contact.peer_account && head.peer_account == local)
+        .any(|head| {
+            !own.iter()
+                .flatten()
+                .any(|event| event.event_id == head.event_id)
+        })
+}
+
 type ResyncError = Box<dyn std::error::Error + Send + Sync>;
 
 fn answer_peer(
-    app: &HubApp,
+    app: &Arc<HubApp>,
     device: &DeviceKeyBundle,
+    checkpoint: &AccountViewCheckpoint,
     local: AccountId,
     peer: AccountId,
 ) -> Result<(), ResyncError> {
-    let Some((request_id, requested, history)) = unanswered_request(app, local, peer)? else {
+    let Some((request_id, requested, history)) = unanswered_request(app, checkpoint, local, peer)?
+    else {
         tracing::debug!("friend re-sync: no unanswered request of an accepted friend");
         return Ok(());
     };
@@ -187,20 +259,10 @@ fn answer_peer(
         app.notify_network_route_peer_changed(local, peer);
         return Ok(());
     }
-    {
-        let now = Instant::now();
-        let mut answered = app
-            .friend_resync
-            .answered
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        answered.retain(|_, (since, _)| now.saturating_duration_since(*since) < PEER_WINDOW);
-        let (_, count) = answered.entry((local, peer)).or_insert((now, 0));
-        if *count >= PEER_ANSWERS {
-            tracing::debug!("friend re-sync: this friend's answers wait for the next window");
-            return Ok(());
-        }
-        *count += 1;
+    if let Some(window_end) = answers_exhausted(&app.friend_resync, local, peer, Instant::now()) {
+        tracing::debug!("friend re-sync: this friend's answers wait for the next window");
+        requeue_at(app, local, peer, window_end);
+        return Ok(());
     }
     let now_ms = hub_core::time::unix_now_ms_saturating();
     let card = app
@@ -218,9 +280,65 @@ fn answer_peer(
         now_ms,
         &mut hub_crypto::OsEntropy,
     )?;
+    // Only an answer made counts against the friend's window.
+    count_answer(&app.friend_resync, local, peer, Instant::now());
     tracing::info!("friend re-sync: answered an accepted friend's new request");
     app.signal_delivery_retry(local, peer);
     Ok(())
+}
+
+/// When `peer` has used its answers in the window as of `now`: the window's end.
+fn answers_exhausted(
+    state: &FriendResyncState,
+    local: AccountId,
+    peer: AccountId,
+    now: Instant,
+) -> Option<Instant> {
+    let mut answered = state
+        .answered
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    answered.retain(|_, (since, _)| now.saturating_duration_since(*since) < PEER_WINDOW);
+    answered
+        .get(&(local, peer))
+        .filter(|(_, count)| *count >= PEER_ANSWERS)
+        .map(|(since, _)| *since + PEER_WINDOW)
+}
+
+fn count_answer(state: &FriendResyncState, local: AccountId, peer: AccountId, now: Instant) {
+    let mut answered = state
+        .answered
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    answered.entry((local, peer)).or_insert((now, 0)).1 += 1;
+}
+
+/// Checks `peer` again at `at`, the end of its window; at most one such check is armed per peer.
+fn requeue_at(app: &Arc<HubApp>, local: AccountId, peer: AccountId, at: Instant) {
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    if !app
+        .friend_resync
+        .requeue_armed
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert((local, peer))
+    {
+        return;
+    }
+    let app = Arc::downgrade(app);
+    runtime.spawn(async move {
+        tokio::time::sleep_until(at).await;
+        if let Some(app) = app.upgrade() {
+            app.friend_resync
+                .requeue_armed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&(local, peer));
+            app.schedule_friend_resync(local, peer);
+        }
+    });
 }
 
 /// The newest request `peer` sent this account, recent, that nothing answered yet, while the
@@ -230,6 +348,7 @@ fn answer_peer(
 #[allow(clippy::type_complexity)]
 fn unanswered_request(
     app: &HubApp,
+    checkpoint: &AccountViewCheckpoint,
     local: AccountId,
     peer: AccountId,
 ) -> Result<
@@ -240,9 +359,6 @@ fn unanswered_request(
     )>,
     ResyncError,
 > {
-    let Some(checkpoint) = app.store().account_views().load_current_checkpoint(local)? else {
-        return Ok(None);
-    };
     let contacts = checkpoint.snapshot.id_body.contacts.as_slice();
     let Some(contact) = contacts
         .binary_search_by_key(&peer, |contact| contact.peer_account)
@@ -395,7 +511,7 @@ pub(crate) fn adopt_history(
         &reductions,
         &growth,
     )?;
-    app.rebuild_account_view(local)?;
+    app.account_view_after_write(local)?;
     app.notify_peer_account_state_changed(local, peer);
     tracing::info!("friend re-sync: adopted this account's older events from the friend");
     Ok(())
@@ -508,5 +624,98 @@ mod tests {
         .unwrap();
         let error = adopt_history(&app, local, peer, &history).unwrap_err();
         assert!(error.to_string().contains("not this account's own"));
+    }
+
+    fn provenance(event: u8, account: AccountId) -> hub_core::view::RelationshipEventProvenance {
+        hub_core::view::RelationshipEventProvenance {
+            version: WireVersion::new(),
+            event_id: hub_core::ids::RelationshipEventId::from_bytes([event; 32]),
+            event_account: account,
+            author_manifest_id: ManifestId::from_bytes([3; 32]),
+            governance_heads: hub_core::bounded::BoundedVec::new(Vec::new()).unwrap(),
+            freeze_governance_ids: hub_core::bounded::BoundedVec::new(Vec::new()).unwrap(),
+        }
+    }
+
+    fn head(from: AccountId, to: AccountId, event: u8) -> TrustedRelationshipLaneHead {
+        TrustedRelationshipLaneHead {
+            version: WireVersion::new(),
+            event_account: from,
+            peer_account: to,
+            device_id: hub_core::ids::DeviceId::from_bytes([4; 32]),
+            device_generation: 1,
+            lane_seq: 1,
+            event_id: hub_core::ids::RelationshipEventId::from_bytes([event; 32]),
+        }
+    }
+
+    /// P2 #16: a start reads the document only of a friend whose lanes toward this account
+    /// head with something newer than the friendship's own request and acceptance.
+    #[test]
+    fn only_a_friend_with_a_newer_event_is_read_at_start() {
+        let (local, peer) = (
+            AccountId::from_bytes([1; 32]),
+            AccountId::from_bytes([2; 32]),
+        );
+        let contact = ContactView {
+            version: WireVersion::new(),
+            peer_account: peer,
+            state: ContactState::ACCEPTED,
+            request_id: Some(FriendRequestId::from_bytes([9; 16])),
+            requested: Some(provenance(10, peer)),
+            accepted: Some(provenance(11, local)),
+            private_policy_operation_id: None,
+        };
+        // Its own request heads its lane; this account's lanes do not count.
+        let settled = [head(peer, local, 10), head(local, peer, 12)];
+        assert!(!may_have_newer_request(&settled, local, &contact));
+        let asked_again = [head(peer, local, 10), head(peer, local, 13)];
+        assert!(may_have_newer_request(&asked_again, local, &contact));
+    }
+
+    /// P2 #17: only answers made count, and a friend at its limit is told when its window ends.
+    #[test]
+    fn the_answer_limit_counts_answers_made_and_ends_with_its_window() {
+        let state = FriendResyncState::default();
+        let (local, peer) = (
+            AccountId::from_bytes([1; 32]),
+            AccountId::from_bytes([2; 32]),
+        );
+        let start = Instant::now();
+        for _ in 0..PEER_ANSWERS {
+            assert_eq!(answers_exhausted(&state, local, peer, start), None);
+            count_answer(&state, local, peer, start);
+        }
+        assert_eq!(
+            answers_exhausted(&state, local, peer, start),
+            Some(start + PEER_WINDOW)
+        );
+        assert_eq!(
+            answers_exhausted(&state, local, peer, start + PEER_WINDOW),
+            None
+        );
+    }
+
+    /// P2 #4: a check that found the view unreadable is taken back once that account settles,
+    /// and only that account's.
+    #[test]
+    fn parked_checks_are_taken_for_their_account_only() {
+        let state = FriendResyncState::default();
+        let (local, other, peer) = (
+            AccountId::from_bytes([1; 32]),
+            AccountId::from_bytes([2; 32]),
+            AccountId::from_bytes([3; 32]),
+        );
+        state.awaiting_view.lock().unwrap().extend([
+            (local, None),
+            (local, Some(peer)),
+            (other, None),
+        ]);
+        assert_eq!(
+            take_parked(&state, local),
+            vec![(local, None), (local, Some(peer))]
+        );
+        assert!(take_parked(&state, local).is_empty());
+        assert_eq!(take_parked(&state, other), vec![(other, None)]);
     }
 }

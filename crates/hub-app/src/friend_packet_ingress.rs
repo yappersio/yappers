@@ -4,8 +4,7 @@ use std::{
 };
 
 use crate::{
-    HubApp, StateInvalidationScope, friend_ingress::validate_manifest_proof,
-    supported_friend_content::SupportedFriendPacketContent,
+    HubApp, StateInvalidationScope, supported_friend_content::SupportedFriendPacketContent,
 };
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body},
@@ -41,8 +40,6 @@ pub struct FriendPacketIngress {
     recipient_manifest: DeviceManifest,
     clock: Clock,
     typing_epoch: u64,
-    #[cfg(test)]
-    before_store_receive: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl std::fmt::Debug for FriendPacketIngress {
@@ -74,11 +71,8 @@ impl FriendPacketIngress {
         recipient_proof_bytes: ManifestProofBytes,
         clock: Clock,
     ) -> Result<Self, FriendPacketIngressError> {
-        let validated = validate_manifest_proof(&recipient_proof_bytes)?;
-        let recipient_authority = crate::CurrentManifestAuthority::from_manifest_and_operations(
-            validated.manifest,
-            validated.proof.governance_operations.into_inner(),
-        )?;
+        let recipient_authority =
+            crate::friend_ingress::authority_from_proof(&recipient_proof_bytes)?;
         Self::with_authority_clock(app, recipient, recipient_authority, clock)
     }
 
@@ -97,21 +91,16 @@ impl FriendPacketIngress {
         clock: Clock,
     ) -> Result<Self, FriendPacketIngressError> {
         let manifest = recipient_authority.manifest();
-        let entry = manifest
-            .id_body
-            .active_devices
-            .as_slice()
-            .iter()
-            .find(|entry| {
-                entry.device_id == recipient.device_id()
-                    && entry.device_generation == recipient.generation()
-            })
-            .ok_or(FriendPacketIngressError::RecipientDeviceInactive)?;
-        if entry.signing_public_key != recipient.signing_key().public_key()
-            || entry.encryption_public_key != recipient.encryption_key().public_key()
-        {
-            return Err(FriendPacketIngressError::RecipientKeyMismatch);
-        }
+        crate::friend_ingress::check_local_device(manifest, &recipient).map_err(
+            |check| match check {
+                crate::friend_ingress::LocalDeviceCheck::Inactive => {
+                    FriendPacketIngressError::RecipientDeviceInactive
+                }
+                crate::friend_ingress::LocalDeviceCheck::KeyMismatch => {
+                    FriendPacketIngressError::RecipientKeyMismatch
+                }
+            },
+        )?;
         let recipient_manifest = manifest.clone();
         Ok(Self {
             typing_epoch: app.dm_typing.epoch(),
@@ -119,18 +108,7 @@ impl FriendPacketIngress {
             recipient,
             recipient_manifest,
             clock,
-            #[cfg(test)]
-            before_store_receive: None,
         })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_before_store_receive_hook<F>(mut self, hook: F) -> Self
-    where
-        F: Fn() + Send + Sync + 'static,
-    {
-        self.before_store_receive = Some(Arc::new(hook));
-        self
     }
 
     pub fn receive_with_finalized_authority(
@@ -272,9 +250,11 @@ impl FriendPacketIngress {
             now_ms,
         )?;
         #[cfg(test)]
-        if let Some(hook) = &self.before_store_receive {
-            hook();
-        }
+        crate::friend_test_hooks::reached(
+            crate::friend_test_hooks::Keyed::BeforeStoreReceive,
+            crate::friend_test_hooks::app(&self.app),
+            &self.app,
+        );
         // A message its sender wrote while the receiving account blocked it is never shown, not
         // even after the unblock (swarm finding, 2026-10-11): receipted and dropped, so neither
         // the sender's outbox nor a mailbox offers it again. The time is the sender's signed one.
@@ -740,7 +720,8 @@ impl FriendPacketService for FriendPacketIngress {
             .admit(crate::responder_work::ResponderProtocol::FriendPacket)
             .await
             .ok_or(FriendPacketServiceError::Rejected("responder is closing"))?;
-        self.receive_with_finalized_authority(peer, body, &authority)
+        // Store, crypto and fsync work leaves the async worker's other tasks to the pool.
+        crate::run_store_work(|| self.receive_with_finalized_authority(peer, body, &authority))
             .map_err(|error| FriendPacketServiceError::Rejected(error.service_rejection()))
     }
 }

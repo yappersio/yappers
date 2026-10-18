@@ -69,30 +69,11 @@ impl AccountNetworkSupervisor {
         &mut self,
         now_ms: u64,
     ) -> Result<AccountFriendInviteReport, AccountFriendControlError> {
-        let app = self.shared_app();
-        let mailbox = self.mailbox_route()?;
-        let (identity, endpoint, device) = {
-            let runtime = self.active_runtime()?;
-            (
-                runtime.identity(),
-                runtime.endpoint().clone(),
-                runtime.signing_device(),
-            )
-        };
-        let mut entropy = OsEntropy;
+        let (app, mailbox, identity, endpoint, device) = self.friend_operation_parts()?;
         let operation = async {
-            let prepared = app.prepare_local_hub_card_for_active_device(
-                identity,
-                &endpoint,
-                &device,
-                &mailbox,
-                now_ms,
-                &mut entropy,
-            )?;
-            app.publish_local_hub_card_for_active_device(
-                identity, &endpoint, &device, &mailbox, &prepared, now_ms,
-            )
-            .await?;
+            let (prepared, published) =
+                local_card(&app, identity, &endpoint, &device, &mailbox, now_ms).await?;
+            published?;
             friend_invite_of_card(prepared.card(), &device)
         }
         .await;
@@ -112,35 +93,14 @@ impl AccountNetworkSupervisor {
         work: Option<RequestWork>,
         now_ms: u64,
     ) -> Result<AccountFriendControlReport, AccountFriendControlError> {
-        let app = self.shared_app();
-        let mailbox = self.mailbox_route()?;
-        let (identity, endpoint, device) = {
-            let runtime = self.active_runtime()?;
-            (
-                runtime.identity(),
-                runtime.endpoint().clone(),
-                runtime.signing_device(),
-            )
-        };
-        let mut entropy = OsEntropy;
+        let (app, mailbox, identity, endpoint, device) = self.friend_operation_parts()?;
         let operation = async {
             let peer =
                 import_friend_invite_on_endpoint(&app, &endpoint, identity.account_id(), &invite)
                     .await?;
-            let local = app.prepare_local_hub_card_for_active_device(
-                identity,
-                &endpoint,
-                &device,
-                &mailbox,
-                now_ms,
-                &mut entropy,
-            )?;
-            let local_friend_code_published = app
-                .publish_local_hub_card_for_active_device(
-                    identity, &endpoint, &device, &mailbox, &local, now_ms,
-                )
-                .await
-                .is_ok();
+            let (_, published) =
+                local_card(&app, identity, &endpoint, &device, &mailbox, now_ms).await?;
+            let local_friend_code_published = published.is_ok();
             let delivery = send_friend_request_on_endpoint(
                 &app,
                 &endpoint,
@@ -168,30 +128,11 @@ impl AccountNetworkSupervisor {
         &mut self,
         now_ms: u64,
     ) -> Result<AccountFriendCodeReport, AccountFriendControlError> {
-        let app = self.shared_app();
-        let mailbox = self.mailbox_route()?;
-        let (identity, endpoint, device) = {
-            let runtime = self.active_runtime()?;
-            (
-                runtime.identity(),
-                runtime.endpoint().clone(),
-                runtime.signing_device(),
-            )
-        };
-        let mut entropy = OsEntropy;
+        let (app, mailbox, identity, endpoint, device) = self.friend_operation_parts()?;
         let operation = async {
-            let prepared = app.prepare_local_hub_card_for_active_device(
-                identity,
-                &endpoint,
-                &device,
-                &mailbox,
-                now_ms,
-                &mut entropy,
-            )?;
-            app.publish_local_hub_card_for_active_device(
-                identity, &endpoint, &device, &mailbox, &prepared, now_ms,
-            )
-            .await?;
+            let (prepared, published) =
+                local_card(&app, identity, &endpoint, &device, &mailbox, now_ms).await?;
+            published?;
             Ok::<_, AccountFriendControlError>(prepared.friend_code())
         }
         .await;
@@ -208,17 +149,7 @@ impl AccountNetworkSupervisor {
         display_name: FriendDisplayName,
         now_ms: u64,
     ) -> Result<AccountFriendControlReport, AccountFriendControlError> {
-        let app = self.shared_app();
-        let mailbox = self.mailbox_route()?;
-        let (identity, endpoint, device) = {
-            let runtime = self.active_runtime()?;
-            (
-                runtime.identity(),
-                runtime.endpoint().clone(),
-                runtime.signing_device(),
-            )
-        };
-        let mut entropy = OsEntropy;
+        let (app, mailbox, identity, endpoint, device) = self.friend_operation_parts()?;
         let operation = async {
             let peer = resolve_friend_code_on_endpoint(
                 &app,
@@ -228,20 +159,9 @@ impl AccountNetworkSupervisor {
                 code,
             )
             .await?;
-            let local = app.prepare_local_hub_card_for_active_device(
-                identity,
-                &endpoint,
-                &device,
-                &mailbox,
-                now_ms,
-                &mut entropy,
-            )?;
-            let local_friend_code_published = app
-                .publish_local_hub_card_for_active_device(
-                    identity, &endpoint, &device, &mailbox, &local, now_ms,
-                )
-                .await
-                .is_ok();
+            let (_, published) =
+                local_card(&app, identity, &endpoint, &device, &mailbox, now_ms).await?;
+            let local_friend_code_published = published.is_ok();
             let delivery = send_friend_request_on_endpoint(
                 &app,
                 &endpoint,
@@ -270,32 +190,11 @@ impl AccountNetworkSupervisor {
         request_id: FriendRequestId,
         now_ms: u64,
     ) -> Result<AccountFriendControlReport, AccountFriendControlError> {
-        let app = self.shared_app();
-        let mailbox = self.mailbox_route()?;
-        let (identity, endpoint, device) = {
-            let runtime = self.active_runtime()?;
-            (
-                runtime.identity(),
-                runtime.endpoint().clone(),
-                runtime.signing_device(),
-            )
-        };
-        let mut entropy = OsEntropy;
+        let (app, mailbox, identity, endpoint, device) = self.friend_operation_parts()?;
         let operation = async {
-            let local = app.prepare_local_hub_card_for_active_device(
-                identity,
-                &endpoint,
-                &device,
-                &mailbox,
-                now_ms,
-                &mut entropy,
-            )?;
-            let local_friend_code_published = app
-                .publish_local_hub_card_for_active_device(
-                    identity, &endpoint, &device, &mailbox, &local, now_ms,
-                )
-                .await
-                .is_ok();
+            let (_, published) =
+                local_card(&app, identity, &endpoint, &device, &mailbox, now_ms).await?;
+            let local_friend_code_published = published.is_ok();
             let delivery = send_friend_accept_on_endpoint(
                 &app, identity, &endpoint, &device, request_id, now_ms,
             )
@@ -311,6 +210,32 @@ impl AccountNetworkSupervisor {
             local_friend_code_published,
             network_refresh,
         })
+    }
+
+    /// What every friend operation takes from the active account network.
+    #[allow(clippy::type_complexity)]
+    fn friend_operation_parts(
+        &self,
+    ) -> Result<
+        (
+            std::sync::Arc<crate::HubApp>,
+            crate::DefaultMailboxRoute,
+            hub_store::LocalIdentity,
+            hub_net::IrohEndpoint,
+            std::sync::Arc<DeviceKeyBundle>,
+        ),
+        AccountFriendControlError,
+    > {
+        let app = self.shared_app();
+        let mailbox = self.mailbox_route()?;
+        let runtime = self.active_runtime()?;
+        Ok((
+            app,
+            mailbox,
+            runtime.identity(),
+            runtime.endpoint().clone(),
+            runtime.signing_device(),
+        ))
     }
 
     async fn finish_friend_operation<T>(
@@ -358,6 +283,37 @@ impl AccountNetworkSupervisor {
 /// the invite names none either; the device is then dialed by its endpoint
 /// id. Signing is deterministic, so the same card always makes the same
 /// invite.
+/// This device's local HubCard, prepared, and how publishing it went.
+async fn local_card(
+    app: &crate::HubApp,
+    identity: hub_store::LocalIdentity,
+    endpoint: &hub_net::IrohEndpoint,
+    device: &DeviceKeyBundle,
+    mailbox: &crate::DefaultMailboxRoute,
+    now_ms: u64,
+) -> Result<
+    (
+        crate::PreparedLocalHubCard,
+        Result<crate::PublishedLocalHubCard, LocalHubCardError>,
+    ),
+    LocalHubCardError,
+> {
+    let prepared = app.prepare_local_hub_card_for_active_device(
+        identity,
+        endpoint,
+        device,
+        mailbox,
+        now_ms,
+        &mut OsEntropy,
+    )?;
+    let published = app
+        .publish_local_hub_card_for_active_device(
+            identity, endpoint, device, mailbox, &prepared, now_ms,
+        )
+        .await;
+    Ok((prepared, published))
+}
+
 pub(crate) fn friend_invite_of_card(
     card: &HubCard,
     device: &DeviceKeyBundle,

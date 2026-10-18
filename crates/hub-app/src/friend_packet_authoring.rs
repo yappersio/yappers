@@ -225,7 +225,11 @@ impl<'app> FriendPacketAuthoring<'app> {
         };
         let deliveries = self.app.deliveries();
         #[cfg(test)]
-        run_before_generic_enqueue_hook(self.app);
+        crate::friend_test_hooks::reached(
+            crate::friend_test_hooks::Keyed::BeforeGenericEnqueue,
+            crate::friend_test_hooks::app(self.app),
+            self.app,
+        );
         let queued = if archive_text {
             deliveries.enqueue_new_text_message_with_payload_source_at_governance_frontier(
                 sender,
@@ -436,35 +440,6 @@ impl<'app> FriendPacketAuthoring<'app> {
     }
 }
 
-#[cfg(test)]
-type BeforeGenericEnqueueHook = Box<dyn FnOnce(&HubApp) + Send + 'static>;
-
-#[cfg(test)]
-static BEFORE_GENERIC_ENQUEUE_HOOKS: std::sync::OnceLock<
-    std::sync::Mutex<std::collections::BTreeMap<usize, BeforeGenericEnqueueHook>>,
-> = std::sync::OnceLock::new();
-
-#[cfg(test)]
-pub(crate) fn set_before_generic_enqueue_hook(app: &HubApp, hook: BeforeGenericEnqueueHook) {
-    BEFORE_GENERIC_ENQUEUE_HOOKS
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap()
-        .insert(app as *const HubApp as usize, hook);
-}
-
-#[cfg(test)]
-fn run_before_generic_enqueue_hook(app: &HubApp) {
-    let hook = BEFORE_GENERIC_ENQUEUE_HOOKS
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap()
-        .remove(&(app as *const HubApp as usize));
-    if let Some(hook) = hook {
-        hook(app);
-    }
-}
-
 pub(crate) fn validate_local_device(
     app: &HubApp,
     manifest: &hub_core::manifest::DeviceManifest,
@@ -480,21 +455,14 @@ pub(crate) fn validate_local_device(
     if trusted != *manifest || frontier != manifest.id_body.governance_heads.as_slice() {
         return Err(FriendPacketAuthoringError::LocalManifestStale);
     }
-    let entry = manifest
-        .id_body
-        .active_devices
-        .as_slice()
-        .iter()
-        .find(|entry| {
-            entry.device_id == device.device_id() && entry.device_generation == device.generation()
-        })
-        .ok_or(FriendPacketAuthoringError::LocalDeviceInactive)?;
-    if entry.signing_public_key != device.signing_key().public_key()
-        || entry.encryption_public_key != device.encryption_key().public_key()
-    {
-        return Err(FriendPacketAuthoringError::LocalDeviceKeyMismatch);
-    }
-    Ok(())
+    crate::friend_ingress::check_local_device(manifest, device).map_err(|check| match check {
+        crate::friend_ingress::LocalDeviceCheck::Inactive => {
+            FriendPacketAuthoringError::LocalDeviceInactive
+        }
+        crate::friend_ingress::LocalDeviceCheck::KeyMismatch => {
+            FriendPacketAuthoringError::LocalDeviceKeyMismatch
+        }
+    })
 }
 
 /// SW-19: how long a send waits to join another reader's account-view
@@ -636,22 +604,10 @@ pub enum FriendPacketAuthoringError {
     UnsupportedDeliveryKind,
     #[error("pending friend control packet does not carry its own authored payload")]
     InvalidControlPayload,
-    #[error("content reference kind does not support recipient-manifest refresh")]
-    UnsupportedContentReference,
     #[error("pending delivery does not belong to the supplied local device")]
     DeliverySenderMismatch,
     #[error("durable local payload source is unavailable")]
     PayloadSourceUnavailable,
-    #[error("durable sender content source is unavailable")]
-    ContentSourceUnavailable,
-    #[error("durable sender offer does not match pending delivery")]
-    ContentOfferMismatch,
-    #[error("content verification requires an incoming finalizing transfer")]
-    InvalidContentFinalization,
-    #[error("content verification protocol constant is invalid")]
-    InvalidProtocolConstant,
-    #[error("current local content provider hint is invalid")]
-    InvalidProviderHints,
     #[error(transparent)]
     Canonical(#[from] hub_core::codec::CanonicalWireError),
     #[error(transparent)]

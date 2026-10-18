@@ -47,7 +47,7 @@ use hub_viewbase::{
 };
 
 use crate::{
-    CurrentManifestAuthority, HubApp, friend_request_policy::SourceVerdict,
+    CurrentManifestAuthority, HubApp, SettleWait, friend_request_policy::SourceVerdict,
     relationship_publication::publish_staged_relationship,
 };
 
@@ -176,11 +176,7 @@ impl FriendRequestIngress {
         recipient_proof_bytes: ManifestProofBytes,
         clock: Clock,
     ) -> Result<Self, FriendIngressError> {
-        let validated = validate_manifest_proof(&recipient_proof_bytes)?;
-        let recipient_authority = CurrentManifestAuthority::from_manifest_and_operations(
-            validated.manifest,
-            validated.proof.governance_operations.into_inner(),
-        )?;
+        let recipient_authority = authority_from_proof(&recipient_proof_bytes)?;
         Self::with_authority_clock(app, recipient, recipient_authority, clock)
     }
 
@@ -199,21 +195,10 @@ impl FriendRequestIngress {
         clock: Clock,
     ) -> Result<Self, FriendIngressError> {
         let manifest = recipient_authority.manifest();
-        let entry = manifest
-            .id_body
-            .active_devices
-            .as_slice()
-            .iter()
-            .find(|entry| {
-                entry.device_id == recipient.device_id()
-                    && entry.device_generation == recipient.generation()
-            })
-            .ok_or(FriendIngressError::RecipientDeviceInactive)?;
-        if entry.signing_public_key != recipient.signing_key().public_key()
-            || entry.encryption_public_key != recipient.encryption_key().public_key()
-        {
-            return Err(FriendIngressError::RecipientKeyMismatch);
-        }
+        check_local_device(manifest, &recipient).map_err(|check| match check {
+            LocalDeviceCheck::Inactive => FriendIngressError::RecipientDeviceInactive,
+            LocalDeviceCheck::KeyMismatch => FriendIngressError::RecipientKeyMismatch,
+        })?;
         let recipient_manifest = manifest.clone();
         Ok(Self {
             app,
@@ -313,7 +298,7 @@ impl FriendRequestIngress {
             .is_some();
         let (view, _) = self
             .app
-            .action_projection(local_account)
+            .friend_view(local_account, SettleWait::Skip)
             .map_err(|error| FriendIngressError::AccountView(Box::new(error)))?;
         let contacts = view.checkpoint().snapshot.id_body.contacts.as_slice();
         if !blocked
@@ -354,6 +339,7 @@ impl FriendRequestIngress {
             &self.recipient,
             peer_account,
             now_ms,
+            SettleWait::Skip,
         ) {
             Ok(evicted) => evicted,
             Err(error) => {
@@ -409,7 +395,7 @@ impl FriendRequestIngress {
     ) -> Result<bool, FriendIngressError> {
         let (view, _) = self
             .app
-            .action_projection(local_account)
+            .friend_view(local_account, SettleWait::Skip)
             .map_err(|error| FriendIngressError::AccountView(Box::new(error)))?;
         Ok(view.pending_inbound_slots() >= MAX_PENDING_INBOUND_REQUESTS)
     }
@@ -431,6 +417,12 @@ impl FriendRequestIngress {
             FriendControlBody::Request(body) => (&body.packet, PayloadKind::Request),
             FriendControlBody::Decision(body) => (&body.packet, PayloadKind::Decision),
         };
+        // The reads under the admission lock never wait for a relationship publication in
+        // flight (`SettleWait::Skip`), so the wait happens here, before the lock: a request
+        // arriving while one's live attempt failed waits for the runtime to finish it.
+        if envelope.to_account == self.recipient_manifest.id_body.account_id {
+            let _ = self.app.friend_view(envelope.to_account, SettleWait::Wait);
+        }
         // This synchronous path holds no lock across await. Include recovery/publication so
         // a second instance observes the first admission before deciding whether to reserve.
         let admission = self
@@ -567,7 +559,7 @@ impl FriendRequestIngress {
         )?;
         let (growth_view, growth_receipt) = self
             .app
-            .action_projection(envelope.to_account)
+            .friend_view(envelope.to_account, SettleWait::Skip)
             .map_err(|error| FriendIngressError::AccountView(Box::new(error)))?;
         let growth = self
             .app
@@ -767,37 +759,16 @@ fn publish_staged_relationship_live(
     crate::relationship_publication::RelationshipPublicationError,
 > {
     #[cfg(test)]
-    if fail_live_publication(packet_id) {
+    if crate::friend_test_hooks::reached(
+        crate::friend_test_hooks::Keyed::LivePublicationFails,
+        crate::friend_test_hooks::packet(packet_id),
+        app,
+    ) {
         return Err(
             crate::relationship_publication::RelationshipPublicationError::PublicationChanged,
         );
     }
     publish_staged_relationship(app, local_account, packet_id, lane)
-}
-
-/// Packets whose next live publication fails. Tests in one process arm it
-/// concurrently, so each armed packet keeps its own entry until it fires.
-#[cfg(test)]
-static LIVE_PUBLICATION_FAILURES: std::sync::OnceLock<
-    std::sync::Mutex<std::collections::BTreeSet<hub_core::ids::PacketId>>,
-> = std::sync::OnceLock::new();
-
-#[cfg(test)]
-pub(crate) fn fail_next_live_publication(packet_id: hub_core::ids::PacketId) {
-    LIVE_PUBLICATION_FAILURES
-        .get_or_init(Default::default)
-        .lock()
-        .expect("friend publication failure hook lock")
-        .insert(packet_id);
-}
-
-#[cfg(test)]
-fn fail_live_publication(packet_id: hub_core::ids::PacketId) -> bool {
-    LIVE_PUBLICATION_FAILURES
-        .get_or_init(Default::default)
-        .lock()
-        .expect("friend publication failure hook lock")
-        .remove(&packet_id)
 }
 
 fn control_ciphertext_bytes(body: &FriendControlBody) -> u64 {
@@ -822,7 +793,8 @@ impl FriendRequestService for FriendRequestIngress {
             .admit(crate::responder_work::ResponderProtocol::FriendRequest)
             .await
             .ok_or(FriendRequestServiceError::Rejected("responder is closing"))?;
-        self.receive_with_finalized_authority(peer, body, &authority)
+        // Store, crypto and fsync work leaves the async worker's other tasks to the pool.
+        crate::run_store_work(|| self.receive_with_finalized_authority(peer, body, &authority))
             .map_err(|error| {
                 // A peer can cause it at will, so it stays at debug.
                 tracing::debug!(?error, "friend control packet refused");
@@ -903,6 +875,45 @@ pub(crate) fn validate_manifest_authority(
         governance,
         catalog,
     })
+}
+
+/// The current authority a recipient's manifest proof carries, for an ingress constructor.
+pub(crate) fn authority_from_proof(
+    bytes: &ManifestProofBytes,
+) -> Result<CurrentManifestAuthority, FriendIngressError> {
+    let validated = validate_manifest_proof(bytes)?;
+    Ok(CurrentManifestAuthority::from_manifest_and_operations(
+        validated.manifest,
+        validated.proof.governance_operations.into_inner(),
+    )?)
+}
+
+/// Why a local device does not match the manifest that should name it.
+pub(crate) enum LocalDeviceCheck {
+    Inactive,
+    KeyMismatch,
+}
+
+/// Whether `manifest` names `device` active at its generation, with both of its keys.
+pub(crate) fn check_local_device(
+    manifest: &DeviceManifest,
+    device: &DeviceKeyBundle,
+) -> Result<(), LocalDeviceCheck> {
+    let entry = manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| {
+            entry.device_id == device.device_id() && entry.device_generation == device.generation()
+        })
+        .ok_or(LocalDeviceCheck::Inactive)?;
+    if entry.signing_public_key != device.signing_key().public_key()
+        || entry.encryption_public_key != device.encryption_key().public_key()
+    {
+        return Err(LocalDeviceCheck::KeyMismatch);
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_local_manifest_authority(

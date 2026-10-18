@@ -23,7 +23,7 @@ use hub_viewbase::RelationshipLaneSelector;
 
 use crate::{
     AcceptFriendRequestError, EndedFriendship, HubApp, LocalHubCardError, RebuildAccountViewError,
-    RelationshipCloseIntent, RelationshipDeliveryKey,
+    RelationshipCloseIntent, RelationshipDeliveryKey, SettleWait,
     relationship_authoring::standing_friendships,
     sync::{
         AccountDocumentDescriptor, DocumentActor, DocumentError, DocumentLimits, PublicationError,
@@ -108,9 +108,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             return Err(FriendPrivateDecisionError::LocalDeviceMismatch);
         }
         let account_id = identity.account_id();
-        let (view, _) = self.app.behind_relationship_publications(account_id, || {
-            self.app.action_projection(account_id)
-        })?;
+        let (view, _) = self.app.friend_view(account_id, SettleWait::Wait)?;
         if view.retirements().contains_key(&peer_account) {
             let retained = self.app.behind_relationship_publications(account_id, || {
                 self.app.prepare_rebuilt_account_view(account_id)
@@ -145,6 +143,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             Some(request_id),
             FriendPrivateDecisionKind::Ignored,
             created_at_ms,
+            SettleWait::Wait,
         )?;
         self.retire_ended_best_effort(device, peer_account, created_at_ms);
         Ok(outcome)
@@ -171,6 +170,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             None,
             FriendPrivateDecisionKind::Blocked,
             created_at_ms,
+            SettleWait::Wait,
         )?;
         self.retire_ended_best_effort(device, peer_account, created_at_ms);
         Ok(outcome)
@@ -230,6 +230,16 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         peer: AccountId,
         created_at_ms: u64,
     ) -> Result<Option<OperationId>, FriendPrivateDecisionError> {
+        self.retire_ended_settled(device, peer, created_at_ms, SettleWait::Wait)
+    }
+
+    fn retire_ended_settled(
+        &self,
+        device: &DeviceKeyBundle,
+        peer: AccountId,
+        created_at_ms: u64,
+        wait: SettleWait,
+    ) -> Result<Option<OperationId>, FriendPrivateDecisionError> {
         let identity = self
             .app
             .store()
@@ -242,7 +252,9 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         }
         let account = identity.account_id();
         for _ in 0..MAX_SOURCE_HEAD_RETRIES {
-            let prepared = self.app.prepare_rebuilt_account_view(account)?;
+            let prepared = self.app.settled_read(account, wait, || {
+                self.app.prepare_rebuilt_account_view(account)
+            })?;
             let view = &prepared.checkpoint;
             validate_device(&view.checkpoint().snapshot.id_body.manifest, device)?;
             if let Some(&operation) = view.retirements().get(&peer) {
@@ -270,7 +282,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                         .transpose()?
                         .unwrap_or(false);
                     if !current {
-                        self.app.rebuild_account_view(account)?;
+                        self.app.account_view_after_write(account)?;
                     }
                 }
                 return Ok(match outcome {
@@ -378,11 +390,9 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                 &proof,
             ) {
                 Ok(_) => {
-                    // One rebuild both publishes the view and shows the retirement.
-                    let rebuilt = self.app.rebuild_account_view_preparation(account)?;
-                    if rebuilt.checkpoint.retirements().get(&peer)
-                        != Some(&operation.unsigned.operation_id)
-                    {
+                    // One read after the write both publishes the view and shows the retirement.
+                    let rebuilt = self.app.account_view_after_write(account)?;
+                    if rebuilt.retirements().get(&peer) != Some(&operation.unsigned.operation_id) {
                         return Err(FriendPrivateDecisionError::OperationRejected);
                     }
                     self.app.notify_peer_account_state_changed(account, peer);
@@ -417,6 +427,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         device: &DeviceKeyBundle,
         exclude: AccountId,
         now_ms: u64,
+        wait: SettleWait,
     ) -> Result<bool, FriendPrivateDecisionError> {
         let identity = self
             .app
@@ -428,7 +439,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         else {
             return Ok(false);
         };
-        let (view, receipt) = self.app.action_projection(account)?;
+        let (view, receipt) = self.app.friend_view(account, wait)?;
         let page = self
             .app
             .store()
@@ -491,14 +502,16 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             Some(request),
             FriendPrivateDecisionKind::Ignored,
             now_ms,
+            wait,
         )?;
         budget.spend();
-        let retired = self.retire_ended(device, peer, now_ms)?.is_some();
         self.app.action_slots.eviction_cursor(account, None);
         self.app
             .action_slots
             .set_legacy_eviction_cursor(account, None);
-        Ok(retired)
+        Ok(self
+            .retire_ended_settled(device, peer, now_ms, wait)?
+            .is_some())
     }
 
     /// Ends every friendship the local account still holds with
@@ -534,7 +547,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             .current_manifest_authority(account_id)
             .map_err(|error| end_friendship_error(error.into()))?;
         #[cfg(test)]
-        crate::relationship_publication_settlement::run_between_reads_hook();
+        crate::friend_test_hooks::here(crate::friend_test_hooks::Here::BetweenReads);
         self.app
             .friend_authoring()
             .end_friendship(
@@ -685,6 +698,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         request_id: Option<FriendRequestId>,
         kind: FriendPrivateDecisionKind,
         created_at_ms: u64,
+        wait: SettleWait,
     ) -> Result<FriendPrivateDecisionOutcome, FriendPrivateDecisionError> {
         let identity = self
             .app
@@ -700,7 +714,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         let mut close_intent = None;
 
         for _ in 0..MAX_SOURCE_HEAD_RETRIES {
-            let prepared = self.app.behind_relationship_publications(account_id, || {
+            let prepared = self.app.settled_read(account_id, wait, || {
                 self.app.rebuild_account_view_preparation(account_id)
             })?;
             let target = prepared.core_authoring_target()?;
@@ -781,7 +795,9 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             ) {
                 Ok(_) => {
                     #[cfg(test)]
-                    run_after_decision_publish_hook();
+                    crate::friend_test_hooks::here(
+                        crate::friend_test_hooks::Here::AfterDecisionPublish,
+                    );
                     // The decision is durable now. A relationship publication
                     // in flight refuses ordinary rebuilds until it publishes
                     // its own view (SW-26: seed 3's decline met an acceptance
@@ -997,21 +1013,14 @@ fn validate_device(
     manifest: &hub_core::manifest::DeviceManifest,
     device: &DeviceKeyBundle,
 ) -> Result<(), FriendPrivateDecisionError> {
-    let entry = manifest
-        .id_body
-        .active_devices
-        .as_slice()
-        .iter()
-        .find(|entry| {
-            entry.device_id == device.device_id() && entry.device_generation == device.generation()
-        })
-        .ok_or(FriendPrivateDecisionError::LocalDeviceInactive)?;
-    if entry.signing_public_key != device.signing_key().public_key()
-        || entry.encryption_public_key != device.encryption_key().public_key()
-    {
-        return Err(FriendPrivateDecisionError::LocalDeviceMismatch);
-    }
-    Ok(())
+    crate::friend_ingress::check_local_device(manifest, device).map_err(|check| match check {
+        crate::friend_ingress::LocalDeviceCheck::Inactive => {
+            FriendPrivateDecisionError::LocalDeviceInactive
+        }
+        crate::friend_ingress::LocalDeviceCheck::KeyMismatch => {
+            FriendPrivateDecisionError::LocalDeviceMismatch
+        }
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1164,26 +1173,6 @@ pub enum FriendPrivateDecisionError {
 
 fn end_friendship_error(error: AcceptFriendRequestError) -> FriendPrivateDecisionError {
     FriendPrivateDecisionError::EndFriendship(Box::new(error))
-}
-
-#[cfg(test)]
-thread_local! {
-    static AFTER_DECISION_PUBLISH_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// Test-only: runs `hook` once, on this thread, right after the next private
-/// decision is durably published and before its view is rebuilt.
-#[cfg(test)]
-fn set_after_decision_publish_hook(hook: Box<dyn FnOnce()>) {
-    AFTER_DECISION_PUBLISH_HOOK.with(|slot| *slot.borrow_mut() = Some(hook));
-}
-
-#[cfg(test)]
-fn run_after_decision_publish_hook() {
-    if let Some(hook) = AFTER_DECISION_PUBLISH_HOOK.with(|slot| slot.borrow_mut().take()) {
-        hook();
-    }
 }
 
 #[cfg(test)]

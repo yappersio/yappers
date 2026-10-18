@@ -127,7 +127,7 @@ impl<'app> FriendRequestAuthoring<'app> {
             device_id: device.device_id(),
             device_generation: device.generation(),
         };
-        let mut lane_events = self
+        let lane_events = self
             .app
             .store()
             .relationships()
@@ -142,6 +142,15 @@ impl<'app> FriendRequestAuthoring<'app> {
             .app
             .reserve_friend_action(local_account, peer_account)?;
         let growth = self.prepare_growth(device, local_account, peer_account, created_at_ms)?;
+        // The slot may have waited for a publication in flight, and an acceptance or removal
+        // (which takes no request lock) may have grown the lane meanwhile: sign on the lane as
+        // it is now.
+        let mut lane_events = self
+            .app
+            .store()
+            .relationships()
+            .load_lane(local_account, selector)?
+            .map_or_else(Vec::new, |lane| lane.events);
         let previous = lane_events
             .iter()
             .max_by_key(|event| event.unsigned.id_body.lane_seq);
@@ -371,7 +380,7 @@ impl<'app> FriendRequestAuthoring<'app> {
             .app
             .reserve_friend_action(local_account, peer_account)?;
         #[cfg(test)]
-        crate::relationship_publication_settlement::run_between_reads_hook();
+        crate::friend_test_hooks::here(crate::friend_test_hooks::Here::BetweenReads);
         let resyncing = resync.is_some();
         let (requested_event, history) = match resync {
             Some((event, history)) => (event, history),
@@ -697,76 +706,59 @@ impl<'app> FriendRequestAuthoring<'app> {
         }) else {
             return Ok(None);
         };
-        let mut cursor = None;
-        // 10000 Pending max / 100-row pages; never chase concurrent churn indefinitely.
-        for _ in 0..100 {
-            let (page, next) = self
+        let found = crate::queued_friend_control::find_pending(self.app, local, |delivery| {
+            let envelope = &delivery.envelope;
+            if envelope.kind != PacketKind::FRIEND_REQUEST
+                || envelope.to_account != peer
+                || envelope.from_device != device.device_id()
+                || envelope.from_device_generation != device.generation()
+            {
+                return Ok(None);
+            }
+            if envelope.content_type.as_str() != FRIEND_REQUEST_CONTENT_TYPE
+                || envelope.schema_version != 1
+                || envelope.payload_class != PayloadClass::INLINE
+            {
+                return Err(AcceptFriendRequestError::PendingRequestUnavailable);
+            }
+            let source = self
                 .app
                 .store()
                 .outbox()
-                .pending_account_page(local, cursor, 100)?;
-            if page.len() > 100 || next.is_some_and(|next| cursor.is_some_and(|old| next <= old)) {
+                .payload_source(envelope.delivery_id)?
+                .ok_or(AcceptFriendRequestError::PendingRequestUnavailable)?;
+            let source = hub_crypto::SealedOutboxPayload::decode(&source)?;
+            let plaintext =
+                hub_crypto::open_outbox_payload(device, local, envelope.delivery_id, &source)?;
+            let payload = decode_canonical_body::<FriendRequestPayload>(&plaintext)?;
+            if payload.validate_for_accounts(local, peer).is_err() {
                 return Err(AcceptFriendRequestError::PendingRequestUnavailable);
             }
-            if page.is_empty() && next.is_none() {
-                break;
-            }
-            cursor = next;
-            for delivery in page {
-                let envelope = &delivery.envelope;
-                if envelope.kind != PacketKind::FRIEND_REQUEST
-                    || envelope.to_account != peer
-                    || envelope.from_device != device.device_id()
-                    || envelope.from_device_generation != device.generation()
-                {
-                    continue;
-                }
-                if envelope.content_type.as_str() != FRIEND_REQUEST_CONTENT_TYPE
-                    || envelope.schema_version != 1
-                    || envelope.payload_class != PayloadClass::INLINE
-                {
-                    return Err(AcceptFriendRequestError::PendingRequestUnavailable);
-                }
-                let source = self
-                    .app
-                    .store()
-                    .outbox()
-                    .payload_source(envelope.delivery_id)?
-                    .ok_or(AcceptFriendRequestError::PendingRequestUnavailable)?;
-                let source = hub_crypto::SealedOutboxPayload::decode(&source)?;
-                let plaintext =
-                    hub_crypto::open_outbox_payload(device, local, envelope.delivery_id, &source)?;
-                let payload = decode_canonical_body::<FriendRequestPayload>(&plaintext)?;
-                if payload.validate_for_accounts(local, peer).is_err() {
-                    return Err(AcceptFriendRequestError::PendingRequestUnavailable);
-                }
-                if payload.target_event().is_ok_and(|target| target == event)
-                    && contact.request_id == Some(payload.request_id)
-                {
-                    // Prepare a fresh authority carrier without rewriting the owned original
-                    // packet. Recipient-manifest resealing remains the existing retry path.
-                    let authority = self.app.prepare_packet_authority(envelope, device)?;
-                    return Ok(Some(AuthoredFriendRequest {
-                        request: FriendRequestBody {
-                            version: WireVersion::new(),
-                            authority: authority.carrier,
-                            packet: envelope.clone(),
-                        },
-                        authority_plan: authority.page_plan,
-                        request_id: payload.request_id,
-                        event: event.clone(),
-                        delivery,
-                        checkpoint,
-                    }));
-                }
-            }
-            if cursor.is_none() {
-                break;
-            }
-        }
+            let ours = payload.target_event().is_ok_and(|target| target == event)
+                && contact.request_id == Some(payload.request_id);
+            Ok(ours.then_some((delivery, payload.request_id)))
+        })?;
         // Retired, unreadable or delivered evidence cannot justify a second event
         // for this same still-pending owned request. Keep the existing lane intact.
-        Err(AcceptFriendRequestError::PendingRequestUnavailable)
+        let (delivery, request_id) =
+            found.ok_or(AcceptFriendRequestError::PendingRequestUnavailable)?;
+        // Prepare a fresh authority carrier without rewriting the owned original
+        // packet. Recipient-manifest resealing remains the existing retry path.
+        let authority = self
+            .app
+            .prepare_packet_authority(&delivery.envelope, device)?;
+        Ok(Some(AuthoredFriendRequest {
+            request: FriendRequestBody {
+                version: WireVersion::new(),
+                authority: authority.carrier,
+                packet: delivery.envelope.clone(),
+            },
+            authority_plan: authority.page_plan,
+            request_id,
+            event: event.clone(),
+            delivery,
+            checkpoint,
+        }))
     }
 
     fn pending_request(
@@ -779,9 +771,7 @@ impl<'app> FriendRequestAuthoring<'app> {
         // unpublished until it completes, so the request is read once it settles.
         let (view, _) = self
             .app
-            .behind_relationship_publications(local_account, || {
-                self.app.action_projection(local_account)
-            })?;
+            .friend_view(local_account, crate::SettleWait::Wait)?;
         let checkpoint = view.checkpoint();
         let contact = checkpoint
             .snapshot
@@ -843,9 +833,7 @@ impl<'app> FriendRequestAuthoring<'app> {
         now_ms: u64,
     ) -> Result<hub_store::PreparedRelationshipGrowthAdmission, AcceptFriendRequestError> {
         for attempt in 0..2 {
-            let (view, receipt) = self
-                .app
-                .behind_relationship_publications(local, || self.app.action_projection(local))?;
+            let (view, receipt) = self.app.friend_view(local, crate::SettleWait::Wait)?;
             match self
                 .app
                 .store()
@@ -863,11 +851,12 @@ impl<'app> FriendRequestAuthoring<'app> {
                             .peer_reservation_count
                             >= hub_core::limits::MAX_RELATIONSHIP_PEERS as u32
                     {
-                        match self
-                            .app
-                            .friend_private_decisions()
-                            .evict_oldest_pending(device, peer, now_ms)
-                        {
+                        match self.app.friend_private_decisions().evict_oldest_pending(
+                            device,
+                            peer,
+                            now_ms,
+                            crate::SettleWait::Wait,
+                        ) {
                             Ok(true) => continue,
                             Ok(false) => {}
                             Err(reason) => tracing::debug!(
@@ -911,8 +900,7 @@ pub(crate) fn standing_friendships(
     local_account: AccountId,
     peer_account: AccountId,
 ) -> Result<Vec<(RelationshipEventId, FriendRequestId)>, AcceptFriendRequestError> {
-    let (view, _) = app
-        .behind_relationship_publications(local_account, || app.action_projection(local_account))?;
+    let (view, _) = app.friend_view(local_account, crate::SettleWait::Wait)?;
     let checkpoint = view.checkpoint();
     let mut accepted = BTreeMap::new();
     let mut removed = BTreeSet::new();
@@ -1043,22 +1031,16 @@ fn validate_local_device(
     local: &ValidatedManifestAuthority,
     device: &DeviceKeyBundle,
 ) -> Result<(), AcceptFriendRequestError> {
-    let entry = local
-        .manifest
-        .id_body
-        .active_devices
-        .as_slice()
-        .iter()
-        .find(|entry| {
-            entry.device_id == device.device_id() && entry.device_generation == device.generation()
-        })
-        .ok_or(AcceptFriendRequestError::LocalDeviceInactive)?;
-    if entry.signing_public_key != device.signing_key().public_key()
-        || entry.encryption_public_key != device.encryption_key().public_key()
-    {
-        return Err(AcceptFriendRequestError::LocalDeviceKeyMismatch);
-    }
-    Ok(())
+    crate::friend_ingress::check_local_device(&local.manifest, device).map_err(
+        |check| match check {
+            crate::friend_ingress::LocalDeviceCheck::Inactive => {
+                AcceptFriendRequestError::LocalDeviceInactive
+            }
+            crate::friend_ingress::LocalDeviceCheck::KeyMismatch => {
+                AcceptFriendRequestError::LocalDeviceKeyMismatch
+            }
+        },
+    )
 }
 
 #[derive(Debug)]

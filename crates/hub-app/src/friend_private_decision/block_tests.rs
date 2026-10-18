@@ -828,7 +828,7 @@ async fn failed_live_accept_and_remove_publish_projection_immediately_without_re
         _ => unreachable!(),
     };
     let authority = finalized_authority(decision.authority(), &accepted.authority_plan);
-    crate::friend_ingress::fail_next_live_publication(packet);
+    crate::friend_test_hooks::fail_next_live_publication(packet);
     let receipt = ingress
         .receive_from_mailbox_with_finalized_authority(decision, &authority)
         .unwrap();
@@ -898,7 +898,7 @@ async fn failed_live_accept_and_remove_publish_projection_immediately_without_re
     let decision = FriendControlBody::Decision(ended.decision);
     let authority = finalized_authority(decision.authority(), &ended.authority_plan);
     let mut notices = alice.app.subscribe_state_invalidations();
-    crate::friend_ingress::fail_next_live_publication(packet);
+    crate::friend_test_hooks::fail_next_live_publication(packet);
     let receipt = ingress
         .receive_from_mailbox_with_finalized_authority(decision, &authority)
         .unwrap();
@@ -1056,8 +1056,8 @@ async fn a_decline_reports_its_durable_ignore_while_another_publication_is_stage
     .unwrap();
     // Bob's acceptance arrives between the ignore's write and its rebuild,
     // and its live publication fails, so its gate stays held.
-    super::set_after_decision_publish_hook(Box::new(move || {
-        crate::friend_ingress::fail_next_live_publication(packet);
+    crate::friend_test_hooks::set_after_decision_publish_hook(Box::new(move || {
+        crate::friend_test_hooks::fail_next_live_publication(packet);
         ingress
             .receive_from_mailbox_with_finalized_authority(decision, &decision_authority)
             .unwrap();
@@ -1113,7 +1113,7 @@ fn receive_held(
         FriendControlBody::Request(body) => body.packet.packet_id,
         FriendControlBody::Decision(body) => body.packet.packet_id,
     };
-    crate::friend_ingress::fail_next_live_publication(packet);
+    crate::friend_test_hooks::fail_next_live_publication(packet);
     FriendRequestIngress::new_with_authority(
         Arc::clone(&to.app),
         Arc::clone(&to.device),
@@ -1155,19 +1155,17 @@ fn finish_on_wait(
     packet: hub_core::ids::PacketId,
     slot: Finisher,
 ) {
-    crate::relationship_publication_settlement::set_before_publication_wait_hook(Box::new(
-        move || {
-            let thread = std::thread::spawn(move || {
-                assert_eq!(
+    crate::friend_test_hooks::set_before_publication_wait_hook(Box::new(move || {
+        let thread = std::thread::spawn(move || {
+            assert_eq!(
                     crate::relationship_publication::RelationshipPublicationRecovery::new(&app)
                         .reconcile_one(account, packet)
                         .unwrap(),
                     crate::relationship_publication::RelationshipPublicationRecoveryOutcome::StagedCompleted
                 );
-            });
-            *slot.lock().unwrap() = Some(thread);
-        },
-    ));
+        });
+        *slot.lock().unwrap() = Some(thread);
+    }));
 }
 
 /// When `local`'s next friend operation passes between two of its reads of the view, `body`
@@ -1184,12 +1182,12 @@ fn held_between_reads(
     let account = local.account_id;
     let finisher = Finisher::default();
     let slot = Arc::clone(&finisher);
-    crate::relationship_publication_settlement::set_between_reads_hook(Box::new(move || {
+    crate::friend_test_hooks::set_between_reads_hook(Box::new(move || {
         let packet = match &body {
             FriendControlBody::Request(body) => body.packet.packet_id,
             FriendControlBody::Decision(body) => body.packet.packet_id,
         };
-        crate::friend_ingress::fail_next_live_publication(packet);
+        crate::friend_test_hooks::fail_next_live_publication(packet);
         FriendRequestIngress::new_with_authority(Arc::clone(&app), device, manifest_authority)
             .unwrap()
             .receive_from_mailbox_with_finalized_authority(body, &authority)
@@ -1837,4 +1835,88 @@ async fn a_dm_answer_sorts_after_what_it_answers_on_a_slow_clock() {
     let answer = queue_dm(&alice, &bob, "yes", 4_000);
     assert_eq!(answer.envelope.created_at_ms, 9_001);
     assert_eq!(shown_dms(&alice, bob.account_id), ["lunch?", "yes"]);
+}
+
+/// P2 #11: a read made under the friend admission lock (`SettleWait::Skip`) meets a
+/// publication in flight with its refusal at once and never waits; the waiting read, made
+/// outside the lock, waits for it and reads the view.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_skip_read_never_waits_for_a_publication_in_flight() {
+    let alice = local_account(ALICE_WORDS, "settle-skip-alice", 29).await;
+    let carol = local_account(CAROL_WORDS, "settle-skip-carol", 89).await;
+    let carols = request(&carol, &alice, 1_100, 61);
+    let authority = finalized_authority(&carols.request.authority, &carols.authority_plan);
+    let packet = receive_held(
+        &alice,
+        FriendControlBody::Request(carols.request),
+        &authority,
+    );
+    let finisher = finish_while_waiting(&alice, packet);
+
+    let skipped = alice
+        .app
+        .friend_view(alice.account_id, crate::SettleWait::Skip)
+        .unwrap_err();
+    assert!(skipped.publication_in_flight());
+    assert!(
+        finisher.lock().unwrap().is_none(),
+        "the skip read did not wait"
+    );
+
+    alice
+        .app
+        .friend_view(alice.account_id, crate::SettleWait::Wait)
+        .unwrap();
+    assert_waited(&finisher);
+}
+
+/// P2 #10: Bob's request reaches Alice while Carol's is still being published there: the
+/// ingress waits for that publication before it takes the admission lock, instead of
+/// refusing Bob's request, and both requests stand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_arriving_during_another_publication_waits_for_it() {
+    let alice = local_account(ALICE_WORDS, "settle-ingress-alice", 31).await;
+    let bob = local_account(BOB_WORDS, "settle-ingress-bob", 59).await;
+    let carol = local_account(CAROL_WORDS, "settle-ingress-carol", 91).await;
+    let carols = request(&carol, &alice, 1_100, 61);
+    let carol_authority = finalized_authority(&carols.request.authority, &carols.authority_plan);
+    let packet = receive_held(
+        &alice,
+        FriendControlBody::Request(carols.request),
+        &carol_authority,
+    );
+    let finisher = finish_while_waiting(&alice, packet);
+
+    let bobs = request(&bob, &alice, 1_200, 93);
+    let bob_authority = finalized_authority(&bobs.request.authority, &bobs.authority_plan);
+    receive_decision(
+        &alice,
+        FriendControlBody::Request(bobs.request),
+        &bob_authority,
+    );
+
+    assert_waited(&finisher);
+    for peer in [bob.account_id, carol.account_id] {
+        assert_eq!(
+            contact_state(&alice, peer),
+            Some(AccountContactState::Pending)
+        );
+    }
+}
+
+/// P2 #1: accepting Carol's request reads which account sent it while Bob's acceptance is still
+/// being published on Alice's device: the read waits for that publication and finds Carol.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_accepted_request_is_found_during_another_publication() {
+    let alice = local_account(ALICE_WORDS, "settle-pending-alice", 37).await;
+    let bob = local_account(BOB_WORDS, "settle-pending-bob", 61).await;
+    let carol = local_account(CAROL_WORDS, "settle-pending-carol", 97).await;
+    let (carols, finisher) = pending_request_while_an_acceptance_is_in_flight(&alice, &bob, &carol);
+
+    let peer =
+        crate::friend_request_outbound::pending_peer_account(&alice.app, alice.account_id, carols)
+            .unwrap();
+
+    assert_waited(&finisher);
+    assert_eq!(peer, carol.account_id);
 }

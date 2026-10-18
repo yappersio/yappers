@@ -26,8 +26,29 @@ pub(crate) fn is_owned_pending_removal_with_projection(
     delivery: &hub_store::OutboxDelivery,
     projection: Option<&hub_core::account_view::AccountViewCheckpoint>,
 ) -> Result<bool, AcceptFriendRequestError> {
+    if !is_owned_removal_candidate(account, device, delivery) {
+        return Ok(false);
+    }
+    let authority = app.current_manifest_authority(account)?;
+    let loaded;
+    let checkpoint = match projection {
+        Some(checkpoint) => checkpoint,
+        None => {
+            loaded = app.friend_view(account, crate::SettleWait::Wait)?.0;
+            loaded.checkpoint()
+        }
+    };
+    owned_removal_with(app, device, account, delivery, &authority, checkpoint)
+}
+
+/// Whether `delivery`'s envelope alone can be this device's pending removal.
+fn is_owned_removal_candidate(
+    account: AccountId,
+    device: &DeviceKeyBundle,
+    delivery: &hub_store::OutboxDelivery,
+) -> bool {
     let envelope = &delivery.envelope;
-    if delivery.state != hub_store::OutboxState::Pending
+    !(delivery.state != hub_store::OutboxState::Pending
         || envelope.from_account != account
         || envelope.from_device != device.device_id()
         || envelope.from_device_generation != device.generation()
@@ -35,11 +56,18 @@ pub(crate) fn is_owned_pending_removal_with_projection(
         || envelope.kind != PacketKind::FRIEND_DECISION
         || envelope.content_type.as_str() != FRIEND_DECISION_CONTENT_TYPE
         || envelope.schema_version != 1
-        || envelope.payload_class != PayloadClass::INLINE
-    {
-        return Ok(false);
-    }
-    let authority = app.current_manifest_authority(account)?;
+        || envelope.payload_class != PayloadClass::INLINE)
+}
+
+fn owned_removal_with(
+    app: &HubApp,
+    device: &DeviceKeyBundle,
+    account: AccountId,
+    delivery: &hub_store::OutboxDelivery,
+    authority: &crate::CurrentManifestAuthority,
+    checkpoint: &hub_core::account_view::AccountViewCheckpoint,
+) -> Result<bool, AcceptFriendRequestError> {
+    let envelope = &delivery.envelope;
     if !authority
         .manifest()
         .id_body
@@ -55,18 +83,6 @@ pub(crate) fn is_owned_pending_removal_with_projection(
     {
         return Ok(false);
     }
-    let loaded;
-    let checkpoint = match projection {
-        Some(checkpoint) => checkpoint,
-        None => {
-            loaded = app
-                .store()
-                .account_views()
-                .load_current_checkpoint(account)?
-                .ok_or(AcceptFriendRequestError::AccountViewUnavailable)?;
-            &loaded
-        }
-    };
     if checkpoint.snapshot.id_body.manifest.manifest_id != authority.manifest().manifest_id {
         return Ok(false);
     }
@@ -126,14 +142,15 @@ pub(crate) fn is_owned_pending_removal_with_projection(
     })?;
     Ok(reduced.accepted().iter().any(|stored| stored == target))
 }
-pub(crate) fn owned_removal_peers(
+/// Visits `account`'s Pending deliveries until `visit` finds what it looks for. At most 10000
+/// Pending in 100-row pages, including pages concurrently drained: concurrent churn is never
+/// chased indefinitely.
+pub(crate) fn find_pending<T>(
     app: &HubApp,
-    device: &DeviceKeyBundle,
     account: AccountId,
-) -> Result<BTreeSet<AccountId>, AcceptFriendRequestError> {
-    let mut peers = BTreeSet::new();
+    mut visit: impl FnMut(hub_store::OutboxDelivery) -> Result<Option<T>, AcceptFriendRequestError>,
+) -> Result<Option<T>, AcceptFriendRequestError> {
     let mut cursor = None;
-    // 10000 Pending max / 100-row pages, including pages concurrently drained.
     for _ in 0..100 {
         let (page, next) = app
             .store()
@@ -147,14 +164,46 @@ pub(crate) fn owned_removal_peers(
         }
         cursor = next;
         for delivery in page {
-            if is_owned_pending_removal(app, device, account, &delivery)? {
-                peers.insert(delivery.envelope.to_account);
+            if let Some(found) = visit(delivery)? {
+                return Ok(Some(found));
             }
         }
         if cursor.is_none() {
             break;
         }
     }
+    Ok(None)
+}
+
+pub(crate) fn owned_removal_peers(
+    app: &HubApp,
+    device: &DeviceKeyBundle,
+    account: AccountId,
+) -> Result<BTreeSet<AccountId>, AcceptFriendRequestError> {
+    let mut peers = BTreeSet::new();
+    let authority = app.current_manifest_authority(account)?;
+    let (view, _) = app.friend_view(account, crate::SettleWait::Wait)?;
+    // One bad delivery is skipped, never the whole route build; it stays Pending.
+    find_pending(app, account, |delivery| {
+        if !is_owned_removal_candidate(account, device, &delivery) {
+            return Ok(None::<()>);
+        }
+        match owned_removal_with(
+            app,
+            device,
+            account,
+            &delivery,
+            &authority,
+            view.checkpoint(),
+        ) {
+            Ok(true) => {
+                peers.insert(delivery.envelope.to_account);
+            }
+            Ok(false) => {}
+            Err(error) => tracing::warn!(%error, "owned removal: a pending delivery was skipped"),
+        }
+        Ok(None)
+    })?;
     // Cap exhaustion retains only already-validated exact removal routes;
     // unknown deliveries remain Pending for a later route rebuild, never granted.
     Ok(peers)

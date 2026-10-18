@@ -163,7 +163,8 @@ impl PeerGovernanceService for PeerGovernanceIngress {
             .admit(crate::responder_work::ResponderProtocol::PeerGovernance)
             .await
             .ok_or(PeerGovernanceServiceError::Rejected)?;
-        self.pages(peer, &request, &manifest_authority, &authority_pages)
+        // Store reads and signatures leave the async worker's other tasks to the pool.
+        crate::run_store_work(|| self.pages(peer, &request, &manifest_authority, &authority_pages))
             .map_err(|_| PeerGovernanceServiceError::Rejected)
     }
 }
@@ -497,8 +498,9 @@ fn paginate(
     let mut start = 0;
     while start < operations.len() {
         let maximum = (start + limit).min(operations.len());
-        let mut selected = None;
-        for end in (start + 1..=maximum).rev() {
+        // A page that fits stays fitting with fewer envelopes: try the largest first, then
+        // binary-search the largest end that fits, signing O(log limit) pages, not O(limit).
+        let sign = |end: usize| -> Result<Option<PeerGovernancePage>, PeerGovernanceError> {
             let complete = end == operations.len();
             let envelopes = operations[start..end].to_vec();
             let page = local_device.sign_peer_governance_page(PeerGovernancePageUnsigned {
@@ -526,12 +528,26 @@ fn paginate(
                 envelopes: BoundedVec::new(envelopes)?,
                 complete,
             })?;
-            if PeerGovernanceBody::from_page(&page).is_ok() {
-                selected = Some((end, page));
-                break;
+            Ok(PeerGovernanceBody::from_page(&page).is_ok().then_some(page))
+        };
+        let (end, page) = match sign(maximum)? {
+            Some(page) => (maximum, page),
+            None => {
+                let (mut fits, mut too_big) = (None, maximum);
+                let mut low = start + 1;
+                while low < too_big {
+                    let middle = low + (too_big - low) / 2;
+                    match sign(middle)? {
+                        Some(page) => {
+                            fits = Some((middle, page));
+                            low = middle + 1;
+                        }
+                        None => too_big = middle,
+                    }
+                }
+                fits.ok_or(PeerGovernanceError::Unavailable)?
             }
-        }
-        let (end, page) = selected.ok_or(PeerGovernanceError::Unavailable)?;
+        };
         pages.push(page);
         start = end;
     }
@@ -542,6 +558,10 @@ fn current_manifest(
     app: &HubApp,
     account_id: AccountId,
 ) -> Result<DeviceManifest, PeerGovernanceError> {
+    // The authority cached at the durable frontier; governance is reloaded only without it.
+    if let Ok(Some(authority)) = app.cached_current_authority(account_id) {
+        return Ok(authority.manifest().clone());
+    }
     let repository = app.store().governance();
     let first = repository.load_page(account_id, None, 512)?;
     let frontier = first.frontier.clone();
@@ -590,13 +610,8 @@ fn require_device(
     manifest: &DeviceManifest,
     device: &DeviceKeyBundle,
 ) -> Result<(), PeerGovernanceError> {
-    let entry = active_device(manifest, device.device_id(), device.generation())?;
-    if entry.signing_public_key != device.signing_key().public_key()
-        || entry.encryption_public_key != device.encryption_key().public_key()
-    {
-        return Err(PeerGovernanceError::Unauthorized);
-    }
-    Ok(())
+    crate::friend_ingress::check_local_device(manifest, device)
+        .map_err(|_| PeerGovernanceError::Unauthorized)
 }
 
 fn active_device(

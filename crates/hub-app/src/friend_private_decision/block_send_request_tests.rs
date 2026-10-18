@@ -119,7 +119,7 @@ async fn a_send_request_racing_local_revocation_never_retries_as_the_revoked_dev
     let before_archive = archive_count(&alice, bob.account_id);
     let account = alice.account_id;
     let device = Arc::clone(&alice.device);
-    crate::friend_packet_authoring::set_before_generic_enqueue_hook(
+    crate::friend_test_hooks::set_before_generic_enqueue_hook(
         &alice.app,
         Box::new(move |app| {
             let root = AccountMnemonic::import(ALICE_WORDS)
@@ -264,11 +264,11 @@ async fn a_send_request_retries_view_invalidation_only_once() {
         .unwrap();
     let before_archive = archive_count(&alice, bob.account_id);
     let account = alice.account_id;
-    crate::friend_packet_authoring::set_before_generic_enqueue_hook(
+    crate::friend_test_hooks::set_before_generic_enqueue_hook(
         &alice.app,
         Box::new(move |app| {
             invalidate_view(app, account);
-            crate::friend_packet_authoring::set_before_generic_enqueue_hook(
+            crate::friend_test_hooks::set_before_generic_enqueue_hook(
                 app,
                 Box::new(move |app| invalidate_view(app, account)),
             );
@@ -332,7 +332,7 @@ async fn a_send_request_racing_view_invalidation_rebuilds_and_commits_once() {
         .unwrap();
     let before_archive = archive_count(&alice, bob.account_id);
     let account = alice.account_id;
-    crate::friend_packet_authoring::set_before_generic_enqueue_hook(
+    crate::friend_test_hooks::set_before_generic_enqueue_hook(
         &alice.app,
         Box::new(move |app| invalidate_view(app, account)),
     );
@@ -517,7 +517,7 @@ async fn a_send_request_racing_a_block_or_unfriend_never_uses_stale_authorizatio
         let account = alice.account_id;
         let after_refusal = Arc::new(std::sync::Mutex::new(None));
         let hook_refusal = Arc::clone(&after_refusal);
-        crate::friend_packet_authoring::set_before_generic_enqueue_hook(
+        crate::friend_test_hooks::set_before_generic_enqueue_hook(
             &alice.app,
             Box::new(move |app| {
                 if block {

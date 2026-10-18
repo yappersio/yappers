@@ -114,11 +114,14 @@ pub(crate) fn recover_pending_for_activation(
                         error: error.to_string(),
                     });
                 }
+                // Startup goes on: the marker stays with the publication runtime, and the
+                // check below reports it as unresolved, which a start recovers from.
                 RelationshipPublicationRecoveryDisposition::Fatal(error) => {
-                    return Err(RelationshipPublicationActivationRecoveryError::Fatal {
-                        packet_id: record.packet_id,
-                        error: error.to_string(),
-                    });
+                    tracing::warn!(
+                        packet_id = ?record.packet_id,
+                        %error,
+                        "relationship publication: activation could not recover or end a marker"
+                    );
                 }
             }
         }
@@ -208,8 +211,58 @@ impl<'app> RelationshipPublicationRecovery<'app> {
             Err(error) if error.is_retryable() => {
                 RelationshipPublicationRecoveryDisposition::Retryable(error)
             }
-            Err(error) => RelationshipPublicationRecoveryDisposition::Fatal(error),
+            // A marker that can never complete would hold its gate, and so every friend
+            // operation and the next start, for good: it ends with a hold as a terminal one
+            // does. Only when even that fails (the local store) does it stay fatal.
+            Err(error) => match self.end_with_hold(local_account, packet_id) {
+                Ok(Some(outcome)) => {
+                    tracing::warn!(
+                        ?packet_id,
+                        %error,
+                        "relationship publication: recovery failed for good; the marker ended                          with a hold"
+                    );
+                    match outcome {
+                        RelationshipPublicationRecoveryOutcome::TerminalHoldInstalled => {
+                            RelationshipPublicationRecoveryDisposition::Terminal(outcome)
+                        }
+                        _ => RelationshipPublicationRecoveryDisposition::Completed(outcome),
+                    }
+                }
+                Ok(None) | Err(_) => RelationshipPublicationRecoveryDisposition::Fatal(error),
+            },
         }
+    }
+
+    /// Ends `packet_id`'s marker, staged or published, with a hold; `None` when it is gone.
+    fn end_with_hold(
+        &self,
+        local_account: AccountId,
+        packet_id: PacketId,
+    ) -> Result<Option<RelationshipPublicationRecoveryOutcome>, RelationshipPublicationError> {
+        let store = self.app.store();
+        let relationships = store.relationships();
+        let (marker, peer) = match publication_state(store, local_account, packet_id)? {
+            Some(RelationshipPublicationState::STAGED) => {
+                let Some(staged) =
+                    relationships.load_staged_publication(local_account, packet_id)?
+                else {
+                    return Ok(None);
+                };
+                let peer = staged.staging.relationship_descriptor.peer_account;
+                (staged.marker, peer)
+            }
+            Some(RelationshipPublicationState::PUBLISHED) => {
+                let Some(published) =
+                    relationships.load_published_publication(local_account, packet_id)?
+                else {
+                    return Ok(None);
+                };
+                let peer = published.document.descriptor.id_body.peer_account;
+                (published.marker, peer)
+            }
+            _ => return Ok(None),
+        };
+        terminate_with_hold(self.app, &marker, peer).map(Some)
     }
 
     pub(crate) fn reconcile_page(
@@ -309,34 +362,19 @@ impl<'app> RelationshipPublicationRecovery<'app> {
             }
             Err(error) => return Err(error),
         };
-        let publication = prepare_relationship_document_publication(
-            candidate.staging.relationship_descriptor.clone(),
-            candidate
-                .document
-                .as_ref()
-                .map(|document| RelationshipDocumentBaseline {
-                    revision: document.revision,
-                    heads: &document.heads,
-                    bytes: &document.bytes,
-                }),
-            candidate.staging.records.as_slice(),
-        )?;
+        let publication = staged_document_publication(&candidate)?;
         #[cfg(test)]
-        run_recovery_hook(candidate.marker.packet_id, RecoveryHookPoint::BeforePublish);
-        let growth_view = crate::account_view_publication::prepare_growth_account_view(
-            store,
-            candidate.marker.local_account,
-            Some(candidate.staging.relationship_descriptor.peer_account),
-        )?;
-        let growth = store.relationships().prepare_growth_admission(
-            &growth_view.evidence,
-            &growth_view.checkpoint,
-            candidate.staging.relationship_descriptor.peer_account,
-        )?;
+        crate::friend_test_hooks::reached(
+            crate::friend_test_hooks::Keyed::RecoveryBeforePublish,
+            crate::friend_test_hooks::packet(candidate.marker.packet_id),
+            self.app,
+        );
+        let growth = staged_growth_admission(store, &candidate)?;
         #[cfg(test)]
-        run_recovery_hook(
-            candidate.marker.packet_id,
-            RecoveryHookPoint::AfterGrowthAdmission,
+        crate::friend_test_hooks::reached(
+            crate::friend_test_hooks::Keyed::RecoveryAfterGrowthAdmission,
+            crate::friend_test_hooks::packet(candidate.marker.packet_id),
+            self.app,
         );
         match self
             .app
@@ -421,28 +459,8 @@ pub(crate) fn publish_staged_relationship(
         );
         return Ok(Some(published));
     };
-    let publication = prepare_relationship_document_publication(
-        candidate.staging.relationship_descriptor.clone(),
-        candidate
-            .document
-            .as_ref()
-            .map(|document| RelationshipDocumentBaseline {
-                revision: document.revision,
-                heads: &document.heads,
-                bytes: &document.bytes,
-            }),
-        candidate.staging.records.as_slice(),
-    )?;
-    let growth_view = crate::account_view_publication::prepare_growth_account_view(
-        store,
-        local_account,
-        Some(candidate.staging.relationship_descriptor.peer_account),
-    )?;
-    let growth = repository.prepare_growth_admission(
-        &growth_view.evidence,
-        &growth_view.checkpoint,
-        candidate.staging.relationship_descriptor.peer_account,
-    )?;
+    let publication = staged_document_publication(&candidate)?;
+    let growth = staged_growth_admission(store, &candidate)?;
     let published = repository
         .publish_staged_relationship_with_growth_admission(
             &candidate,
@@ -463,6 +481,43 @@ pub(crate) fn publish_staged_relationship(
         published.document.descriptor.id_body.peer_account,
     );
     Ok(Some(published))
+}
+
+/// The relationship document publication `candidate`'s staged records make.
+fn staged_document_publication(
+    candidate: &StagedRelationshipPublication,
+) -> Result<hub_viewbase::ValidatedRelationshipDocumentPublication, RelationshipPublicationError> {
+    let baseline = candidate
+        .document
+        .as_ref()
+        .map(|document| RelationshipDocumentBaseline {
+            revision: document.revision,
+            heads: &document.heads,
+            bytes: &document.bytes,
+        });
+    Ok(prepare_relationship_document_publication(
+        candidate.staging.relationship_descriptor.clone(),
+        baseline,
+        candidate.staging.records.as_slice(),
+    )?)
+}
+
+/// The growth admission publishing `candidate` needs, from the account's growth evidence.
+fn staged_growth_admission(
+    store: &Store,
+    candidate: &StagedRelationshipPublication,
+) -> Result<hub_store::PreparedRelationshipGrowthAdmission, RelationshipPublicationError> {
+    let peer = candidate.staging.relationship_descriptor.peer_account;
+    let growth_view = crate::account_view_publication::prepare_growth_account_view(
+        store,
+        candidate.marker.local_account,
+        Some(peer),
+    )?;
+    Ok(store.relationships().prepare_growth_admission(
+        &growth_view.evidence,
+        &growth_view.checkpoint,
+        peer,
+    )?)
 }
 
 /// A normal peer event pays one derived flag lookup. Full trusted evidence is
@@ -672,7 +727,7 @@ fn finalize_account_view(
         .load_published_publication(local_account, packet_id)?
         .ok_or(RelationshipPublicationError::PublicationChanged)?;
     #[cfg(test)]
-    if force_unrelated_account_view_failure() {
+    if crate::friend_test_hooks::here(crate::friend_test_hooks::Here::UnrelatedAccountViewFailure) {
         return Err(AccountViewPublicationError::EvidenceMismatch.into());
     }
     let prepared = prepare_account_view_publication(store, local_account, packet_id)?;
@@ -685,21 +740,6 @@ fn finalize_account_view(
         projection: prepared.checkpoint,
         peer: published.document.descriptor.id_body.peer_account,
     })
-}
-
-#[cfg(test)]
-thread_local! {
-    static FORCE_UNRELATED_ACCOUNT_VIEW_FAILURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-#[cfg(test)]
-fn force_unrelated_account_view_failure() -> bool {
-    FORCE_UNRELATED_ACCOUNT_VIEW_FAILURE.get()
-}
-
-#[cfg(test)]
-fn set_force_unrelated_account_view_failure(value: bool) {
-    FORCE_UNRELATED_ACCOUNT_VIEW_FAILURE.set(value);
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -999,66 +1039,6 @@ fn transient_io_error(error: &std::io::Error) -> bool {
             | std::io::ErrorKind::WouldBlock
             | std::io::ErrorKind::TimedOut
     )
-}
-
-#[cfg(test)]
-type RecoveryBeforePublishHook = Box<dyn FnOnce() + Send + 'static>;
-
-/// Where in staged recovery a test hook runs once.
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RecoveryHookPoint {
-    /// Before the growth view is prepared.
-    BeforePublish,
-    /// After the growth admission is prepared, before the publication write consumes it.
-    AfterGrowthAdmission,
-}
-
-/// One entry per armed (packet, point): tests run in parallel, each with its own packets, so an
-/// arming never replaces another test's hook.
-#[cfg(test)]
-static RECOVERY_BEFORE_PUBLISH_HOOK: std::sync::OnceLock<
-    std::sync::Mutex<Vec<(PacketId, RecoveryHookPoint, RecoveryBeforePublishHook)>>,
-> = std::sync::OnceLock::new();
-
-#[cfg(test)]
-fn set_recovery_before_publish_hook(packet_id: PacketId, hook: RecoveryBeforePublishHook) {
-    set_recovery_hook(packet_id, RecoveryHookPoint::BeforePublish, hook);
-}
-
-#[cfg(test)]
-fn set_recovery_hook(
-    packet_id: PacketId,
-    point: RecoveryHookPoint,
-    hook: RecoveryBeforePublishHook,
-) {
-    let mut hooks = RECOVERY_BEFORE_PUBLISH_HOOK
-        .get_or_init(|| std::sync::Mutex::new(Vec::new()))
-        .lock()
-        .expect("recovery test hook lock");
-    hooks.retain(|(target_packet_id, target_point, _)| {
-        *target_packet_id != packet_id || *target_point != point
-    });
-    hooks.push((packet_id, point, hook));
-}
-
-#[cfg(test)]
-fn run_recovery_hook(packet_id: PacketId, point: RecoveryHookPoint) {
-    let hook = {
-        let mut hooks = RECOVERY_BEFORE_PUBLISH_HOOK
-            .get_or_init(|| std::sync::Mutex::new(Vec::new()))
-            .lock()
-            .expect("recovery test hook lock");
-        hooks
-            .iter()
-            .position(|(target_packet_id, target_point, _)| {
-                *target_packet_id == packet_id && *target_point == point
-            })
-            .map(|index| hooks.swap_remove(index).2)
-    };
-    if let Some(hook) = hook {
-        hook();
-    }
 }
 
 #[cfg(test)]

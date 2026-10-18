@@ -277,12 +277,23 @@ impl HubApp {
         lock(&self.friend_request_policy.published).current()
     }
 
-    /// The work to ask of strangers while `account`'s pending window is as it is now; none
-    /// when its view cannot be read.
-    pub(crate) fn friend_request_work_target(&self, account: AccountId) -> u8 {
-        self.action_projection(account).map_or(0, |(view, _)| {
-            target_work_bits(view.pending_inbound_slots())
-        })
+    /// The work to ask of strangers while `account`'s pending window is as it is now; `None`
+    /// when its view cannot be read, which never lowers the level.
+    pub(crate) fn friend_request_work_target(&self, account: AccountId) -> Option<u8> {
+        match self.friend_view(account, crate::SettleWait::Wait) {
+            Ok((view, _)) => Some(target_work_bits(view.pending_inbound_slots())),
+            Err(error) => {
+                tracing::debug!(%error, "friend request work: the view is unreadable");
+                None
+            }
+        }
+    }
+
+    /// The work the friend codes publish for `account`: its target, or the level last
+    /// published while the view cannot be read.
+    pub(crate) fn friend_request_work_to_publish(&self, account: AccountId) -> u8 {
+        self.friend_request_work_target(account)
+            .unwrap_or_else(|| self.published_friend_request_work_bits())
     }
 
     /// Takes one work verification for `sender` at `now_ms`; whether one was left.

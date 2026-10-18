@@ -268,7 +268,8 @@ fn ended_pair_retires_only_after_owned_control_finishes_and_new_public_head_reac
             .evict_oldest_pending(
                 &oldest.local.device(0),
                 AccountId::from_bytes([0xF3; 32]),
-                2_700
+                2_700,
+                crate::SettleWait::Wait,
             )
             .unwrap()
     );

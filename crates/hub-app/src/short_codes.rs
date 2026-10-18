@@ -499,7 +499,7 @@ impl<'app> ShortCodes<'app> {
         change(&mut friend, &publisher)?;
         let work_bits = self
             .app
-            .friend_request_work_target(invite.card().unsigned.account_id);
+            .friend_request_work_to_publish(invite.card().unsigned.account_id);
         let published = self
             .publish_friend_form(
                 registry,
@@ -540,8 +540,9 @@ impl<'app> ShortCodes<'app> {
                 _ => return Ok(false),
             }
         };
-        let work_bits = friend_account(&friend)
-            .map_or(0, |account| self.app.friend_request_work_target(account));
+        let work_bits = friend_account(&friend).map_or(0, |account| {
+            self.app.friend_request_work_to_publish(account)
+        });
         let published = self
             .publish_friend_form(
                 registry,
@@ -868,8 +869,10 @@ impl<'app> ShortCodes<'app> {
             return Ok(false);
         };
         drop(book);
-        Ok(self.app.friend_request_work_target(account)
-            != self.app.published_friend_request_work_bits())
+        Ok(self
+            .app
+            .friend_request_work_target(account)
+            .is_some_and(|target| target != self.app.published_friend_request_work_bits()))
     }
 
     fn has_friend_codes(&self) -> Result<bool, ShortCodeUseError> {
@@ -1067,8 +1070,9 @@ impl<'app> ShortCodes<'app> {
             (publisher, friend, space)
         };
         if let Some(friend) = &friend {
-            let work_bits = friend_account(friend)
-                .map_or(0, |account| self.app.friend_request_work_target(account));
+            let work_bits = friend_account(friend).map_or(0, |account| {
+                self.app.friend_request_work_to_publish(account)
+            });
             let mut failed = false;
             // The short code first: it is the one Home shows.
             for form in FriendCodeForm::BOTH {

@@ -212,22 +212,21 @@ pub(crate) async fn send_friend_accept_on_endpoint(
     })
 }
 
-fn pending_peer_account(
+pub(crate) fn pending_peer_account(
     app: &HubApp,
     local_account: hub_core::ids::AccountId,
     request_id: FriendRequestId,
 ) -> Result<hub_core::ids::AccountId, FriendControlOutboundError> {
-    let checkpoint = app
-        .store()
-        .account_views()
-        .load_current_checkpoint(local_account)?
-        .ok_or(FriendControlOutboundError::PendingRequestUnavailable)?;
-    let mut matches = checkpoint
+    let (view, _) = app
+        .friend_view(local_account, crate::SettleWait::Wait)
+        .map_err(AcceptFriendRequestError::from)?;
+    let mut matches = view
+        .checkpoint()
         .snapshot
         .id_body
         .contacts
-        .into_inner()
-        .into_iter()
+        .as_slice()
+        .iter()
         .filter(|contact| {
             contact.state == hub_core::wire::ContactState::PENDING
                 && contact.request_id == Some(request_id)

@@ -82,6 +82,8 @@ mod friend_request_outbound;
 mod friend_request_policy;
 mod friend_request_preview;
 mod friend_resync;
+#[cfg(test)]
+mod friend_test_hooks;
 mod friends;
 mod hub_card_bootstrap_import;
 mod inbox_processing_runtime;
@@ -459,6 +461,7 @@ pub use relationship_publication_runtime::{
     RelationshipPublicationRuntimeReport, RelationshipPublicationRuntimeSnapshot,
     RelationshipPublicationRuntimeTrigger,
 };
+pub(crate) use relationship_publication_settlement::SettleWait;
 pub use retrieve::{ContactRetrieveError, ContactRetrieveReport, ContactRetrieveUseCases};
 pub use route_publication_runtime::{
     MAX_ROUTE_PUBLICATION_ATTEMPTS, ROUTE_PUBLICATION_DEBOUNCE,

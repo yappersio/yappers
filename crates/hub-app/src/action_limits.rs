@@ -448,8 +448,7 @@ impl HubApp {
         peer: AccountId,
     ) -> Result<ActionReservation, crate::AcceptFriendRequestError> {
         for _ in 0..3 {
-            let (view, receipt) =
-                self.behind_relationship_publications(account, || self.action_projection(account))?;
+            let (view, receipt) = self.friend_view(account, crate::SettleWait::Wait)?;
             let mut state = self
                 .action_slots
                 .state
