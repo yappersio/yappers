@@ -1,4 +1,4 @@
-import { Copy, Pencil, Pin, PinOff, Reply, SmilePlus, Trash2 } from "lucide-react";
+import { Copy, Info, Pencil, Pin, PinOff, Reply, SmilePlus, Trash2 } from "lucide-react";
 import { EmojiGlyph } from "../../shared/ui/EmojiGlyph";
 import { useCallback, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 
@@ -36,6 +36,7 @@ import {
   scopedMessageMutable,
   type ScopedAuthorNaming,
 } from "./scopedTimelineAdapter";
+import { MessageInfoDialog } from "../messages/MessageInfoDialog";
 
 export interface ScopedMessageRowProps {
   spaceId: string;
@@ -124,6 +125,8 @@ export function ScopedMessageRow({
   const pinnable = canPin && live;
   // A picker the toolbar or the bar opened keeps the toolbar shown; the row, for the menu's Add reaction.
   const [pickerOpen, setPickerOpen] = useState(false);
+  // #37: when it was sent, and when this device received it.
+  const [infoOpen, setInfoOpen] = useState(false);
   const rowRef = useRef<HTMLElement | null>(null);
   const { messageId } = message;
   // The text as the row draws it (markup, links, mentions) and the cards under it, and the line a
@@ -347,6 +350,9 @@ export function ScopedMessageRow({
   if (copyable) {
     menuItems.push({ id: "copy", label: text.copyText, icon: <Copy aria-hidden="true" />, onSelect: copyText });
   }
+  if (pending === undefined) {
+    menuItems.push({ id: "info", label: messages.messages.messageInfo, icon: <Info aria-hidden="true" />, onSelect: () => setInfoOpen(true) });
+  }
   if (pinnable) {
     menuItems.push({
       id: "pin",
@@ -498,6 +504,8 @@ export function ScopedMessageRow({
           onClose={() => setMenu(null)}
         />
       )}
+      {infoOpen && <MessageInfoDialog open onClose={() => setInfoOpen(false)} sentAtMs={message.createdAtMs}
+        receivedAtMs={own ? null : (message.receivedAtMs ?? null)} />}
     </>
   );
 }

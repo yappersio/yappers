@@ -1,0 +1,84 @@
+// #37: the clock notice on every route. The backend reports this device's clock offset against our
+// servers (`getMessageClockNotice`, read at start and on every `messageClock` invalidation); from
+// 10 s on, at most once a day, a warning toast says how far off it is, that messages use the
+// server's time meanwhile, and offers "How to fix": a small help dialog with this platform's steps
+// to turn on automatic date and time.
+
+import { useEffect, useState } from "react";
+
+import { getMessageClockNotice } from "../../bridge/backend";
+import { listenForInvalidations } from "../../bridge/stateEvents";
+import { useI18n } from "../../i18n/I18nProvider";
+import { HubDialog } from "../../shared/ui/overlay/HubDialog";
+import { toast } from "../../shared/ui/overlay/toast";
+
+import { clockAmountParts, clockNoticeDue, clockPlatform } from "./messageClockModel";
+
+const LAST_SHOWN_KEY = "hub.messageClock.noticeShownMs.v1";
+
+function readLastShown(): number | null {
+  try {
+    const value = Number(window.localStorage.getItem(LAST_SHOWN_KEY));
+    return Number.isFinite(value) && value > 0 ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLastShown(atMs: number): void {
+  try {
+    window.localStorage.setItem(LAST_SHOWN_KEY, String(atMs));
+  } catch {
+    // Not kept: the notice may show once more after a restart.
+  }
+}
+
+export function MessageClockNotice({ accountId }: { accountId: string }) {
+  const { messages } = useI18n();
+  const text = messages.messages;
+  const [helpOpen, setHelpOpen] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    const read = async () => {
+      let offset: number | null;
+      try {
+        offset = await getMessageClockNotice();
+      } catch {
+        return;
+      }
+      const now = Date.now();
+      if (!alive || !clockNoticeDue(offset, readLastShown(), now) || offset === null) return;
+      writeLastShown(now);
+      const parts = clockAmountParts(offset);
+      toast.show({
+        tone: "warning",
+        title: text.clockOff(text.clockAmount(parts.unit, parts.value), offset > 0),
+        description: text.clockOffDetail,
+        dedupeKey: "message-clock",
+        action: { label: text.clockHowToFix, onAction: () => setHelpOpen(true) },
+      });
+    };
+    void read();
+    let unlisten: (() => void) | null = null;
+    void listenForInvalidations((event) => {
+      if (event.accountId !== null && event.accountId !== accountId) return;
+      if (event.full || event.scopes.some((scope) => scope.kind === "messageClock")) void read();
+    }).then((stop) => { if (alive) unlisten = stop; else stop(); }, () => undefined);
+    return () => { alive = false; unlisten?.(); };
+  }, [accountId, text]);
+
+  if (!helpOpen) return null;
+  const platform = clockPlatform(globalThis.navigator?.userAgent ?? "");
+  return (
+    <HubDialog open onClose={() => setHelpOpen(false)} size="sm" title={text.clockFixTitle} closeLabel={messages.common.close}>
+      <p data-scope="clock-help" data-part="lead" className="hub-has-scope hub-scope-clock-help hub-has-part hub-part-lead">{text.clockFixLead}</p>
+      <p data-scope="clock-help" data-part="steps" data-selectable="" className="hub-has-scope hub-scope-clock-help hub-has-part hub-part-steps">
+        {text.clockFixSteps[platform]}
+      </p>
+      <p data-type="caption" data-scope="clock-help" data-part="note" className="hub-has-scope hub-scope-clock-help hub-has-part hub-part-note">
+        {text.clockOffDetail}
+      </p>
+    </HubDialog>
+  );
+}
