@@ -5,6 +5,8 @@ mod account_backup_commands;
 #[cfg(target_os = "android")]
 mod android_audio;
 #[cfg(target_os = "android")]
+mod android_background;
+#[cfg(target_os = "android")]
 mod android_logs;
 #[cfg(target_os = "android")]
 mod android_vault;
@@ -21,6 +23,7 @@ mod attachment_thumbnail_commands;
     target_os = "ios"
 ))]
 pub mod audio;
+mod background_notify;
 mod commands;
 mod composer_attachment_commands;
 mod content_signals;
@@ -199,7 +202,8 @@ pub fn run() {
     #[cfg(target_os = "android")]
     let builder = builder
         .plugin(android_vault::init())
-        .plugin(android_audio::init());
+        .plugin(android_audio::init())
+        .plugin(android_background::init());
     // Only iOS has a startup notice; it is known once setup prepared the data folder.
     #[cfg(not(target_os = "ios"))]
     let builder = builder.manage(startup_notice_commands::StartupStoreNoticeState::new(None));
@@ -289,6 +293,7 @@ pub fn run() {
             windows_startup::get_start_with_windows,
             windows_startup::set_start_with_windows,
             mobile_audio_commands::mobile_audio_state,
+            background_notify::set_background_notify_policy,
             mobile_audio_commands::mobile_audio_set_speaker,
             startup_notice_commands::get_startup_store_notice,
             startup_notice_commands::acknowledge_startup_store_notice,
@@ -727,6 +732,8 @@ fn start_services(app: &AppHandle) {
     invalidation::spawn(app.clone());
     scoped_voice_commands::spawn_events(app.clone());
     dm_call_commands::spawn_events(app.clone());
+    #[cfg(target_os = "android")]
+    background_notify::spawn(app.clone());
     relay_commands::spawn_events(app.clone());
     typing_events::spawn_events(app.clone());
     screen_share_commands::spawn_events(app.clone());

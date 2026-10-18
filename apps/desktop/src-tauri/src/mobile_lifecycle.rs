@@ -11,6 +11,17 @@ pub fn install(_app: &mut App) -> tauri::Result<()> {
 }
 
 pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
+    // While the window is away the webview is paused and Rust tells of news (#3).
+    #[cfg(target_os = "android")]
+    if let RunEvent::WindowEvent { event, .. } = &event {
+        match event {
+            tauri::WindowEvent::Suspended => crate::background_notify::set_background(Some(
+                hub_core::time::unix_now_ms_saturating().max(1),
+            )),
+            tauri::WindowEvent::Resumed => crate::background_notify::set_background(None),
+            _ => {}
+        }
+    }
     if matches!(event, RunEvent::Exit) {
         let Some(state) = app.try_state::<DesktopState>() else {
             return;
