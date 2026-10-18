@@ -1,5 +1,5 @@
 //! #52: a picker's member search in a Space at the member cap
-//! (`MAX_SPACE_MEMBERS`, 3,000 today; the 5k target is the same read) stays
+//! (`MAX_SPACE_MEMBERS`, 5,000) stays
 //! a bounded read per keystroke: each page answers within a few
 //! milliseconds and holds at most a page of members, whatever the Space's
 //! size. The report goes to `target/scale-lab/member-search.md`.

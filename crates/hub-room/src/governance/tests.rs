@@ -5588,7 +5588,7 @@ fn a_stored_digest_carries_its_member_count() {
         counted.matches(&action),
         "member metadata is not a wire commitment"
     );
-    assert_eq!(hub_core::limits::MAX_SPACE_MEMBERS, 3_000);
+    assert_eq!(hub_core::limits::MAX_SPACE_MEMBERS, 5_000);
 }
 
 #[test]
@@ -6136,8 +6136,8 @@ fn a_join_concurrent_with_a_leave_still_counts_the_leaver() {
 }
 
 #[test]
-#[ignore = "opt-in real member-cap boundary: builds and signs 3,000 independent joins"]
-fn the_3001st_join_has_no_effect_at_the_real_cap() {
+#[ignore = "opt-in real member-cap boundary: builds and signs 5,000 independent joins"]
+fn the_5001st_join_has_no_effect_at_the_real_cap() {
     let cap = hub_core::limits::MAX_SPACE_MEMBERS;
     let mut cast = cast();
     for index in 0..cap - 2 {
