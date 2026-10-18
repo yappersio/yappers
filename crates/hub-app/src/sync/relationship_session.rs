@@ -16,12 +16,19 @@ use hub_store::{
 use super::{
     AuthorizedPeerContext, DocumentOwnerError, DocumentSyncSessionError,
     RelationshipDocumentRegistry, RelationshipDocumentRegistryError,
-    session::{decode_message_exact, encode_state_checked, load_peer_state},
+    session::{OwnedDocumentContext, decode_message_exact, encode_state_checked, load_peer_state},
 };
 use crate::{HubApp, RelationshipCloseIntent, RelationshipDeliveryKey, SyncAuthorityStateError};
 
+/// Code review app-sync-dm #9: the session's state owns its app parts, so each turn runs in
+/// the document CPU lane as account documents do, never on an async worker.
 pub struct RelationshipSyncSession<'app> {
-    app: &'app HubApp,
+    core: Option<RelationshipSyncCore>,
+    lifetime: std::marker::PhantomData<&'app HubApp>,
+}
+
+struct RelationshipSyncCore {
+    app: OwnedDocumentContext,
     context: AuthorizedPeerContext,
     descriptor: RelationshipDocumentDescriptor,
     owner: Arc<Mutex<()>>,
@@ -68,8 +75,8 @@ impl<'app> RelationshipSyncSession<'app> {
             let (_, stored_state) = registry.load_for_peer(descriptor.clone(), peer_key)?;
             load_peer_state(stored_state).map_err(RelationshipSyncSessionError::from)?
         };
-        Ok(Self {
-            app,
+        let core = RelationshipSyncCore {
+            app: OwnedDocumentContext::from_app(app),
             context,
             descriptor,
             owner,
@@ -82,10 +89,81 @@ impl<'app> RelationshipSyncSession<'app> {
             processed_changes: 0,
             terminal: false,
             close_intent: None,
+        };
+        Ok(Self {
+            core: Some(core),
+            lifetime: std::marker::PhantomData,
         })
     }
 
+    fn core_mut(&mut self) -> Result<&mut RelationshipSyncCore, RelationshipSyncSessionError> {
+        self.core
+            .as_mut()
+            .ok_or(RelationshipSyncSessionError::SessionTerminated)
+    }
+
     pub fn next_message(
+        &mut self,
+    ) -> Result<Option<AutomergeSyncMessage>, RelationshipSyncSessionError> {
+        self.core_mut()?.next_message()
+    }
+
+    pub fn receive_message(
+        &mut self,
+        incoming: &AutomergeSyncMessage,
+    ) -> Result<u32, RelationshipSyncSessionError> {
+        self.core_mut()?.receive_message(incoming)
+    }
+
+    pub(crate) async fn next_message_on_cpu(
+        &mut self,
+    ) -> Result<Option<AutomergeSyncMessage>, RelationshipSyncSessionError> {
+        self.run_on_cpu(RelationshipSyncCore::next_message).await
+    }
+
+    pub(crate) async fn receive_message_on_cpu(
+        &mut self,
+        incoming: AutomergeSyncMessage,
+    ) -> Result<u32, RelationshipSyncSessionError> {
+        self.run_on_cpu(move |core| core.receive_message(&incoming))
+            .await
+    }
+
+    /// Runs one turn in the document CPU lane. A turn the caller abandons keeps the session
+    /// terminated: its state stays with the job that may still commit.
+    async fn run_on_cpu<R: Send + 'static>(
+        &mut self,
+        work: impl FnOnce(&mut RelationshipSyncCore) -> Result<R, RelationshipSyncSessionError>
+        + Send
+        + 'static,
+    ) -> Result<R, RelationshipSyncSessionError> {
+        let core = self.core_mut()?;
+        core.ensure_active()?;
+        let deadline =
+            core.started_at + std::time::Duration::from_millis(core.budget.max_session_duration_ms);
+        let lane = core.app.cpu_lane();
+        let admission = lane
+            .admit(deadline)
+            .await
+            .map_err(|_| DocumentSyncSessionError::CpuUnavailable)?;
+        let mut core = self
+            .core
+            .take()
+            .ok_or(RelationshipSyncSessionError::SessionTerminated)?;
+        let (core, result) = admission
+            .run_until(deadline, move || {
+                let result = work(&mut core);
+                (core, result)
+            })
+            .await
+            .map_err(|_| DocumentSyncSessionError::CpuUnavailable)?;
+        self.core = Some(core);
+        result
+    }
+}
+
+impl RelationshipSyncCore {
+    fn next_message(
         &mut self,
     ) -> Result<Option<AutomergeSyncMessage>, RelationshipSyncSessionError> {
         self.ensure_active()?;
@@ -95,7 +173,9 @@ impl<'app> RelationshipSyncSession<'app> {
             .lock()
             .map_err(|_| RelationshipSyncSessionError::DocumentOwnerUnavailable)?;
         self.app.revalidate_sync_peer(&self.context)?;
-        let registry = RelationshipDocumentRegistry::new(self.app.store());
+        // Its own handle: the registry borrows the store while the session charges its budget.
+        let app = self.app.clone();
+        let registry = RelationshipDocumentRegistry::new(app.store());
         let (mut persisted, stored_state) =
             registry.load_for_peer(self.descriptor.clone(), self.peer_key)?;
         self.ensure_peer_revision(stored_state.as_ref())?;
@@ -123,7 +203,7 @@ impl<'app> RelationshipSyncSession<'app> {
         }))
     }
 
-    pub fn receive_message(
+    fn receive_message(
         &mut self,
         incoming: &AutomergeSyncMessage,
     ) -> Result<u32, RelationshipSyncSessionError> {
@@ -141,7 +221,9 @@ impl<'app> RelationshipSyncSession<'app> {
             .lock()
             .map_err(|_| RelationshipSyncSessionError::DocumentOwnerUnavailable)?;
         self.app.revalidate_sync_peer(&self.context)?;
-        let registry = RelationshipDocumentRegistry::new(self.app.store());
+        // Its own handle: the registry borrows the store while the session charges its budget.
+        let app = self.app.clone();
+        let registry = RelationshipDocumentRegistry::new(app.store());
         let (mut persisted, stored_state) =
             registry.load_for_peer(self.descriptor.clone(), self.peer_key)?;
         self.ensure_peer_revision(stored_state.as_ref())?;
@@ -170,7 +252,7 @@ impl<'app> RelationshipSyncSession<'app> {
         let close_intent =
             (received.processed_changes != 0 && self.close_intent.is_none()).then(|| {
                 begin_relationship_close(
-                    self.app,
+                    &self.app,
                     self.descriptor.account_id(),
                     self.descriptor.id_body.peer_account,
                 )
@@ -278,7 +360,7 @@ impl<'app> RelationshipSyncSession<'app> {
 }
 
 fn begin_relationship_close(
-    app: &HubApp,
+    app: &OwnedDocumentContext,
     account_id: hub_core::ids::AccountId,
     peer_account: hub_core::ids::AccountId,
 ) -> RelationshipCloseIntent {

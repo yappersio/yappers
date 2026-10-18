@@ -27,7 +27,7 @@ use super::{
 use crate::{HubApp, RelationshipAccountCloseIntent, SyncAuthorityStateError};
 
 #[derive(Clone)]
-struct OwnedDocumentContext {
+pub(super) struct OwnedDocumentContext {
     store: Arc<hub_store::Store>,
     document_cache: Arc<super::VerifiedDocumentCache>,
     document_owners: Arc<super::DocumentOwners>,
@@ -38,7 +38,7 @@ struct OwnedDocumentContext {
     cpu_lane: Arc<super::cpu_lane::DocumentCpuLane>,
 }
 impl OwnedDocumentContext {
-    fn from_app(app: &HubApp) -> Self {
+    pub(super) fn from_app(app: &HubApp) -> Self {
         Self {
             store: app.shared_store(),
             document_cache: Arc::clone(&app.document_cache),
@@ -48,22 +48,25 @@ impl OwnedDocumentContext {
             cpu_lane: Arc::clone(&app.document_cpu_lane),
         }
     }
-    fn store(&self) -> &hub_store::Store {
+    pub(super) fn store(&self) -> &hub_store::Store {
         &self.store
     }
-    fn revalidate_sync_peer(
+    pub(super) fn cpu_lane(&self) -> Arc<super::cpu_lane::DocumentCpuLane> {
+        Arc::clone(&self.cpu_lane)
+    }
+    pub(super) fn revalidate_sync_peer(
         &self,
         context: &AuthorizedPeerContext,
     ) -> Result<(), SyncAuthorityStateError> {
         self.validated_sync_frontier(context).map(drop)
     }
-    fn validated_sync_frontier(
+    pub(super) fn validated_sync_frontier(
         &self,
         context: &AuthorizedPeerContext,
     ) -> Result<hub_store::PeerCommitAuthority, SyncAuthorityStateError> {
         crate::validated_sync_frontier_shared(&self.store, &self.authority, context)
     }
-    fn relationship_delivery(&self) -> &crate::RelationshipDeliveryCoordinator {
+    pub(super) fn relationship_delivery(&self) -> &crate::RelationshipDeliveryCoordinator {
         &self.delivery
     }
 }

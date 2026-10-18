@@ -188,3 +188,63 @@ async fn relationship_receive_change_fences_only_exact_peer_and_real_retry() {
     );
     stalled.shutdown().await;
 }
+
+#[tokio::test]
+async fn relationship_turns_run_in_the_document_cpu_lane() {
+    let fixture = Arc::new(AcceptedFixture::new());
+    let (_replica_directory, replica) = fixture.install_second_device_accepted_app();
+    let replica_device = fixture.local.device(1);
+    let descriptor = RelationshipDocumentDescriptor::new(RelationshipDocumentIdBody {
+        version: WireVersion::new(),
+        owner_account: fixture.local.account_id(),
+        peer_account: fixture.peer.account_id(),
+        generation: 1,
+    })
+    .unwrap();
+    let remote_open = replica
+        .build_relationship_sync_open(&descriptor, &replica_device, SyncBudget::profile_maximum())
+        .unwrap();
+    let context = fixture
+        .app
+        .authorize_sync_peer(
+            fixture.local.account_id(),
+            replica_device.device_id(),
+            replica_device.generation(),
+            fixture.local.endpoint_id(1),
+        )
+        .unwrap();
+    let mut session = fixture
+        .app
+        .open_relationship_sync_session(
+            context,
+            &remote_open,
+            descriptor,
+            SyncBudget::profile_maximum(),
+        )
+        .unwrap();
+    let lane = &fixture.app.document_cpu_lane;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let running = [
+        lane.admit(deadline).await.unwrap(),
+        lane.admit(deadline).await.unwrap(),
+    ];
+    let waiting = (0..4)
+        .map(|_| {
+            let lane = Arc::clone(lane);
+            tokio::spawn(async move { lane.admit(deadline).await.map(drop).is_ok() })
+        })
+        .collect::<Vec<_>>();
+    while lane.available_queued_for_test() != 0 {
+        tokio::task::yield_now().await;
+    }
+    assert!(matches!(
+        session.next_message_on_cpu().await,
+        Err(super::RelationshipSyncSessionError::Codec(error))
+            if matches!(*error, crate::sync::DocumentSyncSessionError::CpuUnavailable)
+    ));
+    drop(running);
+    for waiting in waiting {
+        assert!(waiting.await.unwrap());
+    }
+    assert!(session.next_message_on_cpu().await.unwrap().is_some());
+}

@@ -170,16 +170,27 @@ impl DeviceSyncHandler {
                 }
             };
             let rebuild = rebuild_view.then_some((self.app.as_ref(), account_id));
-            let result =
-                run_responder_turns(&mut stream, &mut session, limits, rebuild, report).await;
+            // Code review app-sync-dm #5: the view this session rebuilt, which finalize reuses.
+            let mut rebuilt = None;
+            let result = run_responder_turns(
+                &mut stream,
+                &mut session,
+                limits,
+                rebuild,
+                &mut rebuilt,
+                report,
+            )
+            .await;
             if result.is_err()
                 && rebuild_view
+                && rebuilt.is_none()
                 && account_view_rebuild_needed(self.app.as_ref(), account_id, report)
                     .unwrap_or(true)
             {
-                let _ = self.app.rebuild_account_view(account_id);
+                rebuilt = self.app.rebuild_account_view(account_id).ok();
             }
-            let finalization = invalidation.finalize(self.app.as_ref(), account_id, report);
+            let finalization =
+                invalidation.finalize(self.app.as_ref(), account_id, rebuilt, report);
             if result.is_ok() {
                 finalization?;
             }
@@ -435,7 +446,8 @@ impl DeviceSyncClient {
             &result,
             report.total_bytes(),
         );
-        let finalization = (!managed).then(|| invalidation.finalize(app, account_id, &mut report));
+        let finalization =
+            (!managed).then(|| invalidation.finalize(app, account_id, None, &mut report));
         if result.is_ok()
             && let Some(finalization) = finalization
         {
@@ -549,7 +561,8 @@ impl DeviceSyncClient {
             &result,
             report.total_bytes(),
         );
-        let finalization = (!managed).then(|| invalidation.finalize(app, account_id, &mut report));
+        let finalization =
+            (!managed).then(|| invalidation.finalize(app, account_id, None, &mut report));
         if result.is_ok()
             && let Some(finalization) = finalization
         {
@@ -685,6 +698,7 @@ async fn run_responder_turns(
     session: &mut ActiveSyncSession<'_>,
     limits: ProtocolLimits,
     rebuild: Option<(&HubApp, hub_core::ids::AccountId)>,
+    rebuilt: &mut Option<hub_core::account_view::AccountViewCheckpoint>,
     report: &mut DeviceSyncReport,
 ) -> Result<(), DeviceSyncNetworkError> {
     loop {
@@ -695,7 +709,7 @@ async fn run_responder_turns(
                 && remote_close
                 && account_view_rebuild_needed(app, account_id, report)?;
             if should_rebuild_on_final_responder_close(local_close, remote_close, rebuild_needed) {
-                app.rebuild_account_view(account_id)?;
+                *rebuilt = Some(app.rebuild_account_view(account_id)?);
             }
         }
         write_record(stream, &record, limits, report).await?;
@@ -1279,17 +1293,23 @@ impl SyncInvalidationBaseline {
         })
     }
 
+    /// `rebuilt` is the view this session already rebuilt, if any; only without one is it
+    /// rebuilt here.
     fn finalize(
         self,
         app: &HubApp,
         account_id: AccountId,
+        rebuilt: Option<hub_core::account_view::AccountViewCheckpoint>,
         report: &mut DeviceSyncReport,
     ) -> Result<(), DeviceSyncNetworkError> {
         if report.applied_changes == 0 {
             return Ok(());
         }
         report.applied_document = Some(self.applied_document);
-        let rebuilt = app.rebuild_account_view(account_id)?;
+        let rebuilt = match rebuilt {
+            Some(rebuilt) => rebuilt,
+            None => app.rebuild_account_view(account_id)?,
+        };
         // ADR 0055 plan slice S37f: a changed Space directory changes the
         // Space list too -- a Space a sibling joined, left or is fetching.
         // Its left records count, which the checkpoint does not show: a
@@ -1402,7 +1422,7 @@ impl ActiveSyncSession<'_> {
     ) -> Result<Option<hub_core::device_sync::AutomergeSyncMessage>, DeviceSyncNetworkError> {
         match self {
             Self::Account(session) => Ok(session.next_message_on_cpu().await?),
-            Self::Relationship(session) => Ok(session.next_message()?),
+            Self::Relationship(session) => Ok(session.next_message_on_cpu().await?),
         }
     }
 
@@ -1415,7 +1435,7 @@ impl ActiveSyncSession<'_> {
                 .receive_message_on_cpu(incoming)
                 .await?
                 .applied_changes),
-            Self::Relationship(session) => Ok(session.receive_message(&incoming)?),
+            Self::Relationship(session) => Ok(session.receive_message_on_cpu(incoming).await?),
         }
     }
 }
@@ -1765,6 +1785,40 @@ impl From<crate::RebuildAccountViewError> for DeviceSyncNetworkError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finalize_reuses_the_view_the_session_rebuilt() {
+        let fixture = crate::friend_private_decision::lifecycle_tests::AcceptedFixture::new();
+        let app = fixture.app.as_ref();
+        let account = fixture.local.account_id();
+        let rebuilt = app.rebuild_account_view(account).unwrap();
+        let rebuilds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = Arc::clone(&rebuilds);
+        crate::account_view_publication::set_rebuilt_view_pre_publish_hook_for_app(
+            app,
+            Box::new(move |_| {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }),
+        );
+        let baseline = || SyncInvalidationBaseline {
+            applied_document: DeviceSyncAppliedDocument::OtherAccount,
+            relationship_peer: None,
+            checkpoint: Some(rebuilt.clone()),
+            directory: None,
+        };
+        let mut report = DeviceSyncReport {
+            applied_changes: 1,
+            ..DeviceSyncReport::default()
+        };
+        baseline()
+            .finalize(app, account, Some(rebuilt.clone()), &mut report)
+            .unwrap();
+        assert_eq!(rebuilds.load(std::sync::atomic::Ordering::SeqCst), 0);
+        baseline()
+            .finalize(app, account, None, &mut report)
+            .unwrap();
+        assert_eq!(rebuilds.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
 
     #[test]
     fn responder_rebuild_waits_for_final_dirty_close() {
