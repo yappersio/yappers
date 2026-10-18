@@ -635,19 +635,12 @@ fn validate_routes(
     Ok(())
 }
 
-/// An `https` relay URL in canonical form, or an `http` one on a loopback host: a local
-/// relay as `hub_net::CustomRelays` takes it (a developer's `iroh-relay --dev`, the swarm's
-/// own relays). Relay traffic is end-to-end encrypted either way.
+/// An `https` relay URL in canonical form. Test builds (`cfg(test)`, the `swarm-hooks`
+/// feature) also take an `http` one on a loopback host, the swarm's own local relays;
+/// production pairing codes stay `https` only.
 fn canonical_relay_url(value: &str) -> bool {
     Url::parse(value).is_ok_and(|parsed| {
-        let loopback = match parsed.host() {
-            Some(url::Host::Domain(name)) => name == "localhost",
-            Some(url::Host::Ipv4(address)) => address.is_loopback(),
-            Some(url::Host::Ipv6(address)) => address.is_loopback(),
-            None => false,
-        };
-        let scheme_allowed = parsed.scheme() == "https" || (parsed.scheme() == "http" && loopback);
-        scheme_allowed
+        (parsed.scheme() == "https" || loopback_http_allowed(&parsed))
             && parsed.host_str().is_some()
             && parsed.username().is_empty()
             && parsed.password().is_none()
@@ -656,6 +649,23 @@ fn canonical_relay_url(value: &str) -> bool {
             && parsed.fragment().is_none()
             && parsed.as_str() == value
     })
+}
+
+/// Whether `url` is an `http` relay on a loopback host, taken by test builds alone.
+#[cfg(any(test, feature = "swarm-hooks"))]
+fn loopback_http_allowed(url: &Url) -> bool {
+    url.scheme() == "http"
+        && match url.host() {
+            Some(url::Host::Domain(name)) => name == "localhost",
+            Some(url::Host::Ipv4(address)) => address.is_loopback(),
+            Some(url::Host::Ipv6(address)) => address.is_loopback(),
+            None => false,
+        }
+}
+
+#[cfg(not(any(test, feature = "swarm-hooks")))]
+const fn loopback_http_allowed(_url: &Url) -> bool {
+    false
 }
 
 fn all_zero(bytes: &[u8]) -> bool {
@@ -871,7 +881,8 @@ impl CanonicalBody for PairingAuthorizationRequest {
 mod relay_url_tests {
     use super::canonical_relay_url;
 
-    /// A pairing code names an `https` relay, or an `http` one on loopback only.
+    /// A test build's pairing code names an `https` relay, or an `http` one on loopback
+    /// only; a production build takes `https` alone.
     #[test]
     fn a_pairing_relay_is_https_or_a_loopback_http_relay() {
         assert!(canonical_relay_url("https://eu-1.relay.yappers.io/"));

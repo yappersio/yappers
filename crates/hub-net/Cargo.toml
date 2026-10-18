@@ -11,7 +11,7 @@ rust-version.workspace = true
 # of peers, duplicated and delayed sends, and the run's own pkarr relays
 # (`src/local_pkarr.rs`). Off until the swarm sets them; no shipped crate
 # enables the feature.
-swarm-hooks = ["tokio/net"]
+swarm-hooks = ["tokio/net", "hub-core/swarm-hooks"]
 # A simulated pkarr relay for other crates' tests
 # (`short_code_registry::test_support`). No shipped crate enables it.
 test-support = []
