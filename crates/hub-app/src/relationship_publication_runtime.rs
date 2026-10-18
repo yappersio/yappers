@@ -4,7 +4,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc, Mutex, Weak,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -183,6 +183,7 @@ impl RelationshipPublicationRuntime {
         let wake = Arc::new(RelationshipPublicationWakeHandle {
             commands,
             pending_error: Mutex::new(None),
+            settle: AtomicBool::new(false),
         });
         let wake_registration = wake_registry.register(local_account, &wake);
         let (snapshot_tx, snapshots) = watch::channel(None);
@@ -323,6 +324,7 @@ async fn run(
         if cancel.is_cancelled() {
             break;
         }
+        release_retries_for_waiter(&wake, &mut state, clock.now());
         if let Some(reply) = manual.take() {
             coalesce_queued_wakes(&mut commands, &mut manual);
             let mut snapshot = sweep(
@@ -356,12 +358,19 @@ async fn run(
             continue;
         }
 
-        let retry_at = state.next_retry_at();
-        let timer_at = retry_at.map_or(next_interval, |retry| retry.min(next_interval));
+        // P2 #9: no timer while nothing is pending; staging, a failed live publication and a
+        // waiting friend operation wake the runtime. The interval sweep runs only while degraded.
+        if !state.degraded {
+            next_interval = now + config.interval;
+        }
+        let timer_at = match state.next_retry_at() {
+            Some(retry) => Some(retry.min(next_interval)),
+            None => state.degraded.then_some(next_interval),
+        };
         tokio::select! {
             biased;
             _ = cancel.cancelled() => break,
-            _ = clock.sleep_until(timer_at) => {
+            _ = clock.sleep_until(timer_at.unwrap_or(now)), if timer_at.is_some() => {
                 let now = clock.now();
                 let retry_due = state.next_retry_at().is_some_and(|retry| retry <= now);
                 if next_interval <= now {
@@ -379,6 +388,7 @@ async fn run(
             }
             command = commands.recv() => match command {
                 Some(RuntimeCommand::Wake) => {
+                    release_retries_for_waiter(&wake, &mut state, clock.now());
                     coalesce_queued_wakes(&mut commands, &mut manual);
                     let mut snapshot = sweep(local_account, &config, &worker, &clock, &mut state, RelationshipPublicationRuntimeTrigger::Wake).await;
                     apply_external_failure(&mut snapshot, wake.take_error());
@@ -396,6 +406,20 @@ async fn run(
         }
     }
     finalizer.finish();
+}
+
+/// P2 #3: a friend operation waiting for a publication in flight asked for it: every marker's
+/// retry is due now, its attempts kept, so its backoff still grows if it fails again.
+fn release_retries_for_waiter(
+    wake: &RelationshipPublicationWakeHandle,
+    state: &mut RuntimeState,
+    now: Instant,
+) {
+    if wake.settle.swap(false, Ordering::AcqRel) {
+        for retry in state.retries.values_mut() {
+            retry.at = retry.at.min(now);
+        }
+    }
 }
 
 /// Takes the wakes queued before a pass off the queue: the pass about to run answers them, so
@@ -971,6 +995,8 @@ pub(crate) struct RelationshipPublicationOwnerRegistry {
 struct RelationshipPublicationWakeHandle {
     commands: mpsc::Sender<RuntimeCommand>,
     pending_error: Mutex<Option<String>>,
+    /// A waiting friend operation asked for the next pass (P2 #3).
+    settle: AtomicBool,
 }
 
 impl RelationshipPublicationWakeHandle {
@@ -1083,6 +1109,16 @@ impl RelationshipPublicationWakeRegistry {
     }
 
     pub(crate) fn signal_wake(&self, local_account: AccountId) -> bool {
+        self.wake_registered(local_account, false)
+    }
+
+    /// [`Self::signal_wake`] for a friend operation waiting for a publication in flight: the
+    /// pass it wakes retries every marker at once, past its backoff.
+    pub(crate) fn signal_settle(&self, local_account: AccountId) -> bool {
+        self.wake_registered(local_account, true)
+    }
+
+    fn wake_registered(&self, local_account: AccountId, settle: bool) -> bool {
         let registered = match self.state.lock() {
             Ok(mut state) => {
                 let registered = state
@@ -1096,7 +1132,12 @@ impl RelationshipPublicationWakeRegistry {
             }
             Err(_) => return false,
         };
-        registered.is_some_and(|handle| handle.signal(None).is_ok())
+        registered.is_some_and(|handle| {
+            if settle {
+                handle.settle.store(true, Ordering::Release);
+            }
+            handle.signal(None).is_ok()
+        })
     }
 
     pub(crate) fn unowned_error(&self, local_account: AccountId) -> Option<String> {

@@ -159,7 +159,8 @@ impl HubApp {
         deadline: Instant,
     ) -> bool {
         // A publication whose live attempt failed waits for the runtime's next pass.
-        self.relationship_publication_wakes.signal_wake(account_id);
+        self.relationship_publication_wakes
+            .signal_settle(account_id);
         #[cfg(test)]
         run_before_publication_wait_hook();
         let settlement = &self.relationship_publication_settlement;

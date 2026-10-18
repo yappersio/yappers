@@ -1273,3 +1273,65 @@ async fn fatal_account_failure_degrades_without_timer_spin() {
     assert_eq!(worker.page_call_count(), 1);
     runtime.shutdown().await.unwrap();
 }
+
+/// P2 #3: a friend operation waiting for a publication in flight wakes the runtime past the
+/// marker's backoff; an ordinary wake does not (`marker_deadline_blocks_wake_and_manual_pressure`).
+#[tokio::test]
+async fn a_waiting_operation_retries_the_marker_past_its_backoff() {
+    let app = app();
+    let wakes = Arc::clone(&app.app.relationship_publication_wakes);
+    let clock = Arc::new(ManualClock::new());
+    let worker = Arc::new(PagedRecoveryWorker::new(Arc::clone(&clock)));
+    worker.insert(ACCOUNT_A, PACKET_A);
+    worker.set_results(
+        ACCOUNT_A,
+        PACKET_A,
+        [NextResult::Retryable, NextResult::Completed],
+    );
+    let mut runtime = RelationshipPublicationRuntime::spawn_with_worker(
+        Arc::clone(&app.app),
+        ACCOUNT_A,
+        config(),
+        worker.clone(),
+        clock.clone(),
+    )
+    .unwrap();
+    runtime.wait_startup().await.unwrap();
+    assert_eq!(worker.reconcile_call_count(), 1);
+
+    assert!(wakes.signal_settle(ACCOUNT_A));
+    wait_for_count(|| worker.reconcile_call_count(), 2).await;
+    runtime.shutdown().await.unwrap();
+}
+
+/// P2 #9: a runtime with nothing pending arms no timer: however far the clock moves, no pass
+/// runs until something wakes it.
+#[tokio::test]
+async fn a_healthy_runtime_sweeps_on_no_interval() {
+    let app = app();
+    let clock = Arc::new(ManualClock::new());
+    let worker = Arc::new(PagedRecoveryWorker::new(Arc::clone(&clock)));
+    let mut runtime = RelationshipPublicationRuntime::spawn_with_worker(
+        Arc::clone(&app.app),
+        ACCOUNT_A,
+        config(),
+        worker.clone(),
+        clock.clone(),
+    )
+    .unwrap();
+    runtime.wait_startup().await.unwrap();
+    assert_eq!(worker.page_call_count(), 1);
+
+    for _ in 0..3 {
+        clock.advance(config().interval);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        worker.page_call_count(),
+        1,
+        "no interval pass while healthy"
+    );
+    runtime.reconcile_now().await.unwrap();
+    assert_eq!(worker.page_call_count(), 2);
+    runtime.shutdown().await.unwrap();
+}

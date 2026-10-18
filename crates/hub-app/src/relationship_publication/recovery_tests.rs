@@ -794,8 +794,11 @@ fn a_relationship_publication_in_flight_never_makes_the_space_directory_unavaila
     );
 }
 
+/// P2 #2: a published marker whose account view can never be published ends with a hold at
+/// activation, as a terminal one does, so startup completes and the gate opens; the
+/// published document stays.
 #[test]
-fn corrupt_evidence_activation_fails_closed_with_marker() {
+fn corrupt_evidence_activation_ends_the_marker_with_a_hold() {
     let directory = tempfile::tempdir().unwrap();
     let pair = TestPair::new(ACCOUNT_A, ACCOUNT_B, 15);
     let password = VaultPassword::new("corrupt-evidence-activation");
@@ -821,33 +824,49 @@ fn corrupt_evidence_activation_fails_closed_with_marker() {
         .unwrap();
 
     set_force_unrelated_account_view_failure(true);
-    let error = app.activate_local_account().unwrap_err();
+    let activated = app.activate_local_account();
     set_force_unrelated_account_view_failure(false);
-    assert!(matches!(
-        error,
-        crate::LocalAccountActivationError::RelationshipPublicationRecovery(error)
-            if matches!(
-                *error,
-                crate::RelationshipPublicationActivationRecoveryError::Fatal {
-                    packet_id,
-                    ..
-                } if packet_id == staged.packet_id
-            )
-    ));
+    assert!(activated.unwrap().is_some(), "startup completes");
+    assert_ended_with_hold(
+        &app,
+        &pair,
+        candidate.staging.relationship_descriptor.clone(),
+    );
+}
+
+/// The marker is gone, its peer reservation holds with no gate, and its document stays.
+fn assert_ended_with_hold(
+    app: &HubApp,
+    pair: &TestPair,
+    descriptor: hub_core::document::RelationshipDocumentIdBody,
+) {
+    let descriptor = RelationshipDocumentDescriptor::new(descriptor).unwrap();
     assert!(
         app.store()
             .relationships()
-            .load_published_publication(pair.local.account_id(), staged.packet_id)
+            .page_publications(pair.local.account_id(), None, 128)
             .unwrap()
-            .is_some()
+            .records
+            .is_empty()
     );
+    let evidence = app
+        .store()
+        .account_views()
+        .load_checkpoint_candidate(pair.local.account_id())
+        .unwrap();
+    let reservation = evidence.reservations().first().unwrap();
+    assert_eq!(reservation.publication_gate_count, 0);
     assert_eq!(
+        reservation.hold.as_ref().unwrap().reason,
+        RelationshipPeerHoldReason::AUTHORITY_CHANGED
+    );
+    assert!(
         app.store()
-            .relationships()
-            .quarantine_frontier(pair.local.account_id())
+            .documents()
+            .get_relationship(&descriptor)
             .unwrap()
-            .peer_gate_count,
-        1
+            .is_some(),
+        "the signed document stays"
     );
 }
 
@@ -1407,8 +1426,10 @@ fn concurrent_governance_advance_cas_conflict_is_retryable_and_effect_free() {
     );
 }
 
+/// P2 #2: a permanent failure to publish a published marker's view no longer keeps its gate
+/// shut until a restart: the marker ends with a hold.
 #[test]
-fn unrelated_permanent_account_view_failure_preserves_published_marker_and_gate() {
+fn unrelated_permanent_account_view_failure_ends_the_published_marker_with_a_hold() {
     let directory = tempfile::tempdir().unwrap();
     let pair = TestPair::new(ACCOUNT_A, ACCOUNT_B, 90);
     let app = HubApp::open(Some(directory.path())).unwrap();
@@ -1431,18 +1452,6 @@ fn unrelated_permanent_account_view_failure_preserves_published_marker_and_gate(
         .relationships()
         .publish_staged_relationship(&candidate, &staged.lane, &publication)
         .unwrap();
-    let published_before = app
-        .store()
-        .relationships()
-        .load_published_publication(pair.local.account_id(), staged.packet_id)
-        .unwrap()
-        .unwrap();
-    let frontier_before = app
-        .store()
-        .relationships()
-        .quarantine_frontier(pair.local.account_id())
-        .unwrap();
-
     set_force_unrelated_account_view_failure(true);
     let disposition = RelationshipPublicationRecovery::new(&app)
         .reconcile_one_disposition(pair.local.account_id(), staged.packet_id);
@@ -1450,26 +1459,15 @@ fn unrelated_permanent_account_view_failure_preserves_published_marker_and_gate(
 
     assert!(matches!(
         disposition,
-        RelationshipPublicationRecoveryDisposition::Fatal(
-            RelationshipPublicationError::AccountView(_)
+        RelationshipPublicationRecoveryDisposition::Terminal(
+            RelationshipPublicationRecoveryOutcome::TerminalHoldInstalled
         )
     ));
-    let published_after = app
-        .store()
-        .relationships()
-        .load_published_publication(pair.local.account_id(), staged.packet_id)
-        .unwrap()
-        .unwrap();
-    assert_eq!(published_after.marker, published_before.marker);
-    assert_eq!(published_after.document, published_before.document);
-    assert_eq!(
-        app.store()
-            .relationships()
-            .quarantine_frontier(pair.local.account_id())
-            .unwrap(),
-        frontier_before
+    assert_ended_with_hold(
+        &app,
+        &pair,
+        candidate.staging.relationship_descriptor.clone(),
     );
-    assert_eq!(frontier_before.peer_gate_count, 1);
 }
 
 #[test]

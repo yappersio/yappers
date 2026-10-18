@@ -114,11 +114,14 @@ pub(crate) fn recover_pending_for_activation(
                         error: error.to_string(),
                     });
                 }
+                // Startup goes on: the marker stays with the publication runtime, and the
+                // check below reports it as unresolved, which a start recovers from.
                 RelationshipPublicationRecoveryDisposition::Fatal(error) => {
-                    return Err(RelationshipPublicationActivationRecoveryError::Fatal {
-                        packet_id: record.packet_id,
-                        error: error.to_string(),
-                    });
+                    tracing::warn!(
+                        packet_id = ?record.packet_id,
+                        %error,
+                        "relationship publication: activation could not recover or end a marker"
+                    );
                 }
             }
         }
@@ -208,8 +211,58 @@ impl<'app> RelationshipPublicationRecovery<'app> {
             Err(error) if error.is_retryable() => {
                 RelationshipPublicationRecoveryDisposition::Retryable(error)
             }
-            Err(error) => RelationshipPublicationRecoveryDisposition::Fatal(error),
+            // A marker that can never complete would hold its gate, and so every friend
+            // operation and the next start, for good: it ends with a hold as a terminal one
+            // does. Only when even that fails (the local store) does it stay fatal.
+            Err(error) => match self.end_with_hold(local_account, packet_id) {
+                Ok(Some(outcome)) => {
+                    tracing::warn!(
+                        ?packet_id,
+                        %error,
+                        "relationship publication: recovery failed for good; the marker ended                          with a hold"
+                    );
+                    match outcome {
+                        RelationshipPublicationRecoveryOutcome::TerminalHoldInstalled => {
+                            RelationshipPublicationRecoveryDisposition::Terminal(outcome)
+                        }
+                        _ => RelationshipPublicationRecoveryDisposition::Completed(outcome),
+                    }
+                }
+                Ok(None) | Err(_) => RelationshipPublicationRecoveryDisposition::Fatal(error),
+            },
         }
+    }
+
+    /// Ends `packet_id`'s marker, staged or published, with a hold; `None` when it is gone.
+    fn end_with_hold(
+        &self,
+        local_account: AccountId,
+        packet_id: PacketId,
+    ) -> Result<Option<RelationshipPublicationRecoveryOutcome>, RelationshipPublicationError> {
+        let store = self.app.store();
+        let relationships = store.relationships();
+        let (marker, peer) = match publication_state(store, local_account, packet_id)? {
+            Some(RelationshipPublicationState::STAGED) => {
+                let Some(staged) =
+                    relationships.load_staged_publication(local_account, packet_id)?
+                else {
+                    return Ok(None);
+                };
+                let peer = staged.staging.relationship_descriptor.peer_account;
+                (staged.marker, peer)
+            }
+            Some(RelationshipPublicationState::PUBLISHED) => {
+                let Some(published) =
+                    relationships.load_published_publication(local_account, packet_id)?
+                else {
+                    return Ok(None);
+                };
+                let peer = published.document.descriptor.id_body.peer_account;
+                (published.marker, peer)
+            }
+            _ => return Ok(None),
+        };
+        terminate_with_hold(self.app, &marker, peer).map(Some)
     }
 
     pub(crate) fn reconcile_page(
