@@ -98,6 +98,7 @@ impl AddressLookup for DhtLookup {
         endpoint_id: EndpointId,
     ) -> Option<BoxStream<Result<AddressLookupItem, AddressLookupError>>> {
         let node = Arc::clone(&self.node);
+        let local = self.secret_key_id;
         let lookup = async move {
             tokio::time::sleep(DHT_RESOLVE_DELAY).await;
             let packet = node
@@ -109,7 +110,8 @@ impl AddressLookup for DhtLookup {
                 })?;
             let info = EndpointInfo::from_pkarr_signed_packet(&packet)
                 .map_err(|error| AddressLookupError::from_err(DHT_PROVENANCE, error))?;
-            Ok(AddressLookupItem::new(info, DHT_PROVENANCE, None))
+            let item = AddressLookupItem::new(info, DHT_PROVENANCE, None);
+            Ok(super::reachable_item(local, &item))
         };
         Some(Box::pin(n0_future::stream::once_future(lookup)))
     }

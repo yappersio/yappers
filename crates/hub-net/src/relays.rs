@@ -26,6 +26,7 @@
 
 mod fallback;
 mod last_resort;
+pub(crate) mod unreachable;
 
 use std::{net::IpAddr, time::Duration};
 

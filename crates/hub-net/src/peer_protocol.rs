@@ -172,14 +172,17 @@ pub fn connect_error_is_alpn_refusal(error: &ConnectError) -> bool {
 /// Dials `destination` on `alpn` through `endpoint`, unless a confirmed
 /// refusal blocks that (local, remote, ALPN) key (then [`PeerLacksProtocol`]
 /// at once, without dialing). A refusal is recorded, a connection forgets
-/// the key.
+/// the key. Relays the endpoint's last resort stands in for leave the
+/// address first.
 pub async fn connect_alpn(
     endpoint: &Endpoint,
     destination: impl Into<EndpointAddr>,
     alpn: &[u8],
 ) -> Result<Connection, AlpnConnectError> {
-    let destination = destination.into();
-    let (local, remote) = (endpoint.id(), destination.id);
+    let (local, destination) = (endpoint.id(), destination.into());
+    // No path over a relay the last resort stands in for (`crate::relays::unreachable`).
+    let destination = crate::relays::unreachable::reachable_addr(local, destination);
+    let remote = destination.id;
     if let Some(retry_after) = with_table(|table| table.blocked_for(local, remote, alpn, now())) {
         return Err(PeerLacksProtocol::new(remote, alpn, Some(retry_after)).into());
     }

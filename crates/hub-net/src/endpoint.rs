@@ -14,8 +14,8 @@ use hub_core::{
 use iroh::{
     Endpoint, EndpointId, RelayMap, RelayMode, RelayUrl, SecretKey,
     address_lookup::{
-        AddrFilter, AddressLookup, EndpointInfo, Error as AddressLookupError,
-        Item as AddressLookupItem, PkarrResolver,
+        AddrFilter, AddressLookup, AddressLookupBuilder, AddressLookupBuilderError, EndpointInfo,
+        Error as AddressLookupError, Item as AddressLookupItem, PkarrResolver,
     },
     endpoint::{
         BindError, BindOpts, Builder, PortmapperConfig, QuicTransportConfig, VarInt, presets,
@@ -198,6 +198,7 @@ impl EndpointConfig {
         let observer = crate::connection_observer::ConnectionObserverHook::new();
         let relay_mode = self.relay_mode();
         let lookup = AddressLookupConfig {
+            local: self.secret_key.public(),
             pkarr_relays: self.pkarr_relays(),
             // The map the endpoint binds on itself: its clones share one map,
             // so the hint follows a fallback's changes to it.
@@ -243,6 +244,7 @@ impl EndpointConfig {
         observer.register(endpoint.id());
         // A fresh bind is a restart of this endpoint: it keeps no refusals (D7).
         crate::peer_protocol::forget_local_endpoint(endpoint.id());
+        crate::relays::unreachable::clear_unreachable(endpoint.id());
         Ok(endpoint)
     }
 }
@@ -318,6 +320,9 @@ pub struct EndpointNotReachable;
 /// and nowhere else. What `presets::N0` adds over `presets::Minimal`, n0's
 /// pkarr relay and its DNS lookup of `dns.iroh.link`, is left out.
 struct AddressLookupConfig {
+    /// The endpoint the lookups run for: what it must not send through
+    /// (`crate::relays::unreachable`) leaves their answers.
+    local: EndpointId,
     /// The pkarr relays the endpoint publishes its address record to and
     /// looks peers' records up on. A record names the home relay alone, never
     /// an IP address, and goes out at the relay's turns for this process
@@ -340,10 +345,13 @@ impl AddressLookupConfig {
                 .address_lookup(paced_pkarr::PacedPkarrPublisherBuilder {
                     relay: relay.clone(),
                 })
-                .address_lookup(PkarrResolver::builder(relay));
+                .address_lookup(ReachableLookupBuilder(PkarrResolver::builder(relay)));
         }
         if let Some(relays) = self.home_relays {
-            builder = builder.address_lookup(HomeRelayHint { relays });
+            builder = builder.address_lookup(HomeRelayHint {
+                local: self.local,
+                relays,
+            });
         }
         if let Some(node) = self.dht {
             builder = builder.address_lookup(dht_lookup::DhtLookupBuilder { node });
@@ -366,6 +374,7 @@ impl AddressLookupConfig {
 /// (`crate::relays::spawn_relay_fallback`), it names those.
 #[derive(Debug)]
 struct HomeRelayHint {
+    local: EndpointId,
     relays: RelayMap,
 }
 
@@ -377,7 +386,8 @@ impl AddressLookup for HomeRelayHint {
         &self,
         endpoint_id: EndpointId,
     ) -> Option<BoxStream<Result<AddressLookupItem, AddressLookupError>>> {
-        let relays = self.relays.urls::<Vec<RelayUrl>>();
+        let mut relays = self.relays.urls::<Vec<RelayUrl>>();
+        relays.retain(|relay| !crate::relays::unreachable::is_unreachable(self.local, relay));
         if relays.is_empty() {
             return None;
         }
@@ -389,6 +399,56 @@ impl AddressLookup for HomeRelayHint {
         let item = AddressLookupItem::new(info, HOME_RELAY_HINT, None);
         Some(Box::pin(n0_future::stream::once(Ok(item))))
     }
+}
+
+/// `inner`'s answers without the relays `local` must not send through
+/// (`crate::relays::unreachable`): a peer's record that still names one of
+/// them, an offline peer's above all, adds no path over it.
+#[derive(Debug)]
+struct ReachableLookup<T> {
+    local: EndpointId,
+    inner: T,
+}
+
+/// Builds a [`ReachableLookup`] around what the inner builder makes.
+#[derive(Debug)]
+struct ReachableLookupBuilder<B>(B);
+
+impl<B: AddressLookupBuilder> AddressLookupBuilder for ReachableLookupBuilder<B> {
+    fn into_address_lookup(
+        self,
+        endpoint: &Endpoint,
+    ) -> Result<impl AddressLookup, AddressLookupBuilderError> {
+        Ok(ReachableLookup {
+            local: endpoint.id(),
+            inner: self.0.into_address_lookup(endpoint)?,
+        })
+    }
+}
+
+impl<T: AddressLookup> AddressLookup for ReachableLookup<T> {
+    fn publish(&self, data: &iroh::address_lookup::EndpointData) {
+        self.inner.publish(data);
+    }
+
+    fn resolve(
+        &self,
+        endpoint_id: EndpointId,
+    ) -> Option<BoxStream<Result<AddressLookupItem, AddressLookupError>>> {
+        let local = self.local;
+        let answers = self.inner.resolve(endpoint_id)?;
+        Some(Box::pin(n0_future::StreamExt::map(
+            answers,
+            move |answer| answer.map(|item| reachable_item(local, &item)),
+        )))
+    }
+}
+
+/// `item` without the relays `local` must not send through.
+fn reachable_item(local: EndpointId, item: &AddressLookupItem) -> AddressLookupItem {
+    let addr = crate::relays::unreachable::reachable_addr(local, item.to_endpoint_addr());
+    let info = EndpointInfo::from(addr).with_user_data(item.user_data());
+    AddressLookupItem::new(info, item.provenance(), item.last_updated())
 }
 
 fn with_relay_mode(builder: Builder, relay_mode: Option<RelayMode>) -> Builder {

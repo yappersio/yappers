@@ -140,6 +140,15 @@ impl Driver {
                         for config in self.last_resort.relays::<Vec<_>>() {
                             self.endpoint.insert_relay(config.url.clone(), config).await;
                         }
+                        // A probe found ours dead: no path over them may hold up the
+                        // relay sends over the last resort (`super::unreachable`).
+                        super::unreachable::set_unreachable(
+                            self.endpoint.id(),
+                            self.ours
+                                .iter()
+                                .filter(|url| !self.last_resort.contains(url))
+                                .cloned(),
+                        );
                         self.status.set_last_resort(true);
                     }
                     Action::RemoveLastResort => {
@@ -148,6 +157,7 @@ impl Driver {
                                 self.endpoint.remove_relay(&url).await;
                             }
                         }
+                        super::unreachable::clear_unreachable(self.endpoint.id());
                         self.status.set_last_resort(false);
                     }
                     Action::Probe => {
@@ -183,6 +193,7 @@ impl Driver {
                 }
             };
         }
+        super::unreachable::clear_unreachable(self.endpoint.id());
     }
 }
 
