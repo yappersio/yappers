@@ -1,4 +1,4 @@
-use std::{future::Future, time::Duration};
+use std::future::Future;
 
 use hub_core::{
     codec::{WireBody, encode_canonical_body},
@@ -24,7 +24,7 @@ use crate::{
     write_frame_until,
 };
 
-const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
+use crate::resources::STREAM_FINISH_TIMEOUT as FINISH_TIMEOUT;
 const MAX_PEER_GOVERNANCE_PAGES: usize = MAX_PEER_GOVERNANCE_RECORDS;
 pub const MAX_PEER_GOVERNANCE_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_PEER_GOVERNANCE_REQUEST_BYTES: u64 = FRAME_HEADER_LEN as u64

@@ -33,7 +33,7 @@ use super::{
     friend_request::{FriendReceipt, PreparedFriendReceipt},
 };
 
-const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
+use crate::resources::STREAM_FINISH_TIMEOUT as FINISH_TIMEOUT;
 const MAX_PACKET_FRAME_BYTES: u64 = FRAME_HEADER_LEN as u64 + PACKET_BODY_BYTES as u64;
 const MAX_RECEIPT_FRAME_BYTES: u64 = FRAME_HEADER_LEN as u64 + RECEIPT_CARRIER_BODY_BYTES as u64;
 const MAX_FRIEND_PACKET_REQUEST_BYTES: u64 =

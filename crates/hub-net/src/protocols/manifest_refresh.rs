@@ -36,7 +36,7 @@ use crate::{
     write_wire_body,
 };
 
-const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
+use crate::resources::STREAM_FINISH_TIMEOUT as FINISH_TIMEOUT;
 // A terminal route-only page may follow pages containing the maximum record count.
 const MAX_MANIFEST_REFRESH_PAGES: usize = MAX_MANIFEST_REFRESH_RECORDS + 1;
 const MAX_MANIFEST_REFRESH_REQUEST_BYTES: u64 =

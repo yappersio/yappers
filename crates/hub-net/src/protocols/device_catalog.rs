@@ -1,4 +1,4 @@
-use std::{future::Future, time::Duration};
+use std::future::Future;
 
 #[cfg(test)]
 use hub_core::device_catalog::MAX_CATALOG_ENTRY_BYTES;
@@ -29,7 +29,7 @@ use crate::{
     read_frame_with_authority_exchange_budget, write_frame_until,
 };
 
-const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
+use crate::resources::STREAM_FINISH_TIMEOUT as FINISH_TIMEOUT;
 #[cfg(test)]
 const MAX_CATALOG_PAGE_OVERHEAD_BYTES: usize = 16 * 1024;
 // A summary has at most 112 non-target bytes: v1 + peer32 + Some(manifest)33

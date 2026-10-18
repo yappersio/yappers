@@ -27,6 +27,21 @@ use tokio::time::{Instant, timeout};
 use crate::HubProtocol;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 
+/// The bound on a stream's close: the peer's FIN, and its acknowledgement of ours.
+pub(crate) const STREAM_FINISH_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// [`STREAM_FINISH_TIMEOUT`], or four round trips of `connection`'s path when that is longer:
+/// a relayed path whose RTT spikes must not turn a delivered response into a failed one.
+pub(crate) fn finish_timeout(connection: &HubConnection) -> Duration {
+    finish_timeout_for_rtt(connection.selected_rtt())
+}
+
+fn finish_timeout_for_rtt(rtt: Option<Duration>) -> Duration {
+    rtt.map_or(STREAM_FINISH_TIMEOUT, |rtt| {
+        STREAM_FINISH_TIMEOUT.max(rtt.saturating_mul(4))
+    })
+}
+
 const CONNECTION_EVENT_CAPACITY: usize = 64;
 const DEFAULT_PAIRING_PRE_AUTHORIZED_SESSIONS: usize = 2;
 const DEFAULT_PAIRING_PRE_AUTHORIZED_SESSIONS_PER_ENDPOINT: usize = 1;
@@ -1531,6 +1546,31 @@ mod authority_transfer_resource_tests {
         assert_eq!(resources.available_bytes(), 8);
         drop(inline_authority);
         assert_eq!(resources.available_bytes(), 8);
+    }
+}
+
+#[cfg(test)]
+mod finish_timeout_tests {
+    use std::time::Duration;
+
+    use super::{STREAM_FINISH_TIMEOUT, finish_timeout_for_rtt};
+
+    #[test]
+    fn the_finish_bound_keeps_its_floor_and_grows_with_a_slow_path() {
+        assert_eq!(finish_timeout_for_rtt(None), STREAM_FINISH_TIMEOUT);
+        assert_eq!(
+            finish_timeout_for_rtt(Some(Duration::from_millis(80))),
+            STREAM_FINISH_TIMEOUT
+        );
+        assert_eq!(
+            finish_timeout_for_rtt(Some(Duration::from_millis(900))),
+            Duration::from_millis(3_600)
+        );
+        assert_eq!(
+            finish_timeout_for_rtt(Some(Duration::MAX)),
+            Duration::MAX,
+            "saturates"
+        );
     }
 }
 
