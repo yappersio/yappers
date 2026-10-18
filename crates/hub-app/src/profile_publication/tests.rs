@@ -901,3 +901,44 @@ fn install_initial_account(
         .unwrap();
     app.rebuild_account_view(account.root.account_id()).unwrap();
 }
+
+/// App-content #13: a contact whose card did not queue waits for its retry, doubling up to an
+/// hour; a queued contact, one no longer due, or a changed card ends the wait.
+#[test]
+fn a_contact_whose_card_did_not_queue_backs_off_until_the_card_changes() {
+    use super::{PeerBackoff, ProfilePublicationReport, RETRY_BASE, RETRY_MAX};
+    let peer = AccountId::from_bytes([1; 32]);
+    let card = hub_store::ProfileCardPublication {
+        profile_revision: 1,
+        manifest_id: hub_core::ids::ManifestId::from_bytes([2; 32]),
+    };
+    let report = |failed: bool, skipped: bool| ProfilePublicationReport {
+        failed: if failed { vec![peer] } else { Vec::new() },
+        skipped: if skipped { vec![peer] } else { Vec::new() },
+        card: Some(card),
+        ..ProfilePublicationReport::default()
+    };
+    let now = tokio::time::Instant::now();
+    let mut backoff = PeerBackoff::default();
+    backoff.record(&report(true, false), now);
+    assert_eq!(backoff.next_due(), Some(now + RETRY_BASE));
+    assert!(backoff.waiting(peer, &card, now));
+    let changed = hub_store::ProfileCardPublication {
+        profile_revision: 2,
+        ..card
+    };
+    assert!(!backoff.waiting(peer, &changed, now));
+
+    // Skipped while waiting: the retry stands. Each failure doubles it, up to the cap.
+    backoff.record(&report(false, true), now);
+    assert_eq!(backoff.next_due(), Some(now + RETRY_BASE));
+    for _ in 0..12 {
+        backoff.record(&report(true, false), now);
+    }
+    assert_eq!(backoff.next_due(), Some(now + RETRY_MAX));
+    assert!(!backoff.waiting(peer, &card, now + RETRY_MAX));
+
+    // Queued, or no longer due: forgotten.
+    backoff.record(&report(false, false), now);
+    assert_eq!(backoff.next_due(), None);
+}
