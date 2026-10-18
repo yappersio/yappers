@@ -16,7 +16,7 @@
 //     [--browser edge|chromium|webkit] [--settle ms]
 //     [--delay ms] (existing preview read-latency control)
 //     [--keyboard] [--forced-colors] [--reduced-motion] [--material solid]
-//     [--zoom 2] [--browser-keys] [--layout-shift] [--list]
+//     [--zoom 2] [--browser-keys] [--layout-shift] [--mobile] [--chat-mode lite|spaces] [--list]
 //
 // `--scenario` accepts committed world names, scenario-catalogue ids
 // (section 6.3), `package:<id>` (every catalogue id that package's
@@ -46,6 +46,9 @@ const desktopDir = path.resolve(here, "..", "..");
 const vite = path.join(desktopDir, "node_modules", "vite", "bin", "vite.js");
 const edgePath = "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe";
 const DEFAULT_PORT = 1430;
+/** `--mobile`: an Android WebView user agent, so the preview renders the phone shell. */
+const MOBILE_USER_AGENT =
+  "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36";
 /** How long a case waits for `__HUB_PREVIEW__.ready`, which waits for `#root`'s first child: a tree that throws before its first commit never gets one. */
 const READY_TIMEOUT_MS = 15_000;
 
@@ -156,6 +159,8 @@ function parseArgs(argv) {
     keyboard: false,
     forcedColors: false,
     reducedMotion: false,
+    mobile: false,
+    chatMode: null,
     material: null,
     zoom: null,
     browserKeys: false,
@@ -167,6 +172,7 @@ function parseArgs(argv) {
     "--keyboard": () => (options.keyboard = true),
     "--forced-colors": () => (options.forcedColors = true),
     "--reduced-motion": () => (options.reducedMotion = true),
+    "--mobile": () => (options.mobile = true),
     "--browser-keys": () => (options.browserKeys = true),
     "--layout-shift": () => (options.layoutShift = true),
   };
@@ -214,6 +220,9 @@ function parseArgs(argv) {
         break;
       case "--browser":
         options.browser = value;
+        break;
+      case "--chat-mode":
+        options.chatMode = value;
         break;
       case "--settle":
         options.settleMs = Number(value);
@@ -283,6 +292,7 @@ function casesForScenario(scenarioId, options) {
               // way this machine's own graphics safety check happens to
               // land, on a fresh profile every context either way.
               query.set("quality", "full");
+              if (options.chatMode !== null) query.set("chatMode", options.chatMode);
               if (options.delayMs !== null) query.set("delay", String(options.delayMs));
               if (options.material !== null) query.set("material", options.material);
               cases.push({
@@ -528,6 +538,8 @@ async function capture(browser, testCase, options) {
     timezoneId: "UTC",
     reducedMotion: options.reducedMotion ? "reduce" : "no-preference",
     forcedColors: options.forcedColors ? "active" : "none",
+    // The app picks its phone shell from the user agent alone (shared/platform/mobileRuntime.ts).
+    ...(options.mobile ? { userAgent: MOBILE_USER_AGENT, isMobile: true, hasTouch: true } : {}),
   });
   const page = await context.newPage();
   const errors = [];

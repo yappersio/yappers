@@ -28,6 +28,8 @@ export interface PreviewUrlParams {
   readonly p: number | null;
   /** `quality=full` pins ambient "on" and material "glass", ignoring the graphics safety check (design-system 2.11): a fidelity or motion run's own screen must not depend on whether this launch's Chromium happens to auto-tune down. */
   readonly fullQuality: boolean;
+  /** `chatMode=lite|spaces` answers the phone shell's first-run mode question, as onboarding would. */
+  readonly chatMode: "lite" | "spaces" | null;
 }
 
 function parseDelay(value: string | null): number | null {
@@ -64,5 +66,6 @@ export function parsePreviewUrl(search: string): PreviewUrlParams {
     freeze: params.get("freeze") === "1",
     p: parseFraction(params.get("p")),
     fullQuality: params.get("quality") === "full",
+    chatMode: params.get("chatMode") === "lite" ? "lite" : params.get("chatMode") === "spaces" ? "spaces" : null,
   };
 }
