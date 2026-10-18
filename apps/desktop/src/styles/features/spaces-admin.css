@@ -1025,18 +1025,7 @@
   display: none;
 }
 
-/* A switch's text left, the switch right of it (owner rule; #52's "Private channel" row). */
-[data-channel-settings] .hub-scope-switch.hub-part-root {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  column-gap: var(--hub-space-4);
-  row-gap: var(--hub-space-0-5);
-  inline-size: 100%;
-}
-
-[data-channel-settings] .hub-scope-switch.hub-part-label { grid-column: 1; grid-row: 1; }
-[data-channel-settings] .hub-scope-switch.hub-part-description { grid-column: 1; grid-row: 2; }
-[data-channel-settings] .hub-scope-switch.hub-part-track { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
+/* A switch's text left, the switch right of it: the shared rule in components/primitives.css. */
 
 /* #52: one vertical rhythm in Access: 16 px between its groups, 8 px inside one, every left edge on
    the section's own. */

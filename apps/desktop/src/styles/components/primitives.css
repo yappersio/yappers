@@ -864,6 +864,18 @@
 .hub-scope-switch.hub-part-label { grid-column: 2; color: var(--hub-text-primary); }
 .hub-scope-switch.hub-part-description { grid-column: 2; color: var(--hub-text-tertiary); }
 .hub-scope-switch.hub-part-root[data-disabled] { cursor: default; opacity: 0.6; }
+/* In settings (the app's, a Space's, a channel's) and dialogs a switch is a row: its text left,
+   the switch right of it (owner rule; phones do the same in mobileShell.css). */
+:is(.settings-route, [data-space-settings], [data-channel-settings], [role="dialog"]) .hub-scope-switch.hub-part-root {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: var(--hub-space-4);
+  row-gap: var(--hub-space-0-5);
+  inline-size: 100%;
+}
+:is(.settings-route, [data-space-settings], [data-channel-settings], [role="dialog"]) .hub-scope-switch.hub-part-label { grid-column: 1; grid-row: 1; min-inline-size: 0; }
+:is(.settings-route, [data-space-settings], [data-channel-settings], [role="dialog"]) .hub-scope-switch.hub-part-description { grid-column: 1; grid-row: 2; }
+:is(.settings-route, [data-space-settings], [data-channel-settings], [role="dialog"]) .hub-scope-switch.hub-part-track { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
 .hub-scope-switch.hub-part-root[data-busy] { cursor: progress; }
 .hub-scope-switch.hub-part-busy-indicator { display: grid; place-items: center; }
 
