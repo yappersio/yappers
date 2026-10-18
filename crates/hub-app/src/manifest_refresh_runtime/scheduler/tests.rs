@@ -151,7 +151,13 @@ async fn account_refresh_backoff_survives_equal_rearms_and_does_not_block_other_
         select_due_routes(&routes, &mut cursor, &backoffs),
         vec![other.clone()]
     );
-    tokio::time::advance(std::time::Duration::from_secs(60)).await;
+    // The first retry is jittered into [30 s, 60 s], the second into [60 s, 120 s].
+    tokio::time::advance(std::time::Duration::from_secs(29)).await;
+    assert_eq!(
+        select_due_routes(&routes, &mut cursor, &backoffs),
+        vec![other.clone()]
+    );
+    tokio::time::advance(std::time::Duration::from_secs(31)).await;
     assert!(select_due_routes(&routes, &mut cursor, &backoffs).contains(&failed));
     finish_completion(
         &mut routes,
@@ -161,12 +167,12 @@ async fn account_refresh_backoff_survives_equal_rearms_and_does_not_block_other_
         &snapshots,
         failure(),
     );
-    tokio::time::advance(std::time::Duration::from_secs(119)).await;
+    tokio::time::advance(std::time::Duration::from_secs(59)).await;
     assert_eq!(
         select_due_routes(&routes, &mut cursor, &backoffs),
         vec![other]
     );
-    tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    tokio::time::advance(std::time::Duration::from_secs(61)).await;
     assert!(select_due_routes(&routes, &mut cursor, &backoffs).contains(&failed));
 }
 

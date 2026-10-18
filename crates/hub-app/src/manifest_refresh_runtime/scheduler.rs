@@ -37,10 +37,11 @@ impl AccountBackoffs {
             .0
             .get(&account)
             .map_or(1, |(attempts, _)| attempts.saturating_add(1));
-        let delay = base
-            .max(Duration::from_secs(1))
-            .saturating_mul(1_u32 << u32::from(attempts.saturating_sub(1)).min(8))
-            .min(REFRESH_RETRY_CAP);
+        let delay = crate::account_network_runtime::jittered_retry_delay(
+            u32::from(attempts),
+            base.max(Duration::from_secs(1)),
+            REFRESH_RETRY_CAP,
+        );
         self.0
             .insert(account, (attempts, tokio::time::Instant::now() + delay));
         attempts >= MAX_REFRESH_ATTEMPTS
