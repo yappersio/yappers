@@ -205,12 +205,59 @@ EOF
     install_cli
     cmp "$HERE/install.sh" "$LIB_DIR/install.sh"
     cmp "$HERE/uninstall.sh" "$LIB_DIR/uninstall.sh"
+    cmp "$HERE/time-sync.sh" "$LIB_DIR/time-sync.sh"
     cmp "$HERE/yappers-server" "$SERVER_CLI"
-    assert_eq "$(wc -l <"$TEST_DIR/helper-writes" | tr -d ' ')" 3
+    assert_eq "$(wc -l <"$TEST_DIR/helper-writes" | tr -d ' ')" 4
     rm "$TEST_DIR/helper-writes"
     fetch() { printf 'if then\n' >"$2"; }
     if install_cli 2>/dev/null; then exit 1; fi
     [[ ! -e $TEST_DIR/helper-writes ]]
+)
+
+
+
+
+# Pure configuration helpers: source guard executes no clock/service/network command.
+YAPPERS_TIME_LIBRARY=1 source "$HERE/time-sync.sh"
+contains "$(time_timesyncd_config)" 'NTP=time.cloudflare.com time.google.com time.windows.com pool.ntp.org'
+contains "$(time_chrony_config)" 'server time.cloudflare.com iburst'
+contains "$(time_chrony_config)" 'server time.google.com iburst'
+contains "$(time_chrony_config)" 'server time.windows.com iburst'
+contains "$(time_chrony_config)" 'server pool.ntp.org iburst'
+contains "$(time_timer_unit)" 'OnUnitActiveSec=10min'
+contains "$(time_service_unit)" 'TimeoutStartSec=90'
+contains "$(time_service_unit)" 'StandardError=journal'
+
+(
+    # A previously synchronized chrony result alone is not proof that this resync got a reply.
+    TIME_BACKEND_FILE="$TEST_DIR/mock-time-backend"
+    printf 'chrony chrony.service\n' >"$TIME_BACKEND_FILE"
+    chronyc() {
+        if [[ $* == '-n tracking' ]]; then printf 'Ref time (UTC)  : old unchanged response\n'; fi
+        return 0
+    }
+    sleep() { :; }
+    if result=$(time_resync 2>&1); then printf 'Stale NTP status was wrongly called fresh\n' >&2; exit 1; fi
+    contains "$result" 'WARNING: no NTP source answered'
+)
+
+# Pure managed-unit command-order test, including an already active chrony service.
+(
+    calls="$TEST_DIR/time-active-chrony-order"
+    systemctl() {
+        printf 'systemctl %s\n' "$*" >>"$calls"
+        # enable --now on an active unit deliberately performs no reload in this mock.
+    }
+    time_resync() { printf 'resync\n' >>"$calls"; }
+    time_activate_and_resync chrony chrony.service
+    assert_eq "$(cat "$calls")" $'systemctl enable --now chrony.service\nsystemctl restart chrony.service\nsystemctl enable --now yappers-time-sync.timer\nresync'
+    : >"$calls"
+    systemctl() {
+        printf 'systemctl %s\n' "$*" >>"$calls"
+        [[ $1 != restart ]]
+    }
+    if time_activate_and_resync chrony chrony.service; then exit 1; fi
+    if grep -qx 'resync' "$calls"; then printf 'Resync ran after config activation failure\n' >&2; exit 1; fi
 )
 
 printf 'Self-host helper tests passed.\n'

@@ -18,6 +18,7 @@ mod mailbox_probe;
 pub mod peer_protocol;
 pub mod protocols;
 mod recovery_paged_io;
+mod relay_date;
 pub mod relays;
 mod request_work;
 pub mod resources;
@@ -116,6 +117,7 @@ pub use protocols::{
     reserve_fetch_response_components,
 };
 pub use recovery_paged_io::{ACCOUNT_RECOVERY_PAGED_DIRECTION_BYTES, AccountRecoveryPagedIo};
+pub use relay_date::relay_clock_offset;
 pub use relays::{
     BUNDLED_RELAY_URLS, CustomRelays, CustomRelaysError, MAX_CUSTOM_RELAYS, RelayChoice,
     RelayFallbackTask, RelayFallbackTimings, RelayProbeError, RelayRouteStatus,

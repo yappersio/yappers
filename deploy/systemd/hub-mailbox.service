@@ -21,7 +21,9 @@ TimeoutStopSec=15s
 NoNewPrivileges=true
 PrivateDevices=true
 PrivateTmp=true
-ProtectClock=true
+# Off so the time answer can read the kernel sync status (read-only adjtimex); with no
+# capabilities the service still cannot set the clock.
+ProtectClock=false
 ProtectControlGroups=true
 ProtectHome=true
 ProtectHostname=true

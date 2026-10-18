@@ -180,6 +180,12 @@ impl<'app> FriendPacketAuthoring<'app> {
                 | DIRECT_MESSAGE_REACTION_CONTENT_TYPE
         );
         let deletes_dm = content_type.as_str() == DIRECT_MESSAGE_DELETE_CONTENT_TYPE;
+        // #37: a new DM sorts after the newest one this conversation shows here.
+        let created_at_ms = if archive_text && !changes_dm {
+            crate::message_clock::dm_stamp(self.app, local_account, peer_account, created_at_ms)
+        } else {
+            created_at_ms
+        };
         // P-SIBLING-MAILBOX-CARRIER: an archived change also owes the siblings a mailbox copy.
         let carry_to_siblings = crate::dm_history::has_other_active_device(
             &local.manifest,

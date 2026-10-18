@@ -22,6 +22,7 @@ blake3.workspace = true
 data-encoding.workspace = true
 hub-core.workspace = true
 hub-crypto.workspace = true
+httpdate = "=1.0.3"
 image.workspace = true
 iroh.workspace = true
 iroh-blobs.workspace = true
@@ -30,6 +31,7 @@ iroh-gossip.workspace = true
 n0-future.workspace = true
 postcard.workspace = true
 rand_core.workspace = true
+reqwest = { version = "=0.13.4", default-features = false, features = ["rustls-no-provider"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
 tracing.workspace = true

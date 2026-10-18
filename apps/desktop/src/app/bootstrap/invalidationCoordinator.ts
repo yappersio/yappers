@@ -264,6 +264,7 @@ function routeScope(
     case "spaceChannel":
     case "spacePresence":
     case "dmHistory":
+    case "messageClock":
       break;
   }
 }
@@ -274,6 +275,7 @@ function scopeKey(scope: InvalidationScope): string {
     case "activity":
     case "spaceList":
     case "dmHistory":
+    case "messageClock":
       return scope.kind;
     case "conversation":
       return `${scope.kind}:${scope.peerAccountId}`;

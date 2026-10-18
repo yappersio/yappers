@@ -2042,6 +2042,12 @@ impl DesktopState {
         self.revision.load(Ordering::Acquire)
     }
 
+    /// #37: `HubApp::message_clock_notice`.
+    #[must_use]
+    pub fn message_clock_notice(&self) -> Option<i64> {
+        self.app.message_clock_notice()
+    }
+
     #[must_use]
     pub fn subscribe_state_invalidations(
         &self,

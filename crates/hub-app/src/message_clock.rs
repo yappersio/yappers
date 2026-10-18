@@ -1,0 +1,370 @@
+//! This device's clock against our servers' (#37), for message stamps only.
+//!
+//! [`MessageClock`] holds the offset the mailbox's time answer and the relay's `Date` agreed
+//! on (`hub_core::message_clock`), in memory. It is dropped, and a new estimate asked for,
+//! when it is two hours old or this device's wall clock stepped since (a user fixing their
+//! clock), checked when a stamp reads it; without one the local clock stands.
+//!
+//! [`spawn`] keeps the estimate: on start, when the endpoint's home relay (re)connects -- a
+//! network change -- when the estimate lapsed, and about hourly. A round that reaches no
+//! server is tried again after 30 s, doubling up to 8 min, five times, then waits for one of
+//! those triggers. Servers that answer but give no agreed time (an unsynced server, the two
+//! disagreeing) leave the local clock until the next round.
+
+use std::{
+    sync::{Arc, Mutex, PoisonError, Weak},
+    time::{Duration, Instant},
+};
+
+use hub_core::{
+    ids::{AccountId, MailboxRequestId},
+    message_clock::{
+        CLOCK_NOTICE_MS, CLOCK_SAMPLES, MailboxTimeSample, agreed_offset, author_stamp, corrected,
+        mailbox_offset,
+    },
+};
+use hub_crypto::{EntropySource, OsEntropy};
+use hub_net::{IrohEndpoint, MailboxClient, relay_clock_offset};
+use iroh::Watcher;
+
+use crate::{HubApp, StateInvalidationScope};
+
+/// How long an agreed offset stands without a new round.
+const OFFSET_MAX_AGE: Duration = Duration::from_secs(2 * 60 * 60);
+/// How far the wall clock may move against the monotonic one before the offset is void.
+const WALL_STEP_MS: u128 = 1_000;
+/// The wait between rounds that agreed: 55 to 65 minutes.
+const RESAMPLE_EVERY: Duration = Duration::from_secs(55 * 60);
+const RESAMPLE_JITTER_MS: u64 = 10 * 60 * 1_000;
+/// The first wait after a round that reached no server, doubling up to [`RETRY_CAP`].
+const RETRY_FIRST: Duration = Duration::from_secs(30);
+const RETRY_CAP: Duration = Duration::from_secs(8 * 60);
+const MAX_RETRIES: u32 = 5;
+/// The least time between two rounds, whatever wakes them.
+const MIN_ROUND_GAP: Duration = Duration::from_secs(60);
+/// How long one time request may take.
+const SAMPLE_TIMEOUT: Duration = Duration::from_secs(5);
+/// From this offset on, it is logged: no clock is a day off by drift.
+const IMPLAUSIBLE_OFFSET_MS: u64 = 24 * 60 * 60 * 1_000;
+
+#[derive(Clone, Copy, Debug)]
+struct Agreed {
+    offset_ms: i64,
+    raw_at_ms: u64,
+    at: Instant,
+}
+
+/// The agreed offset of this device's clock (see the module doc).
+#[derive(Debug, Default)]
+pub struct MessageClock {
+    agreed: Mutex<Option<Agreed>>,
+    lapsed: Arc<tokio::sync::Notify>,
+}
+
+impl MessageClock {
+    /// The agreed offset (server minus local, ms) at the local time `raw_ms`, while it stands.
+    #[must_use]
+    pub fn offset_ms(&self, raw_ms: u64) -> Option<i64> {
+        let mut agreed = self.agreed.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = (*agreed)?;
+        let elapsed = held.at.elapsed();
+        let wall_ms = i128::from(raw_ms) - i128::from(held.raw_at_ms);
+        let monotonic_ms = i128::try_from(elapsed.as_millis()).unwrap_or(i128::MAX);
+        if elapsed >= OFFSET_MAX_AGE || wall_ms.abs_diff(monotonic_ms) > WALL_STEP_MS {
+            *agreed = None;
+            self.lapsed.notify_one();
+            return None;
+        }
+        Some(held.offset_ms)
+    }
+
+    /// The local time `raw_ms`, corrected by the agreed offset while one stands.
+    #[must_use]
+    pub fn now_ms(&self, raw_ms: u64) -> u64 {
+        self.offset_ms(raw_ms)
+            .map_or(raw_ms, |offset| corrected(raw_ms, offset))
+    }
+
+    /// The stamp of a message written at the local time `raw_ms` in a conversation whose
+    /// newest shown stamp is `greatest_seen` (`hub_core::message_clock::author_stamp`).
+    #[must_use]
+    pub fn stamp(&self, raw_ms: u64, greatest_seen: Option<u64>) -> u64 {
+        author_stamp(self.now_ms(raw_ms), greatest_seen)
+    }
+
+    /// The agreed offset when it is large enough to tell the user about.
+    #[must_use]
+    pub fn notice_offset_ms(&self, raw_ms: u64) -> Option<i64> {
+        self.offset_ms(raw_ms)
+            .filter(|offset| offset.unsigned_abs() >= CLOCK_NOTICE_MS.unsigned_abs())
+    }
+
+    fn set(&self, offset_ms: Option<i64>, raw_at_ms: u64) {
+        if let Some(offset_ms) = offset_ms
+            && offset_ms.unsigned_abs() > IMPLAUSIBLE_OFFSET_MS
+        {
+            tracing::warn!(
+                offset_ms,
+                "message clock: our servers put this device's clock a day off or more"
+            );
+        }
+        *self.agreed.lock().unwrap_or_else(PoisonError::into_inner) =
+            offset_ms.map(|offset_ms| Agreed {
+                offset_ms,
+                raw_at_ms,
+                at: Instant::now(),
+            });
+    }
+}
+
+/// The stamp of a new DM to `peer` written at the local time `raw_ms`: after the newest one
+/// the conversation shows here ([`MessageClock::stamp`]). A conversation whose newest stamp
+/// cannot be read is stamped by the clock alone.
+pub(crate) fn dm_stamp(app: &HubApp, account: AccountId, peer: AccountId, raw_ms: u64) -> u64 {
+    let due_ms = app
+        .message_clock
+        .now_ms(raw_ms)
+        .saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
+    let newest = app
+        .store()
+        .message_archive()
+        .newest_shown_created_at(account, peer, due_ms)
+        .unwrap_or_else(|error| {
+            tracing::debug!(
+                ?error,
+                "DM send: the newest stamp is unreadable; stamped by the clock"
+            );
+            None
+        });
+    app.message_clock.stamp(raw_ms, newest)
+}
+
+/// What one round learnt.
+enum Round {
+    Agreed(i64),
+    /// The servers answered without a time both give.
+    NoAgreement,
+    /// No server was reached.
+    Unreachable,
+}
+
+/// Keeps `app`'s [`MessageClock`] for `account`'s network on `endpoint` (see the module doc);
+/// stops when dropped. `local_mailbox` is this process's own mailbox, never a time source.
+pub(crate) fn spawn(
+    app: &Arc<HubApp>,
+    endpoint: IrohEndpoint,
+    account: AccountId,
+    local_mailbox: Option<iroh::EndpointId>,
+) -> MessageClockTask {
+    // The task never holds the app across a wait: a closed network lets it go at once.
+    let lapsed = Arc::clone(&app.message_clock.lapsed);
+    let app = Arc::downgrade(app);
+    MessageClockTask(tokio::spawn(keep(
+        app,
+        lapsed,
+        endpoint,
+        account,
+        local_mailbox,
+    )))
+}
+
+/// The task [`spawn`] started; aborted when dropped, with the network it runs on.
+#[derive(Debug)]
+pub(crate) struct MessageClockTask(tokio::task::JoinHandle<()>);
+
+impl Drop for MessageClockTask {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+async fn keep(
+    app: Weak<HubApp>,
+    lapsed: Arc<tokio::sync::Notify>,
+    endpoint: IrohEndpoint,
+    account: AccountId,
+    local_mailbox: Option<iroh::EndpointId>,
+) {
+    let mut homes = endpoint.home_relay_status();
+    let mut failures: u32 = 0;
+    let mut last_round: Option<tokio::time::Instant> = None;
+    // The connected home relay last seen: a new one, or the same after a disconnect, is a
+    // network change.
+    let mut seen: Option<iroh::RelayUrl> = None;
+    let mut due = true;
+    let mut next_round: Option<tokio::time::Instant> = None;
+    loop {
+        let relay = homes
+            .get()
+            .iter()
+            .find(|status| status.is_connected())
+            .map(|status| status.url().clone());
+        due |= relay.is_some() && relay != seen;
+        seen.clone_from(&relay);
+        if let (true, Some(relay)) = (due, relay) {
+            due = false;
+            if let Some(last) = last_round {
+                tokio::time::sleep_until(last + MIN_ROUND_GAP).await;
+            }
+            last_round = Some(tokio::time::Instant::now());
+            let round = sample(&app, &endpoint, account, local_mailbox, &relay).await;
+            let Some(app) = app.upgrade() else { return };
+            let raw_ms = hub_core::time::unix_now_ms_saturating();
+            let notice_before = app.message_clock.notice_offset_ms(raw_ms);
+            let wait = match round {
+                Round::Unreachable => {
+                    failures = failures.saturating_add(1);
+                    (failures <= MAX_RETRIES).then(|| {
+                        RETRY_FIRST
+                            .saturating_mul(1 << (failures - 1).min(4))
+                            .min(RETRY_CAP)
+                    })
+                }
+                Round::Agreed(_) | Round::NoAgreement => {
+                    failures = 0;
+                    let offset = match round {
+                        Round::Agreed(offset) => Some(offset),
+                        _ => None,
+                    };
+                    app.message_clock.set(offset, raw_ms);
+                    Some(RESAMPLE_EVERY + Duration::from_millis(jitter_ms(RESAMPLE_JITTER_MS)))
+                }
+            };
+            next_round = wait.map(|wait| tokio::time::Instant::now() + wait);
+            if app.message_clock.notice_offset_ms(raw_ms) != notice_before {
+                let _ =
+                    app.publish_state_invalidation(account, [StateInvalidationScope::MessageClock]);
+            }
+        }
+        tokio::select! {
+            changed = homes.updated() => if changed.is_err() { return },
+            () = lapsed.notified() => due = true,
+            () = async {
+                match next_round {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            } => due = true,
+        }
+    }
+}
+
+/// One round: [`CLOCK_SAMPLES`] time requests to `account`'s mailbox, then the health check
+/// of `relay`.
+async fn sample(
+    app: &Weak<HubApp>,
+    endpoint: &IrohEndpoint,
+    account: AccountId,
+    local_mailbox: Option<iroh::EndpointId>,
+    relay: &iroh::RelayUrl,
+) -> Round {
+    let destination = {
+        let Some(app) = app.upgrade() else {
+            return Round::Unreachable;
+        };
+        let raw_ms = hub_core::time::unix_now_ms_saturating();
+        match app.mailbox_poll_destinations(account, raw_ms) {
+            Ok(destinations) => destinations.as_slice().first().cloned(),
+            Err(_) => None,
+        }
+    };
+    let Some(destination) =
+        destination.filter(|destination| local_mailbox.is_none_or(|local| local != destination.id))
+    else {
+        return Round::NoAgreement;
+    };
+    let client = MailboxClient::new();
+    let mut samples = Vec::with_capacity(CLOCK_SAMPLES);
+    let mut reached = false;
+    for _ in 0..CLOCK_SAMPLES {
+        let mut request_id = [0; 16];
+        if OsEntropy.fill(&mut request_id).is_err() {
+            return Round::Unreachable;
+        }
+        let started = Instant::now();
+        let answer = tokio::time::timeout(
+            SAMPLE_TIMEOUT,
+            client.time(
+                endpoint,
+                destination.clone(),
+                MailboxRequestId::from_bytes(request_id),
+            ),
+        )
+        .await;
+        let rtt_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let Ok(Ok(answer)) = answer else { continue };
+        reached = true;
+        // A server whose clock is not synced says so: no sample from it this round.
+        let Some(server_ms) = answer.server_utc_ms else {
+            return Round::NoAgreement;
+        };
+        samples.push(MailboxTimeSample {
+            server_ms,
+            local_end_ms: hub_core::time::unix_now_ms_saturating(),
+            rtt_ms,
+        });
+    }
+    if !reached {
+        return Round::Unreachable;
+    }
+    let mailbox = mailbox_offset(&samples);
+    let relay = match mailbox {
+        Some(_) => relay_clock_offset(endpoint, relay).await,
+        None => None,
+    };
+    match agreed_offset(mailbox, relay) {
+        Some(offset) => Round::Agreed(offset),
+        None => {
+            tracing::info!(
+                ?mailbox,
+                ?relay,
+                "message clock: no agreed server time; the local clock stands"
+            );
+            Round::NoAgreement
+        }
+    }
+}
+
+fn jitter_ms(range_ms: u64) -> u64 {
+    let mut bytes = [0; 8];
+    if OsEntropy.fill(&mut bytes).is_err() {
+        return 0;
+    }
+    u64::from_le_bytes(bytes) % range_ms
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RAW: u64 = 1_760_000_000_000;
+
+    #[test]
+    fn an_agreed_offset_corrects_stamps_until_the_wall_clock_steps() {
+        let clock = MessageClock::default();
+        assert_eq!(clock.now_ms(RAW), RAW, "no agreement: the local clock");
+        clock.set(Some(-3_400), RAW);
+        assert_eq!(clock.now_ms(RAW), RAW - 3_400);
+        assert_eq!(
+            clock.stamp(RAW, Some(RAW)),
+            RAW + 1,
+            "never below the causal floor"
+        );
+        assert_eq!(
+            clock.notice_offset_ms(RAW),
+            None,
+            "small drift is fixed silently"
+        );
+        // The user fixes the clock: the old offset no longer describes it.
+        assert_eq!(clock.now_ms(RAW + 3_400), RAW + 3_400);
+        assert_eq!(clock.offset_ms(RAW), None, "a lapsed offset stays dropped");
+        clock.set(Some(-60_000), RAW);
+        assert_eq!(clock.notice_offset_ms(RAW), Some(-60_000));
+        clock.set(None, RAW);
+        assert_eq!(
+            clock.now_ms(RAW),
+            RAW,
+            "servers without agreement: the local clock"
+        );
+    }
+}

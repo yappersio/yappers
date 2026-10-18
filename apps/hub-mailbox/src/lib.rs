@@ -14,6 +14,7 @@ mod policy;
 mod policy_file;
 mod protocol;
 mod route_file;
+mod server_time;
 mod service;
 mod store;
 mod telemetry;

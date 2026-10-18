@@ -93,6 +93,8 @@ mod mailbox_poll_runtime;
 mod manifest_authority;
 mod manifest_refresh;
 mod manifest_refresh_runtime;
+mod message_clock;
+pub use message_clock::MessageClock;
 mod message_history;
 mod network_route_changes;
 mod pairing_activation;
@@ -695,6 +697,8 @@ pub struct HubApp {
     /// R-STORE-3: the store checks that run after the open, on their own
     /// thread; stopped and joined when the app is dropped.
     store_audits: store_audits::DeferredStoreAudits,
+    /// #37: this device's clock against our servers', for message stamps.
+    message_clock: message_clock::MessageClock,
     /// Test-only: how many rebuilds [`Self::current_account_view`] ran.
     #[cfg(test)]
     account_view_refresh_count: std::sync::atomic::AtomicU64,
@@ -826,6 +830,7 @@ impl HubApp {
             short_codes: short_codes::ShortCodeState::default(),
             app_password: app_password::AppPasswordState::default(),
             store_audits: store_audits::DeferredStoreAudits::default(),
+            message_clock: message_clock::MessageClock::default(),
             #[cfg(test)]
             account_view_refresh_count: std::sync::atomic::AtomicU64::new(0),
             #[cfg(test)]
@@ -1507,6 +1512,20 @@ impl HubApp {
     #[must_use]
     pub fn store(&self) -> &Store {
         &self.store
+    }
+
+    /// #37: this device's clock against our servers' (`message_clock`).
+    #[must_use]
+    pub fn message_clock(&self) -> &MessageClock {
+        &self.message_clock
+    }
+
+    /// #37: how far off this device's clock is, when that is worth telling its user; a
+    /// [`StateInvalidationScope::MessageClock`] tells when it changed.
+    #[must_use]
+    pub fn message_clock_notice(&self) -> Option<i64> {
+        self.message_clock
+            .notice_offset_ms(hub_core::time::unix_now_ms_saturating())
     }
 }
 

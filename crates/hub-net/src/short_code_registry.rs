@@ -26,10 +26,10 @@
 //! back to back. Each relay's writes from this process are paced to that
 //! limit (`WritePacer`): the first records go at once and the rest one per
 //! refill, in the order they were asked for, rather than all at once to
-//! collect "too many requests". Other writers behind the same address --
-//! iroh's address publisher, the other devices of a household or an office
-//! -- spend the same budget, so the relay can still answer "too many
-//! requests". Such a relay is not counted as failed: the record waits in
+//! collect "too many requests". The endpoints' address records take their
+//! turns in the same line (`endpoint::paced_pkarr`). Other writers behind the
+//! same address -- the other devices of a household or an office -- spend the
+//! same budget, so the relay can still answer "too many requests". Such a relay is not counted as failed: the record waits in
 //! that relay's line and is tried again at its next turn, in the
 //! background, until it is taken or [`RATE_LIMIT_PATIENCE`] has passed
 //! since the publish asked. The publish returns as soon as every relay gave
@@ -259,7 +259,7 @@ impl PkarrRelay for HttpPkarrRelay {
 }
 
 /// One write's turn at a relay: the refill and the margin.
-const WRITE_TURN: Duration = RELAY_WRITE_REFILL.saturating_add(RELAY_WRITE_MARGIN);
+pub(crate) const WRITE_TURN: Duration = RELAY_WRITE_REFILL.saturating_add(RELAY_WRITE_MARGIN);
 /// How far ahead of now the next turn may be for a write to go at once: the
 /// rest of the burst.
 const WRITE_BURST_AHEAD: Duration = WRITE_TURN.saturating_mul(RELAY_WRITE_BURST - 1);
@@ -270,7 +270,7 @@ const WRITE_BURST_AHEAD: Duration = WRITE_TURN.saturating_mul(RELAY_WRITE_BURST 
 /// now, and moves it on by one [`WRITE_TURN`]. Turns are given in the order
 /// they were asked for, so the pacer is also the relay's line.
 #[derive(Debug)]
-struct WritePacer {
+pub(crate) struct WritePacer {
     /// The writes waiting for their turn, first come first served.
     line: tokio::sync::Mutex<()>,
     /// When the next turn falls due, the burst aside.
@@ -287,7 +287,7 @@ impl WritePacer {
 
     /// Waits for the next turn to write and takes it; dropped while it
     /// waits, it takes none.
-    async fn turn(&self) {
+    pub(crate) async fn turn(&self) {
         let _first_in_line = self.line.lock().await;
         loop {
             let now = Instant::now();
@@ -310,7 +310,7 @@ impl WritePacer {
     /// The relay answered "too many requests": its budget for this address
     /// is spent, by this process or by another writer behind the address,
     /// so the next turn is one refill away whatever this process counted.
-    fn spent(&self) {
+    pub(crate) fn spent(&self) {
         let mut next = self.next.lock().unwrap_or_else(PoisonError::into_inner);
         *next = (*next).max(Instant::now() + WRITE_TURN + WRITE_BURST_AHEAD);
     }
@@ -318,7 +318,7 @@ impl WritePacer {
 
 /// The pacer of the relay at `url`, one per relay in the process: every
 /// registry on it writes from the same address, so they share its budget.
-fn shared_pacer(url: &str) -> Arc<WritePacer> {
+pub(crate) fn shared_pacer(url: &str) -> Arc<WritePacer> {
     static PACERS: LazyLock<Mutex<HashMap<String, Arc<WritePacer>>>> =
         LazyLock::new(Mutex::default);
     let mut pacers = PACERS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -661,7 +661,7 @@ impl ShortCodeRegistry for PkarrShortCodeRegistry {
 
 /// Whether `error`, from iroh's pkarr client, is the relay's "too many
 /// requests" (HTTP 429).
-fn is_rate_limited(error: &PkarrError) -> bool {
+pub(crate) fn is_rate_limited(error: &PkarrError) -> bool {
     matches!(error, PkarrError::HttpRequest { status, .. } if status.as_u16() == 429)
 }
 

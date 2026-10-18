@@ -103,6 +103,10 @@ impl MailboxItemFrame {
 }
 
 pub enum MailboxProtocolRequest {
+    Time {
+        request_id: MailboxRequestId,
+        request: hub_core::mailbox::MailboxTimeRequest,
+    },
     RecoveryRead {
         request_id: MailboxRequestId,
         request: Box<hub_core::mailbox_recovery::RecoveryReadRequest>,
@@ -144,7 +148,8 @@ impl MailboxProtocolRequest {
     #[must_use]
     pub const fn request_id(&self) -> MailboxRequestId {
         match self {
-            Self::Resolve { request_id, .. }
+            Self::Time { request_id, .. }
+            | Self::Resolve { request_id, .. }
             | Self::RecoveryRead { request_id, .. }
             | Self::ResolverUpdate { request_id, .. }
             | Self::Submit { request_id, .. }
@@ -155,6 +160,7 @@ impl MailboxProtocolRequest {
     #[must_use]
     pub const fn operation(&self) -> MailboxOperation {
         match self {
+            Self::Time { .. } => MailboxOperation::TIME,
             Self::Resolve { .. } => MailboxOperation::RESOLVE,
             Self::RecoveryRead { .. } => MailboxOperation::RECOVERY_READ,
             Self::ResolverUpdate { .. } => MailboxOperation::RESOLVER_UPDATE,
@@ -189,6 +195,10 @@ pub type MailboxFetchResponseFrames = BoundedVec<MailboxFetchFrame, MAX_MAILBOX_
 pub type MailboxFetchFrames = BoundedVec<UnverifiedMailboxFetchFrame, MAX_MAILBOX_FETCH_ITEMS>;
 
 pub enum MailboxProtocolResponse {
+    Time {
+        request_id: MailboxRequestId,
+        response: hub_core::mailbox::MailboxTimeAnswer,
+    },
     /// One recovery read's snapshot, then its pages, built as they are
     /// written.
     RecoveryRead {
@@ -296,7 +306,8 @@ impl MailboxProtocolResponse {
     #[must_use]
     pub const fn request_id(&self) -> MailboxRequestId {
         match self {
-            Self::Resolve { request_id, .. }
+            Self::Time { request_id, .. }
+            | Self::Resolve { request_id, .. }
             | Self::RecoveryRead { request_id, .. }
             | Self::Outcome { request_id, .. }
             | Self::Fetch { request_id, .. } => *request_id,
@@ -306,6 +317,13 @@ impl MailboxProtocolResponse {
     #[must_use]
     pub fn outcome(&self) -> MailboxOutcome {
         match self {
+            Self::Time { response, .. } => {
+                if response.server_utc_ms.is_some() {
+                    MailboxOutcome::FOUND
+                } else {
+                    MailboxOutcome::NOT_FOUND
+                }
+            }
             Self::Resolve { response, .. } => response.outcome,
             Self::RecoveryRead { .. } => MailboxOutcome::FOUND,
             Self::Outcome { response, .. } => response.outcome,
@@ -317,6 +335,7 @@ impl MailboxProtocolResponse {
 impl fmt::Debug for MailboxProtocolResponse {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (operation, item_count) = match self {
+            Self::Time { .. } => (MailboxOperation::TIME, None),
             Self::Resolve { .. } => (MailboxOperation::RESOLVE, None),
             Self::RecoveryRead { .. } => (MailboxOperation::RECOVERY_READ, None),
             Self::Outcome { operation, .. } => (*operation, None),
@@ -638,6 +657,15 @@ async fn read_request(
         ));
     }
     match payload {
+        DecodedMailboxRecord::TimeRequest(request) => mailbox_inbound_request(
+            PendingMailboxProtocolRequest::Ready(MailboxProtocolRequest::Time {
+                request_id,
+                request,
+            }),
+            deadline,
+            &budget,
+        )
+        .map_err(AcceptError::from_err),
         DecodedMailboxRecord::RecoveryReadRequest(request) => mailbox_inbound_request(
             PendingMailboxProtocolRequest::Ready(MailboxProtocolRequest::RecoveryRead {
                 request_id,
@@ -956,6 +984,28 @@ fn outcome_response_record(
 
 fn response_wire_bytes(response: &MailboxProtocolResponse) -> Result<u64, FrameIoError> {
     let bytes = match response {
+        MailboxProtocolResponse::Time {
+            request_id,
+            response,
+        } => {
+            let record = MailboxRecord::from_selected(
+                MailboxRecordRole::RESPONSE,
+                MailboxOperation::TIME,
+                *request_id,
+                response,
+            )
+            .map_err(|_| {
+                FrameIoError::from(
+                    crate::ProtocolResourceError::AuthorityExchangeArithmeticOverflow,
+                )
+            })?;
+            let command = MailboxCommand::from_record(&record).map_err(|_| {
+                FrameIoError::from(
+                    crate::ProtocolResourceError::AuthorityExchangeArithmeticOverflow,
+                )
+            })?;
+            framed_mailbox_body_bytes(&command)?
+        }
         MailboxProtocolResponse::RecoveryRead {
             request_id,
             snapshot,
@@ -1429,6 +1479,19 @@ async fn write_response(
     limits: ProtocolLimits,
 ) -> Result<(), AcceptError> {
     match response {
+        MailboxProtocolResponse::Time {
+            request_id,
+            response,
+        } => {
+            let record = MailboxRecord::from_selected(
+                MailboxRecordRole::RESPONSE,
+                MailboxOperation::TIME,
+                *request_id,
+                response,
+            )
+            .map_err(AcceptError::from_err)?;
+            write_record(stream, &record, limits).await?;
+        }
         MailboxProtocolResponse::RecoveryRead {
             request_id,
             snapshot,
@@ -1584,6 +1647,7 @@ async fn write_record(
 
 #[derive(Clone, Copy)]
 enum ResponseExpectation {
+    Time(MailboxRequestId),
     RecoveryRead(MailboxRequestId),
     Resolve(MailboxRequestId, MailboxResolveRequest),
     Fetch(MailboxRequestId, u16),
@@ -1593,6 +1657,7 @@ enum ResponseExpectation {
 impl ResponseExpectation {
     fn from_request(request: &MailboxProtocolRequest) -> Result<Self, MailboxProtocolServiceError> {
         Ok(match request {
+            MailboxProtocolRequest::Time { request_id, .. } => Self::Time(*request_id),
             MailboxProtocolRequest::RecoveryRead { request_id, .. } => {
                 Self::RecoveryRead(*request_id)
             }
@@ -1620,7 +1685,8 @@ impl ResponseExpectation {
 
     const fn request_id(self) -> MailboxRequestId {
         match self {
-            Self::Resolve(request_id, _)
+            Self::Time(request_id)
+            | Self::Resolve(request_id, _)
             | Self::RecoveryRead(request_id)
             | Self::Fetch(request_id, _)
             | Self::Outcome(_, request_id) => request_id,
@@ -1636,6 +1702,11 @@ fn validate_response(
         return Err(MailboxProtocolServiceError::InvalidResponse);
     }
     match (expectation, response) {
+        (ResponseExpectation::Time(_), MailboxProtocolResponse::Time { response, .. }) => {
+            response
+                .validate_shape()
+                .map_err(|_| MailboxProtocolServiceError::InvalidResponse)?;
+        }
         (
             ResponseExpectation::RecoveryRead(_),
             MailboxProtocolResponse::RecoveryRead {
