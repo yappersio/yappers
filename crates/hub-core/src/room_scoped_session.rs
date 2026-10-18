@@ -88,8 +88,8 @@ use crate::{
         SignedCheckpointAttestation, checkpoint_page_entries,
     },
     ids::{
-        AccountId, CiphertextBlobHash, ContentId, DeviceId, ManifestId, RoomChannelId, RoomId,
-        RoomOperationId, RoomScopeId,
+        AccountId, ChannelKeyEpochId, CiphertextBlobHash, ContentId, DeviceId, ManifestId,
+        RoomChannelId, RoomId, RoomOperationId, RoomScopeId,
     },
     limits::{
         CHECKPOINT_ATTESTATIONS_KEPT, CHECKPOINT_STUB_DETAILS_PER_PAGE, QR_HUB_CARD_PAYLOAD_BYTES,
@@ -1938,6 +1938,17 @@ pub enum RoomScopedFrameKind {
         nonce: [u8; 16],
         invite: Option<RoomScopedMemberInviteCard>,
     },
+    /// Review finding 2: the sender's `device` at `device_generation`
+    /// cannot open any key of the epoch `epoch_id` of the channel `topic`
+    /// names that counts as sealed to it. A notice to session peers, once
+    /// per epoch; a `manage_channels` holder stops counting those keys for
+    /// the device and seals it the epoch again.
+    KeyWanted {
+        topic: RoomScopeId,
+        epoch_id: ChannelKeyEpochId,
+        device_id: DeviceId,
+        device_generation: u32,
+    },
     /// A tag this build does not know. Only decoding produces it, and the
     /// codec reports such a frame as `CanonicalWireError::Unknown` without
     /// reading past the tag, so no decoded frame carries it and no build
@@ -2628,6 +2639,20 @@ impl RoomScopedFrameKind {
                 }
                 Ok(())
             }
+            Self::KeyWanted {
+                epoch_id,
+                device_id,
+                device_generation,
+                ..
+            } => {
+                if epoch_id.as_bytes() == &[0; 32]
+                    || device_id.as_bytes() == &[0; 32]
+                    || *device_generation == 0
+                {
+                    return Err(RoomScopedSessionShapeError::InvalidSelector);
+                }
+                Ok(())
+            }
             Self::Unknown { tag } => Err(RoomScopedSessionShapeError::UnknownFrameKind(*tag)),
         }
     }
@@ -3125,6 +3150,18 @@ impl Serialize for RoomScopedFrameKind {
                 tuple.serialize_element(invite)?;
                 tuple.serialize_element(&())?;
                 tuple.serialize_element(&())?;
+            }
+            Self::KeyWanted {
+                topic,
+                epoch_id,
+                device_id,
+                device_generation,
+            } => {
+                tuple.serialize_element(&59_u16)?;
+                tuple.serialize_element(topic)?;
+                tuple.serialize_element(epoch_id)?;
+                tuple.serialize_element(device_id)?;
+                tuple.serialize_element(device_generation)?;
             }
             Self::Unknown { tag } => {
                 tuple.serialize_element(tag)?;
@@ -4027,6 +4064,26 @@ impl<'de> Deserialize<'de> for RoomScopedFrameKind {
                                 .ok_or_else(|| de::Error::invalid_length(index, &self))?;
                         }
                         RoomScopedFrameKind::MemberInviteResponse { nonce, invite }
+                    }
+                    59 => {
+                        let topic = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        let epoch_id = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        let device_id = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                        let device_generation = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                        RoomScopedFrameKind::KeyWanted {
+                            topic,
+                            epoch_id,
+                            device_id,
+                            device_generation,
+                        }
                     }
                     // Not this build's to read past: the frame stops here,
                     // and the codec reports it unknown.

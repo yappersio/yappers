@@ -113,6 +113,10 @@ pub(crate) const ROOM_SCOPED_SEAL_RECIPIENTS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::SEAL_RECIPIENTS;
 pub(crate) const ROOM_SCOPED_KEY_HISTORY_GRANTS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::KEY_HISTORY_GRANTS;
+// Kick cost 1b: who holds each seal's keys, one row per seal. Added after the
+// v1 baseline: see `ADDED_TABLES`.
+pub(crate) const ROOM_SCOPED_SEAL_HOLDERS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::SEAL_HOLDERS;
 // P-KEY-BUNDLE (schema 89): this device's own parts of its key lines' bundles, by room, line
 // and epoch, and the whole bundles it holds as sealer or custodian (`room_scoped_key_bundle`).
 pub(crate) const ROOM_SCOPED_KEY_PARTS: TableDefinition<&[u8], &[u8]> =
@@ -585,7 +589,7 @@ pub(crate) const DM_SIBLING_CARRIER_ORDER: TableDefinition<&[u8], &[u8]> =
 pub(crate) const ROOM_SCOPED_OUTGOING_JOINS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_outgoing_joins");
 
-pub(crate) const TABLE_NAMES: [&str; 223] = [
+pub(crate) const TABLE_NAMES: [&str; 224] = [
     "message_archive_pending_cleanup",
     "physical_blob_owner_locators",
     "mirror_room_progress",
@@ -809,12 +813,14 @@ pub(crate) const TABLE_NAMES: [&str; 223] = [
     "account_view_accepted_contacts",
     "account_view_touched_pairs",
     "room_scoped_outgoing_joins",
+    "room_scoped_seal_holders",
 ];
 
 /// Tables of [`TABLE_NAMES`] added after the v1 baseline: each holds local
 /// bookkeeping only and starts empty, so a store of the baseline that lacks
 /// one opens and gains it (`schema_init`), never refused. Every other table
 /// stays exact.
-pub(crate) const ADDED_TABLES: [&str; 1] = ["room_scoped_outgoing_joins"];
+pub(crate) const ADDED_TABLES: [&str; 2] =
+    ["room_scoped_outgoing_joins", "room_scoped_seal_holders"];
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";

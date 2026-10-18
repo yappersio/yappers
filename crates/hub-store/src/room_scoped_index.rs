@@ -304,6 +304,24 @@ pub(crate) const SEAL_RECIPIENTS: TableDefinition<&[u8], &[u8]> =
 /// [`key_grants_key`]: whose devices read the epoch's whole history.
 pub(crate) const KEY_HISTORY_GRANTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_key_history_grants");
+/// Review finding 2 / kick cost 1b: one row per seal naming every key it
+/// carries -- recipient, account, device and generation -- so a device keeps
+/// one row per seal for who holds a key, and per-key rows only for its own
+/// account's devices ([`KEY_GRANTS`]). Keyed by [`seal_holders_key`].
+pub(crate) const SEAL_HOLDERS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_seal_holders");
+/// One [`SEAL_HOLDERS`] key's length: epoch(32) ++ seal op(32).
+pub const SEAL_HOLDERS_KEY_BYTES: usize = 32 + 32;
+/// `epoch(32) ++ seal op(32)`: written for seals, read by epoch for holders.
+pub fn seal_holders_key(
+    epoch: ChannelKeyEpochId,
+    seal_op: RoomOperationId,
+) -> [u8; SEAL_HOLDERS_KEY_BYTES] {
+    let mut key = [0_u8; SEAL_HOLDERS_KEY_BYTES];
+    key[..32].copy_from_slice(epoch.as_bytes());
+    key[32..].copy_from_slice(seal_op.as_bytes());
+    key
+}
 /// One [`SEAL_RECIPIENTS`] key's length: incarnation(32) ++ seal op(32).
 pub const SEAL_RECIPIENTS_KEY_BYTES: usize = 32 + 32;
 /// `incarnation(32, the founding acceptance's operation id) ++ seal
@@ -883,6 +901,8 @@ pub enum RoomScopedIndexTable {
     SealRecipients,
     /// P-SPACE-SCALE R-SPACE-1 C (schema 89): [`KEY_HISTORY_GRANTS`].
     KeyHistoryGrants,
+    /// Kick cost 1b: [`SEAL_HOLDERS`].
+    SealHolders,
     Fingerprints,
     Fallout,
     IndexMeta,
@@ -935,6 +955,7 @@ impl RoomScopedIndexTable {
             Self::KeyGrants => KEY_GRANTS,
             Self::SealRecipients => SEAL_RECIPIENTS,
             Self::KeyHistoryGrants => KEY_HISTORY_GRANTS,
+            Self::SealHolders => SEAL_HOLDERS,
             Self::Fingerprints => FINGERPRINTS,
             Self::Fallout => FALLOUT,
             Self::IndexMeta => INDEX_META,
@@ -2129,6 +2150,7 @@ mod tests {
             KEY_GRANTS.name().to_owned(),
             SEAL_RECIPIENTS.name().to_owned(),
             KEY_HISTORY_GRANTS.name().to_owned(),
+            SEAL_HOLDERS.name().to_owned(),
             FINGERPRINTS.name().to_owned(),
             SCOPE_REVISION.name().to_owned(),
             FALLOUT.name().to_owned(),
