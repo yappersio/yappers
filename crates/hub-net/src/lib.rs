@@ -17,6 +17,7 @@ pub mod local_pkarr;
 mod mailbox_probe;
 pub mod peer_protocol;
 pub mod protocols;
+pub mod push;
 mod recovery_paged_io;
 mod relay_date;
 pub mod relays;

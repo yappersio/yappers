@@ -1169,6 +1169,8 @@ closed_u16_registry!(
         REQUEST_POLICY_UPDATE = 9,
         RECOVERY_READ = 15,
         TIME = 16,
+        // 17: R5, a device leaves its sealed push registration, or takes it away.
+        PUSH_REGISTER = 17,
         // 10 to 14 named the Space mailbox operations, gone with P2.3 (ADR 0057 D1); never reuse
         // them.
     }
