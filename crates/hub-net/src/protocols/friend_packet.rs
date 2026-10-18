@@ -123,7 +123,7 @@ impl FriendPacketClient {
         let outbound = OutboundArtifactAuthority::new(&body.authority, authority_plan)?;
         let request_wire_bytes = encoded_packet_request_bytes(body, outbound.exact_framed_bytes())?;
         let (connection, stream) = self.open_stream(endpoint, destination).await?;
-        let mut authority_admission = connection.authority_transfer_resources().begin_transfer();
+        let mut authority_admission = connection.begin_authority_transfer();
         let result = match AuthorityExchangeDeadline::start(self.deadline_policy) {
             Ok(deadline) => {
                 exchange_friend_packet(
@@ -510,7 +510,7 @@ impl<S: FriendPacketService> FriendPacketHandler<S> {
         let request_deadline = deadline
             .cumulative_deadline(request_wire_allowance, MAX_FRIEND_PACKET_EXCHANGE_BYTES)
             .map_err(AcceptError::from_err)?;
-        let mut authority_admission = connection.authority_transfer_resources().begin_transfer();
+        let mut authority_admission = connection.begin_authority_transfer();
         let inbound = timeout_at(
             request_deadline,
             read_request_artifact_authority_pages(

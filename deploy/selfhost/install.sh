@@ -70,6 +70,7 @@ OPT_IP=""
 OPT_DNS_SUFFIX=""
 OPT_EMAIL=""
 OPT_PKARR=""
+OPT_PUSH=""
 OPT_BUDGET=""
 OPT_VERSION=""
 ASSUME_YES=0
@@ -81,6 +82,8 @@ PUBLIC_IP=""
 DNS_SUFFIX=""
 EMAIL=""
 WITH_PKARR=0
+# The mailbox wakes phones through the release's default push gateway; 0 turns it off.
+WITH_PUSH=1
 MAILBOX_BUDGET=""
 TLS_MODE=""
 
@@ -104,6 +107,10 @@ Installs or upgrades a Yappers relay and mailbox on this server.
   --email ADDRESS        Contact address for Let's Encrypt (optional).
   --with-pkarr           Also run a pkarr server for address lookup on TCP 8443.
   --no-pkarr             Stop running the pkarr server.
+  --no-push              Send no wake-up pushes: the mailbox keeps no push registration
+                         and never calls the Yappers push gateway. Phones then fetch
+                         new mail only while Yappers runs.
+  --with-push            Wake phones through the push gateway again (the default).
   --mailbox-budget SIZE  The mailbox queue's disk budget, such as 40G or 500M (max 64G).
   --version TAG          Install from this Yappers release instead of the latest.
   --yes                  Do not ask before changing anything.
@@ -444,6 +451,8 @@ parse_args() {
             --email=*) OPT_EMAIL=${1#*=} ;;
             --with-pkarr) OPT_PKARR=1 ;;
             --no-pkarr) OPT_PKARR=0 ;;
+            --with-push) OPT_PUSH=1 ;;
+            --no-push) OPT_PUSH=0 ;;
             --mailbox-budget) OPT_BUDGET=${2:?--mailbox-budget needs a size}; shift ;;
             --mailbox-budget=*) OPT_BUDGET=${1#*=} ;;
             --version) OPT_VERSION=${2:?--version needs a release tag}; shift ;;
@@ -467,6 +476,7 @@ load_state() {
                 DNS_SUFFIX) DNS_SUFFIX=$value ;;
                 EMAIL) EMAIL=$value ;;
                 WITH_PKARR) WITH_PKARR=$value ;;
+                WITH_PUSH) WITH_PUSH=$value ;;
                 MAILBOX_BUDGET) MAILBOX_BUDGET=$value ;;
                 TLS_MODE) TLS_MODE=$value ;;
                 RELEASES_REPO) RELEASES_REPO=$value ;;
@@ -491,6 +501,7 @@ merge_options() {
     [[ -n $OPT_DNS_SUFFIX ]] && DNS_SUFFIX=${OPT_DNS_SUFFIX,,}
     [[ -n $OPT_EMAIL ]] && EMAIL=$OPT_EMAIL
     [[ -n $OPT_PKARR ]] && WITH_PKARR=$OPT_PKARR
+    [[ -n $OPT_PUSH ]] && WITH_PUSH=$OPT_PUSH
     if [[ -n $OPT_BUDGET ]]; then
         MAILBOX_BUDGET=$(parse_size "$OPT_BUDGET") ||
             die "--mailbox-budget '$OPT_BUDGET' is no size such as 40G or 500M"
@@ -903,6 +914,7 @@ write_mailbox() {
     command="$OPT_DIR/current/hub-mailbox --data-dir $MAILBOX_DATA --health-bind $MAILBOX_HEALTH"
     command+=" --bind-port $MAILBOX_PORT --config $MAILBOX_POLICY --relay-url https://$DOMAIN"
     command+=" --write-client-config $MAILBOX_DATA/mailbox-client.json --first-contact-work"
+    [[ $WITH_PUSH == 1 ]] || command+=" --no-push"
     if write_file "$UNIT_DIR/$MAILBOX_UNIT.d/selfhost.conf" 0644 root root <<EOF; then
 # Written by deploy/selfhost/install.sh: this server's mailbox flags.
 [Unit]
@@ -1191,6 +1203,7 @@ PUBLIC_IP=$PUBLIC_IP
 DNS_SUFFIX=$DNS_SUFFIX
 EMAIL=$EMAIL
 WITH_PKARR=$WITH_PKARR
+WITH_PUSH=$WITH_PUSH
 MAILBOX_BUDGET=$MAILBOX_BUDGET
 TLS_MODE=$TLS_MODE
 RELEASES_REPO=$RELEASES_REPO

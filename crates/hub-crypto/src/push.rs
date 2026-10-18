@@ -1,0 +1,304 @@
+//! R5 push: a device seals its push tokens to the gateway's key, bound to the
+//! one mailbox it leaves them with; the gateway opens them, and checks that a
+//! wake batch is signed by that mailbox.
+//!
+//! The registration is HPKE (X25519-HKDF-SHA256, HKDF-SHA256,
+//! ChaCha20Poly1305, the suite of the packet key slots) over the canonical
+//! plaintext padded to [`PUSH_REGISTRATION_PADDED_BYTES`], with the gateway key
+//! id and the mailbox's endpoint id as associated data: a blob that reaches the
+//! gateway through any other mailbox does not open.
+
+use hub_core::{
+    codec::{decode_canonical_body, encode_canonical_body},
+    ids::IrohEndpointId,
+    push::{
+        PUSH_GATEWAY_KEY_ID_BYTES, PUSH_REGISTRATION_PADDED_BYTES, PushGatewayKeyId,
+        PushRegistrationPlain, PushWakeBatchBody, SEALED_PUSH_REGISTRATION_CIPHERTEXT_BYTES,
+        SealedPushRegistration, SealedPushRegistrationExt, SignedPushWakeBatch,
+    },
+    wire::{Ed25519PublicKey, WireVersion, X25519PublicKey},
+};
+use zeroize::Zeroizing;
+
+use crate::{
+    CryptoError, EntropySource,
+    provider::{
+        HpkeRecipientSecret, open_pairing_recovery_payload, seal_pairing_recovery_payload,
+        verify_strict,
+    },
+};
+
+const REGISTRATION_INFO: &[u8] = b"hub.push-registration.v1";
+const GATEWAY_KEY_ID_CONTEXT: &str = "hub.push-gateway-key-id.v1";
+/// What a mailbox's signature over a wake batch body is prefixed with.
+pub const PUSH_WAKE_BATCH_SIGNATURE_DOMAIN: &[u8] = b"hub.push-wake-batch.v1";
+
+/// The id a gateway key is named by in registrations.
+#[must_use]
+pub fn push_gateway_key_id(public_key: X25519PublicKey) -> PushGatewayKeyId {
+    let hash = blake3::derive_key(GATEWAY_KEY_ID_CONTEXT, public_key.as_bytes());
+    let mut id = [0_u8; PUSH_GATEWAY_KEY_ID_BYTES];
+    id.copy_from_slice(&hash[..PUSH_GATEWAY_KEY_ID_BYTES]);
+    PushGatewayKeyId(id)
+}
+
+/// The gateway's registration key. Only the gateway holds it.
+#[derive(Debug)]
+pub struct PushGatewaySecret(HpkeRecipientSecret);
+
+impl PushGatewaySecret {
+    /// A fresh key from `entropy`.
+    pub fn generate(entropy: &mut impl EntropySource) -> Result<Self, CryptoError> {
+        let mut ikm = Zeroizing::new([0_u8; 32]);
+        entropy.fill(&mut ikm[..])?;
+        Ok(Self(HpkeRecipientSecret::from_ikm(ikm)))
+    }
+
+    /// The key whose secret bytes are `secret`, as [`Self::secret_bytes`] gave them.
+    pub fn from_secret_bytes(secret: Zeroizing<[u8; 32]>) -> Result<Self, CryptoError> {
+        HpkeRecipientSecret::from_secret_bytes(secret).map(Self)
+    }
+
+    #[must_use]
+    pub fn secret_bytes(&self) -> Zeroizing<[u8; 32]> {
+        self.0.secret_bytes()
+    }
+
+    #[must_use]
+    pub fn public_key(&self) -> X25519PublicKey {
+        self.0.public_key()
+    }
+
+    #[must_use]
+    pub fn key_id(&self) -> PushGatewayKeyId {
+        push_gateway_key_id(self.public_key())
+    }
+}
+
+fn registration_aad(key_id: PushGatewayKeyId, mailbox: IrohEndpointId) -> Vec<u8> {
+    [REGISTRATION_INFO, &key_id.0, mailbox.as_bytes()].concat()
+}
+
+/// `plain` sealed to the gateway key `gateway`, for the mailbox `mailbox` only.
+pub fn seal_push_registration(
+    gateway: X25519PublicKey,
+    mailbox: IrohEndpointId,
+    plain: &PushRegistrationPlain,
+    entropy: &mut impl EntropySource,
+) -> Result<SealedPushRegistration, CryptoError> {
+    let body = encode_canonical_body(plain).map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let length = u16::try_from(body.len()).map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let mut padded = Zeroizing::new(vec![0_u8; PUSH_REGISTRATION_PADDED_BYTES]);
+    let end = 2 + body.len();
+    if end > PUSH_REGISTRATION_PADDED_BYTES {
+        return Err(CryptoError::InvalidProtocolBody);
+    }
+    padded[..2].copy_from_slice(&length.to_be_bytes());
+    padded[2..end].copy_from_slice(&body);
+    let key_id = push_gateway_key_id(gateway);
+    let aad = registration_aad(key_id, mailbox);
+    let (hpke_enc, ciphertext) =
+        seal_pairing_recovery_payload(gateway, REGISTRATION_INFO, &padded, entropy, |_| Ok(aad))
+            .map_err(|_| CryptoError::KeyWrapFailed)?;
+    if ciphertext.len() != SEALED_PUSH_REGISTRATION_CIPHERTEXT_BYTES {
+        return Err(CryptoError::KeyWrapFailed);
+    }
+    Ok(SealedPushRegistration {
+        version: WireVersion::new(),
+        gateway_key_id: key_id,
+        hpke_enc,
+        ciphertext: hub_core::bounded::BoundedBytes::new(ciphertext)
+            .map_err(|_| CryptoError::KeyWrapFailed)?,
+        ext: SealedPushRegistrationExt::default(),
+    })
+}
+
+/// `sealed`, opened by the gateway key `secret` for the mailbox `mailbox`: a
+/// registration sealed to another key, or left with another mailbox, does not
+/// open.
+pub fn open_push_registration(
+    secret: &PushGatewaySecret,
+    mailbox: IrohEndpointId,
+    sealed: &SealedPushRegistration,
+) -> Result<PushRegistrationPlain, CryptoError> {
+    if sealed.gateway_key_id != secret.key_id() {
+        return Err(CryptoError::SelectorMismatch);
+    }
+    let padded = open_pairing_recovery_payload(
+        &secret.0,
+        REGISTRATION_INFO,
+        &sealed.hpke_enc,
+        sealed.ciphertext.as_slice(),
+        &registration_aad(sealed.gateway_key_id, mailbox),
+    )
+    .map_err(|_| CryptoError::KeyUnwrapFailed)?;
+    if padded.len() != PUSH_REGISTRATION_PADDED_BYTES {
+        return Err(CryptoError::InvalidProtocolBody);
+    }
+    let length = usize::from(u16::from_be_bytes([padded[0], padded[1]]));
+    let body = padded
+        .get(2..2 + length)
+        .ok_or(CryptoError::InvalidProtocolBody)?;
+    if padded[2 + length..].iter().any(|byte| *byte != 0) {
+        return Err(CryptoError::InvalidProtocolBody);
+    }
+    decode_canonical_body(body).map_err(|_| CryptoError::InvalidProtocolBody)
+}
+
+/// The message a mailbox signs for a wake batch whose canonical body is `body`.
+#[must_use]
+pub fn push_wake_batch_signing_message(body: &[u8]) -> Vec<u8> {
+    [PUSH_WAKE_BATCH_SIGNATURE_DOMAIN, body].concat()
+}
+
+/// `signed`'s body, once its signature by the mailbox it names checks out.
+pub fn verify_push_wake_batch(
+    signed: &SignedPushWakeBatch,
+) -> Result<PushWakeBatchBody, CryptoError> {
+    let body: PushWakeBatchBody = decode_canonical_body(signed.body.as_slice())
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    verify_strict(
+        Ed25519PublicKey::from_bytes(*body.mailbox_endpoint_id.as_bytes()),
+        &push_wake_batch_signing_message(signed.body.as_slice()),
+        signed.signature,
+    )?;
+    Ok(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use hub_core::{
+        bounded::{BoundedBytes, BoundedVec},
+        push::{
+            PushEnvironment, PushPlatform, PushRegistrationPlainExt, PushWake,
+            PushWakeBatchBodyExt, PushWakeClass,
+        },
+        wire::Ed25519Signature,
+    };
+
+    use super::*;
+
+    /// Deterministic entropy for the tests.
+    struct Counter(u8);
+
+    impl EntropySource for Counter {
+        fn fill(&mut self, output: &mut [u8]) -> Result<(), crate::EntropyError> {
+            for byte in output {
+                self.0 = self.0.wrapping_add(1);
+                *byte = self.0;
+            }
+            Ok(())
+        }
+    }
+
+    fn plain(token_len: usize, voip: bool) -> PushRegistrationPlain {
+        PushRegistrationPlain {
+            version: WireVersion::new(),
+            platform: if voip {
+                PushPlatform::APNS
+            } else {
+                PushPlatform::FCM
+            },
+            environment: PushEnvironment::PRODUCTION,
+            token: BoundedBytes::new(vec![0x41; token_len]).unwrap(),
+            voip_token: voip.then(|| BoundedBytes::new(vec![0x42; 32]).unwrap()),
+            created_at_ms: 1_700_000_000_000,
+            ext: PushRegistrationPlainExt::default(),
+        }
+    }
+
+    #[test]
+    fn a_registration_opens_only_at_its_gateway_for_its_mailbox() {
+        let gateway = PushGatewaySecret::generate(&mut Counter(1)).unwrap();
+        let other = PushGatewaySecret::generate(&mut Counter(90)).unwrap();
+        let mailbox = IrohEndpointId::from_bytes([7; 32]);
+        let fcm = plain(163, false);
+        let sealed =
+            seal_push_registration(gateway.public_key(), mailbox, &fcm, &mut Counter(3)).unwrap();
+        assert_eq!(sealed.gateway_key_id, gateway.key_id());
+        assert_eq!(
+            open_push_registration(&gateway, mailbox, &sealed).unwrap(),
+            fcm
+        );
+        assert!(
+            open_push_registration(&gateway, IrohEndpointId::from_bytes([8; 32]), &sealed).is_err(),
+            "another mailbox cannot use it"
+        );
+        assert!(open_push_registration(&other, mailbox, &sealed).is_err());
+
+        let restored = PushGatewaySecret::from_secret_bytes(gateway.secret_bytes()).unwrap();
+        assert_eq!(restored.key_id(), gateway.key_id());
+        assert_eq!(
+            open_push_registration(&restored, mailbox, &sealed).unwrap(),
+            fcm
+        );
+    }
+
+    #[test]
+    fn every_registration_seals_to_one_length() {
+        let gateway = PushGatewaySecret::generate(&mut Counter(1)).unwrap();
+        let mailbox = IrohEndpointId::from_bytes([7; 32]);
+        let apns = seal_push_registration(
+            gateway.public_key(),
+            mailbox,
+            &plain(32, true),
+            &mut Counter(5),
+        )
+        .unwrap();
+        let fcm = seal_push_registration(
+            gateway.public_key(),
+            mailbox,
+            &plain(163, false),
+            &mut Counter(6),
+        )
+        .unwrap();
+        assert_eq!(apns.ciphertext.len(), fcm.ciphertext.len());
+        assert!(
+            seal_push_registration(
+                gateway.public_key(),
+                mailbox,
+                &plain(200, true),
+                &mut Counter(7)
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_wake_batch_verifies_only_with_its_mailboxes_signature() {
+        let signer = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
+        let gateway = PushGatewaySecret::generate(&mut Counter(1)).unwrap();
+        let mailbox = IrohEndpointId::from_bytes(signer.verifying_key().to_bytes());
+        let registration = seal_push_registration(
+            gateway.public_key(),
+            mailbox,
+            &plain(32, true),
+            &mut Counter(2),
+        )
+        .unwrap();
+        let body = PushWakeBatchBody {
+            version: WireVersion::new(),
+            mailbox_endpoint_id: mailbox,
+            issued_at_ms: 1_700_000_000_000,
+            nonce: [1; 16],
+            wakes: BoundedVec::new(vec![PushWake {
+                class: PushWakeClass::CALL,
+                registration,
+            }])
+            .unwrap(),
+            ext: PushWakeBatchBodyExt::default(),
+        };
+        let bytes = encode_canonical_body(&body).unwrap();
+        let signature =
+            ed25519_dalek::Signer::sign(&signer, &push_wake_batch_signing_message(&bytes));
+        let signed = SignedPushWakeBatch {
+            version: WireVersion::new(),
+            body: BoundedBytes::new(bytes).unwrap(),
+            signature: Ed25519Signature::from_bytes(signature.to_bytes()),
+        };
+        assert_eq!(verify_push_wake_batch(&signed).unwrap(), body);
+        let mut forged = signed;
+        forged.signature = Ed25519Signature::from_bytes([3; 64]);
+        assert!(verify_push_wake_batch(&forged).is_err());
+    }
+}

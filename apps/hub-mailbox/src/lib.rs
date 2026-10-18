@@ -13,6 +13,7 @@ mod observability;
 mod policy;
 mod policy_file;
 mod protocol;
+mod push;
 mod route_file;
 mod server_time;
 mod service;
@@ -38,6 +39,7 @@ pub use policy_file::{
     MAX_MAILBOX_POLICY_FILE_BYTES, MailboxPolicyFileError, MailboxPolicySettings,
     load_mailbox_policy,
 };
+pub use push::{DEFAULT_PUSH_GATEWAY_URL, MailboxPushSettings};
 pub use route_file::{MAX_MAILBOX_ROUTE_FILE_BYTES, MailboxRouteFile, MailboxRouteFileError};
 pub use service::{MailboxService, MailboxServiceError, MailboxTransportReadinessError};
 pub use store::{

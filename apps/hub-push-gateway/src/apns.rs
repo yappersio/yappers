@@ -1,0 +1,273 @@
+//! APNs over HTTP/2 with a provider token: an alert push for a message, a
+//! PushKit VoIP push for a call (the app reports every one to CallKit).
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use data_encoding::HEXLOWER;
+use hub_core::push::{PushRegistrationPlain, PushWakeClass, PushWakeResult};
+use tokio::sync::Mutex;
+
+use crate::{jwt::Es256Key, providers::is_sandbox};
+
+const PRODUCTION_URL: &str = "https://api.push.apple.com";
+const SANDBOX_URL: &str = "https://api.sandbox.push.apple.com";
+/// Apple takes a provider token between 20 and 60 minutes old.
+const TOKEN_LIFETIME: Duration = Duration::from_secs(40 * 60);
+
+pub struct ApnsConfig {
+    pub key_id: String,
+    pub team_id: String,
+    pub bundle_id: String,
+    /// Replaces both of Apple's hosts, for tests.
+    pub base_url: Option<String>,
+}
+
+pub struct Apns {
+    config: ApnsConfig,
+    key: Es256Key,
+    http: reqwest::Client,
+    token: Mutex<Option<(String, SystemTime)>>,
+}
+
+/// One request to APNs, before it is sent.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ApnsRequest {
+    pub url: String,
+    pub headers: Vec<(&'static str, String)>,
+    pub body: serde_json::Value,
+}
+
+/// The request waking `registration` for `class`; `None` for a call to a
+/// device without a VoIP token, which goes as a message.
+pub fn build_request(
+    config: &ApnsConfig,
+    registration: &PushRegistrationPlain,
+    class: PushWakeClass,
+    now: SystemTime,
+) -> ApnsRequest {
+    let base = config
+        .base_url
+        .as_deref()
+        .unwrap_or(if is_sandbox(registration) {
+            SANDBOX_URL
+        } else {
+            PRODUCTION_URL
+        });
+    let now_secs = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    match (class, &registration.voip_token) {
+        (PushWakeClass::CALL, Some(voip)) => ApnsRequest {
+            url: format!("{base}/3/device/{}", HEXLOWER.encode(voip.as_slice())),
+            headers: vec![
+                ("apns-push-type", "voip".to_owned()),
+                ("apns-topic", format!("{}.voip", config.bundle_id)),
+                ("apns-priority", "10".to_owned()),
+                ("apns-expiration", "0".to_owned()),
+            ],
+            body: serde_json::json!({ "w": 2 }),
+        },
+        _ => ApnsRequest {
+            url: format!(
+                "{base}/3/device/{}",
+                HEXLOWER.encode(registration.token.as_slice())
+            ),
+            headers: vec![
+                ("apns-push-type", "alert".to_owned()),
+                ("apns-topic", config.bundle_id.clone()),
+                ("apns-priority", "10".to_owned()),
+                ("apns-expiration", (now_secs + 3_600).to_string()),
+                ("apns-collapse-id", "wake".to_owned()),
+            ],
+            body: serde_json::json!({
+                "aps": {
+                    "alert": { "loc-key": "WAKE_MESSAGE" },
+                    "sound": "default",
+                    "mutable-content": 1,
+                    "thread-id": "wake",
+                },
+                "w": 1,
+            }),
+        },
+    }
+}
+
+/// What APNs' answer means for the registration.
+pub fn result_of(status: u16, reason: Option<&str>) -> PushWakeResult {
+    match (status, reason) {
+        (200, _) => PushWakeResult::SENT,
+        (410, _) => PushWakeResult::GONE,
+        (400, Some("BadDeviceToken" | "DeviceTokenNotForTopic" | "Unregistered")) => {
+            PushWakeResult::GONE
+        }
+        (429, _) => PushWakeResult::RATE_LIMITED,
+        (400..=499, _) => PushWakeResult::REJECTED,
+        _ => PushWakeResult::RETRY,
+    }
+}
+
+impl Apns {
+    pub fn new(config: ApnsConfig, key_pem: &str) -> Result<Self, String> {
+        Ok(Self {
+            key: Es256Key::from_pem(key_pem).map_err(|error| format!("APNs key: {error}"))?,
+            http: crate::providers::http_client(&[b"h2"], true)?,
+            config,
+            token: Mutex::new(None),
+        })
+    }
+
+    async fn provider_token(&self, renew: bool) -> Option<String> {
+        let mut token = self.token.lock().await;
+        let now = SystemTime::now();
+        if let Some((value, issued)) = token.as_ref()
+            && !renew
+            && now.duration_since(*issued).unwrap_or_default() < TOKEN_LIFETIME
+        {
+            return Some(value.clone());
+        }
+        let iat = now.duration_since(UNIX_EPOCH).ok()?.as_secs();
+        let value = self
+            .key
+            .sign(
+                &serde_json::json!({ "alg": "ES256", "kid": self.config.key_id }),
+                &serde_json::json!({ "iss": self.config.team_id, "iat": iat }),
+            )
+            .ok()?;
+        *token = Some((value.clone(), now));
+        Some(value)
+    }
+
+    pub async fn push(
+        &self,
+        registration: &PushRegistrationPlain,
+        class: PushWakeClass,
+    ) -> PushWakeResult {
+        let request = build_request(&self.config, registration, class, SystemTime::now());
+        // A refused provider token is renewed once.
+        for renew in [false, true] {
+            let Some(token) = self.provider_token(renew).await else {
+                return PushWakeResult::RETRY;
+            };
+            let mut builder = self
+                .http
+                .post(&request.url)
+                .bearer_auth(token)
+                .json(&request.body);
+            for (name, value) in &request.headers {
+                builder = builder.header(*name, value);
+            }
+            let Ok(response) = builder.send().await else {
+                return PushWakeResult::RETRY;
+            };
+            let status = response.status().as_u16();
+            let reason = response
+                .json::<serde_json::Value>()
+                .await
+                .ok()
+                .and_then(|body| body["reason"].as_str().map(str::to_owned));
+            if status == 403 && reason.as_deref() == Some("ExpiredProviderToken") && !renew {
+                continue;
+            }
+            return result_of(status, reason.as_deref());
+        }
+        PushWakeResult::RETRY
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hub_core::{
+        bounded::BoundedBytes,
+        push::{PushEnvironment, PushPlatform, PushRegistrationPlainExt},
+        wire::WireVersion,
+    };
+
+    use super::*;
+
+    fn config() -> ApnsConfig {
+        ApnsConfig {
+            key_id: "KEY1234567".to_owned(),
+            team_id: "TEAM123456".to_owned(),
+            bundle_id: "io.yappers.app".to_owned(),
+            base_url: None,
+        }
+    }
+
+    fn registration(environment: PushEnvironment) -> PushRegistrationPlain {
+        PushRegistrationPlain {
+            version: WireVersion::new(),
+            platform: PushPlatform::APNS,
+            environment,
+            token: BoundedBytes::new(vec![0xab; 32]).unwrap(),
+            voip_token: Some(BoundedBytes::new(vec![0xcd; 32]).unwrap()),
+            created_at_ms: 0,
+            ext: PushRegistrationPlainExt::default(),
+        }
+    }
+
+    #[test]
+    fn a_message_is_an_alert_and_a_call_a_voip_push() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let message = build_request(
+            &config(),
+            &registration(PushEnvironment::PRODUCTION),
+            PushWakeClass::MESSAGE,
+            now,
+        );
+        assert_eq!(
+            message.url,
+            format!("https://api.push.apple.com/3/device/{}", "ab".repeat(32))
+        );
+        assert!(
+            message
+                .headers
+                .contains(&("apns-push-type", "alert".to_owned()))
+        );
+        assert!(
+            message
+                .headers
+                .contains(&("apns-topic", "io.yappers.app".to_owned()))
+        );
+        assert!(
+            message
+                .headers
+                .contains(&("apns-expiration", "1700003600".to_owned()))
+        );
+        assert_eq!(message.body["aps"]["mutable-content"], 1);
+        assert_eq!(message.body["aps"]["alert"]["loc-key"], "WAKE_MESSAGE");
+
+        let call = build_request(
+            &config(),
+            &registration(PushEnvironment::SANDBOX),
+            PushWakeClass::CALL,
+            now,
+        );
+        assert_eq!(
+            call.url,
+            format!(
+                "https://api.sandbox.push.apple.com/3/device/{}",
+                "cd".repeat(32)
+            )
+        );
+        assert!(
+            call.headers
+                .contains(&("apns-push-type", "voip".to_owned()))
+        );
+        assert!(
+            call.headers
+                .contains(&("apns-topic", "io.yappers.app.voip".to_owned()))
+        );
+        assert_eq!(call.body, serde_json::json!({ "w": 2 }));
+    }
+
+    #[test]
+    fn apns_answers_map_to_wake_results() {
+        assert_eq!(result_of(200, None), PushWakeResult::SENT);
+        assert_eq!(result_of(410, Some("Unregistered")), PushWakeResult::GONE);
+        assert_eq!(result_of(400, Some("BadDeviceToken")), PushWakeResult::GONE);
+        assert_eq!(
+            result_of(400, Some("PayloadEmpty")),
+            PushWakeResult::REJECTED
+        );
+        assert_eq!(result_of(429, None), PushWakeResult::RATE_LIMITED);
+        assert_eq!(result_of(503, None), PushWakeResult::RETRY);
+    }
+}

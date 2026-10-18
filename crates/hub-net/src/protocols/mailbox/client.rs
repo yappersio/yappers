@@ -431,6 +431,24 @@ impl MailboxClient {
             .await
     }
 
+    /// R5: leaves `request`'s sealed push registration with the mailbox, or
+    /// takes the device's away. A mailbox without push answers `RETRY_LATER`;
+    /// one that does not know the operation fails the request.
+    pub async fn push_register(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+        request: &MailboxAuthorizedRequest,
+    ) -> Result<MailboxOutcomeResponse, MailboxClientError> {
+        self.control(
+            endpoint,
+            destination,
+            MailboxOperation::PUSH_REGISTER,
+            request,
+        )
+        .await
+    }
+
     pub async fn refresh(
         &self,
         endpoint: &IrohEndpoint,
@@ -559,7 +577,7 @@ impl MailboxClient {
         let limits = self.dialer.limits();
         let (connection, stream) = self.open_stream(endpoint, destination).await?;
         let mut authority_admission = (request.operation() == MailboxOperation::FETCH)
-            .then(|| connection.authority_transfer_resources().begin_transfer());
+            .then(|| connection.begin_authority_transfer());
         let deadline = match AuthorityExchangeDeadline::start(self.deadline_policy) {
             Ok(deadline) => deadline,
             Err(error) => {

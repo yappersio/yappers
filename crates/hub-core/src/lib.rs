@@ -67,6 +67,7 @@ pub mod presence_state;
 pub mod profile_avatar;
 pub mod profile_card;
 pub mod profile_photo;
+pub mod push;
 pub mod receipt;
 pub mod recovery;
 pub mod relationship;

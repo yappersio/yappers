@@ -126,7 +126,7 @@ impl<S: PeerGovernanceService> HubProtocolHandler for PeerGovernanceHandler<S> {
                 PeerGovernanceServiceError::EndpointMismatch,
             ));
         }
-        let mut authority_admission = connection.authority_transfer_resources().begin_transfer();
+        let mut authority_admission = connection.begin_authority_transfer();
         let request_deadline = deadline
             .cumulative_deadline(
                 MAX_PEER_GOVERNANCE_REQUEST_BYTES,

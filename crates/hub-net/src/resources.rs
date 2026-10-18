@@ -1007,9 +1007,53 @@ pub struct PairingPreAuthorizationSessionPermit {
 /// A router owns one instance and shares it between authority-bearing ALPN
 /// handlers. Each transfer lease keeps its page bytes reserved until the
 /// handler has finished using the decoded authority.
+///
+/// A service's router (the mailbox) also splits it by source
+/// ([`Self::with_source_share`], net-room-mailbox #6): a frame's bytes are
+/// reserved when its header declares them, before its body arrives, so
+/// without a share one slow uploader holding many streams could keep the
+/// whole budget and refuse every other client's authority.
 #[derive(Clone, Debug)]
 pub struct AuthorityTransferResources {
     bytes: Arc<Semaphore>,
+    share: Option<Arc<SourceShare>>,
+}
+
+/// What one source, and all relayed sources together, may hold of a router's
+/// authority-transfer bytes.
+#[derive(Debug)]
+struct SourceShare {
+    per_source: usize,
+    relayed_total: usize,
+    held: Mutex<HeldBySource>,
+}
+
+#[derive(Debug, Default)]
+struct HeldBySource {
+    by_source: HashMap<TransferSource, usize>,
+    relayed: usize,
+}
+
+/// Who a transfer's bytes count against: a direct peer by its address (an
+/// IPv6 one by its /64, as one host holds a whole /64), a relayed one, which
+/// names no address, by its endpoint id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum TransferSource {
+    Direct(IpAddr),
+    Relayed(EndpointId),
+}
+
+impl TransferSource {
+    pub(crate) fn of(direct_ip: Option<IpAddr>, remote: EndpointId) -> Self {
+        match direct_ip.map(|ip| ip.to_canonical()) {
+            Some(IpAddr::V6(ip)) => {
+                let prefix = u128::from(ip) & !((1_u128 << 64) - 1);
+                Self::Direct(IpAddr::V6(prefix.into()))
+            }
+            Some(ip) => Self::Direct(ip),
+            None => Self::Relayed(remote),
+        }
+    }
 }
 
 impl AuthorityTransferResources {
@@ -1021,14 +1065,51 @@ impl AuthorityTransferResources {
         );
         Self {
             bytes: Arc::new(Semaphore::new(max_bytes)),
+            share: None,
         }
     }
 
+    /// `max_bytes` of which one source holds at most `per_source` and all
+    /// relayed sources together at most `relayed_total`, so direct clients
+    /// always keep the rest.
+    #[must_use]
+    pub fn with_source_share(max_bytes: usize, per_source: usize, relayed_total: usize) -> Self {
+        assert!(
+            per_source > 0 && per_source <= max_bytes && relayed_total <= max_bytes,
+            "invalid authority transfer share"
+        );
+        Self {
+            share: Some(Arc::new(SourceShare {
+                per_source,
+                relayed_total,
+                held: Mutex::new(HeldBySource::default()),
+            })),
+            ..Self::new(max_bytes)
+        }
+    }
+
+    /// A transfer counted against the router's whole budget only.
     #[must_use]
     pub fn begin_transfer(&self) -> AuthorityTransferPermit {
         AuthorityTransferPermit {
             resources: self.clone(),
             retained_bytes: 0,
+            source: None,
+            _bytes: Vec::new(),
+        }
+    }
+
+    /// A transfer from `source`, also counted against its share when the
+    /// router has one.
+    #[must_use]
+    pub(crate) fn begin_transfer_from(
+        &self,
+        source: impl FnOnce() -> TransferSource,
+    ) -> AuthorityTransferPermit {
+        AuthorityTransferPermit {
+            resources: self.clone(),
+            retained_bytes: 0,
+            source: self.share.is_some().then(source),
             _bytes: Vec::new(),
         }
     }
@@ -1050,6 +1131,8 @@ impl Default for AuthorityTransferResources {
 pub struct AuthorityTransferPermit {
     resources: AuthorityTransferResources,
     retained_bytes: usize,
+    /// The source the bytes count against, when the router shares by source.
+    source: Option<TransferSource>,
     _bytes: Vec<OwnedSemaphorePermit>,
 }
 
@@ -1071,15 +1154,71 @@ impl AuthorityTransferPermit {
             .ok()
             .filter(|permits| *permits > 0)
             .ok_or(ProtocolResourceError::AuthorityTransferByteLimit)?;
+        let mut held = match (&self.resources.share, self.source) {
+            (Some(share), Some(source)) => {
+                let held = share
+                    .held
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let source_after = held
+                    .by_source
+                    .get(&source)
+                    .copied()
+                    .unwrap_or_default()
+                    .checked_add(bytes);
+                let relayed_after = match source {
+                    TransferSource::Relayed(_) => held.relayed.checked_add(bytes),
+                    TransferSource::Direct(_) => Some(0),
+                };
+                if source_after.is_none_or(|after| after > share.per_source)
+                    || relayed_after.is_none_or(|after| after > share.relayed_total)
+                {
+                    return Err(ProtocolResourceError::AuthorityTransferByteLimit);
+                }
+                Some((held, source))
+            }
+            _ => None,
+        };
         let permit = self
             .resources
             .bytes
             .clone()
             .try_acquire_many_owned(permits)
             .map_err(|_| ProtocolResourceError::AuthorityTransferByteLimit)?;
+        if let Some((held, source)) = held.as_mut() {
+            *held.by_source.entry(*source).or_default() += bytes;
+            if matches!(source, TransferSource::Relayed(_)) {
+                held.relayed += bytes;
+            }
+        }
         self._bytes.push(permit);
         self.retained_bytes = retained_bytes;
         Ok(())
+    }
+}
+
+impl Drop for AuthorityTransferPermit {
+    fn drop(&mut self) {
+        let (Some(share), Some(source)) = (&self.resources.share, self.source) else {
+            return;
+        };
+        if self.retained_bytes == 0 {
+            return;
+        }
+        let mut held = share
+            .held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let std::collections::hash_map::Entry::Occupied(mut entry) = held.by_source.entry(source)
+        {
+            *entry.get_mut() = entry.get().saturating_sub(self.retained_bytes);
+            if *entry.get() == 0 {
+                entry.remove();
+            }
+        }
+        if matches!(source, TransferSource::Relayed(_)) {
+            held.relayed = held.relayed.saturating_sub(self.retained_bytes);
+        }
     }
 }
 
@@ -1494,6 +1633,7 @@ mod pairing_pre_authorization_tests {
 mod authority_transfer_resource_tests {
     use super::{
         ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT, AuthorityTransferResources, ProtocolResourceError,
+        TransferSource,
     };
 
     #[test]
@@ -1546,6 +1686,65 @@ mod authority_transfer_resource_tests {
         assert_eq!(resources.available_bytes(), 8);
         drop(inline_authority);
         assert_eq!(resources.available_bytes(), 8);
+    }
+
+    /// net-room-mailbox #6: with a share, one source holds at most its share
+    /// and relayed sources together at most theirs, while other sources still
+    /// reserve; dropping a transfer gives both back. An IPv6 source is its /64.
+    #[test]
+    fn a_shared_budget_bounds_each_source_and_all_relayed_ones() {
+        let resources = AuthorityTransferResources::with_source_share(100, 30, 40);
+        let direct = |ip: &str| TransferSource::of(Some(ip.parse().unwrap()), endpoint(1));
+        let relayed = |marker: u8| TransferSource::of(None, endpoint(marker));
+
+        let mut first = resources.begin_transfer_from(|| direct("198.51.100.7"));
+        first.reserve_frame_bytes(20).unwrap();
+        let mut second = resources.begin_transfer_from(|| direct("198.51.100.7"));
+        assert!(matches!(
+            second.reserve_frame_bytes(11),
+            Err(ProtocolResourceError::AuthorityTransferByteLimit)
+        ));
+        second.reserve_frame_bytes(10).unwrap();
+        let mut other = resources.begin_transfer_from(|| direct("198.51.100.8"));
+        other.reserve_frame_bytes(30).unwrap();
+
+        let mut same_host = resources.begin_transfer_from(|| direct("2001:db8::1"));
+        same_host.reserve_frame_bytes(25).unwrap();
+        let mut same_prefix = resources.begin_transfer_from(|| direct("2001:db8::ffff"));
+        assert!(matches!(
+            same_prefix.reserve_frame_bytes(6),
+            Err(ProtocolResourceError::AuthorityTransferByteLimit)
+        ));
+        drop(same_prefix);
+        drop(same_host);
+
+        let mut fresh_a = resources.begin_transfer_from(|| relayed(2));
+        fresh_a.reserve_frame_bytes(25).unwrap();
+        let mut fresh_b = resources.begin_transfer_from(|| relayed(3));
+        assert!(matches!(
+            fresh_b.reserve_frame_bytes(16),
+            Err(ProtocolResourceError::AuthorityTransferByteLimit)
+        ));
+        fresh_b.reserve_frame_bytes(15).unwrap();
+
+        drop(first);
+        drop(fresh_a);
+        let mut again = resources.begin_transfer_from(|| direct("198.51.100.7"));
+        again.reserve_frame_bytes(20).unwrap();
+        let mut fresh_c = resources.begin_transfer_from(|| relayed(4));
+        fresh_c.reserve_frame_bytes(25).unwrap();
+    }
+
+    /// Without a share, a source is never even looked up.
+    #[test]
+    fn an_unshared_budget_ignores_sources() {
+        let resources = AuthorityTransferResources::new(8);
+        let mut transfer = resources.begin_transfer_from(|| unreachable!("no share"));
+        transfer.reserve_frame_bytes(8).unwrap();
+    }
+
+    fn endpoint(marker: u8) -> iroh::EndpointId {
+        iroh::SecretKey::from_bytes(&[marker; 32]).public()
     }
 }
 
@@ -2197,9 +2396,13 @@ impl HubConnection {
         self.runtime.limits()
     }
 
+    /// An authority transfer on this connection, counted against its source's
+    /// share when the router splits its budget by source.
     #[must_use]
-    pub(crate) fn authority_transfer_resources(&self) -> AuthorityTransferResources {
-        self.authority_transfer_resources.clone()
+    pub(crate) fn begin_authority_transfer(&self) -> AuthorityTransferPermit {
+        self.authority_transfer_resources.begin_transfer_from(|| {
+            TransferSource::of(self.selected_transport().direct_ip, self.remote_id())
+        })
     }
 
     #[must_use]

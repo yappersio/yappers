@@ -17,6 +17,7 @@ pub mod local_pkarr;
 mod mailbox_probe;
 pub mod peer_protocol;
 pub mod protocols;
+pub mod push;
 mod recovery_paged_io;
 mod relay_date;
 pub mod relays;
@@ -143,7 +144,7 @@ pub use room_branding::{RoomAvatarValidationError, ValidatedRoomAvatar, validate
 pub use room_gossip::{
     ROOM_GOSSIP_DISPATCH_TIMEOUT, ROOM_GOSSIP_DUPLICATE_WINDOW, ROOM_GOSSIP_GRAFT_RETRY,
     ROOM_GOSSIP_GRAFT_TIMEOUT, ROOM_GOSSIP_MAX_ROUND, RoomGossipAction, RoomGossipAnnouncement,
-    RoomGossipCore, RoomGossipTimer, RoomGossipTopicStats,
+    RoomGossipCore, RoomGossipTimer, RoomGossipTopicStats, room_gossip_layout_broken,
 };
 pub use router::{
     HandshakeAdmissionPolicy, HubProtocol, HubProtocolHandler, HubRouterBuildError,

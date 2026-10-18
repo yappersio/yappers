@@ -36,6 +36,7 @@ pub mod pairing;
 pub mod pairing_bootstrap;
 pub mod pairing_recovery;
 pub mod profile_card;
+pub mod push;
 pub mod recovery;
 pub mod restore_rendezvous;
 pub mod room_join_link;

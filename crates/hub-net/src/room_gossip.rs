@@ -81,7 +81,11 @@
 //!   `PeerDisconnected`, its passive view is never fed, and its own messages,
 //!   timers, disconnects and neighbour events are dropped.
 //! - Message fields are private, so messages are built from and read through
-//!   their postcard encoding, with plain tuples as mirror types.
+//!   their postcard encoding, with plain tuples as mirror types. A layout that
+//!   stops matching never panics (net-room-mailbox #9): the first mismatch
+//!   turns gossip off for the process ([`room_gossip_layout_broken`]) and logs
+//!   it once; sessions still catch up through anti-entropy. A unit test pins
+//!   the layout, so an upgrade fails in CI first.
 //! - HyParView still takes an RNG: each topic gets a SplitMix64 seeded from
 //!   the caller's seed and the topic id. With an empty passive view it is
 //!   never drawn from.
@@ -99,6 +103,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque, btree_map, hash_map},
     convert::Infallible,
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
@@ -153,7 +158,45 @@ pub const ROOM_GOSSIP_DISPATCH_TIMEOUT: Duration = Duration::from_millis(20);
 const MAX_ANNOUNCED_OPERATIONS: usize = 4_096;
 
 const PINNED_LAYOUT: &str = "iroh-gossip 0.101.0 message layout";
-const ENCODABLE: &str = "fixed-shape postcard values always encode";
+
+/// Set once a message stopped matching [`PINNED_LAYOUT`]; from then on no
+/// topic feeds or sends anything. Each test thread has its own, so a test of
+/// the mismatch leaves the others' gossip on.
+#[cfg(not(test))]
+static LAYOUT_BROKEN: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+thread_local! {
+    static LAYOUT_BROKEN: AtomicBool = const { AtomicBool::new(false) };
+}
+
+fn layout_flag<R>(read: impl FnOnce(&AtomicBool) -> R) -> R {
+    #[cfg(not(test))]
+    return read(&LAYOUT_BROKEN);
+    #[cfg(test)]
+    return LAYOUT_BROKEN.with(read);
+}
+
+/// Whether iroh-gossip's message layout stopped matching the one this module
+/// reads and writes, which turned room gossip off for this process.
+#[must_use]
+pub fn room_gossip_layout_broken() -> bool {
+    layout_flag(|flag| flag.load(Ordering::Relaxed))
+}
+
+/// Records a layout mismatch, logged on the first only.
+fn layout_mismatch<T>() -> Option<T> {
+    if !layout_flag(|flag| flag.swap(true, Ordering::Relaxed)) {
+        tracing::error!(
+            "{PINNED_LAYOUT} no longer matches iroh-gossip; room gossip is off for this process"
+        );
+    }
+    None
+}
+
+/// `decoded`, or a recorded layout mismatch.
+fn pinned<T>(decoded: Result<T, postcard::Error>) -> Option<T> {
+    decoded.ok().or_else(layout_mismatch)
+}
 
 // Postcard variant indices of the pinned proto messages (see the module docs).
 const GOSSIP_VARIANT: u32 = 0;
@@ -280,11 +323,9 @@ impl RoomGossipCore {
         if state.neighbours.insert(peer) {
             // PlumTree takes a new neighbour as eager.
             state.eager.insert(peer);
-            state.feed(
-                ProtoIn::RecvMessage(peer, neighbour_message()),
-                now,
-                &mut actions,
-            );
+            if let Some(message) = neighbour_message() {
+                state.feed(ProtoIn::RecvMessage(peer, message), now, &mut actions);
+            }
         }
         actions
     }
@@ -376,8 +417,9 @@ impl RoomGossipCore {
             // Fed again once admitted, the proto takes it for a duplicate and
             // prunes the sender instead of forwarding it.
             state.operations.admit(operation, now);
-            let message = push_message(&operation, clamp_round(round));
-            state.feed(ProtoIn::RecvMessage(from, message), now, &mut actions);
+            if let Some(message) = push_message(&operation, clamp_round(round)) {
+                state.feed(ProtoIn::RecvMessage(from, message), now, &mut actions);
+            }
         }
         actions
     }
@@ -399,8 +441,9 @@ impl RoomGossipCore {
             && state.operations.is_admitted(&operation)
         {
             // The proto ignores a duplicate's round.
-            let message = push_message(&operation, 0);
-            state.feed(ProtoIn::RecvMessage(from, message), now, &mut actions);
+            if let Some(message) = push_message(&operation, 0) {
+                state.feed(ProtoIn::RecvMessage(from, message), now, &mut actions);
+            }
         }
         actions
     }
@@ -427,8 +470,9 @@ impl RoomGossipCore {
                     )
                 })
                 .collect();
-            if !entries.is_empty() {
-                let message = ihave_message(&entries);
+            if !entries.is_empty()
+                && let Some(message) = ihave_message(&entries)
+            {
                 state.feed(ProtoIn::RecvMessage(from, message), now, &mut actions);
             }
         }
@@ -451,8 +495,9 @@ impl RoomGossipCore {
         if let Some(state) = self.topic_from(topic, from, now, &mut actions) {
             // A graft makes its sender eager.
             state.eager.insert(from);
-            let message = graft_message(operation.as_ref(), clamp_round(round));
-            state.feed(ProtoIn::RecvMessage(from, message), now, &mut actions);
+            if let Some(message) = graft_message(operation.as_ref(), clamp_round(round)) {
+                state.feed(ProtoIn::RecvMessage(from, message), now, &mut actions);
+            }
         }
         actions
     }
@@ -470,11 +515,9 @@ impl RoomGossipCore {
         if let Some(state) = self.topic_from(topic, from, now, &mut actions) {
             // A prune makes its sender lazy.
             state.eager.remove(&from);
-            state.feed(
-                ProtoIn::RecvMessage(from, prune_message()),
-                now,
-                &mut actions,
-            );
+            if let Some(message) = prune_message() {
+                state.feed(ProtoIn::RecvMessage(from, message), now, &mut actions);
+            }
         }
         actions
     }
@@ -589,6 +632,9 @@ impl TopicGossip {
         now: Instant,
         actions: &mut Vec<RoomGossipAction>,
     ) {
+        if room_gossip_layout_broken() {
+            return;
+        }
         let outputs: Vec<_> = self
             .proto
             .handle(event, n0_future::time::Instant::from_std(now))
@@ -599,9 +645,13 @@ impl TopicGossip {
                     // A removed neighbour gets nothing, not even an
                     // announcement queued for it before its removal.
                     if self.neighbours.contains(&to) {
-                        let encoded = postcard::to_allocvec(&message).expect(ENCODABLE);
-                        let (variant, _) =
-                            postcard::take_from_bytes::<u32>(&encoded).expect(PINNED_LAYOUT);
+                        let Some(encoded) = pinned(postcard::to_allocvec(&message)) else {
+                            continue;
+                        };
+                        let Some((variant, _)) = pinned(postcard::take_from_bytes::<u32>(&encoded))
+                        else {
+                            continue;
+                        };
                         // The proto moved `to` as it sent this.
                         match variant {
                             GRAFT_VARIANT => {
@@ -619,11 +669,17 @@ impl TopicGossip {
                     let DeliveryScope::Swarm(round) = event.scope else {
                         continue;
                     };
-                    let round = postcard::to_allocvec(&round).expect(ENCODABLE);
-                    let round: u16 = postcard::from_bytes(&round).expect(PINNED_LAYOUT);
+                    let Some(round) = pinned(postcard::to_allocvec(&round))
+                        .and_then(|round| pinned(postcard::from_bytes::<u16>(&round)))
+                    else {
+                        continue;
+                    };
+                    let Some(operation) = operation_from_content(&event.content) else {
+                        continue;
+                    };
                     actions.push(RoomGossipAction::Delivered {
                         topic: self.topic,
-                        operation: operation_from_content(&event.content),
+                        operation,
                         from: event.delivered_from,
                         round,
                     });
@@ -655,18 +711,17 @@ impl TopicGossip {
     /// Translates one encoded PlumTree message addressed to `to`.
     fn send_action(&self, to: AccountId, encoded: &[u8]) -> Option<RoomGossipAction> {
         let topic = self.topic;
-        let (variant, fields) = postcard::take_from_bytes::<u32>(encoded).expect(PINNED_LAYOUT);
+        let (variant, fields) = pinned(postcard::take_from_bytes::<u32>(encoded))?;
         match variant {
             GOSSIP_VARIANT => {
                 let ((_, content, scope), rest) =
-                    postcard::take_from_bytes::<([u8; 32], &[u8], u32)>(fields)
-                        .expect(PINNED_LAYOUT);
-                assert_eq!(
-                    scope, SWARM_SCOPE_VARIANT,
-                    "the core only broadcasts to the swarm"
-                );
-                let round: u16 = postcard::from_bytes(rest).expect(PINNED_LAYOUT);
-                let operation = operation_from_content(content);
+                    pinned(postcard::take_from_bytes::<([u8; 32], &[u8], u32)>(fields))?;
+                // The core only broadcasts to the swarm.
+                if scope != SWARM_SCOPE_VARIANT {
+                    return layout_mismatch();
+                }
+                let round: u16 = pinned(postcard::from_bytes(rest))?;
+                let operation = operation_from_content(content)?;
                 // The proto caches and forwards only what the core fed it as
                 // admitted; checked here all the same.
                 self.operations
@@ -680,8 +735,7 @@ impl TopicGossip {
             }
             PRUNE_VARIANT => Some(RoomGossipAction::Prune { topic, to }),
             GRAFT_VARIANT => {
-                let (id, round): (Option<[u8; 32]>, u16) =
-                    postcard::from_bytes(fields).expect(PINNED_LAYOUT);
+                let (id, round): (Option<[u8; 32]>, u16) = pinned(postcard::from_bytes(fields))?;
                 let operation = match id {
                     Some(id) => Some(self.operations.operation(&id)?),
                     None => None,
@@ -694,8 +748,7 @@ impl TopicGossip {
                 })
             }
             IHAVE_VARIANT => {
-                let entries: Vec<([u8; 32], u16)> =
-                    postcard::from_bytes(fields).expect(PINNED_LAYOUT);
+                let entries: Vec<([u8; 32], u16)> = pinned(postcard::from_bytes(fields))?;
                 let mut announcements: Vec<RoomGossipAnnouncement> = entries
                     .iter()
                     .filter_map(|(id, round)| {
@@ -712,7 +765,8 @@ impl TopicGossip {
                     announcements,
                 })
             }
-            _ => unreachable!("{PINNED_LAYOUT}: PlumTree has no message variant {variant}"),
+            // PlumTree has no other message variant in the pinned layout.
+            _ => layout_mismatch(),
         }
     }
 }
@@ -895,59 +949,103 @@ fn message_id(operation: &RoomOperationId) -> [u8; 32] {
     *blake3::hash(operation.as_bytes()).as_bytes()
 }
 
-fn operation_from_content(content: &[u8]) -> RoomOperationId {
-    RoomOperationId::from_bytes(
-        content
-            .try_into()
-            .expect("the core only broadcasts 32-byte operation ids"),
-    )
+/// The operation a pushed content names: the core only broadcasts 32-byte
+/// operation ids.
+fn operation_from_content(content: &[u8]) -> Option<RoomOperationId> {
+    content.try_into().ok().map(RoomOperationId::from_bytes)
 }
 
 /// A PlumTree message decoded from its postcard encoding.
-fn plumtree_message(encoded: &[u8]) -> ProtoMessage<AccountId> {
-    ProtoMessage::Gossip(postcard::from_bytes(encoded).expect(PINNED_LAYOUT))
+fn plumtree_message(encoded: &[u8]) -> Option<ProtoMessage<AccountId>> {
+    pinned(postcard::from_bytes(encoded)).map(ProtoMessage::Gossip)
 }
 
-fn push_message(operation: &RoomOperationId, round: u16) -> ProtoMessage<AccountId> {
+fn push_message(operation: &RoomOperationId, round: u16) -> Option<ProtoMessage<AccountId>> {
     let content: &[u8] = operation.as_bytes();
-    let encoded = postcard::to_allocvec(&(
+    let encoded = pinned(postcard::to_allocvec(&(
         GOSSIP_VARIANT,
         message_id(operation),
         content,
         SWARM_SCOPE_VARIANT,
         round,
-    ))
-    .expect(ENCODABLE);
+    )))?;
     plumtree_message(&encoded)
 }
 
-fn prune_message() -> ProtoMessage<AccountId> {
-    plumtree_message(&postcard::to_allocvec(&PRUNE_VARIANT).expect(ENCODABLE))
+fn prune_message() -> Option<ProtoMessage<AccountId>> {
+    plumtree_message(&pinned(postcard::to_allocvec(&PRUNE_VARIANT))?)
 }
 
-fn graft_message(operation: Option<&RoomOperationId>, round: u16) -> ProtoMessage<AccountId> {
-    let encoded =
-        postcard::to_allocvec(&(GRAFT_VARIANT, operation.map(message_id), round)).expect(ENCODABLE);
+fn graft_message(
+    operation: Option<&RoomOperationId>,
+    round: u16,
+) -> Option<ProtoMessage<AccountId>> {
+    let encoded = pinned(postcard::to_allocvec(&(
+        GRAFT_VARIANT,
+        operation.map(message_id),
+        round,
+    )))?;
     plumtree_message(&encoded)
 }
 
-fn ihave_message(entries: &[([u8; 32], u16)]) -> ProtoMessage<AccountId> {
-    plumtree_message(&postcard::to_allocvec(&(IHAVE_VARIANT, entries)).expect(ENCODABLE))
+fn ihave_message(entries: &[([u8; 32], u16)]) -> Option<ProtoMessage<AccountId>> {
+    plumtree_message(&pinned(postcard::to_allocvec(&(IHAVE_VARIANT, entries)))?)
 }
 
 /// HyParView's unsolicited high-priority `Neighbor` without peer data: it puts
 /// the sender in the active view, which tells PlumTree a neighbour is up.
-fn neighbour_message() -> ProtoMessage<AccountId> {
-    let encoded = postcard::to_allocvec(&(NEIGHBOR_VARIANT, HIGH_PRIORITY_VARIANT, None::<()>))
-        .expect(ENCODABLE);
-    ProtoMessage::Swarm(postcard::from_bytes(&encoded).expect(PINNED_LAYOUT))
+fn neighbour_message() -> Option<ProtoMessage<AccountId>> {
+    let encoded = pinned(postcard::to_allocvec(&(
+        NEIGHBOR_VARIANT,
+        HIGH_PRIORITY_VARIANT,
+        None::<()>,
+    )))?;
+    pinned(postcard::from_bytes(&encoded)).map(ProtoMessage::Swarm)
 }
 
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
 
-    use super::{ROOM_GOSSIP_DUPLICATE_WINDOW, proto_config};
+    use iroh_gossip::proto::topic::Message as ProtoMessage;
+
+    use super::{
+        ROOM_GOSSIP_DUPLICATE_WINDOW, graft_message, ihave_message, neighbour_message, pinned,
+        plumtree_message, proto_config, prune_message, push_message, room_gossip_layout_broken,
+    };
+
+    /// net-room-mailbox #9: every message this module builds round-trips
+    /// through iroh-gossip's own encoding byte for byte, so a release that
+    /// changes the layout fails here, never in production.
+    #[test]
+    fn every_built_message_round_trips_through_the_pinned_layout() {
+        let operation = hub_core::ids::RoomOperationId::from_bytes([7; 32]);
+        let messages = [
+            push_message(&operation, 3),
+            prune_message(),
+            graft_message(Some(&operation), 2),
+            graft_message(None, 0),
+            ihave_message(&[([9; 32], 1), ([8; 32], 4)]),
+            neighbour_message(),
+        ];
+        for message in messages {
+            let message = message.expect("the pinned layout builds every message");
+            let encoded = postcard::to_allocvec(&message).unwrap();
+            let decoded: ProtoMessage<hub_core::ids::AccountId> =
+                postcard::from_bytes(&encoded).unwrap();
+            assert_eq!(postcard::to_allocvec(&decoded).unwrap(), encoded);
+        }
+        assert!(!room_gossip_layout_broken());
+    }
+
+    /// A message that does not decode in the pinned layout is no panic: it
+    /// turns gossip off and builds nothing.
+    #[test]
+    fn a_layout_mismatch_turns_gossip_off_without_a_panic() {
+        assert!(pinned(postcard::from_bytes::<u16>(&[]).map(|_| ())).is_none());
+        assert!(room_gossip_layout_broken());
+        assert!(plumtree_message(&postcard::to_allocvec(&9_u32).unwrap()).is_none());
+    }
 
     /// SYNC-ROBUST (PB-D): the proto runs with the PlumTree timers this
     /// module sets, never the defaults, and the retry waits at least a
