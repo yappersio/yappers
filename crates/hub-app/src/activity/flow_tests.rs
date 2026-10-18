@@ -256,6 +256,46 @@ async fn dm_send_and_receive_append_no_source_operation() {
     assert_eq!(received.state, NetworkActivityState::Received);
 }
 
+/// Test round #33 (the owner's snapshot: row 9 of 29): a received row synced from a sibling
+/// names that sibling as its author while the receipt held here is this device's own. It still
+/// projects; a receipt a device outside the account signed is still refused.
+#[tokio::test]
+async fn a_receipt_by_another_own_device_verifies_and_a_foreign_one_does_not() {
+    let Friends { alice, bob } = friends().await;
+    let delivery = exchange(&alice, &bob, 2_000);
+    let store = bob.app.store();
+    let mut record = store
+        .packet_activity()
+        .page(bob.account_id, None, 50)
+        .unwrap()
+        .records
+        .into_iter()
+        .find(|record| record.delivery_id == delivery.envelope.delivery_id)
+        .unwrap();
+    let receipt = store
+        .inbox()
+        .lookup_activity_display_receipt(record.packet_id)
+        .unwrap()
+        .unwrap();
+    let trusted = |manifest_id| store.manifests().get_trusted(bob.account_id, manifest_id);
+    record.author_device_id = hub_core::ids::DeviceId::from_bytes([0x5a; 32]);
+    super::verify_received_receipt(bob.account_id, &record, &receipt, trusted).unwrap();
+
+    let mut foreign_selector = receipt.unsigned.clone();
+    foreign_selector.receiving_device = alice.device.device_id();
+    foreign_selector.receiving_device_generation = alice.device.generation();
+    // Signed by a device of another account: naming it, or claiming Bob's device.
+    let foreign = alice.device.sign_receipt(foreign_selector).unwrap();
+    let mut claimed = foreign.clone();
+    claimed.unsigned = receipt.unsigned.clone();
+    for forged in [foreign, claimed] {
+        assert!(matches!(
+            super::verify_received_receipt(bob.account_id, &record, &forged, trusted),
+            Err(crate::NetworkActivityError::InvalidReceiptEvidence)
+        ));
+    }
+}
+
 #[tokio::test]
 async fn recent_activity_reads_one_page_without_a_rebuild() {
     let Friends { alice, bob } = friends().await;
