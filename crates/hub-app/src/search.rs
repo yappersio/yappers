@@ -123,24 +123,23 @@ impl<'app> ProfileSearchUseCases<'app> {
             return Err(ProfileSearchError::PeerAccountRequired);
         }
         require_accepted_contact(self.app, local_account, card.unsigned.account_id)?;
-        let route = self
-            .app
-            .store()
-            .hub_cards()
-            .current(card.unsigned.account_id)?
-            .ok_or(ProfileSearchError::PeerRouteUnavailable)?;
-        if route.manifest().manifest_id != card.unsigned.manifest_id
-            || route.manifest().id_body.generation != card.unsigned.manifest_generation
-        {
-            return Err(ProfileSearchError::StalePeerManifest);
-        }
-        let governance = self
+        // Test round #13: checked against the contact's current governance, which a packet from
+        // its new device moves ahead of the stored card; the card catches up on refresh.
+        let (governance, guard) = self
             .app
             .store()
             .peer_governance()
-            .snapshot(local_account, card.unsigned.account_id)?
-            .ok_or(ProfileSearchError::PeerGovernanceUnavailable)?;
-        let validated = validate_manifest(route.manifest(), &governance.operations)?;
+            .snapshot_with_guard(local_account, card.unsigned.account_id)?;
+        let governance = governance.ok_or(ProfileSearchError::PeerGovernanceUnavailable)?;
+        let manifest = guard
+            .current_manifest()
+            .ok_or(ProfileSearchError::PeerRouteUnavailable)?;
+        if manifest.manifest_id != card.unsigned.manifest_id
+            || manifest.id_body.generation != card.unsigned.manifest_generation
+        {
+            return Err(ProfileSearchError::StalePeerManifest);
+        }
+        let validated = validate_manifest(manifest, &governance.operations)?;
         let verified = verify_profile_card(card, validated.manifest())?;
         self.app
             .store()

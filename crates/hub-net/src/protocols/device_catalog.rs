@@ -5,7 +5,9 @@ use hub_core::device_catalog::MAX_CATALOG_ENTRY_BYTES;
 use hub_core::{
     codec::{WireBody, encode_canonical_body},
     device_catalog::{
-        CatalogHubCardRef, CatalogPage, CatalogRequest, DeviceCatalogBody, MAX_CATALOG_ENTRIES,
+        CatalogHubCardRef, CatalogPage, CatalogProfileCards, CatalogProfileRevisions,
+        CatalogRequest, DeviceCatalogBody, MAX_CATALOG_ENTRIES,
+        MAX_CATALOG_EXCHANGE_PROFILE_CARD_BYTES, MAX_CATALOG_FRAME_PROFILE_CARD_BYTES,
         MAX_CATALOG_HUB_CARD_BYTES, MAX_CATALOG_HUB_CARDS, MAX_CATALOG_MANIFEST_BYTES,
         MAX_CATALOG_MANIFESTS, MAX_CATALOG_PAGES, MAX_DEVICE_CATALOG_WIRE_BODY_BYTES,
         derive_catalog_hub_card_ref,
@@ -55,9 +57,14 @@ const _: () = assert!(
     hub_core::device_catalog::MAX_CATALOG_ID_BODY_BYTES
         + MAX_CATALOG_MANIFEST_BYTES
         + MAX_CATALOG_HUB_CARD_BYTES
+        + MAX_CATALOG_EXCHANGE_PROFILE_CARD_BYTES
         + MAX_CATALOG_PAGES * MAX_CATALOG_FIXED_FRAME_OVERHEAD_BYTES
         <= MAX_DEVICE_CATALOG_RESPONSE_BYTES
 );
+
+/// One contact profile card's canonical bytes, as a catalog page carries it.
+pub type CatalogProfileCard =
+    hub_core::bounded::BoundedBytes<{ hub_core::limits::PROFILE_CARD_BYTES }>;
 pub const MAX_DEVICE_CATALOG_RESPONSE_BYTES: usize = 104_776_704;
 const MAX_DEVICE_CATALOG_REQUEST_BYTES: u64 = FRAME_HEADER_LEN as u64
     + MAX_DEVICE_CATALOG_WIRE_BODY_BYTES as u64
@@ -73,6 +80,16 @@ pub trait DeviceCatalogService: Send + Sync + std::fmt::Debug + 'static {
         manifest_authority: ManifestAuthorityCarrier,
         authority_pages: Vec<ManifestAuthorityPage>,
     ) -> impl Future<Output = Result<Vec<CatalogPage>, DeviceCatalogServiceError>> + Send;
+
+    /// Test round #13: the contact profile cards a sibling asked for with `known`, its cached
+    /// revisions; asked only once `handle` admitted `request`. None by default.
+    fn contact_profile_cards(
+        &self,
+        _request: &CatalogRequest,
+        _known: &CatalogProfileRevisions,
+    ) -> impl Future<Output = Vec<CatalogProfileCard>> + Send {
+        async { Vec::new() }
+    }
 }
 
 #[derive(Debug)]
@@ -200,8 +217,17 @@ impl<S: DeviceCatalogService> HubProtocolHandler for DeviceCatalogHandler<S> {
         .map_err(|_| AcceptError::from_err(DeviceCatalogServiceError::Timeout))?
         .map_err(|_| AcceptError::from_err(DeviceCatalogServiceError::Timeout))?
         .map_err(AcceptError::from_err)?;
+        let cards = match &request_body.ext.profile_revisions {
+            Some(known) => timeout_at(
+                service_deadline,
+                self.service.contact_profile_cards(&request, known),
+            )
+            .await
+            .unwrap_or_default(),
+            None => Vec::new(),
+        };
         drop(authority_admission);
-        let response = prepare_response(&request, &pages, self.response_frame_limit)
+        let response = prepare_response(&request, &pages, cards, self.response_frame_limit)
             .map_err(AcceptError::from_err)?;
         let response_wire_bytes =
             u64::try_from(response.wire_bytes).map_err(AcceptError::from_err)?;
@@ -268,7 +294,31 @@ impl DeviceCatalogClient {
         manifest_authority: &ManifestAuthorityCarrier,
         authority_pages: &[ManifestAuthorityPage],
     ) -> Result<Vec<CatalogPage>, DeviceCatalogClientError> {
-        let prepared_request = prepare_request(request, manifest_authority, authority_pages)?;
+        self.fetch_with_profiles(
+            endpoint,
+            destination,
+            request,
+            manifest_authority,
+            authority_pages,
+            None,
+        )
+        .await
+        .map(|(pages, _)| pages)
+    }
+
+    /// [`Self::fetch`], also asking for the contact profile cards newer than `known` (test
+    /// round #13). A sibling that does not know the request field sends none.
+    pub async fn fetch_with_profiles(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+        request: &CatalogRequest,
+        manifest_authority: &ManifestAuthorityCarrier,
+        authority_pages: &[ManifestAuthorityPage],
+        known: Option<CatalogProfileRevisions>,
+    ) -> Result<(Vec<CatalogPage>, Vec<CatalogProfileCard>), DeviceCatalogClientError> {
+        let prepared_request =
+            prepare_request(request, manifest_authority, authority_pages, known)?;
         let deadline = AuthorityExchangeDeadline::start(self.deadline_policy)?;
         let connect_deadline =
             deadline.cumulative_deadline(0, MAX_DEVICE_CATALOG_EXCHANGE_BYTES)?;
@@ -300,7 +350,7 @@ async fn exchange_catalog(
     prepared_request: PreparedFrames,
     deadline: AuthorityExchangeDeadline,
     response_frame_limit: usize,
-) -> Result<Vec<CatalogPage>, DeviceCatalogClientError> {
+) -> Result<(Vec<CatalogPage>, Vec<CatalogProfileCard>), DeviceCatalogClientError> {
     let request_wire_bytes = u64::try_from(prepared_request.wire_bytes)
         .map_err(|_| ProtocolResourceError::AuthorityExchangeArithmeticOverflow)?;
     let request_deadline =
@@ -320,6 +370,7 @@ async fn exchange_catalog(
     )?;
     let mut response_budget = AuthorityExchangeFrameBudget::new(response_frame_limit);
     let mut pages = Vec::new();
+    let mut cards = Vec::new();
     let mut sequence = CatalogSequenceState::default();
     loop {
         if pages.len() == MAX_CATALOG_PAGES {
@@ -335,7 +386,7 @@ async fn exchange_catalog(
                 response_deadline,
             )?
         };
-        let page = read_frame_with_authority_exchange_budget(
+        let body = read_frame_with_authority_exchange_budget(
             stream.recv_mut(),
             &[MessageType::DeviceCatalog],
             header_deadline,
@@ -344,8 +395,11 @@ async fn exchange_catalog(
             &mut response_budget,
         )
         .await?
-        .decode::<DeviceCatalogBody>()?
-        .decode_page()?;
+        .decode::<DeviceCatalogBody>()?;
+        if let Some(page_cards) = &body.ext.profile_cards {
+            cards.extend(page_cards.as_slice().iter().cloned());
+        }
+        let page = body.decode_page()?;
         let complete = page.unsigned.complete;
         sequence
             .consume(request, &page)
@@ -361,7 +415,7 @@ async fn exchange_catalog(
     )
     .await
     .map_err(|_| DeviceCatalogClientError::Timeout)??;
-    Ok(pages)
+    Ok((pages, cards))
 }
 
 async fn read_inbound_authority_pages(
@@ -428,15 +482,15 @@ fn prepare_request(
     request: &CatalogRequest,
     authority: &ManifestAuthorityCarrier,
     authority_pages: &[ManifestAuthorityPage],
+    known_profiles: Option<CatalogProfileRevisions>,
 ) -> Result<PreparedFrames, DeviceCatalogClientError> {
     if authority.requires_pages() == authority_pages.is_empty() {
         return Err(DeviceCatalogClientError::InvalidAuthority);
     }
     let mut bodies = Vec::with_capacity(1 + authority_pages.len());
-    bodies.push(encode_body(&DeviceCatalogBody::from_request(
-        request,
-        authority.clone(),
-    )?)?);
+    let mut request_body = DeviceCatalogBody::from_request(request, authority.clone())?;
+    request_body.ext.profile_revisions = known_profiles;
+    bodies.push(encode_body(&request_body)?);
     for page in authority_pages {
         bodies.push(encode_body(
             &DeviceCatalogBody::from_manifest_authority_page(page)?,
@@ -449,21 +503,41 @@ fn prepare_request(
     Ok(PreparedFrames { bodies, wire_bytes })
 }
 
+/// Encodes `pages`, spreading `cards` over their frames up to
+/// [`MAX_CATALOG_FRAME_PROFILE_CARD_BYTES`] each and
+/// [`MAX_CATALOG_EXCHANGE_PROFILE_CARD_BYTES`] in all. Cards that do not fit are left out: a
+/// contact's own profile push still reaches the sibling.
 fn prepare_response(
     request: &CatalogRequest,
     pages: &[CatalogPage],
+    cards: Vec<CatalogProfileCard>,
     response_frame_limit: usize,
 ) -> Result<PreparedFrames, DeviceCatalogServiceError> {
     validate_pages(request, pages)?;
+    let mut cards = cards.into_iter().peekable();
+    let mut exchange_card_bytes = 0_usize;
     let bodies = pages
         .iter()
         .map(|page| {
-            DeviceCatalogBody::from_page(page)
-                .map_err(|_| DeviceCatalogServiceError::InvalidPagination)
-                .and_then(|body| {
-                    encode_canonical_body(&body)
-                        .map_err(|_| DeviceCatalogServiceError::InvalidPagination)
-                })
+            let mut body = DeviceCatalogBody::from_page(page)
+                .map_err(|_| DeviceCatalogServiceError::InvalidPagination)?;
+            let (mut frame, mut frame_bytes) = (Vec::new(), 0_usize);
+            while let Some(card) = cards.peek() {
+                // A card's bytes plus its length prefix.
+                let len = card.len() + 3;
+                if frame_bytes + len > MAX_CATALOG_FRAME_PROFILE_CARD_BYTES
+                    || exchange_card_bytes + len > MAX_CATALOG_EXCHANGE_PROFILE_CARD_BYTES
+                {
+                    break;
+                }
+                frame_bytes += len;
+                exchange_card_bytes += len;
+                frame.extend(cards.next());
+            }
+            if !frame.is_empty() {
+                body.ext.profile_cards = CatalogProfileCards::new(frame).ok();
+            }
+            encode_canonical_body(&body).map_err(|_| DeviceCatalogServiceError::InvalidPagination)
         })
         .collect::<Result<Vec<_>, _>>()?;
     let wire_bytes = admitted_wire_bytes(&bodies, response_frame_limit)

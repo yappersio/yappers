@@ -420,8 +420,26 @@ impl ManifestRefreshUseCases {
         let now_ms = unix_now_ms_saturating();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
+            let card_manifest = || {
+                app.store()
+                    .hub_cards()
+                    .current(peer_account)
+                    .ok()
+                    .flatten()
+                    .map(|card| card.manifest_id())
+            };
+            let before = card_manifest();
             app.adopt_accepted_contact_manifest_refresh(connection, &request, &pages, now_ms)
                 .map(|report| {
+                    // Test round #13: the contact's device list changed, so our profile card
+                    // is due to it again and reaches the new device (`ProfilePublication`).
+                    if card_manifest() != before
+                        && let Err(error) = app
+                            .store()
+                            .forget_profile_card_publications(&[peer_account])
+                    {
+                        tracing::debug!(?error, "manifest refresh: profile resend not armed");
+                    }
                     app.notify_peer_account_state_changed(local_account, peer_account);
                     report
                 })

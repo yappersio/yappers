@@ -561,6 +561,8 @@ struct ExpectedScopedCiphertext {
 #[derive(Default)]
 pub(crate) struct ScopedAttachmentFetchGuards {
     locks: std::sync::Mutex<HashMap<ContentId, Arc<tokio::sync::Mutex<()>>>>,
+    /// Test round #14: one DM file fetch at a time refreshes a sender's manifest.
+    pub(crate) peer_refresh: tokio::sync::Mutex<()>,
 }
 
 impl ScopedAttachmentFetchGuards {

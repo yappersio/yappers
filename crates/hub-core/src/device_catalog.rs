@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     bounded::{BoundedBytes, BoundedVec, LimitError},
     codec::{
-        CanonicalBody, CanonicalShapeError, CanonicalWireError, WireBody, decode_canonical_body,
-        encode_canonical_body, private,
+        CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion, WireBody,
+        decode_canonical_body, encode_canonical_body, extensions, private,
     },
     device_sync::SyncHeads,
     document::SyncDocumentDescriptor,
@@ -52,8 +52,18 @@ pub const MAX_CATALOG_PAGE_HUB_CARDS: usize = 256;
 pub const MAX_CATALOG_HUB_CARD_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_PEER_GOVERNANCE_TARGETS: usize = 4_096;
 pub const MAX_CATALOG_SELECTED_BODY_BYTES: usize = 262_000;
-pub const MAX_DEVICE_CATALOG_WIRE_BODY_BYTES: usize =
-    MAX_CATALOG_SELECTED_BODY_BYTES + crate::limits::MANIFEST_AUTHORITY_CARRIER_BODY_BYTES + 128;
+pub const MAX_DEVICE_CATALOG_WIRE_BODY_BYTES: usize = MAX_CATALOG_SELECTED_BODY_BYTES
+    + crate::limits::MANIFEST_AUTHORITY_CARRIER_BODY_BYTES
+    + 128
+    + DEVICE_CATALOG_EXTENSION_BYTES;
+/// Test round #13: the contact profile cards one catalog page frame may carry, in bytes.
+pub const MAX_CATALOG_FRAME_PROFILE_CARD_BYTES: usize = 64 * 1024;
+/// The contact profile cards one catalog exchange carries at most, in bytes.
+pub const MAX_CATALOG_EXCHANGE_PROFILE_CARD_BYTES: usize = 4 * 1024 * 1024;
+/// The profile revisions a catalog request may name: the profile cache's per-account bound.
+pub const MAX_CATALOG_PROFILE_REVISIONS: usize = 513;
+/// A catalog body's extension region, its length prefix and field framing included.
+pub const DEVICE_CATALOG_EXTENSION_BYTES: usize = MAX_CATALOG_FRAME_PROFILE_CARD_BYTES + 64;
 pub const MAX_CATALOG_ID_BODY_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_CATALOG_ENTRY_BYTES: usize = 35_000;
 
@@ -206,6 +216,32 @@ pub struct DeviceCatalogBody {
     pub schema_version: u16,
     pub payload: DeviceCatalogPayload,
     pub manifest_authority: Option<ManifestAuthorityCarrier>,
+    pub ext: DeviceCatalogExt,
+}
+
+/// One contact's profile revision a requesting sibling already caches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct CatalogProfileRevision {
+    pub account_id: AccountId,
+    pub profile_revision: u64,
+}
+
+pub type CatalogProfileRevisions =
+    BoundedVec<CatalogProfileRevision, MAX_CATALOG_PROFILE_REVISIONS>;
+/// Canonical `ProfileCard` bodies, each signed by its contact's device; the sibling only relays.
+pub type CatalogProfileCards =
+    BoundedVec<BoundedBytes<{ crate::limits::PROFILE_CARD_BYTES }>, MAX_CATALOG_PROFILE_REVISIONS>;
+
+extensions! {
+    /// Test round #13: contacts' profiles between siblings, so a new or restored device shows
+    /// its friends' names at once. Both fields are ignorable.
+    pub struct DeviceCatalogExt {
+        /// On a request: the requester's cached revision per contact, account-sorted. Present,
+        /// even empty, it asks for the cards the requester lacks or holds older.
+        2 => profile_revisions: CatalogProfileRevisions,
+        /// On a page: contact profile cards, only ever in answer to `profile_revisions`.
+        4 => profile_cards: CatalogProfileCards,
+    }
 }
 
 impl CatalogRequestUnsigned {
@@ -395,6 +431,7 @@ impl DeviceCatalogBody {
             schema_version: 1,
             payload: DeviceCatalogPayload::new(encode_canonical_body(selected)?)?,
             manifest_authority,
+            ext: DeviceCatalogExt::default(),
         })
     }
 
@@ -431,6 +468,27 @@ impl DeviceCatalogBody {
     pub fn validate_shape(&self) -> Result<(), DeviceCatalogShapeError> {
         if self.schema_version != 1 {
             return Err(DeviceCatalogShapeError::UnsupportedVersion);
+        }
+        let ext_valid = match (&self.ext.profile_revisions, &self.ext.profile_cards) {
+            (None, None) => true,
+            (Some(revisions), None) => {
+                self.kind == DeviceCatalogKind::REQUEST
+                    && revisions
+                        .as_slice()
+                        .windows(2)
+                        .all(|pair| pair[0].account_id < pair[1].account_id)
+            }
+            (None, Some(cards)) => {
+                self.kind == DeviceCatalogKind::PAGE
+                    && cards.as_slice().iter().all(|card| {
+                        decode_canonical_body::<crate::profile_card::ProfileCard>(card.as_slice())
+                            .is_ok()
+                    })
+            }
+            (Some(_), Some(_)) => false,
+        };
+        if !ext_valid {
+            return Err(DeviceCatalogShapeError::InvalidSelectedPayload);
         }
         let valid = match self.kind {
             DeviceCatalogKind::REQUEST => self.decode_request().is_ok(),
@@ -710,12 +768,21 @@ canonical!(
     MAX_CATALOG_SELECTED_BODY_BYTES,
     CatalogPage::validate_shape
 );
-canonical!(
-    DeviceCatalogBody,
-    "device-catalog-body-v1",
-    MAX_DEVICE_CATALOG_WIRE_BODY_BYTES,
-    DeviceCatalogBody::validate_shape
-);
+impl private::Sealed for DeviceCatalogBody {}
+impl CanonicalBody for DeviceCatalogBody {
+    const BODY_NAME: &'static str = "device-catalog-body-v1";
+    const MAX_BODY_BYTES: usize = MAX_DEVICE_CATALOG_WIRE_BODY_BYTES;
+    const MAX_EXTENSION_BYTES: usize = DEVICE_CATALOG_EXTENSION_BYTES;
+
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
+
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        DeviceCatalogBody::validate_shape(self)
+            .map_err(|_| CanonicalShapeError::new("invalid device-catalog-body-v1"))
+    }
+}
 
 impl WireBody for DeviceCatalogBody {
     const MESSAGE_TYPE: MessageType = MessageType::DeviceCatalog;

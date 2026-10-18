@@ -404,6 +404,7 @@ fn request_and_page_round_trip_inside_typed_carriers() {
         MAX_CATALOG_SELECTED_BODY_BYTES
             + hub_core::limits::MANIFEST_AUTHORITY_CARRIER_BODY_BYTES
             + 128
+            + hub_core::device_catalog::DEVICE_CATALOG_EXTENSION_BYTES
     );
     assert!(bytes.len() <= MAX_DEVICE_CATALOG_WIRE_BODY_BYTES);
     let decoded = decode_canonical_body::<DeviceCatalogBody>(&bytes).unwrap();
@@ -651,4 +652,83 @@ fn maximum_catalog_head_set_fits_catalog_id_body_bound() {
             if max == hub_core::device_catalog::MAX_CATALOG_ID_BODY_BYTES && actual > max
     ));
     assert!(derive_catalog_id(&body).is_err());
+}
+
+/// Test round #13: contacts' profiles ride the catalog body's extension region. An empty region
+/// leaves the encoding as before; the request names revisions, a page carries cards, never the
+/// other way round.
+#[test]
+fn catalog_bodies_carry_contact_profiles_in_their_extension_region() {
+    use hub_core::{
+        bounded::BoundedBytes,
+        device_catalog::{CatalogProfileCards, CatalogProfileRevision, CatalogProfileRevisions},
+        profile_card::{ProfileCard, ProfileCardExt, ProfileCardUnsigned},
+    };
+    let request = request();
+    let plain = DeviceCatalogBody::from_request(&request, authority(&request)).unwrap();
+    let plain_bytes = encode_canonical_body(&plain).unwrap();
+    let mut asking = plain.clone();
+    asking.ext.profile_revisions = Some(
+        CatalogProfileRevisions::new(
+            [3_u8, 4]
+                .map(|marker| CatalogProfileRevision {
+                    account_id: AccountId::from_bytes([marker; 32]),
+                    profile_revision: u64::from(marker),
+                })
+                .to_vec(),
+        )
+        .unwrap(),
+    );
+    let asking_bytes = encode_canonical_body(&asking).unwrap();
+    assert!(asking_bytes.starts_with(&plain_bytes));
+    assert_eq!(
+        decode_canonical_body::<DeviceCatalogBody>(&asking_bytes).unwrap(),
+        asking
+    );
+    let mut unsorted = asking.clone();
+    if let Some(revisions) = &mut unsorted.ext.profile_revisions {
+        let mut reversed = revisions.as_slice().to_vec();
+        reversed.reverse();
+        *revisions = CatalogProfileRevisions::new(reversed).unwrap();
+    }
+    assert!(encode_canonical_body(&unsorted).is_err());
+
+    let card = ProfileCard {
+        version: WireVersion::new(),
+        device_signature: Ed25519Signature::from_bytes([7; 64]),
+        unsigned: ProfileCardUnsigned {
+            version: WireVersion::new(),
+            account_id: AccountId::from_bytes([3; 32]),
+            manifest_id: ManifestId::from_bytes([5; 32]),
+            manifest_generation: 1,
+            signer_device_id: DeviceId::from_bytes([6; 32]),
+            signer_device_generation: 1,
+            signer_public_key: Ed25519PublicKey::from_bytes([8; 32]),
+            profile_revision: 2,
+            display_name: hub_core::domain::ProfileDisplayName::new("Friend".to_owned()).unwrap(),
+            about: None,
+            status: None,
+            issued_at_ms: 1_000,
+            ext: ProfileCardExt::default(),
+        },
+    };
+    let cards = CatalogProfileCards::new(vec![
+        BoundedBytes::new(encode_canonical_body(&card).unwrap()).unwrap(),
+    ])
+    .unwrap();
+    let mut page_body = DeviceCatalogBody::from_page(&page(&request, true)).unwrap();
+    page_body.ext.profile_cards = Some(cards.clone());
+    let bytes = encode_canonical_body(&page_body).unwrap();
+    assert_eq!(
+        decode_canonical_body::<DeviceCatalogBody>(&bytes).unwrap(),
+        page_body
+    );
+    let mut misplaced = asking;
+    misplaced.ext.profile_cards = Some(cards);
+    misplaced.ext.profile_revisions = None;
+    assert!(encode_canonical_body(&misplaced).is_err());
+    let mut asking_page = page_body;
+    asking_page.ext = Default::default();
+    asking_page.ext.profile_revisions = Some(CatalogProfileRevisions::new(Vec::new()).unwrap());
+    assert!(encode_canonical_body(&asking_page).is_err());
 }

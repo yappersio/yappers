@@ -544,6 +544,13 @@ impl FriendPacketIngress {
                 Err(error) => return Err(error),
             }
         };
+        // Test round #13/#14: the packet moved the sender's governance (a device this one did
+        // not know yet, say). Route reconcile refreshes the sender's stored card and routes now,
+        // not at the next start.
+        if prepared_accepted.authority().peer_delta().is_some() {
+            self.app
+                .notify_network_route_peer_changed(envelope.to_account, envelope.from_account);
+        }
         if crate::message_history::is_direct_message_packet(&envelope) && !dropped {
             tracing::info!(
                 delivery = %crate::latency_trace::Short(envelope.delivery_id.as_bytes()),

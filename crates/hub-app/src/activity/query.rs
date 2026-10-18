@@ -1,7 +1,10 @@
-use hub_core::ids::{AccountId, DeliveryId};
-use hub_store::{PacketActivityCursor, PacketActivityStoreError};
+use hub_core::ids::{AccountId, DeliveryId, PacketId};
+use hub_store::{PacketActivityCursor, PacketActivityRecord, PacketActivityStoreError};
 
-use super::{NetworkActivityError, NetworkActivityItem, NetworkActivityUseCases, project_record};
+use super::{
+    LocalActivityFact, NetworkActivityError, NetworkActivityItem, NetworkActivityUseCases,
+    project_record,
+};
 
 pub const MAX_ACTIVITY_QUERY_ITEMS: usize = hub_store::MAX_PACKET_ACTIVITY_PAGE;
 pub const MAX_RECENT_ACTIVITY_ITEMS: usize = 50;
@@ -75,18 +78,14 @@ impl NetworkActivityUseCases<'_> {
             }),
             limit,
         )?;
-        let items = page
-            .records
-            .iter()
-            .map(|record| {
-                let fact = self.local_fact(account_id, record)?;
-                project_record(account_id, record, fact)
-            })
-            .collect::<Result<Vec<_>, NetworkActivityError>>()?;
-        let next_cursor = items
-            .last()
-            .filter(|_| page.has_more)
-            .map(|last| ActivityQueryCursor::new(account_id, last.created_at_ms, last.delivery_id));
+        let items = project_rows(account_id, &page.records, |record| {
+            self.local_fact(account_id, record)
+        })?;
+        // Past the page's last record, shown or not, so a skipped row never repeats a page.
+        let next_cursor =
+            page.records.last().filter(|_| page.has_more).map(|last| {
+                ActivityQueryCursor::new(account_id, last.created_at_ms, last.delivery_id)
+            });
         Ok(ActivityQueryPage { items, next_cursor })
     }
 }
@@ -110,3 +109,63 @@ impl From<NetworkActivityError> for ActivityQueryError {
         Self::Projection(Box::new(error))
     }
 }
+
+/// Test round #33: one odd row never fails the page. A row whose receipt does not check out
+/// shows without its local details (`Unavailable`, "details unavailable"); a row whose local
+/// outbox state contradicts it is left out. Store failures still fail the page. Each row's cause
+/// is logged once per run, not on every read.
+fn project_rows(
+    account_id: AccountId,
+    records: &[PacketActivityRecord],
+    mut local_fact: impl FnMut(
+        &PacketActivityRecord,
+    ) -> Result<Option<LocalActivityFact>, NetworkActivityError>,
+) -> Result<Vec<NetworkActivityItem>, NetworkActivityError> {
+    let mut items = Vec::with_capacity(records.len());
+    for record in records {
+        let fact = match local_fact(record) {
+            Ok(fact) => fact,
+            Err(
+                error @ (NetworkActivityError::InvalidReceiptEvidence
+                | NetworkActivityError::ReceiptManifestUnavailable),
+            ) => {
+                log_row_once(record.packet_id, &error, "shown without its receipt");
+                None
+            }
+            Err(
+                error @ (NetworkActivityError::InvalidActivityRecord
+                | NetworkActivityError::ConflictingDelivery { .. }
+                | NetworkActivityError::InconsistentOutbox),
+            ) => {
+                log_row_once(record.packet_id, &error, "left out");
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        match project_record(account_id, record, fact) {
+            Ok(item) => items.push(item),
+            Err(error) => log_row_once(record.packet_id, &error, "left out"),
+        }
+    }
+    Ok(items)
+}
+
+/// The rows already logged; cleared when full, so a long run logs a row again at most rarely.
+const MAX_LOGGED_ROWS: usize = 1_024;
+
+fn log_row_once(packet_id: PacketId, error: &NetworkActivityError, outcome: &'static str) {
+    static LOGGED: std::sync::Mutex<std::collections::BTreeSet<PacketId>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let mut logged = LOGGED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if logged.len() >= MAX_LOGGED_ROWS {
+        logged.clear();
+    }
+    if logged.insert(packet_id) {
+        tracing::warn!(cause = %error, outcome, "activity: an unprojectable row");
+    }
+}
+
+#[cfg(test)]
+mod row_isolation_tests;
