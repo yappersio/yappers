@@ -303,6 +303,7 @@ export function governanceHandlers(context) {
         newMemberWaitMinutes: space.newMemberWaitMinutes ?? 0,
         exempt: held.includes("delete_others_messages") || held.includes("moderate_messages"),
         wait: null,
+        newcomerUntilMs: null,
       };
     },
     scoped_unban_member(args) {

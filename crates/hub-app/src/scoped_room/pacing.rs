@@ -70,6 +70,9 @@ pub struct ScopedSendPacing {
     pub new_member_wait_minutes: u16,
     pub exempt: bool,
     pub wait: Option<ScopedSendWait>,
+    /// #56: when the local account's newcomer probation ends, while it is on
+    /// it (`super::probation`).
+    pub newcomer_until_ms: Option<u64>,
 }
 
 impl ScopedRoomUseCases {
@@ -98,6 +101,7 @@ impl ScopedRoomUseCases {
             new_member_wait_minutes: moderation.new_member_wait_minutes(),
             exempt: index::pacing_exempt(&state, account_id),
             wait,
+            newcomer_until_ms: super::member_profiles::newcomer_until(&state, account_id, now_ms),
         })
     }
 

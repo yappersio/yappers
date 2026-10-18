@@ -30,8 +30,8 @@ use hub_core::{
     room_permissions::RoomPermissions,
 };
 use hub_room::{
-    MODERATION_EXEMPT, ModerationCover, lane_holds_at, over_rate_limit, within_new_member_wait,
-    within_newcomer_probation, within_slow_mode,
+    MODERATION_EXEMPT, ModerationCover, lane_holds_at, lane_role_holds_at, over_rate_limit,
+    within_new_member_wait, within_newcomer_probation, within_slow_mode,
 };
 use hub_store::message_payload_refs_key;
 
@@ -184,15 +184,28 @@ impl IndexBatch<'_> {
         anchor: Option<&RoomScopedAnchor>,
         state: &GovernanceState,
     ) -> Result<bool, ScopedRoomError> {
+        self.held_at(row, anchor, state, MODERATION_EXEMPT, false)
+    }
+
+    /// Whether the author of the create stored as `row` held any of `bits`
+    /// where it rests, as [`Self::exempt_at`] judges; with `roles_only`
+    /// through an explicitly assigned role alone (#56,
+    /// `hub_room::lane_role_holds_at`).
+    fn held_at(
+        &mut self,
+        row: &ContentRow,
+        anchor: Option<&RoomScopedAnchor>,
+        state: &GovernanceState,
+        bits: RoomPermissions,
+        roles_only: bool,
+    ) -> Result<bool, ScopedRoomError> {
         let lane = &row.chain.lane;
         let owner = state.owner() == Some((lane.account_id, lane.membership));
-        let ever =
-            |had: RoomPermissions| had.intersection(MODERATION_EXEMPT) != RoomPermissions::NONE;
-        let held_ever = owner
-            || ever(state.everyone_permissions().had)
+        let ever = |had: RoomPermissions| had.intersection(bits) != RoomPermissions::NONE;
+        let held_ever = (!roles_only && (owner || ever(state.everyone_permissions().had)))
             || state
                 .incarnation_grants(lane.account_id, lane.membership)
-                .any(|grant| ever(grant.had));
+                .any(|grant| (!roles_only || grant.role_id.is_some()) && ever(grant.had));
         if !held_ever {
             return Ok(false);
         }
@@ -211,16 +224,15 @@ impl IndexBatch<'_> {
                 signed <= row.created_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS)
             }),
         };
-        let exempt = lane_holds_at(
-            state,
-            &anchors,
-            &lane.at(row.seq),
-            MODERATION_EXEMPT,
-            source_held,
-        );
+        let position = lane.at(row.seq);
+        let held = if roles_only {
+            lane_role_holds_at(state, &anchors, &position, bits, source_held)
+        } else {
+            lane_holds_at(state, &anchors, &position, bits, source_held)
+        };
         match failure.into_inner() {
             Some(error) => Err(error),
-            None => Ok(exempt),
+            None => Ok(held),
         }
     }
 
@@ -270,7 +282,16 @@ impl IndexBatch<'_> {
             return Ok(false);
         }
         let anchor = self.anchor_at(row)?;
-        Ok(!self.exempt_at(row, anchor.as_ref(), &state)?)
+        // #56: an explicitly assigned role that gives `attach_files` where
+        // the create rests vouches for its author; the Everyone mask never.
+        Ok(!self.exempt_at(row, anchor.as_ref(), &state)?
+            && !self.held_at(
+                row,
+                anchor.as_ref(),
+                &state,
+                RoomPermissions::ATTACH_FILES,
+                true,
+            )?)
     }
 
     /// Why the listed create `operation_id`, stored as `row`, has no effect

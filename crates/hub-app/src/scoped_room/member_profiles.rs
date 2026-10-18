@@ -116,6 +116,7 @@ use hub_core::{
         MemberCardExt, MemberPhoto, RoomMemberProfileCard, RoomMemberProfileCardUnsigned,
         derive_member_photo_content_id,
     },
+    room_permissions::RoomPermissions,
     room_scope::derive_room_scope_id,
     room_scoped_session::{
         RoomScopedFrame, RoomScopedFrameKind, RoomScopedMemberInviteCard,
@@ -126,7 +127,7 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, verify_room_member_profile_card};
 use hub_net::FilesystemBlobStore;
-use hub_room::{GovernanceState, within_newcomer_probation};
+use hub_room::{GovernanceState, NEWCOMER_PROBATION_MS, within_newcomer_probation};
 use hub_store::{
     MAX_PHYSICAL_BLOB_OWNERS, PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobOwnerKind,
     RoomScopedMemberName, RoomScopedMemberProfilePut,
@@ -156,17 +157,37 @@ pub(crate) fn on_newcomer_probation(
     account_id: AccountId,
     now_ms: u64,
 ) -> bool {
-    !index::pacing_exempt(state, account_id)
-        && state
-            .membership(account_id)
-            .and_then(|membership| state.joined_at(membership))
-            .is_some_and(|joined_at_ms| {
-                within_newcomer_probation(
-                    now_ms,
-                    joined_at_ms,
-                    state.moderation().new_member_wait_minutes_at(now_ms),
-                )
-            })
+    newcomer_until(state, account_id, now_ms).is_some()
+}
+
+/// When `account_id`'s newcomer probation in `state` ends, while it is on
+/// probation at `now_ms` ([`on_newcomer_probation`]). #56: an explicitly
+/// assigned role giving `attach_files` vouches for a newcomer; the Everyone
+/// mask does not.
+pub(crate) fn newcomer_until(
+    state: &GovernanceState,
+    account_id: AccountId,
+    now_ms: u64,
+) -> Option<u64> {
+    if index::pacing_exempt(state, account_id) {
+        return None;
+    }
+    let vouched = state.member_roles(account_id).into_iter().any(|role_id| {
+        state
+            .role(role_id)
+            .is_some_and(|role| role.permissions.contains(RoomPermissions::ATTACH_FILES))
+    });
+    if vouched {
+        return None;
+    }
+    let membership = state.membership(account_id)?;
+    let joined_at_ms = state.joined_at(membership)?;
+    within_newcomer_probation(
+        now_ms,
+        joined_at_ms,
+        state.moderation().new_member_wait_minutes_at(now_ms),
+    )
+    .then(|| joined_at_ms.saturating_add(NEWCOMER_PROBATION_MS))
 }
 
 /// How many sessions of a Space one card request goes to (see the module

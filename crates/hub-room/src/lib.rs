@@ -42,7 +42,7 @@ pub use scoped_space::{
     ScopedChannelKeyEpoch, ScopedHistoryAnchor, ScopedRejectReason, ScopedSpaceAvatarState,
     ScopedSpaceChannel, ScopedSpaceGenesis, ScopedSpaceInvite, ScopedSpaceMailboxRoute,
     ScopedSpaceRole, ScopedVoiceStanding, StatementReading, StatementTip, content_fingerprint,
-    lane_holds_at, lane_losses, lane_profile, lane_standing_at,
+    lane_holds_at, lane_losses, lane_profile, lane_role_holds_at, lane_standing_at,
 };
 /// The joint fold (plan slice S46h): the oracle the subject model and the
 /// content index are tested against, for tests and the `fold-oracle` feature
