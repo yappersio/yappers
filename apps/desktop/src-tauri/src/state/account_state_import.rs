@@ -187,7 +187,7 @@ impl DesktopState {
 
     /// Applies the native settings through their own setters and returns the webview's
     /// documents. A setting that does not apply is reported, never fatal.
-    async fn install_native_preferences(
+    pub(super) async fn install_native_preferences(
         &self,
         preferences: &ExportPreferences,
         skipped: &mut Vec<String>,

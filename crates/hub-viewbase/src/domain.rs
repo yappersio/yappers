@@ -295,6 +295,9 @@ pub struct DeviceFeatureProjection {
     pub operation_id: OperationId,
     pub source_seq: u64,
     pub features: u64,
+    /// The declaration's signed authoring time: when that device last declared itself.
+    pub created_at_ms: u64,
+    pub label: Option<hub_core::domain::DeviceLabel>,
 }
 
 #[must_use]
@@ -313,6 +316,8 @@ pub fn latest_device_features(
             operation_id: unsigned.operation_id,
             source_seq: body.source_seq,
             features: features.features,
+            created_at_ms: body.created_at_ms,
+            label: features.ext.label.clone(),
         };
         if latest.get(&key).is_none_or(|previous| {
             (candidate.source_seq, candidate.operation_id)

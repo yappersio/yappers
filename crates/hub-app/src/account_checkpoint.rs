@@ -154,12 +154,31 @@ impl<'app> AccountCheckpointUseCases<'app> {
         device: &DeviceKeyBundle,
         created_at_ms: u64,
     ) -> Result<Option<OperationId>, AccountCheckpointError> {
+        self.declare(device, created_at_ms, false)
+    }
+
+    /// [`Self::declare_support`]; with `refresh_only`, only a device that declared before
+    /// declares again.
+    fn declare(
+        &self,
+        device: &DeviceKeyBundle,
+        created_at_ms: u64,
+        refresh_only: bool,
+    ) -> Result<Option<OperationId>, AccountCheckpointError> {
         let identity = self.local_identity(device)?;
         let selector = local_selector(identity);
         let mut prepared = self
             .app
             .prepare_rebuilt_account_view(identity.account_id())?;
         self.retry(&mut prepared, |prepared| {
+            if refresh_only
+                && !prepared
+                    .base
+                    .device_features()
+                    .contains_key(&(selector.device_id, selector.device_generation))
+            {
+                return Ok(Step::Idle);
+            }
             self.declare_rotation_support(identity, selector, device, created_at_ms, prepared)
         })
     }
@@ -181,6 +200,7 @@ impl<'app> AccountCheckpointUseCases<'app> {
     ) -> Result<AccountCheckpointReport, AccountCheckpointError> {
         let identity = self.local_identity(device)?;
         let account_id = identity.account_id();
+        self.declare_daily(device, created_at_ms);
         let revision = self
             .app
             .store()
@@ -199,6 +219,8 @@ impl<'app> AccountCheckpointUseCases<'app> {
         let selector = local_selector(identity);
         let mut report = AccountCheckpointReport::default();
         let mut prepared = self.app.prepare_rebuilt_account_view(account_id)?;
+        self.app
+            .observe_own_device_declarations(account_id, prepared.base.device_features());
         report.reapplied = self.reapply_lost_profile(selector, device, created_at_ms, &prepared)?;
         if report.reapplied.is_some() {
             prepared = self.app.prepare_rebuilt_account_view(account_id)?;
@@ -239,6 +261,28 @@ impl<'app> AccountCheckpointUseCases<'app> {
                 .insert(account_id, revision);
         }
         Ok(report)
+    }
+
+    /// #34: once a day per process, declares this device again when its declaration is a day
+    /// old or its label changed; a failure waits for the next day's check.
+    fn declare_daily(&self, device: &DeviceKeyBundle, created_at_ms: u64) {
+        {
+            let mut checked = self
+                .app
+                .own_devices
+                .declaration_checked_at
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if checked.is_some_and(|at| {
+                created_at_ms.saturating_sub(at) < crate::own_devices::DECLARATION_REFRESH_MS
+            }) {
+                return;
+            }
+            *checked = Some(created_at_ms);
+        }
+        if let Err(error) = self.declare(device, created_at_ms, true) {
+            tracing::debug!(?error, "device declaration was not refreshed");
+        }
     }
 
     /// The durable local identity, which `device` must be.
@@ -292,19 +336,31 @@ impl<'app> AccountCheckpointUseCases<'app> {
         prepared: &PreparedAccountViewPublication,
     ) -> Result<Step, AccountCheckpointError> {
         let own = (selector.device_id, selector.device_generation);
-        if prepared
-            .base
-            .device_features()
-            .get(&own)
-            .is_some_and(|declared| declared.features & DEVICE_FEATURE_CORE_ROTATION_V1 != 0)
-            || rank_in_manifest(prepared, own).is_none()
+        self.app.observe_own_device_declarations(
+            identity.account_id(),
+            prepared.base.device_features(),
+        );
+        let label = self.app.local_device_label();
+        let current = prepared.base.device_features().get(&own);
+        // #34: the declaration doubles as this device's label and its daily "last ran" evidence
+        // for its siblings (`own_devices`).
+        if current.is_some_and(|declared| {
+            declared.features & DEVICE_FEATURE_CORE_ROTATION_V1 != 0
+                && declared.label == label
+                && created_at_ms.saturating_sub(declared.created_at_ms)
+                    < crate::own_devices::DECLARATION_REFRESH_MS
+        }) || rank_in_manifest(prepared, own).is_none()
         {
             return Ok(Step::Idle);
         }
         let declaration = DeviceFeatures {
             version: WireVersion::new(),
-            features: DEVICE_FEATURE_CORE_ROTATION_V1,
-            ext: Default::default(),
+            features: current.map_or(0, |declared| declared.features)
+                | DEVICE_FEATURE_CORE_ROTATION_V1,
+            ext: hub_core::domain::DeviceFeaturesExt {
+                label,
+                ..Default::default()
+            },
         };
         self.publish_own(
             identity,

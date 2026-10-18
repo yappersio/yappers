@@ -26,6 +26,24 @@ pub struct DeviceRevokeResponse {
     snapshot_refresh_failed: bool,
 }
 
+/// #34: the restore step's "Remove selected".
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DevicesRemoveResponse {
+    revision: u64,
+    snapshot: Option<AppSnapshot>,
+    removed: usize,
+    /// A removal failed; the ones before it stand.
+    incomplete: bool,
+}
+
+impl DevicesRemoveResponse {
+    #[must_use]
+    pub const fn revision(&self) -> u64 {
+        self.revision
+    }
+}
+
 impl DeviceRevokeResponse {
     #[must_use]
     pub const fn revision(&self) -> u64 {
@@ -168,6 +186,67 @@ impl DesktopState {
             view_refresh_degraded: report.view_refresh_degraded,
             network_refresh_failed,
             snapshot_refresh_failed,
+        })
+    }
+}
+
+impl DesktopState {
+    /// Revokes every one of `targets` under one root unlock (#34, the restore step).
+    pub async fn remove_devices(
+        &self,
+        targets: Vec<(String, u32)>,
+    ) -> Result<DevicesRemoveResponse, DesktopStateError> {
+        if targets.is_empty() || targets.len() > hub_core::limits::ACTIVE_DEVICES {
+            return Err(DesktopStateError::InvalidDeviceId);
+        }
+        let targets = targets
+            .iter()
+            .map(|(device_id, generation)| parse_device_id(device_id).map(|id| (id, *generation)))
+            .collect::<Result<Vec<_>, _>>()?;
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(DesktopStateError::DeviceAdminUnavailable);
+        }
+        let context = self
+            .capture_network_operation_context(DesktopStateError::DeviceAdminUnavailable)
+            .await?;
+        let root = self
+            .app
+            .unlock_local_root_platform_user()
+            .await
+            .map_err(map_root_unlock_error)?;
+        let (removed, incomplete, mutation_revision) = {
+            let _operation = self.operations.lock().await;
+            if !self.network_operation_is_current(context) {
+                root.lock();
+                return Err(DesktopStateError::DeviceAdminUnavailable);
+            }
+            let (reports, failure) = self.app.devices().revoke_many(root, &targets);
+            if let Some(error) = &failure {
+                tracing::warn!(?error, removed = reports.len(), "device removal stopped");
+            }
+            if reports.is_empty() {
+                return Err(failure.map_or(DesktopStateError::DeviceRevoke, map_prepare_error));
+            }
+            *self
+                .friend_invite
+                .lock()
+                .map_err(|_| DesktopStateError::StateUnavailable)? = None;
+            let mutation_revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+            (reports.len(), failure.is_some(), mutation_revision)
+        };
+        let refresh_revision = self
+            .refresh_network_after_mutation_for_generation(context.network_generation)
+            .await;
+        let _operation = self.operations.lock().await;
+        let revision = refresh_revision.unwrap_or(mutation_revision);
+        let snapshot = self
+            .build_snapshot(StartupAccount::Ready(context.identity), revision)
+            .ok();
+        Ok(DevicesRemoveResponse {
+            revision,
+            snapshot,
+            removed,
+            incomplete,
         })
     }
 }

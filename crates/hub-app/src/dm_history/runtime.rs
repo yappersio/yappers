@@ -317,6 +317,15 @@ fn current_routes(
             entry.device_id != identity.device_id()
                 || entry.device_generation != identity.device_generation()
         })
+        // #34: an inactive sibling is not dialed until it is seen again, which republishes the
+        // account projection and so brings its route back.
+        .filter(|entry| {
+            !app.own_device_inactive(
+                identity.account_id(),
+                (entry.device_id, entry.device_generation),
+                now_ms,
+            )
+        })
         .map(|entry| {
             // Own-account signed route rows are checked against the exact current authority.
             let route = app

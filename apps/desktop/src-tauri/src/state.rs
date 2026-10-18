@@ -128,7 +128,7 @@ pub use composer_attachments::AttachmentSelectionBase;
 mod connected_peers;
 mod device;
 pub use connected_peers::ConnectedPeersResponse;
-pub use device::DeviceRevokeResponse;
+pub use device::{DeviceRevokeResponse, DevicesRemoveResponse};
 mod device_book;
 pub(crate) use device_book::{DeviceBook, DeviceDetails};
 use dm_calls::DesktopDmCalls;
@@ -142,7 +142,9 @@ pub(crate) mod account_state_export;
 pub(crate) mod account_state_import;
 mod backup_production;
 pub(crate) mod restore_backup_selection;
+mod restore_devices;
 pub(crate) use backup_production::PRODUCTION_INTERVAL as BACKUP_PRODUCTION_INTERVAL;
+pub use restore_devices::{OwnDeviceResponse, RestoreBackupSearchResponse};
 mod device_unlock;
 mod dm_attachments;
 mod dm_fetch_cancellation;
@@ -1501,6 +1503,9 @@ impl DesktopState {
                 )
             }),
         );
+        if let (Some(name), platform) = device_book::local_label() {
+            app.set_local_device_label(&name, platform);
+        }
         let app_lock = DesktopAppLock::open(&app);
         let screen_share = Arc::new(DesktopScreenShare::open(app.store().data_dir()));
         app.screen_share()
@@ -3732,6 +3737,7 @@ impl DesktopState {
                     hub_app::AccountRestoreReason::InvalidHistory => "invalid_history",
                     hub_app::AccountRestoreReason::DiscoveryUnavailable => "discovery_unavailable",
                     hub_app::AccountRestoreReason::ActivationFailed => "activation_failed",
+                    hub_app::AccountRestoreReason::DeviceLimit => "device_limit",
                 }),
                 // A persisted deadline cannot establish a live native retry owner.
                 retrying: status.retrying && self.restore_status_is_owned(&status),

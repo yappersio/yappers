@@ -62,6 +62,8 @@ pub struct AccountProtocolServer {
     router: HubRouter,
     recovery: Option<AccountRecoveryContext>,
     friend_recovery: Option<crate::account_restore::friends::FriendRecoveryDiscovery>,
+    /// #32: the trusted-friend backup search of a device restored from the words, while open.
+    restore_search: Option<crate::account_restore::backup_search::RestoreBackupSearch>,
     /// DM calls ring out from the router's endpoint until this is dropped
     /// (`crate::dm_call`): first thing at shutdown, so no clone of the
     /// endpoint outlives it and the next start binds the same port.
@@ -126,6 +128,7 @@ impl AccountProtocolServer {
         (
             AccountRecoveryContext,
             Option<crate::account_restore::friends::GrantIssuer>,
+            Option<Arc<hub_crypto::RestoreRendezvousSecrets>>,
         ),
         AccountProtocolServerError,
     > {
@@ -145,8 +148,17 @@ impl AccountProtocolServer {
         }
         let material = root.recovery_material()?;
         let grants = crate::account_restore::friends::GrantIssuer::prepare(app, account_id, &root);
+        // #32: the open backup search's locator secrets, never the root itself.
+        let search = app
+            .store()
+            .local_identity()
+            .ok()
+            .flatten()
+            .filter(|identity| app.restore_backup_search_open(*identity))
+            .and_then(|_| root.restore_rendezvous().ok())
+            .map(Arc::new);
         root.lock();
-        Ok((AccountRecoveryContext::load(app, material)?, grants))
+        Ok((AccountRecoveryContext::load(app, material)?, grants, search))
     }
 
     async fn start_inner(
@@ -159,22 +171,23 @@ impl AccountProtocolServer {
         let unlocked = app.unlock_local_device_platform_user().await?;
         // Direct capability-authenticated recovery also works on local-only
         // endpoints. Discovery remains separately disabled in LocalOnly mode.
-        let (recovery, restore_grants) = if app.has_local_root(unlocked.identity().account_id())? {
-            // The recovery service is optional: a device that cannot offer it still runs
-            // every other protocol.
-            match Self::load_recovery_context(&app, unlocked.identity().account_id()).await {
-                Ok((context, grants)) => (Some(context), grants),
-                Err(error) => {
-                    tracing::warn!(
-                        ?error,
-                        "account network: the account recovery service is off on this device"
-                    );
-                    (None, None)
+        let (recovery, restore_grants, search_secrets) =
+            if app.has_local_root(unlocked.identity().account_id())? {
+                // The recovery service is optional: a device that cannot offer it still runs
+                // every other protocol.
+                match Self::load_recovery_context(&app, unlocked.identity().account_id()).await {
+                    Ok((context, grants, search)) => (Some(context), grants, search),
+                    Err(error) => {
+                        tracing::warn!(
+                            ?error,
+                            "account network: the account recovery service is off on this device"
+                        );
+                        (None, None, None)
+                    }
                 }
-            }
-        } else {
-            (None, None)
-        };
+            } else {
+                (None, None, None)
+            };
         run_protocol_bind_hook(&app, unlocked.identity().account_id())?;
         let node = unlocked.bind_account_runtime(&app, mode, relays).await?;
         macro_rules! try_with_node_shutdown {
@@ -355,6 +368,21 @@ impl AccountProtocolServer {
                 }
             };
         }
+        let restore_search = search_secrets.and_then(|secrets| {
+            crate::account_restore::backup_search::PreparedRestoreBackupSearch::new(
+                identity, secrets,
+            )
+        });
+        if let Some(search) = restore_search.as_ref() {
+            builder = match builder.accept_handler(HubProtocol::RestoreRendezvous, search.handler())
+            {
+                Ok(builder) => builder,
+                Err(error) => {
+                    shutdown_endpoint.close().await;
+                    return Err(error.into());
+                }
+            };
+        }
         if let Some(route) = manifest_refresh_route {
             builder = match builder.accept_handler(
                 HubProtocol::ManifestRefresh,
@@ -436,6 +464,8 @@ impl AccountProtocolServer {
                 restore_grants,
             )
         });
+        let restore_search =
+            restore_search.map(|search| search.spawn(&app, endpoint.clone(), mode, identity));
         Ok((
             Self {
                 app,
@@ -448,6 +478,7 @@ impl AccountProtocolServer {
                 router,
                 recovery,
                 friend_recovery,
+                restore_search,
                 dm_call_network,
                 voice_link_transport,
                 dm_typing,
@@ -568,6 +599,9 @@ impl AccountProtocolServer {
         self.dm_typing.shutdown().await;
         if let Some(discovery) = self.friend_recovery {
             discovery.shutdown().await;
+        }
+        if let Some(search) = self.restore_search {
+            search.shutdown().await;
         }
         // The call in progress ends while the network still carries it, and
         // DM calls and voice links let go of the endpoint before it closes.

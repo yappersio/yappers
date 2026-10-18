@@ -560,3 +560,32 @@ async fn shutdown_cancels_an_unreachable_in_flight_sync() {
         .unwrap();
     endpoint.close().await;
 }
+
+/// #34: a failed pass to an inactive sibling parks its route: no retry, wake, prompt or
+/// anti-entropy queues it until the sibling is seen again.
+#[test]
+fn a_parked_route_waits_for_its_sibling_to_be_seen() {
+    let routes = BTreeMap::from([(route(7).key(), route(7))]);
+    let key = route(7).key();
+    let mut pending = PendingRoutes::default();
+    pending.queue([key]);
+    pending.failed(key);
+    pending.park(key);
+    pending.wake(key, Instant::now(), AccountSyncTrigger::AccountMutation);
+    pending.prompt(key);
+    pending.queue([key]);
+    assert!(pending.retry_deadline().is_none());
+    assert!(take(&mut pending, &routes, &BTreeSet::new()).is_empty());
+    pending.unpark(|_| true);
+    pending.queue([key]);
+    assert!(
+        take(&mut pending, &routes, &BTreeSet::new()).is_empty(),
+        "still inactive"
+    );
+    pending.unpark(|_| false);
+    pending.prompt(key);
+    assert_eq!(
+        take(&mut pending, &routes, &BTreeSet::new()),
+        vec![route(7)]
+    );
+}

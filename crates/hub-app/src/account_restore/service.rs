@@ -372,6 +372,7 @@ async fn attempt(
                 AccountRestoreReason::Unsupported => Reason::Unsupported,
                 AccountRestoreReason::DiscoveryUnavailable => Reason::DiscoveryUnavailable,
                 AccountRestoreReason::ActivationFailed => Reason::ActivationFailed,
+                AccountRestoreReason::DeviceLimit => Reason::DeviceLimit,
                 AccountRestoreReason::MailboxUnavailable => Reason::MailboxUnavailable,
             })?;
         }
