@@ -235,13 +235,14 @@ async fn run(
                 );
                 let retry_at = unix_now_ms_saturating()
                     .saturating_add(u64::try_from(delay.as_millis()).unwrap_or(u64::MAX));
+                let permanent = super::AccountRestoreReason::from(reason).is_permanent();
                 match with_current(&app, owner, identity, keys.nonce, &cancel, || {
                     app.store().update_account_restore(
                         status.attempt_generation,
                         Phase::Incomplete,
                         Some(reason),
-                        Some(retry_at),
-                        true,
+                        (!permanent).then_some(retry_at),
+                        !permanent,
                     )
                 }) {
                     Ok(next) => {
@@ -249,6 +250,9 @@ async fn run(
                         publish(&app, &sender, &status);
                     }
                     Err(_) => break,
+                }
+                if permanent {
+                    break;
                 }
                 tokio::select! {
                     _ = cancel.cancelled() => break,

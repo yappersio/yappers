@@ -370,6 +370,27 @@ fn only_a_granted_friend_takes_a_slot_and_each_friend_takes_one() {
     assert_eq!(queued, MAX_RENDEZVOUS_HOLDERS - 1);
 }
 
+/// #2: a friend whose retrieve kept nothing is released, so its next hint is admitted again
+/// instead of being refused for the rest of the search.
+#[test]
+fn a_released_holder_is_admitted_again() {
+    let owner = Arc::new(secrets(ALICE_WORDS));
+    let (claimant, nonce) = (endpoint_id(1), [0x44; 32]);
+    let (handler, mut candidates) = RendezvousHandler::new(nonce, claimant, Arc::clone(&owner));
+    let now = unix_now_ms_saturating();
+    let restore = locator(owner.account_id(), nonce, claimant, now);
+    let friend = owner.grant_for(peer(9)).unwrap();
+    let hint = holder_hint(&friend, &restore, endpoint_id(10), routes());
+    handler.admit(&hint, endpoint_id(10), now).unwrap();
+    assert_eq!(
+        handler.admit(&hint, endpoint_id(10), now),
+        Err("restore hint holder already queued")
+    );
+    handler.release(peer(9));
+    handler.admit(&hint, endpoint_id(10), now).unwrap();
+    assert!(candidates.try_recv().is_ok() && candidates.try_recv().is_ok());
+}
+
 // -- Two accepted friends --
 
 struct PatternEntropy(u8);
