@@ -92,8 +92,9 @@ firewalld active, the installer allows the ports there too. Open them in your pr
 firewall as well. Metrics and health stay on loopback (relay 9090, mailbox 9464, pkarr 9117).
 
 `--with-pkarr` adds `iroh-dns-server` for pkarr address records on TCP 8443, with its own rate
-limit on writes per address. This version of Yappers looks addresses up on its built-in pkarr
-server; yours is for builds you make yourself. With it, certbot gets the certificate (the pkarr
+limit on writes per address. A device that adds your server link publishes its address record
+there and looks peers up there too, beside Yappers' own pkarr server; short codes stay on Yappers'
+own, which everyone redeeming one knows. With it, certbot gets the certificate (the pkarr
 server needs it as files) and stops the relay for a few seconds when it renews, every two
 months; without it, the relay gets and renews its certificate itself when you give `--email`.
 
