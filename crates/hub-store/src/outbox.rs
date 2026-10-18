@@ -389,6 +389,24 @@ mod tests {
                 },
             )
             .unwrap();
+        assert_eq!(
+            store.outbox().earliest_pending_retry_at(local).unwrap(),
+            Some(1000)
+        );
+        assert_eq!(
+            store.outbox().earliest_pending_retry_at(peer).unwrap(),
+            None
+        );
+        // The due index is derived: a lost one is found by the audit and rebuilt.
+        {
+            let write = store.database().begin_write().unwrap();
+            write.delete_table(schema::OUTBOX_PENDING_DUE).unwrap();
+            write.open_table(schema::OUTBOX_PENDING_DUE).unwrap();
+            write.commit().unwrap();
+        }
+        assert!(audit_pending_index(&store.database()).is_err());
+        rebuild_pending_index(&store).unwrap();
+        audit_pending_index(&store.database()).unwrap();
         HISTORY_ROWS_READ.set(0);
         let due = store
             .outbox()
@@ -421,6 +439,11 @@ mod tests {
             reindex_pending_in_write(&write, target, &meta).unwrap();
         }
         write.commit().unwrap();
+        assert_eq!(
+            store.outbox().earliest_pending_retry_at(local).unwrap(),
+            Some(5000)
+        );
+        audit_pending_index(&store.database()).unwrap();
         assert!(
             store
                 .outbox()
@@ -455,6 +478,11 @@ mod tests {
                 .peers
                 .is_empty()
         );
+        assert_eq!(
+            store.outbox().earliest_pending_retry_at(local).unwrap(),
+            None
+        );
+        audit_pending_index(&store.database()).unwrap();
         store.outbox().audit(sender).unwrap();
     }
 

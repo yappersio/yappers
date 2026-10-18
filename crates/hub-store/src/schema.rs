@@ -251,6 +251,10 @@ pub(crate) const OUTBOX_TERMINAL_INDEX: TableDefinition<&[u8], &[u8]> =
 // and delivery id and holding its next retry time, so a route's retry sweep reads its own rows.
 pub(crate) const OUTBOX_PENDING_ROUTES: TableDefinition<&[u8], u64> =
     TableDefinition::new("outbox_pending_routes");
+// The same pending deliveries by sender account and next retry time, so the earliest retry of a
+// sender is one row away (code review P1 #9). Derived like the route index.
+pub(crate) const OUTBOX_PENDING_DUE: TableDefinition<&[u8], u64> =
+    TableDefinition::new("outbox_pending_due");
 pub(crate) const PACKET_ALLOCATORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("packet_allocators");
 pub(crate) const INBOX: TableDefinition<&[u8], &[u8]> = TableDefinition::new("inbox");
@@ -580,7 +584,7 @@ pub(crate) const ROOM_SCOPED_OUTGOING_JOINS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_outgoing_joins");
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) const TABLE_NAMES: [&str; 220] = [
+pub(crate) const TABLE_NAMES: [&str; 221] = [
     "message_archive_pending_cleanup",
     "physical_blob_owner_locators",
     "mirror_room_progress",
@@ -636,6 +640,7 @@ pub(crate) const TABLE_NAMES: [&str; 220] = [
     "outbox_attempts",
     "outbox_terminal_index",
     "outbox_pending_routes",
+    "outbox_pending_due",
     "packet_allocators",
     "inbox",
     "inbox_usage",

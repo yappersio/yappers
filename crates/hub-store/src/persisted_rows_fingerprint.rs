@@ -258,6 +258,7 @@ impl Store {
                 | "message_archive_own_floors"
                 | "message_archive_read_cursors"
                 | "message_archive_read_through_ms"
+                | "outbox_pending_due"
                 | "outbox_pending_routes"
                 | "peer_governance_room_recency"
                 | "room_scoped_admission_revision"
@@ -327,7 +328,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(Some(dir.path())).unwrap();
         let first = store.persisted_rows_fingerprint().unwrap();
-        assert_eq!(first.table_count, 220);
+        assert_eq!(first.table_count, 221);
         assert_eq!(first.table_count, schema::TABLE_NAMES.len());
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();
