@@ -73,7 +73,12 @@ impl AccountNetworkSupervisor {
         let operation = async {
             let (prepared, published) =
                 local_card(&app, identity, &endpoint, &device, &mailbox, now_ms).await?;
-            published?;
+            // Wave R4: a mailbox that is gone does not stop the invite. The card it carries
+            // names this device, which a friend reaches directly (address lookup, the DHT);
+            // only offline delivery waits for the mailbox.
+            if let Err(error) = published {
+                tracing::warn!(%error, "friend invite: the card was not published to the mailbox");
+            }
             friend_invite_of_card(prepared.card(), &device)
         }
         .await;
