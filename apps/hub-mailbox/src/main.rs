@@ -1,6 +1,7 @@
 use std::{
     ffi::OsStr,
     fs::File,
+    future::Future,
     io::Write,
     net::SocketAddr,
     num::NonZeroU16,
@@ -73,8 +74,49 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+type RunError = Box<dyn std::error::Error + Send + Sync>;
+
+async fn run() -> Result<(), RunError> {
     let cli = Cli::parse();
+    // The signal handlers go in first (net-room-mailbox #1): a stop at any
+    // moment from here on, during the store open, the wait for a relay or
+    // while serving, shuts down cleanly instead of killing the process with
+    // the database open.
+    let shutdown = shutdown_signal()?;
+    serve(cli, shutdown).await
+}
+
+/// SIGTERM, which systemd, `docker stop` and `kill` send, or SIGINT.
+#[cfg(unix)]
+fn shutdown_signal() -> std::io::Result<impl Future<Output = ()>> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    Ok(async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+    })
+}
+
+/// Ctrl+C, or the console closing.
+#[cfg(windows)]
+fn shutdown_signal() -> std::io::Result<impl Future<Output = ()>> {
+    let mut interrupt = tokio::signal::windows::ctrl_c()?;
+    let mut close = tokio::signal::windows::ctrl_close()?;
+    Ok(async move {
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = close.recv() => {}
+        }
+    })
+}
+
+/// Runs the service until `shutdown` completes, then stops it within its
+/// bounds; a `shutdown` before the service is up stops the start.
+async fn serve(cli: Cli, shutdown: impl Future<Output = ()>) -> Result<(), RunError> {
+    tokio::pin!(shutdown);
     let endpoint_mode = if cli.local_only {
         EndpointMode::LocalOnly
     } else {
@@ -96,7 +138,50 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     } else {
         config
     };
-    let service = MailboxService::start(config).await?;
+    // Dropping the start future on a stop drops what it opened, the store
+    // among it, with their destructors: the database closes cleanly.
+    let service = tokio::select! {
+        biased;
+        () = &mut shutdown => {
+            println!("mailbox_stopped=before_start");
+            return Ok(());
+        }
+        service = MailboxService::start(config) => service?,
+    };
+    let observability = tokio::select! {
+        biased;
+        () = &mut shutdown => None,
+        started = announce(&cli, &service) => Some(started),
+    };
+    let observability = match observability {
+        Some(Ok(observability)) => observability,
+        Some(Err(error)) => {
+            if let Err(shutdown_error) = service.shutdown().await {
+                eprintln!("hub-mailbox: {shutdown_error}");
+            }
+            return Err(error);
+        }
+        None => {
+            println!("mailbox_stopped=during_start");
+            return Ok(service.shutdown().await?);
+        }
+    };
+    shutdown.await;
+    // The observability server reads the store only through a weak handle,
+    // so its own bounded shutdown runs beside the service's.
+    let (service_result, observability_result) =
+        tokio::join!(service.shutdown(), observability.shutdown());
+    service_result?;
+    observability_result?;
+    Ok(())
+}
+
+/// Waits for a relay when the client config needs one, writes the config,
+/// prints the service's facts and starts the observability server.
+async fn announce(
+    cli: &Cli,
+    service: &MailboxService,
+) -> Result<MailboxObservabilityServer, RunError> {
     if let Some(path) = &cli.write_client_config {
         if !cli.local_only {
             tokio::time::timeout(PUBLIC_ENDPOINT_ONLINE_TIMEOUT, service.wait_until_online())
@@ -121,12 +206,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let observability =
         MailboxObservabilityServer::start(service.health(), cli.health_bind).await?;
     println!("mailbox_observability_addr={}", observability.local_addr());
-    tokio::signal::ctrl_c().await?;
-    let service_result = service.shutdown().await;
-    let observability_result = observability.shutdown().await;
-    service_result?;
-    observability_result?;
-    Ok(())
+    Ok(observability)
 }
 
 /// The UDP port to bind: `--bind-port`, else `HUB_MAILBOX_BIND_PORT` (given
@@ -320,6 +400,53 @@ mod tests {
         assert_eq!(value["endpoint_id"].as_str().unwrap().len(), 64);
         assert_eq!(value["direct_addresses"][0], "127.0.0.1:4433");
         assert_eq!(value["relay_urls"], serde_json::json!([]));
+    }
+
+    fn local_cli(data_dir: &Path) -> Cli {
+        Cli::try_parse_from([
+            OsStr::new("hub-mailbox"),
+            OsStr::new("--local-only"),
+            OsStr::new("--health-bind"),
+            OsStr::new("127.0.0.1:0"),
+            OsStr::new("--data-dir"),
+            data_dir.as_os_str(),
+        ])
+        .unwrap()
+    }
+
+    /// Whether the store in `data_dir` opens without the repair an unclean
+    /// shutdown leaves.
+    fn closed_cleanly(data_dir: &Path) -> bool {
+        let store = hub_mailbox::MailboxStore::open(data_dir).unwrap();
+        !store
+            .run_deferred_audit(2_000_000_000_000, &|| false)
+            .unwrap()
+            .file_repaired
+    }
+
+    /// net-room-mailbox #1: a stop before the start finishes, or while the
+    /// service serves, ends the run cleanly and leaves a store that opens
+    /// without repair.
+    #[tokio::test]
+    async fn a_stop_at_any_moment_closes_the_store_cleanly() {
+        let directory = tempfile::tempdir().unwrap();
+        serve(local_cli(directory.path()), std::future::ready(()))
+            .await
+            .unwrap();
+
+        // Serving: the stop comes once the service answers.
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let run = tokio::spawn(serve(local_cli(directory.path()), async move {
+            let _ = stopped.await;
+        }));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        stop.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(15), run)
+            .await
+            .expect("shutdown stays within its bounds")
+            .unwrap()
+            .unwrap();
+        assert!(closed_cleanly(directory.path()));
     }
 
     #[test]
