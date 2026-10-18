@@ -219,7 +219,7 @@ impl Default for BloatConfig {
             flaky_drop_max_s: 30,
             flaky_rebind_share: 0.25,
             ban_every_s: 60,
-            ban_start_s: 120,
+            ban_start_s: 180,
             ban_multi_device: false,
             ban_linger_s: 60,
             min_tenure_s: 180,
