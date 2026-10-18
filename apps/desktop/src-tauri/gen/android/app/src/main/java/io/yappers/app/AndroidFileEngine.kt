@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import android.system.Os
 import android.system.OsConstants
 import android.webkit.MimeTypeMap
@@ -23,6 +24,12 @@ class AndroidFileEngine(private val activity: ComponentActivity) {
   private val main = Handler(Looper.getMainLooper())
   private val worker = Executors.newSingleThreadExecutor()
   private val root = File(activity.cacheDir, "mobile-exports").canonicalFile
+  /** The account backup is staged outside the data folder, in the app's own external cache. */
+  private val externalRoot = activity.externalCacheDir?.let { File(it, "mobile-exports").canonicalFile }
+  /** Copies of documents the user opened (`files.open`), read by Rust and deleted after. */
+  private val imports = File(activity.cacheDir, "mobile-imports").canonicalFile
+  private val maxImportBytes = 4L * 1024 * 1024
+  private var pendingOpen: ((JSONObject) -> Unit)? = null
   private val documents = mutableMapOf<String, Uri>()
   private data class WriteOperation(val uri: Uri, @Volatile var cancelled: Boolean = false)
   private val writes = mutableMapOf<String, WriteOperation>()
@@ -51,12 +58,25 @@ class AndroidFileEngine(private val activity: ComponentActivity) {
     }
   }
   private val view = activity.activityResultRegistry.register("hub-mobile-view-file", ActivityResultContracts.StartActivityForResult()) { viewActive = false; clearView() }
+  private val openDocument = activity.activityResultRegistry.register("hub-mobile-open-document", ActivityResultContracts.StartActivityForResult()) { result ->
+    val callback = pendingOpen ?: return@register
+    pendingOpen = null
+    val uri = if (result.resultCode == Activity.RESULT_OK) result.data?.data else null
+    if (uri == null || uri.scheme != "content" || closed) { callback(ok(JSONObject().put("path", JSONObject.NULL))); return@register }
+    worker.execute {
+      val reply = try { ok(JSONObject().put("path", copyIn(uri).path)) } catch (_: TooLarge) { failure("mobile_file_too_large") } catch (_: Exception) { failure("mobile_file_read_failed") }
+      main.post { callback(reply) }
+    }
+  }
+  private class TooLarge : Exception()
 
-  init { root.mkdirs(); worker.execute { sweepOldFiles() } }
+  // A crash between staging and cleanup must not leave recovery words or a backup behind:
+  // nothing staged outlives the run that made it, so each start clears both folders.
+  init { root.mkdirs(); imports.mkdirs(); worker.execute { sweep(root); sweep(imports); externalRoot?.let { sweep(it) } } }
 
   /** Replies are exactly the value envelope; MainActivity adds the request id. Call on main. */
   fun handle(method: String, args: JSONObject, reply: (JSONObject) -> Unit): Boolean {
-    if (method !in setOf("files.save", "files.view", "files.share", "files.discard")) return false
+    if (method !in setOf("files.save", "files.view", "files.share", "files.open", "files.discard")) return false
     if (Looper.myLooper() != Looper.getMainLooper()) { main.post { handle(method, args, reply) }; return true }
     if (closed) { reply(failure("mobile_files_unavailable")); return true }
     try {
@@ -64,6 +84,12 @@ class AndroidFileEngine(private val activity: ComponentActivity) {
         "files.save" -> if (args.optBoolean("prepareOnly", false)) prepare(args, reply) else write(args, reply)
         "files.view" -> open(args, reply)
         "files.share" -> share(args, reply)
+        "files.open" -> {
+          if (pendingOpen != null || pickerActive) { reply(failure("mobile_files_busy")); return true }
+          pendingOpen = reply
+          try { openDocument.launch(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")) }
+          catch (_: Exception) { pendingOpen = null; reply(failure("mobile_file_handler_unavailable")) }
+        }
         "files.discard" -> {
           val token = args.optString("requestId", "")
           writes[token]?.cancelled = true
@@ -136,7 +162,10 @@ class AndroidFileEngine(private val activity: ComponentActivity) {
           }
         }
         if (closed || operation.cancelled) error("write cancelled")
-        ok(JSONObject().put("destination", uri.toString()))
+        // The picked document's own name, for a result line that names where it went.
+        val name = try { activity.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { row ->
+          if (row.moveToFirst() && !row.isNull(0)) row.getString(0) else null } } catch (_: Exception) { null }
+        ok(JSONObject().put("destination", uri.toString()).put("name", name ?: JSONObject.NULL))
       } catch (_: Exception) { removeDocument(uri); failure("mobile_file_save_failed") }
       deleteStaged(file)
       main.post {
@@ -197,7 +226,7 @@ class AndroidFileEngine(private val activity: ComponentActivity) {
     val supplied = File(path)
     val file = supplied.canonicalFile
     val folder = file.parentFile ?: error("parent")
-    if (!supplied.isAbsolute || folder.parentFile != root || !folder.name.matches(Regex("[0-9a-f]{32}")) ||
+    if (!supplied.isAbsolute || (folder.parentFile != root && folder.parentFile != externalRoot) || !folder.name.matches(Regex("[0-9a-f]{32}")) ||
         !OsConstants.S_ISREG(Os.lstat(supplied.path).st_mode) || !OsConstants.S_ISDIR(Os.lstat(folder.path).st_mode) ||
         !file.isFile || (enforceReadLimit && file.length() > 64L * 1024 * 1024 * 1024)) error("outside export cache")
     return file
@@ -219,20 +248,52 @@ class AndroidFileEngine(private val activity: ComponentActivity) {
     try { uri?.let { activity.revokeUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) } } catch (_: Exception) { /* The OS may already have revoked the grant. */ }
     file?.let { deleteStaged(it) }
   }
-  private fun sweepOldFiles() {
-    val cutoff = System.currentTimeMillis() - 60 * 60 * 1000L
-    root.listFiles()?.forEach { folder ->
-      if (folder.name.matches(Regex("[0-9a-f]{32}")) && folder.canonicalFile.parentFile == root && folder.lastModified() < cutoff) {
-        folder.listFiles()?.forEach { file -> try { deleteStaged(checkedFile(file.path, false)) } catch (_: Exception) {} }
+  /** Deletes every staged folder of `base` (only its own `<32 hex>` folders and their files). */
+  private fun sweep(base: File) {
+    base.listFiles()?.forEach { folder ->
+      if (folder.name.matches(Regex("[0-9a-f]{32}")) && folder.canonicalFile.parentFile == base) {
+        folder.listFiles()?.forEach { file -> try { if (OsConstants.S_ISREG(Os.lstat(file.path).st_mode)) file.delete() } catch (_: Exception) {} }
         folder.delete()
       }
     }
+  }
+
+  /**
+   * Copies an opened document into a fresh private folder under its own display name, keeping
+   * its date, so Rust reads a bounded local file and the restore prompt names it truly.
+   */
+  private fun copyIn(uri: Uri): File {
+    var name = "document"; var modified: Long? = null
+    activity.contentResolver.query(uri, null, null, null, null)?.use { row ->
+      if (row.moveToFirst()) {
+        row.getColumnIndex(OpenableColumns.DISPLAY_NAME).takeIf { it >= 0 }?.let { row.getString(it) }?.let { name = it }
+        row.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED).takeIf { it >= 0 && !row.isNull(it) }?.let { modified = row.getLong(it) }
+      }
+    }
+    name = name.replace(Regex("[\\\\/\\p{Cntrl}]"), "_").take(180).trim().trimStart('.').ifEmpty { "document" }
+    val folder = File(imports, UUID.randomUUID().toString().replace("-", "")).also { it.mkdirs() }
+    val file = File(folder, name)
+    try {
+      (activity.contentResolver.openInputStream(uri) ?: error("input")).use { input ->
+        file.outputStream().use { output ->
+          val buffer = ByteArray(64 * 1024); var copied = 0L
+          while (true) {
+            val count = input.read(buffer); if (count < 0) break
+            copied += count; if (copied > maxImportBytes) throw TooLarge()
+            output.write(buffer, 0, count)
+          }
+        }
+      }
+      modified?.takeIf { it > 0 }?.let { file.setLastModified(it) }
+      return file
+    } catch (error: Exception) { file.delete(); folder.delete(); throw error }
   }
   fun close() {
     closed = true
     writes.values.forEach { it.cancelled = true }
     pickerTimeout?.let { main.removeCallbacks(it) }; pickerTimeout = null
     pendingPicker?.invoke(failure("mobile_files_unavailable")); pendingPicker = null
+    pendingOpen?.invoke(failure("mobile_files_unavailable")); pendingOpen = null; openDocument.unregister()
     documents.keys.toList().forEach { discardDocument(it) }
     clearView(); create.unregister(); view.unregister(); worker.shutdown()
   }
