@@ -3,6 +3,7 @@ members = [
     "apps/desktop/src-tauri",
     "apps/dev-cli",
     "apps/hub-mailbox",
+    "apps/hub-push-gateway",
     "apps/yappers-swarm",
     "crates/hub-app",
     "crates/hub-audio",

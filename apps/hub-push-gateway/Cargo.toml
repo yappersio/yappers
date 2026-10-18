@@ -1,0 +1,29 @@
+[package]
+name = "hub-push-gateway"
+version = "0.1.0"
+publish = false
+edition.workspace = true
+license = "AGPL-3.0-only"
+rust-version.workspace = true
+
+[dependencies]
+axum.workspace = true
+blake3.workspace = true
+clap.workspace = true
+data-encoding.workspace = true
+hub-core.workspace = true
+hub-crypto.workspace = true
+reqwest = { version = "=0.13.4", default-features = false, features = ["rustls-no-provider", "http2", "json"] }
+ring = "=0.17.14"
+rustls = { version = "=0.23.45", default-features = false, features = ["ring", "std"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["net", "signal"] }
+toml.workspace = true
+webpki-roots = "=1.0.8"
+zeroize.workspace = true
+
+[dev-dependencies]
+ed25519-dalek.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

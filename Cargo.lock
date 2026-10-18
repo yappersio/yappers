@@ -3076,12 +3076,14 @@ dependencies = [
  "libc",
  "postcard",
  "redb",
+ "reqwest",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
  "toml 1.1.2+spec-1.1.0",
+ "url",
  "windows 0.62.2",
 ]
 
@@ -3112,6 +3114,29 @@ dependencies = [
  "zeroize",
  "zune-core",
  "zune-jpeg",
+]
+
+[[package]]
+name = "hub-push-gateway"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "blake3",
+ "clap",
+ "data-encoding",
+ "ed25519-dalek",
+ "hub-core",
+ "hub-crypto",
+ "reqwest",
+ "ring",
+ "rustls",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "tokio",
+ "toml 1.1.2+spec-1.1.0",
+ "webpki-roots",
+ "zeroize",
 ]
 
 [[package]]
@@ -6038,6 +6063,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-util",
+ "h2",
  "http",
  "http-body",
  "http-body-util",

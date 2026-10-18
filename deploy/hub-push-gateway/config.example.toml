@@ -1,0 +1,40 @@
+# hub-push-gateway config: hub-push-gateway serve --config /etc/hub-push-gateway/config.toml
+#
+# Every path names a file only the gateway's user reads (mode 0600). Nothing
+# secret is in this file. An unknown key or table refuses the start.
+
+# Loopback only: nginx terminates TLS in front of it.
+listen = "127.0.0.1:8450"
+
+# The gateway's registration keys, from `hub-push-gateway keygen --out <path>`:
+# the current key first, then at most the one before it while devices move over.
+hpke_keys = ["/etc/hub-push-gateway/hpke-current.key"]
+
+# APNs token authentication (Apple Developer: Keys, Apple Push Notifications service).
+[apns]
+key_path = "/etc/hub-push-gateway/apns-key.p8"
+key_id = "ABCDE12345"
+team_id = "TEAM123456"
+bundle_id = "io.yappers.app"
+
+# FCM HTTP v1 with a service account holding "Firebase Cloud Messaging API Admin".
+[fcm]
+service_account_path = "/etc/hub-push-gateway/fcm-service-account.json"
+project_id = "yappers-12345"
+
+# Rates, all optional, shown at their defaults.
+[limits]
+# A mailbox not listed below: wakes a second, its burst, and wakes a day.
+unknown_mailbox_per_second = 5
+unknown_mailbox_burst = 20
+unknown_mailbox_per_day = 5000
+# One device token: message wakes at most one per spacing and so many an hour; calls likewise.
+message_spacing_ms = 3000
+messages_per_hour = 120
+call_spacing_ms = 2000
+calls_per_hour = 30
+
+# Mailboxes with their own rate, by endpoint id (64 hex, the mailbox's
+# mailbox_endpoint_id= startup line): our VPS mailbox.
+[mailboxes]
+# "0123...cdef" = { per_second = 200, burst = 400 }
