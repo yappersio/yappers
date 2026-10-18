@@ -63,9 +63,9 @@ export const networkMessages: MessageCatalog["network"] = {
     `${host} sunucun yeniden yanıt veriyor. Yappers artık onu kullanıyor.`,
   serverTitle: "Sunucunu ekle",
   serverHint:
-    "Sunucundaki kurulumun verdiği bağlantıyı yapıştır. Aktarma sunucunu ve posta kutunu birlikte ayarlar.",
+    "Aktarma sunucunu ve posta kutunu birlikte ayarlar. Kaybettiysen sunucuda yappers-server link komutunu çalıştır.",
   serverLinkLabel: "Sunucu bağlantısı",
-  serverLinkPlaceholder: "yappers-server:...",
+  serverLinkPlaceholder: "Sunucunun verdiği bağlantıyı yapıştır",
   serverUse: "Bu sunucuyu kullan",
   serverApplied: "Sunucun kullanılıyor.",
   serverConfirmTitle: "Bu sunucu kullanılsın mı?",

@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ServerLink } from "../../bridge/serverLinkBridge";
 import {
   applyServerLinkText,
+  normalizeServerLinkText,
   IDLE_SERVER_LINK_TEST,
   readServerLinkText,
   serverLinkError,
@@ -110,14 +111,14 @@ describe("applyServerLinkText", () => {
       kind: "refused",
       code: "mailbox_unreachable",
     });
-    expect(silent).toHaveBeenCalledWith("x");
+    expect(silent).toHaveBeenCalledWith("yappers-server:x");
     expect(serverLinkError("relay_settings_unavailable")).toBeNull();
   });
 
   it("names a link that does not read before anything is applied", async () => {
     const read = vi.fn(async () => LINK);
     expect(await readServerLinkText(" x ", read)).toEqual({ ok: true, link: LINK });
-    expect(read).toHaveBeenCalledWith("x");
+    expect(read).toHaveBeenCalledWith("yappers-server:x");
     expect(await readServerLinkText("", read)).toEqual({ ok: false, error: "empty" });
     const refused = vi.fn(async () => Promise.reject({ code: "server_link_relays" }));
     expect(await readServerLinkText("x", refused)).toEqual({ ok: false, error: "relays" });
@@ -142,5 +143,14 @@ describe("serverLinkHosts", () => {
       mailbox: { ...LINK.mailbox, relay_urls: [], direct_addresses: ["[2001:db8::7]:7843"] },
     };
     expect(serverLinkHosts(direct).mailbox).toEqual(["[2001:db8::7]"]);
+  });
+});
+
+describe("normalizeServerLinkText", () => {
+  it("drops the whitespace a terminal wraps into the link and gives a bare link its prefix", () => {
+    expect(normalizeServerLinkText("  yappers-server:abc \n")).toBe("yappers-server:abc");
+    expect(normalizeServerLinkText("ab\n  cd")).toBe("yappers-server:abcd");
+    expect(normalizeServerLinkText("Yappers-Server:abc")).toBe("yappers-server:abc");
+    expect(normalizeServerLinkText(" \n ")).toBe("");
   });
 });
