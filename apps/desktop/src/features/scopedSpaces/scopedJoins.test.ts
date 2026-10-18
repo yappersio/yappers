@@ -1,0 +1,53 @@
+import { describe, expect, it } from "vitest";
+
+import { parseScopedJoinRequestCounts, parseScopedPendingJoins } from "../../bridge/scopedJoinBridge";
+
+import { diffScopedJoins, type ScopedJoinsRead } from "./scopedJoins";
+
+const A = "a".repeat(64);
+const B = "b".repeat(64);
+const C = "c".repeat(64);
+
+function read(pending: [string, "waiting" | "declined"][], counts: [string, number][] = []): ScopedJoinsRead {
+  return {
+    pending: pending.map(([spaceId, status]) => ({ spaceId, spaceName: `Space ${spaceId[0]}`, requestedAtMs: 1, status })),
+    counts: counts.map(([spaceId, count]) => ({ spaceId, count })),
+  };
+}
+
+describe("diffScopedJoins (#35, #36)", () => {
+  it("says nothing on the first read", () => {
+    expect(diffScopedJoins(null, read([[A, "waiting"]], [[B, 3]]), new Set())).toEqual([]);
+  });
+
+  it("tells a waiting request answered, unless the reader cancelled it here", () => {
+    const before = read([[A, "waiting"], [B, "waiting"]]);
+    expect(diffScopedJoins(before, read([]), new Set([B]))).toEqual([{ kind: "answered", spaceId: A, spaceName: "Space a" }]);
+  });
+
+  it("tells a request declined once, not again while it stays declined", () => {
+    const declined = read([[A, "declined"]]);
+    expect(diffScopedJoins(read([[A, "waiting"]]), declined, new Set())).toEqual([{ kind: "declined", spaceId: A, spaceName: "Space a" }]);
+    expect(diffScopedJoins(declined, declined, new Set())).toEqual([]);
+    // A dismissed refusal leaves without a word.
+    expect(diffScopedJoins(declined, read([]), new Set())).toEqual([]);
+  });
+
+  it("tells more requests in a Space, never fewer", () => {
+    const before = read([], [[A, 1], [B, 4]]);
+    expect(diffScopedJoins(before, read([], [[A, 2], [B, 3], [C, 1]]), new Set())).toEqual([
+      { kind: "requests", spaceId: A, count: 2 },
+      { kind: "requests", spaceId: C, count: 1 },
+    ]);
+  });
+});
+
+describe("the join request bridges", () => {
+  it("reads the pending joins and the counts, refusing a wrong status", () => {
+    expect(parseScopedPendingJoins({ joins: [{ spaceId: A, spaceName: null, requestedAtMs: 5, status: "waiting" }] }))
+      .toEqual([{ spaceId: A, spaceName: null, requestedAtMs: 5, status: "waiting" }]);
+    expect(() => parseScopedPendingJoins({ joins: [{ spaceId: A, spaceName: null, requestedAtMs: 5, status: "approved" }] })).toThrow();
+    expect(parseScopedJoinRequestCounts({ counts: [{ spaceId: B, count: 2 }] })).toEqual([{ spaceId: B, count: 2 }]);
+    expect(() => parseScopedJoinRequestCounts({ counts: [{ spaceId: B, count: -1 }] })).toThrow();
+  });
+});

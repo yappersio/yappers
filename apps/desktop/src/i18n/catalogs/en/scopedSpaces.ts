@@ -239,7 +239,8 @@ export const scopedSpacesMessages = {
           ? `${seconds / 60}m`
           : `${seconds / 3_600}h`,
   newMemberWaitLabel: "New member wait",
-  newMemberWaitHint: "How long new members wait before posting.",
+  newMemberWaitHint:
+    "How long new members wait before posting. While on, for their first day new members also can't send links, files or more than 3 mentions, unless a role lets them attach files.",
   newMemberWaitChoice: (minutes: number) => (minutes === 0 ? "Off" : `${minutes} minutes`),
   settingSaveFailed: (reason: string) => reason.includes("Detail code:") || reason.includes("Ayrıntı kodu:") ? reason : `Not saved. ${reason}`,
   waitTime: (minutes: number, seconds: number) =>
@@ -248,6 +249,12 @@ export const scopedSpacesMessages = {
   composerSlowModeWait: (wait: string) => `Slow mode. You can send again in ${wait}.`,
   composerNewMemberWait: (wait: string) => `New members wait before posting: ${wait} left.`,
   composerSlowModeOn: (interval: string) => `Slow mode: ${interval}`,
+  // #56: a newcomer's first day in a Space with a new-member wait, said before a send.
+  newcomerLeft: (left: { unit: "hour" | "minute"; value: number }) => (left.unit === "hour" ? `${left.value} h` : `${left.value} min`),
+  composerNewcomer: (left: string) => `New here: links, files and more than 3 mentions unlock in ${left}`,
+  composerNewcomerLink: (left: string) => `Links unlock in ${left}. Remove the link to send.`,
+  composerNewcomerMentions: (left: string) => `Up to 3 mentions until ${left} pass. Remove some to send.`,
+  attachNewcomer: (left: string) => `Files unlock in ${left}`,
 
   // Roles and the Admin class (S36b, owner decision 30).
   adminBadge: "Admin",
@@ -539,6 +546,37 @@ export const scopedSpacesMessages = {
   joinRequestUnnamed: "Someone",
   approveRequest: "Approve",
   denyRequest: "Deny",
+  // #35: the requests this device sent, in the Spaces list; #36: the requests an approver sees.
+  pendingJoinsTitle: "Requests sent",
+  pendingJoinWaiting: "Waiting for approval",
+  pendingJoinDeclined: "Request declined",
+  pendingJoinUnnamed: "A Space",
+  pendingJoinCancel: "Cancel request",
+  pendingJoinDismiss: "Dismiss",
+  pendingJoinCancelTitle: (name: string) => `Cancel your request to join ${name}?`,
+  pendingJoinCancelDescription: "You can ask again with the same code or link.",
+  joinRequestSent: "Request sent",
+  joinRequestSentDetail: "The Space shows in your list while it waits for approval.",
+  joinAnswered: (name: string) => `You can now enter ${name}`,
+  joinDeclined: (name: string) => `${name} declined your request`,
+  openSpace: "Open",
+  joinRequestsArrived: (count: number, name: string) =>
+    count === 1 ? `A join request is waiting in ${name}` : `${count} join requests are waiting in ${name}`,
+  joinRequestsReview: "Review",
+  joinRequestsTitle: "Join requests",
+  joinRequestsCount: (count: number) => (count === 1 ? "1 join request" : `${count} join requests`),
+  approveAllRequests: (count: number) => `Approve all (${count})`,
+  approveAllTitle: (count: number) => (count === 1 ? "Approve 1 request?" : `Approve ${count} requests?`),
+  approveAllDescription: "Each person joins the Space now.",
+  // #52: the person-or-role picker.
+  searchPersonOrRolePlaceholder: "Search for a person or role",
+  searchPersonPlaceholder: "Search for a person",
+  searchPersonHint: "Type a name to find people.",
+  searchingMembers: "Searching…",
+  searchMembersFailed: "Results could not load. Try again.",
+  searchNoMatch: "No matches.",
+  searchShowMore: "Show more",
+  removeGrantee: (name: string) => `Remove ${name}`,
 
   // Space avatar (S7b2c, brief item 4, owner decision 22).
   spaceAvatarLabel: (name: string) => `${name} icon`,

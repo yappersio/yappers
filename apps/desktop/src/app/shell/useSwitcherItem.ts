@@ -40,6 +40,8 @@ export interface SwitcherItemBindings {
   "data-switcher-item": string;
   "data-kind": SwitcherItem["kind"];
   "data-current"?: "";
+  /** #36: join requests wait in this Space for the reader. */
+  "data-join-requests"?: "";
   "data-dragging"?: "";
   /** A group item's focus-return target (`dock-folder:<id>`): the rename dialog returns focus to it. */
   "data-focus-target"?: string;

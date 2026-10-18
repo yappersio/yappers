@@ -15,7 +15,7 @@
 // them back when it shows again. Without the shell (tests, galleries) the
 // scene renders inline through the slots' own fallbacks.
 
-import { FolderPlus, ImageIcon, Plus, Settings, UserPlus } from "lucide-react";
+import { FolderPlus, ImageIcon, Inbox, Plus, Settings, UserPlus } from "lucide-react";
 import {
   Activity,
   lazy,
@@ -115,6 +115,8 @@ import { scopedMemberNames, type ScopedAuthorNaming } from "./scopedTimelineAdap
 import { anatomyClass, anatomyProps } from "../../shared/ui/anatomy";
 import { SceneHostsContext, ScenePresentation } from "./SceneActivity";
 import type { SceneRegion } from "./sceneParking";
+import { ScopedJoinRequestsNotice } from "./ScopedJoinRequestsSheet";
+import { scopedJoinsStore, useScopedJoinRequestCount } from "./scopedJoins";
 
 
 /**
@@ -608,6 +610,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   }, [spaceId]);
 
   // -- region content --------------------------------------------------------------
+  const joinRequests = useScopedJoinRequestCount(spaceId);
   const menuEntries: HubMenuEntry[] = [];
   if (canInvite) {
     menuEntries.push({
@@ -615,6 +618,14 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
       label: text.invitePeople,
       icon: <UserPlus aria-hidden="true" />,
       onSelect: openInvite,
+    });
+  }
+  if (canInvite && joinRequests > 0) {
+    menuEntries.push({
+      id: "join-requests",
+      label: `${text.joinRequestsTitle} (${joinRequests})`,
+      icon: <Inbox aria-hidden="true" />,
+      onSelect: () => scopedJoinsStore.getState().openSheet(spaceId),
     });
   }
   if (canOpenSettings) {
@@ -696,6 +707,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
       {updateRequired && (
         <HubCallout tone="warning" className="space-update-required" title={text.updateToManage} />
       )}
+      {canInvite && <ScopedJoinRequestsNotice spaceId={spaceId} />}
       <ScopedChannelSidebar
         accountId={accountId}
         spaceId={spaceId}

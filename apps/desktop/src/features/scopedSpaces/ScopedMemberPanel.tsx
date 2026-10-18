@@ -63,6 +63,7 @@ import { unbanScopedMemberAction } from "./scopedModerationActions";
 import { usePeerLinkMap } from "./usePeerLinkMap";
 import { usePeersPending } from "./usePeersPending";
 import { voiceDeviceCode } from "./voiceStageModel";
+import { ScopedJoinRequestsNotice } from "./ScopedJoinRequestsSheet";
 
 const NO_CONTACTS: readonly ContactSnapshot[] = [];
 // The role line contains 48px touch controls; the virtualized row geometry must reserve it.
@@ -303,7 +304,7 @@ export function ScopedMemberPanel({
       }; }) : []} onUnban={accountId => unbanScopedMemberAction(scopedSpaceQueryStore, spaceId, accountId)}
       actionsOf={(view, viewRoles) => memberMenuItems(view, { ...context, register: () => undefined }, text, viewRoles)}
       onInvite={scopedSpaceCapabilities({ isOwner, permissions }).invite ? () => setMobileInviteOpen(true) : undefined}
-      notice={<>{moderationData?.status === "error" && <HubCallout tone="danger" title={admin.moderationUnavailable}>{text.errorMessage(moderationData.errorCode)}</HubCallout>}
+      notice={<><ScopedJoinRequestsNotice spaceId={spaceId} />{moderationData?.status === "error" && <HubCallout tone="danger" title={admin.moderationUnavailable}>{text.errorMessage(moderationData.errorCode)}</HubCallout>}
         {relation.failure && <HubCallout tone="danger" title={messages.shortCodes.memberRequestFailed(relation.failure.name)}
           actions={<HubButton variant="quiet" onClick={relation.dismissFailure}>{messages.shortCodes.dismiss}</HubButton>}>
           {messages.people.error(relation.failure.errorCode)}</HubCallout>}</>}
@@ -363,6 +364,7 @@ export function ScopedMemberPanel({
           />
         )}
       </header>
+      <ScopedJoinRequestsNotice spaceId={spaceId} />
 
       {finding && (
         <div data-scope="space-members" data-part="find" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-find">

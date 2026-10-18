@@ -1360,3 +1360,140 @@
   color: var(--hub-warning-ink);
   font: var(--hub-type-caption);
 }
+
+/* #35: the join requests this device sent, in the Spaces list: avatar, name and status left, the
+   button right. */
+.hub-scope-pending-joins.hub-part-root {
+  display: grid;
+  gap: var(--hub-space-2);
+  min-inline-size: 0;
+}
+.hub-scope-pending-joins.hub-part-title { margin: 0; }
+.hub-scope-pending-joins.hub-part-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.hub-scope-pending-joins.hub-part-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--hub-space-3);
+  padding-block: var(--hub-space-2);
+  border-bottom: var(--hub-line-width) solid var(--hub-line-subtle);
+}
+.hub-scope-pending-joins.hub-part-row:last-child { border-bottom: none; }
+.hub-scope-pending-joins.hub-part-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-inline-size: 0;
+}
+.hub-scope-pending-joins.hub-part-text b {
+  overflow: hidden;
+  color: var(--hub-text-primary);
+  font: var(--hub-type-body);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hub-scope-pending-joins.hub-part-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-caption);
+}
+.hub-scope-pending-joins.hub-part-row[data-status="declined"] .hub-part-status { color: var(--hub-danger-ink); }
+
+/* #36: "3 join requests · Review" above a Space's channels and members for its approvers. */
+.hub-scope-join-requests-notice.hub-part-root {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  margin: var(--hub-space-2) 0;
+  padding: var(--hub-space-2) var(--hub-space-3);
+  border-radius: var(--hub-radius-control);
+  background: var(--hub-surface-accent-muted);
+  color: var(--hub-text-primary);
+  font: var(--hub-type-caption);
+}
+.hub-scope-join-requests-notice.hub-part-text { flex: 1 1 auto; min-inline-size: 0; overflow-wrap: anywhere; }
+.hub-scope-join-requests-notice.hub-part-root > svg { flex: none; }
+
+/* #52: the person-or-role picker: the look's combobox field, then an in-flow list of matches. */
+.hub-scope-grantee-picker.hub-part-root { display: grid; gap: var(--hub-space-1); min-inline-size: 0; }
+.hub-scope-grantee-picker.hub-part-root > .hub-scope-combobox.hub-part-input { padding-inline: var(--hub-space-3); }
+.hub-scope-grantee-picker.hub-part-panel {
+  display: grid;
+  gap: var(--hub-space-1);
+  max-block-size: 280px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--hub-space-1);
+  border: var(--hub-line-width) solid var(--hub-line-subtle);
+  border-radius: var(--hub-radius-control);
+  background: var(--hub-surface-raised);
+}
+.hub-scope-grantee-picker.hub-part-list { display: grid; margin: 0; padding: 0; list-style: none; }
+.hub-scope-grantee-picker.hub-part-option {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--hub-space-2);
+  min-block-size: 40px;
+  padding: var(--hub-space-1) var(--hub-space-2);
+  border-radius: var(--hub-radius-sm);
+  color: var(--hub-text-primary);
+  cursor: pointer;
+}
+.hub-scope-grantee-picker.hub-part-option[aria-selected="true"] { background: var(--hub-surface-accent-muted); }
+.hub-scope-grantee-picker.hub-part-icon { display: grid; place-items: center; inline-size: 24px; block-size: 24px; color: var(--hub-text-secondary); }
+.hub-scope-grantee-picker.hub-part-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--hub-type-body); }
+.hub-scope-grantee-picker.hub-part-kind { color: var(--hub-text-tertiary); }
+.hub-scope-grantee-picker.hub-part-status { margin: 0; padding: var(--hub-space-1) var(--hub-space-2); color: var(--hub-text-secondary); }
+.hub-scope-grantee-picker.hub-part-more {
+  justify-self: start;
+  min-block-size: 32px;
+  padding: 0 var(--hub-space-2);
+  border: 0;
+  background: none;
+  color: var(--hub-text-accent);
+  font: var(--hub-type-button);
+  cursor: pointer;
+}
+:root[data-mobile-runtime] .hub-scope-grantee-picker.hub-part-option { min-block-size: 48px; }
+:root[data-mobile-runtime] .hub-scope-grantee-picker.hub-part-more { min-block-size: 44px; }
+
+/* Picked people and roles: removable chips. */
+.hub-scope-grantee-chips.hub-part-list { display: flex; flex-wrap: wrap; gap: var(--hub-space-1-5); margin: 0; padding: 0; list-style: none; }
+.hub-scope-grantee-chips.hub-part-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-1);
+  max-inline-size: 100%;
+  min-block-size: 32px;
+  padding: 0 var(--hub-space-1) 0 var(--hub-space-2);
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-surface-accent-muted);
+  color: var(--hub-text-primary);
+  font: var(--hub-type-caption);
+}
+.hub-scope-grantee-chips.hub-part-chip > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-inline-size: 0; }
+.hub-scope-grantee-chips.hub-part-remove {
+  display: grid;
+  place-items: center;
+  flex: none;
+  inline-size: 28px;
+  block-size: 28px;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+:root[data-mobile-runtime] .hub-scope-grantee-chips.hub-part-remove { inline-size: 44px; block-size: 44px; margin-block: -6px; }
+/* On the empty Spaces page the list takes a column of its own width above the empty state. */
+.hub-scope-space-edge.hub-part-root > .hub-scope-pending-joins.hub-part-root { inline-size: min(100%, 520px); margin-inline: auto; }

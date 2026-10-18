@@ -376,6 +376,21 @@
   cursor: pointer;
 }
 
+/* #36: join requests wait in this Space for the reader: a dot on its top start corner, in every look. */
+.hub-scope-switcher.hub-part-item[data-join-requests]::before {
+  content: "";
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  z-index: 2;
+  inline-size: 10px;
+  block-size: 10px;
+  border: 2px solid var(--hub-surface-nav-solid, var(--hub-surface-raised));
+  border-radius: 50%;
+  background: var(--hub-accent);
+  pointer-events: none;
+}
+
 .hub-scope-switcher.hub-part-item:hover {
   color: var(--hub-text-on-chrome);
   background: var(--hub-chrome-hover);

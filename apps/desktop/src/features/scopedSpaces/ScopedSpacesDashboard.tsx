@@ -38,6 +38,7 @@ import { scopedAuthor, scopedMemberNames } from "./scopedTimelineAdapter";
 import { joinScopedVoiceChannel } from "./scopedVoiceActions";
 import { scopedVoiceStore, useScopedVoiceStore } from "./scopedVoiceStore";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
+import { ScopedPendingJoinsList } from "./ScopedPendingJoinsList";
 
 const SORTS: readonly ScopedDashboardSort[] = ["activity", "name", "unread", "dock"];
 const SHOWN_PARTICIPANTS = 4;
@@ -133,6 +134,7 @@ export function ScopedSpacesDashboard({ accountId, spaces, contacts, localName, 
       {mobile && <div data-scope="spaces-dashboard" data-part="mobile-sort" className="hub-scope-spaces-dashboard hub-part-mobile-sort">
         <span data-type="caption">{text.dashboardSort}</span>{sortControl}
       </div>}
+      <ScopedPendingJoinsList />
       <div data-scope="spaces-dashboard" data-part="feedback" role="status" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-feedback">
         {errorCode !== null ? <HubCallout tone="warning" title={text.dashboardRefreshFailed}
           actions={<HubButton type="button" variant="link" size="sm" icon={<RotateCcw />} onClick={onRetry}>

@@ -24,7 +24,6 @@ import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubTextArea } from "../../shared/ui/primitive/HubTextArea";
 import { HubSegmented } from "../../shared/ui/primitive/HubSegmented";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
-import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { keepShortCodeCaret } from "../shortCodes/keepShortCodeCaret";
 import { MobileQrScanButton } from "../../mobile/MobileQrScanButton";
@@ -36,6 +35,8 @@ import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 import { useInvitePreviewSession, type InvitePreviewSession } from "../messageBody/invitePreviewSession";
 import { createScopedJoinPreview, joinPreviewInput, scopedJoinPreviewIsFull, type JoinPreviewState } from "./scopedJoinPreview";
 import { ScopedJoinPreviewView } from "./ScopedJoinPreviewView";
+import { toast } from "../../shared/ui/overlay/toast";
+import { refreshScopedJoins } from "./useScopedJoinsOwner";
 
 const DISPLAY_NAME_MAX = 200;
 /** `hub_core::limits::ROOM_SCOPED_JOIN_LINK_NOTE_CHARS`. */
@@ -345,8 +346,11 @@ function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
             }
             return { ok: false, message: attempt.message };
           case "pending":
-            dispatch({ kind: "requested" });
-            announceMessage(state.pending ? text.joinStillWaiting : text.joinRequestPending);
+            // #35: the request waits in the Spaces list ("Waiting for approval"), not in this
+            // dialog; the backend completes the join when it is approved.
+            close();
+            toast.show({ tone: "positive", title: text.joinRequestSent, description: text.joinRequestSentDetail, dedupeKey: "join-request-sent" });
+            refreshScopedJoins();
             return { ok: true };
           case "joined":
             close();

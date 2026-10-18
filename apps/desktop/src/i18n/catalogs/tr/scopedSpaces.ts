@@ -218,7 +218,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
           ? `${seconds / 60} dk`
           : `${seconds / 3_600} sa`,
   newMemberWaitLabel: "Yeni üye beklemesi",
-  newMemberWaitHint: "Yeni üyelerin yazmadan önce ne kadar bekleyeceği.",
+  newMemberWaitHint:
+    "Yeni üyelerin yazmadan önce ne kadar bekleyeceği. Açıkken yeni üyeler ilk gün bağlantı, dosya ve 3'ten fazla bahsetme gönderemez; dosya ekleme izni veren bir rolü olanlar hariç.",
   newMemberWaitChoice: (minutes: number) => (minutes === 0 ? "Kapalı" : `${minutes} dakika`),
   settingSaveFailed: (reason: string) => reason.includes("Detail code:") || reason.includes("Ayrıntı kodu:") ? reason : `Kaydedilmedi. ${reason}`,
   waitTime: (minutes: number, seconds: number) =>
@@ -227,6 +228,12 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   composerSlowModeWait: (wait: string) => `Yavaş mod. ${wait} sonra tekrar gönderebilirsin.`,
   composerNewMemberWait: (wait: string) => `Yeni üyeler yazmadan önce bekler: ${wait} kaldı.`,
   composerSlowModeOn: (interval: string) => `Yavaş mod: ${interval}`,
+  // #56: yeni üye beklemesi olan bir Space'te yeni üyenin ilk günü, göndermeden önce söylenir.
+  newcomerLeft: (left: { unit: "hour" | "minute"; value: number }) => (left.unit === "hour" ? `${left.value} sa` : `${left.value} dk`),
+  composerNewcomer: (left: string) => `Yeni üyesin: bağlantılar, dosyalar ve 3'ten fazla bahsetme ${left} sonra açılır`,
+  composerNewcomerLink: (left: string) => `Bağlantılar ${left} sonra açılır. Göndermek için bağlantıyı kaldır.`,
+  composerNewcomerMentions: (left: string) => `${left} boyunca en fazla 3 bahsetme. Göndermek için bazılarını kaldır.`,
+  attachNewcomer: (left: string) => `Dosyalar ${left} sonra açılır`,
 
   // Roles and the Admin class (S36b, owner decision 30).
   adminBadge: "Yönetici",
@@ -515,6 +522,37 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   joinRequestUnnamed: "Biri",
   approveRequest: "Onayla",
   denyRequest: "Reddet",
+  // #35: bu cihazın gönderdiği istekler, Space listesinde; #36: onaylayanın gördüğü istekler.
+  pendingJoinsTitle: "Gönderilen istekler",
+  pendingJoinWaiting: "Onay bekleniyor",
+  pendingJoinDeclined: "İsteğin reddedildi",
+  pendingJoinUnnamed: "Bir Space",
+  pendingJoinCancel: "İsteği iptal et",
+  pendingJoinDismiss: "Kapat",
+  pendingJoinCancelTitle: (name: string) => `${name} Space'ine katılma isteğin iptal edilsin mi?`,
+  pendingJoinCancelDescription: "Aynı kod ya da bağlantıyla tekrar isteyebilirsin.",
+  joinRequestSent: "İstek gönderildi",
+  joinRequestSentDetail: "Onay beklerken Space listende görünür.",
+  joinAnswered: (name: string) => `${name} Space'ine artık girebilirsin`,
+  joinDeclined: (name: string) => `${name} Space'i isteğini reddetti`,
+  openSpace: "Aç",
+  joinRequestsArrived: (count: number, name: string) =>
+    count === 1 ? `${name} Space'inde bir katılma isteği bekliyor` : `${name} Space'inde ${count} katılma isteği bekliyor`,
+  joinRequestsReview: "İncele",
+  joinRequestsTitle: "Katılma istekleri",
+  joinRequestsCount: (count: number) => `${count} katılma isteği`,
+  approveAllRequests: (count: number) => `Tümünü onayla (${count})`,
+  approveAllTitle: (count: number) => (count === 1 ? "1 istek onaylansın mı?" : `${count} istek onaylansın mı?`),
+  approveAllDescription: "Her kişi Space'e hemen katılır.",
+  // #52: kişi ya da rol seçici.
+  searchPersonOrRolePlaceholder: "Kişi ya da rol ara",
+  searchPersonPlaceholder: "Kişi ara",
+  searchPersonHint: "Kişi bulmak için bir ad yaz.",
+  searchingMembers: "Aranıyor…",
+  searchMembersFailed: "Sonuçlar yüklenemedi. Tekrar dene.",
+  searchNoMatch: "Eşleşen yok.",
+  searchShowMore: "Daha fazla göster",
+  removeGrantee: (name: string) => `Kaldır: ${name}`,
 
   // Space avatar (S7b2c, brief item 4, owner decision 22).
   spaceAvatarLabel: (name: string) => `${name} simgesi`,

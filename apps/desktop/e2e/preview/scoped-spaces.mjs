@@ -5,7 +5,7 @@
 
 import { sniffAvatarMediaType } from "./fixtures/avatars.mjs";
 import { DEFAULT_PERMISSIONS } from "./fixtures/spaces.mjs";
-import { base64UrlFromHex, hexFromBase64Url } from "./ids.mjs";
+import { base64UrlFromHex, hexFromBase64Url, hexId } from "./ids.mjs";
 import { assertName, refuse, scope, VOICE_CHANGED_EVENT } from "./scoped-context.mjs";
 import {
   buildSpaceState,
@@ -14,6 +14,7 @@ import {
   grantsForAccess,
   listedChannels,
   memberView,
+  permissionsOf,
   spacePresenceMember,
   spaceSummary,
 } from "./scoped-state.mjs";
@@ -636,7 +637,91 @@ export function spaceHandlers(context) {
         return { outcome: "joined", spaceId: linked };
       }
       if (known !== undefined) refuseFullSpace(known);
+      // #35: the request waits in the Spaces list until it is answered.
+      state.pendingJoins ??= [];
+      if (!state.pendingJoins.some((join) => join.spaceId === linked)) {
+        state.pendingJoins.push({ spaceId: linked, spaceName: known?.name ?? "Kyoto Night Market", requestedAtMs: Date.now(), status: "waiting" });
+      }
+      context.invalidate(scope.spaceList());
       return { outcome: "requestPending", spaceId: linked };
+    },
+    // #35: this device's own waiting (or declined) requests.
+    scoped_pending_joins() {
+      return { joins: (state.pendingJoins ?? []).map((join) => ({ ...join })) };
+    },
+    scoped_cancel_pending_join(args) {
+      const before = (state.pendingJoins ?? []).length;
+      state.pendingJoins = (state.pendingJoins ?? []).filter((join) => join.spaceId !== args.spaceId);
+      const removed = state.pendingJoins.length !== before;
+      if (removed) context.invalidate(scope.spaceList());
+      return removed;
+    },
+    // #36: the requests waiting in each Space this device may approve in.
+    scoped_join_request_counts() {
+      const local = context.localAccountId();
+      return {
+        counts: state.spaces
+          .filter((space) => findMember(space, local) !== null && permissionsOf(space, local).includes("invite") && space.joinRequests.length > 0)
+          .map((space) => ({ spaceId: space.spaceId, count: space.joinRequests.length })),
+      };
+    },
+    // Preview only (walks, the console): seeds a request this device sent, answers one, or adds requests to a Space.
+    preview_seed_pending_join(args) {
+      state.pendingJoins ??= [];
+      state.pendingJoins.push({ spaceId: args.spaceId, spaceName: args.spaceName ?? null, requestedAtMs: Date.now() - 3_600_000, status: args.status ?? "waiting" });
+      context.invalidate(scope.spaceList());
+      return null;
+    },
+    preview_answer_pending_join(args) {
+      const join = (state.pendingJoins ?? []).find((candidate) => candidate.spaceId === args.spaceId);
+      if (join === undefined) refuse("scoped_not_found");
+      if (args.outcome === "declined") join.status = "declined";
+      else state.pendingJoins = state.pendingJoins.filter((candidate) => candidate !== join);
+      context.invalidate(scope.spaceList());
+      return null;
+    },
+    preview_add_join_requests(args) {
+      const space = context.memberSpace(args.spaceId);
+      for (let index = 0; index < (args.count ?? 1); index += 1) {
+        const n = space.joinRequests.length;
+        space.joinRequests.push({ requesterAccountId: hexId(`preview-requester:${space.spaceId}:${n}`), linkOperationId: null,
+          displayName: `Visitor ${n + 1}`, note: n % 2 === 0 ? "Hi! A friend sent me the link." : null, requestedAtMs: Date.now() - n * 60_000 });
+      }
+      context.invalidate(scope.space(space.spaceId));
+      return null;
+    },
+    // #52: members whose name matches, a page at a time; an empty query matches no one.
+    scoped_search_space_members(args) {
+      const space = context.memberSpace(args.spaceId);
+      const local = context.localAccountId();
+      const limit = Math.min(Number(args.limit) || 0, 50);
+      const query = String(args.query ?? "").trim().toLocaleLowerCase();
+      if (query === "") return { members: [], next: null };
+      const contacts = context.world.snapshot?.account?.contacts ?? [];
+      const nameOf = (member) => member.searchName
+        ?? contacts.find((contact) => contact.accountId === member.accountId)?.profile?.displayName
+        ?? (member.accountId === local ? context.world.snapshot?.account?.profile?.displayName : null)
+        ?? null;
+      const sorted = [...space.members].sort((left, right) => (left.accountId < right.accountId ? -1 : 1))
+        .filter((member) => (nameOf(member) ?? "").toLocaleLowerCase().includes(query));
+      const after = sorted.filter((member) => args.after == null || member.accountId > args.after);
+      const page = after.slice(0, limit);
+      return {
+        members: page.map((member) => ({ ...memberView(space, member, local, context.world.photos), displayName: nameOf(member) })),
+        next: after.length > page.length && page.length > 0 ? page[page.length - 1].accountId : null,
+      };
+    },
+    // Preview only: pads a Space with `count` members named "Member 0001"… (the #52 scale check).
+    preview_pad_members(args) {
+      const space = context.memberSpace(args.spaceId);
+      const start = space.members.length;
+      for (let index = 0; index < (args.count ?? 5000); index += 1) {
+        const label = `pad:${space.spaceId}:${start + index}`;
+        space.members.push({ accountId: hexId(label), membershipOperationId: hexId(`membership:${label}`), isAdmin: false, roleIds: [],
+          searchName: `Member ${String(start + index).padStart(4, "0")}` });
+      }
+      context.invalidate(scope.space(space.spaceId));
+      return null;
     },
     scoped_pending_join_requests(args) {
       const space = context.memberSpace(args.spaceId);

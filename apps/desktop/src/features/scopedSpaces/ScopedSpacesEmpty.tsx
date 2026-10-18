@@ -13,6 +13,7 @@ import { HubSkeleton, HubSkeletonGroup } from "../../shared/ui/primitive/HubSkel
 import type { ScopedDepartureReason } from "./scopedSpaceDeparture";
 import { fetchScopedSpaceChannels, fetchScopedSpaceList } from "./scopedSpaceQueries";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
+import { ScopedPendingJoinsList } from "./ScopedPendingJoinsList";
 
 const SKELETON_CARDS = 4;
 
@@ -98,6 +99,7 @@ export function ScopedSpacesEmpty({ edge, accountId }: { edge: ScopedSpacesEdge;
         <section data-scope="space-edge" data-part="root" data-kind="no-spaces"
           className="hub-has-scope hub-scope-space-edge hub-has-part hub-part-root"
         >
+          <ScopedPendingJoinsList />
           <HubEmptyState
             kind="no-spaces"
             size="page"

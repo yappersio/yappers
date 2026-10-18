@@ -32,7 +32,7 @@ function DockItem({ props, index }: { props: SwitcherProps; index: number }) {
       tabIndex={bindings.tabIndex} aria-label={bindings["aria-label"]} aria-current={bindings["aria-current"]}
       aria-expanded={bindings["aria-expanded"]} aria-describedby={bindings["aria-describedby"]} id={bindings.id}
       data-switcher-item={item.id} data-folder-frame={bindings["data-folder-frame"]} data-kind={item.kind}
-      data-current={bindings["data-current"]} data-focus-target={bindings["data-focus-target"]}
+      data-current={bindings["data-current"]} data-focus-target={bindings["data-focus-target"]} data-join-requests={bindings["data-join-requests"]}
       onFocus={bindings.onFocus} onKeyDown={bindings.onKeyDown} onContextMenu={bindings.onContextMenu}
       onPointerDown={down} onPointerMove={event => { if (start.current && Math.hypot(event.clientX - start.current.x, event.clientY - start.current.y) > 10) cancel(); }}
       onPointerUp={cancel} onPointerCancel={cancel} onPointerLeave={cancel}

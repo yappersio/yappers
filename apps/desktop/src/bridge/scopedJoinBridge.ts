@@ -380,3 +380,65 @@ export async function scopedDenyJoinRequest(
     parseScopedDenyJoinRequestResponse,
   );
 }
+
+// -- #35/#36: this device's own waiting requests, and the requests its Spaces wait on ----------
+
+/** A join request this device sent: still `waiting`, or `declined` by the Space (shown until dismissed). */
+export interface ScopedPendingJoin {
+  spaceId: string;
+  /** The Space's name as the link carried it; `null` when it carried none. */
+  spaceName: string | null;
+  requestedAtMs: number;
+  status: "waiting" | "declined";
+}
+
+const SCOPED_PENDING_JOIN_STATUSES = ["waiting", "declined"] as const;
+
+export function parseScopedPendingJoins(value: unknown): ScopedPendingJoin[] {
+  const response = record(value, "Scoped pending joins");
+  exactKeys(response, ["joins"], "Scoped pending joins");
+  return array(response.joins, "Scoped pending joins joins").map((raw) => {
+    const join = record(raw, "Scoped pending join");
+    exactKeys(join, ["spaceId", "spaceName", "requestedAtMs", "status"], "Scoped pending join");
+    assertScopedId(join.spaceId, "spaceId");
+    assertOptionalString(join.spaceName, "Scoped pending join spaceName");
+    assertSafeCount(join.requestedAtMs, "Scoped pending join requestedAtMs");
+    assertClosedValue(join.status, SCOPED_PENDING_JOIN_STATUSES, "Scoped pending join status");
+    return { spaceId: join.spaceId, spaceName: join.spaceName, requestedAtMs: join.requestedAtMs, status: join.status };
+  });
+}
+
+/** The join requests this device sent and still shows (#35). */
+export async function scopedPendingJoins(): Promise<ScopedPendingJoin[]> {
+  return invoke<unknown>("scoped_pending_joins").then(parseScopedPendingJoins);
+}
+
+/** Stops waiting on a request, or dismisses its refusal; `true` when a row went. */
+export async function scopedCancelPendingJoin(spaceId: string): Promise<boolean> {
+  assertScopedId(spaceId, "spaceId");
+  const removed = await invoke<unknown>("scoped_cancel_pending_join", { spaceId });
+  assertBoolean(removed, "Scoped cancel pending join");
+  return removed;
+}
+
+/** How many join requests wait in each Space this device can approve in (#36); Spaces with none are left out. */
+export interface ScopedJoinRequestCount {
+  spaceId: string;
+  count: number;
+}
+
+export function parseScopedJoinRequestCounts(value: unknown): ScopedJoinRequestCount[] {
+  const response = record(value, "Scoped join request counts");
+  exactKeys(response, ["counts"], "Scoped join request counts");
+  return array(response.counts, "Scoped join request counts counts").map((raw) => {
+    const entry = record(raw, "Scoped join request count");
+    exactKeys(entry, ["spaceId", "count"], "Scoped join request count");
+    assertScopedId(entry.spaceId, "spaceId");
+    assertSafeCount(entry.count, "Scoped join request count count", U32_MAX);
+    return { spaceId: entry.spaceId, count: entry.count };
+  });
+}
+
+export async function scopedJoinRequestCounts(): Promise<ScopedJoinRequestCount[]> {
+  return invoke<unknown>("scoped_join_request_counts").then(parseScopedJoinRequestCounts);
+}

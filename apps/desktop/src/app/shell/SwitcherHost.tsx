@@ -72,6 +72,7 @@ import { useSwitcherKeyboard, type SwitcherOrientation } from "./useSwitcherKeyb
 import { usePrepareSpace } from "./usePortalPrepare";
 import { useShellMetrics } from "./RegionSlots";
 import { syncAnatomy, anatomyProps } from "../../shared/ui/anatomy";
+import { useScopedJoins } from "../../features/scopedSpaces/scopedJoins";
 
 /** A pointer that moves this far from its press starts a reorder drag (px). */
 const DRAG_THRESHOLD_PX = 6;
@@ -237,6 +238,8 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
     item.children.some((child) => child.id === spaceCurrentId));
   const currentId = containingFolder?.id ?? spaceCurrentId;
   const names = useMemo(() => items.map((item) => itemName(item)), [items]);
+  const joinCounts = useScopedJoins((state) => state.read?.counts);
+  const joinRequestCounts = useMemo(() => new Map((joinCounts ?? []).map((entry) => [entry.spaceId, entry.count])), [joinCounts]);
   const currentIndex = items.findIndex((item) => item.id === currentId);
   const keyboard = useSwitcherKeyboard(names, Math.max(currentIndex, 0), locale);
 
@@ -567,6 +570,8 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
       if (item.voiceLive === true) facts.push(text.voiceLive);
       if (item.refreshing) facts.push(text.refreshing);
       if (item.owner) facts.push(text.owner);
+      const requests = joinRequestCounts.get(item.spaceId) ?? 0;
+      if (requests > 0) facts.push(messages.scopedSpaces.joinRequestsCount(requests));
     }
     switch (item.kind) {
       case "space":
@@ -603,6 +608,8 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
         ? folderControlId(accountId, item.folderId!) : undefined,
       "data-folder-frame": visibleFolderOf(item, openFolders) ?? undefined,
       "data-switcher-item": item.id,
+      // #36: join requests wait here for the reader; a dot on the Space in every look.
+      "data-join-requests": item.kind === "space" && (joinRequestCounts.get(item.spaceId) ?? 0) > 0 ? "" : undefined,
       "data-kind": item.kind,
       "data-current": item.id === currentId ? "" : undefined,
       "data-focus-target": item.kind === "group" ? `dock-folder:${item.folderId}` : undefined,
