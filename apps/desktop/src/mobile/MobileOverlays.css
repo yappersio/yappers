@@ -30,6 +30,9 @@
     border: 0; border-radius: 0;
     padding: var(--hub-mobile-safe-top, env(safe-area-inset-top)) var(--hub-mobile-safe-right, env(safe-area-inset-right)) var(--hub-mobile-safe-bottom, env(safe-area-inset-bottom)) var(--hub-mobile-safe-left, env(safe-area-inset-left));
   }
+  /* A page's lead under its title (the deadhand dialog, #30) keeps Back beside the title's first line. */
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content[data-mobile-page] > .hub-part-header { align-items: flex-start; }
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content[data-mobile-page] > .hub-part-header > .hub-part-heading { padding-block-start: 12px; }
   :root[data-mobile-runtime] .hub-scope-sheet.hub-part-close { flex: none; inline-size: 48px; block-size: 48px; }
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-heading { min-inline-size: 0; padding: 0; }
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-title { font: var(--mobile-title); text-transform: none; letter-spacing: 0; overflow-wrap: anywhere; }

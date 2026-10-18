@@ -9,20 +9,18 @@ import { SettingsPage } from "./SettingsPage";
 import { SettingsAccountBackupGroup } from "./SettingsAccountBackupGroup";
 import { SettingsFriendRequestsGroup } from "./SettingsFriendRequestsGroup";
 import { SettingsPresenceGroup } from "./SettingsPresenceGroup";
-import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 /**
  * This device's presence choices (`SettingsPresenceGroup`), who may send friend requests
  * (`SettingsFriendRequestsGroup`, backlog item 7h), what a message's links can do
  * (`SettingsLinkPreviewsGroup`, test round 1, T6 and T16), its app password (`AppPasswordGroups`,
  * test round 1, T30), the panic and deadhand triggers that need that password (`DeadhandGroups`,
- * test round 1, T44), then the existing privacy statements as a list of info Callouts
+ * test round 1, T44; on phones without the panic shortcut, #30), then the existing privacy statements as a list of info Callouts
  * (design-system 10.12.6).
  */
 export function SettingsPrivacySection({ accountId }: { accountId: string }) {
   const { messages } = useI18n();
   const text = messages.settings;
-  const mobile = isMobileRuntime();
 
   return (
     <SettingsPage
@@ -35,17 +33,8 @@ export function SettingsPrivacySection({ accountId }: { accountId: string }) {
       <SettingsFriendRequestsGroup />
       <SettingsLinkPreviewsGroup accountId={accountId} />
       <AppPasswordGroups />
-      {!mobile ? (
-        <>
-          <SettingsAccountBackupGroup accountId={accountId} />
-          <DeadhandGroups />
-        </>
-      ) : (
-        <p data-scope="settings-page" data-part="note" data-type="caption"
-          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note">
-          {text.advancedSecurityDesktopOnly}
-        </p>
-      )}
+      <SettingsAccountBackupGroup accountId={accountId} />
+      <DeadhandGroups />
       <div data-scope="settings-page" data-part="callout-list"
         className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-callout-list"
       >

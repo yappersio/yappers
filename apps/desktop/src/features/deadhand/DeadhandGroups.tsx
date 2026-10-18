@@ -21,6 +21,7 @@ import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubKbd } from "../../shared/ui/primitive/HubKbd";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { SettingsGroup, SettingsResult, SettingsRow } from "../settings/SettingsPage";
 import { DeadhandDialog } from "./DeadhandDialog";
 import {
@@ -84,6 +85,9 @@ export function DeadhandView({
   }
 
   const available = triggersAvailable(status);
+  // A phone has no system-wide shortcut to hold, so it offers the duress password and the
+  // inactivity wipe only (#30).
+  const mobile = isMobileRuntime();
   const panicOn = isTriggerOn(status, "panic");
   const duressOn = isTriggerOn(status, "duress");
   const inactivityOn = isTriggerOn(status, "inactivity");
@@ -97,7 +101,7 @@ export function DeadhandView({
   return (
     <>
       {notice !== null && <SettingsResult tone="success">{notice}</SettingsResult>}
-      <SettingsGroup title={text.groupTitle} description={text.groupDescription}>
+      <SettingsGroup title={text.groupTitle} description={mobile ? text.mobileGroupDescription : text.groupDescription}>
         {!available && (
           <HubCallout tone="info" title={text.needsPasswordTitle}>
             {text.needsPassword}
@@ -113,6 +117,8 @@ export function DeadhandView({
         </p>
       </SettingsGroup>
 
+      {/* A system-wide shortcut: desktop only. */}
+      {!mobile && <>
       <SettingsGroup title={text.panicTitle}>
         <HubSwitch
           checked={panicOn}
@@ -150,6 +156,7 @@ export function DeadhandView({
           </>
         )}
       </SettingsGroup>
+      </>}
 
       <SettingsGroup title={text.duressTitle}>
         <HubSwitch

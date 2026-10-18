@@ -11,6 +11,7 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubSecretField } from "../../shared/ui/primitive/HubSecretField";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { SettingsGroup, SettingsResult } from "./SettingsPage";
 import {
@@ -36,7 +37,9 @@ function settled<T>(promise: Promise<T>): Promise<Outcome<T>> {
 /**
  * The account backup (P-ACCOUNT-BACKUP): the no-guarantee warning, the unlock password a root
  * signature needs, a fresh backup for the trusted friends, the export file and its import, and
- * the backup buddies -- accepted friends this account trusts with an encrypted copy.
+ * the backup buddies -- accepted friends this account trusts with an encrypted copy. Phones show
+ * the backup and the trusted friends (#30); the file's export and import need the desktop's save
+ * and open dialogs, which the phone builds do not register yet.
  */
 export function SettingsAccountBackupGroup({ accountId }: { accountId: string }) {
   const { messages, preference, localeTag } = useI18n();
@@ -58,6 +61,7 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
   const [imported, setImported] = useState<AccountBackupImportResult | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const generation = useRef(0);
+  const mobile = isMobileRuntime();
 
   useEffect(() => {
     generation.current += 1;
@@ -186,8 +190,10 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
       {status?.waitingForUnlock === true && <SettingsResult tone="warning">{text.accountBackupWaitingUnlock}</SettingsResult>}
       {status?.unverified === true && <SettingsResult tone="warning">{text.accountBackupUnverified}</SettingsResult>}
       {friendBackups && <HubButton onClick={() => void backUpNow()} disabled={busy !== null}>{busy === "backup" ? text.accountBackupBackingUp : text.accountBackupBackUpNow}</HubButton>}
-      <HubButton variant="secondary" onClick={() => void exportBackup()} disabled={busy !== null}>{busy === "export" ? text.accountBackupSaving : text.accountBackupExport}</HubButton>
-      <HubButton variant="secondary" onClick={() => importBackup(false)} disabled={busy !== null}>{busy === "import" ? text.accountBackupImporting : text.accountBackupImport}</HubButton>
+      {!mobile && <>
+        <HubButton variant="secondary" onClick={() => void exportBackup()} disabled={busy !== null}>{busy === "export" ? text.accountBackupSaving : text.accountBackupExport}</HubButton>
+        <HubButton variant="secondary" onClick={() => importBackup(false)} disabled={busy !== null}>{busy === "import" ? text.accountBackupImporting : text.accountBackupImport}</HubButton>
+      </>}
       {status?.importPending === true && <SettingsResult tone="warning">
         {text.accountBackupPendingImport}
         <HubButton variant="secondary" size="sm" onClick={() => importBackup(true)} disabled={busy !== null}>{text.accountBackupFinishImport}</HubButton>
@@ -220,8 +226,9 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
       </HubDialog>
     </SettingsGroup>
     <SettingsGroup title={text.accountBackupBuddiesTitle} description={text.accountBackupBuddiesDescription}>
+      {/* The no-guarantee warning leads the backup group above; the switch does not repeat it. */}
       <HubSwitch checked={friendBackups} disabled={status === null || busy !== null} label={text.accountBackupFriendsToggle}
-        description={text.accountBackupWarning} onCheckedChange={toggleFriendBackups} />
+        onCheckedChange={toggleFriendBackups} />
       {friendBackups && (friends.length === 0 && others.length === 0
         ? <p data-scope="settings-page" data-part="note" data-type="caption"
           className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note">{text.accountBackupNoFriends}</p>
