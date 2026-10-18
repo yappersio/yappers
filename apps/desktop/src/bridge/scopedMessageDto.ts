@@ -377,7 +377,8 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
     authorAccountId: message.authorAccountId,
     authorDeviceId: message.authorDeviceId,
     createdAtMs: message.createdAtMs,
-    receivedAtMs,
+    // Native always sends the key (null before a local receive); payloads without it stay without.
+    ...(received ? { receivedAtMs } : {}),
     edited: message.edited,
     content,
     delivery: message.delivery,
