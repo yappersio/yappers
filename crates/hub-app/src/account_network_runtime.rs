@@ -16,10 +16,11 @@ use hub_core::{
 use hub_crypto::DeviceKeyBundle;
 use hub_net::{
     EndpointMode, FilesystemBlobStore, IrohEndpoint, IrohEndpointAddr, IrohScopedDialer,
-    KnownPeerGroup, RelayChoice, RelayFallbackTask, RelayFallbackTimings, RelayRouteStatus,
-    RelayStatusPublisher, ScopedDialer, ScopedLink, ScopedLinkError, ScopedLinkFuture,
-    ScopedListener, default_relay_map, endpoint_addr_from_device_route, endpoint_addr_from_hints,
-    spawn_relay_fallback,
+    KnownPeerGroup, LastResortTask, LastResortTimings, RelayChoice, RelayFallbackTask,
+    RelayFallbackTimings, RelayRouteStatus, RelayStatusPublisher, ScopedDialer, ScopedLink,
+    ScopedLinkError, ScopedLinkFuture, ScopedListener, default_relay_map,
+    endpoint_addr_from_device_route, endpoint_addr_from_hints, last_resort_relay_map,
+    spawn_last_resort, spawn_relay_fallback,
 };
 use hub_store::{DeviceRouteSelector, LocalIdentity};
 use tokio::{sync::mpsc, time::Instant};
@@ -243,8 +244,9 @@ pub struct AccountNetworkRuntime {
     recovery_discovery: Option<AccountRecoveryDiscoveryRuntime>,
     content: Option<AccountContentRuntimes>,
     server: AccountProtocolServer,
-    /// Plan slice N1: the fallback monitor of a custom relay choice.
-    relay_fallback: Option<RelayFallbackTask>,
+    /// Plan slice N1: the fallback monitor of a custom relay choice, and the
+    /// last resort's (Wave R3) of every public network.
+    relay_fallback: Option<RelayRouteTasks>,
     /// #37: keeps the message clock's server offset; stops with the network.
     _message_clock: crate::message_clock::MessageClockTask,
     relay_status: Option<RelayStatusPublisher>,
@@ -1497,11 +1499,64 @@ impl AccountNetworkRuntime {
     }
 }
 
+/// The relay monitors of one runtime: the custom choice's fallback (plan
+/// slice N1), and the last resort (Wave R3), which adds n0's public relays
+/// only while none of ours connects.
+struct RelayRouteTasks {
+    fallback: Option<RelayFallbackTask>,
+    last_resort: LastResortTask,
+}
+
+impl RelayRouteTasks {
+    /// Stops both monitors; an error means one panicked.
+    async fn shutdown(self) -> Result<(), tokio::task::JoinError> {
+        let last_resort = self.last_resort.shutdown().await;
+        let fallback = match self.fallback {
+            Some(fallback) => fallback.shutdown().await,
+            None => Ok(()),
+        };
+        last_resort.and(fallback)
+    }
+}
+
 /// Plan slice N1: reports what the account endpoint's relays do, and runs the
 /// fallback monitor of a custom choice on the runtime's endpoint, owned by the
 /// runtime and stopped with it; a runtime a supervisor rebuilds runs a new one
-/// on its new endpoint. The local-only transport has no relays.
+/// on its new endpoint. Wave R3: every public network also runs the last
+/// resort, over the custom relays and the defaults. The local-only transport
+/// has no relays.
 fn start_relay_route(
+    endpoint: &IrohEndpoint,
+    mode: EndpointMode,
+    config: &AccountNetworkRuntimeConfig,
+) -> Option<RelayRouteTasks> {
+    let fallback = start_relay_fallback(endpoint, mode, config);
+    if mode == EndpointMode::LocalOnly {
+        return None;
+    }
+    let mut ours = default_relay_map().urls::<Vec<_>>();
+    if let RelayChoice::Custom(custom) = &config.relays {
+        for url in custom.urls() {
+            if !ours.contains(url) {
+                ours.push(url.clone());
+            }
+        }
+    }
+    let last_resort = spawn_last_resort(
+        endpoint.clone(),
+        ours,
+        last_resort_relay_map(),
+        LastResortTimings::default(),
+        config.relay_status.clone().unwrap_or_default(),
+    );
+    Some(RelayRouteTasks {
+        fallback,
+        last_resort,
+    })
+}
+
+/// The custom choice's fallback monitor, and the status of every choice.
+fn start_relay_fallback(
     endpoint: &IrohEndpoint,
     mode: EndpointMode,
     config: &AccountNetworkRuntimeConfig,

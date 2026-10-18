@@ -37,10 +37,11 @@ impl PairingApproverServer {
             // Attended, with no fallback task: the default relays stand beside custom ones.
             .bind_with_local_port(mode, &relays.with_default_relays(), None)
             .await?;
-        if hub_net::wait_until_reachable(
+        if hub_net::wait_until_reachable_or_last_resort(
             node.endpoint(),
             mode,
             crate::pairing_joiner::pairing_relay_wait(mode),
+            &hub_net::last_resort_relay_map(),
         )
         .await
         .is_err()

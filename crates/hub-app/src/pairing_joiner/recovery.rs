@@ -135,9 +135,14 @@ impl PendingPairingRecovery {
             endpoint.close().await;
             return Err(PairingRecoveryError::IdentityMismatch);
         }
-        if hub_net::wait_until_reachable(&endpoint, mode, super::pairing_relay_wait(mode))
-            .await
-            .is_err()
+        if hub_net::wait_until_reachable_or_last_resort(
+            &endpoint,
+            mode,
+            super::pairing_relay_wait(mode),
+            &hub_net::last_resort_relay_map(),
+        )
+        .await
+        .is_err()
         {
             endpoint.close().await;
             return Err(PairingRecoveryError::NetworkNotReady);

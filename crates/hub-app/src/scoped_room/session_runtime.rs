@@ -6510,7 +6510,7 @@ async fn redeem_over_dial(
     remote: IrohEndpointAddr,
     allowance: &AuthorityAllowance,
 ) -> Result<ScopedSyncHandle, ScopedInviteRedemptionError> {
-    let link = dialer.dial(remote, ALPN_ROOM_SCOPED_SESSION).await?;
+    let link = dial_hint_then_id(dialer, remote).await?;
     let now_ms = current_time_ms().ok_or(ScopedInviteRedemptionError::ClockUnavailable)?;
     let session = scoped_session_initiate_within(
         app,
@@ -6654,6 +6654,23 @@ async fn run_join_link_redemption_attempt(
 /// reason [`redeem_over_dial`] is its own function. `device` is owned,
 /// since [`establish_and_redeem_join_link`] must move it into its own
 /// spawned session task on success.
+/// Dials the device an invite or a join link names at the address it carries, and when
+/// that fails, by its bare endpoint id (Wave R1): the relay a link names may be gone, and
+/// address lookup (our pkarr servers, then the DHT) finds the device's current home
+/// relay. A device that answered and refused the protocol is not dialed again.
+async fn dial_hint_then_id(
+    dialer: &Arc<dyn ScopedDialer>,
+    remote: IrohEndpointAddr,
+) -> Result<Arc<dyn ScopedLink>, ScopedLinkError> {
+    let bare = IrohEndpointAddr::new(remote.id);
+    match dialer.dial(remote.clone(), ALPN_ROOM_SCOPED_SESSION).await {
+        Ok(link) => Ok(link),
+        Err(error @ ScopedLinkError::PeerLacksProtocol(_)) => Err(error),
+        Err(_) if bare != remote => dialer.dial(bare, ALPN_ROOM_SCOPED_SESSION).await,
+        Err(error) => Err(error),
+    }
+}
+
 async fn redeem_join_link_over_dial(
     app: &Arc<HubApp>,
     dialer: &Arc<dyn ScopedDialer>,
@@ -6663,7 +6680,7 @@ async fn redeem_join_link_over_dial(
     remote: IrohEndpointAddr,
     allowance: &AuthorityAllowance,
 ) -> Result<JoinLinkRedemptionOutcome, ScopedJoinLinkRedemptionError> {
-    let link = dialer.dial(remote, ALPN_ROOM_SCOPED_SESSION).await?;
+    let link = dial_hint_then_id(dialer, remote).await?;
     let now_ms = current_time_ms().ok_or(ScopedJoinLinkRedemptionError::ClockUnavailable)?;
     let session =
         scoped_session_initiate_within(app, Arc::clone(&link), room_id, &device, now_ms, allowance)

@@ -93,6 +93,9 @@ use super::{
 /// The longest an asking device spends on one preview exchange or one code
 /// resolution: dial, request and answer.
 const PREVIEW_EXCHANGE_DEADLINE: Duration = Duration::from_secs(8);
+/// The longest a code resolution takes: long enough for the DHT to answer (Wave R1)
+/// while our pkarr servers are gone, which takes seconds where they take a moment.
+const CODE_RESOLVE_DEADLINE: Duration = Duration::from_secs(20);
 /// The longest an answering device spends on one preview connection.
 const PREVIEW_SERVE_DEADLINE: Duration = Duration::from_secs(10);
 /// Bound on reading one preview frame, either side.
@@ -367,7 +370,7 @@ async fn resolve_code(
     };
     let short_codes = app.short_codes();
     let resolving = short_codes.resolve(registry, input, now_ms);
-    let resolved = match tokio::time::timeout(PREVIEW_EXCHANGE_DEADLINE, resolving).await {
+    let resolved = match tokio::time::timeout(CODE_RESOLVE_DEADLINE, resolving).await {
         Ok(Ok(ResolvedShortCode::SpaceInvite { link_text }))
         | Ok(Ok(ResolvedShortCode::SpaceJoin { link_text })) => Ok(link_text),
         Ok(Ok(ResolvedShortCode::FriendInvite { .. })) => Err(ScopedJoinPreviewStatus::Invalid),
