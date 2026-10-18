@@ -11,7 +11,7 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubSecretField } from "../../shared/ui/primitive/HubSecretField";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
-import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { isAndroidRuntime, isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { SettingsGroup, SettingsResult } from "./SettingsPage";
 import {
@@ -190,7 +190,7 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
       {status?.waitingForUnlock === true && <SettingsResult tone="warning">{text.accountBackupWaitingUnlock}</SettingsResult>}
       {status?.unverified === true && <SettingsResult tone="warning">{text.accountBackupUnverified}</SettingsResult>}
       {friendBackups && <HubButton onClick={() => void backUpNow()} disabled={busy !== null}>{busy === "backup" ? text.accountBackupBackingUp : text.accountBackupBackUpNow}</HubButton>}
-      {!mobile && <>
+      {(!mobile || isAndroidRuntime()) && <>
         <HubButton variant="secondary" onClick={() => void exportBackup()} disabled={busy !== null}>{busy === "export" ? text.accountBackupSaving : text.accountBackupExport}</HubButton>
         <HubButton variant="secondary" onClick={() => importBackup(false)} disabled={busy !== null}>{busy === "import" ? text.accountBackupImporting : text.accountBackupImport}</HubButton>
       </>}

@@ -14,6 +14,7 @@ import { storageKey } from "../../state/layout/storageAdapter";
 import { isLocale } from "../../i18n/locale";
 import { writeLocalePreference, type LocalePreference } from "../../i18n/localePreference";
 import { commandErrorCode } from "../../bridge/backend";
+import { androidAttachmentRuntime, openViaAndroidPicker, saveViaAndroidPicker } from "../../mobile/androidAttachmentActions";
 
 export interface CapturedAccountPreferences {
   accountId: string;
@@ -76,10 +77,18 @@ export function captureAccountPreferences(accountId: string, language: LocalePre
   return { accountId, language, theme: appearance.committed.schemePreference, documents,
     spaces: Array.from(spaces, ([spaceId, notification]) => ({ spaceId, notification })).sort((a, b) => a.spaceId.localeCompare(b.spaceId)) };
 }
+function isStaged(value: unknown): value is { destination: string; durable: boolean } {
+  return typeof value === "object" && value !== null && "destination" in value && typeof value.destination === "string";
+}
+
 export async function exportAccountBackup(accountId: string, language: LocalePreference, rootPassword: string): Promise<AccountExportResult> {
   try {
     const input = captureAccountPreferences(accountId, language);
-    const result = await invoke<unknown>("export_account_backup", { input, rootPassword: rootPassword.length === 0 ? null : rootPassword });
+    const save = () => invoke<unknown>("export_account_backup", { input, rootPassword: rootPassword.length === 0 ? null : rootPassword });
+    // Android: the system picker chooses the document first; the result names it (#pickers).
+    const result = !androidAttachmentRuntime() ? await save() : await saveViaAndroidPicker("yappers-account-backup.yabk",
+      "application/octet-stream", async () => { const staged = await save(); return isStaged(staged) ? staged : null; })
+      .then((saved) => saved === null ? null : { ...saved.receipt, destination: saved.name });
     if (result === null) return { kind: "cancelled" };
     if (typeof result !== "object" || result === null || !("destination" in result) || !("durable" in result)
       || typeof result.destination !== "string" || result.destination.length === 0 || typeof result.durable !== "boolean") throw { code: "account_export_write_failed" };
@@ -199,7 +208,9 @@ function rootPasswordArgument(rootPassword: string): string | null {
 /** Picks a backup file and adopts it into this account; settings come back from the newest one. */
 export async function importAccountBackup(accountId: string, rootPassword: string): Promise<AccountBackupImportResult> {
   try {
-    const result = await invoke<unknown>("import_account_backup", { accountId, rootPassword: rootPasswordArgument(rootPassword) });
+    const path = androidAttachmentRuntime() ? await openViaAndroidPicker() : undefined;
+    if (path === null) return { kind: "cancelled" };
+    const result = await invoke<unknown>("import_account_backup", { accountId, rootPassword: rootPasswordArgument(rootPassword), ...(path ? { path } : {}) });
     if (result === null) return { kind: "cancelled" };
     return await completeImport(accountId, result);
   } catch (error) { return { kind: "failed", code: commandErrorCode(error) }; }
@@ -223,7 +234,9 @@ export type RestoreBackupStageResult =
 /** During a restore: picks the backup file to import once the restore finishes. */
 export async function stageRestoreAccountBackup(accountId: string): Promise<RestoreBackupStageResult> {
   try {
-    const result = await invoke<unknown>("stage_restore_account_backup", { accountId });
+    const path = androidAttachmentRuntime() ? await openViaAndroidPicker() : undefined;
+    if (path === null) return { kind: "cancelled" };
+    const result = await invoke<unknown>("stage_restore_account_backup", { accountId, ...(path ? { path } : {}) });
     if (result === null) return { kind: "cancelled" };
     if (typeof result !== "object") throw { code: "account_import_invalid" };
     const response = result as Record<string, unknown>;

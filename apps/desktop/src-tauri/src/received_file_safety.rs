@@ -13,13 +13,32 @@ static SAVED_ATTACHMENTS: Mutex<VecDeque<(AccountId, PathBuf)>> = Mutex::new(Vec
 pub(crate) fn mobile_export_destination(
     app: &tauri::AppHandle,
 ) -> Result<PathBuf, crate::state::DesktopStateError> {
-    use hub_crypto::{EntropySource, OsEntropy};
     use tauri::Manager;
     let cache = app
         .path()
         .app_cache_dir()
         .map_err(|_| crate::state::DesktopStateError::SpaceAttachmentSourceUnavailable)?;
-    let root = cache.join("mobile-exports");
+    staging_folder(cache.join("mobile-exports"))
+}
+
+/// The same handoff in the app's own external cache (`Android/data/<app>/cache`), outside the
+/// data folder: an account backup export may not be written inside the data folder it backs
+/// up (`hub_store::admit_account_export_destination`). Only ciphertext is staged there.
+#[cfg(target_os = "android")]
+pub(crate) fn mobile_backup_export_destination(
+    app: &tauri::AppHandle,
+) -> Result<PathBuf, crate::state::DesktopStateError> {
+    use tauri::Manager;
+    let cache = app
+        .path()
+        .cache_dir()
+        .map_err(|_| crate::state::DesktopStateError::SpaceAttachmentSourceUnavailable)?;
+    staging_folder(cache.join("mobile-exports"))
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn staging_folder(root: PathBuf) -> Result<PathBuf, crate::state::DesktopStateError> {
+    use hub_crypto::{EntropySource, OsEntropy};
     std::fs::create_dir_all(&root)
         .map_err(|_| crate::state::DesktopStateError::SpaceAttachmentSourceUnavailable)?;
     let root = root
@@ -36,6 +55,41 @@ pub(crate) fn mobile_export_destination(
     std::fs::create_dir(&folder)
         .map_err(|_| crate::state::DesktopStateError::SpaceAttachmentSourceUnavailable)?;
     Ok(folder)
+}
+
+/// The copy of a document the user opened on Android (`files.open` in `AndroidFileEngine.kt`):
+/// accepted only as a regular file directly in a `<32 hex>` folder of `<cache>/mobile-imports`,
+/// so the webview can name no other file. `None` for anything else.
+#[cfg(target_os = "android")]
+pub(crate) fn mobile_import_file(app: &tauri::AppHandle, path: &str) -> Option<PathBuf> {
+    use tauri::Manager;
+    let root = app.path().app_cache_dir().ok()?.join("mobile-imports");
+    checked_import(&root.canonicalize().ok()?, Path::new(path))
+}
+
+#[cfg(any(target_os = "android", test))]
+fn checked_import(root: &Path, path: &Path) -> Option<PathBuf> {
+    if !path.is_absolute() || !std::fs::symlink_metadata(path).ok()?.file_type().is_file() {
+        return None;
+    }
+    let file = path.canonicalize().ok()?;
+    let folder = file.parent()?;
+    let hex = folder.file_name()?.to_str()?;
+    let named = hex.len() == 32
+        && hex
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+    (named && folder.parent()? == root).then_some(file)
+}
+
+/// Deletes an opened document's copy and its folder once it was read; best effort, as the next
+/// start clears the folder anyway.
+#[cfg(target_os = "android")]
+pub(crate) fn remove_mobile_import(file: &Path) {
+    let _ = std::fs::remove_file(file);
+    if let Some(folder) = file.parent() {
+        let _ = std::fs::remove_dir(folder);
+    }
 }
 
 pub(crate) fn record_saved_attachment(
@@ -1000,5 +1054,53 @@ mod quarantine_tests {
         assert!(u64::from_str_radix(fields[1], 16).is_ok());
         assert_eq!(fields[2], "Yappers");
         assert_eq!(std::fs::read(destination).unwrap(), contents);
+    }
+}
+
+#[cfg(test)]
+mod mobile_import_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_file_directly_in_an_import_folder_is_accepted() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("mobile-imports");
+        let folder = root.join("0123456789abcdef0123456789abcdef");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("yappers-account-backup.yabk");
+        std::fs::write(&file, b"backup").unwrap();
+        let root = root.canonicalize().unwrap();
+        assert_eq!(
+            checked_import(&root, &file),
+            Some(file.canonicalize().unwrap())
+        );
+
+        // A relative path, a folder, a path climbing out and a folder not named by the engine.
+        assert_eq!(
+            checked_import(&root, Path::new("yappers-account-backup.yabk")),
+            None
+        );
+        assert_eq!(checked_import(&root, &folder), None);
+        assert_eq!(
+            checked_import(&root, &folder.join("..").join("..").join("x")),
+            None
+        );
+        let odd = root.join("not-a-staging-folder");
+        std::fs::create_dir_all(&odd).unwrap();
+        std::fs::write(odd.join("f"), b"x").unwrap();
+        assert_eq!(checked_import(&root, &odd.join("f")), None);
+        // The exports root next to it is not the imports root.
+        let exports = directory
+            .path()
+            .join("mobile-exports")
+            .join("0123456789abcdef0123456789abcdef");
+        std::fs::create_dir_all(&exports).unwrap();
+        std::fs::write(exports.join("f"), b"x").unwrap();
+        assert_eq!(checked_import(&root, &exports.join("f")), None);
+        // A file nested one folder deeper is refused.
+        let nested = folder.join("0123456789abcdef0123456789abcdef");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("f"), b"x").unwrap();
+        assert_eq!(checked_import(&root, &nested.join("f")), None);
     }
 }
