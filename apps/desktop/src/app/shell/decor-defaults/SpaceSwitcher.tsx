@@ -21,7 +21,7 @@ import { ScopedSpaceAvatar } from "../../../features/scopedSpaces/ScopedSpaceAva
 import { FolderArtGlyph, folderTintStyle } from "../../../features/dock/FolderArt";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { useDecor, type SpaceSwitcherProps } from "../../../shared/theme/decorSlots";
-import { userTextLang } from "../../../shared/theme/userTextLang";
+import { titleTextLang } from "../../../shared/theme/userTextLang";
 import { HubHoverCard } from "../../../shared/ui/overlay/HubHoverCard";
 import { HubBadge } from "../../../shared/ui/primitive/HubBadge";
 import { HubButton } from "../../../shared/ui/primitive/HubButton";
@@ -59,7 +59,7 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
                   data-part="code"
                   data-type="badge"
                   data-long={item.code.length > 2 ? "" : undefined}
-                  lang={userTextLang(item.name)} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-code"
+                  lang={titleTextLang(item.name)} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-code"
                 >
                   {item.code}
                 </span>
@@ -72,7 +72,7 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
             )}
             {item.voiceLive === true && <span data-scope="switcher" data-part="voice" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-voice" />}
           </span>
-          <span data-scope="switcher" data-part="label" data-type="nav-item" data-truncate="" lang={userTextLang(item.name)} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-label">
+          <span data-scope="switcher" data-part="label" data-type="nav-item" data-truncate="" lang={titleTextLang(item.name)} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-label">
             {item.name}
           </span>
         </button>
@@ -108,7 +108,7 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
                 </span>
               )}
             </span>
-            <span data-scope="switcher" data-part="label" data-type="nav-item" data-truncate="" lang={userTextLang(item.label)} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-label">
+            <span data-scope="switcher" data-part="label" data-type="nav-item" data-truncate="" lang={titleTextLang(item.label)} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-label">
               {item.label}
             </span>
           </button>

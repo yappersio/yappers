@@ -2,7 +2,7 @@ import { Lock } from "lucide-react";
 
 import { useI18n } from "../../i18n/I18nProvider";
 import { useDecor } from "../../shared/theme/decorSlots";
-import { userTextLang } from "../../shared/theme/userTextLang";
+import { titleTextLang } from "../../shared/theme/userTextLang";
 import type { PlaceRef } from "../../state/appearance/spaceArtStore";
 
 /** Stands in for the channel name in a catalog sentence, so the name gets its own `lang`. */
@@ -42,7 +42,7 @@ export function ScopedChannelStart({
           className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-start-title"
         >
           {before}
-          <span lang={userTextLang(channel.name)}>{channel.name}</span>
+          <span lang={titleTextLang(channel.name)}>{channel.name}</span>
           {after}
         </p>
         <p data-scope="space-channel" data-part="start-line" data-type="caption"

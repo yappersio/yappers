@@ -39,7 +39,7 @@
 import { experienceLensMessages as enLens } from "../../../../i18n/catalogs/en/experienceLens";
 import { experienceLensMessages as trLens } from "../../../../i18n/catalogs/tr/experienceLens";
 import type { PortalContext, PortalDirector, PortalRequest, PreparedPortal } from "../../../theme/themePack";
-import { userTextLang } from "../../../theme/userTextLang";
+import { titleTextLang } from "../../../theme/userTextLang";
 import { CATALOG_SIZE } from "../../../ui/art/catalogModel";
 import { choreograph, type Choreography, type LayerAnimation } from "../../../ui/motion/choreograph";
 import { placeFramings } from "../art/renderPlace";
@@ -184,7 +184,7 @@ function headerWindow(ctx: PortalContext, zoom: number): SettleTarget["win"] {
 export function engravingText(req: PortalRequest, lang: "en" | "tr"): string {
   const text = (lang === "tr" ? trLens : enLens).portal;
   const facts = req.to.facts ?? {};
-  const parts = [req.to.label.toLocaleUpperCase(userTextLang(req.to.label) ?? lang)];
+  const parts = [req.to.label.toLocaleUpperCase(titleTextLang(req.to.label))];
   if (facts.members !== undefined) parts.push(text.members(facts.members));
   if (facts.channels !== undefined) parts.push(text.channels(facts.channels));
   parts.push(text.encrypted);

@@ -8,7 +8,7 @@ import { ChevronDown } from "lucide-react";
 
 import { useI18n } from "../../../i18n/I18nProvider";
 import type { SpaceHeaderProps } from "../../../shared/theme/decorSlots";
-import { userTextLang } from "../../../shared/theme/userTextLang";
+import { titleTextLang } from "../../../shared/theme/userTextLang";
 import { HubButton } from "../../../shared/ui/primitive/HubButton";
 import { HubMenu } from "../../../shared/ui/primitive/HubMenu";
 import { HubSpinner } from "../../../shared/ui/primitive/HubSpinner";
@@ -16,7 +16,7 @@ import { HubSpinner } from "../../../shared/ui/primitive/HubSpinner";
 export function SpaceHeader({ space, status, facts, onRetry, menu }: SpaceHeaderProps) {
   const { localeTag, messages } = useI18n();
   const text = messages.shell.spaceHeader;
-  const lang = userTextLang(space.name);
+  const lang = titleTextLang(space.name);
   const format = new Intl.NumberFormat(localeTag);
   const counts: string[] = [];
   if (facts?.syncing != null) counts.push(text.syncing[facts.syncing]);

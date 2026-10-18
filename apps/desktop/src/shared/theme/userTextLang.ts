@@ -16,6 +16,18 @@ export function userTextLang(text: string): "tr" | undefined {
   return TURKISH_LETTERS.test(text) ? "tr" : undefined;
 }
 
+/** Letters of Turkish, including those it shares with other languages. */
+const TITLE_TURKISH_LETTERS = /[çÇğĞıİöÖşŞüÜ]/u;
+
+/**
+ * The `lang` of a Space or channel title in a look's capital-letter slot: Turkish only when the title
+ * has a Turkish letter, English otherwise, never the UI's -- so "Bitcoin" is "BITCOIN" in a Turkish UI
+ * and "Gölbaşı" keeps its dotted capitals in an English one.
+ */
+export function titleTextLang(text: string): "tr" | "en" {
+  return TITLE_TURKISH_LETTERS.test(text) ? "tr" : "en";
+}
+
 /**
  * The locale to case-map a name with outside the DOM (initials, Space codes,
  * canvas art): its own, else English, never the UI's, so a cached picture

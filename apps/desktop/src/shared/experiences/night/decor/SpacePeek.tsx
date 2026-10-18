@@ -13,7 +13,7 @@ import { useStore } from "zustand";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import type { SpacePeekProps } from "../../../theme/decorSlots";
-import { userTextLang } from "../../../theme/userTextLang";
+import { titleTextLang } from "../../../theme/userTextLang";
 import { lineColor } from "../palettes";
 import { peekRevealAnimations } from "../portal/layers";
 import { lineCode } from "./SpaceHeader";
@@ -65,7 +65,7 @@ export function SpacePeek({ item }: SpacePeekProps) {
   const facts: string[] = [text.channels(item.channelCount)];
   if (item.unread !== null && item.unread > 0) facts.push(text.unread(item.unread));
   if (item.voiceLive === true) facts.push(text.voiceHere);
-  const lang = userTextLang(item.name);
+  const lang = titleTextLang(item.name);
   return (
     <div
       ref={root}

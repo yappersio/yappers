@@ -1,5 +1,5 @@
 import type { MobileSpaceSwitchContext, MobileSpaceSwitch } from "../../../theme/mobileKit";
-import { userTextLang } from "../../../theme/userTextLang";
+import { titleTextLang } from "../../../theme/userTextLang";
 import { cachedMobileWorld } from "../../../ui/portal/mobileSwitchArt";
 
 /** Night's ring flight: station window to destination, with a platform sign. */
@@ -9,7 +9,7 @@ export function spaceSwitch({ layer, to, origin, arrived }: MobileSpaceSwitchCon
   const cover=doc.createElement("div");cover.className="mobile-night-switch-cover";
   const art=cachedMobileWorld(doc,to.place);if(art)cover.append(art);
   const ring=doc.createElement("div");ring.className="mobile-night-switch-ring";
-  const title=doc.createElement("div");title.className="mobile-night-switch-title";title.textContent=to.label;title.lang=userTextLang(to.label)??"en";
+  const title=doc.createElement("div");title.className="mobile-night-switch-title";title.textContent=to.label;title.lang=titleTextLang(to.label)??"en";
   layer.append(cover,ring,title);
   const x=origin?origin.left+origin.width/2:w/2,y=origin?origin.top+origin.height/2:h*.75;
   const pose=(cx:number,cy:number,scale:number)=>`translate3d(${cx-40}px,${cy-40}px,0) scale(${scale})`;

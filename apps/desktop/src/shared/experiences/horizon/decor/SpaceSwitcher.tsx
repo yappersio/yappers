@@ -37,7 +37,7 @@ import { useSpaceIconUrl } from "../../../../features/scopedSpaces/spaceImages";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import { FolderArtGlyph, folderTintStyle } from "../../../../features/dock/FolderArt";
 import { useDecor, type SpaceSwitcherProps } from "../../../theme/decorSlots";
-import { userTextLang } from "../../../theme/userTextLang";
+import { titleTextLang } from "../../../theme/userTextLang";
 import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
 import { HubHoverCard } from "../../../ui/overlay/HubHoverCard";
 import { HubButton } from "../../../ui/primitive/HubButton";
@@ -131,7 +131,7 @@ function SpaceLens({ item }: { item: SwitcherSpaceItem }) {
   return (
     <span data-scope="horizon-beacon" data-part="lens" className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-lens">
       {picture === null ? (
-        <span data-scope="horizon-beacon" data-part="code" lang={userTextLang(item.name)} className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-code">
+        <span data-scope="horizon-beacon" data-part="code" lang={titleTextLang(item.name)} className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-code">
           {item.code}
         </span>
       ) : (
@@ -167,7 +167,7 @@ function BeaconEntry({
   };
   if (item.kind !== "space" && item.kind !== "group") return null;
   const name = item.kind === "space" ? item.name : item.label;
-  const lang = userTextLang(name);
+  const lang = titleTextLang(name);
   const beacon = (
     <button type="button" {...anatomyProps("button", {
 "data-scope": "switcher",

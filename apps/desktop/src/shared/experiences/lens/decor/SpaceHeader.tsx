@@ -16,7 +16,7 @@ import type { ReactElement } from "react";
 import { SpaceHeaderIcon } from "../../../../features/scopedSpaces/SpaceHeaderIcon";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import type { SpaceHeaderProps } from "../../../theme/decorSlots";
-import { userTextLang } from "../../../theme/userTextLang";
+import { titleTextLang } from "../../../theme/userTextLang";
 import { HubButton } from "../../../ui/primitive/HubButton";
 import { HubMenu } from "../../../ui/primitive/HubMenu";
 
@@ -24,7 +24,7 @@ export function SpaceHeader({ space, status, facts, onRetry, menu }: SpaceHeader
   const { localeTag, messages } = useI18n();
   const text = messages.experienceLens.header;
   const shellText = messages.shell.spaceHeader;
-  const lang = userTextLang(space.name);
+  const lang = titleTextLang(space.name);
   const format = new Intl.NumberFormat(localeTag);
   const syncing = facts?.syncing ?? null;
   const members = facts?.members ?? null;
