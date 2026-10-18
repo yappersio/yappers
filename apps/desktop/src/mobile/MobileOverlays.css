@@ -19,7 +19,8 @@
   /* On a phone a dialog's or sheet's dismiss is a Back arrow: it leads, directly left of the title (#46). */
   :root[data-mobile-runtime] :is(.hub-scope-dialog, .hub-scope-sheet).hub-part-close { order: -1; }
   :root[data-mobile-runtime] header.hub-scope-sheet.hub-part-header { align-items: center; justify-content: flex-start; gap: var(--hub-space-2); padding: var(--hub-space-2) var(--hub-space-4) var(--hub-space-2) var(--hub-space-2); }
-  :root[data-mobile-runtime] .hub-scope-sheet.hub-part-heading { flex: 1 1 auto; text-align: start; }
+  :root[data-mobile-runtime] :is(.hub-scope-sheet, .hub-scope-dialog).hub-part-heading { flex: 1 1 auto; text-align: start; }
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-header { justify-content: flex-start; }
   :root[data-mobile-runtime] .hub-scope-sheet.hub-part-close { flex: none; inline-size: 48px; block-size: 48px; }
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-heading { min-inline-size: 0; padding: 0; }
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-title { font: var(--mobile-title); text-transform: none; letter-spacing: 0; overflow-wrap: anywhere; }

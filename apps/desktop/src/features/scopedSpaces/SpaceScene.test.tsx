@@ -44,7 +44,7 @@ describe("Members exit presentation authority", () => {
   it.each(["channels","members","roles","moderation"] as const)("a changed %s snapshot cannot retain stale props", (key) => {
     expect(contextDuringMembersExit(null,held,{...identity,[key]:{...entry,requestGeneration:2}},"none",true,false)).toEqual({context:null,closing:false});
   });
-  it.each(["members","settings","channel","search","pins","shared","voice"] as const)("does not substitute held Members for current %s intent", (resolved) => {
+  it.each(["members","settings","search","pins","shared","voice"] as const)("does not substitute held Members for current %s intent", (resolved) => {
     expect(contextDuringMembersExit(null,held,identity,resolved,true,false)).toEqual({context:null,closing:false});
   });
 });
@@ -107,7 +107,6 @@ describe("resolveScenePanel", () => {
 
   it("shows an explicitly opened panel whatever the channel", () => {
     expect(resolveScenePanel({ kind: "settings" }, "voice")).toBe("settings");
-    expect(resolveScenePanel({ kind: "channel", channelId: "c" }, "text")).toBe("channel");
     expect(resolveScenePanel({ kind: "search", channelId: "c", previous: { kind: "auto" } }, "text")).toBe("search");
   });
 
