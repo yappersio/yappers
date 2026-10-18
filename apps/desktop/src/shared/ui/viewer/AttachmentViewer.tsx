@@ -19,7 +19,7 @@ import { attachmentMetadataKey, attachmentPreviewInfo, dangerousAttachmentName, 
 import { toast } from "../overlay/toast";
 import { useConfirm } from "../overlay/useConfirm";
 import { HubDialog } from "../overlay/HubDialog";
-import { HubButton } from "../primitive/HubButton";
+import { HubButton, HubIconButton } from "../primitive/HubButton";
 import { HubSpinner } from "../primitive/HubSpinner";
 import { CodeView, canColour } from "./CodeView";
 import { FileNameText } from "./FileNameText";
@@ -315,9 +315,12 @@ export function AttachmentViewer({
       draggable={!isMobileRuntime()}
       headerActions={
         onSave === undefined && onSystemOpen === undefined ? undefined : (<>
-          {isMobileRuntime() && onSystemOpen !== undefined && <HubButton variant="secondary" size="sm" icon={<FolderOpen aria-hidden="true" />}
-            disabled={!saveable || saving} onClick={() => void openSystem()}>{text.openSystem}</HubButton>}
-          {onSave !== undefined &&
+          {/* A phone's top bar: icon actions beside the title, like Photos and Telegram (#6). */}
+          {isMobileRuntime() && onSystemOpen !== undefined && <HubIconButton label={text.openSystem} icon={<FolderOpen aria-hidden="true" />}
+            disabled={!saveable || saving} onClick={() => void openSystem()} />}
+          {isMobileRuntime() && onSave !== undefined && <HubIconButton label={saving ? text.saving : text.save} icon={<Download aria-hidden="true" />}
+            aria-busy={saving || undefined} disabled={!saveable || saving} onClick={() => void save()} />}
+          {!isMobileRuntime() && onSave !== undefined &&
           <HubButton
             variant="secondary"
             size="sm"
