@@ -12,7 +12,7 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { toast } from "../../shared/ui/overlay/toast";
 
-import { clockAmountParts, clockNoticeDue, clockPlatform } from "./messageClockModel";
+import { clockAmountParts, clockCorrected, clockNoticeDue, clockPlatform } from "./messageClockModel";
 
 const LAST_SHOWN_KEY = "hub.messageClock.noticeShownMs.v1";
 
@@ -37,6 +37,7 @@ export function MessageClockNotice({ accountId }: { accountId: string }) {
   const { messages } = useI18n();
   const text = messages.messages;
   const [helpOpen, setHelpOpen] = useState(false);
+  const [detail, setDetail] = useState<string>(text.clockOffDetail);
 
   useEffect(() => {
     let alive = true;
@@ -51,10 +52,13 @@ export function MessageClockNotice({ accountId }: { accountId: string }) {
       if (!alive || !clockNoticeDue(offset, readLastShown(), now) || offset === null) return;
       writeLastShown(now);
       const parts = clockAmountParts(offset);
+      const amount = text.clockAmount(parts.unit, parts.value);
+      const description = clockCorrected(offset) ? text.clockOffDetail : text.clockOffUncorrected(amount);
+      setDetail(description);
       toast.show({
         tone: "warning",
-        title: text.clockOff(text.clockAmount(parts.unit, parts.value), offset > 0),
-        description: text.clockOffDetail,
+        title: text.clockOff(amount, offset > 0),
+        description,
         dedupeKey: "message-clock",
         action: { label: text.clockHowToFix, onAction: () => setHelpOpen(true) },
       });
@@ -77,7 +81,7 @@ export function MessageClockNotice({ accountId }: { accountId: string }) {
         {text.clockFixSteps[platform]}
       </p>
       <p data-type="caption" data-scope="clock-help" data-part="note" className="hub-has-scope hub-scope-clock-help hub-has-part hub-part-note">
-        {text.clockOffDetail}
+        {detail}
       </p>
     </HubDialog>
   );

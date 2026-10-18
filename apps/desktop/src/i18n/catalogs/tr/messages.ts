@@ -407,6 +407,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
   messageInfoClockNote: "Gönderilme saati gönderenin, alınma saati bu cihazın saatine göre.",
   clockOff: (amount: string, behind: boolean) => (behind ? `Bu cihazın saati ~${amount} geride` : `Bu cihazın saati ~${amount} ileride`),
   clockOffDetail: "Mesajlar sunucunun saatini kullanır; sıraları doğru kalır.",
+  clockOffUncorrected: (amount: string) => `Mesajlar bu cihazın ~${amount} kaymış saatini taşır. Saati düzelt.`,
   clockAmount: (unit: "second" | "minute" | "hour", value: number) =>
     unit === "second" ? `${value} sn` : unit === "minute" ? `${value} dk` : `${value} sa`,
   clockHowToFix: "Nasıl düzeltilir",
