@@ -50,9 +50,16 @@ pub(crate) struct DocumentCpuLane {
 }
 impl Default for DocumentCpuLane {
     fn default() -> Self {
+        Self::with_capacity(RUNNING, QUEUED)
+    }
+}
+impl DocumentCpuLane {
+    /// A lane of its own size, so one kind of work cannot fill another's (code review
+    /// app-sync-dm #1: typing notices).
+    pub(crate) fn with_capacity(running: usize, queued: usize) -> Self {
         Self {
-            running: Arc::new(Semaphore::new(RUNNING)),
-            queued: Arc::new(Semaphore::new(QUEUED)),
+            running: Arc::new(Semaphore::new(running)),
+            queued: Arc::new(Semaphore::new(queued)),
             active: AtomicUsize::new(0),
             peak: AtomicUsize::new(0),
             samples: Mutex::new(Samples::default()),
@@ -127,6 +134,11 @@ impl DocumentCpuLane {
     #[cfg(test)]
     pub(crate) fn available_running_for_test(&self) -> usize {
         self.running.available_permits()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn available_queued_for_test(&self) -> usize {
+        self.queued.available_permits()
     }
 
     #[cfg(any(test, feature = "scale-lab"))]

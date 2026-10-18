@@ -691,12 +691,12 @@ impl FriendPacketService for FriendPacketIngress {
     ) -> Result<(), FriendPacketServiceError> {
         let at = tokio::time::Instant::now();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        // The shared account CPU lane admits at most two running/four queued
-        // jobs BEFORE captures. Its permit moves INSIDE run_until's actual
+        // The typing CPU lane (one running, one queued, apart from account sync)
+        // admits BEFORE captures. Its permit moves INSIDE run_until's actual
         // non-abortable closure and survives every caller timeout/cancellation.
         let admission = self
             .app
-            .document_cpu_lane
+            .typing_cpu_lane
             .admit(deadline)
             .await
             .map_err(|_| {

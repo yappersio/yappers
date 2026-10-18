@@ -598,6 +598,8 @@ pub struct HubApp {
     document_owners: Arc<sync::DocumentOwners>,
     document_cache: Arc<sync::VerifiedDocumentCache>,
     document_cpu_lane: Arc<sync::cpu_lane::DocumentCpuLane>,
+    /// DM typing authority work: one running, one waiting, apart from account sync.
+    typing_cpu_lane: Arc<sync::cpu_lane::DocumentCpuLane>,
     room_owners: sync::RoomOwners,
     delivery_locks: Mutex<BTreeMap<hub_core::ids::DeliveryId, Weak<tokio::sync::Mutex<()>>>>,
     friend_request_locks: FriendRequestLocks,
@@ -614,6 +616,14 @@ pub struct HubApp {
         relationship_publication_settlement::RelationshipPublicationSettlement,
     /// Test round #32/#43: the relationship documents account sync skips, and when it retries.
     relationship_sync_failures: account_sync::RelationshipSyncFailures,
+    /// Each sibling route's last clean catalog adoption: its catalog and the local evidence
+    /// revision then (code review app-sync-dm #6).
+    catalog_adoptions: Mutex<
+        BTreeMap<
+            (hub_core::ids::AccountId, hub_core::ids::DeviceId, u32),
+            (hub_core::ids::CatalogId, u64),
+        >,
+    >,
     /// Test round #32: answering an accepted friend's new request ([`friend_resync`]).
     friend_resync: friend_resync::FriendResyncState,
     /// LOW-5 (TH-32): each inbound protocol's work permits.
@@ -782,6 +792,7 @@ impl HubApp {
             document_owners: Arc::new(sync::DocumentOwners::default()),
             document_cache: Arc::new(sync::VerifiedDocumentCache::default()),
             document_cpu_lane: Arc::new(sync::cpu_lane::DocumentCpuLane::default()),
+            typing_cpu_lane: Arc::new(sync::cpu_lane::DocumentCpuLane::with_capacity(1, 1)),
             room_owners: sync::RoomOwners::default(),
             delivery_locks: Mutex::new(BTreeMap::new()),
             friend_request_locks: Mutex::new(BTreeMap::new()),
@@ -795,6 +806,7 @@ impl HubApp {
             ),
             relationship_publication_settlement: Default::default(),
             relationship_sync_failures: Default::default(),
+            catalog_adoptions: Mutex::new(BTreeMap::new()),
             friend_resync: Default::default(),
             responder_work: Default::default(),
             delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry::new(),
