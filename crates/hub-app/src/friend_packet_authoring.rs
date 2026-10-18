@@ -636,22 +636,10 @@ pub enum FriendPacketAuthoringError {
     UnsupportedDeliveryKind,
     #[error("pending friend control packet does not carry its own authored payload")]
     InvalidControlPayload,
-    #[error("content reference kind does not support recipient-manifest refresh")]
-    UnsupportedContentReference,
     #[error("pending delivery does not belong to the supplied local device")]
     DeliverySenderMismatch,
     #[error("durable local payload source is unavailable")]
     PayloadSourceUnavailable,
-    #[error("durable sender content source is unavailable")]
-    ContentSourceUnavailable,
-    #[error("durable sender offer does not match pending delivery")]
-    ContentOfferMismatch,
-    #[error("content verification requires an incoming finalizing transfer")]
-    InvalidContentFinalization,
-    #[error("content verification protocol constant is invalid")]
-    InvalidProtocolConstant,
-    #[error("current local content provider hint is invalid")]
-    InvalidProviderHints,
     #[error(transparent)]
     Canonical(#[from] hub_core::codec::CanonicalWireError),
     #[error(transparent)]
