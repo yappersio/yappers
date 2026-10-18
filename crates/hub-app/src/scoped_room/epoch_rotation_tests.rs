@@ -497,6 +497,61 @@ fn kick_rotates_every_channel_the_kicked_member_could_read() {
     );
 }
 
+/// Review finding 1: a kick whose rotations would take its loss batch past
+/// the bound -- here a test bound that holds the kick and its records alone -- commits the
+/// kick, counted before any key is sealed, and rotates every channel it
+/// left exposed in batches of their own, so it never fails with
+/// `LossBatchTooLarge` however many channels the Space has.
+#[test]
+fn a_kick_past_the_batch_bound_rotates_its_channels_in_batches_of_their_own() {
+    let owner = TestAccount::create("rf1-bound-owner");
+    let bob = TestAccount::create("rf1-bound-bob");
+    let carol = TestAccount::create("rf1-bound-carol");
+    let (room_id, general) = room_with_members(&owner, &[&bob, &carol], 1_000);
+    let mut channels = vec![general];
+    for (index, name) in ["two", "three", "four"].into_iter().enumerate() {
+        let channel_id = owner
+            .app
+            .scoped_rooms()
+            .create_channel_with_access(owner.device(), room_id, name, &[], 1_500 + index as u64)
+            .expect("create a channel");
+        owner
+            .app
+            .scoped_rooms()
+            .grant_channel_access_to_members(
+                owner.device(),
+                room_id,
+                channel_id,
+                1_600 + index as u64,
+            )
+            .expect("grant the members the channel");
+        channels.push(channel_id);
+    }
+    let before: Vec<_> = channels
+        .iter()
+        .map(|channel_id| current_epoch(&owner, room_id, *channel_id))
+        .collect();
+
+    // The kick and a record in each channel fit; no rotation does.
+    super::denial::LOSS_BATCH_LIMIT.with(|limit| limit.set(Some(1 + channels.len())));
+    let kicked =
+        owner
+            .app
+            .scoped_rooms()
+            .kick_member(owner.device(), room_id, bob.account_id(), 2_000);
+    super::denial::LOSS_BATCH_LIMIT.with(|limit| limit.set(None));
+    kicked.expect("the kick commits within its bound");
+
+    let remaining = BTreeSet::from([owner.account_id(), carol.account_id()]);
+    for (channel_id, replaced) in channels.iter().zip(&before) {
+        let rotated = rotated_epoch(&owner, room_id, *channel_id, replaced);
+        let state = space_state(&owner, room_id);
+        assert!(!state.is_member(bob.account_id()));
+        assert_eq!(sealed_accounts(&owner, &state, rotated.epoch_id), remaining);
+        assert_eq!(refresh(&owner, &state, *channel_id), EpochRefresh::Fresh);
+    }
+}
+
 /// Every remaining member reads what was written before a kick's rotation,
 /// under the epoch it replaced, next to what was written after it, under
 /// the new one: each message binds the epoch its author's device encrypted
