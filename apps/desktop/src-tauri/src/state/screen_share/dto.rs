@@ -8,8 +8,8 @@
 use hub_app::{
     AnnouncedStream, EncoderTargets, LiveShare, LiveViewer, PeerVolume, RelaySettings,
     ScreenShareState, ShareEnd, ShareFrameRate, ShareQuality, ShareResolution, ShareSettings,
-    SharerEvent, SharerNotice, StreamInfo, StreamPeer, StreamSettings, VideoDecoders, ViewerNotice,
-    WatchEnd,
+    SharerEvent, SharerNotice, StreamInfo, StreamPeer, StreamSettings, StreamSource, VideoDecoders,
+    ViewerNotice, WatchEnd,
 };
 use hub_core::{
     ids::{AccountId, DeviceId},
@@ -130,6 +130,34 @@ impl ShareQualityInput {
     }
 }
 
+/// What a share shows: a screen or window, or (a DM call's) camera.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceDto {
+    Screen,
+    Camera,
+}
+
+impl From<SourceDto> for StreamSource {
+    fn from(source: SourceDto) -> Self {
+        match source {
+            SourceDto::Screen => Self::SCREEN,
+            SourceDto::Camera => Self::CAMERA,
+        }
+    }
+}
+
+impl From<StreamSource> for SourceDto {
+    /// A source this build does not know shows as a screen.
+    fn from(source: StreamSource) -> Self {
+        if source.is_camera() {
+            Self::Camera
+        } else {
+            Self::Screen
+        }
+    }
+}
+
 /// What the encoder produces.
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -139,6 +167,7 @@ pub struct StreamSettingsInput {
     height: u16,
     fps: u8,
     audio: bool,
+    source: SourceDto,
 }
 
 /// What going live, or changing a live share, asks for.
@@ -160,6 +189,7 @@ impl ShareSettingsInput {
                 height: self.stream.height,
                 fps: self.stream.fps,
                 audio: self.stream.audio,
+                source: self.stream.source.into(),
             },
         })
     }
@@ -260,6 +290,10 @@ pub struct ScreenShareSettingsResponse {
     stream_volume: StreamVolumeDto,
     /// Every combination of a size preset and a frame rate, in order.
     presets: Vec<ScreenSharePresetDto>,
+    /// Whether the webview may send its camera in a DM call: Windows and
+    /// Android, whose Chromium webviews read camera frames for the encoder.
+    /// `false` hides "Camera".
+    camera: bool,
 }
 
 impl ScreenShareSettingsResponse {
@@ -300,6 +334,7 @@ impl ScreenShareSettingsResponse {
                 muted: stream_volume.muted,
             },
             presets,
+            camera: cfg!(any(target_os = "windows", target_os = "android")),
         }
     }
 }
@@ -316,10 +351,11 @@ pub struct StreamInfoDto {
     height: u16,
     fps: u8,
     audio: bool,
+    source: SourceDto,
 }
 
 impl StreamInfoDto {
-    fn of(info: StreamInfo) -> Self {
+    fn of(info: &StreamInfo) -> Self {
         Self {
             generation: generation_text(info.generation),
             codec: info.codec.into(),
@@ -327,6 +363,7 @@ impl StreamInfoDto {
             height: info.height,
             fps: info.fps,
             audio: info.audio,
+            source: info.source().into(),
         }
     }
 }
@@ -346,6 +383,7 @@ struct StreamSettingsDto {
     height: u16,
     fps: u8,
     audio: bool,
+    source: SourceDto,
 }
 
 /// One viewer of this device's share, and where the relay tree placed it.
@@ -394,6 +432,7 @@ impl LiveShareDto {
                 height: stream.height,
                 fps: stream.fps,
                 audio: stream.audio,
+                source: stream.source.into(),
             },
             viewers: live.viewers.iter().map(LiveViewerDto::of).collect(),
         }
@@ -412,7 +451,7 @@ impl AnnouncedStreamDto {
     fn of(stream: &AnnouncedStream) -> Self {
         Self {
             sharer: StreamPeerDto::of(stream.sharer),
-            info: StreamInfoDto::of(stream.info),
+            info: StreamInfoDto::of(&stream.info),
         }
     }
 }
@@ -629,7 +668,7 @@ pub enum WatchEndDto {
 impl ViewerEventDto {
     pub(super) fn info(info: StreamInfo) -> Self {
         Self::Info {
-            info: StreamInfoDto::of(info),
+            info: StreamInfoDto::of(&info),
         }
     }
 
@@ -681,6 +720,7 @@ mod tests {
             height: 1_080,
             fps: 30,
             audio: false,
+            ext: Default::default(),
         }
     }
 
@@ -688,7 +728,8 @@ mod tests {
         json!({
             "quality": { "resolution": "p1080", "frameRate": 30 },
             "stream": {
-                "codec": "h264_annexb", "width": 1920, "height": 1080, "fps": 30, "audio": false
+                "codec": "h264_annexb", "width": 1920, "height": 1080, "fps": 30, "audio": false,
+                "source": "camera"
             }
         })
     }
@@ -706,6 +747,7 @@ mod tests {
         );
         assert_eq!(settings.stream.fps, 30);
         assert!(!settings.stream.audio);
+        assert_eq!(settings.stream.source, StreamSource::CAMERA);
     }
 
     #[test]
@@ -759,6 +801,7 @@ mod tests {
             ("/stream/codec", json!("av1")),
             ("/stream/width", json!(70_000)),
             ("/stream/audio", json!("yes")),
+            ("/stream/source", json!("window")),
         ] {
             let mut input = settings_input();
             *input.pointer_mut(path).unwrap() = value;
@@ -831,6 +874,10 @@ mod tests {
         assert_eq!(value["capture"], json!("webview"));
         assert_eq!(value["streamAudio"], json!(false));
         assert_eq!(
+            value["camera"],
+            json!(cfg!(any(target_os = "windows", target_os = "android")))
+        );
+        assert_eq!(
             value["streamVolume"],
             json!({ "gainPercent": 150, "muted": true })
         );
@@ -888,7 +935,10 @@ mod tests {
         );
         assert_eq!(
             value["live"]["stream"],
-            json!({ "codec": "vp8", "width": 1280, "height": 720, "fps": 15, "audio": true })
+            json!({
+                "codec": "vp8", "width": 1280, "height": 720, "fps": 15, "audio": true,
+                "source": "screen"
+            })
         );
         assert_eq!(value["live"]["viewers"][0]["depth"], json!(2));
         assert_eq!(
@@ -900,7 +950,8 @@ mod tests {
             value["streams"][0]["info"],
             json!({
                 "generation": "18446744073709551614", "codec": "h264_annexb",
-                "width": 1920, "height": 1080, "fps": 30, "audio": false
+                "width": 1920, "height": 1080, "fps": 30, "audio": false,
+                "source": "screen"
             })
         );
 
@@ -923,6 +974,7 @@ mod tests {
                 height: 720,
                 fps: 15,
                 audio: true,
+                source: StreamSource::SCREEN,
             },
         }
     }
@@ -998,7 +1050,8 @@ mod tests {
                 "type": "info",
                 "info": {
                     "generation": "18446744073709551614", "codec": "h264_annexb",
-                    "width": 1920, "height": 1080, "fps": 30, "audio": false
+                    "width": 1920, "height": 1080, "fps": 30, "audio": false,
+                    "source": "screen"
                 }
             })
         );

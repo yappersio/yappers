@@ -99,6 +99,7 @@ fn settings(codec: AudioCodecProfile) -> ShareSettings {
             height: 1_080,
             fps: 30,
             audio: false,
+            source: hub_core::video_media::StreamSource::SCREEN,
         },
     }
 }
@@ -825,6 +826,35 @@ async fn a_viewer_gets_the_stream_in_order_from_a_keyframe_within_a_second() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_camera_share_is_announced_and_watched_as_a_camera() {
+    let sharer = Node::new(0, relay(WIDE_UPLOAD));
+    let viewer = Node::new(1, relay(WIDE_UPLOAD));
+    connect(&sharer, &viewer);
+    let mut camera = settings(AudioCodecProfile::H264_ANNEXB);
+    camera.stream.source = hub_core::video_media::StreamSource::CAMERA;
+    let share = sharer
+        .runtime
+        .start(camera)
+        .await
+        .expect("the camera starts");
+    let _encoder = Encoder::start(&sharer, share.events, 15, 1_000);
+    until_state(&viewer, |state| {
+        state.streams.iter().any(|stream| {
+            stream.sharer == sharer.peer
+                && stream.info.generation == share.generation
+                && stream.info.source().is_camera()
+        })
+    })
+    .await;
+    let mut watch = viewer.watch(&sharer).await;
+    match next_event(&mut watch).await {
+        ViewerEvent::Info(info) => assert!(info.source().is_camera()),
+        other => panic!("the stream info comes first, not {other:?}"),
+    }
+    assert!(next_frame(&mut watch).await.keyframe);
+}
+
+#[tokio::test(start_paused = true)]
 async fn fifty_live_viewers_with_capacity_eight_get_frames_within_depth_three() {
     let sharer = Node::new(0, relay(WIDE_UPLOAD));
     let viewers: Vec<Node> = (1..=50)
@@ -1357,6 +1387,7 @@ async fn resealed_origin_replay_cannot_forward_refresh_stall_or_poison_parent_ad
         height: 720,
         fps: 30,
         audio: true,
+        ext: Default::default(),
     }));
     to_sharer.inbox.deliver(StreamControl::Parent(StreamParent {
         generation,
@@ -1586,6 +1617,7 @@ async fn a_changed_frame_is_dropped_and_its_relay_left() {
         height: 720,
         fps: 30,
         audio: false,
+        ext: Default::default(),
     }));
     to_sharer.inbox.deliver(StreamControl::Parent(StreamParent {
         generation,
@@ -2467,6 +2499,7 @@ async fn a_sound_frame_its_sharer_did_not_sign_is_never_played() {
         height: 720,
         fps: 30,
         audio: true,
+        ext: Default::default(),
     }));
     to_sharer.inbox.deliver(StreamControl::Parent(StreamParent {
         generation,

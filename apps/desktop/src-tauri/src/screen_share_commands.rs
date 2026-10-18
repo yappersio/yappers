@@ -129,12 +129,29 @@ pub fn screen_share_push_frame(
     request: Request<'_>,
     state: State<'_, DesktopState>,
 ) -> Result<PushOutcomeDto, CommandError> {
-    // A body that is JSON is no frame message: it reads as an empty one.
+    let bytes;
     let message: &[u8] = match request.body() {
         InvokeBody::Raw(bytes) => bytes,
-        InvokeBody::Json(_) => &[],
+        // Android's webview has no raw invoke body: the page's bytes arrive as a JSON array.
+        InvokeBody::Json(value) => {
+            bytes = json_bytes(value);
+            &bytes
+        }
     };
     state.screen_share_push_frame(message).map_err(Into::into)
+}
+
+/// The bytes a JSON array of numbers holds; anything else is no frame message and reads as an
+/// empty one.
+fn json_bytes(value: &serde_json::Value) -> Vec<u8> {
+    let Some(items) = value.as_array() else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .map(|item| item.as_u64().and_then(|byte| u8::try_from(byte).ok()))
+        .collect::<Option<Vec<u8>>>()
+        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -341,6 +358,13 @@ fn install_platform_guard(app: &AppHandle, gate: Arc<CaptureGate>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_json_byte_array_reads_as_its_bytes_and_anything_else_as_none() {
+        assert_eq!(json_bytes(&serde_json::json!([1, 2, 255])), vec![1, 2, 255]);
+        assert!(json_bytes(&serde_json::json!([1, 256])).is_empty());
+        assert!(json_bytes(&serde_json::json!({ "frame": [1] })).is_empty());
+    }
 
     #[test]
     fn the_screen_share_event_has_a_stable_name() {

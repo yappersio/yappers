@@ -149,6 +149,7 @@ fn watch(hub: &mut ShareHub, root: &Arc<ControlsOnly>) -> mpsc::Receiver<ViewerE
             height: 1080,
             fps: 30,
             audio: false,
+            ext: Default::default(),
         },
     );
     receiver
@@ -357,6 +358,7 @@ async fn upload_capacity_shrink_detaches_old_root_ownership_and_reparents_the_in
                     height: 1080,
                     fps: 30,
                     audio: false,
+                    source: hub_core::video_media::StreamSource::SCREEN,
                 },
             },
             events,
@@ -493,9 +495,10 @@ async fn stream_permission_refuses_modified_sharer_and_revocation_ends_viewer_an
         height: 1080,
         fps: 30,
         audio: false,
+        ext: Default::default(),
     };
     // A modified sender announces without current STREAM: no stream or watch.
-    hub.handle_control(2, StreamControl::Info(info));
+    hub.handle_control(2, StreamControl::Info(info.clone()));
     assert!(hub.announced.is_empty());
     let (events, _) = mpsc::channel(8);
     assert!(matches!(
@@ -505,7 +508,7 @@ async fn stream_permission_refuses_modified_sharer_and_revocation_ends_viewer_an
     hub.handle_input(HubInput::StreamPermissions(BTreeSet::from([root
         .peer
         .peer])));
-    hub.handle_control(2, StreamControl::Info(info));
+    hub.handle_control(2, StreamControl::Info(info.clone()));
     assert!(hub.announced.contains_key(&root.peer.peer));
     let mut events = watch(&mut hub, &root);
     hub.viewer_child(

@@ -241,9 +241,9 @@ pub use audio_runtime::{
     AnnouncedStream, EncodedVideoFrame, EncoderTargets, LiveShare, LiveViewer, LockStopped,
     PushOutcome, RelaySettings, ScreenShareError, ScreenShareState, ScreenShareUseCases, ShareEnd,
     ShareFrameRate, ShareQuality, ShareResolution, ShareSession, ShareSettings, SharerEvent,
-    SharerNotice, StreamAudioFrame, StreamInfo, StreamPeer, StreamSettings, VideoDecoders,
-    ViewerEvent, ViewerFrame, ViewerNotice, WatchEnd, WatchParent, WatchSession, WatchStatus,
-    WatchTotals,
+    SharerNotice, StreamAudioFrame, StreamInfo, StreamPeer, StreamSettings, StreamSource,
+    VideoDecoders, ViewerEvent, ViewerFrame, ViewerNotice, WatchEnd, WatchParent, WatchSession,
+    WatchStatus, WatchTotals,
 };
 pub use audio_runtime::{
     AudioAuthorityError, AudioCaptureFrame, AudioCaptureFrameError, AudioMediaCipherError,

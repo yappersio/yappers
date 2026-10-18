@@ -210,6 +210,7 @@ export function screenShareBackend(context, options = {}) {
       height: 720,
       fps: 15,
       audio: true,
+      source: "screen",
     });
     if (place.kind === "voice") {
       return streamersIn(place.spaceId, place.channelId)
@@ -259,6 +260,7 @@ export function screenShareBackend(context, options = {}) {
       streamAudio: state.streamAudio,
       streamVolume: { ...state.streamVolume },
       presets: screenSharePresets({ privacyMode: state.privacyMode }),
+      camera: false,
     };
   }
 
@@ -339,6 +341,7 @@ export function screenShareBackend(context, options = {}) {
         height,
         fps: request.quality.frameRate,
         audio: request.sound === true,
+        source: "screen",
       },
     };
   }
@@ -381,6 +384,7 @@ export function screenShareBackend(context, options = {}) {
         height: 720,
         fps: feed.fps ?? 15,
         audio: true,
+        source: "screen",
       },
     });
     const period = 1_000 / (feed.fps ?? 15);

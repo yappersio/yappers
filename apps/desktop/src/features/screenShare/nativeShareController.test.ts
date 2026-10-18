@@ -44,7 +44,7 @@ function nativeCapabilities(native = true): ScreenShareCapabilities {
       };
     }),
   );
-  return { canCapture: true, native, presets, decoders: ["h264_annexb", "vp8"] };
+  return { canCapture: true, native, presets, decoders: ["h264_annexb", "vp8"], cameraPreset: null };
 }
 
 const Q1080: ShareQuality = { resolution: "p1080", frameRate: 30 };

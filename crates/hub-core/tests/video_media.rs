@@ -69,7 +69,20 @@ fn info() -> StreamInfo {
         height: 1_080,
         fps: 30,
         audio: false,
+        ext: StreamInfoExtensions::default(),
     }
+}
+
+/// A DM call's camera: the source in the stream info's extension region.
+fn camera_info() -> StreamInfo {
+    let mut info = StreamInfo {
+        width: 640,
+        height: 360,
+        fps: 15,
+        ..info()
+    };
+    info.set_source(StreamSource::CAMERA);
+    info
 }
 
 fn report() -> StreamReport {
@@ -93,6 +106,7 @@ fn controls() -> Vec<StreamControl> {
         }),
         StreamControl::Stop,
         StreamControl::Info(info()),
+        StreamControl::Info(camera_info()),
         StreamControl::Refused(StreamRefusal::UNSUPPORTED_CODEC),
         StreamControl::Ended {
             generation: GENERATION,
@@ -537,4 +551,143 @@ fn an_audio_datagram_never_carries_a_screen_share_codec() {
             Err(EncryptedMediaDatagramError::InvalidCodec)
         );
     }
+}
+
+/// The stream info as v1's first builds wrote it: no extension region.
+#[derive(serde::Serialize)]
+struct RegionlessInfo {
+    tag: u8,
+    generation: u64,
+    codec: AudioCodecProfile,
+    width: u16,
+    height: u16,
+    fps: u8,
+    audio: bool,
+}
+
+/// A build that knows the region but none of its fields.
+#[derive(Debug, serde::Deserialize)]
+struct OlderReaderInfo {
+    tag: u8,
+    generation: u64,
+    codec: AudioCodecProfile,
+    width: u16,
+    height: u16,
+    fps: u8,
+    audio: bool,
+    ext: hub_core::codec::OpaqueExtensions,
+}
+
+#[test]
+fn a_stream_info_without_its_region_decodes_as_a_screen() {
+    let regionless = postcard::to_allocvec(&RegionlessInfo {
+        tag: 3,
+        generation: GENERATION,
+        codec: AudioCodecProfile::H264_ANNEXB,
+        width: 1_920,
+        height: 1_080,
+        fps: 30,
+        audio: false,
+    })
+    .unwrap();
+    // A screen's info encodes exactly as before the region existed.
+    assert_eq!(
+        encode_canonical_body(&StreamControl::Info(info())).unwrap(),
+        regionless
+    );
+    let StreamControl::Info(decoded) = decode_canonical_body::<StreamControl>(&regionless).unwrap()
+    else {
+        panic!("not an info");
+    };
+    assert_eq!(decoded, info());
+    assert_eq!(decoded.source(), StreamSource::SCREEN);
+}
+
+#[test]
+fn a_reader_without_the_source_field_ignores_it() {
+    let encoded = encode_canonical_body(&StreamControl::Info(camera_info())).unwrap();
+    let older: OlderReaderInfo = postcard::from_bytes(&encoded).unwrap();
+    assert_eq!(
+        (
+            older.tag,
+            older.generation,
+            older.codec,
+            older.width,
+            older.height,
+            older.fps,
+            older.audio
+        ),
+        (
+            3,
+            GENERATION,
+            AudioCodecProfile::H264_ANNEXB,
+            640,
+            360,
+            15,
+            false
+        )
+    );
+    let unknown: Vec<_> = older.ext.unknown.iter().collect();
+    assert_eq!(unknown, vec![(2, &[StreamSource::CAMERA.code()][..])]);
+    assert_eq!(
+        older.ext.unknown.critical(),
+        None,
+        "the source is ignorable"
+    );
+    // And this build reads the camera back.
+    let StreamControl::Info(decoded) = decode_canonical_body::<StreamControl>(&encoded).unwrap()
+    else {
+        panic!("not an info");
+    };
+    assert_eq!(decoded.source(), StreamSource::CAMERA);
+}
+
+#[test]
+fn a_later_ignorable_info_field_round_trips_and_an_unknown_source_is_a_screen() {
+    // Field 2 holding a source code this build does not know, then field 4.
+    let mut encoded = encode_canonical_body(&StreamControl::Info(info())).unwrap();
+    encoded.extend_from_slice(&[6, 2, 1, 9, 4, 1, 7]);
+    let control = decode_canonical_body::<StreamControl>(&encoded).unwrap();
+    let StreamControl::Info(decoded) = &control else {
+        panic!("not an info");
+    };
+    assert_eq!(decoded.source(), StreamSource::SCREEN);
+    assert_eq!(encode_canonical_body(&control).unwrap(), encoded);
+    // A critical (odd) field this build does not know is refused as unknown.
+    let mut critical = encode_canonical_body(&StreamControl::Info(info())).unwrap();
+    critical.extend_from_slice(&[3, 5, 1, 0]);
+    assert!(decode_canonical_body::<StreamControl>(&critical).is_err());
+}
+
+#[test]
+fn the_camera_info_rides_the_dm_and_voice_link_carriers() {
+    let message = MediaControlMessage::Stream(StreamControl::Info(camera_info()));
+    let encoded = encode_canonical_body(&message).unwrap();
+    assert_eq!(
+        decode_canonical_body::<MediaControlMessage>(&encoded).unwrap(),
+        message
+    );
+    let regionless = MediaControlMessage::Stream(StreamControl::Info(info()));
+    let decoded =
+        decode_canonical_body::<MediaControlMessage>(&encode_canonical_body(&regionless).unwrap())
+            .unwrap();
+    assert_eq!(decoded, regionless);
+    let frame = hub_core::voice_link::VoiceLinkFrame {
+        version: WireVersion::new(),
+        kind: hub_core::voice_link::VoiceLinkFrameKind::Stream(StreamControl::Info(camera_info())),
+    };
+    let encoded = encode_canonical_body(&frame).unwrap();
+    assert_eq!(
+        decode_canonical_body::<hub_core::voice_link::VoiceLinkFrame>(&encoded).unwrap(),
+        frame
+    );
+    let screen = hub_core::voice_link::VoiceLinkFrame {
+        version: WireVersion::new(),
+        kind: hub_core::voice_link::VoiceLinkFrameKind::Stream(StreamControl::Info(info())),
+    };
+    let encoded = encode_canonical_body(&screen).unwrap();
+    assert_eq!(
+        decode_canonical_body::<hub_core::voice_link::VoiceLinkFrame>(&encoded).unwrap(),
+        screen
+    );
 }

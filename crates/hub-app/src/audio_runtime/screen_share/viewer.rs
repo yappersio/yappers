@@ -145,7 +145,7 @@ impl Viewer {
     }
 
     fn generation(&self) -> Option<u64> {
-        self.info.map(|info| info.generation)
+        self.info.as_ref().map(|info| info.generation)
     }
 
     pub(super) fn upload_generation_for_child(&self, peer: StreamPeer) -> Option<u64> {
@@ -370,7 +370,7 @@ impl ShareHub {
         {
             return;
         }
-        let Some(info) = viewer.info else {
+        let Some(info) = viewer.info.as_ref() else {
             return;
         };
         let sound = origin.codec.is_stream_audio();
@@ -627,7 +627,7 @@ impl ShareHub {
             let _ = self.stop_watch(WatchEnd::UnsupportedCodec);
             return;
         }
-        viewer.info = Some(info);
+        viewer.info = Some(info.clone());
         viewer.emit(ViewerEvent::Info(info));
     }
 

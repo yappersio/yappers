@@ -62,6 +62,7 @@ const IDLE: ShareControllerState = {
   preview: null,
   sound: false,
   soundAvailable: false,
+  facing: null,
 };
 
 /** Everything one native share holds while it runs. */
@@ -167,7 +168,8 @@ export function createNativeShareController(
     if (attempt !== null || session !== null) return { ok: false, reason: "busy" };
     const { surface, quality, capabilities } = request;
     const preset = presetOf(capabilities, quality.resolution, quality.frameRate);
-    if (!capabilities.native || preset === undefined || preset.encoder === null) {
+    // The camera is never native.
+    if (surface === "camera" || !capabilities.native || preset === undefined || preset.encoder === null) {
       return { ok: false, reason: "unsupported" };
     }
     const current = { cancelRequested: false };
@@ -348,7 +350,8 @@ export function createRoutedShareController(
       return () => void listeners.delete(listener);
     },
     async start(request) {
-      const chosen = request.capabilities.native ? native : webview;
+      // The camera is the webview's everywhere it is offered.
+      const chosen = request.capabilities.native && request.surface !== "camera" ? native : webview;
       if (chosen !== active) {
         if (active.getState().phase !== "idle") return { ok: false, reason: "busy" };
         active = chosen;

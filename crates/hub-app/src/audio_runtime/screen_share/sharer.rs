@@ -13,8 +13,8 @@ use hub_core::{
     ids::AccountId,
     video_media::{
         ChildAction, ReparentReason, StreamCapacity, StreamChild, StreamControl, StreamInfo,
-        StreamParent, StreamPeer, StreamProgress, StreamRefusal, StreamReparent, StreamReport,
-        StreamWatch, VideoDecoders,
+        StreamInfoExtensions, StreamParent, StreamPeer, StreamProgress, StreamRefusal,
+        StreamReparent, StreamReport, StreamWatch, VideoDecoders,
     },
 };
 use hub_crypto::{EntropySource, OsEntropy};
@@ -78,14 +78,17 @@ pub(super) struct Sharer {
 impl Sharer {
     pub(super) fn info(&self) -> StreamInfo {
         let stream = self.settings.stream;
-        StreamInfo {
+        let mut info = StreamInfo {
             generation: self.generation,
             codec: stream.codec,
             width: stream.width,
             height: stream.height,
             fps: stream.fps,
             audio: stream.audio,
-        }
+            ext: StreamInfoExtensions::default(),
+        };
+        info.set_source(stream.source);
+        info
     }
 
     fn emit(&self, event: SharerEvent) {
@@ -181,7 +184,7 @@ impl ShareHub {
         let info = sharer.info();
         self.sharer = Some(sharer);
         for link in self.links.values() {
-            link.send(StreamControl::Info(info));
+            link.send(StreamControl::Info(info.clone()));
         }
         (self.scope.on_live)(true);
         Ok(generation)
@@ -220,7 +223,7 @@ impl ShareHub {
             self.apply_bitrate();
         }
         for link in self.links.values() {
-            link.send(StreamControl::Info(info));
+            link.send(StreamControl::Info(info.clone()));
         }
         for viewer in unsupported {
             self.send_to(

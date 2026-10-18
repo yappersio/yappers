@@ -37,7 +37,7 @@ const info: StreamInfo = {
   width: 1_920,
   height: 1_080,
   fps: 30,
-  audio: false,
+  audio: false, source: "screen",
 };
 
 function viewerFrame(): ViewerFrame {

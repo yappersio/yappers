@@ -40,7 +40,7 @@ const INFO: StreamInfo = {
   width: 1_280,
   height: 720,
   fps: 30,
-  audio: false,
+  audio: false, source: "screen",
 };
 
 class FakeDecoder implements StreamDecoder {

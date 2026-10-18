@@ -19,7 +19,9 @@ import { HubButton, HubIconButton } from "../../../shared/ui/primitive/HubButton
 import { useCanonicalStore } from "../../../state/canonical/canonicalStore";
 import { PeerStream } from "../../screenShare/PeerStream";
 import { ShareScreenIconButton } from "../../screenShare/ScreenSharePanelSection";
-import { useAnnouncedSharer } from "../../screenShare/screenShareStore";
+import { useAnnouncedScreenSharer } from "../../screenShare/screenShareStore";
+import { CameraIconButton, PeerCameraView, SelfCameraView } from "../../screenShare/CameraViews";
+import { useWatchPeerCamera, useWatchingCamera } from "../../screenShare/cameraHooks";
 import { useShareScreenAvailable } from "../../screenShare/useScreenShare";
 import {
   VoiceLocalMuteFlag,
@@ -102,7 +104,7 @@ function StartingDmCallStage({ accountId, peerAccountId, cancelled }: {
   if (isMobileRuntime()) return <MobileDmCallView callId="starting" connectedAtMs={null} stage="calling" display="calling"
     self={{ accountId, name: own }} peer={{ accountId: peerAccountId, name: peerName }} mediaActive={false}
     speakers={[]} muted={muted} deafened={deafened} mediaError={null} pending={cancelled ? "hangUp" : null} starting sharer={null}
-    renderStream={() => null} onToggleMute={() => undefined} onToggleDeafen={() => undefined}
+    renderStream={() => null} renderCamera={() => null} selfCamera={null} onToggleMute={() => undefined} onToggleDeafen={() => undefined}
     onHangUp={cancel} onRetryMedia={() => undefined} />;
   return (
     <DmCallStage
@@ -143,13 +145,15 @@ function ConnectedDmCallStage({
   );
   const { muted, deafened, mediaError, mediaActive } = useDmCallStore((state) => state.state);
   const pending = useDmCallStore((state) => state.pending);
-  const sharer = useAnnouncedSharer(call.peerAccountId);
+  const sharer = useAnnouncedScreenSharer(call.peerAccountId);
+  useWatchPeerCamera(call.peerAccountId);
+  const cameraShown = useWatchingCamera();
   const speakers = useDmCallSpeakers(call.callId);
   const own = selfName !== null && selfName.trim().length > 0 ? selfName : messages.voice.you;
   if (isMobileRuntime()) return <MobileDmCallView key={call.callId} callId={call.callId} connectedAtMs={call.connectedAtMs} stage={stage} display={dmCallDisplay(stage, mediaError)}
     self={{ accountId, name: own }} peer={{ accountId: call.peerAccountId, name: peerName }} mediaActive={mediaActive}
     speakers={speakers} muted={muted} deafened={deafened} mediaError={mediaError} pending={pending} sharer={sharer}
-    renderStream={name => <StreamStage name={name} />}
+    renderStream={name => <StreamStage name={name} />} renderCamera={name => <PeerCameraView name={name} />} selfCamera={<SelfCameraView flip />}
     onToggleMute={() => void toggleDmCallFlag(dmCallStore, "mute")} onToggleDeafen={() => void toggleDmCallFlag(dmCallStore, "deafen")}
     onHangUp={() => void hangUpDmCall(dmCallStore)} onRetryMedia={() => void retryScopedVoiceMedia(scopedVoiceStore)} />;
   return (
@@ -164,7 +168,12 @@ function ConnectedDmCallStage({
       deafened={deafened}
       mediaError={mediaError}
       pending={pending}
-      stream={<PeerStream name={peerName} sharer={sharer} />}
+      stream={
+        <div className="hub-camera-call">
+          {cameraShown ? <PeerCameraView name={peerName} /> : <PeerStream name={peerName} sharer={sharer} />}
+          <SelfCameraView />
+        </div>
+      }
       onToggleMute={() => void toggleDmCallFlag(dmCallStore, "mute")}
       onToggleDeafen={() => void toggleDmCallFlag(dmCallStore, "deafen")}
       onHangUp={() => void hangUpDmCall(dmCallStore)}
@@ -390,6 +399,7 @@ export function DmCallStage({
             description={messages.screenShare.goLiveWith(peer.name)}
           />
         )}
+        <CameraIconButton disabled={stage !== "in_call" || flagsBusy} />
         <ScopedVoiceSettingsPopover part="dm-settings" />
         <HubButton
           variant="danger"

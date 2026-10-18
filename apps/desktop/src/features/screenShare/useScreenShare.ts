@@ -64,7 +64,9 @@ export function useSharing(): boolean {
  */
 export function useShareScreenAvailable(): boolean {
   const capabilities = useScreenShareCapabilities();
-  const sharing = useShareSelector((state) => state.phase === "live" || state.phase === "stopping");
+  const sharing = useShareSelector(
+    (state) => state.surface !== "camera" && (state.phase === "live" || state.phase === "stopping"),
+  );
   return capabilities?.canCapture === true || sharing;
 }
 

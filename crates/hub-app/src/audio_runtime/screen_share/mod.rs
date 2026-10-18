@@ -76,7 +76,7 @@ use std::{
 };
 
 use hub_audio::PeerVolume;
-pub use hub_core::video_media::{StreamInfo, StreamPeer, VideoDecoders};
+pub use hub_core::video_media::{StreamInfo, StreamPeer, StreamSource, VideoDecoders};
 use hub_core::{
     ids::{AccountId, AudioSessionId, RoomChannelId, RoomId},
     limits::{VIDEO_FRAME_PAYLOAD_MAX_BYTES, VIDEO_MAX_DIMENSION, VIDEO_MAX_FPS},
@@ -115,6 +115,8 @@ pub struct StreamSettings {
     /// The stream carries sound: the share sends what
     /// [`ScreenShareUseCases::push_audio`] is handed.
     pub audio: bool,
+    /// A screen, or (a DM call's) camera: what viewers show it as.
+    pub source: StreamSource,
 }
 
 impl StreamSettings {
@@ -345,7 +347,7 @@ pub struct LiveViewer {
 }
 
 /// A peer of the call that announced it is live.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AnnouncedStream {
     pub sharer: StreamPeer,
     pub info: StreamInfo,

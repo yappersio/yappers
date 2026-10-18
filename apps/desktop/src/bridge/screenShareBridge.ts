@@ -107,6 +107,10 @@ export type CaptureEndReason = (typeof CAPTURE_END_REASONS)[number];
 export const SCREEN_SHARE_CAPTURE_KINDS = ["webview", "native", "none"] as const;
 export type ScreenShareCaptureKind = (typeof SCREEN_SHARE_CAPTURE_KINDS)[number];
 
+/** What a share shows: a screen or window, or (a DM call's) camera. */
+export const STREAM_SOURCES = ["screen", "camera"] as const;
+export type StreamSource = (typeof STREAM_SOURCES)[number];
+
 export const VIEWER_NOTICES = ["reconnecting", "catching_up"] as const;
 export type ViewerNotice = (typeof VIEWER_NOTICES)[number];
 
@@ -150,6 +154,7 @@ export interface StreamInfo {
   height: number;
   fps: number;
   audio: boolean;
+  source: StreamSource;
 }
 
 export interface ShareQuality {
@@ -164,6 +169,7 @@ export interface StreamSettings {
   height: number;
   fps: number;
   audio: boolean;
+  source: StreamSource;
 }
 
 /** What going live, or changing a live share, asks for. */
@@ -213,6 +219,8 @@ export interface ScreenShareSettings {
   streamVolume: StreamVolume;
   /** Every size preset at every frame rate: sizes ascending, each at 15, 30 and 60. */
   presets: ScreenSharePreset[];
+  /** The webview may send its camera in a DM call (Windows, Android); `false` hides "Camera". */
+  camera: boolean;
 }
 
 /** One viewer of this device's share, and where the relay tree placed it. */
@@ -291,13 +299,14 @@ function parsePeer(value: unknown, context: string): StreamPeer {
 
 function parseStreamInfo(value: unknown, context: string): StreamInfo {
   const info = record(value, context);
-  exactKeys(info, ["generation", "codec", "width", "height", "fps", "audio"], context);
+  exactKeys(info, ["generation", "codec", "width", "height", "fps", "audio", "source"], context);
   assertGeneration(info.generation, `${context} generation`);
   assertClosedValue(info.codec, SCREEN_SHARE_CODECS, `${context} codec`);
   assertRange(info.width, 1, MAX_DIMENSION, `${context} width`);
   assertRange(info.height, 1, MAX_DIMENSION, `${context} height`);
   assertRange(info.fps, 1, MAX_FPS, `${context} fps`);
   assertBoolean(info.audio, `${context} audio`);
+  assertClosedValue(info.source, STREAM_SOURCES, `${context} source`);
   return {
     generation: info.generation,
     codec: info.codec,
@@ -305,6 +314,7 @@ function parseStreamInfo(value: unknown, context: string): StreamInfo {
     height: info.height,
     fps: info.fps,
     audio: info.audio,
+    source: info.source,
   };
 }
 
@@ -327,18 +337,20 @@ function parseQuality(value: unknown, context: string): ShareQuality {
 
 function parseStreamSettings(value: unknown, context: string): StreamSettings {
   const stream = record(value, context);
-  exactKeys(stream, ["codec", "width", "height", "fps", "audio"], context);
+  exactKeys(stream, ["codec", "width", "height", "fps", "audio", "source"], context);
   assertClosedValue(stream.codec, SCREEN_SHARE_CODECS, `${context} codec`);
   assertRange(stream.width, 1, MAX_DIMENSION, `${context} width`);
   assertRange(stream.height, 1, MAX_DIMENSION, `${context} height`);
   assertRange(stream.fps, 1, MAX_FPS, `${context} fps`);
   assertBoolean(stream.audio, `${context} audio`);
+  assertClosedValue(stream.source, STREAM_SOURCES, `${context} source`);
   return {
     codec: stream.codec,
     width: stream.width,
     height: stream.height,
     fps: stream.fps,
     audio: stream.audio,
+    source: stream.source,
   };
 }
 
@@ -392,6 +404,7 @@ function parseSettings(value: unknown): ScreenShareSettings {
       "streamAudio",
       "streamVolume",
       "presets",
+      "camera",
     ],
     "Screen share settings",
   );
@@ -400,6 +413,7 @@ function parseSettings(value: unknown): ScreenShareSettings {
   assertSafeCount(settings.uploadEstimateBps, "Screen share settings uploadEstimateBps");
   assertClosedValue(settings.capture, SCREEN_SHARE_CAPTURE_KINDS, "Screen share settings capture");
   assertBoolean(settings.streamAudio, "Screen share settings streamAudio");
+  assertBoolean(settings.camera, "Screen share settings camera");
   return {
     helpRelay: settings.helpRelay,
     privacyMode: settings.privacyMode,
@@ -408,6 +422,7 @@ function parseSettings(value: unknown): ScreenShareSettings {
     streamAudio: settings.streamAudio,
     streamVolume: parseStreamVolume(settings.streamVolume),
     presets: array(settings.presets, "Screen share settings presets").map(parsePreset),
+    camera: settings.camera,
   };
 }
 

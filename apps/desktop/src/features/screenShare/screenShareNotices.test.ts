@@ -30,6 +30,7 @@ const SHARE_IDLE: ShareControllerState = {
   preview: null,
   sound: false,
   soundAvailable: false,
+  facing: null,
 };
 
 const WATCH_IDLE: WatchState = {

@@ -831,7 +831,7 @@ impl ShareHub {
                 if !self.stream_allowed(from) {
                     return;
                 }
-                self.announced.insert(from, info);
+                self.announced.insert(from, info.clone());
                 self.viewer_info(from, info);
             }
             StreamControl::Ended { generation } => {
@@ -935,7 +935,7 @@ impl ShareHub {
             .iter()
             .map(|(sharer, info)| AnnouncedStream {
                 sharer: *sharer,
-                info: *info,
+                info: info.clone(),
             })
             .collect();
         self.publisher.publish(
