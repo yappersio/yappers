@@ -159,6 +159,23 @@ async fn run_runtime(
     let mut refreshes = JoinSet::<RefreshCompletion>::new();
     let mut active_accounts = BTreeSet::new();
     let mut interval_pending = false;
+    // Every turn starts the due refreshes with the same state.
+    macro_rules! spawn_pending {
+        () => {
+            spawn_pending_if_idle(
+                &mut refreshes,
+                &mut active_accounts,
+                &app,
+                &endpoint,
+                &local_device,
+                &routes,
+                &account_revisions,
+                &backoffs,
+                &mut cursor,
+                &mut interval_pending,
+            )
+        };
+    }
     spawn_refresh(
         &mut refreshes,
         &mut active_accounts,
@@ -202,18 +219,7 @@ async fn run_runtime(
                     let _ = reply.send(result);
                     if start_now {
                         interval_pending = true;
-                        spawn_pending_if_idle(
-                            &mut refreshes,
-                            &mut active_accounts,
-                            &app,
-                            &endpoint,
-                            &local_device,
-                            &routes,
-                            &account_revisions,
-                            &backoffs,
-                            &mut cursor,
-                            &mut interval_pending,
-                        );
+                        spawn_pending!();
                     }
                 }
                 Some(RuntimeCommand::Remove { key, reply }) => {
@@ -253,18 +259,7 @@ async fn run_runtime(
                 }
             }, if refreshes.is_empty() => {
                 interval_pending = true;
-                spawn_pending_if_idle(
-                    &mut refreshes,
-                    &mut active_accounts,
-                    &app,
-                    &endpoint,
-                    &local_device,
-                    &routes,
-                    &account_revisions,
-                    &backoffs,
-                    &mut cursor,
-                    &mut interval_pending,
-                );
+                spawn_pending!();
             },
             completion = refreshes.join_next(), if !refreshes.is_empty() => {
                 active_accounts.clear();
@@ -278,18 +273,7 @@ async fn run_runtime(
                         completion,
                     );
                 }
-                spawn_pending_if_idle(
-                    &mut refreshes,
-                    &mut active_accounts,
-                    &app,
-                    &endpoint,
-                    &local_device,
-                    &routes,
-                    &account_revisions,
-                    &backoffs,
-                    &mut cursor,
-                    &mut interval_pending,
-                );
+                spawn_pending!();
             },
         }
     }

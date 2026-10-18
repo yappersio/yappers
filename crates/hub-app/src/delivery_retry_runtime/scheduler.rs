@@ -466,18 +466,28 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
     let mut explicit_retries = BTreeMap::<(RetryRouteKey, DeliveryId), ExplicitRetryRequest>::new();
     let mut observed_addr = endpoint.addr();
     let mut sweeps = SweepClock::new(config.interval);
+    // Every turn hands the free peer owners their flushes with the same state.
+    macro_rules! spawn_owners {
+        () => {
+            spawn_owners!(unix_now_ms_saturating())
+        };
+        ($now_ms:expr) => {
+            spawn_available_peer_owners_at(
+                &mut flushes,
+                &mut owners,
+                &app,
+                &endpoint,
+                &routes,
+                &explicit_retries,
+                &mut active_cancellations,
+                &peer_backoff,
+                $now_ms,
+                config,
+            )
+        };
+    }
     owners.queue(startup_keys, DeliveryRetryTrigger::Startup);
-    spawn_available_peer_owners(
-        &mut flushes,
-        &mut owners,
-        &app,
-        &endpoint,
-        &routes,
-        &explicit_retries,
-        &mut active_cancellations,
-        &peer_backoff,
-        config,
-    );
+    spawn_owners!();
     loop {
         tokio::select! {
             command = command_rx.recv() => match command {
@@ -550,18 +560,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                             reply,
                         });
                         owners.queue(pending_keys, DeliveryRetryTrigger::Manual);
-                        spawn_available_peer_owners_at(
-                            &mut flushes,
-                            &mut owners,
-                            &app,
-                            &endpoint,
-                            &routes,
-                            &explicit_retries,
-                            &mut active_cancellations,
-        &peer_backoff,
-                            now_ms,
-                            config,
-                        );
+                        spawn_owners!(now_ms);
                     }
                 }
                 Some(RuntimeCommand::FlushDelivery {
@@ -594,17 +593,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                                 },
                             );
                             owners.queue([key], DeliveryRetryTrigger::Manual);
-                            spawn_available_peer_owners(
-                                &mut flushes,
-                                &mut owners,
-                                &app,
-                                &endpoint,
-                                &routes,
-                                &explicit_retries,
-                                &mut active_cancellations,
-        &peer_backoff,
-                                config,
-                            );
+                            spawn_owners!();
                         }
                     }
                 }
@@ -641,17 +630,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                         owners.queue([key], DeliveryRetryTrigger::NewWork);
                     }
                 }
-                spawn_available_peer_owners(
-                    &mut flushes,
-                    &mut owners,
-                    &app,
-                    &endpoint,
-                    &routes,
-                    &explicit_retries,
-                    &mut active_cancellations,
-                    &peer_backoff,
-                    config,
-                );
+                spawn_owners!();
             },
             changed = wait_for_endpoint_addr_change(&endpoint, observed_addr.clone()) => {
                 let Some(changed) = changed else { return; };
@@ -673,17 +652,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                     }
                     Err(error) => tracing::warn!(?error, "delivery retry: pending recovery selection failed"),
                 }
-                spawn_available_peer_owners(
-                    &mut flushes,
-                    &mut owners,
-                    &app,
-                    &endpoint,
-                    &routes,
-                    &explicit_retries,
-                    &mut active_cancellations,
-        &peer_backoff,
-                    config,
-                );
+                spawn_owners!();
             },
             () = tokio::time::sleep_until(sweeps.at) => {
                 let selected = match selector.due(&app, unix_now_ms_saturating()) {
@@ -702,17 +671,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                     );
                 } else {
                     owners.queue(selected, DeliveryRetryTrigger::Interval);
-                    spawn_available_peer_owners(
-                        &mut flushes,
-                        &mut owners,
-                        &app,
-                        &endpoint,
-                        &routes,
-                        &explicit_retries,
-                        &mut active_cancellations,
-        &peer_backoff,
-                        config,
-                    );
+                    spawn_owners!();
                 }
             },
             Some(completed) = flushes.join_next(), if !flushes.is_empty() => {
@@ -764,46 +723,10 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                         }
                     }
                 }
-                spawn_available_peer_owners(
-                    &mut flushes,
-                    &mut owners,
-                    &app,
-                    &endpoint,
-                    &routes,
-                    &explicit_retries,
-                    &mut active_cancellations,
-        &peer_backoff,
-                    config,
-                );
+                spawn_owners!();
             },
         }
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn spawn_available_peer_owners(
-    flushes: &mut tokio::task::JoinSet<PeerFlushCompletion>,
-    owners: &mut PeerOwnerQueue,
-    app: &Arc<HubApp>,
-    endpoint: &IrohEndpoint,
-    routes: &BTreeMap<RetryRouteKey, DeliveryRetryRoute>,
-    explicit_retries: &BTreeMap<(RetryRouteKey, DeliveryId), ExplicitRetryRequest>,
-    active_cancellations: &mut BTreeMap<RetryRouteKey, oneshot::Sender<()>>,
-    peer_backoff: &PeerDirectBackoffs,
-    config: DeliveryRetryRuntimeConfig,
-) {
-    spawn_available_peer_owners_at(
-        flushes,
-        owners,
-        app,
-        endpoint,
-        routes,
-        explicit_retries,
-        active_cancellations,
-        peer_backoff,
-        unix_now_ms_saturating(),
-        config,
-    );
 }
 
 #[allow(clippy::too_many_arguments)]

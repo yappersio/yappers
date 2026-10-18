@@ -395,21 +395,27 @@ async fn run_runtime(
         BTreeMap::<RouteKey, Vec<oneshot::Sender<Result<(), AccountSyncRuntimeError>>>>::new();
     let mut pending = PendingRoutes::default();
     let mut active_routes = BTreeSet::new();
+    // Every turn starts the routes that may run with the same state.
+    macro_rules! spawn_routes {
+        ($trigger:expr) => {
+            spawn_available_routes(
+                &mut syncs,
+                &mut task_owners,
+                &mut cancellations,
+                &app,
+                &endpoint,
+                identity,
+                &local_device,
+                &routes,
+                &mut pending,
+                &mut active_routes,
+                config.attempt_timeout,
+                $trigger,
+            )
+        };
+    }
     pending.queue(routes.keys().copied());
-    spawn_available_routes(
-        &mut syncs,
-        &mut task_owners,
-        &mut cancellations,
-        &app,
-        &endpoint,
-        identity,
-        &local_device,
-        &routes,
-        &mut pending,
-        &mut active_routes,
-        config.attempt_timeout,
-        AccountSyncTrigger::Startup,
-    );
+    spawn_routes!(AccountSyncTrigger::Startup);
 
     loop {
         let retry_deadline = pending.retry_deadline();
@@ -437,20 +443,7 @@ async fn run_runtime(
                             upsert_waiters.entry(key).or_default().push(reply);
                             continue;
                         }
-                        spawn_available_routes(
-                            &mut syncs,
-                            &mut task_owners,
-                            &mut cancellations,
-                            &app,
-                            &endpoint,
-                            identity,
-                            &local_device,
-                            &routes,
-                            &mut pending,
-                            &mut active_routes,
-                            config.attempt_timeout,
-                            AccountSyncTrigger::RouteUpsert,
-                        );
+                        spawn_routes!(AccountSyncTrigger::RouteUpsert);
                         let _ = reply.send(Ok(()));
                     }
                 }
@@ -492,20 +485,7 @@ async fn run_runtime(
                     for key in routes.keys().copied() {
                         pending.wake(key, now, AccountSyncTrigger::AccountMutation);
                     }
-                    spawn_available_routes(
-                        &mut syncs,
-                        &mut task_owners,
-                        &mut cancellations,
-                        &app,
-                        &endpoint,
-                        identity,
-                        &local_device,
-                        &routes,
-                        &mut pending,
-                        &mut active_routes,
-                        config.attempt_timeout,
-                        AccountSyncTrigger::AccountMutation,
-                    );
+                    spawn_routes!(AccountSyncTrigger::AccountMutation);
                 }
                 Ok(_) => {}
                 Err(broadcast::error::RecvError::Lagged(_)) => {
@@ -513,20 +493,7 @@ async fn run_runtime(
                     for key in routes.keys().copied() {
                         pending.wake(key, now, AccountSyncTrigger::AccountMutation);
                     }
-                    spawn_available_routes(
-                        &mut syncs,
-                        &mut task_owners,
-                        &mut cancellations,
-                        &app,
-                        &endpoint,
-                        identity,
-                        &local_device,
-                        &routes,
-                        &mut pending,
-                        &mut active_routes,
-                        config.attempt_timeout,
-                        AccountSyncTrigger::AccountMutation,
-                    );
+                    spawn_routes!(AccountSyncTrigger::AccountMutation);
                 }
                 Err(broadcast::error::RecvError::Closed) => {
                     abort_all_and_join(&mut syncs).await;
@@ -546,38 +513,12 @@ async fn run_runtime(
                     for key in routes.keys().copied() {
                         pending.wake(key, now, AccountSyncTrigger::SiblingAhead);
                     }
-                    spawn_available_routes(
-                        &mut syncs,
-                        &mut task_owners,
-                        &mut cancellations,
-                        &app,
-                        &endpoint,
-                        identity,
-                        &local_device,
-                        &routes,
-                        &mut pending,
-                        &mut active_routes,
-                        config.attempt_timeout,
-                        AccountSyncTrigger::SiblingAhead,
-                    );
+                    spawn_routes!(AccountSyncTrigger::SiblingAhead);
                 }
                 Err(_) => sibling_wakes_open = false,
             },
             _ = wait_retry_deadline(retry_deadline) => {
-                spawn_available_routes(
-                    &mut syncs,
-                    &mut task_owners,
-                    &mut cancellations,
-                    &app,
-                    &endpoint,
-                    identity,
-                    &local_device,
-                    &routes,
-                    &mut pending,
-                    &mut active_routes,
-                    config.attempt_timeout,
-                    AccountSyncTrigger::RecoveryCoalesced,
-                );
+                spawn_routes!(AccountSyncTrigger::RecoveryCoalesced);
             },
             completion = syncs.join_next_with_id(), if !syncs.is_empty() => {
                 match completion {
@@ -712,20 +653,7 @@ async fn run_runtime(
                     }
                     None => {}
                 }
-                spawn_available_routes(
-                    &mut syncs,
-                    &mut task_owners,
-                    &mut cancellations,
-                    &app,
-                    &endpoint,
-                    identity,
-                    &local_device,
-                    &routes,
-                    &mut pending,
-                    &mut active_routes,
-                    config.attempt_timeout,
-                    AccountSyncTrigger::RecoveryCoalesced,
-                );
+                spawn_routes!(AccountSyncTrigger::RecoveryCoalesced);
             },
         }
     }
