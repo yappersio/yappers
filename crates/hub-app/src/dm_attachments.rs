@@ -427,7 +427,7 @@ pub fn direct_message_attachment(
 /// fetch the account runs.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn fetch_direct_message_attachment(
-    app: &HubApp,
+    app: &Arc<HubApp>,
     endpoint: &IrohEndpoint,
     blobs: &FilesystemBlobStore,
     guards: &ScopedAttachmentFetchGuards,
@@ -479,7 +479,7 @@ pub(crate) async fn fetch_direct_message_attachment(
     }
     let local_endpoint = IrohEndpointId::from_bytes(*endpoint.id().as_bytes());
     require_fetch_local_device(app, device, local_account, local_endpoint)?;
-    let (verified, served_by) = fetch_from_sources(
+    let fetched = fetch_from_sources(
         app,
         endpoint,
         blobs,
@@ -489,7 +489,40 @@ pub(crate) async fn fetch_direct_message_attachment(
         direction,
         &attachment,
     )
-    .await?;
+    .await;
+    // Test round #14: a provider this device does not know yet (the peer's new device) gets one
+    // refresh of the peer's manifest, then one more try.
+    let (verified, served_by) = match fetched {
+        Err(
+            error @ (DirectMessageAttachmentFetchError::ProviderUnknown
+            | DirectMessageAttachmentFetchError::ProviderDeviceGone),
+        ) if direction == LocalMessageDirection::Incoming => {
+            if !refresh_peer_manifest(
+                app,
+                endpoint,
+                guards,
+                device,
+                local_account,
+                peer_account_id,
+            )
+            .await
+            {
+                return Err(error);
+            }
+            fetch_from_sources(
+                app,
+                endpoint,
+                blobs,
+                device,
+                local_account,
+                peer_account_id,
+                direction,
+                &attachment,
+            )
+            .await?
+        }
+        fetched => fetched?,
+    };
     let captured = CapturedFetch {
         delivery_id,
         content_id,
@@ -584,6 +617,45 @@ pub(crate) async fn fetch_direct_message_attachment(
         peer_account_id,
         provider_endpoint_id: served_by.map(|served| served.endpoint),
     })
+}
+
+/// One refresh of `peer`'s manifest for a fetch whose provider is unknown here. Fetches that wait
+/// for it skip their own when the peer's card changed meanwhile. True when the card changed.
+async fn refresh_peer_manifest(
+    app: &Arc<HubApp>,
+    endpoint: &IrohEndpoint,
+    guards: &ScopedAttachmentFetchGuards,
+    device: &DeviceKeyBundle,
+    local_account: AccountId,
+    peer: AccountId,
+) -> bool {
+    let card_manifest = || {
+        app.store()
+            .hub_cards()
+            .current(peer)
+            .ok()
+            .flatten()
+            .map(|card| card.manifest_id())
+    };
+    let before = card_manifest();
+    let _turn = guards.peer_refresh.lock().await;
+    if card_manifest() == before {
+        let refreshed = app
+            .manifest_refresh()
+            .refresh_accepted_contact_any_device(
+                endpoint,
+                local_account,
+                device,
+                peer,
+                None,
+                &mut hub_crypto::OsEntropy,
+            )
+            .await;
+        if let Err(error) = refreshed {
+            tracing::info!(?error, "DM file: the sender's manifest refresh failed");
+        }
+    }
+    card_manifest() != before
 }
 
 /// A device a fetch may take a file from (see this module's doc, "Every
@@ -1344,7 +1416,10 @@ fn peer_address(
     let current = guard
         .current_manifest()
         .ok_or(DirectMessageAttachmentFetchError::ProviderUnknown)?;
-    if peer.manifest_id() != current.manifest_id || current.id_body.account_id != peer_account_id {
+    // Test round #14: a packet from the peer's new device moves its governance ahead of the
+    // stored card until the refresh lands. The device list is the governance one; the card
+    // only lends that device's signed routes, and the file is checked by its hash anyway.
+    if current.id_body.account_id != peer_account_id {
         return Err(DirectMessageAttachmentFetchError::ProviderUnknown);
     }
     let device = current
