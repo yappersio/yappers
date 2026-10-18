@@ -190,17 +190,14 @@ impl Store {
     ) -> Result<Option<RoomScopedReadMarkerPosition>, RoomScopedReadMarkerError> {
         validate_position(candidate)?;
         let key = encode_key(local_account_id, room_id, channel_id);
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
+        let write = self.begin_durable_write()?;
         if let Some(expected) = evidence_revision
             && !read_hint_evidence_matches_in_write(&write, local_account_id, expected)?
         {
             write.abort().map_err(StoreError::from)?;
             return Ok(None);
         }
-        let selected = {
+        let (selected, changed) = {
             let mut table = write
                 .open_table(schema::ROOM_SCOPED_READ_MARKERS)
                 .map_err(StoreError::from)?;
@@ -219,9 +216,12 @@ impl Store {
                     .insert(key.as_slice(), encode_value(selected).as_slice())
                     .map_err(StoreError::from)?;
             }
-            selected
+            (selected, current != Some(selected))
         };
-        write.commit().map_err(StoreError::from)?;
+        // An unchanged position commits nothing: dropping the write aborts it, with no fsync.
+        if changed {
+            self.commit_durable(write)?;
+        }
         Ok(Some(selected))
     }
 }

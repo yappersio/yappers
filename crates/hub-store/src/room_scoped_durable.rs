@@ -312,13 +312,10 @@ fn commit_durable_document(
     scope_id: RoomScopeId,
     row: StoredDurableDocument,
 ) -> Result<(), RoomScopedDurableStoreError> {
-    let mut write = store.database().begin_write().map_err(StoreError::from)?;
-    write
-        .set_durability(redb::Durability::Immediate)
-        .map_err(StoreError::from)?;
+    let write = store.begin_durable_write()?;
     match commit_document_row_in_transaction(&write, scope_id, &row) {
         Ok(()) => {
-            write.commit().map_err(StoreError::from)?;
+            store.commit_durable(write)?;
             Ok(())
         }
         Err(error) => {
@@ -610,13 +607,10 @@ impl Store {
     ) -> Result<(), RoomScopedDurableStoreError> {
         let (scope_id, operation_id, encoded) =
             verify_and_stage_operation_row(operation, authority)?;
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
+        let write = self.begin_durable_write()?;
         match commit_operation_row_in_transaction(&write, scope_id, operation_id, &encoded) {
             Ok(()) => {
-                write.commit().map_err(StoreError::from)?;
+                self.commit_durable(write)?;
                 Ok(())
             }
             Err(error) => {
@@ -1031,10 +1025,7 @@ impl Store {
             .copied()
             .collect();
 
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
+        let write = self.begin_durable_write()?;
         let mut removed: u64 = 0;
         {
             let mut table = write
@@ -1085,7 +1076,7 @@ impl Store {
                 }
             }
         }
-        write.commit().map_err(StoreError::from)?;
+        self.commit_durable(write)?;
         Ok(removed)
     }
 }

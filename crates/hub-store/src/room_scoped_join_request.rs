@@ -62,6 +62,10 @@ pub const MAX_ROOM_SCOPED_JOIN_REQUESTS_PER_ROOM: usize = 256;
 /// defensive-quota convention [`crate::room_scoped_read_marker::MAX_ROOM_SCOPED_READ_MARKERS`]
 /// already follows for this device's other per-room scoped tables.
 pub const MAX_ROOM_SCOPED_JOIN_REQUESTS: usize = 4_096;
+/// A pending request older than this makes room for a new one in a full book.
+const JOIN_REQUEST_TTL_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+/// A pending request signed further ahead than this is treated as stale.
+const JOIN_REQUEST_FUTURE_SKEW_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// One pending join request (ADR 0055 plan slice S25b1). `room_id` is the
 /// caller's own query key, not repeated here, mirroring
@@ -281,10 +285,7 @@ impl Store {
         value: RowValue<'_>,
         replace: impl FnOnce(&[u8]) -> bool,
     ) -> Result<Option<RoomScopedJoinRequestPut>, RoomScopedJoinRequestError> {
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
+        let write = self.begin_durable_write()?;
         let outcome = {
             let mut table = write
                 .open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)
@@ -300,6 +301,12 @@ impl Store {
             // picks (LOW-6) -- and the last order a denial took.
             let mut first_denial: Option<(u64, Vec<u8>)> = None;
             let mut last_order: u64 = 0;
+            // A full book also makes room by a pending request: first one that expired, is
+            // dated in the future or does not decode, else the oldest one (code review
+            // store-room-scoped #11), so stale requests never lock a room's book for good.
+            let now_ms = hub_core::time::unix_now_ms_saturating();
+            let mut stale: Option<Vec<u8>> = None;
+            let mut oldest_pending: Option<(u64, Vec<u8>)> = None;
             if !existing || matches!(value, RowValue::Denial(_)) {
                 let (start, end) = room_prefix_range(room_id);
                 for entry in table
@@ -308,15 +315,33 @@ impl Store {
                 {
                     let (stored_key, stored) = entry.map_err(StoreError::from)?;
                     per_room += 1;
-                    if let Ok(account) = account_id_from_key(stored_key.value())
-                        && let Ok(StoredRow::Denied(_, order)) = decode_row(account, stored.value())
-                    {
-                        last_order = last_order.max(order);
-                        if first_denial
-                            .as_ref()
-                            .is_none_or(|(first, _)| order < *first)
-                        {
-                            first_denial = Some((order, stored_key.value().to_vec()));
+                    let row = account_id_from_key(stored_key.value())
+                        .and_then(|account| decode_row(account, stored.value()));
+                    match row {
+                        Ok(StoredRow::Denied(_, order)) => {
+                            last_order = last_order.max(order);
+                            if first_denial
+                                .as_ref()
+                                .is_none_or(|(first, _)| order < *first)
+                            {
+                                first_denial = Some((order, stored_key.value().to_vec()));
+                            }
+                        }
+                        Ok(StoredRow::Request(request)) => {
+                            let at = request.requested_at_ms;
+                            if at.saturating_add(JOIN_REQUEST_TTL_MS) < now_ms
+                                || at > now_ms.saturating_add(JOIN_REQUEST_FUTURE_SKEW_MS)
+                            {
+                                stale.get_or_insert_with(|| stored_key.value().to_vec());
+                            } else if oldest_pending
+                                .as_ref()
+                                .is_none_or(|(oldest, _)| at < *oldest)
+                            {
+                                oldest_pending = Some((at, stored_key.value().to_vec()));
+                            }
+                        }
+                        Err(_) => {
+                            stale.get_or_insert_with(|| stored_key.value().to_vec());
                         }
                     }
                 }
@@ -326,14 +351,17 @@ impl Store {
                 let room_full = per_room >= MAX_ROOM_SCOPED_JOIN_REQUESTS_PER_ROOM as u64;
                 let store_full = total >= MAX_ROOM_SCOPED_JOIN_REQUESTS as u64;
                 if room_full || store_full {
-                    let Some((_, first)) = first_denial else {
+                    let Some(evicted) = stale
+                        .or(first_denial.map(|(_, key)| key))
+                        .or(oldest_pending.map(|(_, key)| key))
+                    else {
                         return Err(if room_full {
                             RoomScopedJoinRequestError::RoomQuotaExceeded { room_id }
                         } else {
                             RoomScopedJoinRequestError::QuotaExceeded
                         });
                     };
-                    table.remove(first.as_slice()).map_err(StoreError::from)?;
+                    table.remove(evicted.as_slice()).map_err(StoreError::from)?;
                 }
             }
             let denial_row;
@@ -356,7 +384,7 @@ impl Store {
                 RoomScopedJoinRequestPut::Inserted
             }
         };
-        write.commit().map_err(StoreError::from)?;
+        self.commit_durable(write)?;
         Ok(Some(outcome))
     }
 
@@ -378,8 +406,11 @@ impl Store {
             .map_err(StoreError::from)?
         {
             let (key, value) = entry.map_err(StoreError::from)?;
-            let requester_account_id = account_id_from_key(key.value())?;
-            if let StoredRow::Request(request) = decode_row(requester_account_id, value.value())? {
+            // A row that does not decode is left out of the listing (and goes first when the
+            // book is full): it never hides the room's other requests.
+            if let Ok(StoredRow::Request(request)) = account_id_from_key(key.value())
+                .and_then(|requester| decode_row(requester, value.value()))
+            {
                 requests.push(request);
             }
         }
@@ -419,10 +450,7 @@ impl Store {
         requester_account_id: AccountId,
     ) -> Result<bool, RoomScopedJoinRequestError> {
         let key = encode_key(room_id, requester_account_id);
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
+        let write = self.begin_durable_write()?;
         let removed = {
             let mut table = write
                 .open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)
@@ -437,7 +465,7 @@ impl Store {
                     )
                 })
         };
-        write.commit().map_err(StoreError::from)?;
+        self.commit_durable(write)?;
         Ok(removed)
     }
 }
@@ -781,17 +809,20 @@ mod tests {
         );
     }
 
+    /// A full room makes room for a new request by its oldest pending one, never by a
+    /// refresh, so stale or flooded books never lock a room for good (store-room-scoped #11).
     #[test]
-    fn per_room_quota_is_enforced_and_does_not_block_a_refresh() {
+    fn per_room_quota_evicts_the_oldest_pending_request_and_does_not_block_a_refresh() {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(Some(directory.path())).unwrap();
         let room_id = RoomId::from_bytes([4; 32]);
+        let base = hub_core::time::unix_now_ms_saturating() - 60 * 60 * 1000;
 
         for index in 0..MAX_ROOM_SCOPED_JOIN_REQUESTS_PER_ROOM {
             store
                 .put_signed_room_scoped_join_request(
                     room_id,
-                    &signed(room_id, nth_account(index), 1_000, "Ada"),
+                    &signed(room_id, nth_account(index), base + index as u64, "Ada"),
                 )
                 .unwrap();
         }
@@ -801,19 +832,64 @@ mod tests {
             store
                 .put_signed_room_scoped_join_request(
                     room_id,
-                    &signed(room_id, nth_account(0), 2_000, "Ada"),
+                    &signed(room_id, nth_account(0), base + 10_000, "Ada"),
                 )
                 .unwrap(),
             RoomScopedJoinRequestPut::Refreshed
         );
 
-        // A genuinely new row past the bound is refused.
-        let overflow = signed(room_id, AccountId::from_bytes([0xAA; 32]), 1_000, "Ada");
-        assert!(matches!(
-            store.put_signed_room_scoped_join_request(room_id, &overflow),
-            Err(RoomScopedJoinRequestError::RoomQuotaExceeded { room_id: refused_room_id })
-                if refused_room_id == room_id
-        ));
+        // A new row past the bound takes the place of the oldest pending one.
+        let overflow = signed(room_id, AccountId::from_bytes([0xAA; 32]), base, "Ada");
+        assert_eq!(
+            store
+                .put_signed_room_scoped_join_request(room_id, &overflow)
+                .unwrap(),
+            RoomScopedJoinRequestPut::Inserted
+        );
+        let requests = store.room_scoped_join_requests(room_id).unwrap();
+        assert_eq!(requests.len(), MAX_ROOM_SCOPED_JOIN_REQUESTS_PER_ROOM);
+        assert!(
+            requests
+                .iter()
+                .all(|request| request.requester_account_id != nth_account(1))
+        );
+        assert!(
+            requests
+                .iter()
+                .any(|request| request.requester_account_id == nth_account(0))
+        );
+    }
+
+    /// An expired request goes before any fresher one.
+    #[test]
+    fn a_full_room_evicts_an_expired_request_first() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let room_id = RoomId::from_bytes([5; 32]);
+        let now = hub_core::time::unix_now_ms_saturating();
+        let expired_at = now - JOIN_REQUEST_TTL_MS - 1;
+        for index in 0..MAX_ROOM_SCOPED_JOIN_REQUESTS_PER_ROOM {
+            let at = if index == 7 { expired_at } else { now - 1_000 };
+            store
+                .put_signed_room_scoped_join_request(
+                    room_id,
+                    &signed(room_id, nth_account(index), at, "Ada"),
+                )
+                .unwrap();
+        }
+        store
+            .put_signed_room_scoped_join_request(
+                room_id,
+                &signed(room_id, AccountId::from_bytes([0xAB; 32]), now - 500, "Ada"),
+            )
+            .unwrap();
+        let requests = store.room_scoped_join_requests(room_id).unwrap();
+        assert!(
+            requests
+                .iter()
+                .all(|request| request.requester_account_id != nth_account(7))
+        );
+        assert_eq!(requests.len(), MAX_ROOM_SCOPED_JOIN_REQUESTS_PER_ROOM);
     }
 
     /// Only a signed request row and a denial row read: a row of another

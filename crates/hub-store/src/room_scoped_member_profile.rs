@@ -27,7 +27,8 @@
 //! [`EVICTION_BATCH`] oldest by issue time first -- one scan per batch, so
 //! about one row read per card stored -- and the member's devices send them
 //! again when asked. A row that does not decode is skipped by every read and
-//! replaced by the next card of its member; nothing scans the tables at open.
+//! replaced by the next card of its member. The deferred checks after open read the cards in
+//! full only when a full pass is due (`store_health`).
 
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
@@ -97,52 +98,79 @@ impl Store {
         &self,
         card: &RoomMemberProfileCard,
     ) -> Result<RoomScopedMemberProfilePut, RoomScopedMemberProfileError> {
-        let unsigned = &card.unsigned;
-        let key = encode_key(unsigned.room_id, unsigned.account_id);
-        let value = encode_value(card)?;
-        let name = encode_name(&RoomScopedMemberName::of(unsigned));
+        self.put_room_scoped_member_profiles(&[card])?
+            .pop()
+            .expect("one outcome per card")
+    }
+
+    /// [`Self::put_room_scoped_member_profile`] for every card of a received batch, in one
+    /// write transaction, so a greeting burst in a large Space costs one commit. Each card has
+    /// its own outcome: a malformed card is refused alone.
+    pub fn put_room_scoped_member_profiles(
+        &self,
+        cards: &[&RoomMemberProfileCard],
+    ) -> Result<
+        Vec<Result<RoomScopedMemberProfilePut, RoomScopedMemberProfileError>>,
+        RoomScopedMemberProfileError,
+    > {
         let mut write = self.database().begin_write().map_err(StoreError::from)?;
         write
             .set_durability(redb::Durability::None)
             .map_err(StoreError::from)?;
-        let put = {
+        let mut outcomes = Vec::with_capacity(cards.len());
+        {
             let mut table = write
                 .open_table(schema::ROOM_SCOPED_MEMBER_PROFILES)
                 .map_err(StoreError::from)?;
-            // A row that does not decode is replaced like a missing one.
-            let held = table
-                .get(key.as_slice())
-                .map_err(StoreError::from)?
-                .map(|row| decode_row(key.as_slice(), row.value()).ok());
-            match held {
-                Some(Some(held)) if !supersedes(unsigned, &held.unsigned) => {
-                    RoomScopedMemberProfilePut::Unchanged
-                }
-                held => {
-                    let mut names = write
-                        .open_table(schema::ROOM_SCOPED_MEMBER_NAMES)
-                        .map_err(StoreError::from)?;
-                    if held.is_none()
-                        && table.len().map_err(StoreError::from)?
-                            >= ROOM_SCOPED_MEMBER_PROFILE_CACHE_ROWS as u64
-                    {
-                        evict_oldest(&mut table, &mut names)?;
+            let mut names = write
+                .open_table(schema::ROOM_SCOPED_MEMBER_NAMES)
+                .map_err(StoreError::from)?;
+            for card in cards {
+                let unsigned = &card.unsigned;
+                let key = encode_key(unsigned.room_id, unsigned.account_id);
+                let value = match encode_value(card) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        outcomes.push(Err(error));
+                        continue;
                     }
-                    table
-                        .insert(key.as_slice(), value.as_slice())
-                        .map_err(StoreError::from)?;
-                    names
-                        .insert(key.as_slice(), name.as_slice())
-                        .map_err(StoreError::from)?;
-                    RoomScopedMemberProfilePut::Stored
-                }
+                };
+                let name = encode_name(&RoomScopedMemberName::of(unsigned));
+                // A row that does not decode is replaced like a missing one.
+                let held = table
+                    .get(key.as_slice())
+                    .map_err(StoreError::from)?
+                    .map(|row| decode_row(key.as_slice(), row.value()).ok());
+                let put = match held {
+                    Some(Some(held)) if !supersedes(unsigned, &held.unsigned) => {
+                        RoomScopedMemberProfilePut::Unchanged
+                    }
+                    held => {
+                        if held.is_none()
+                            && table.len().map_err(StoreError::from)?
+                                >= ROOM_SCOPED_MEMBER_PROFILE_CACHE_ROWS as u64
+                        {
+                            evict_oldest(&mut table, &mut names)?;
+                        }
+                        table
+                            .insert(key.as_slice(), value.as_slice())
+                            .map_err(StoreError::from)?;
+                        names
+                            .insert(key.as_slice(), name.as_slice())
+                            .map_err(StoreError::from)?;
+                        RoomScopedMemberProfilePut::Stored
+                    }
+                };
+                outcomes.push(Ok(put));
             }
-        };
-        match put {
-            RoomScopedMemberProfilePut::Stored => write.commit().map_err(StoreError::from)?,
-            RoomScopedMemberProfilePut::Unchanged => write.abort().map_err(StoreError::from)?,
         }
-        Ok(put)
+        if outcomes
+            .iter()
+            .any(|outcome| matches!(outcome, Ok(RoomScopedMemberProfilePut::Stored)))
+        {
+            write.commit().map_err(StoreError::from)?;
+        }
+        Ok(outcomes)
     }
 
     /// What every stored card of `room_id` names, in ascending account

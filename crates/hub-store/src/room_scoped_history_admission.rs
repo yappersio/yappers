@@ -77,10 +77,7 @@ impl Store {
                 work_limit,
             });
         }
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
+        let write = self.begin_durable_write()?;
         let revision = write
             .open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)
             .map_err(StoreError::from)?

@@ -561,6 +561,27 @@ pub(crate) fn commit_deferred_write(
     Ok(())
 }
 
+impl Store {
+    /// A write transaction on disk before its commit returns, with every commit before it
+    /// (two-phase, quick repair).
+    pub(crate) fn begin_durable_write(&self) -> Result<redb::WriteTransaction, StoreError> {
+        let mut write = self.database().begin_write()?;
+        write.set_durability(redb::Durability::Immediate)?;
+        write.set_two_phase_commit(true);
+        write.set_quick_repair(true);
+        Ok(write)
+    }
+
+    /// Commits a [`Self::begin_durable_write`] write and records that it put every relayed
+    /// commit made before it on disk, so the relayed flusher does not fsync again.
+    pub(crate) fn commit_durable(&self, write: redb::WriteTransaction) -> Result<(), StoreError> {
+        let covered = self.relayed_durability.committed();
+        write.commit()?;
+        self.relayed_durability.note_durable(covered);
+        Ok(())
+    }
+}
+
 /// Commits `write`, configured immediately durable, and records that it put
 /// every relayed commit made before it on disk (ADR 0055 plan slice PB-B).
 pub(crate) fn commit_durable_write(
@@ -1697,12 +1718,12 @@ impl Store {
             .map_err(StoreError::from)?
         {
             let (_key, value) = entry.map_err(StoreError::from)?;
-            let scope: RoomScopeIdBody =
-                decode_canonical_body(value.value()).map_err(|_| corrupt())?;
-            if scope.room_id != room_id {
-                return Err(corrupt().into());
+            // A row that does not decode, or names another room, is left out of the page.
+            if let Ok(scope) = decode_canonical_body::<RoomScopeIdBody>(value.value())
+                && scope.room_id == room_id
+            {
+                scopes.push(scope);
             }
-            scopes.push(scope);
         }
         Ok(scopes)
     }
@@ -1762,12 +1783,12 @@ impl Store {
             if scopes.len() >= limit.min(512) {
                 break;
             }
-            let scope: RoomScopeIdBody =
-                decode_canonical_body(value.value()).map_err(|_| corrupt())?;
-            if scope.room_id != room_id {
-                return Err(corrupt().into());
+            // A row that does not decode, or names another room, is left out of the page.
+            if let Ok(scope) = decode_canonical_body::<RoomScopeIdBody>(value.value())
+                && scope.room_id == room_id
+            {
+                scopes.push(scope);
             }
-            scopes.push(scope);
         }
         Ok(scopes)
     }

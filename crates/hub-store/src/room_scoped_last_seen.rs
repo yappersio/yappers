@@ -159,6 +159,7 @@ impl Store {
                     .insert(key.as_slice(), value.as_slice())
                     .map_err(StoreError::from)?;
                 changed = true;
+                self.note_last_seen_expiry(entry.last_seen_ms);
             }
         }
         if changed {
@@ -201,10 +202,7 @@ impl Store {
         account_id: AccountId,
     ) -> Result<bool, RoomScopedLastSeenError> {
         let key = encode_key(room_id, account_id);
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
+        let write = self.begin_durable_write()?;
         let existed = write
             .open_table(schema::ROOM_SCOPED_LAST_SEEN)
             .map_err(StoreError::from)?
@@ -212,7 +210,7 @@ impl Store {
             .map_err(StoreError::from)?
             .is_some();
         if existed {
-            write.commit().map_err(StoreError::from)?;
+            self.commit_durable(write)?;
         } else {
             write.abort().map_err(StoreError::from)?;
         }
@@ -228,10 +226,7 @@ impl Store {
     ) -> Result<usize, RoomScopedLastSeenError> {
         let start = encode_key(room_id, AccountId::from_bytes([0; 32]));
         let end = encode_key(room_id, AccountId::from_bytes([u8::MAX; 32]));
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
+        let write = self.begin_durable_write()?;
         let cleared = {
             let mut table = write
                 .open_table(schema::ROOM_SCOPED_LAST_SEEN)
@@ -252,7 +247,7 @@ impl Store {
         if cleared == 0 {
             write.abort().map_err(StoreError::from)?;
         } else {
-            write.commit().map_err(StoreError::from)?;
+            self.commit_durable(write)?;
         }
         Ok(cleared)
     }
@@ -260,25 +255,31 @@ impl Store {
     /// Waits for the disk to hold every put before this call (see the module
     /// doc): one immediately durable commit, which carries the earlier ones.
     pub fn sync_room_scoped_last_seen(&self) -> Result<(), RoomScopedLastSeenError> {
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
+        let write = self.begin_durable_write()?;
         write
             .open_table(schema::ROOM_SCOPED_LAST_SEEN)
             .map_err(StoreError::from)?;
-        write.commit().map_err(StoreError::from)?;
+        self.commit_durable(write)?;
         Ok(())
     }
 
     /// Deletes every row whose last seen lies more than
     /// [`LAST_SEEN_RETENTION_MS`] before `now_ms`, in one write transaction
     /// committed without waiting for the disk (a lost prune runs again), and
-    /// returns how many it deleted.
+    /// returns how many it deleted. Before the earliest row this process knows of can expire,
+    /// it returns at once without reading the table: the Space book loads call it often.
     pub fn prune_room_scoped_last_seen(
         &self,
         now_ms: u64,
     ) -> Result<usize, RoomScopedLastSeenError> {
+        if now_ms
+            < self
+                .room_scoped_last_seen_expiry
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Ok(0);
+        }
+        let mut next_expiry = u64::MAX;
         let mut write = self.database().begin_write().map_err(StoreError::from)?;
         write
             .set_durability(redb::Durability::None)
@@ -291,11 +292,12 @@ impl Store {
             for row in table.iter().map_err(StoreError::from)? {
                 let (key, value) = row.map_err(StoreError::from)?;
                 // A row that does not decode goes too.
-                let kept = decode_row(key.value(), value.value()).is_ok_and(|row| {
+                let kept = decode_row(key.value(), value.value()).ok().filter(|row| {
                     now_ms.saturating_sub(row.last_seen_ms) <= LAST_SEEN_RETENTION_MS
                 });
-                if !kept {
-                    expired.push(key.value().to_vec());
+                match kept {
+                    Some(row) => next_expiry = next_expiry.min(expiry_of(row.last_seen_ms)),
+                    None => expired.push(key.value().to_vec()),
                 }
             }
             for key in &expired {
@@ -303,13 +305,32 @@ impl Store {
             }
             expired.len()
         };
+        // Set while this write still holds the writer: a put (which lowers the mark) runs before
+        // the scan or after this store, never between.
+        self.room_scoped_last_seen_expiry
+            .store(next_expiry, std::sync::atomic::Ordering::Release);
         if pruned == 0 {
             write.abort().map_err(StoreError::from)?;
-        } else {
-            write.commit().map_err(StoreError::from)?;
+        } else if let Err(error) = write.commit() {
+            // Nothing was deleted: the next call scans again.
+            self.room_scoped_last_seen_expiry
+                .store(0, std::sync::atomic::Ordering::Release);
+            return Err(StoreError::from(error).into());
         }
         Ok(pruned)
     }
+
+    fn note_last_seen_expiry(&self, last_seen_ms: u64) {
+        self.room_scoped_last_seen_expiry
+            .fetch_min(expiry_of(last_seen_ms), std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+/// The first time a row last seen at `last_seen_ms` is pruned.
+fn expiry_of(last_seen_ms: u64) -> u64 {
+    last_seen_ms
+        .saturating_add(LAST_SEEN_RETENTION_MS)
+        .saturating_add(1)
 }
 
 fn validate_entry(entry: &RoomScopedLastSeen) -> Result<(), RoomScopedLastSeenError> {
@@ -711,5 +732,28 @@ mod tests {
         assert!(store.room_scoped_last_seen(room(1)).unwrap().is_empty());
         assert_eq!(store.room_scoped_last_seen(room(2)).unwrap(), vec![recent]);
         assert_eq!(LAST_SEEN_RETENTION_MS, 30 * 24 * 60 * 60 * 1_000);
+    }
+
+    /// A prune before the earliest known row can expire reads nothing (the Space book loads call
+    /// it often); once that time comes it scans again.
+    #[test]
+    fn a_prune_before_the_earliest_expiry_reads_nothing() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        store
+            .put_room_scoped_last_seen(&[entry(1, 3, CREATED_AT_MS)])
+            .unwrap();
+        assert_eq!(store.prune_room_scoped_last_seen(CREATED_AT_MS).unwrap(), 0);
+        // A row no put announced (it does not decode, so any scan drops it).
+        let write = store.database().begin_write().unwrap();
+        write
+            .open_table(schema::ROOM_SCOPED_LAST_SEEN)
+            .unwrap()
+            .insert([9_u8; 3].as_slice(), [9_u8; 3].as_slice())
+            .unwrap();
+        write.commit().unwrap();
+        let expiry = CREATED_AT_MS + LAST_SEEN_RETENTION_MS + 1;
+        assert_eq!(store.prune_room_scoped_last_seen(expiry - 1).unwrap(), 0);
+        assert_eq!(store.prune_room_scoped_last_seen(expiry).unwrap(), 2);
     }
 }
