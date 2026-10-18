@@ -1349,7 +1349,13 @@ async fn run_link_issuer_join(
     }
 
     let use_cases = app.scoped_rooms();
-    let recorded = use_cases.record_signed_join_request(room_id, &request, &join_link, now_ms);
+    let recorded = use_cases.record_signed_join_request(
+        room_id,
+        &request,
+        &join_link,
+        now_ms,
+        ext.pending_since_ms,
+    );
     let ticket = match recorded {
         Ok(ScopedJoinRequestRecorded::Stored) => {
             reply_join_link(send, RoomScopedJoinLinkResult::RequestStored).await?;
@@ -1585,8 +1591,20 @@ pub(super) async fn establish_and_redeem_join_link(
 
     let (mut send, mut recv) = sync::establish_sync_stream(&link, &session).await?;
 
+    let asked_again = ask.pending_since_ms.is_some();
     let outcome = run_link_requester_join(&mut send, &mut recv, ask, proof, request).await?;
     match outcome {
+        // #35: a request its owner cancelled while this ask was on its way
+        // is not joined through.
+        LinkRequesterOutcome::InviteIssued(_)
+            if asked_again && !super::outgoing_join::waiting(&app, room_id) =>
+        {
+            tracing::info!(
+                room = ?room_id,
+                "scoped join: an approval of a cancelled join request is dropped"
+            );
+            return Ok(ScopedJoinLinkRequesterOutcome::Pending);
+        }
         LinkRequesterOutcome::InviteIssued(operation) => {
             let ticket = verify_issued_invite(&app, &mut send, room_id, operation).await?;
             run_invitee_join(&app, &mut send, &mut recv, &ticket, &device, now_ms).await?;
@@ -1628,6 +1646,9 @@ pub(super) struct ScopedLinkAsk {
     pub(super) display_name: Option<String>,
     pub(super) note: Option<String>,
     pub(super) work: Option<RoomJoinLinkWork>,
+    /// #35: when this device first asked, when it asks again about that
+    /// request (`super::outgoing_join`).
+    pub(super) pending_since_ms: Option<u64>,
 }
 
 /// TH-36: this device's request to join `room_id` through the link
@@ -1756,6 +1777,7 @@ async fn run_link_requester_join(
                     proof: Some(proof),
                     work: ask.work,
                     request: Some(Box::new(request)),
+                    pending_since_ms: ask.pending_since_ms,
                     ..JoinLinkRequestExt::default()
                 },
             },

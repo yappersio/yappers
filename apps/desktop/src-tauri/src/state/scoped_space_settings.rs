@@ -201,6 +201,38 @@ pub struct ScopedPendingJoinRequestsResponse {
     requests: Vec<ScopedJoinRequestSummaryDto>,
 }
 
+/// #36: how many join requests wait in each Space whose requests the local
+/// account decides; Spaces with none are left out.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedJoinRequestCountsResponse {
+    counts: Vec<ScopedJoinRequestCountDto>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedJoinRequestCountDto {
+    space_id: String,
+    count: u32,
+}
+
+/// #35: the join requests this device sent and waits on (`waiting`) or the
+/// Space refused (`declined`, shown until dismissed).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedPendingJoinsResponse {
+    joins: Vec<ScopedPendingJoinDto>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedPendingJoinDto {
+    space_id: String,
+    space_name: Option<String>,
+    requested_at_ms: u64,
+    status: &'static str,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ScopedJoinRequestSummaryDto {
@@ -1386,6 +1418,71 @@ impl DesktopState {
                 }
             }
         })
+    }
+
+    /// #36: the waiting join requests per Space (see
+    /// [`ScopedJoinRequestCountsResponse`]).
+    pub async fn scoped_join_request_counts(
+        &self,
+    ) -> Result<ScopedJoinRequestCountsResponse, DesktopStateError> {
+        let now = now_ms()?;
+        let _operation = self.operations.lock().await;
+        self.ready_account()?;
+        let counts = self
+            .app
+            .scoped_rooms()
+            .pending_join_request_counts(now)
+            .map_err(map_scoped_join_request_error)?;
+        Ok(ScopedJoinRequestCountsResponse {
+            counts: counts
+                .into_iter()
+                .map(|(room_id, count)| ScopedJoinRequestCountDto {
+                    space_id: encode_id(room_id.as_bytes()),
+                    count: u32::try_from(count).unwrap_or(u32::MAX),
+                })
+                .collect(),
+        })
+    }
+
+    /// #35: the join requests this device waits on (see
+    /// [`ScopedPendingJoinsResponse`]).
+    pub async fn scoped_pending_joins(
+        &self,
+    ) -> Result<ScopedPendingJoinsResponse, DesktopStateError> {
+        let now = now_ms()?;
+        let _operation = self.operations.lock().await;
+        self.ready_account()?;
+        let joins = self
+            .app
+            .scoped_rooms()
+            .pending_joins(now)
+            .map_err(map_scoped_room_error)?;
+        Ok(ScopedPendingJoinsResponse {
+            joins: joins
+                .into_iter()
+                .map(|join| ScopedPendingJoinDto {
+                    space_id: encode_id(join.room_id.as_bytes()),
+                    space_name: join.space_name,
+                    requested_at_ms: join.requested_at_ms,
+                    status: if join.declined { "declined" } else { "waiting" },
+                })
+                .collect(),
+        })
+    }
+
+    /// #35: stops waiting on the join request for `space_id`, or dismisses
+    /// its refusal; whether there was one.
+    pub async fn scoped_cancel_pending_join(
+        &self,
+        space_id: String,
+    ) -> Result<bool, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let _operation = self.operations.lock().await;
+        self.ready_account()?;
+        self.app
+            .scoped_rooms()
+            .cancel_pending_join(room_id)
+            .map_err(map_scoped_room_error)
     }
 
     /// ADR 0055 plan slice S7b1b.

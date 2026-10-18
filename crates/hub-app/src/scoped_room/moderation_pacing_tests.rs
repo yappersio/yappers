@@ -25,12 +25,14 @@ use hub_crypto::{DeviceKeyBundle, VaultPassword};
 use hub_room::{NEWCOMER_PROBATION_MS, ScopedRejectReason};
 use hub_store::{LocalIdentity, RoomScopedIndexTable};
 
-use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
+use crate::{HubApp, InitialVaultProtector, StateInvalidationScope, UnlockedLocalDevice};
 
 use super::{
     ScopedImportReport, ScopedMessageContent, ScopedMessagePageRequest, ScopedNewcomerRestriction,
-    ScopedPurgeWindow, ScopedRoomError, ScopedSendPace, ScopedSendWait, authoring, governance,
-    index, member_profiles::on_newcomer_probation, pacing, purge,
+    ScopedPurgeWindow, ScopedRoleLook, ScopedRoomError, ScopedSendPace, ScopedSendWait, authoring,
+    governance, index,
+    member_profiles::{newcomer_until, on_newcomer_probation},
+    pacing, purge,
 };
 
 /// One locally created account plus its data directory, closed over its own
@@ -344,6 +346,46 @@ fn purged_content_never_returns_and_content_anchored_past_the_purge_stays() {
     assert_eq!(member.texts(room_id, channel_id), texts(&["d"]));
     import_scope(&member, &owner, room_id, member_lane);
     assert_eq!(owner.texts(room_id, channel_id), texts(&["d"]));
+}
+
+/// #47: a purge another device signed wakes every channel where it lands,
+/// so a channel open there drops the purged messages without navigation.
+#[test]
+fn a_received_purge_invalidates_every_channel() {
+    let owner = TestAccount::create("g47-purge-owner");
+    let member = TestAccount::create("g47-purge-member");
+    let reader = TestAccount::create("g47-purge-reader");
+    let (room_id, channel_id) = room_with_members(&owner, &[&member, &reader], 1_000);
+    member.send(room_id, channel_id, "a", 10_000);
+    let member_lane = lane_of(&member, room_id, channel_id, member.account_id());
+    import_scope(&member, &reader, room_id, member_lane);
+    assert_eq!(reader.texts(room_id, channel_id), texts(&["a"]));
+    owner
+        .app
+        .scoped_rooms()
+        .purge_member_messages(
+            owner.device(),
+            room_id,
+            member.account_id(),
+            ScopedPurgeWindow::All,
+            20_000,
+        )
+        .expect("owner purges the member");
+
+    let mut invalidations = reader.app.subscribe_state_invalidations();
+    import_scope(&owner, &reader, room_id, authoring::space_scope(room_id));
+    let mut woken = Vec::new();
+    while let Ok(published) = invalidations.try_recv() {
+        woken.extend(published.scopes.as_ref().iter().copied());
+    }
+    assert!(
+        woken.contains(&StateInvalidationScope::SpaceChannel {
+            room_id,
+            channel_id
+        }),
+        "the purge wakes the channel: {woken:?}"
+    );
+    assert!(reader.texts(room_id, channel_id).is_empty());
 }
 
 /// P-MODERATION-SCALE section 2: a purge needs `delete_others_messages`,
@@ -944,4 +986,99 @@ fn newcomer_probation_holds_for_a_day_after_the_join() {
             settled
         ]
     );
+}
+
+/// #56: an explicitly assigned role that gives `attach_files` vouches for a
+/// newcomer from its assignment on: messages anchored before it stay a
+/// newcomer's, those after it do not, and a later removal neither strips
+/// them nor lifts probation from what comes next. The Everyone mask gives
+/// `attach_files` here too and vouches for nobody.
+#[test]
+fn an_attach_files_role_vouches_for_a_newcomer_from_its_assignment_on() {
+    let owner = TestAccount::create("g56-role-owner");
+    let member = TestAccount::create("g56-role-member");
+    let (room_id, channel_id) = room_with_members(&owner, &[&member], 1_000);
+    let rooms = owner.app.scoped_rooms();
+    rooms
+        .set_new_member_wait(owner.device(), room_id, 10, 1_100)
+        .expect("set the new-member wait");
+    sync_governance(&owner, &member, room_id, channel_id);
+    let state = governance::state(&member.app, room_id).expect("read the Space's governance");
+    assert!(
+        hub_room::GovernanceView::default_mask(&*state)
+            .contains(hub_core::room_permissions::RoomPermissions::ATTACH_FILES)
+    );
+    let membership = state.membership(member.account_id()).expect("a member");
+    let joined_at_ms = state.joined_at(membership).expect("the member joined");
+    let at = joined_at_ms + 600_000;
+    let next_day = joined_at_ms + NEWCOMER_PROBATION_MS;
+    assert_eq!(
+        newcomer_until(&state, member.account_id(), at),
+        Some(next_day)
+    );
+    member.send(room_id, channel_id, "before", at);
+
+    let role = rooms
+        .define_role(
+            owner.device(),
+            room_id,
+            "Trusted",
+            hub_core::room_permissions::RoomPermissions::ATTACH_FILES,
+            ScopedRoleLook::default(),
+            at + 10,
+        )
+        .expect("define the role");
+    rooms
+        .assign_role(owner.device(), room_id, role, member.account_id(), at + 20)
+        .expect("assign the role");
+    sync_governance(&owner, &member, room_id, channel_id);
+    let state = governance::state(&member.app, room_id).expect("read the Space's governance");
+    assert_eq!(newcomer_until(&state, member.account_id(), at + 30), None);
+    member.send(room_id, channel_id, "vouched https://example.org", at + 30);
+    // The owner holds what the member wrote, so the removal's statement
+    // keeps it.
+    import_scope(
+        &member,
+        &owner,
+        room_id,
+        lane_of(&member, room_id, channel_id, member.account_id()),
+    );
+
+    rooms
+        .unassign_role(owner.device(), room_id, role, member.account_id(), at + 40)
+        .expect("unassign the role");
+    sync_governance(&owner, &member, room_id, channel_id);
+    let state = governance::state(&member.app, room_id).expect("read the Space's governance");
+    assert_eq!(
+        newcomer_until(&state, member.account_id(), at + 50),
+        Some(next_day)
+    );
+    assert!(matches!(
+        member.app.scoped_rooms().send_text(
+            member.device(),
+            room_id,
+            channel_id,
+            "again https://example.org",
+            at + 50
+        ),
+        Err(ScopedRoomError::NewcomerProbation {
+            restriction: ScopedNewcomerRestriction::Links,
+            ..
+        })
+    ));
+    member.send(room_id, channel_id, "after", at + 60);
+
+    let expected = vec![
+        ("before".to_owned(), true),
+        ("vouched https://example.org".to_owned(), false),
+        ("after".to_owned(), true),
+    ];
+    assert_eq!(texts_and_newcomers(&member, room_id, channel_id), expected);
+    import_scope(
+        &member,
+        &owner,
+        room_id,
+        lane_of(&member, room_id, channel_id, member.account_id()),
+    );
+    assert_eq!(texts_and_newcomers(&owner, room_id, channel_id), expected);
 }

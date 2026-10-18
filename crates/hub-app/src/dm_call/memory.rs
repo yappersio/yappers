@@ -93,6 +93,15 @@ impl MemoryNetwork {
         }
     }
 
+    /// Puts `device_id` back on the network.
+    pub(crate) fn go_online(&self, device_id: DeviceId) {
+        for device in self.devices().iter_mut() {
+            if device.device_id == device_id {
+                device.online = true;
+            }
+        }
+    }
+
     /// Makes `device_id` refuse the call protocol, as a build without it
     /// does in the handshake (D7).
     pub(crate) fn lack_call_protocol(&self, device_id: DeviceId) {

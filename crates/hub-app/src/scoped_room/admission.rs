@@ -2847,6 +2847,8 @@ impl ScopedRoomUseCases {
                 // what its device wrote in every channel, as a denial does.
                 Ok(DecodedRoomScopedControlAction::DeviceRevoked(_)) => every_channel = true,
                 Ok(DecodedRoomScopedControlAction::ObservedUnban(_)) => every_channel = true,
+                // #47: a member's purge hides what it wrote in every channel.
+                Ok(DecodedRoomScopedControlAction::MemberPurged(_)) => every_channel = true,
                 // ADR 0055 plan slice S37c: the Space's genesis, or the local
                 // account's own acceptance, arriving here puts the Space on
                 // the local account's list, and its session runtime records

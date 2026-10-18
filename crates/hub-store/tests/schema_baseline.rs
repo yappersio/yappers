@@ -65,7 +65,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 222] = [
+const EXPECTED_TABLES: [&str; 223] = [
     "message_archive_pending_cleanup",
     "physical_blob_owner_locators",
     "mirror_room_progress",
@@ -288,6 +288,7 @@ const EXPECTED_TABLES: [&str; 222] = [
     "dm_sibling_carrier_order",
     "account_view_accepted_contacts",
     "account_view_touched_pairs",
+    "room_scoped_outgoing_joins",
 ];
 
 #[test]
@@ -419,6 +420,41 @@ fn missing_or_extra_table_is_rejected_without_repair() {
             assert_markers(temp.path());
         }
     }
+}
+
+/// #35: a baseline store from before a table added since (`ADDED_TABLES`) opens at its version
+/// and gains the table, empty.
+#[test]
+fn a_baseline_store_without_an_added_table_opens_and_gains_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let database = store_at_version(temp.path(), CURRENT_SCHEMA_VERSION);
+    let write = database.begin_write().unwrap();
+    assert!(
+        write
+            .delete_table(TableDefinition::<&[u8], &[u8]>::new(
+                "room_scoped_outgoing_joins"
+            ))
+            .unwrap()
+    );
+    write.commit().unwrap();
+    drop(database);
+
+    let store = Store::open(Some(temp.path())).unwrap();
+    assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    assert!(store.outgoing_joins().unwrap().is_empty());
+    let path = store.database_path();
+    drop(store);
+    let database = redb::Database::open(path).unwrap();
+    let read = database.begin_read().unwrap();
+    let names = read
+        .list_tables()
+        .unwrap()
+        .map(|table| table.name().to_owned())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(
+        names,
+        EXPECTED_TABLES.into_iter().map(str::to_owned).collect()
+    );
 }
 
 #[test]

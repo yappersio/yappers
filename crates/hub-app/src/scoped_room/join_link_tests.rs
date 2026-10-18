@@ -1725,3 +1725,131 @@ async fn group_member_approved_link_redeems_with_approval_on_and_off() {
         target_runtime.shutdown().await.unwrap();
     }
 }
+
+/// #35 and #36: a stored request waits as a pending Space across a restart
+/// of the requester's runtime and joins by itself once approved; a denied
+/// one turns declined, however often it is asked about again; a cancelled
+/// one is never joined through, even once approved. The approver's count of
+/// waiting requests follows each.
+#[tokio::test(start_paused = true)]
+async fn a_pending_request_joins_by_itself_once_approved() {
+    let base = test_now_ms();
+    let owner = TestAccount::create("g35-owner").await;
+    let joiner = TestAccount::create("g35-joiner").await;
+    let refused_one = TestAccount::create("g35-refused").await;
+    let cancelling = TestAccount::create("g35-cancelling").await;
+    let (room_id, _channel_id, link) = owner_creates_space_with_history_and_join_link(
+        &owner,
+        RoomScopedJoinPolicy::APPROVAL,
+        base,
+    );
+    let network = MemoryNetwork::new();
+    let owner_runtime = spawn_runtime(&owner, &network);
+    let waiting_rows = |account: &TestAccount| {
+        account
+            .app
+            .scoped_rooms()
+            .pending_joins(test_now_ms())
+            .expect("read the pending joins")
+    };
+    let counts = || {
+        owner
+            .app
+            .scoped_rooms()
+            .pending_join_request_counts(test_now_ms())
+            .expect("count the waiting requests")
+    };
+
+    // The joiner asks, and its runtime stops before anyone decides.
+    let joiner_runtime = spawn_runtime(&joiner, &network);
+    let asked = joiner_runtime
+        .redeem_join_link(link.clone(), Some("Ada".to_owned()), None)
+        .await
+        .expect("the request is sent");
+    assert_eq!(asked, ScopedJoinLinkRedemption::RequestPending(room_id));
+    let _ = joiner_runtime.shutdown().await;
+    let rows = waiting_rows(&joiner);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].room_id, room_id);
+    assert!(!rows[0].declined);
+    wait_for(|| has_pending(&owner, room_id)).await;
+    assert_eq!(counts(), vec![(room_id, 1)]);
+
+    owner
+        .app
+        .scoped_rooms()
+        .approve_join_request(&owner.device, room_id, joiner.account_id(), base + 1_000)
+        .expect("the owner approves");
+    assert!(counts().is_empty());
+    // A new start asks again by itself and joins.
+    let joiner_runtime = spawn_runtime(&joiner, &network);
+    wait_for(|| {
+        governance::state(&joiner.app, room_id)
+            .is_ok_and(|state| state.is_member(joiner.account_id()))
+    })
+    .await;
+    wait_for(|| waiting_rows(&joiner).is_empty()).await;
+
+    // A denied request turns declined and stays so.
+    let refused_runtime = spawn_runtime(&refused_one, &network);
+    refused_runtime
+        .redeem_join_link(link.clone(), None, None)
+        .await
+        .expect("the request is sent");
+    wait_for(|| has_pending(&owner, room_id)).await;
+    owner
+        .app
+        .scoped_rooms()
+        .deny_join_request(room_id, refused_one.account_id())
+        .expect("the owner denies");
+    wait_for(|| {
+        waiting_rows(&refused_one)
+            .first()
+            .is_some_and(|row| row.declined)
+    })
+    .await;
+    assert!(!has_pending(&owner, room_id), "asking again stores nothing");
+    assert!(
+        refused_one
+            .app
+            .scoped_rooms()
+            .cancel_pending_join(room_id)
+            .expect("dismiss the refusal")
+    );
+    assert!(waiting_rows(&refused_one).is_empty());
+
+    // A cancelled request is not joined through once approved.
+    let cancelling_runtime = spawn_runtime(&cancelling, &network);
+    cancelling_runtime
+        .redeem_join_link(link, None, None)
+        .await
+        .expect("the request is sent");
+    wait_for(|| has_pending(&owner, room_id)).await;
+    assert!(
+        cancelling
+            .app
+            .scoped_rooms()
+            .cancel_pending_join(room_id)
+            .expect("cancel")
+    );
+    owner
+        .app
+        .scoped_rooms()
+        .approve_join_request(
+            &owner.device,
+            room_id,
+            cancelling.account_id(),
+            base + 2_000,
+        )
+        .expect("the owner approves late");
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert!(
+        governance::state(&cancelling.app, room_id)
+            .map_or(true, |state| !state.is_member(cancelling.account_id()))
+    );
+
+    let _ = cancelling_runtime.shutdown().await;
+    let _ = refused_runtime.shutdown().await;
+    let _ = joiner_runtime.shutdown().await;
+    let _ = owner_runtime.shutdown().await;
+}

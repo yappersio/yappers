@@ -84,6 +84,7 @@ pub struct ScopedSendPacingResponse {
     new_member_wait_minutes: u16,
     exempt: bool,
     wait: Option<ScopedSendWaitDto>,
+    newcomer_until_ms: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -110,6 +111,7 @@ fn scoped_send_pacing_response(pacing: ScopedSendPacing) -> ScopedSendPacingResp
             pace: scoped_send_pace_name(wait.pace),
             until_ms: wait.until_ms,
         }),
+        newcomer_until_ms: pacing.newcomer_until_ms,
     }
 }
 

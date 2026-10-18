@@ -4,7 +4,7 @@ import { BridgeValidationError } from "./commandErrors";
 // `src-tauri/src/state/dm_calls.rs`, and the four events that module sends.
 //
 // A call rings every device of a friend; the first device to accept wins, the others stop as
-// `answered_elsewhere`. A ring lasts 45 s; an offline friend is `unavailable` at once. This device
+// `answered_elsewhere`. A ring lasts 30 s; an offline friend is `unavailable` when it ends. This device
 // holds one call at a time, a voice channel's or a DM call's: starting or accepting a call in a
 // voice channel, or joining a voice channel in a call (`scoped_voice_join`), is refused
 // `already_in_call`, and the UI offers to leave the other call first. Starting and accepting open
@@ -42,7 +42,7 @@ export const DM_CALL_ENDED_EVENT = "dm-call-ended";
 export const DM_CALL_SPEAKING_EVENT = "dm-call-speaking";
 
 /** How long a call rings before its caller gives up, in milliseconds. */
-export const DM_CALL_RING_TIMEOUT_MS = 45_000;
+export const DM_CALL_RING_TIMEOUT_MS = 30_000;
 
 /**
  * The refusals of the DM call commands beside `invalid_account_id` (a malformed peer id) and
@@ -82,7 +82,7 @@ export const DM_CALL_OUTCOMES = [
 
 /**
  * How a call ended, as this device saw it: `completed` (media ran), `missed` (incoming, not
- * answered here), `no_answer` (outgoing, nobody answered in 45 s), `declined`, `busy`
+ * answered here), `no_answer` (outgoing, nobody answered in 30 s), `declined`, `busy`
  * (outgoing: every reachable device was in a call; incoming: this device was), `unavailable`
  * (outgoing: no device could be reached), `cancelled` (hung up before an answer),
  * `answered_elsewhere` (another device of this account took it) or `failed`.

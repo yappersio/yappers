@@ -59,7 +59,7 @@ pub use fold::{
 pub use judge::{
     AccessLevel, AccessSource, ChainAnchors, ContentNeed, GovernanceView, GrantLoss, GrantLosses,
     LaneChainId, LanePosition, LaneStanding, PermissionLayer, PermissionOverrideLayer,
-    PermissionOverrideLoss, StatementReading, lane_holds_at, lane_standing_at,
+    PermissionOverrideLoss, StatementReading, lane_holds_at, lane_role_holds_at, lane_standing_at,
 };
 pub use profile::{
     LaneChainOperations, LaneForks, LaneOverlay, LaneProfile, LaneSegment, LaneVerdict,

@@ -619,13 +619,37 @@ pub fn lane_holds_at<G: GovernanceView>(
     bits: RoomPermissions,
     source_held: impl Fn(RoomOperationId) -> bool,
 ) -> bool {
+    lane_holds(view, anchors, position, bits, source_held, true)
+}
+
+/// #56: whether the author of `position` held any bit of `bits` there
+/// through an explicitly assigned role alone -- never the Everyone mask, the
+/// ownership or an Admin appointment -- judged as [`lane_holds_at`] judges.
+pub fn lane_role_holds_at<G: GovernanceView>(
+    view: &G,
+    anchors: &ChainAnchors,
+    position: &LanePosition,
+    bits: RoomPermissions,
+    source_held: impl Fn(RoomOperationId) -> bool,
+) -> bool {
+    lane_holds(view, anchors, position, bits, source_held, false)
+}
+
+fn lane_holds<G: GovernanceView>(
+    view: &G,
+    anchors: &ChainAnchors,
+    position: &LanePosition,
+    bits: RoomPermissions,
+    source_held: impl Fn(RoomOperationId) -> bool,
+    every_source: bool,
+) -> bool {
     let chain = &position.chain;
     let reading = StatementReading::Reach;
     if !view.incarnation_effective(chain.account_id, chain.membership) {
         return false;
     }
     let any = |held: RoomPermissions| held.intersection(bits) != RoomPermissions::NONE;
-    if view.owner() == Some((chain.account_id, chain.membership)) {
+    if every_source && view.owner() == Some((chain.account_id, chain.membership)) {
         return view.owner_record().is_none_or(&source_held);
     }
     let verdict =
@@ -635,10 +659,11 @@ pub fn lane_holds_at<G: GovernanceView>(
             return false;
         }
     }
-    if any(view.everyone_permissions().bits(&verdict).reach) {
+    if every_source && any(view.everyone_permissions().bits(&verdict).reach) {
         return true;
     }
     view.incarnation_grants(chain.account_id, chain.membership)
+        .filter(|grant| every_source || grant.role_id.is_some())
         .any(|grant| source_held(grant.grant_operation_id) && any(grant.bits(&verdict).reach))
 }
 
