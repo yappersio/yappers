@@ -210,12 +210,6 @@ impl std::fmt::Debug for RestoreRendezvousGrant {
             .finish_non_exhaustive()
     }
 }
-impl RestoreRendezvousGrant {
-    /// [`CanonicalBody::validate_shape`], for callers outside the codec.
-    pub fn validate_shape_checked(&self) -> Result<(), CanonicalShapeError> {
-        CanonicalBody::validate_shape(self)
-    }
-}
 impl private::Sealed for RestoreRendezvousGrant {}
 impl CanonicalBody for RestoreRendezvousGrant {
     const BODY_NAME: &'static str = "account-restore-rendezvous-grant-v1";

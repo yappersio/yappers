@@ -143,9 +143,6 @@ pub struct VoiceFrameOrigin {
 
 impl VoiceFrameOrigin {
     pub fn validate_shape(&self) -> Result<(), VoiceBundleError> {
-        if self.version.code() != WireVersion::new().code() {
-            return Err(VoiceBundleError::VersionMismatch);
-        }
         if all_zero(self.room_id.as_bytes())
             || all_zero(self.channel_id.as_bytes())
             || all_zero(self.speaker_device_id.as_bytes())

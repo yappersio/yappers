@@ -72,8 +72,7 @@ impl CompactKeyGrantAad {
             self.target_encryption_key_id.as_bytes(),
             self.recipient_membership_operation_id.as_bytes(),
         ];
-        if self.version != WireVersion::new()
-            || selectors.iter().any(|value| **value == [0; 32])
+        if selectors.iter().any(|value| **value == [0; 32])
             || self.grantor_device_generation == 0
             || self.target_device_generation == 0
         {

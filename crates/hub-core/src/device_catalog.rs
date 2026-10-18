@@ -90,8 +90,7 @@ pub struct PeerGovernanceSummary {
 impl PeerGovernanceSummary {
     pub fn validate_shape(&self) -> Result<(), DeviceCatalogShapeError> {
         let has_target = self.target_manifest_id.is_some();
-        if self.version != WireVersion::new()
-            || (self.record_count == 0) != (self.canonical_bytes == 0)
+        if (self.record_count == 0) != (self.canonical_bytes == 0)
             || self.record_count > MAX_PEER_GOVERNANCE_RECORDS as u64
             || has_target == self.target_governance_op_ids.is_empty()
             || has_target && self.record_count == 0
@@ -575,12 +574,11 @@ pub fn derive_catalog_page_id(
 
 fn validate_entries(entries: &[CatalogEntry]) -> Result<(), DeviceCatalogShapeError> {
     for entry in entries {
-        if entry.version != WireVersion::new()
-            || entry
-                .descriptor
-                .derive_document_id()
-                .map_err(|_| DeviceCatalogShapeError::InvalidDescriptor)?
-                != entry.document_id
+        if entry
+            .descriptor
+            .derive_document_id()
+            .map_err(|_| DeviceCatalogShapeError::InvalidDescriptor)?
+            != entry.document_id
             || entry
                 .heads
                 .as_slice()

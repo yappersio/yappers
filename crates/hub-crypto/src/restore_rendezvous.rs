@@ -28,7 +28,7 @@ use chacha20poly1305::{
 use data_encoding::BASE64URL_NOPAD;
 use hkdf::Hkdf;
 use hub_core::{
-    codec::{OpaqueExtensions, decode_canonical_body, encode_canonical_body},
+    codec::{CanonicalBody, OpaqueExtensions, decode_canonical_body, encode_canonical_body},
     ids::{AccountId, DeviceId, IrohEndpointId},
     restore_locator::{
         RESTORE_LOCATOR_RECORD_NAME, RESTORE_LOCATOR_SEALED_BYTES,
@@ -247,11 +247,8 @@ pub fn verify_restore_rendezvous_grant(
 ) -> Result<(), CryptoError> {
     signed
         .grant
-        .validate_shape_checked()
+        .validate_shape()
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    if signed.root_signature.as_bytes() == &[0; 64] {
-        return Err(CryptoError::InvalidSignature);
-    }
     crate::provider::verify_strict(
         Ed25519PublicKey::from_bytes(*signed.grant.owner.as_bytes()),
         &grant_signing_bytes(&signed.grant)?,
@@ -383,7 +380,7 @@ pub fn open_rendezvous_grant(
         ext: OpaqueExtensions::default(),
     };
     grant
-        .validate_shape_checked()
+        .validate_shape()
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
     Ok(grant)
 }

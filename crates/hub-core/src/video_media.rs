@@ -687,9 +687,6 @@ pub struct VideoFrameOrigin {
 
 impl VideoFrameOrigin {
     pub fn validate_shape(&self) -> Result<(), VideoShapeError> {
-        if self.version.code() != WireVersion::new().code() {
-            return Err(VideoShapeError::VersionMismatch);
-        }
         if all_zero(self.room_id.as_bytes())
             || all_zero(self.channel_id.as_bytes())
             || all_zero(self.sharer_device_id.as_bytes())

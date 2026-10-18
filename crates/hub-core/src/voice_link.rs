@@ -200,9 +200,6 @@ pub struct VoiceLinkHello {
 
 impl VoiceLinkHello {
     pub fn validate_shape(&self) -> Result<(), VoiceLinkShapeError> {
-        if self.version.code() != WireVersion::new().code() {
-            return Err(VoiceLinkShapeError::VersionMismatch);
-        }
         if all_zero(self.room_id.as_bytes()) {
             return Err(VoiceLinkShapeError::ZeroRoomId);
         }
@@ -263,9 +260,6 @@ impl VoiceLinkTranscript {
     /// an account has at most one live voice presence in a Space (decision
     /// 45), so two of its devices never both participate.
     pub fn validate_shape(&self) -> Result<(), VoiceLinkShapeError> {
-        if self.version.code() != WireVersion::new().code() {
-            return Err(VoiceLinkShapeError::VersionMismatch);
-        }
         self.initiator.validate_shape()?;
         self.responder.validate_shape()?;
         if self.initiator.room_id != self.responder.room_id {
@@ -376,9 +370,6 @@ pub struct VoiceLinkProofUnsigned {
 
 impl VoiceLinkProofUnsigned {
     pub fn validate_shape(&self) -> Result<(), VoiceLinkShapeError> {
-        if self.version.code() != WireVersion::new().code() {
-            return Err(VoiceLinkShapeError::VersionMismatch);
-        }
         if all_zero(self.transcript_digest.as_bytes()) {
             return Err(VoiceLinkShapeError::ZeroTranscriptDigest);
         }
@@ -398,9 +389,6 @@ pub struct SignedVoiceLinkProof {
 
 impl SignedVoiceLinkProof {
     pub fn validate_shape(&self) -> Result<(), VoiceLinkShapeError> {
-        if self.version.code() != WireVersion::new().code() {
-            return Err(VoiceLinkShapeError::VersionMismatch);
-        }
         self.unsigned.validate_shape()?;
         if all_zero(self.device_signature.as_bytes()) {
             return Err(VoiceLinkShapeError::ZeroSignature);
@@ -418,9 +406,6 @@ pub struct VoiceLinkReady {
 
 impl VoiceLinkReady {
     pub fn validate_shape(&self) -> Result<(), VoiceLinkShapeError> {
-        if self.version.code() != WireVersion::new().code() {
-            return Err(VoiceLinkShapeError::VersionMismatch);
-        }
         if all_zero(self.transcript_digest.as_bytes()) {
             return Err(VoiceLinkShapeError::ZeroTranscriptDigest);
         }
@@ -870,9 +855,6 @@ pub struct VoiceLinkFrame {
 
 impl VoiceLinkFrame {
     pub fn validate_shape(&self) -> Result<(), VoiceLinkShapeError> {
-        if self.version.code() != WireVersion::new().code() {
-            return Err(VoiceLinkShapeError::VersionMismatch);
-        }
         self.kind.validate_shape()
     }
 }

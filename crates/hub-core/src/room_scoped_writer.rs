@@ -56,8 +56,7 @@ impl RoomScopedSegmentIdBody {
             2.. => !predecessors.is_empty(),
             _ => false,
         };
-        if self.version != WireVersion::new()
-            || self.branch_nonce == [0; 32]
+        if self.branch_nonce == [0; 32]
             || !sequence_shape
             || predecessors
                 .iter()
@@ -164,8 +163,7 @@ impl RoomScopedWriterOpenedAction {
             .anchor
             .as_ref()
             .is_some_and(|anchor| anchor.validate_shape().is_err());
-        if self.version != WireVersion::new()
-            || self.kind != RoomScopedWriterActionKind::OPENED
+        if self.kind != RoomScopedWriterActionKind::OPENED
             || self.next_segment.segment_sequence != 1
             || !self.next_segment.predecessor_segment_ids.is_empty()
             || anchor_invalid
@@ -201,8 +199,7 @@ impl RoomScopedWriterKeysSealedV2Action {
     /// [`CompactKeyGrantGroup::validate_shape`].
     pub fn validate_shape(&self) -> Result<(), RoomScopedWriterShapeError> {
         let groups = self.groups.as_slice();
-        if self.version != WireVersion::new()
-            || self.kind != RoomScopedWriterActionKind::KEYS_SEALED_V2
+        if self.kind != RoomScopedWriterActionKind::KEYS_SEALED_V2
             || self.epoch_id.as_bytes() == &[0; 32]
             || groups.is_empty()
             || !groups
@@ -231,8 +228,7 @@ pub struct RoomScopedWriterAnchoredAction {
 
 impl RoomScopedWriterAnchoredAction {
     pub fn validate_shape(&self) -> Result<(), RoomScopedWriterShapeError> {
-        if self.version != WireVersion::new()
-            || self.kind != RoomScopedWriterActionKind::ANCHORED
+        if self.kind != RoomScopedWriterActionKind::ANCHORED
             || self.anchor.validate_shape().is_err()
         {
             return Err(RoomScopedWriterShapeError::InvalidAnchoredAction);

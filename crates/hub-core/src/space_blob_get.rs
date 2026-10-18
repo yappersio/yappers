@@ -130,9 +130,6 @@ impl SpaceBlobGetIntentV1 {
     }
 
     pub fn validate_shape(&self) -> Result<(), SpaceBlobGetIntentShapeError> {
-        if self.version != WireVersion::new() {
-            return Err(SpaceBlobGetIntentShapeError::VersionMismatch);
-        }
         if self.format != SpaceBlobFormat::RAW {
             return Err(SpaceBlobGetIntentShapeError::UnsupportedFormat);
         }

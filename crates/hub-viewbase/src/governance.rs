@@ -33,19 +33,6 @@ pub const MAX_ANCESTRY_STEPS: usize = 10_000_000;
 const COMPLETE_GOVERNANCE_ENVELOPE_DIGEST_DOMAIN: &str =
     "hub.complete-governance-envelope-digest.v1";
 
-#[derive(Clone, Copy)]
-pub(crate) struct GovernanceLimits {
-    pub max_operations: usize,
-    pub max_ancestry_steps: usize,
-}
-
-impl GovernanceLimits {
-    const PRODUCTION: Self = Self {
-        max_operations: MAX_GOVERNANCE_OPERATIONS,
-        max_ancestry_steps: MAX_ANCESTRY_STEPS,
-    };
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AcceptedGovernanceNode {
     pub governance_op_id: GovernanceOpId,
@@ -254,18 +241,10 @@ pub fn reduce_governance(
     account_id: AccountId,
     operations: &[GovernanceEnvelope],
 ) -> Result<GovernanceReduction, GovernanceReduceError> {
-    reduce_governance_with_limits(account_id, operations, GovernanceLimits::PRODUCTION)
-}
-
-pub(crate) fn reduce_governance_with_limits(
-    account_id: AccountId,
-    operations: &[GovernanceEnvelope],
-    limits: GovernanceLimits,
-) -> Result<GovernanceReduction, GovernanceReduceError> {
-    reduce_governance_with_admission(
+    reduce_admitted(
         account_id,
-        operations,
-        limits,
+        operations.len(),
+        operations.iter(),
         GovernanceAdmission::VerifyCrypto,
     )
 }
@@ -274,16 +253,12 @@ pub(crate) fn reduce_trusted_governance(
     account_id: AccountId,
     operations: &[&GovernanceEnvelope],
 ) -> Result<GovernanceReduction, GovernanceReduceError> {
-    enforce_governance_operation_limit(
-        operations.len(),
-        GovernanceLimits::PRODUCTION.max_operations,
-    )?;
-    let (nodes, statuses) = validate_and_dedupe(
+    reduce_admitted(
         account_id,
+        operations.len(),
         operations.iter().copied(),
         GovernanceAdmission::TrustedCatalog,
-    );
-    reduce_semantic_governance(account_id, &nodes, statuses, GovernanceLimits::PRODUCTION)
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -292,23 +267,21 @@ enum GovernanceAdmission {
     TrustedCatalog,
 }
 
-fn reduce_governance_with_admission(
+fn reduce_admitted<'a>(
     account_id: AccountId,
-    operations: &[GovernanceEnvelope],
-    limits: GovernanceLimits,
+    count: usize,
+    operations: impl IntoIterator<Item = &'a GovernanceEnvelope>,
     admission: GovernanceAdmission,
 ) -> Result<GovernanceReduction, GovernanceReduceError> {
-    enforce_governance_operation_limit(operations.len(), limits.max_operations)?;
-
-    let (nodes, statuses) = validate_and_dedupe(account_id, operations.iter(), admission);
-    reduce_semantic_governance(account_id, &nodes, statuses, limits)
+    enforce_governance_operation_limit(count)?;
+    let (nodes, statuses) = validate_and_dedupe(account_id, operations, admission);
+    reduce_semantic_governance(account_id, &nodes, statuses)
 }
 
 fn reduce_semantic_governance(
     account_id: AccountId,
     nodes: &BTreeMap<GovernanceOpId, Node<'_>>,
     mut statuses: BTreeMap<GovernanceOpId, DagStatus>,
-    limits: GovernanceLimits,
 ) -> Result<GovernanceReduction, GovernanceReduceError> {
     #[cfg(test)]
     record_reduction();
@@ -317,7 +290,7 @@ fn reduce_semantic_governance(
     validate_device_activations(
         nodes,
         &mut statuses,
-        limits.max_ancestry_steps,
+        MAX_ANCESTRY_STEPS,
         &mut ancestry_steps,
     )?;
 
@@ -342,7 +315,7 @@ fn reduce_semantic_governance(
         &accepted_ids,
         nodes,
         mailbox_inbox_id,
-        limits.max_ancestry_steps,
+        MAX_ANCESTRY_STEPS,
         &mut ancestry_steps,
         None,
     )?;
@@ -366,14 +339,11 @@ fn reduce_semantic_governance(
     })
 }
 
-fn enforce_governance_operation_limit(
-    actual: usize,
-    max_operations: usize,
-) -> Result<(), GovernanceReduceError> {
-    if actual > max_operations {
+fn enforce_governance_operation_limit(actual: usize) -> Result<(), GovernanceReduceError> {
+    if actual > MAX_GOVERNANCE_OPERATIONS {
         return Err(GovernanceReduceError::InputLimit {
             actual,
-            limit: max_operations,
+            limit: MAX_GOVERNANCE_OPERATIONS,
         });
     }
     Ok(())
@@ -400,17 +370,13 @@ pub fn validate_complete_governance(
     account_id: AccountId,
     operations: &[GovernanceEnvelope],
 ) -> Result<CompleteGovernance, CompleteGovernanceError> {
-    enforce_governance_operation_limit(
-        operations.len(),
-        GovernanceLimits::PRODUCTION.max_operations,
-    )?;
+    enforce_governance_operation_limit(operations.len())?;
     let (nodes, statuses) = validate_and_dedupe(
         account_id,
         operations.iter(),
         GovernanceAdmission::VerifyCrypto,
     );
-    let reduction =
-        reduce_semantic_governance(account_id, &nodes, statuses, GovernanceLimits::PRODUCTION)?;
+    let reduction = reduce_semantic_governance(account_id, &nodes, statuses)?;
     if !reduction.buffered.is_empty() {
         return Err(CompleteGovernanceError::Buffered);
     }
@@ -642,12 +608,14 @@ fn validate_and_dedupe<'a>(
     BTreeMap<GovernanceOpId, Node<'a>>,
     BTreeMap<GovernanceOpId, DagStatus>,
 ) {
-    let mut grouped: BTreeMap<GovernanceOpId, Vec<&'a GovernanceEnvelope>> = BTreeMap::new();
+    // Each copy's action payload is decoded once, here, and reused below.
+    let mut grouped: BTreeMap<GovernanceOpId, Vec<(&'a GovernanceEnvelope, Option<Action>)>> =
+        BTreeMap::new();
     for operation in operations {
         grouped
             .entry(operation.unsigned.governance_op_id)
             .or_default()
-            .push(operation);
+            .push((operation, decode_action(operation)));
     }
 
     // Select the authorization's key before deduplication. Otherwise an unrelated
@@ -657,7 +625,10 @@ fn validate_and_dedupe<'a>(
     let authorization_bindings: BTreeMap<_, _> = grouped
         .iter()
         .filter_map(|(id, copies)| {
-            copies.iter().find_map(|operation| {
+            copies.iter().find_map(|(operation, action)| {
+                let Some(Action::Authorize(payload)) = action else {
+                    return None;
+                };
                 if !matches!(
                     operation.signer,
                     hub_core::governance::GovernanceSigner::Root
@@ -668,20 +639,19 @@ fn validate_and_dedupe<'a>(
                 {
                     return None;
                 }
-                let payload: DeviceAuthorizedPayload =
-                    decode_canonical_body(operation.unsigned.id_body.action_payload.as_slice())
-                        .ok()?;
-                Some((*id, payload))
+                Some((*id, payload.as_ref()))
             })
         })
         .collect();
     let mut nodes = BTreeMap::new();
     let mut statuses = BTreeMap::new();
-    for (id, copies) in grouped {
+    for (id, copies) in &grouped {
+        let id = *id;
         let mut valid = None;
         let mut saw_wrong_account = false;
         let mut saw_wrong_activation_key = false;
-        for operation in copies {
+        for (operation, action) in copies {
+            let operation: &'a GovernanceEnvelope = operation;
             if operation.unsigned.id_body.account_id != account_id {
                 saw_wrong_account = true;
                 continue;
@@ -689,11 +659,11 @@ fn validate_and_dedupe<'a>(
             if let hub_core::governance::GovernanceSigner::Device { signing_public_key } =
                 operation.signer
             {
-                let payload = decode_canonical_body::<DeviceActivatedPayload>(
-                    operation.unsigned.id_body.action_payload.as_slice(),
-                )
-                .ok();
-                if payload.as_ref().is_none_or(|payload| {
+                let payload = match action {
+                    Some(Action::Activate(payload)) => Some(payload),
+                    _ => None,
+                };
+                if payload.is_none_or(|payload| {
                     known_ids.contains(&payload.authorization_op_id)
                         && authorization_bindings
                             .get(&payload.authorization_op_id)
@@ -714,7 +684,7 @@ fn validate_and_dedupe<'a>(
             } {
                 continue;
             }
-            if let Some(action) = decode_action(operation) {
+            if let Some(action) = action.clone() {
                 let digest = if matches!(admission, GovernanceAdmission::VerifyCrypto) {
                     let Some(digest) = complete_governance_envelope_digest(operation) else {
                         continue;
@@ -1373,17 +1343,11 @@ mod limit_tests {
     #[test]
     fn governance_operation_limit_accepts_boundary_and_rejects_plus_one() {
         assert_eq!(
-            enforce_governance_operation_limit(
-                MAX_GOVERNANCE_OPERATIONS,
-                MAX_GOVERNANCE_OPERATIONS,
-            ),
+            enforce_governance_operation_limit(MAX_GOVERNANCE_OPERATIONS),
             Ok(())
         );
         assert_eq!(
-            enforce_governance_operation_limit(
-                MAX_GOVERNANCE_OPERATIONS + 1,
-                MAX_GOVERNANCE_OPERATIONS,
-            ),
+            enforce_governance_operation_limit(MAX_GOVERNANCE_OPERATIONS + 1),
             Err(GovernanceReduceError::InputLimit {
                 actual: MAX_GOVERNANCE_OPERATIONS + 1,
                 limit: MAX_GOVERNANCE_OPERATIONS,

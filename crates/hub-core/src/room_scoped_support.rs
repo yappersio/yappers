@@ -65,7 +65,7 @@ impl RoomScopedSupportDocument {
         self.document
             .validate_shape()
             .map_err(|_| RoomScopedSupportError::InvalidRecord)?;
-        if self.version != WireVersion::new() || self.snapshot_commitment == [0; 32] {
+        if self.snapshot_commitment == [0; 32] {
             return Err(RoomScopedSupportError::InvalidRecord);
         }
         Ok(())

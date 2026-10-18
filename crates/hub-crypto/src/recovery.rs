@@ -69,14 +69,10 @@ fn create_proof(
 }
 
 fn verify_proof(expected: RecoveryProof, proof: RecoveryProof) -> Result<(), CryptoError> {
-    let difference = expected
-        .as_bytes()
-        .iter()
-        .zip(proof.as_bytes())
-        .fold(0_u8, |difference, (expected, actual)| {
-            difference | (expected ^ actual)
-        });
-    if difference == 0 {
+    // `blake3::Hash` compares in constant time.
+    if blake3::Hash::from_bytes(expected.into_bytes())
+        == blake3::Hash::from_bytes(proof.into_bytes())
+    {
         Ok(())
     } else {
         Err(CryptoError::InvalidSignature)

@@ -629,17 +629,10 @@ pub const ROOM_ATTACHMENT_REFS: usize = 8;
 /// (space governance plus a handful of channel/writer scopes), not a
 /// retained-membership limit.
 pub const ROOM_SCOPED_SESSION_REQUESTED_SCOPES: usize = 8;
-pub const ROOM_SCOPED_SESSION_SCOPES_BYTES: usize = ROOM_SCOPE_BODY_BYTES
-    .checked_mul(ROOM_SCOPED_SESSION_REQUESTED_SCOPES)
-    .expect("room scoped session requested-scopes byte budget overflowed");
-pub const ROOM_SCOPED_SESSION_HELLO_BYTES: usize = ROOM_SCOPED_SESSION_SCOPES_BYTES
-    .checked_add(512)
-    .expect("room scoped session hello byte budget overflowed");
-pub const ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES: usize = ROOM_SCOPED_SESSION_HELLO_BYTES
-    .checked_mul(2)
-    .expect("room scoped session transcript byte budget overflowed")
-    .checked_add(64)
-    .expect("room scoped session transcript byte budget overflowed");
+pub const ROOM_SCOPED_SESSION_SCOPES_BYTES: usize =
+    ROOM_SCOPE_BODY_BYTES * ROOM_SCOPED_SESSION_REQUESTED_SCOPES;
+pub const ROOM_SCOPED_SESSION_HELLO_BYTES: usize = ROOM_SCOPED_SESSION_SCOPES_BYTES + 512;
+pub const ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES: usize = ROOM_SCOPED_SESSION_HELLO_BYTES * 2 + 64;
 pub const ROOM_SCOPED_SESSION_PROOF_BYTES: usize = 192;
 pub const ROOM_SCOPED_SESSION_CONTROL_TTL_MS: u64 = 30_000;
 
@@ -720,9 +713,7 @@ const _: () = assert!(
 /// `GOVERNANCE_HEADS_PARENTS` heads), the envelope count, page index and
 /// `last` flag.
 pub const ROOM_SCOPED_SESSION_AUTHORITY_PAGE_BYTES: usize =
-    ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPE_BYTES
-        .checked_add(4_096)
-        .expect("room scoped authority-page byte budget overflowed");
+    ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPE_BYTES + 4_096;
 /// The most pages one closure of `operation_count` envelopes and
 /// `closure_bytes` canonical bytes spans when packed greedily by the two
 /// page bounds above (`crate::room_scoped_authority::authority_page_lengths`).
@@ -811,28 +802,16 @@ pub const ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH: usize = 32;
 /// formula instead of being restated as a number -- do not "tidy" it back
 /// to `16 * 1_024`.
 pub const ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES: usize = CHANNEL_OBJECT_PLAINTEXT_BYTES
-    .checked_add(CHANNEL_OBJECT_IDENTITY_BYTES)
-    .expect("room scoped object ciphertext byte budget overflowed")
-    .checked_add(crate::content::CONTENT_CONTAINER_PREFIX_BYTES)
-    .expect("room scoped object ciphertext byte budget overflowed")
-    .checked_add(crate::content::CONTENT_AEAD_TAG_BYTES)
-    .expect("room scoped object ciphertext byte budget overflowed");
+    + CHANNEL_OBJECT_IDENTITY_BYTES
+    + crate::content::CONTENT_CONTAINER_PREFIX_BYTES
+    + crate::content::CONTENT_AEAD_TAG_BYTES;
 
-pub const ROOM_SCOPED_SESSION_OBJECT_PUSH_BYTES: usize = CHANNEL_OBJECT_COMMITMENT_BYTES
-    .checked_add(ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES)
-    .expect("room scoped object-push byte budget overflowed")
-    .checked_add(64)
-    .expect("room scoped object-push byte budget overflowed");
-pub const ROOM_SCOPED_SESSION_OBJECTS_BATCH_BYTES: usize = ROOM_SCOPED_SESSION_OBJECT_PUSH_BYTES
-    .checked_mul(ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH)
-    .expect("room scoped objects-batch byte budget overflowed")
-    .checked_add(64)
-    .expect("room scoped objects-batch byte budget overflowed");
-pub const ROOM_SCOPED_SESSION_OPS_PUSH_OPS_BYTES: usize = SIGNED_ROOM_OPERATION_BYTES
-    .checked_mul(ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS)
-    .expect("room scoped ops-push operations byte budget overflowed")
-    .checked_add(64)
-    .expect("room scoped ops-push operations byte budget overflowed");
+pub const ROOM_SCOPED_SESSION_OBJECT_PUSH_BYTES: usize =
+    CHANNEL_OBJECT_COMMITMENT_BYTES + ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES + 64;
+pub const ROOM_SCOPED_SESSION_OBJECTS_BATCH_BYTES: usize =
+    ROOM_SCOPED_SESSION_OBJECT_PUSH_BYTES * ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH + 64;
+pub const ROOM_SCOPED_SESSION_OPS_PUSH_OPS_BYTES: usize =
+    SIGNED_ROOM_OPERATION_BYTES * ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS + 64;
 /// Dominant `RoomScopedFrameKind` variant: up to 32 maximum-size signed
 /// operations plus their companion objects in one push (ADR 0055 plan slice
 /// S27b2: a sealed channel epoch key travels as an ordinary operation now,
@@ -840,12 +819,9 @@ pub const ROOM_SCOPED_SESSION_OPS_PUSH_OPS_BYTES: usize = SIGNED_ROOM_OPERATION_
 /// comfortably inside `PEAK_FRAME_HEAP_BYTES`, not a typical single-message
 /// push size.
 pub const ROOM_SCOPED_SESSION_OPS_PUSH_BYTES: usize = ROOM_SCOPED_SESSION_OPS_PUSH_OPS_BYTES
-    .checked_add(ROOM_SCOPED_SESSION_OBJECTS_BATCH_BYTES)
-    .expect("room scoped ops-push byte budget overflowed")
-    .checked_add(ROOM_SCOPED_SESSION_OPS_PUSH_EXTENSION_BYTES)
-    .expect("room scoped ops-push byte budget overflowed")
-    .checked_add(128)
-    .expect("room scoped ops-push byte budget overflowed");
+    + ROOM_SCOPED_SESSION_OBJECTS_BATCH_BYTES
+    + ROOM_SCOPED_SESSION_OPS_PUSH_EXTENSION_BYTES
+    + 128;
 /// P-RANGED-HISTORY D3: an `OpsPush` names at most this many writer-lane chains its responder
 /// holds only from a floor above what was asked.
 pub const ROOM_SCOPED_SESSION_NOT_HELD_CHAINS: usize = 8;
@@ -897,9 +873,7 @@ const _: () = assert!(
     ROOM_SCOPED_SESSION_KEY_BUNDLE_PART_BYTES + 64 <= ROOM_SCOPED_SESSION_FRAME_KIND_BYTES,
     "a key bundle part must fit one scoped frame"
 );
-pub const ROOM_SCOPED_SESSION_FRAME_BYTES: usize = ROOM_SCOPED_SESSION_FRAME_KIND_BYTES
-    .checked_add(64)
-    .expect("room scoped frame byte budget overflowed");
+pub const ROOM_SCOPED_SESSION_FRAME_BYTES: usize = ROOM_SCOPED_SESSION_FRAME_KIND_BYTES + 64;
 const _: () = assert!(
     ROOM_SCOPED_SESSION_AUTHORITY_PAGE_BYTES <= ROOM_SCOPED_SESSION_FRAME_KIND_BYTES,
     "room scoped authority-page bound must fit inside the dominant frame-kind ceiling"
@@ -910,9 +884,7 @@ const _: () = assert!(
 /// plus its own extra `account_id`/`nonce` correlation pair and framing
 /// slack.
 pub const ROOM_SCOPED_SESSION_AUTHORITY_RESPONSE_PAGE_BYTES: usize =
-    ROOM_SCOPED_SESSION_AUTHORITY_PAGE_BYTES
-        .checked_add(128)
-        .expect("room scoped authority response-page byte budget overflowed");
+    ROOM_SCOPED_SESSION_AUTHORITY_PAGE_BYTES + 128;
 const _: () = assert!(
     ROOM_SCOPED_SESSION_AUTHORITY_RESPONSE_PAGE_BYTES <= ROOM_SCOPED_SESSION_FRAME_KIND_BYTES,
     "room scoped authority response-page bound must fit inside the dominant frame-kind ceiling"
@@ -949,9 +921,8 @@ const _: () = assert!(
 /// 32 companion objects) plus a 32-byte topic and one round per operation, 96
 /// bytes more than `OpsPush`, inside the frame-kind ceiling's 256 bytes of
 /// framing slack.
-pub const ROOM_SCOPED_SESSION_GOSSIP_PUSH_BYTES: usize = ROOM_SCOPED_SESSION_OPS_PUSH_BYTES
-    .checked_add(32 + ROOM_SCOPED_SESSION_GOSSIP_PUSH_ROUNDS_BYTES)
-    .expect("room scoped gossip-push byte budget overflowed");
+pub const ROOM_SCOPED_SESSION_GOSSIP_PUSH_BYTES: usize =
+    ROOM_SCOPED_SESSION_OPS_PUSH_BYTES + 32 + ROOM_SCOPED_SESSION_GOSSIP_PUSH_ROUNDS_BYTES;
 const _: () = assert!(
     ROOM_SCOPED_SESSION_GOSSIP_PUSH_BYTES <= ROOM_SCOPED_SESSION_FRAME_KIND_BYTES,
     "room scoped gossip push must fit inside the frame-kind ceiling"

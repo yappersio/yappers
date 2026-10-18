@@ -417,9 +417,6 @@ pub struct RoomScopedHello {
 
 impl RoomScopedHello {
     pub fn validate_shape(&self) -> Result<(), RoomScopedSessionShapeError> {
-        if self.version.code() != WireVersion::new().code() {
-            return Err(RoomScopedSessionShapeError::VersionMismatch);
-        }
         if all_zero(self.room_id.as_bytes()) {
             return Err(RoomScopedSessionShapeError::ZeroRoomId);
         }
@@ -469,9 +466,6 @@ pub struct RoomScopedTranscript {
 
 impl RoomScopedTranscript {
     pub fn validate_shape(&self) -> Result<(), RoomScopedSessionShapeError> {
-        if self.version.code() != WireVersion::new().code() {
-            return Err(RoomScopedSessionShapeError::VersionMismatch);
-        }
         self.initiator.validate_shape()?;
         self.responder.validate_shape()?;
         if self.initiator.room_id != self.responder.room_id {
@@ -514,9 +508,6 @@ pub struct RoomScopedProofUnsigned {
 
 impl RoomScopedProofUnsigned {
     pub fn validate_shape(&self) -> Result<(), RoomScopedSessionShapeError> {
-        if self.version.code() != WireVersion::new().code() {
-            return Err(RoomScopedSessionShapeError::VersionMismatch);
-        }
         if all_zero(self.transcript_digest.as_bytes()) {
             return Err(RoomScopedSessionShapeError::ZeroTranscriptDigest);
         }
@@ -536,9 +527,6 @@ pub struct SignedRoomScopedProof {
 
 impl SignedRoomScopedProof {
     pub fn validate_shape(&self) -> Result<(), RoomScopedSessionShapeError> {
-        if self.version.code() != WireVersion::new().code() {
-            return Err(RoomScopedSessionShapeError::VersionMismatch);
-        }
         self.unsigned.validate_shape()?;
         if all_zero(self.device_signature.as_bytes()) {
             return Err(RoomScopedSessionShapeError::ZeroSignature);
@@ -555,9 +543,6 @@ pub struct RoomScopedReady {
 
 impl RoomScopedReady {
     pub fn validate_shape(&self) -> Result<(), RoomScopedSessionShapeError> {
-        if self.version.code() != WireVersion::new().code() {
-            return Err(RoomScopedSessionShapeError::VersionMismatch);
-        }
         if all_zero(self.transcript_digest.as_bytes()) {
             return Err(RoomScopedSessionShapeError::ZeroTranscriptDigest);
         }
@@ -4047,9 +4032,6 @@ pub struct RoomScopedFrame {
 
 impl RoomScopedFrame {
     pub fn validate_shape(&self) -> Result<(), RoomScopedSessionShapeError> {
-        if self.version.code() != WireVersion::new().code() {
-            return Err(RoomScopedSessionShapeError::VersionMismatch);
-        }
         self.kind.validate_shape()
     }
 }

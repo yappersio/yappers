@@ -219,9 +219,6 @@ pub struct VoiceStateUnsigned {
 
 impl VoiceStateUnsigned {
     pub fn validate_shape(&self) -> Result<(), VoiceStateShapeError> {
-        if self.version.code() != WireVersion::new().code() {
-            return Err(VoiceStateShapeError::VersionMismatch);
-        }
         if all_zero(self.room_id.as_bytes()) {
             return Err(VoiceStateShapeError::ZeroRoomId);
         }
@@ -320,9 +317,6 @@ pub struct SignedVoiceState {
 
 impl SignedVoiceState {
     pub fn validate_shape(&self) -> Result<(), VoiceStateShapeError> {
-        if self.version.code() != WireVersion::new().code() {
-            return Err(VoiceStateShapeError::VersionMismatch);
-        }
         self.unsigned.validate_shape()?;
         if all_zero(self.device_signature.as_bytes()) {
             return Err(VoiceStateShapeError::ZeroSignature);

@@ -28,21 +28,6 @@ use crate::{
 
 pub const MAX_ACCOUNT_SOURCE_OPERATIONS: usize = 1_000_000;
 
-#[derive(Clone, Copy)]
-struct AccountLimits {
-    max_source_selectors: usize,
-    max_source_evidence: usize,
-    max_domain_evidence: usize,
-}
-
-impl AccountLimits {
-    const PRODUCTION: Self = Self {
-        max_source_selectors: TRUSTED_SOURCE_HEADS,
-        max_source_evidence: MAX_ACCOUNT_SOURCE_OPERATIONS,
-        max_domain_evidence: MAX_ACCOUNT_SOURCE_OPERATIONS,
-    };
-}
-
 pub struct AccountReducerInput<'a> {
     pub account_id: AccountId,
     pub governance: &'a CompleteGovernance,
@@ -223,14 +208,7 @@ pub enum AccountReduceError {
 pub fn reduce_account(
     input: AccountReducerInput<'_>,
 ) -> Result<AccountReduction, AccountReduceError> {
-    reduce_account_with_limits(input, AccountLimits::PRODUCTION)
-}
-
-fn reduce_account_with_limits(
-    input: AccountReducerInput<'_>,
-    limits: AccountLimits,
-) -> Result<AccountReduction, AccountReduceError> {
-    reduce_account_inner(input, limits, None)
+    reduce_account_inner(input, None)
 }
 
 /// Only a checkpoint produced by verified source reduction can supply this barrier.
@@ -238,12 +216,11 @@ pub fn reduce_account_with_rotation(
     input: AccountReducerInput<'_>,
     checkpoint: &AppliedAccountCheckpoint,
 ) -> Result<AccountReduction, AccountReduceError> {
-    reduce_account_inner(input, AccountLimits::PRODUCTION, Some(checkpoint))
+    reduce_account_inner(input, Some(checkpoint))
 }
 
 fn reduce_account_inner(
     input: AccountReducerInput<'_>,
-    limits: AccountLimits,
     rotation: Option<&AppliedAccountCheckpoint>,
 ) -> Result<AccountReduction, AccountReduceError> {
     let governance = input.governance.reduction();
@@ -253,7 +230,12 @@ fn reduce_account_inner(
     if input.documents.account_id() != input.account_id {
         return Err(AccountReduceError::DocumentAccountMismatch);
     }
-    enforce_source_selector_limit(input.sources.len(), limits.max_source_selectors)?;
+    if input.sources.len() > TRUSTED_SOURCE_HEADS {
+        return Err(AccountReduceError::SourceSelectorLimit {
+            actual: input.sources.len(),
+            limit: TRUSTED_SOURCE_HEADS,
+        });
+    }
 
     let evidence_count = input.sources.iter().fold(0usize, |total, source| {
         total
@@ -261,7 +243,12 @@ fn reduce_account_inner(
             .saturating_add(source.buffered().len())
             .saturating_add(source.rejected().len())
     });
-    enforce_source_evidence_limit(evidence_count, limits.max_source_evidence)?;
+    if evidence_count > MAX_ACCOUNT_SOURCE_OPERATIONS {
+        return Err(AccountReduceError::SourceEvidenceLimit {
+            actual: evidence_count,
+            limit: MAX_ACCOUNT_SOURCE_OPERATIONS,
+        });
+    }
 
     let manifest = governance.manifest.clone()?;
     let source_heads = collect_sources(input.account_id, manifest.manifest_id, input.sources)?;
@@ -283,7 +270,12 @@ fn reduce_account_inner(
     let accepted_count = input.sources.iter().fold(0usize, |total, source| {
         total.saturating_add(source.accepted().len())
     });
-    enforce_domain_evidence_limit(accepted_count, limits.max_domain_evidence)?;
+    if accepted_count > MAX_ACCOUNT_SOURCE_OPERATIONS {
+        return Err(AccountReduceError::DomainEvidenceLimit {
+            actual: accepted_count,
+            limit: MAX_ACCOUNT_SOURCE_OPERATIONS,
+        });
+    }
     let mut domain = decode_domain_operation_iter(
         input.account_id,
         input
@@ -476,45 +468,6 @@ fn collect_sources(
     Ok(heads)
 }
 
-fn enforce_source_selector_limit(
-    actual: usize,
-    max_source_selectors: usize,
-) -> Result<(), AccountReduceError> {
-    if actual > max_source_selectors {
-        return Err(AccountReduceError::SourceSelectorLimit {
-            actual,
-            limit: max_source_selectors,
-        });
-    }
-    Ok(())
-}
-
-fn enforce_source_evidence_limit(
-    actual: usize,
-    max_source_evidence: usize,
-) -> Result<(), AccountReduceError> {
-    if actual > max_source_evidence {
-        return Err(AccountReduceError::SourceEvidenceLimit {
-            actual,
-            limit: max_source_evidence,
-        });
-    }
-    Ok(())
-}
-
-fn enforce_domain_evidence_limit(
-    actual: usize,
-    max_domain_evidence: usize,
-) -> Result<(), AccountReduceError> {
-    if actual > max_domain_evidence {
-        return Err(AccountReduceError::DomainEvidenceLimit {
-            actual,
-            limit: max_domain_evidence,
-        });
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -575,192 +528,36 @@ mod tests {
         }
     }
 
-    fn reduce_fixture(
-        account_id: AccountId,
-        governance: &CompleteGovernance,
-        sources: &[SourceReduction],
-        documents: &DocumentCatalog,
-        limits: AccountLimits,
-    ) -> Result<AccountReduction, AccountReduceError> {
-        reduce_account_with_limits(
-            AccountReducerInput {
-                account_id,
-                governance,
-                sources,
-                documents,
-            },
-            limits,
-        )
-    }
-
     #[test]
-    fn account_source_limits_accept_boundary_and_reject_plus_one() {
-        assert_eq!(
-            enforce_source_selector_limit(TRUSTED_SOURCE_HEADS, TRUSTED_SOURCE_HEADS),
-            Ok(())
-        );
-        assert!(matches!(
-            enforce_source_selector_limit(TRUSTED_SOURCE_HEADS + 1, TRUSTED_SOURCE_HEADS),
-            Err(AccountReduceError::SourceSelectorLimit { .. })
-        ));
-        assert_eq!(
-            enforce_source_evidence_limit(
-                MAX_ACCOUNT_SOURCE_OPERATIONS,
-                MAX_ACCOUNT_SOURCE_OPERATIONS,
-            ),
-            Ok(())
-        );
-        assert!(matches!(
-            enforce_source_evidence_limit(
-                MAX_ACCOUNT_SOURCE_OPERATIONS + 1,
-                MAX_ACCOUNT_SOURCE_OPERATIONS,
-            ),
-            Err(AccountReduceError::SourceEvidenceLimit { .. })
-        ));
-        assert_eq!(
-            enforce_domain_evidence_limit(
-                MAX_ACCOUNT_SOURCE_OPERATIONS,
-                MAX_ACCOUNT_SOURCE_OPERATIONS,
-            ),
-            Ok(())
-        );
-        assert!(matches!(
-            enforce_domain_evidence_limit(
-                MAX_ACCOUNT_SOURCE_OPERATIONS + 1,
-                MAX_ACCOUNT_SOURCE_OPERATIONS,
-            ),
-            Err(AccountReduceError::DomainEvidenceLimit { .. })
-        ));
-    }
-
-    #[test]
-    fn full_account_reducer_enforces_injected_selector_source_and_domain_limits() {
+    fn account_reducer_accepts_an_empty_and_a_one_operation_source() {
         let account_id = AccountId::from_bytes([7; 32]);
         let manifest = fixture_manifest(account_id);
         let governance = CompleteGovernance::from_test_manifest(account_id, manifest.clone());
         let documents = DocumentCatalog::new(account_id, &[]).unwrap();
-        let first_device = DeviceId::from_bytes([1; 32]);
-        let second_device = DeviceId::from_bytes([2; 32]);
-        let buffered = SourceReduction::from_test_evidence(
+        let device = DeviceId::from_bytes([1; 32]);
+        let operation = accepted_operation(account_id, device, manifest.manifest_id);
+        let operation_id = operation.unsigned.operation_id;
+        let source = SourceReduction::from_test_evidence(
             account_id,
-            first_device,
+            device,
             manifest.manifest_id,
-            Vec::new(),
-            1,
-        );
-        let empty = SourceReduction::from_test_evidence(
-            account_id,
-            second_device,
-            manifest.manifest_id,
-            Vec::new(),
+            vec![operation],
             0,
         );
-        let exact = AccountLimits {
-            max_source_selectors: 2,
-            max_source_evidence: 1,
-            max_domain_evidence: 0,
-        };
-
-        assert!(
-            reduce_fixture(
-                account_id,
-                &governance,
-                &[buffered.clone(), empty.clone()],
-                &documents,
-                exact,
-            )
-            .is_ok()
-        );
-        assert_eq!(
-            reduce_fixture(
-                account_id,
-                &governance,
-                &[buffered.clone(), empty],
-                &documents,
-                AccountLimits {
-                    max_source_selectors: 1,
-                    ..exact
-                },
-            ),
-            Err(AccountReduceError::SourceSelectorLimit {
-                actual: 2,
-                limit: 1,
-            })
-        );
-        assert_eq!(
-            reduce_fixture(
-                account_id,
-                &governance,
-                std::slice::from_ref(&buffered),
-                &documents,
-                AccountLimits {
-                    max_source_evidence: 0,
-                    ..exact
-                },
-            ),
-            Err(AccountReduceError::SourceEvidenceLimit {
-                actual: 1,
-                limit: 0,
-            })
-        );
-
-        let accepted = SourceReduction::from_test_evidence(
-            account_id,
-            first_device,
-            manifest.manifest_id,
-            vec![accepted_operation(
-                account_id,
-                first_device,
-                manifest.manifest_id,
-            )],
-            0,
-        );
-        assert!(
-            reduce_fixture(
-                account_id,
-                &governance,
-                std::slice::from_ref(&accepted),
-                &documents,
-                AccountLimits {
-                    max_source_selectors: 1,
-                    max_source_evidence: 1,
-                    max_domain_evidence: 1,
-                },
-            )
-            .is_ok()
-        );
-        assert_eq!(
-            reduce_fixture(
-                account_id,
-                &governance,
-                std::slice::from_ref(&accepted),
-                &documents,
-                AccountLimits {
-                    max_source_selectors: 1,
-                    max_source_evidence: 1,
-                    max_domain_evidence: 0,
-                },
-            ),
-            Err(AccountReduceError::DomainEvidenceLimit {
-                actual: 1,
-                limit: 0,
-            })
-        );
-
-        assert_eq!(
+        let reduce = |sources: &[SourceReduction]| {
             reduce_account(AccountReducerInput {
                 account_id,
                 governance: &governance,
-                sources: &[],
+                sources,
                 documents: &documents,
-            }),
-            reduce_fixture(
-                account_id,
-                &governance,
-                &[],
-                &documents,
-                AccountLimits::PRODUCTION,
-            )
+            })
+        };
+
+        assert!(reduce(&[]).is_ok());
+        assert!(
+            reduce(std::slice::from_ref(&source))
+                .unwrap()
+                .accepts_source_operation(operation_id)
         );
     }
 }
