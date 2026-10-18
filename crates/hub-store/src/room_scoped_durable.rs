@@ -25,10 +25,12 @@
 //! independent of current authority state (ADR 0055, "Historical signer
 //! resolution for staged operations").
 
+pub(crate) mod scratch;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    Store, StoreError, room_scoped_held_from, room_support_staging::closure::scratch, schema,
+    Store, StoreError, room_scoped_held_from, schema,
 };
 use hub_core::{
     bounded::BoundedBytes,
