@@ -462,6 +462,58 @@ fn mentions_any(text: &str, names: &[String]) -> bool {
     names.iter().any(|name| mentions_name(text, name))
 }
 
+/// What a background notice reads of one channel message, typed (code review P5 #9): a renamed
+/// field fails the build instead of silently ending background notices.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) struct ChannelNoticeView<'a> {
+    pub author_account_id: &'a str,
+    pub blocked_author: bool,
+    /// The content is available here (not pending, deleted or malformed).
+    pub available: bool,
+    pub text: &'a str,
+    /// When it was received here, else when it was written.
+    pub received_at_ms: u64,
+    pub newcomer: bool,
+    /// It replies to one of the reader's own messages.
+    pub mentions_reader: bool,
+}
+
+/// The message a channel's background notice tells of, among those `account` did not write,
+/// from no blocked author, readable, and received from `since` on: the first that mentions the
+/// reader, else the newest. With the newest such time and whether the subject mentions.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn channel_subject<'m, 'a>(
+    messages: &'m [ChannelNoticeView<'a>],
+    account: &str,
+    since: u64,
+    own_names: &[String],
+) -> Option<(u64, &'m ChannelNoticeView<'a>, bool)> {
+    let fresh: Vec<&ChannelNoticeView<'a>> = messages
+        .iter()
+        .filter(|message| {
+            message.author_account_id != account
+                && !message.blocked_author
+                && message.available
+                && message.received_at_ms >= since
+        })
+        .collect();
+    let mentions = |message: &ChannelNoticeView<'_>| {
+        !message.newcomer && (message.mentions_reader || mentions_any(message.text, own_names))
+    };
+    let newest = fresh.iter().map(|message| message.received_at_ms).max()?;
+    let subject = fresh
+        .iter()
+        .copied()
+        .find(|message| mentions(message))
+        .or_else(|| {
+            fresh
+                .iter()
+                .copied()
+                .find(|message| message.received_at_ms == newest)
+        })?;
+    Some((newest, subject, mentions(subject)))
+}
+
 // -- The watcher (Android) --
 
 #[cfg(target_os = "android")]
@@ -470,13 +522,12 @@ pub(crate) use watcher::spawn;
 #[cfg(target_os = "android")]
 mod watcher {
     use hub_app::{DmCallDirection, DmCallPhase, StateInvalidationScope};
-    use serde_json::Value;
     use tauri::{AppHandle, Manager};
     use tokio::sync::broadcast::error::RecvError;
 
     use super::{
-        ChannelMessage, PAGE_MESSAGES, call_notice, channel_level, channel_notice, direct_notice,
-        direct_open, first_tell, level_admits, mentions_any, policy,
+        ChannelMessage, PAGE_MESSAGES, call_notice, channel_level, channel_notice, channel_subject,
+        direct_notice, direct_open, first_tell, level_admits, policy,
     };
     use crate::{
         android_background,
@@ -546,10 +597,7 @@ mod watcher {
     fn locked(app: &AppHandle) -> bool {
         app.state::<DesktopState>()
             .app_lock_status()
-            .ok()
-            .and_then(|status| serde_json::to_value(status).ok())
-            .and_then(|status| status["locked"].as_bool())
-            .unwrap_or(true)
+            .map_or(true, |status| status.locked())
     }
 
     async fn direct(app: &AppHandle, account: &str, peer: &str, since: u64) {
@@ -563,23 +611,12 @@ mod watcher {
         let Ok(page) = state.conversation_page(peer.to_owned(), None).await else {
             return;
         };
-        let Ok(page) = serde_json::to_value(&page) else {
-            return;
-        };
-        let newest = page["messages"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|message| message["direction"] == "incoming")
-            .filter_map(|message| Some((message["admittedAtMs"].as_u64()?, message)))
-            .max_by_key(|(admitted, _)| *admitted);
-        let Some((admitted, message)) = newest else {
+        let Some((admitted, text)) = page.newest_incoming() else {
             return;
         };
         if !first_tell(&format!("dm:{peer}"), admitted, since) {
             return;
         }
-        let text = message["text"].as_str().unwrap_or_default();
         android_background::notify(account, &direct_notice(&policy, peer, text, locked(app)));
     }
 
@@ -603,59 +640,23 @@ mod watcher {
         else {
             return;
         };
-        let Ok(page) = serde_json::to_value(&page) else {
+        let views = page.notice_views();
+        let Some((newest, subject, mention)) =
+            channel_subject(&views, account, since, &policy.own_names)
+        else {
             return;
         };
-        let received = |message: &Value| {
-            message["receivedAtMs"]
-                .as_u64()
-                .or_else(|| message["createdAtMs"].as_u64())
-        };
-        let fresh: Vec<&Value> = page["messages"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|message| {
-                message["authorAccountId"] != account
-                    && message["blockedAuthor"] != true
-                    && message["content"]["kind"] == "available"
-                    && received(message).is_some_and(|at| at >= since)
-            })
-            .collect();
-        let mentions = |message: &Value| {
-            message["newcomer"] != true
-                && (message["replyTo"]["mentionsReader"] == true
-                    || mentions_any(
-                        message["content"]["text"].as_str().unwrap_or_default(),
-                        &policy.own_names,
-                    ))
-        };
-        let Some(newest) = fresh.iter().filter_map(|message| received(message)).max() else {
-            return;
-        };
-        let subject = fresh
-            .iter()
-            .copied()
-            .find(|message| mentions(message))
-            .or_else(|| {
-                fresh
-                    .iter()
-                    .copied()
-                    .find(|message| received(message) == Some(newest))
-            });
-        let Some(subject) = subject else {
-            return;
-        };
-        let mention = mentions(subject);
         if !level_admits(level, mention)
             || !first_tell(&format!("{space}/{channel}"), newest, since)
         {
             return;
         }
-        let author = subject["authorAccountId"].as_str().unwrap_or_default();
         let message = ChannelMessage {
-            sender: policy.contacts.get(author).map(String::as_str),
-            text: subject["content"]["text"].as_str().unwrap_or_default(),
+            sender: policy
+                .contacts
+                .get(subject.author_account_id)
+                .map(String::as_str),
+            text: subject.text,
             mention,
         };
         let notice = channel_notice(&policy, space, channel, &message, locked(app));

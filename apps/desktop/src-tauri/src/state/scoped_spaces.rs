@@ -204,6 +204,36 @@ pub struct ScopedMessagePageResponse {
     next_cursor: Option<String>,
 }
 
+impl ScopedMessagePageResponse {
+    /// What a background notice reads of each message, typed (code review P5 #9).
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub(crate) fn notice_views(&self) -> Vec<crate::background_notify::ChannelNoticeView<'_>> {
+        self.messages
+            .iter()
+            .map(|message| {
+                let (available, text) = match &message.content {
+                    ScopedMessageContentDto::Available { text, .. } => {
+                        (true, text.as_deref().unwrap_or_default())
+                    }
+                    _ => (false, ""),
+                };
+                crate::background_notify::ChannelNoticeView {
+                    author_account_id: &message.author_account_id,
+                    blocked_author: message.blocked_author,
+                    available,
+                    text,
+                    received_at_ms: message.received_at_ms.unwrap_or(message.created_at_ms),
+                    newcomer: message.newcomer,
+                    mentions_reader: message
+                        .reply_to
+                        .as_ref()
+                        .is_some_and(|reply| reply.mentions_reader),
+                }
+            })
+            .collect()
+    }
+}
+
 /// The page of a channel that holds one message (test round 1, T20): newest
 /// first, `next_cursor` resuming older messages as a page's does, and
 /// `has_newer` whether messages newer than the page remain -- the newest
