@@ -10,7 +10,10 @@ use iroh_blobs::{
 };
 use tokio::sync::{OwnedRwLockWriteGuard, oneshot};
 
-const GC_POLL_INTERVAL: Duration = Duration::from_millis(100);
+/// How often iroh-blobs' GC loop asks whether a collection is armed. Every idle pass wakes the
+/// store's runtime, so a shorter poll costs a phone's sleep; an armed collection waits about two
+/// polls while it holds the store's exclusive lock (test round 2026-10-15 #3).
+const GC_POLL_INTERVAL: Duration = Duration::from_secs(1);
 const GC_COMPLETION_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Clone, Debug)]
