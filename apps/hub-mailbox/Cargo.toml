@@ -19,11 +19,13 @@ hub-viewbase.workspace = true
 iroh.workspace = true
 postcard.workspace = true
 redb.workspace = true
+reqwest = { version = "=0.13.4", default-features = false, features = ["rustls-no-provider"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "signal"] }
 toml.workspace = true
+url.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = ["Win32_Storage_FileSystem"] }
@@ -36,3 +38,4 @@ hub-app = { path = "../../crates/hub-app" }
 hub-crypto = { path = "../../crates/hub-crypto", features = ["internal-test-hooks"] }
 hub-store.workspace = true
 tempfile = "=3.20.0"
+tokio = { workspace = true, features = ["test-util"] }

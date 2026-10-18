@@ -12,8 +12,8 @@ use std::{
 
 use clap::Parser;
 use hub_mailbox::{
-    DEFAULT_MAILBOX_OBSERVABILITY_ADDR, MailboxObservabilityServer, MailboxRouteFile,
-    MailboxService, MailboxServiceConfig, load_mailbox_policy,
+    DEFAULT_MAILBOX_OBSERVABILITY_ADDR, MailboxObservabilityServer, MailboxPushSettings,
+    MailboxRouteFile, MailboxService, MailboxServiceConfig, load_mailbox_policy,
 };
 use hub_net::{CustomRelays, EndpointMode, RelayChoice};
 
@@ -61,6 +61,15 @@ struct Cli {
     /// (backlog item 7h; the default policy asks it already). Clients solve it when asked.
     #[arg(long)]
     first_contact_work: bool,
+    /// Wake offline devices through the push gateway at this URL (`https`, or
+    /// `http` on loopback) instead of the build's default one (R5). Devices
+    /// that registered get a content-free wake when mail for them arrives.
+    #[arg(long, value_name = "URL")]
+    push_gateway: Option<String>,
+    /// Run without push: no wake is sent and no push registration kept, as a
+    /// self-hosted mailbox's installer may choose.
+    #[arg(long, conflicts_with = "push_gateway")]
+    no_push: bool,
 }
 
 #[tokio::main]
@@ -128,7 +137,11 @@ async fn serve(cli: Cli, shutdown: impl Future<Output = ()>) -> Result<(), RunEr
     let policy = load_mailbox_policy(cli.config.as_deref(), cli.first_contact_work)?;
     let config = MailboxServiceConfig::load_or_create(cli.data_dir.as_deref(), endpoint_mode)?
         .with_policy(policy)
-        .with_relays(relays);
+        .with_relays(relays)
+        .with_push(MailboxPushSettings::from_flags(
+            cli.push_gateway.clone(),
+            cli.no_push,
+        ));
     let config = match bind_port {
         Some(port) => config.with_bind_port(port),
         None => config,
@@ -286,6 +299,7 @@ mod tests {
         assert!(defaults.config.is_none());
         assert!(!defaults.first_contact_work);
         assert!(defaults.relay_urls.is_empty());
+        assert!(defaults.push_gateway.is_none() && !defaults.no_push);
         assert_eq!(
             defaults.health_bind,
             DEFAULT_MAILBOX_OBSERVABILITY_ADDR
@@ -310,6 +324,8 @@ mod tests {
             "--first-contact-work",
             "--relay-url",
             "https://relay.example.org",
+            "--push-gateway",
+            "http://127.0.0.1:8450",
         ])
         .unwrap();
         assert!(configured.local_only);
@@ -324,6 +340,14 @@ mod tests {
         assert_eq!(configured.config, Some(PathBuf::from("hub-mailbox.toml")));
         assert!(configured.first_contact_work);
         assert_eq!(configured.relay_urls, vec!["https://relay.example.org"]);
+        assert_eq!(
+            configured.push_gateway.as_deref(),
+            Some("http://127.0.0.1:8450")
+        );
+        assert!(
+            Cli::try_parse_from(["hub-mailbox", "--no-push", "--push-gateway", "http://x"])
+                .is_err()
+        );
     }
 
     #[test]
