@@ -4,8 +4,7 @@ use std::{
 };
 
 use crate::{
-    HubApp, StateInvalidationScope, friend_ingress::validate_manifest_proof,
-    supported_friend_content::SupportedFriendPacketContent,
+    HubApp, StateInvalidationScope, supported_friend_content::SupportedFriendPacketContent,
 };
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body},
@@ -74,11 +73,8 @@ impl FriendPacketIngress {
         recipient_proof_bytes: ManifestProofBytes,
         clock: Clock,
     ) -> Result<Self, FriendPacketIngressError> {
-        let validated = validate_manifest_proof(&recipient_proof_bytes)?;
-        let recipient_authority = crate::CurrentManifestAuthority::from_manifest_and_operations(
-            validated.manifest,
-            validated.proof.governance_operations.into_inner(),
-        )?;
+        let recipient_authority =
+            crate::friend_ingress::authority_from_proof(&recipient_proof_bytes)?;
         Self::with_authority_clock(app, recipient, recipient_authority, clock)
     }
 

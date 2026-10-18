@@ -176,11 +176,7 @@ impl FriendRequestIngress {
         recipient_proof_bytes: ManifestProofBytes,
         clock: Clock,
     ) -> Result<Self, FriendIngressError> {
-        let validated = validate_manifest_proof(&recipient_proof_bytes)?;
-        let recipient_authority = CurrentManifestAuthority::from_manifest_and_operations(
-            validated.manifest,
-            validated.proof.governance_operations.into_inner(),
-        )?;
+        let recipient_authority = authority_from_proof(&recipient_proof_bytes)?;
         Self::with_authority_clock(app, recipient, recipient_authority, clock)
     }
 
@@ -900,6 +896,17 @@ pub(crate) fn validate_manifest_authority(
         governance,
         catalog,
     })
+}
+
+/// The current authority a recipient's manifest proof carries, for an ingress constructor.
+pub(crate) fn authority_from_proof(
+    bytes: &ManifestProofBytes,
+) -> Result<CurrentManifestAuthority, FriendIngressError> {
+    let validated = validate_manifest_proof(bytes)?;
+    Ok(CurrentManifestAuthority::from_manifest_and_operations(
+        validated.manifest,
+        validated.proof.governance_operations.into_inner(),
+    )?)
 }
 
 /// Why a local device does not match the manifest that should name it.
