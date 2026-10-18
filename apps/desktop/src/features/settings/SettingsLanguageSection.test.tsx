@@ -36,7 +36,7 @@ describe("SettingsLanguageSection", () => {
   it.each(["en", "tr"] as const)("keeps %s device/immediate scope and named choices without a duplicate header caption", (locale) => {
     const html = render(locale, [locale]);
     expect(html).not.toContain('data-part="description"');
-    expect(html).toContain(locale === "en" ? "Applies immediately, on this device only." : "Yalnızca bu cihazda, hemen uygulanır.");
+    expect(html).toContain(locale === "en" ? "Applies immediately, on this device only." : "Yalnızca bu cihazda, hemen geçerli.");
     expect(html).toContain("English");
     expect(html).toContain("Türkçe");
     expect(html).toContain('type="radio"');

@@ -279,7 +279,7 @@ export const iconPickerMessages: MessageCatalog["iconPicker"] = {
   },
   resultCount: (count: number) => (count === 1 ? "1 simge" : `${count} simge`),
   categoryMatches: (name: string, count: number) => `${name}, ${count} eşleşme`,
-  empty: "Eşleşen simge yok. Başka bir sözcük veya kategori dene.",
+  empty: "Eşleşen simge yok. Başka bir kelime ya da kategori dene.",
   loading: "Simgeler yükleniyor",
   failed: "Simgeler yüklenemedi.",
 };

@@ -6,7 +6,7 @@ import type { MessageCatalog } from "../../types";
 
 export const onboardingMessages: MessageCatalog["onboarding"] = {
   progressLabel: "Kurulum adımları",
-  stepExperience: "Deneyim",
+  stepExperience: "Tema",
   stepAccount: "Hesap",
   stepPassword: "Parola",
   stepBackup: "Yedek",
@@ -14,27 +14,27 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
   stepReady: "Hazır",
   stepImport: "İçe aktar",
   stepPair: "Eşleştir",
-  experienceTitle: "Deneyimini seç",
+  experienceTitle: "Temanı seç",
   experienceSubtitle:
-    "Görünümü Ayarlar'dan değiştirebilirsin.",
+    "Temanı sonra Ayarlar'dan değiştirebilirsin.",
   continue: "Devam et",
   welcomeTitle: "Yappers'a hoş geldin",
-  welcomeLead: "Yeni bir hesap başlat ya da zaten olan hesabını bu cihaza getir.",
-  backToExperience: "Deneyimlere dön",
+  welcomeLead: "Yeni bir hesap aç ya da hesabını bu cihaza getir.",
+  backToExperience: "Temalara dön",
   createAccount: "Hesap oluştur",
   createTitle: "Yappers'ı ilk kez kullanıyorum",
   createDescription:
-    "Bir hesap oluştur ve 12 kurtarma kelimesini sakla.",
+    "Hesap oluştur ve 12 kurtarma kelimeni sakla.",
   existingTitle: "Zaten Yappers kullanıyorum",
   existingDescription: "Hesabını bu cihaza getir.",
   importWithSeed: "Kurtarma kelimelerimle içe aktar",
   pairThisDevice: "Bu cihazı başka bir cihazla eşleştir",
   preparing: "Hazırlanıyor",
-  entryFailed: "Bu işe yaramadı",
+  entryFailed: "Olmadı",
   backupTitle: "Kurtarma kelimelerin",
-  backupWarningTitle: "Bu kelimelere sahip olan herkes hesabını ele geçirebilir",
+  backupWarningTitle: "Bu kelimeleri bilen herkes hesabını ele geçirebilir",
   backupWarningBody:
-    "Hesabın için tek yönetici yedeği bunlardır. Bir kâğıda yaz ve çevrimdışı sakla.",
+    "Hesabının tek yedeği bunlar. Bir kâğıda yaz ve güvenli bir yerde sakla.",
   seedWords: "Kurtarma kelimeleri",
   hideWords: "Kelimeleri gizle",
   hideWordsShort: "Gizle",
@@ -52,22 +52,22 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
   backupResumeFailed: "Kurtarma kelimelerin yeniden açılamadı",
   importTitle: "Kurtarma kelimeleriyle içe aktar",
   importSecurityNote:
-    "Hesabını ve yönetici erişimini geri getirir. Kurtarma kelimeleri mesaj geçmişini içermez.",
+    "Hesabını ve hesap yönetimini geri getirir. Mesaj geçmişi kelimelerde yoktur.",
   importSpacesNote:
-    "Space'lerin, diğer cihazların eşitlendikçe geri gelir. Hiçbiri çevrimiçi değilse, bir Space'i geri almak için o Space'in herhangi bir üyesinden aldığın davet bağlantısını aç.",
+    "Space'lerin, diğer cihazlarınla eşitlendikçe geri gelir. Hiçbiri çevrimiçi değilse Space'in bir üyesinden aldığın davet bağlantısını aç.",
   seedWordLabel: (position: number) => `${position}. kelime`,
-  seedPasteHint: "Tam bir ifadeyi yapıştır ya da her kelimeyi ayrı yaz.",
-  seedWordCount: (count: number) => `12 veya 24 kelimeden ${count}`,
-  seedWordCountRequirement: "Tam olarak 12 veya 24 İngilizce BIP39 kelimesi gir.",
+  seedPasteHint: "Tüm kelimeleri yapıştır ya da tek tek yaz.",
+  seedWordCount: (count: number) => `12 ya da 24 kelimeden ${count}`,
+  seedWordCountRequirement: "12 ya da 24 İngilizce kurtarma kelimesi gir.",
   seedWordStructureRequirement:
-    "Rakam veya noktalama işareti içermeyen İngilizce kelimeler kullan.",
+    "Rakam ya da noktalama olmadan İngilizce kelimeler kullan.",
   showSeedWords: "Kelimeleri göster",
   clearSeedWords: "Temizle",
   clearSeedConfirmTitle: "Yazılan kelimeler temizlensin mi?",
   clearSeedConfirmBody: "Bu ekranda yazdığın bütün kelimeler silinir.",
   clearSeedConfirmAction: "Kelimeleri temizle",
   leaveImportConfirmTitle: "Geri dönüp kelimeler temizlensin mi?",
-  leaveImportConfirmBody: "Bu ekranda yazdığın bütün kelimeler, ekrandan çıkınca silinir.",
+  leaveImportConfirmBody: "Ekrandan çıkarsan yazdığın bütün kelimeler silinir.",
   leaveImportConfirmAction: "Geri dön",
   importing: "İçe aktarılıyor",
   import: "İçe aktar",
@@ -81,49 +81,49 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
   displayNameCount: (count: number, limit: number) => `${count}/${limit}`,
   about: "Hakkında",
   aboutPlaceholder: "Kendin hakkında bir satır",
-  aboutHelp: "İsteğe bağlı. Kabul ettiğin kişiler görür.",
+  aboutHelp: "İsteğe bağlı. Arkadaşların görür.",
   profileStatus: "Profil durumu",
   profileStatusPlaceholder: "Müsait, meşgul ya da kendi durumun",
-  profileStatusHelp: "Birini seç ya da kendin yaz, en fazla 15 karakter.",
+  profileStatusHelp: "Seç ya da kendin yaz, en fazla 15 karakter.",
   profileStatusOptions: "Profil durumu seçeneklerini aç",
   profileStatusTemplates: ["Müsait", "Meşgul", "Odaklanıyor", "Uzakta"],
   profileStatusSuggested: "Önerilen",
   profileStatusCustom: "Özel",
   profileStatusClear: "Durumu temizle",
   profileStatusUseCustom: (value: string) => `"${value}" kullan`,
-  profileStatusOptionCount: (count: number) => `${count} seçenek mevcut`,
+  profileStatusOptionCount: (count: number) => `${count} seçenek`,
   profileStatusChooseCustom: "Kaydetmeden önce özel durumu listeden seç.",
   profileStatusCount: (count: number, limit: number) => `${count} / ${limit} karakter`,
   profilePrivacy:
-    "Görünen adlar global olarak benzersiz değildir ve arkadaşlık öncesinde görünebilir. Hakkında ve durum, kabul edilmiş kişilerle paylaşılır. Durum, canlı çevrimiçi bilgisi değildir.",
+    "Aynı adı başkası da kullanabilir; adın arkadaş olmadan da görünebilir. Hakkında ve durum yalnızca arkadaşlarınla paylaşılır. Durum, çevrimiçi olduğun anlamına gelmez.",
   skipProfile: "Şimdilik atla",
   saveProfile: "Profili kaydet",
   finalizationTitle: "Yappers'ın hazır",
-  finalizationDetail: "Bu cihazın geçerli durumundan kontrol edildi.",
+  finalizationDetail: "Bu cihazda kontrol edildi.",
   finalizationIdentity: "Kimlik",
   finalizationIdentityReady: "Hesap kimliği hazır",
   finalizationDevice: "Bu cihaz",
-  finalizationDeviceSecured: "Cihaz yetkisi kuruldu",
-  finalizationDeviceAttention: "Yerel cihaz durumu ilgi bekliyor",
+  finalizationDeviceSecured: "Cihaz hazır",
+  finalizationDeviceAttention: "Cihazda sorun var",
   finalizationStorage: "Yerel depolama",
   finalizationStorageReady: "Depo hazır",
-  finalizationStorageDegraded: "İçerik deposu bozulmuş durumda",
+  finalizationStorageDegraded: "Dosya deposunda sorun var",
   finalizationStorageUnavailable: "Depo kullanılamıyor",
   finalizationNetwork: "Ağ",
-  finalizationNetworkUnconfigured: "Ağ yapılandırılmamış",
+  finalizationNetworkUnconfigured: "Ağ kurulmadı",
   finalizationNetworkWaiting: "Ağ, hesabı bekliyor",
   finalizationNetworkStarting: "Ağ başlatılıyor",
   finalizationNetworkReady: "Ağ hazır",
-  finalizationNetworkError: "Ağ bir hata bildirdi",
-  finalizationNetworkStopped: "Ağ durduruldu",
-  finalizationNetworkNonBlocking: "Yappers çevrimdışı çalışır, bu yüzden ağ bu adımı bekletmez.",
+  finalizationNetworkError: "Ağda sorun var",
+  finalizationNetworkStopped: "Ağ durdu",
+  finalizationNetworkNonBlocking: "Yappers çevrimdışı da çalışır; ağı beklemene gerek yok.",
   finalizationPreparing: "Hesabın açılıyor…",
   finalizationContinue: "Yappers'a gir",
   handoffFrom: "Hoş geldin",
   handoffTo: "Ana sayfa",
   pairDeviceHeading: "Bu cihazı eşleştir",
   pairDeviceDetail:
-    "Bu kodu hesabının zaten açık olduğu bir cihazdan tara, sonra orada onayla.",
+    "Bu kodu hesabının açık olduğu bir cihazla tara, sonra orada onayla.",
   pairingQrCode: "Cihaz eşleştirme QR kodu",
   pairingCode: "Eşleştirme kodu",
   copyPairingCode: "Kopyala",
@@ -135,33 +135,33 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
   ): string => {
     switch (threshold) {
       case "one_minute":
-        return "Eşleştirme kodunun süresi bir dakikadan kısa sürede doluyor.";
+        return "Eşleştirme kodunun süresi bir dakika içinde doluyor.";
       case "thirty_seconds":
-        return "Eşleştirme kodunun süresi 30 saniyeden kısa sürede doluyor.";
+        return "Eşleştirme kodunun süresi 30 saniye içinde doluyor.";
       case "ten_seconds":
-        return "Eşleştirme kodunun süresi 10 saniyeden kısa sürede doluyor.";
+        return "Eşleştirme kodunun süresi 10 saniye içinde doluyor.";
       case "expired":
         return "Eşleştirme kodunun süresi doldu.";
     }
   },
   codeExpired: "Bu kodun süresi doldu",
   waitingForNewState: "Diğer cihazın yanıt vermesi bekleniyor.",
-  accountSyncing: "Diğer cihazına yetişiliyor",
+  accountSyncing: "Diğer cihazınla eşitleniyor",
   accountSyncingDetail: "Profilin, arkadaşların ve hesap verilerin diğer cihazından geliyor.",
   devicePreparing: "Kuruluyor",
-  devicePreparingDetail: "Bu cihaz için anahtarlar güvenli şekilde kuruluyor.",
+  devicePreparingDetail: "Bu cihazın anahtarları hazırlanıyor.",
   pairingCancelling: "Eşleştirme iptal ediliyor",
   pairingCancellingDetail: "Bu eşleştirme temizleniyor.",
-  pairingInterrupted: "Eşleştirme kesintiye uğradı",
-  pairingDiscardDetail: "Tekrar başlamadan önce bu tamamlanmamış eşleştirmeyi at.",
-  discardPairing: "Eşleştirmeyi at",
-  retryPairingDiscard: "Temizlemeyi tekrar dene",
+  pairingInterrupted: "Eşleştirme yarıda kaldı",
+  pairingDiscardDetail: "Baştan başlamadan önce yarım kalan eşleştirmeyi sil.",
+  discardPairing: "Eşleştirmeyi sil",
+  retryPairingDiscard: "Tekrar dene",
   resumeSync: "Eşitlemeye devam et",
-  historyUnavailable: "Hesap geçmişini almak için diğer cihazlarından birini çevrimiçi yap.",
-  syncCanResume: "Kesintiye uğrayan eşitleme, güvenli kontrol noktasından devam edebilir.",
+  historyUnavailable: "Hesap geçmişini almak için diğer cihazlarından birini aç.",
+  syncCanResume: "Yarım kalan eşitleme kaldığı yerden devam edebilir.",
   resume: "Devam et",
   retry: "Tekrar dene",
-  diagnosticCode: (code: string) => `Tanı kodu: ${code}`,
+  diagnosticCode: (code: string) => `Hata kodu: ${code}`,
   failureTitle: (reason: PairingFailure): string => {
     switch (reason) {
       case "timed_out":
@@ -171,7 +171,7 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
       case "device_limit":
         return "Hesabın cihaz sınırına ulaştı";
       case "interrupted":
-        return "Eşleştirme kesintiye uğradı";
+        return "Eşleştirme yarıda kaldı";
       case "failed":
         return "Eşleştirme tamamlanamadı";
     }

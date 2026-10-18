@@ -13,7 +13,7 @@ export const experienceLensMessages: MessageCatalog["experienceLens"] = {
   },
   channelStart: {
     title: "#{name} kanal\u0131na ho\u015f geldin",
-    body: "Bu kanal \u00fcyelerinin cihazlar\u0131nda ya\u015far ve ikiniz her kar\u015f\u0131la\u015ft\u0131\u011f\u0131n\u0131zda e\u015fitlenir.",
+    body: "Bu kanal üyelerin cihazlarında durur ve cihazlar her buluştuğunda eşitlenir.",
   },
   portal: {
     members: (count: number) => `${count} \u00fcye`,

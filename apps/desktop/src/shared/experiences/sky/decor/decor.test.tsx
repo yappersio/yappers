@@ -60,7 +60,7 @@ describe("Open Sky's Space header", () => {
     const ready = html(<SpaceHeader space={TOKYO} place={TOKYO_PLACE} status="ready" onRetry={() => undefined} />);
     expect(byRole(ready, "button", "Retry")).toBeNull();
     const failed = html(<SpaceHeader space={TOKYO} place={TOKYO_PLACE} status="error" onRetry={() => undefined} />, "tr");
-    expect(byRole(failed, "button", "Yeniden dene")).not.toBeNull();
+    expect(byRole(failed, "button", "Tekrar dene")).not.toBeNull();
   });
 
   it("makes the name the Space menu, its chevron beside it, only when the screen gives one", () => {

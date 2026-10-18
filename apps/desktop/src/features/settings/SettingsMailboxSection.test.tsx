@@ -307,7 +307,7 @@ describe("MailboxSettingsView", () => {
     });
     expect(html).toContain("Posta kutusu");
     expect(html).toContain("Yalnızca bu cihaz");
-    expect(html).toContain("operatör posta kutusu yok");
+    expect(html).toContain("hazır posta kutusu yok");
   });
 
   it("speaks Turkish about a saved choice, a moved card, a refusal and a test", () => {
@@ -332,6 +332,6 @@ describe("MailboxSettingsView", () => {
       routeTest: { kind: "failed", text, error: "not_a_mailbox" },
     });
     expect(tested).toContain(">Dene<");
-    expect(tested).toContain("bu bir Yappers posta kutusu değil");
+    expect(tested).toContain("bir Yappers posta kutusu değil");
   });
 });

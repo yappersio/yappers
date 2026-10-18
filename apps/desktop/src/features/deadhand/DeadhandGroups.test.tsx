@@ -160,7 +160,7 @@ describe("Settings > Privacy > Panic and deadhand, before it is known", () => {
 describe("in Turkish", () => {
   it("speaks Turkish, with none of the English left", () => {
     const html = render({ status: ALL_ON, shortcut: "registered" }, "tr");
-    expect(html).toContain("Panik ve \u00f6l\u00fc adam anahtar\u0131");
+    expect(html).toContain("Acil silme");
     expect(html).toContain("Silme geri al\u0131namaz");
     expect(html).toContain("Panik k\u0131sayolu");
     expect(html).toContain("Bask\u0131 parolas\u0131");
@@ -168,7 +168,7 @@ describe("in Turkish", () => {
     expect(html).not.toContain("A wipe cannot be undone");
     expect(html).not.toContain("Change shortcut");
     const off = render({ status: { ...OFF, available: false } }, "tr");
-    expect(off).toContain("\u00d6nce bir uygulama parolas\u0131 belirle");
+    expect(off).toContain("Önce uygulama parolası belirle");
     expect(off).not.toContain("Set an app password first");
   });
 });

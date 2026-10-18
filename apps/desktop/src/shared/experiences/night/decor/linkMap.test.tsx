@@ -183,7 +183,7 @@ describe("Night's link map", () => {
     expect(facts.children.map(textContent)).toEqual([
       "You",
       "Aiko, do\u011frudan, 37 ms",
-      "Sofia, aktarmal\u0131",
+      "Sofia, sunucu üzerinden",
       "Mert, \u00e7evrimi\u00e7i, canl\u0131 ba\u011flant\u0131 yok",
       "Laptop, senin cihaz\u0131n",
     ]);

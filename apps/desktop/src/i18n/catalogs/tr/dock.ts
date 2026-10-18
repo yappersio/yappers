@@ -7,15 +7,15 @@ export const dockMessages: MessageCatalog["dock"] = {
   deviceState: (state: DeviceSnapshot["status"]): string => {
     switch (state) {
       case "active":
-        return "Etkin";
+        return "Oturum açık";
       case "pending":
         return "Eşleştirme tamamlanmadı";
       case "revoked":
-        return "İptal edildi";
+        return "Kaldırıldı";
       case "conflict":
-        return "Çakışma";
+        return "Sorunlu";
       case "inactive":
-        return "Pasif";
+        return "Etkin değil";
     }
   },
   newGroup: "Yeni grup",
@@ -24,7 +24,7 @@ export const dockMessages: MessageCatalog["dock"] = {
   groupNameInvalid: "Bir grup adı gir.",
   groupRenameFailed: "Grup adı bu cihaza kaydedilemedi.",
   saveGroupName: "Grup adını kaydet",
-  folderArt: "Klasör simgesini veya fotoğrafını değiştir",
+  folderArt: "Klasör simgesini ya da fotoğrafını değiştir",
   folderArtTitle: (name: string): string => `Klasör görseli: ${name}`,
   folderArtLocal: "Bu cihazda kaydedilir.",
   folderUseIcon: "Simgeyi kullan",
@@ -32,5 +32,5 @@ export const dockMessages: MessageCatalog["dock"] = {
   folderUsePhoto: "Fotoğrafı kullan",
   folderArtFailed: "Klasör görseli bu cihazda kaydedilemedi.",
   folderResetArt: "Klasör görselini sıfırla",
-  folderResetArtDetail: "Bu klasörün özel simgesi veya fotoğrafı bu cihazdan kaldırılsın mı?",
+  folderResetArtDetail: "Bu klasörün simgesi ya da fotoğrafı bu cihazdan kaldırılsın mı?",
 };

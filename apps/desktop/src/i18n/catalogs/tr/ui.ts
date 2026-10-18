@@ -4,7 +4,7 @@ import type { MessageCatalog } from "../../types";
 
 export const uiMessages: MessageCatalog["ui"] = {
   field: {
-    optional: "Opsiyonel",
+    optional: "İsteğe bağlı",
   },
   secretField: {
     reveal: "Kelimeleri göster",
@@ -15,13 +15,13 @@ export const uiMessages: MessageCatalog["ui"] = {
     range: (min: number, max: number) => `${min} ile ${max} arasında olmalı`,
   },
   searchField: {
-    clear: "Aramayı temizle",
+    clear: "Temizle",
     resultCount: (count: number) => (count === 1 ? "1 sonuç" : `${count} sonuç`),
   },
   copyField: {
     copy: "Kopyala",
     copied: "Kopyalandı",
-    failed: "Kopyalanamadı. Metni seçip kendiniz kopyalayın.",
+    failed: "Kopyalanamadı. Metni seçip kendin kopyala.",
   },
   fileTrigger: {
     choose: "Dosya seç",
@@ -31,9 +31,9 @@ export const uiMessages: MessageCatalog["ui"] = {
   },
   shortcutRecorder: {
     record: "Kısayolu değiştir",
-    listening: "Bir tuşa veya tuş birleşimine basın. İptal için Esc.",
+    listening: "Bir tuşa ya da tuş bileşimine bas. İptal için Esc.",
     clear: "Kısayolu temizle",
-    reserved: "Bu tuş birleşimi başka bir işlev için ayrılmış.",
+    reserved: "Bu tuş bileşimi başka bir iş için ayrılmış.",
   },
   disclosure: {
     expand: "Genişlet",
@@ -43,7 +43,7 @@ export const uiMessages: MessageCatalog["ui"] = {
     today: "Bugün",
   },
   toolbar: {
-    messageActions: "Mesaj eylemleri",
+    messageActions: "Mesaj işlemleri",
   },
   liveRegion: {
     loading: "Yükleniyor",

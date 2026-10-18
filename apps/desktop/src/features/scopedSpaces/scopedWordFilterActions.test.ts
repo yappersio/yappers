@@ -180,7 +180,7 @@ describe("approvalNotice", () => {
       trCatalog.scopedSpaces,
       () => undefined,
     );
-    expect(notice.title).toBe("Yappers mesaj\u0131 onaylayamad\u0131.");
+    expect(notice.title).toBe("Mesaj onaylanamadı.");
     expect(approvalNotice({ ok: true }, CREATE_ID, tr, trCatalog.scopedSpaces, () => undefined).title).toBe(
       "Mesaj onayland\u0131.",
     );

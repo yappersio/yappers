@@ -15,11 +15,11 @@ export const peopleMessages: MessageCatalog["people"] = {
   showFriendInviteQr: "Davet QR kodu",
   friendInviteQr: "Arkadaş daveti QR kodu",
   friendInviteQrDetail:
-    "Bu QR kodunu yalnızca bağlantı kurmak istediğin kişiyle paylaş.",
+    "Bu QR kodunu yalnızca arkadaş olmak istediğin kişiyle paylaş.",
   search: "Kişi ara",
   searchResults: "Kişi arama sonuçları",
   searchResultCount: (count: number) => `${count} sonuç`,
-  actions: "Eylemler",
+  actions: "İşlemler",
   addUsingFriendInvite: "Bu davetle ekle",
   pending: "Beklemede",
   accepted: "Arkadaşlar",
@@ -34,24 +34,24 @@ export const peopleMessages: MessageCatalog["people"] = {
   messagePerson: (name: string) => `${name} kişisine mesaj gönder`,
   acceptPerson: (name: string) => `${name} kişisini kabul et`,
   blockPerson: (name: string) => `${name} kişisini engelle`,
-  moreActions: (name: string) => `${name} için diğer eylemler`,
+  moreActions: (name: string) => `${name} için diğer işlemler`,
   blockContactTitle: "Kişiyi engelle",
   blockContactDetail: (name: string) =>
-    `${name} engellensin mi? Bu kişiden gelecek ileriki bağlantı istekleri ve mesajlar reddedilecek.`,
-  blockContactBoundary: "Bu, saklanan yerel mesaj geçmişini silmez.",
+    `${name} engellensin mi? Bu kişiden gelecek istekler ve mesajlar reddedilir.`,
+  blockContactBoundary: "Bu cihazdaki mesaj geçmişi silinmez.",
   unblock: "Engeli kaldır",
   blockMemberTitle: (name: string) => `${name} engellensin mi?`,
   blockMemberDetail:
-    "Mesajları daraltılır, seste onu duymazsın ve istekleri reddedilir. Arkadaşlığınız biter. Ona haber verilmez. Engeli Kişiler'den kaldırabilirsin.",
+    "Mesajları gizlenir, seste onu duymazsın, istekleri reddedilir ve arkadaşlık biter. Ona haber verilmez. Engeli Kişiler'den kaldırabilirsin.",
   blockMemberAlready: "Bu kişi zaten engelli.",
   unblockPerson: (name: string) => `${name} kişisinin engelini kaldır`,
   unblockTitle: (name: string) => `${name} kişisinin engeli kaldırılsın mı?`,
-  unblockDetail: "Arkadaşlığınız geri gelmez; istersen yeni bir istek gönderebilirsin.",
+  unblockDetail: "Arkadaşlık geri gelmez; istersen yeni istek gönderebilirsin.",
   unblockNotBlocked: "Bu kişi artık engelli değil.",
   removeFriend: "Arkadaşlıktan çıkar",
   removeFriendTitle: (name: string) => `${name} arkadaşlıktan çıkarılsın mı?`,
   removeFriendDetail:
-    "Artık iki tarafta da arkadaş olmayacaksınız. İkiniz de daha sonra yeni bir istek gönderebilirsiniz.",
+    "İki taraf için de arkadaşlık biter. Sonra yeniden istek gönderebilirsin.",
   removeFriendNotFriend: "Bu kişi artık arkadaşın değil.",
   dismissOutcome: "Kapat",
   relationshipError: (code: string) =>
@@ -61,12 +61,12 @@ export const peopleMessages: MessageCatalog["people"] = {
   emptyPendingTitle: "Bekleyen istek yok",
   emptyPendingDetail: "Gönderdiğin ve aldığın arkadaşlık istekleri burada bekler.",
   emptyIgnoredTitle: "Yok saydığın kimse yok",
-  emptyIgnoredDetail: "Yok saydığın istekler burada, gözden uzak durur.",
+  emptyIgnoredDetail: "Yok saydığın istekler burada durur.",
   emptyBlockedTitle: "Engellediğin kimse yok",
   emptyBlockedDetail: "Engellediğin kişiler sana mesaj ya da istek gönderemez.",
   noSearchResults: "Bu grupta eşleşen kişi yok.",
   profileRequiredForRequest:
-    "Arkadaşlık isteği göndermeden önce bir hesap profili ayarla.",
+    "Arkadaşlık isteği göndermeden önce profilini oluştur.",
   requestPending: "İstek gönderiliyor…",
   requestPendingDetail:
     "Ağ hazır olana kadar bu cihazda bekleyebilir.",
@@ -76,15 +76,15 @@ export const peopleMessages: MessageCatalog["people"] = {
   ): string => {
     switch (kind) {
       case "direct_verified":
-        return "İstek alındısı doğrulandı";
+        return "İstek teslim edildi";
       case "mailbox_submitted":
         return "İstek posta kutusuna gönderildi";
       case "deferred":
-        return "İstek tekrar deneme için kuyruğa alındı";
+        return "İstek sıraya alındı";
       case "retry_later":
         return "Şu an istek alamıyor";
       case "degraded":
-        return "İstek sonucu ilgi bekliyor";
+        return "İstekte sorun var";
     }
   },
   requestOutcomeDetail: (
@@ -92,15 +92,15 @@ export const peopleMessages: MessageCatalog["people"] = {
   ): string => {
     switch (kind) {
       case "direct_verified":
-        return "Alıcı bu isteğin alındığını doğruladı.";
+        return "Karşı taraf isteği aldı.";
       case "mailbox_submitted":
-        return "Gönderildi ve teslim alma için kuyruğa alındı. Alıcıya iletim doğrulanmadı.";
+        return "Posta kutusuna bırakıldı. Karşı tarafa teslimi henüz onaylanmadı.";
       case "deferred":
-        return "Bu cihaz yeniden deneyecek. Yappers açık kalsın.";
+        return "Tekrar denenecek. Yappers açık kalsın.";
       case "retry_later":
-        return "İstek listesi dolu. Yappers isteğini daha sonra yeniden gönderecek.";
+        return "İstek listesi dolu. İsteğin sonra tekrar gönderilecek.";
       case "degraded":
-        return "Bazı istek ayrıntıları kontrol edilemedi. Ayrıntılar aşağıda.";
+        return "Bazı bilgiler kontrol edilemedi. Ayrıntılar aşağıda.";
     }
   },
   durableOutboxPending: "Bu cihazda hâlâ bekleyen bir istek var.",
@@ -113,13 +113,13 @@ export const peopleMessages: MessageCatalog["people"] = {
   ): string => {
     switch (issue) {
       case "receipt_unverified":
-        return "Doğrudan bir alındı doğrulanmadı.";
+        return "Teslim onaylanmadı.";
       case "delivery_state_degraded":
-        return "İletim durumu bozulmuş.";
+        return "Teslim durumu okunamadı.";
       case "network_refresh_failed":
-        return "Ağ durumu yenilemesi başarısız oldu.";
+        return "Ağ durumu yenilenemedi.";
       case "friend_invite_preparation_failed":
-        return "Yerel arkadaş daveti hazırlığı başarısız oldu.";
+        return "Arkadaş daveti hazırlanamadı.";
     }
   },
   sendRequest: "İstek gönder",
@@ -128,15 +128,15 @@ export const peopleMessages: MessageCatalog["people"] = {
     groupTitle: "Arkadaşlık istekleri",
     groupDescription: "Sana kimler arkadaşlık isteği gönderebilir.",
     withCode: "Kodum olanlar",
-    withCodeDescription: "Kodunu, bağlantını veya QR kodunu verdiğin herkes.",
-    fromSpaces: "Ortak Alanlardaki üyeler",
-    fromSpacesDescription: "Alanlarından birindeki herkes.",
+    withCodeDescription: "Kodunu, bağlantını ya da QR kodunu verdiğin herkes.",
+    fromSpaces: "Ortak Space'lerdeki üyeler",
+    fromSpacesDescription: "Space'lerinden birindeki herkes.",
     loadFailed: "Bu ayar okunamadı.",
     saveFailed: "Bu değişiklik kaydedilmedi.",
   },
   aboutLabel: "Hakkında",
   accountIdLabel: "Hesap kimliği",
-  contextEmpty: "Profilini burada görmek için bir kişi seç.",
+  contextEmpty: "Profilini görmek için bir kişi seç.",
   contactState: (state: ContactSnapshot["state"]): string => {
     switch (state) {
       case "pending":

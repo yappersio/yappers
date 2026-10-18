@@ -95,7 +95,7 @@ describe("DmCallIncomingCard", () => {
     );
     const turkish = card({ leaves: { channelName: "Lounge", stopsStream: true } }, "tr");
     expect(turkish).toContain(
-      "Kabul edersen Lounge kanal\u0131ndan ayr\u0131l\u0131rs\u0131n ve yay\u0131n\u0131n durur",
+      "Kabul edersen Lounge kanalından çıkarsın ve yayının durur",
     );
   });
 
@@ -113,9 +113,9 @@ describe("DmCallIncomingCard", () => {
   it("speaks Turkish", () => {
     const html = card({ leaves: { channelName: "Lounge", stopsStream: false } }, "tr");
     expect(html).toContain("Gelen sesli arama");
-    expect(html).toContain("Kabul edersen Lounge kanalından ayrılırsın");
+    expect(html).toContain("Kabul edersen Lounge kanalından çıkarsın");
     expect(
-      byRole(html, "button", "Aiko Tanaka kişisinden gelen aramayı kabul et"),
+      byRole(html, "button", "Aiko Tanaka kişisinin aramasını kabul et"),
     ).not.toBeNull();
   });
 });
@@ -213,7 +213,7 @@ describe("DmCallStage", () => {
     const html = stage("calling", {}, "tr");
     expect(html).toContain("Aranıyor…");
     expect(
-      byRole(html, "button", "Aiko Tanaka kişisine yaptığın aramayı iptal et"),
+      byRole(html, "button", "Aiko Tanaka kişisine aramayı iptal et"),
     ).not.toBeNull();
   });
 });
@@ -299,7 +299,7 @@ describe("DmCallPanel", () => {
   it("speaks Turkish", () => {
     const html = panel("in_call", {}, "tr");
     expect(textContent(byRole(html, "status") ?? parseMarkup(""))).toContain(
-      "Aiko Tanaka ile görüşmedesin",
+      "Aiko Tanaka ile aramadasın",
     );
   });
 });
@@ -352,7 +352,7 @@ describe("DmCallLine", () => {
 
   it("speaks Turkish", () => {
     expect(line(entry("missed"), "tr")).toContain("Cevapsız arama");
-    expect(line(entry("completed", { durationMs: 724_000 }), "tr")).toContain("Görüşme, 12:04");
+    expect(line(entry("completed", { durationMs: 724_000 }), "tr")).toContain("Arama, 12:04");
   });
 });
 
@@ -386,6 +386,6 @@ describe("DmCallButtonView", () => {
       <DmCallButtonView state="ready" name="Aiko Tanaka" onStart={() => {}} />,
       "tr",
     );
-    expect(byRole(html, "button", "Aiko Tanaka ile sesli görüşme başlat")).not.toBeNull();
+    expect(byRole(html, "button", "Aiko Tanaka kişisini sesli ara")).not.toBeNull();
   });
 });

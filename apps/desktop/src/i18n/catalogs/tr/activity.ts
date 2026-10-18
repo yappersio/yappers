@@ -22,14 +22,14 @@ export const activityMessages: MessageCatalog["activity"] = {
   filterAll: "Tümü",
   filterIncoming: "Gelen",
   filterOutgoing: "Giden",
-  filterDelivery: "İletim",
+  filterDelivery: "Teslim",
   filterFriendControl: "Arkadaşlık",
-  needsAttention: "İlgi bekliyor",
+  needsAttention: "Sorunlu",
   clearFilters: "Temizle",
-  noFilterMatches: "Yüklenen kayıtlardan hiçbiri bu filtrelerle eşleşmiyor.",
+  noFilterMatches: "Yüklenen kayıtlarda bu filtrelere uyan yok.",
   pageNumber: (page: number) => `Sayfa ${page}`,
   closeActivity: "Etkinliği kapat",
-  help: "Ağ Etkinliği Hakkında",
+  help: "Ağ etkinliği hakkında",
   previous: "Önceki",
   next: "Sonraki",
   empty: "Henüz etkinlik yok.",
@@ -40,78 +40,78 @@ export const activityMessages: MessageCatalog["activity"] = {
   waiting: "Bekliyor",
   waitingGroup: (count: number, peerName: string, morePages: boolean) =>
     `${peerName} için ${morePages ? "en az " : ""}${count} mesaj bekliyor`,
-  waitingGroupScope: "Bu sayfada yüklenen mesajlar. Tek tek iletimleri incelemek için grubu açın.",
-  deliveryExplanation: "İletim durumu",
+  waitingGroupScope: "Bu sayfada yüklenen mesajlar. Tek tek görmek için grubu aç.",
+  deliveryExplanation: "Teslim durumu",
   deliveryReason: (reason: ActivityDeliveryReason): string => {
     switch (reason) {
-      case "queued": return "Bu cihaz iletimi kuyruğa aldı; henüz kayıtlı bir deneme yok.";
-      case "confirmation_pending": return "Kişinin cihazının iletimi doğrulaması bekleniyor.";
-      case "confirmation_unverified": return "Gelen yanıt iletimi doğrulamadı.";
-      case "peer_unreachable": return "Kişinin cihazıyla bağlantı tamamlanamadı.";
-      case "peer_needs_update": return "Kişi bunun için Yappers'ı güncellemeli.";
-      case "local_failure": return "Bu denemede iletim tamamlanamadı.";
-      case "delivery_stopped": return "Otomatik iletim denemeleri durdu. Gerekirse tekrar göndermek için konuşmayı açın.";
-      case "local_receipt_missing": return "Bu cihazda iletim kaydı var, ancak yerel alındı ayrıntıları yok. Kayıt, özgün içeriği içermiyor.";
-      case "local_delivery_missing": return "Bu cihazda bu kayıt için yerel iletim ayrıntıları yok.";
-      case "cancelled": return "Bu cihazdaki tekrar denemeler iptal edildi.";
-      case "expired": return "İletimin tekrar deneme süresi sona erdi.";
-      case "none": return "Bu öğe için kayıtlı bir iletim nedeni yok.";
+      case "queued": return "Sırada; henüz deneme yapılmadı.";
+      case "confirmation_pending": return "Karşı cihazın teslimi onaylaması bekleniyor.";
+      case "confirmation_unverified": return "Gelen yanıt teslimi onaylamadı.";
+      case "peer_unreachable": return "Karşı cihaza bağlanılamadı.";
+      case "peer_needs_update": return "Karşı tarafın Yappers'ı güncellemesi gerekiyor.";
+      case "local_failure": return "Bu denemede teslim edilemedi.";
+      case "delivery_stopped": return "Otomatik denemeler durdu. Tekrar göndermek için sohbeti aç.";
+      case "local_receipt_missing": return "Teslim kaydı var ama bu cihazda alındı bilgisi yok. Kayıt mesajın içeriğini tutmaz.";
+      case "local_delivery_missing": return "Bu cihazda bu kaydın teslim bilgisi yok.";
+      case "cancelled": return "Bu cihazdaki denemeler iptal edildi.";
+      case "expired": return "Deneme süresi doldu.";
+      case "none": return "Bu öğe için kayıtlı bir neden yok.";
     }
   },
   deliveryRecovery: (recovery: ActivityDeliveryIssue["recovery"]): string => {
     switch (recovery) {
-      case "wait": return "Bekleyebilirsiniz; bu cihaz planlanan denemelerine devam edecek.";
-      case "retry": return "Bu cihazdan tekrar deneyebilirsiniz.";
-      case "open_conversation": return "Burada bulunan mesajları incelemek için konuşmayı açın.";
-      case "check_other_device": return "Eksik ayrıntıları tutuyor olabilecek başka bir cihazda konuşmayı kontrol edin.";
-      case "none": return "Burada kullanılabilir bir iletim işlemi yok.";
+      case "wait": return "Bekleyebilirsin; bu cihaz denemeye devam edecek.";
+      case "retry": return "Bu cihazdan tekrar deneyebilirsin.";
+      case "open_conversation": return "Mesajları görmek için sohbeti aç.";
+      case "check_other_device": return "Eksik bilgiler başka bir cihazında olabilir; sohbete oradan bak.";
+      case "none": return "Burada yapılacak bir şey yok.";
     }
   },
   deliverySource: (source: ActivityDeliveryIssue["source"]): string => source === "local_state"
-    ? "Bu cihazın yerel kayıtlarına dayanıyor." : source === "current_attempt"
-      ? "Bu elle yapılan denemeden bildirildi." : "Bu cihazda doğrulanmış neden ayrıntıları yok.",
-  openConversation: "Konuşmayı aç",
-  actionPending: "İletim işlemi sürüyor…",
-  lastManualAction: "Son elle yapılan işlem",
-  noManualAction: "Bu oturumda elle yapılan bir iletim işlemi kaydedilmedi.",
-  targetChanged: "Bu iletim veya hesabı değişti. Devam etmek için güncel ayrıntılarını açın.",
-  failureStage: "Denemenin hata aşaması",
+    ? "Bu cihazın kayıtlarına göre." : source === "current_attempt"
+      ? "Bu denemenin sonucuna göre." : "Bu cihazda doğrulanmış neden bilgisi yok.",
+  openConversation: "Sohbeti aç",
+  actionPending: "İşlem sürüyor…",
+  lastManualAction: "Son işlemin",
+  noManualAction: "Bu oturumda teslim için bir işlem yapmadın.",
+  targetChanged: "Bu teslim ya da hesabı değişti. Devam etmek için güncel ayrıntıları aç.",
+  failureStage: "Hatanın aşaması",
   failureStageLabel: (stage: string): string => {
     switch (stage) {
-      case "route_authority": return "Ki\u015finin cihaz yolunu do\u011frulama";
-      case "connect": return "Ba\u011flanma";
-      case "stream": return "Ak\u0131\u015f\u0131 a\u00e7ma";
-      case "frame": return "Veriyi g\u00f6nderme";
+      case "route_authority": return "Karşı cihazın yolunu doğrulama";
+      case "connect": return "Bağlanma";
+      case "stream": return "Akışı açma";
+      case "frame": return "Veriyi gönderme";
       case "resource": return "Yerel kaynaklar";
-      case "timeout": return "Zaman a\u015f\u0131m\u0131";
-      case "receipt_settlement": return "Al\u0131nd\u0131y\u0131 do\u011frulama";
-      default: return `Tan\u0131nmayan a\u015fama (${stage})`;
+      case "timeout": return "Zaman aşımı";
+      case "receipt_settlement": return "Alındıyı doğrulama";
+      default: return `Bilinmeyen aşama (${stage})`;
     }
   },
-  failureCode: "Denemenin tanı kodu",
+  failureCode: "Hata kodu",
   retryOutcome: (outcome: DeliveryRetryOutcome["outcome"] | null): string => {
     switch (outcome) {
-      case "delivered": return "Denendi: kişinin cihazı iletimi doğruladı.";
-      case "still_waiting": return "Denendi: iletim doğrulaması hâlâ bekleniyor.";
-      case "mailbox_queued": return "Denendi: posta kutusuna kopya kuyruğa alındı; iletim henüz doğrulanmadı.";
-      case "not_attempted": return "Bu istek için bir iletim denemesi yapılmadı.";
-      case "unavailable": return "Bu isteğin kesin sonucu kullanılamıyor.";
-      case null: return "İstek, bu iletim için doğrulanmış bir sonuç olmadan döndü.";
+      case "delivered": return "Denendi: karşı cihaz teslimi onayladı.";
+      case "still_waiting": return "Denendi: onay hâlâ bekleniyor.";
+      case "mailbox_queued": return "Denendi: kopya posta kutusuna bırakıldı; teslim henüz onaylanmadı.";
+      case "not_attempted": return "Bu istek için deneme yapılmadı.";
+      case "unavailable": return "Bu isteğin sonucu bilinmiyor.";
+      case null: return "İstek doğrulanmış bir sonuç olmadan döndü.";
     }
   },
-  cancelDelivery: "İletimi iptal et",
-  confirmCancel: "Bu iletim iptal edilsin mi?",
-  confirmCancelDescription: (peerName: string) => `Bu cihazın ${peerName} için tekrar denemelerini durdurun ve varsa kuyruktaki posta kutusu kopyasını kaldırmayı deneyin. Alınmış bir kopya geri çağrılamaz.`,
-  keep: "Sakla",
-  retryPending: "Tekrar deneme isteği beklemede.",
+  cancelDelivery: "Teslimi iptal et",
+  confirmCancel: "Teslim iptal edilsin mi?",
+  confirmCancelDescription: (peerName: string) => `Bu cihaz ${peerName} için denemeyi bırakır ve varsa posta kutusundaki kopyayı silmeyi dener. Alınmış bir kopya geri alınamaz.`,
+  keep: "Devam etsin",
+  retryPending: "Tekrar deneniyor.",
   retryResult: (delivered: number, deferred: number) => {
     if (delivered > 0) {
-      return `Tekrar deneme istendi. ${delivered} doğrulanmış iletim sonucu kaydedildi.`;
+      return `Tekrar denendi. ${delivered} teslim onaylandı.`;
     }
     if (deferred > 0) {
-      return "Tekrar deneme istendi. İletim beklemede kalıyor.";
+      return "Tekrar denendi. Teslim hâlâ bekliyor.";
     }
-    return "Tekrar deneme istendi. Etkinlik doğrulaması bekleniyor.";
+    return "Tekrar denendi. Onay bekleniyor.";
   },
   cancelResult: (
     state: DeliveryActionResponse["state"],
@@ -119,15 +119,15 @@ export const activityMessages: MessageCatalog["activity"] = {
   ) => {
     const local =
       state === "cancelled"
-        ? "Yerel tekrar denemeler iptal edildi."
-        : "İptal istendi; yerel sonuç henüz doğrulanmadı.";
+        ? "Denemeler iptal edildi."
+        : "İptal istendi; sonuç henüz belli değil.";
     switch (mailboxDelete) {
       case "not_queued":
-        return `${local} Posta kutusuna kopya kuyruğa alınmamıştı.`;
+        return `${local} Posta kutusunda kopya yoktu.`;
       case "deleted":
-        return `${local} Kuyruğa alınan posta kutusu kopyası silindi.`;
+        return `${local} Posta kutusundaki kopya silindi.`;
       case "failed":
-        return `${local} Posta kutusu kopyası silinemedi; eş yine de alabilir.`;
+        return `${local} Posta kutusundaki kopya silinemedi; karşı taraf yine de alabilir.`;
       case null:
         return local;
     }
@@ -138,39 +138,39 @@ export const activityMessages: MessageCatalog["activity"] = {
   ): string => {
     switch (state) {
       case "unconfigured":
-        return "Ağ yapılandırılmamış";
+        return "Ağ kurulmadı";
       case "waiting_for_account":
         return "Hesap bekleniyor";
       case "starting":
-        return "Yerel ağ başlatılıyor";
+        return "Ağ başlatılıyor";
       case "ready":
-        return "Yerel ağ hizmeti çalışıyor";
+        return "Ağ çalışıyor";
       case "error":
-        return "Yerel ağ hizmeti ilgi bekliyor";
+        return "Ağda sorun var";
       case "stopped":
-        return "Yerel ağ hizmeti durduruldu";
+        return "Ağ durdu";
     }
   },
   packetId: "Paket kimliği",
-  deliveryId: "İletim kimliği",
+  deliveryId: "Teslim kimliği",
   contentType: "İçerik türü",
   size: "Boyut",
-  localRecordDevice: "Yerel kayıt cihazı",
+  localRecordDevice: "Kaydı tutan cihaz",
   attempt: "Deneme",
   lastAttempt: "Son deneme",
   nextAttempt: "Sonraki deneme",
-  terminalTime: "Sonlanma zamanı",
+  terminalTime: "Bitiş zamanı",
   outgoingContent: "Giden içerik",
   direction: (direction: ActivityItemSnapshot["direction"]) =>
     direction === "incoming" ? "Gelen" : "Giden",
   packetKind: (kind: ActivityItemSnapshot["packetKind"]): string => {
     switch (kind) {
       case "generic":
-        return "Doğrudan mesaj";
+        return "Özel mesaj";
       case "friend_request":
         return "Arkadaşlık isteği";
       case "friend_decision":
-        return "Arkadaşlık kararı";
+        return "Arkadaşlık yanıtı";
     }
   },
   state: (state: ActivityItemSnapshot["state"] | "waiting" | "cancelled"): string => {
@@ -208,11 +208,11 @@ export const activityMessages: MessageCatalog["activity"] = {
       case "rejected":
         return "Reddedildi";
       case "rate_limited":
-        return "Hız sınırlandı";
+        return "Hız sınırına takıldı";
       case "timed_out":
-        return "Zaman aşımına uğradı";
+        return "Zaman aşımı";
       case "retry_scheduled":
-        return "Tekrar deneme zamanlandı";
+        return "Tekrar denenecek";
       case "transport_error":
         return "Bağlantı hatası";
       case "malformed":

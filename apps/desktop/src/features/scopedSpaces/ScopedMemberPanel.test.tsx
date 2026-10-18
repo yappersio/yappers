@@ -241,8 +241,8 @@ describe("ScopedMemberPanel", () => {
       {accountId:OTHER_ACCOUNT_ID,online:true,lastSeenMs:null,link:{path:"relayed",rttMs:30}},
     ]};
     const html=render(false,readyEntry,null,MEMBER_PERMISSIONS,null,locale);
-    expect(html).toContain(locale==="en"?">Linked with 2 peers<":">2 eşle bağlı<");
-    expect(html).toContain(locale==="en"?"1 direct, 1 through a relay.":"1 doğrudan, 1 aktarıcı üzerinden.");
+    expect(html).toContain(locale==="en"?">Linked with 2 peers<":">2 kişiye bağlı<");
+    expect(html).toContain(locale==="en"?"1 direct, 1 through a relay.":"1 doğrudan, 1 sunucu üzerinden.");
     expect(html).not.toContain(locale==="en"?"Messages live on members":"Mesajlar üyelerin cihazlarında");
   });
   it.each(["en","tr"] as const)("unknown Pixel %s presence never becomes an observed no-link state", (locale) => {
@@ -727,7 +727,7 @@ describe("ScopedMemberPanel's Waiting for peers note", () => {
   it.each(["en","tr"] as const)("Relay's %s delayed detail concerns current reachability without a future-sync promise", (locale) => {
     stub.experience="relay";stub.presence=answer(true,false);stub.delayElapsed=true;
     const html=render(false,readyEntry,null,MEMBER_PERMISSIONS,null,locale);
-    expect(html).toContain(locale==="en"?"Waiting for peers.":"Eşler bekleniyor.");
+    expect(html).toContain(locale==="en"?"Waiting for peers.":"Üyeler bekleniyor.");
     expect(html).toContain(locale==="en"?"No one is reachable right now.":"Şu an kimseye ulaşılamıyor.");
     expect(html).not.toContain(locale==="en"?"Everything you write":"Yazdığın her şey");
   });

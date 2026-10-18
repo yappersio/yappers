@@ -13,28 +13,28 @@ export const mailboxMessages: MessageCatalog["mailbox"] = {
   section: "Posta kutusu",
   title: "Posta kutusu",
   description:
-    "Bu uygulama kapalıyken mesajların seni burada bekler. Arkadaşların ve Space üyeleri mesajlarını buraya bırakır, bu cihaz geri geldiğinde onları alır.",
+    "Yappers kapalıyken mesajların burada bekler. Arkadaşların ve Space üyeleri mesajları buraya bırakır; cihazın açılınca alır.",
   choicesLabel: "Posta kutunu seç",
-  operator: "Operatörün posta kutusu",
+  operator: "Yappers posta kutusu",
   recommended: "Önerilen",
   operatorHint:
-    "Varsayılan seçenek: Bu Yappers uygulamasını yayımlayanlar tarafından işletilir. Bu uygulama kapalıyken bile arkadaşların ve Space üyeleri sana ulaşır.",
-  operatorUnavailable: "Yappers'ın bu sürümünde bir operatör posta kutusu yok.",
+    "Varsayılan. Yappers'ı yayımlayanlar işletir. Yappers kapalıyken de arkadaşların ve Space üyeleri sana ulaşır.",
+  operatorUnavailable: "Bu Yappers sürümünde hazır posta kutusu yok.",
   thisDevice: "Yalnızca bu cihaz",
   thisDeviceHint:
-    "Arkadaşların ve Space üyeleri sana yalnızca bu uygulama açıkken ulaşır.",
+    "Arkadaşların ve Space üyeleri sana yalnızca Yappers açıkken ulaşır.",
   custom: "Özel bir posta kutusu",
   customHint:
-    "Başka birinin işlettiği bir posta kutusu. Operatörünün sana verdiği rotayı yapıştır.",
+    "Başka birinin işlettiği posta kutusu. Sana verilen rotayı yapıştır.",
   routeLabel: "Posta kutusu rotası (JSON)",
   routeHint:
-    "Posta kutusunun operatörünün paylaştığı rota dosyası: endpoint_id, direct_addresses ve relay_urls alanları.",
+    "Posta kutusunu işletenin verdiği dosya: endpoint_id, direct_addresses ve relay_urls alanları.",
   routeError: (error: MailboxRouteTextError): string => {
     switch (error) {
       case "empty":
         return "Önce posta kutusu rotasını yapıştır.";
       case "too_large":
-        return "Bu, bir posta kutusu rotası olamayacak kadar büyük.";
+        return "Posta kutusu rotası için çok büyük.";
       case "not_json":
         return "Bu geçerli bir JSON değil. Rotayı sana geldiği gibi yapıştır.";
       case "shape":
@@ -42,10 +42,10 @@ export const mailboxMessages: MessageCatalog["mailbox"] = {
     }
   },
   test: "Dene",
-  testing: "Deneniyor...",
+  testing: "Deneniyor…",
   answered: (time: string) => `Posta kutusu ${time} ms içinde yanıt verdi.`,
   testFailed: (error: MailboxTestError, code?: string): string => commandErrorMessage("tr", code ?? "mailbox_test_" + error, "mailbox.testFailed"),
-  checking: "Posta kutusunun yanıt verdiği denetleniyor...",
+  checking: "Posta kutusu kontrol ediliyor…",
   apply: "Uygula",
   applied: "Posta kutusu ayarları uygulandı.",
   inUse: "Şu an kullanılan",
@@ -53,7 +53,7 @@ export const mailboxMessages: MessageCatalog["mailbox"] = {
   effective: (kind: MailboxEffectiveKind, endpoint: string): string => {
     switch (kind) {
       case "operator":
-        return `Operatörün posta kutusu (${endpoint})`;
+        return `Yappers posta kutusu (${endpoint})`;
       case "this_device":
         return `Bu cihaz (${endpoint})`;
       case "custom":
@@ -65,19 +65,19 @@ export const mailboxMessages: MessageCatalog["mailbox"] = {
   fallback: (reason: MailboxFallbackReason): string => {
     switch (reason) {
       case "operator_unavailable":
-        return "Bu sürümde operatör posta kutusu olmadığı için bu cihazın kendi posta kutusu kullanılıyor.";
+        return "Bu sürümde hazır posta kutusu yok; bu cihazın kendi posta kutusu kullanılıyor.";
       case "rotation_in_grace":
-        return "Posta kutun yakın zamanda değişti; seçimin, önceki kutu artık denetlenmeyene kadar bekliyor. Sonrasında yeniden uygula.";
+        return "Posta kutun kısa süre önce değişti; seçimin, eskisi bırakılana kadar bekliyor. Sonra tekrar uygula.";
       case "mailbox_not_adopted":
-        return "Seçtiğin posta kutusu kurulamadı, bu yüzden önceki kullanılmaya devam ediyor. Rotasını kontrol edip yeniden uygula.";
+        return "Seçtiğin posta kutusu kurulamadı; önceki kullanılıyor. Rotayı kontrol edip tekrar uygula.";
       case "waits_for_network":
-        return "Seçimin kaydedildi. Bu uygulamanın ağı bir sonraki başlayışında devreye girer.";
+        return "Seçimin kaydedildi. Ağ bir sonraki başlayışta kullanır.";
       case "changed_elsewhere":
-        return "Sen seçtikten sonra hesabının başka bir cihazı hesabın posta kutusunu değiştirdi, bu yüzden o kullanılmaya devam ediyor. Geri dönmek için seçimini yeniden uygula.";
+        return "Sen seçtikten sonra başka bir cihazın posta kutusunu değiştirdi; o kullanılıyor. Kendi seçimine dönmek için tekrar uygula.";
     }
   },
   graceEnds: (date: string) =>
-    `Önceki posta kutun ${date} tarihine kadar denetlenmeye devam ediyor.`,
+    `Önceki posta kutun ${date} tarihine kadar kontrol edilmeye devam ediyor.`,
   loadError: "Posta kutusu ayarları yüklenemedi.",
   refusal: (code: string, graceEnds: string | null): string => commandErrorMessage("tr", code, "mailbox.refusal", graceEnds),
 };

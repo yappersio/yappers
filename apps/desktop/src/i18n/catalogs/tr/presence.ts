@@ -11,23 +11,23 @@ export const presenceMessages: MessageCatalog["presence"] = {
     several: "Birkaç kişi yazıyor…",
   },
   settings: {
-    groupTitle: "Çevrimiçi durum ve yazıyor göstergesi",
-    groupDescription: "Yalnızca bu cihazda saklanır. Diğer cihazlarının kendi tercihi vardır.",
+    groupTitle: "Çevrimiçi ve yazıyor bilgisi",
+    groupDescription: "Yalnızca bu cihaz için.",
     shareStatus: "Çevrimiçi olduğumu göster",
     shareStatusDescription:
-      "Space üyeleri bu cihazı çevrimiçi ve en son ne zaman görüldüğüyle birlikte görür. Kapalıyken çevrimdışı görürler ve son görülme zamanı kendilerine bildirilmez.",
+      "Space üyeleri bu cihazın çevrimiçi olduğunu ve son görülmeni görür. Kapalıysa çevrimdışı görünürsün, son görülmen paylaşılmaz.",
     typingIndicators: "Yazıyor göstergesi",
     typingIndicatorsDescription:
-      "Başkaları yazarken göster, sen yazarken onların görmesine izin ver. Kapalıyken bu cihaz yazma bilgisini ne gönderir ne gösterir.",
+      "Başkaları yazarken gör, sen yazarken onlar görsün. Kapalıysa bu cihaz yazıyor bilgisini ne gönderir ne gösterir.",
     hiddenNote:
-      "Bu cihazın doğrudan bağlı olduğu üyeler, bağlı olduğunu yine de fark edebilir.",
-    loadFailedTitle: "Çevrimiçi durum ayarları kullanılamıyor",
-    loadFailed: "Bu cihazın çevrimiçi durum ayarları okunamadı.",
+      "Doğrudan bağlı olduğun üyeler bağlı olduğunu yine de görebilir.",
+    loadFailedTitle: "Çevrimiçi ayarları yüklenemedi",
+    loadFailed: "Bu cihazın çevrimiçi ayarları okunamadı.",
     saveFailedTitle: "Bu değişiklik kaydedilemedi",
     saveFailedApplied:
-      "Yappers yeniden başlayana kadar geçerli; sonra bu cihaz kayıtlı tercihe döner.",
+      "Yappers yeniden başlayana kadar geçerli; sonra kayıtlı ayara döner.",
     saveFailedUnchanged: "Hiçbir şey değişmedi.",
     saveFailedUnknown:
-      "Anahtarlar cihazın şu anki durumunu göstermiyor olabilir. Kontrol etmek için bu sayfayı yeniden aç.",
+      "Ayarlar güncel olmayabilir. Kontrol etmek için bu sayfayı yeniden aç.",
   },
 };

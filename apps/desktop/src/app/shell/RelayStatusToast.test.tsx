@@ -68,10 +68,10 @@ describe("relayToastMessage", () => {
 
   it("speaks Turkish", () => {
     expect(relayToastMessage(toast("fell_back", "relay.example.org"), networkMessagesTr)).toContain(
-      "relay.example.org sunucun yanıt vermiyor.",
+      "relay.example.org yanıt vermiyor.",
     );
     expect(relayToastMessage(toast("recovered", "relay.example.org"), networkMessagesTr)).toContain(
-      "relay.example.org sunucun yeniden yanıt veriyor.",
+      "relay.example.org yeniden yanıt veriyor",
     );
   });
 });

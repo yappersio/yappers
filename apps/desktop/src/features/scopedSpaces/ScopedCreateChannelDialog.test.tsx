@@ -108,7 +108,7 @@ describe("ScopedChannelAccessFields", () => {
   it("speaks Turkish for an announcement channel's writers", () => {
     const html = renderAccess({ isPrivate: false, announcement: true, locale: "tr" });
     expect(html).toContain("Kimler yazabilir");
-    expect(html).toContain("Space&#x27;teki herkes okuyabilir.");
+    expect(html).toContain("Space&#x27;teki herkes okur.");
     expect(html).not.toContain("Who can write");
   });
 });

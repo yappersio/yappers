@@ -184,7 +184,7 @@ describe("Horizon Space header", () => {
     const markup = render(<SpaceHeader {...props} status="error" onRetry={() => undefined} />, "tr");
     const root = parseMarkup(markup);
     expect(findAll(root, { "data-part": "state" })[0].attrs.role).toBe("status");
-    expect(markup).toContain("Yeniden dene");
+    expect(markup).toContain("Tekrar dene");
     expect(markup).toContain("U\u00e7tan uca \u015fifreli");
   });
 });

@@ -44,7 +44,7 @@ describe("ScopedVoiceNoiseSuppressionSwitch", () => {
   });
 
   it("is written in Turkish when the app is", () => {
-    const name = "Yapay zek\u00e2 g\u00fcr\u00fclt\u00fc engelleme";
+    const name = "Yapay zekâlı gürültü engelleme";
     expect(byRole(render({}, "tr"), "switch", name)).not.toBeNull();
   });
 });

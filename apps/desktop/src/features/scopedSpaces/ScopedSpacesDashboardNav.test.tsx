@@ -160,7 +160,7 @@ describe("ScopedSpacesDashboardNav: truth and localization", () => {
     { locale: "en" as const, spacesTitle: "Spaces by latest activity", unreadTitle: "Unread and mentions", voiceTitle: "Live voice",
       loading: "Loading Space activity…", noUnread: "You're up to date.", noVoice: "No live voice channels." },
     { locale: "tr" as const, spacesTitle: "Son etkinliğe göre Space'ler", unreadTitle: "Okunmayanlar ve bahsetmeler", voiceTitle: "Canlı ses",
-      loading: "Space etkinlikleri yükleniyor…", noUnread: "Tüm mesajları okudun.", noVoice: "Canlı ses kanalı yok." },
+      loading: "Space'ler yükleniyor…", noUnread: "Tüm mesajları okudun.", noVoice: "Canlı ses kanalı yok." },
   ])("$locale loading waits for all missing facts before making empty-state claims", ({ locale, spacesTitle, unreadTitle, voiceTitle, loading, noUnread, noVoice }) => {
     const missing = space(UNKNOWN_SPACE, "Waiting", { memberCount: null, unreadCount: null, mentionCount: null, mentionsPartial: null, channels: null });
     const words = textContent(parseMarkup(render([space(OLD_SPACE, "Known empty"), missing], locale)));

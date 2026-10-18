@@ -8,10 +8,10 @@ export const experienceNightMessages: MessageCatalog["experienceNight"] = {
   },
   channelStart: {
     title: (channelName: string) => `#${channelName} kanalının başlangıcı`,
-    e2ee: "Buradaki her mesaj eşler arasında eşitlenir ve kimse çevrimiçi olmasa bile uçtan uca şifreli kalır.",
+    e2ee: "Buradaki her mesaj cihazlar arasında eşitlenir ve hep uçtan uca şifreli kalır.",
   },
   peek: {
-    travel: "Gitmek için tıkla",
+    travel: "Git",
   },
   service: {
     title: {
@@ -21,9 +21,9 @@ export const experienceNightMessages: MessageCatalog["experienceNight"] = {
     },
     detail: {
       ready: "Ağ bu cihazda çalışıyor.",
-      storage: "İçerik deposunun bakıma ihtiyacı var. Buradaki mesajlar ve dosyalar okunabilir kalır.",
+      storage: "Dosya deposunda sorun var. Buradaki mesajlar ve dosyalar okunabilir.",
       starting: "Ağ bu cihazda başlıyor.",
-      waiting_for_account: "Ağ, bu cihazın bir hesabı olunca başlar.",
+      waiting_for_account: "Ağ, bu cihazda hesap açılınca başlar.",
       unconfigured: "Ağ bu cihazda kurulmadı.",
       stopped: "Ağ bu cihazda durdu.",
       error: "Ağ bu cihazda bir hata bildirdi.",
@@ -32,7 +32,7 @@ export const experienceNightMessages: MessageCatalog["experienceNight"] = {
   linkMap: {
     you: "Sen",
     pathDirect: "doğrudan",
-    pathRelayed: "aktarmalı",
+    pathRelayed: "sunucu üzerinden",
     pathConnecting: "bağlanıyor",
     pathOnline: "çevrimiçi, canlı bağlantı yok",
     yourDevice: "senin cihazın",

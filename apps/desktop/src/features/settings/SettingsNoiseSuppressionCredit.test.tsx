@@ -51,7 +51,7 @@ describe("the noise suppression notice in About", () => {
   it("speaks Turkish, with the same names and licence", () => {
     const html = credit("tr");
     const words = textContent(parseMarkup(html));
-    expect(words).toContain("Yapay zek\u00e2 g\u00fcr\u00fclt\u00fc engelleme");
+    expect(words).toContain("Yapay zekâlı gürültü engelleme");
     expect(words).toContain("RNNoise");
     expect(words).toContain("nnnoiseless");
     expect(byRole(html, "region", "G\u00fcr\u00fclt\u00fc engelleme")).not.toBeNull();

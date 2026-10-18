@@ -169,7 +169,7 @@ describe("ConfirmHost", () => {
     expect(html).toMatch(/role="alertdialog"/);
     expect(html).toContain('data-tone="danger"');
     expect(html).toContain("Delete message");
-    expect(html).toContain(locale === "en" ? ">Cancel<" : ">\u0130ptal<");
+    expect(html).toContain(locale === "en" ? ">Cancel<" : ">Vazgeç<");
     expect(html).toContain("Type the channel name");
     expect(html).toContain('data-scope="text-field"');
     expect(html).toMatch(/data-least-destructive=""/);

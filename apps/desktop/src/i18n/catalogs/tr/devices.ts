@@ -7,53 +7,53 @@ import type { MessageCatalog } from "../../types";
 export const deviceMessages: MessageCatalog["devices"] = {
   thisDeviceRevokedShort: "Cihaz iptal edildi",
   thisDeviceRevoked: "Bu cihazın yetkisi iptal edildi",
-  thisDeviceRevokedDetail: "Bu cihazın artık ağa bağlanma veya görüşme yapma yetkisi yok. Yerel hesap verileriniz burada duruyor; erişimi yeniden kazanmak için yetkili başka bir cihazı veya kurtarma kelimelerinizi kullanın.",
+  thisDeviceRevokedDetail: "Bu cihaz artık bağlanamaz ve arama yapamaz. Hesap verilerin burada duruyor; yeniden girmek için başka bir cihazını ya da kurtarma kelimelerini kullan.",
   title: "Cihazlar",
-  adminState: "Yönetici erişimi",
+  adminState: "Hesap yönetimi",
   fieldTitle: "Cihaz haritası",
-  fieldDescription: "Cihazlarının haritası.",
+  fieldDescription: "Cihazların ve aralarındaki bağlantılar.",
   archiveTitle: "Kaldırılan cihazlar",
   connectedTitle: "Bağlı kişiler",
-  connectedDescription: "Bu cihazın şu anda açık tuttuğu canlı bağlantılar.",
+  connectedDescription: "Bu cihazın şu an bağlı olduğu kişiler.",
   connectedRefresh: "Bağlantıları yenile",
   connectedLoading: "Bağlantılar yükleniyor…",
   connectedUpdating: "Bağlantılar yenileniyor…",
-  connectedUnavailable: "Canlı bağlantı bilgileri henüz kullanılamıyor.",
-  connectedUnavailableHint: "Yerel ağ servisi hazır olduğunda tekrar dene.",
+  connectedUnavailable: "Bağlantı bilgisi henüz yok.",
+  connectedUnavailableHint: "Ağ hazır olunca tekrar dene.",
   connectedReadFailed: "Bağlantılar yenilenemedi",
-  connectedRetryHint: "Güncel bağlantıları okumak için tekrar dene.",
-  connectedEmpty: "Bu cihazın şu anda canlı bir kişi bağlantısı yok.",
-  connectedPartial: "Bu okumada bazı bağlantılar eksik olabilir.",
+  connectedRetryHint: "Güncel bağlantıları görmek için tekrar dene.",
+  connectedEmpty: "Bu cihaz şu an kimseye bağlı değil.",
+  connectedPartial: "Bazı bağlantılar eksik olabilir.",
   connectedCaptured: "Son okuma",
   connectedCount: (count: number, partial: boolean) => `${partial ? "En az " : ""}${count} bağlı kişi`,
   connectedUnknownPeer: (prefix: string) => `Bağlantı ${prefix}`,
-  connectedPath: (path: "direct" | "relayed" | "unknown") => path === "direct" ? "Doğrudan" : path === "relayed" ? "Aktarmalı" : "Yol bilinmiyor",
+  connectedPath: (path: "direct" | "relayed" | "unknown") => path === "direct" ? "Doğrudan" : path === "relayed" ? "Sunucu üzerinden" : "Yol bilinmiyor",
   connectedHeldPath: (path: string) => `Bağlı · ${path}`,
   connectedConnections: (count: number) => `${count} bağlantı`,
-  connectedRtt: (ms: number) => `En kısa gidiş dönüş: ${ms < 1 ? "<1" : ms} ms`,
+  connectedRtt: (ms: number) => `En kısa gecikme: ${ms < 1 ? "<1" : ms} ms`,
   ledgerTitle: "Cihazların",
   ledgerDescription: "Önce bu cihaz, sonra diğer cihazların.",
   deviceCap: (active: number, limit: number) => `${limit} cihazdan ${active}`,
   securityNotesTitle: "Güvenlik notları",
   rootSeedNote:
-    "Kurtarma kelimelerin hesabını denetler. Eşleştirdiğin hiçbir cihaza gönderilmez.",
+    "Hesabını kurtarma kelimelerin yönetir. Eşleştirdiğin cihazlara gönderilmez.",
   pairingNote:
-    "Eşleştirme hesabına bir cihaz ekler. Hazır olmadan önce biraz yetişmesi gerekebilir.",
+    "Eşleştirme hesabına bir cihaz ekler. Eşitlenmesi biraz sürebilir.",
   revocationNote:
-    "Bir cihazı kaldırmak, onun hesabındaki oturumunu kapatır. Cihazda zaten bulunan bilgileri silemez.",
+    "Kaldırılan cihazın oturumu kapanır. Cihazda zaten olan bilgiler silinmez.",
   emptyTitle: "Bu cihaz listede yok",
   emptyDescription:
-    "Hesabının cihaz listesinde bu cihaz görünmüyor. Biraz sonra tekrar dene.",
+    "Bu cihaz hesabının cihaz listesinde görünmüyor. Birazdan tekrar dene.",
   unavailableTitle: "Cihazlar henüz kullanılamıyor",
   unavailableDescription:
-    "Hesabın cihaz listesini henüz yüklemedi. Tekrar dene.",
-  onlyThisDeviceTitle: "Şimdilik sadece bu cihaz",
+    "Cihaz listesi henüz yüklenmedi. Tekrar dene.",
+  onlyThisDeviceTitle: "Şimdilik yalnızca bu cihaz",
   onlyThisDeviceDescription:
-    "Yappers'ı bilgisayarların arasında senkronize etmek için başka bir cihaz eşleştir.",
+    "Cihazların arasında eşitlemek için başka bir cihaz eşleştir.",
   activeCount: (count: number) => `${count} oturum açık`,
   pendingCount: (count: number) => `${count} eşleştirme tamamlanmadı`,
-  inactiveCount: (count: number) => `${count} pasif`,
-  conflictCount: (count: number) => `${count} ilgi bekliyor`,
+  inactiveCount: (count: number) => `${count} etkin değil`,
+  conflictCount: (count: number) => `${count} sorunlu`,
   revokedCount: (count: number) => `${count} kaldırıldı`,
   openDetails: (name: string) => `${name} ayrıntılarını aç`,
   inspectorTitle: "Cihaz ayrıntıları",
@@ -64,7 +64,7 @@ export const deviceMessages: MessageCatalog["devices"] = {
   statusLabel: "Durum",
   nameLabel: "Ad",
   platformLabel: "Platform",
-  addedLabel: "Eklenme",
+  addedLabel: "Eklendi",
   platform: (platform: string): string => {
     switch (platform) {
       case "windows":
@@ -84,52 +84,52 @@ export const deviceMessages: MessageCatalog["devices"] = {
   deviceId: "Cihaz kimliği",
   keyVersion: "Anahtar sürümü",
   endpoint: "Uç nokta kimliği",
-  endpointNotProjected: "Mevcut değil",
+  endpointNotProjected: "Yok",
   copyDeviceId: "Cihaz kimliğini kopyala",
   copyEndpointId: "Uç nokta kimliğini kopyala",
-  copyManifestId: "Manifest kimliğini kopyala",
+  copyManifestId: "Cihaz listesi kimliğini kopyala",
   deviceIdCopied: "Cihaz kimliği kopyalandı.",
   deviceIdCopyFailed: "Cihaz kimliği kopyalanamadı.",
   endpointIdCopied: "Uç nokta kimliği kopyalandı.",
   endpointIdCopyFailed: "Uç nokta kimliği kopyalanamadı.",
-  manifestCopied: "Manifest kimliği kopyalandı.",
-  manifestCopyFailed: "Manifest kimliği kopyalanamadı.",
+  manifestCopied: "Cihaz listesi kimliği kopyalandı.",
+  manifestCopyFailed: "Cihaz listesi kimliği kopyalanamadı.",
   technicalDetails: "Teknik ayrıntılar",
-  manifestId: "Geçerli manifest kimliği",
+  manifestId: "Cihaz listesi kimliği",
   revokeExplanation:
-    "Cihazı kaldırmak, bu cihazın hesabındaki oturumunu kapatır. Yeni mesajları okuyamaz ve senin adına işlem yapamaz.",
+    "Kaldırılan cihazın oturumu kapanır. Yeni mesajları okuyamaz, senin adına bir şey yapamaz.",
   revokeLocalNote: "Bu cihazı kullandığın için buradan kaldırılamaz.",
-  revokedNote: "Bu cihazın hesabındaki oturumu kapatıldı.",
+  revokedNote: "Bu cihazın oturumu kapatıldı.",
   revokeNeedsAdminNote:
-    "Cihaz kaldırmak için önce bu cihazda yöneticiliği etkinleştir.",
+    "Cihaz kaldırmak için önce bu cihazda hesap yönetimini aç.",
   revokeUnavailableNote: "Bu cihaz şu an kaldırılamaz.",
   removedTitle: "Cihaz bulunamadı",
   removedDescription: "Bu cihaz artık hesabının cihaz listesinde yok.",
   detailHelp:
-    "Cihazlarından birini gösterir. Kaldırmak, onun hesabındaki oturumunu kapatır.",
+    "Cihazlarından biri. Kaldırırsan oturumu kapanır.",
   pairingAuthorityExplanation:
-    "Onaylamak, yeni cihazı hesabına ekler. Kurtarma kelimelerin ona gönderilmez ve hazır olmadan önce biraz yetişmesi gerekebilir.",
+    "Onaylarsan yeni cihaz hesabına eklenir. Kurtarma kelimelerin ona gönderilmez; eşitlenmesi biraz sürebilir.",
   pairingApproved: "Cihaz onaylandı",
   pairingApprovedDetail: (shortDeviceId: string) =>
-    `${shortDeviceId} cihazı hesabına eklendi. Hazır olmadan önce biraz yetişmesi gerekebilir.`,
+    `${shortDeviceId} cihazı hesabına eklendi. Eşitlenmesi biraz sürebilir.`,
   adminSeedExplanation:
-    "Kurtarma kelimelerin, bu cihazın hesabındaki cihazları yönetmesini sağlar. Yalnızca bu formda durur ve gönderdiğin anda temizlenir.",
+    "Kurtarma kelimelerinle bu cihaz hesabının cihazlarını yönetebilir. Kelimeler yalnızca bu formda durur, gönderince silinir.",
   revokeDevice: "Cihazı kaldır",
   revokeConfirmTitle: (name: string) => `${name} kaldırılsın mı?`,
   revokeConfirmDescription:
-    "Hesabındaki oturumu kapatılır; yeni mesajları okuyamaz ve senin adına işlem yapamaz. Zaten sahip olduğu her şey onda kalır.",
+    "Oturumu kapanır; yeni mesajları okuyamaz, senin adına bir şey yapamaz. Üzerinde zaten olanlar kalır.",
   revoked: "Cihaz kaldırıldı",
   neverConnectedNote: "Bu cihaz eşleşmeyi hiç tamamlamadı.",
   removeDevice: "Kaldır",
   removeConfirmTitle: (name: string) => `${name} kaldırılsın mı?`,
-  removeConfirmDescription: "Eşleşmeyi hiç tamamlamadı. Hesabından kaldırılacak.",
+  removeConfirmDescription: "Eşleşmeyi hiç tamamlamadı. Hesabından kaldırılır.",
   removeDone: "Cihaz kaldırıldı",
   revokeCommittedDegraded:
-    "Cihaz kaldırıldı, ancak bazı görünümlerin güncellenmesi biraz sürebilir.",
+    "Cihaz kaldırıldı; bazı ekranların güncellenmesi biraz sürebilir.",
   pairDevice: "Cihaz eşleştir",
   localDevice: "Bu cihaz",
   deviceName: (shortDeviceId: string) => `${shortDeviceId} cihazı`,
-  enableAdmin: "Yöneticiliği etkinleştir",
+  enableAdmin: "Hesap yönetimini aç",
   enableAdminSubtitle: "Bu hesabın kurtarma kelimelerini gir",
   seedWords: "Kurtarma kelimeleri",
   seedWordN: (index: number) => `${index}. kurtarma kelimesi`,
@@ -145,11 +145,11 @@ export const deviceMessages: MessageCatalog["devices"] = {
       case "revoked":
         return "Kaldırıldı";
       case "conflict":
-        return "İlgi bekliyor";
+        return "Sorunlu";
       case "pending":
         return "Eşleştirme tamamlanmadı";
       case "inactive":
-        return "Pasif";
+        return "Etkin değil";
     }
   },
   // #32/#34: geri yükleme adımı (yedek araması, sonra kullanmadığın cihazlar) ve kullanılmayan cihaz şeridi.
@@ -157,7 +157,7 @@ export const deviceMessages: MessageCatalog["devices"] = {
     title: "Hesabın geri yükleniyor",
     searching: "Güvendiğin arkadaşlarında yedeğin aranıyor",
     searchingDetail:
-      "Güvendiğin arkadaşların; arkadaşlarının, Space'lerinin ve ayarlarının şifreli bir kopyasını saklar. Bu birkaç dakika sürebilir; devam etsen de aramayı sürdürür.",
+      "Güvendiğin arkadaşların; arkadaşlarının, Space'lerinin ve ayarlarının şifreli bir kopyasını saklar. Birkaç dakika sürebilir; devam etsen de arama sürer.",
     found: "Yedek bulundu. Geri yükleniyor…",
     needsUnlock: "Yedeğin bulundu. Geri yüklemek için kilidi aç.",
     restore: "Geri yükle",

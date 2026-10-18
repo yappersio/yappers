@@ -176,7 +176,7 @@ describe("DeviceInspector", () => {
     expect(html).toContain("Teknik ayr\u0131nt\u0131lar");
     expect(html).toContain("Anahtar s\u00fcr\u00fcm\u00fc");
     expect(byRole(html, "button", "Cihaz\u0131 kald\u0131r")).not.toBeNull();
-    expect(html).toContain("oturumunu kapat\u0131r");
+    expect(html).toContain("oturumu kapanır");
     expect(textContent(parseMarkup(html))).not.toMatch(/nesil|projeksiyon|yetki/i);
   });
 });

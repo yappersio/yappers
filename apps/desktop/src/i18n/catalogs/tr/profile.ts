@@ -8,7 +8,7 @@ export const profileMessages: MessageCatalog["profile"] = {
   displayName: "Görünen ad",
   about: "Hakkında",
   status: "Durum",
-  statusHint: "Adının yanında gösterilir; asla çevrimiçi durumu değildir.",
+  statusHint: "Adının yanında görünür; çevrimiçi olduğunu göstermez.",
   saveFailed: (code: string) =>
     commandErrorMessage("tr", code, "profile.saveFailed"),
   invalid: "Profil bilgileri geçersiz.",

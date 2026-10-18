@@ -116,7 +116,7 @@ describe("ScopedVoiceSettingsControls", () => {
       globalShortcutStatus: "failed",
       locale: "tr",
     });
-    expect(turkish).toContain("t\u00fcm uygulamalar i\u00e7in kaydedilemedi");
+    expect(turkish).toContain("tüm uygulamalar için alınamadı");
   });
 
   it("waits while the devices load and shows the audio refusal's message", () => {

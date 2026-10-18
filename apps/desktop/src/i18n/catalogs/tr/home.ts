@@ -3,7 +3,7 @@ import type { ActivityItemSnapshot, AppSnapshot } from "../../../bridge/backend"
 import type { MessageCatalog } from "../../types";
 
 export const homeMessages: MessageCatalog["home"] = {
-  title: "Ana Sayfa",
+  title: "Ana sayfa",
   contextTitle: "Ağ",
   spacesSectionTitle: "Space'ler",
   peopleSectionTitle: "Kişiler",
@@ -11,9 +11,9 @@ export const homeMessages: MessageCatalog["home"] = {
   showAllPeople: "Tümünü göster",
   noSpacesYet: "Henüz Space yok.",
   noPeopleYet: "Henüz kişi yok.",
-  syncingSpaceName: "Senkronize olan Space",
-  syncingSpaceConnecting: "Senkronize ediliyor…",
-  syncingSpaceNoPeer: "Bir üyenin ulaşılabilir olması bekleniyor",
+  syncingSpaceName: "Eşitlenen Space",
+  syncingSpaceConnecting: "Eşitleniyor…",
+  syncingSpaceNoPeer: "Bir üyeye ulaşılması bekleniyor",
   spaceUnreadCount: (count: number) => `${count} okunmamış`,
   setUpProfileTitle: "Profilini oluştur",
   greetingLead: (period: "morning" | "afternoon" | "evening" | "night"): string => {
@@ -34,7 +34,7 @@ export const homeMessages: MessageCatalog["home"] = {
   voicePeopleMore: (count: number) => `+${count}`,
   voiceGoToRoom: "Odaya git",
   unreadSpacesTitle: "Space'lerde okunmamış",
-  unreadSpacesAll: "Tümünü gör",
+  unreadSpacesAll: "Tümünü göster",
   unreadSpacesMoreChannels: (count: number) => `+${count}`,
   unreadMentionsLabel: (count: string) => `${count} okunmamış bahsetme`,
   unreadMentionsPartial: "Bazı bahsetmeler görünmeyebilir",
@@ -56,7 +56,7 @@ export const homeMessages: MessageCatalog["home"] = {
       case "received":
         return "Alındı";
       case "failed":
-        return "Başarısız oldu";
+        return "Başarısız";
       case "expired":
         return "Süresi doldu";
       case "unavailable":
@@ -72,29 +72,29 @@ export const homeMessages: MessageCatalog["home"] = {
   ): string => {
     switch (state) {
       case "ready":
-        return "Ağ çalışma zamanı çalışıyor";
+        return "Ağ çalışıyor";
       case "starting":
-        return "Ağ çalışma zamanı başlatılıyor";
+        return "Ağ başlatılıyor";
       case "waiting_for_account":
-        return "Ağ çalışma zamanı bir hesap bekliyor";
+        return "Ağ hesap bekliyor";
       case "unconfigured":
-        return "Ağ çalışma zamanı yapılandırılmamış";
+        return "Ağ kurulmadı";
       case "error":
-        return "Ağ çalışma zamanı bir hata bildirdi";
+        return "Ağda sorun var";
       case "stopped":
-        return "Ağ çalışma zamanı durduruldu";
+        return "Ağ durdu";
     }
   },
-  attention: "İlgi bekliyor",
-  attentionEmpty: "İlgi bekleyen bir şey yok.",
+  attention: "Bakman gerekenler",
+  attentionEmpty: "Bakman gereken bir şey yok.",
   reviewAction: "İncele",
   settingsAction: "Ayarlar",
   viewActivityAction: "Etkinliği göster",
   retryAction: "Tekrar dene",
-  pendingRelationships: (count: string) => `${count} bekleyen ilişki kaydı`,
-  pendingRelationshipsDetail: "Kişiler'de kabul et veya yok say.",
-  contentStorageDegraded: "İçerik deposu bakım gerektiriyor.",
-  contentStorageDegradedDetail: "Ayarlar'dan yer aç veya sınırları değiştir.",
+  pendingRelationships: (count: string) => `${count} bekleyen istek`,
+  pendingRelationshipsDetail: "Kişiler'de kabul et ya da yok say.",
+  contentStorageDegraded: "Dosya deposunda sorun var.",
+  contentStorageDegradedDetail: "Ayarlar'dan yer aç ya da sınırları değiştir.",
   refreshFailed: (_code: string) => commandErrorMessage("tr", _code, "home.refreshFailed"),
-  refreshFailedDetail: "Bu başarılı olana kadar buradaki bazı bilgiler güncel olmayabilir.",
+  refreshFailedDetail: "Yenilenene kadar buradaki bazı bilgiler eski olabilir.",
 };

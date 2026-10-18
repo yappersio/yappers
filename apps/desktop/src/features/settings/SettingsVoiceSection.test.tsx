@@ -58,14 +58,14 @@ describe("SettingsVoiceSection", () => {
 
   it("is written in Turkish when the app is", () => {
     const html = render("tr");
-    const noise = byRole(html, "switch", "Yapay zek\u00e2 g\u00fcr\u00fclt\u00fc engelleme");
+    const noise = byRole(html, "switch", "Yapay zekâlı gürültü engelleme");
     expect(noise).not.toBeNull();
     expect(byRole(html, "meter", "Giri\u015f d\u00fczeyi")).not.toBeNull();
     expect(byRole(html, "slider", "Giri\u015f duyarl\u0131l\u0131\u011f\u0131")).not.toBeNull();
     expect(byRole(html, "switch", "Kendimi duy")).not.toBeNull();
     expect(html).toContain("Mikrofon testi");
     const relayName =
-      "G\u00f6r\u00fc\u015fmelerin ve yay\u0131nlar\u0131n aktar\u0131lmas\u0131na yard\u0131m et";
+      "Aramaları ve yayınları başkalarına aktar";
     expect(byRole(html, "switch", relayName)).not.toBeNull();
   });
 });

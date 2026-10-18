@@ -18,14 +18,14 @@ export const sharedContentMessages: MessageCatalog["sharedContent"] = {
   links: "Bağlantılar",
   searchLabel: (kind) => (kind === "links" ? "Bağlantılarda ara" : "Dosya adlarında ara"),
   searchPlaceholder: (kind) => (kind === "links" ? "Bağlantılarda ara" : "Adlarda ara"),
-  clearSearch: "Aramayı temizle",
+  clearSearch: "Temizle",
 
   // The lists.
   listLabel: (kind) =>
     kind === "media" ? "Paylaşılan fotoğraf ve videolar" : kind === "files" ? "Paylaşılan dosyalar" : "Paylaşılan bağlantılar",
   loading: "Paylaşılan içerik yükleniyor…",
   errorTitle: "Paylaşılan içerik yüklenemedi",
-  retry: "Yeniden dene",
+  retry: "Tekrar dene",
   emptyTitle: (kind) =>
     kind === "media" ? "Henüz fotoğraf ya da video yok" : kind === "files" ? "Henüz dosya yok" : "Henüz bağlantı yok",
   emptyDetail: (kind, scope) => {
@@ -55,7 +55,7 @@ export const sharedContentMessages: MessageCatalog["sharedContent"] = {
 
   // Showing a message in the chat.
   jumpMissing: "Bu mesaj artık burada değil.",
-  jumpFailed: "Bu mesaj açılamadı. Yeniden dene.",
+  jumpFailed: "Bu mesaj açılamadı. Tekrar dene.",
   jumpFurther: "Bu mesaj daha geride.",
   keepLoading: "Yüklemeye devam et",
   // The conversation, after "Show in chat" opened an older stretch of it.

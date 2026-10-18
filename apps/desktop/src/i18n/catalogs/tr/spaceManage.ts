@@ -10,11 +10,11 @@ export const spaceManageMessages: MessageCatalog["spaceManage"] = {
   spaceNameSaved: "Ad kaydedildi.",
 
   deleteSpaceHeading: "Bu Space'i sil",
-  deleteSpaceHint: "Tüm üyeler için ortadan kalkar. Bu geri alınamaz.",
+  deleteSpaceHint: "Tüm üyeler için silinir. Geri alınamaz.",
   deleteSpaceButton: "Space'i sil",
   deleteSpaceTitle: (name: string) => `${name} silinsin mi?`,
   deleteSpaceDetail:
-    "Space tüm üyeler için ortadan kalkar ve bu geri alınamaz. Bunu yalnızca sahibi olarak sen yapabilirsin.",
+    "Space tüm üyeler için silinir; geri alınamaz. Bunu yalnızca sahibi yapabilir.",
   deleteSpaceTypePrompt: (name: string) => `Silmek için ${name} yaz.`,
   deleteSpaceConfirm: "Space'i sil",
   deleteSpaceStale: "Bu Space bu arada silindi.",
@@ -26,19 +26,19 @@ export const spaceManageMessages: MessageCatalog["spaceManage"] = {
   editChannel: "Kanalı düzenle…",
   editChannelTitle: (name: string) => `#${name} kanalını düzenle`,
   channelTopicLabel: "Konu",
-  channelTopicHint: "Kanalın başlığında görünür. İsteğe bağlı.",
+  channelTopicHint: "Kanal başlığında görünür.",
   channelTopicTooLong: "Bu konu çok uzun.",
   channelEditGone: (name: string) => `#${name} sen düzenlerken silindi.`,
 
   deleteChannel: "Kanalı sil…",
   deleteChannelTitle: (name: string) => `#${name} silinsin mi?`,
   deleteChannelDetail:
-    "Tüm üyeler için, mesajlarıyla birlikte, cihazları silmeyi aldıkça ortadan kalkar. Bu geri alınamaz.",
+    "Mesajlarıyla birlikte tüm üyeler için silinir. Geri alınamaz.",
   deleteChannelVoiceDetail:
-    "Tüm üyeler için ortadan kalkar ve görüşmedeki herkesin bağlantısı kesilir. Bu geri alınamaz.",
-  deleteChannelConnected: "Bu kanalın görüşmesindesin; silersen bağlantın kesilir.",
+    "Tüm üyeler için silinir ve sesteki herkes çıkarılır. Geri alınamaz.",
+  deleteChannelConnected: "Bu kanalın sesindesin; silersen çıkarsın.",
   deleteChannelConnectedSharing:
-    "Bu kanalın görüşmesindesin ve ekranını paylaşıyorsun; silersen bağlantın kesilir ve yayının durur.",
+    "Bu kanalın sesindesin ve ekranını paylaşıyorsun; silersen çıkarsın ve yayının durur.",
   deleteChannelConfirm: "Kanalı sil",
   deleteChannelStale: "Bu kanal bu arada silindi.",
 

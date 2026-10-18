@@ -13,16 +13,16 @@ export const messageBodyMessages: MessageCatalog["messageBody"] = {
   // The question a link asks before it opens.
   link: {
     confirmTitle: "Bu bağlantı açılsın mı?",
-    confirmDescription: "Varsayılan tarayıcında açılır. Yappers bağlantının nereye gittiğini denetleyemez. Yalnızca güvendiğin sitelerin bağlantılarını aç.",
+    confirmDescription: "Tarayıcında açılır. Yappers bağlantının nereye gittiğini kontrol edemez; yalnızca güvendiğin siteleri aç.",
     confirmLabel: "Bağlantıyı aç",
     openFailed: "Bağlantı açılamadı.",
     asciiForm: (host) =>
-      `Ad, başka harflere benzeyebilen harflerle yazılmış. Tarayıcılar bunu ${host} olarak görür.`,
+      `Adda başka harflere benzeyen harfler var. Tarayıcı bunu ${host} olarak görür.`,
     credentials:
-      "Bu adreste sitenin önünde bir kullanıcı adı var. Site, “@” işaretinden sonra gelen kalın kısımdır.",
+      "Bu adreste sitenin önünde bir kullanıcı adı var. Asıl site “@” işaretinden sonraki kalın kısım.",
     trustLabel: (host) => `${host} sitesine güven`,
     trustDescription:
-      "Bu siteye giden bağlantılar sormadan açılır. Bunu Ayarlar > Gizlilik bölümünden geri alabilirsin.",
+      "Bu sitenin bağlantıları sormadan açılır. Ayarlar > Gizlilik'ten geri alabilirsin.",
   },
 
   // A Space invitation link inside the text (the card under it says the rest).
@@ -34,7 +34,7 @@ export const messageBodyMessages: MessageCatalog["messageBody"] = {
   invite: {
     title: "Space daveti",
     kind: (kind) => (kind === "invite" ? "Kişisel davet bağlantısı" : "Space katılım bağlantısı"),
-    waiting: "Bu davet aranıyor…",
+    waiting: "Davet yükleniyor…",
     members: (count) => `${count} üye`,
     online: (count) => `${count} çevrimiçi`,
     invitedBy: (name, kind) => (kind === "invite" ? `Davet eden: ${name}` : `Paylaşan: ${name}`),
@@ -42,7 +42,7 @@ export const messageBodyMessages: MessageCatalog["messageBody"] = {
     expires: (when) => `Süresi ${when} doluyor`,
     join: "Katıl",
     open: "Aç",
-    retry: "Yeniden dene",
+    retry: "Tekrar dene",
     joinLabel: (name) => `Katıl: ${name}`,
     openLabel: (name) => `Aç: ${name}`,
     member: "Üyesin",
@@ -59,8 +59,8 @@ export const messageBodyMessages: MessageCatalog["messageBody"] = {
       revoked: "Davet geri alınmış.",
       notForYou: "Bu davet başka biri için hazırlanmış.",
       invalid: "Bu geçerli bir davet bağlantısı değil.",
-      unreachable: "Denetlemek için kimseye ulaşılamadı.",
-      needsUpdate: "Paylaşan cihaz bunun için Yappers'ı güncellemeli.",
+      unreachable: "Kontrol için kimseye ulaşılamadı.",
+      needsUpdate: "Paylaşan kişinin Yappers'ı güncellemesi gerekiyor.",
     },
   },
 
@@ -73,18 +73,18 @@ export const messageBodyMessages: MessageCatalog["messageBody"] = {
       tooLarge: "Görsel önizleme için çok büyük.",
       failed: "Görsel gösterilemedi.",
     },
-    retry: "Yeniden dene",
+    retry: "Tekrar dene",
     playVideo: "Videoyu oynat",
     playAudio: "Sesi oynat",
     loadPlayer: "Spotify oynatıcısını yükle",
     providerTitle: (provider) => `${provider} oynatıcısı`,
     providerPlayer: (provider) => `${provider} oynatıcısı`,
     loadingMedia: "Medya yükleniyor…",
-    mediaTooLarge: "Bu medya 32 MiB oynatma sınırını aşıyor. Tarayıcında aç.",
+    mediaTooLarge: "Bu medya 32 MB sınırını aşıyor. Tarayıcında aç.",
     mediaUnsupported: "Bu medya burada oynatılamıyor. Tarayıcında aç.",
-    mediaUnavailable: "Medya yüklenemedi. Yeniden dene veya tarayıcında aç.",
-    twitchUnsupported: "Twitch bu uygulamanın adresinde gömülü oynatılamıyor. Tarayıcında aç.",
-    spotifyManualPlay: "Spotify, yüklendikten sonra kendi oynatıcısındaki Oynat düğmesine basmanı gerektirir.",
+    mediaUnavailable: "Medya yüklenemedi. Tekrar dene ya da tarayıcında aç.",
+    twitchUnsupported: "Twitch burada oynatılamıyor. Tarayıcında aç.",
+    spotifyManualPlay: "Spotify yüklenince kendi oynatıcısındaki Oynat'a bas.",
     stopVideo: "Durdur",
     openInBrowser: "Tarayıcıda aç",
     playingInWindow: "Kendi penceresinde oynuyor",
@@ -101,22 +101,22 @@ export const messageBodyMessages: MessageCatalog["messageBody"] = {
     keepLoading: "Yüklemeye devam et",
     jumpMissing: "Bu mesaj artık burada değil.",
     jumpFailed: "Bu mesaj açılamadı.",
-    retry: "Yeniden dene",
+    retry: "Tekrar dene",
   },
 
   // Settings > Privacy: link previews and the sites whose links open without asking.
   settings: {
     groupTitle: "Bağlantı önizlemeleri",
-    groupDescription: "Bu cihazda saklanır. Bir mesajdaki bağlantılara basmadan önce neler yapabileceği.",
+    groupDescription: "Mesajlardaki bağlantılara basmadan önce ne yüklensin. Bu cihazda saklanır.",
     previews: "Bağlantı önizlemelerini yükle",
     previewsDescription:
-      "Görselleri, oynatıcı küçük resimlerini ve başlıklarını, Space davet ayrıntılarını getir. Bu istekler IP adresini siteye veya davet eden cihaza gösterir. Bu kapalıyken de oynatıcılar yalnızca basıldığında yüklenir.",
+      "Görselleri, video kapaklarını, başlıkları ve Space davet bilgilerini yükle. Bu, IP adresini siteye ya da davet eden cihaza gösterir. Oynatıcılar her zaman ancak basınca yüklenir.",
     trustedTitle: "Güvenilen siteler",
     trustedDescription: "Bu sitelere giden bağlantılar sormadan açılır.",
-    trustedEmpty: "Henüz güvenilen site yok. Bir bağlantı açılmak için sorduğunda “Güven”i seç.",
+    trustedEmpty: "Güvenilen site yok. Bir bağlantı açarken “Güven”i seçebilirsin.",
     untrust: (host) => `${host} sitesine güvenmeyi bırak`,
     untrustConfirmTitle: (host) => `${host} güvenilir sitelerden kaldırılsın mı?`,
-    untrustConfirmDescription: "Bu sitedeki bağlantılar bu cihazda açılmadan önce sorulacak.",
+    untrustConfirmDescription: "Bu sitenin bağlantıları açılmadan önce yine sorulur.",
     untrustConfirmAction: "Güvenilen siteyi kaldır",
   },
 };

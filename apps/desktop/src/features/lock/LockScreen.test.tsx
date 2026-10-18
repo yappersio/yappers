@@ -220,7 +220,7 @@ describe("the calls a locked app shows", () => {
     const html = calls({ calls: { ring: { callId: "call-1" }, held: { kind: "voice", muted: false } } }, "tr");
     expect(html).toContain("Gelen arama");
     expect(html).toContain("Kabul et");
-    expect(html).toContain("G\u00f6r\u00fc\u015fmede");
+    expect(html).toContain("Aramada");
     expect(html).not.toContain("Incoming call");
   });
 });

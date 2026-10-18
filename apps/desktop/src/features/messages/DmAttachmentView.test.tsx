@@ -140,7 +140,7 @@ describe("DmAttachmentView (test round 1, T29h)", () => {
   it("speaks Turkish", () => {
     const html = render(attachment("failed", "dm_attachment_sender_unreachable"), "tr");
     expect(html).toContain("Dosya şu an gönderenin cihazlarından indirilemiyor.");
-    expect(byRole(html, "button", "Yeniden dene")).not.toBeNull();
+    expect(byRole(html, "button", "Tekrar dene")).not.toBeNull();
   });
 });
 

@@ -173,7 +173,7 @@ describe("default switcher", () => {
     expect(loading).toContain('data-kind="skeleton"');
     const failed = render(<SpaceSwitcher {...switcherProps([], null, "error")} />, "tr");
     expect(byRole(failed, "alert")).not.toBeNull();
-    expect(byRole(failed, "button", "Yeniden dene")).not.toBeNull();
+    expect(byRole(failed, "button", "Tekrar dene")).not.toBeNull();
   });
 
   it("keeps every Space in the scroller and create and join pinned after it (no More)", () => {

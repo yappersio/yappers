@@ -12,30 +12,30 @@ import type { MessageCatalog } from "../../types";
 export const networkMessages: MessageCatalog["network"] = {
   title: "Aktarma sunucuları",
   description:
-    "Cihazların başkalarına doğrudan bağlanamadığında bağlantıların aktarma sunucuları üzerinden geçer.",
+    "Cihazın doğrudan bağlanamayınca bağlantın aktarma sunucusundan geçer.",
   explanation:
-    "Başkaları hangi aktarma sunucusunu kullanırsa kullansın sana ulaşmaya devam eder. Sunucun yanıt vermezse Yappers kendiliğinden varsayılan sunuculara geçer, sunucun yeniden yanıt verince de ona döner.",
+    "Başkaları hangi sunucuyu kullanırsa kullansın sana ulaşır. Sunucun yanıt vermezse Yappers varsayılanlara geçer, sunucun dönünce ona döner.",
   choicesLabel: "Aktarma sunucularını seç",
   defaultRelays: "Varsayılan aktarma sunucuları",
   defaultRelaysHint: (host: string) =>
-    `Yappers'ın kendi sunucusu (${host}). Kurman gereken bir şey yok.`,
+    `Yappers'ın sunucusu (${host}). Kurulum gerekmez.`,
   ownRelays: "Kendi aktarma sunucuların",
-  ownRelaysHint: "Kendi işlettiğin en fazla üç sunucu.",
+  ownRelaysHint: "Senin işlettiğin en fazla üç sunucu.",
   statusOff: "Ağ çalışmadığı için aktarma sunucuları kapalı.",
   statusLocalOnly: "Yerel ağda aktarma sunucusu kullanılmıyor.",
   statusDefault: "Varsayılan aktarma sunucuları kullanılıyor.",
-  statusConnecting: "Sunucuna bağlanılıyor...",
-  statusFallbackConnecting: "Varsayılan aktarma sunucularına bağlanılıyor...",
+  statusConnecting: "Sunucuna bağlanılıyor…",
+  statusFallbackConnecting: "Varsayılan sunuculara bağlanılıyor…",
   statusCustom: (host: string) => `Kendi sunucun kullanılıyor (${host}).`,
   statusFallenBack:
-    "Sunucun yanıt vermiyor, bu yüzden Yappers şimdilik varsayılan sunucuları kullanıyor.",
-  statusApplying: "Uygulanıyor...",
+    "Sunucun yanıt vermiyor; şimdilik varsayılan sunucular kullanılıyor.",
+  statusApplying: "Uygulanıyor…",
   urlLabel: (position: number) => `${position}. sunucu`,
   urlPlaceholder: "https://relay.example.org",
   addRelay: "Sunucu ekle",
   removeRelay: (position: number) => `${position}. sunucuyu kaldır`,
   test: "Dene",
-  testing: "Deneniyor...",
+  testing: "Deneniyor…",
   connected: (time: string) => `${time} ms içinde bağlandı`,
   testFailed: (error: RelayTestError, code?: string): string => commandErrorMessage("tr", code ?? "relay_test_" + error, "network.testFailed"),
   urlError: (error: RelayUrlError): string => commandErrorMessage("tr", "relay_url_" + error, "network.urlError"),
@@ -49,21 +49,21 @@ export const networkMessages: MessageCatalog["network"] = {
   loadError: "Ağ ayarları yüklenemedi.",
   restartTitle: "Ağ bağlantısı yeniden başlatılsın mı?",
   restartDescription:
-    "Bunu uygulamak Yappers'ın bağlantısını bir an için yeniden başlatır. Süren sesli aramalar ve dosya aktarımları yarıda kesilir.",
+    "Yappers'ın bağlantısı bir an kesilip yeniden kurulur. Süren aramalar ve dosya aktarımları kesilir.",
   restartInCallDescription:
-    "Şu an bir aramadasın; bunu uygulamak aramanın bağlantısını keser. Süren dosya aktarımları da yarıda kesilir.",
+    "Şu an aramadasın; uygularsan araman kesilir. Süren dosya aktarımları da kesilir.",
   restartConfirm: "Uygula ve yeniden başlat",
   restartStale:
-    "Sen karar verirken ayarlar değişti, bu yüzden hiçbir şey uygulanmadı. Ayarları kontrol edip yeniden uygula.",
+    "Bu arada ayarlar değişti; hiçbir şey uygulanmadı. Kontrol edip tekrar uygula.",
   toastFellBack: (host: string | null): string =>
     host === null
-      ? "Aktarma sunucuların yanıt vermiyor. Yappers varsayılan sunuculara geçti."
-      : `${host} sunucun yanıt vermiyor. Yappers varsayılan sunuculara geçti.`,
+      ? "Sunucuların yanıt vermiyor. Varsayılan sunuculara geçildi."
+      : `${host} yanıt vermiyor. Varsayılan sunuculara geçildi.`,
   toastRecovered: (host: string) =>
-    `${host} sunucun yeniden yanıt veriyor. Yappers artık onu kullanıyor.`,
+    `${host} yeniden yanıt veriyor ve kullanılıyor.`,
   serverTitle: "Sunucunu ekle",
   serverHint:
-    "Aktarma sunucunu ve posta kutunu birlikte ayarlar. Kaybettiysen sunucuda yappers-server link komutunu çalıştır.",
+    "Aktarma sunucunu ve posta kutunu birlikte ayarlar. Bağlantıyı kaybettiysen sunucuda yappers-server link komutunu çalıştır.",
   serverLinkLabel: "Sunucu bağlantısı",
   serverLinkPlaceholder: "Sunucunun verdiği bağlantıyı yapıştır",
   serverUse: "Bu sunucuyu kullan",
@@ -73,7 +73,7 @@ export const networkMessages: MessageCatalog["network"] = {
   serverConfirmRelays: (hosts: string) => `Aktarma sunucusu: ${hosts}`,
   serverConfirmMailbox: (hosts: string) => `Posta kutusu: ${hosts}`,
   serverRelayRefused: (host: string) =>
-    `${host} aktarma sunucusu yanıt vermedi, bu yüzden hiçbir şey değişmedi.`,
+    `${host} yanıt vermedi; hiçbir şey değişmedi.`,
   serverRelayConnected: (host: string, time: string) =>
     `${host} aktarma sunucusu ${time} ms içinde bağlandı.`,
   serverRelayFailed: (host: string, error: RelayTestError, code?: string): string => commandErrorMessage("tr", code ?? "relay_test_" + error, "network.serverRelayFailed", host),

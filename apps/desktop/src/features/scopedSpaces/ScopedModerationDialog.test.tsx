@@ -78,7 +78,7 @@ describe("scopedModerationRequest", () => {
       async () => ({ ok: true }),
       { callLines: [spaceCallLine(trCatalog.calls, { ...call, sharing: true })] },
     );
-    expect(sharing.description).toContain("Lounge kanalındaki görüşmeni bitirir ve yayınını durdurur.");
+    expect(sharing.description).toContain("Lounge kanalındaki araman biter ve yayının durur.");
   });
 
   it("adds nothing about a call to what a kick or a ban says", () => {

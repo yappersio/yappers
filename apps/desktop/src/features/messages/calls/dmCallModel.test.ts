@@ -138,8 +138,8 @@ describe("what the panel and the view say", () => {
     ["calling", "Calling Aiko…", "Aiko aranıyor…"],
     ["ringing", "Ringing Aiko…", "Aiko kişisinde çalıyor…"],
     ["connecting", "Connecting to Aiko…", "Aiko ile bağlanılıyor…"],
-    ["connected", "In call with Aiko", "Aiko ile görüşmedesin"],
-    ["no_audio", "In call with Aiko", "Aiko ile görüşmedesin"],
+    ["connected", "In call with Aiko", "Aiko ile aramadasın"],
+    ["no_audio", "In call with Aiko", "Aiko ile aramadasın"],
   ])("words %s for the panel and the chip in both languages", (display, en, tr) => {
     expect(dmCallStateText(enCatalog.calls, display, "Aiko")).toBe(en);
     expect(dmCallStateText(trCatalog.calls, display, "Aiko")).toBe(tr);

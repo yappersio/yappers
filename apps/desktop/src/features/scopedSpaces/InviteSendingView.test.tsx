@@ -108,8 +108,8 @@ describe("InviteSendingView: one row per person, each in its own state", () => {
   it("reads in Turkish", () => {
     const html = render(MIXED, "tr");
     expect(byRole(html, "list", "Davet durumu")).not.toBeNull();
-    expect(html).toContain("\u00c7evrimi\u00e7i oldu\u011funda ona ula\u015f\u0131r.");
-    expect(byRole(html, "button", "Elif i\u00e7in daveti yeniden dene")).not.toBeNull();
+    expect(html).toContain("Çevrimiçi olunca teslim edilir.");
+    expect(byRole(html, "button", "Elif için daveti tekrar dene")).not.toBeNull();
     expect(html).toContain("4 ki\u015fiden 3 tamam");
   });
 });

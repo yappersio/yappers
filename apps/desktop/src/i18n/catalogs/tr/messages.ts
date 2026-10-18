@@ -10,7 +10,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
   mobileUnpin: "Çıkar",
   // Navigation (design-system 10.9: "Direct messages" and "Canvases").
   navLabel: "Mesajlar",
-  directMessages: "Doğrudan mesajlar",
+  directMessages: "Özel mesajlar",
   searchPeople: "Kişi ara",
   noMatchingPeople: "Bu adla kimse yok.",
   noAcceptedPeopleNav: "Kabul ettiğin arkadaşlar burada görünür.",
@@ -18,11 +18,11 @@ export const messagesMessages: MessageCatalog["messages"] = {
   canvasesTitle: "Tuvaller",
   canvasCount: (count: number, limit: number) => `${count}/${limit}`,
   canvasLimitNote: (limit: number) =>
-    `Bu cihazda en fazla ${limit} Tuval tutabilirsin.`,
-  createCanvas: "Yeni Tuval",
-  createCanvasTitle: "Yeni Tuval",
+    `Bu cihazda en fazla ${limit} tuval olabilir.`,
+  createCanvas: "Yeni tuval",
+  createCanvasTitle: "Yeni tuval",
   createCanvasDetail:
-    "Tuval birkaç konuşmayı yan yana gösterir. Düzeni bu cihazda kalır.",
+    "Tuval birkaç sohbeti yan yana gösterir. Düzeni bu cihazda kalır.",
   create: "Oluştur",
   canvasName: "Tuval adı",
   canvasNamePlaceholder: "Hafta sonu planları",
@@ -32,9 +32,9 @@ export const messagesMessages: MessageCatalog["messages"] = {
   renameCanvasTitle: "Tuvali yeniden adlandır",
   canvasRenameFailed: "Yeni ad bu cihaza kaydedilemedi.",
   canvasModalUnavailable:
-    "Bu Tuval artık kullanılamıyor. Pencereyi kapatıp yeniden dene.",
+    "Bu tuval artık yok. Pencereyi kapatıp tekrar dene.",
   canvasLimitReached: (limit: number) =>
-    `Bu cihazda zaten ${limit} Tuval var. Yenisi için birini sil.`,
+    `Bu cihazda zaten ${limit} tuval var. Yenisi için birini sil.`,
   saveCanvasName: "Adı kaydet",
   canvasViewActions: (name: string) => `${name} işlemleri`,
   moveCanvasBackward: "Yukarı taşı",
@@ -43,17 +43,17 @@ export const messagesMessages: MessageCatalog["messages"] = {
 
   // Canvas stage and panels.
   canvasSubtitle: "Tuval · düzen bu cihazda",
-  canvasBlankTitle: "Bu Tuval boş",
-  canvasBlankDetail: "Yerleştirmeye başlamak için bir konuşma ekle.",
+  canvasBlankTitle: "Bu tuval boş",
+  canvasBlankDetail: "Başlamak için bir sohbet ekle.",
   canvasBlankNoPeople:
-    "Kabul ettiğin arkadaşlarla konuşmalar buraya eklenebilir.",
+    "Arkadaşlarınla sohbetleri buraya ekleyebilirsin.",
   canvasActions: "Panel araçları",
-  canvasWorkspace: (name: string) => `${name} Tuvali`,
-  compactPanelSwitcher: "Gösterilen konuşma",
+  canvasWorkspace: (name: string) => `${name} tuvali`,
+  compactPanelSwitcher: "Gösterilen sohbet",
   conversationPanel: "Eklenecek kişi",
   choosePanelPerson: "Bir kişi ekle…",
   placePerson: "Kişiyi yerleştir",
-  addPanel: "Konuşma ekle",
+  addPanel: "Sohbet ekle",
   replaceFocusedPanel: "Paneli değiştir",
   splitPanelLeft: "Sola ekle",
   splitPanelRight: "Sağa ekle",
@@ -81,7 +81,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
   equalizePanels: "Panelleri eşitle",
   closePanel: "Paneli kapat",
   canvasConstraintRejected:
-    "Bir konuşma okunamayacak kadar küçülürdü. Tuval değiştirilmedi.",
+    "Bir sohbet okunamayacak kadar küçülürdü. Tuval değişmedi.",
   dragStarted: (name: string) => `${name} paneli taşınıyor.`,
   dragInvalid: "Buraya bırakılamaz.",
   dragTargetSwap: (name: string) => `${name} paneliyle yer değiştirmek için bırak.`,
@@ -120,14 +120,14 @@ export const messagesMessages: MessageCatalog["messages"] = {
   resizeStarted: "Paneller yeniden boyutlandırılıyor.",
   resizeCancelled: "Boyutlandırma iptal edildi. Boyutlar eskisi gibi.",
   resizeCommitted: "Panel boyutları kaydedildi.",
-  canvasCommitFailed: "Düzen kaydedilemedi. Eski haline döndü.",
+  canvasCommitFailed: "Düzen kaydedilemedi, eski hâline döndü.",
 
   // Appearance inspector (design-system 10.9).
   appearanceTitle: "Görünüm",
   appearanceClose: "Görünümü kapat",
   appearanceDefaultsTarget: "Mesajlar varsayılanları",
-  appearanceClassicTarget: "Doğrudan mesajlar görünümü",
-  appearanceCanvasTarget: (name: string) => `${name} Tuvali`,
+  appearanceClassicTarget: "Özel mesajlar görünümü",
+  appearanceCanvasTarget: (name: string) => `${name} tuvali`,
   appearancePanelTarget: "Bu panel",
   appearanceGroupSurface: "Yüzey",
   appearanceGroupMessages: "Mesajlar",
@@ -150,13 +150,13 @@ export const messagesMessages: MessageCatalog["messages"] = {
   appearanceSoft: "Yumuşak balon",
   appearanceAccent: "Vurgulu balon",
   appearanceUndo: "Geri al",
-  appearanceResetPanel: "Tuval stilini kullan",
-  appearanceApplyCanvas: "Tüm Tuvale uygula",
+  appearanceResetPanel: "Tuvalin stilini kullan",
+  appearanceApplyCanvas: "Tüm tuvale uygula",
   appearanceOpenCanvas: "Tuval görünümü",
   appearanceOpenClassic: "Görünüm",
   appearanceOpenPanel: (name: string) => `${name} panelinin görünümü`,
   appearanceImportBackground: "Görsel seç",
-  appearanceChooseBackground: "JPEG, PNG veya WebP. Bu cihazda kalır.",
+  appearanceChooseBackground: "JPEG, PNG ya da WebP. Bu cihazda kalır.",
   appearanceImportingBackground: "Görsel hazırlanıyor…",
   appearanceImportError: (
     error:
@@ -170,15 +170,15 @@ export const messagesMessages: MessageCatalog["messages"] = {
   ) => {
     switch (error) {
       case "unsupported-type":
-        return "JPEG, PNG veya WebP bir görsel seç.";
+        return "JPEG, PNG ya da WebP bir görsel seç.";
       case "source-too-large":
         return "Bu görsel çok büyük.";
       case "decode-timeout":
-        return "Bu görselin açılması çok uzun sürdü.";
+        return "Görsel çok geç açıldı.";
       case "dimensions-too-large":
-        return "Bu görselin eni ya da boyu çok fazla piksel.";
+        return "Görselin eni ya da boyu çok büyük.";
       case "output-too-large":
-        return "Bu görsel iyileştirmeden sonra da çok büyük.";
+        return "Görsel küçültülse de çok büyük.";
       case "storage-failed":
         return "Görsel bu cihaza kaydedilemedi.";
       case "decode-failed":
@@ -201,10 +201,10 @@ export const messagesMessages: MessageCatalog["messages"] = {
   pixels: (value: string) => `${value} px`,
 
   // Dialogs.
-  deleteCanvasTitle: "Bu Tuval silinsin mi?",
+  deleteCanvasTitle: "Bu tuval silinsin mi?",
   deleteCanvasDetail: (name: string) =>
     `${name} ve bu cihazdaki düzeni kaldırılacak.`,
-  deleteCanvasBoundary: "Konuşmaların ve geçmişleri yerinde kalır.",
+  deleteCanvasBoundary: "Sohbetlerin ve geçmişleri yerinde kalır.",
   confirmDeleteCanvas: "Tuvali sil",
   retryDeleteCanvas: "Tekrar dene",
   deleteCanvasFailed: (
@@ -214,30 +214,30 @@ export const messagesMessages: MessageCatalog["messages"] = {
 
   // The classic view.
   choosePerson: "Konuşacak birini seç",
-  openConversationShort: "Konuşmayı aç",
+  openConversationShort: "Sohbeti aç",
   noAcceptedPeopleTitle: "Henüz arkadaş yok",
   noAcceptedPeople:
-    "Biriyle birbirinizi arkadaş olarak kabul ettiğinizde ona buradan yazabilirsin.",
-  conversationWith: (name: string) => `${name} ile konuşma`,
-  conversationActions: (name: string) => `${name} ile konuşma: diğer işlemler`,
+    "Biriyle arkadaş olunca ona buradan yazabilirsin.",
+  conversationWith: (name: string) => `${name} ile sohbet`,
+  conversationActions: (name: string) => `${name} ile sohbet: diğer işlemler`,
   openProfile: (name: string) => `${name} profili`,
-  conversationStart: "Bu cihazdaki konuşmanız burada başlıyor.",
+  conversationStart: "Bu cihazdaki sohbet burada başlıyor.",
   conversationStartEmpty:
     "Merhaba de.",
 
   // Timeline.
   timelineLabel: (name: string) => `${name} ile mesajlar`,
-  loadingHistory: "Konuşma yükleniyor…",
+  loadingHistory: "Sohbet yükleniyor…",
   loadingOlder: "Eski mesajlar yükleniyor…",
-  retryOlder: "Yeniden dene",
+  retryOlder: "Tekrar dene",
   olderFailed: (code: string) =>
     commandErrorMessage("tr", code, "messages.olderFailed"),
-  historyFailedTitle: "Bu konuşma yüklenemedi",
+  historyFailedTitle: "Bu sohbet yüklenemedi",
   historyFailed: (code: string) =>
     commandErrorMessage("tr", code, "messages.historyFailed"),
   historyRefreshFailed: (code: string) =>
     commandErrorMessage("tr", code, "messages.historyRefreshFailed"),
-  retryHistory: "Yeniden dene",
+  retryHistory: "Tekrar dene",
   historySyncing: (percent: string) => `Geçmiş diğer cihazlarından eşitleniyor… ${percent}`,
   today: "Bugün",
   yesterday: "Dün",
@@ -260,7 +260,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
   editFailed: "Düzenleme kaydedilemedi",
   deleteMessageTitle: "Bu mesaj silinsin mi?",
   deleteMessageDetail:
-    "Herkesin cihazına silme ulaştıkça kaldırılır. Değiştirilmiş bir uygulama kopyasını saklayabilir.",
+    "Silme herkesin cihazına ulaştıkça kaybolur. Değiştirilmiş bir uygulama kopyasını tutabilir.",
   changeError: (code: string) => commandErrorMessage("tr", code, "messages.changeError"),
 
   reactionFailed: "Tepki değiştirilemedi",
@@ -277,7 +277,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
   composerE2eeTooltip: "Mesajlar uçtan uca şifreli ve önce senin cihazlarında saklanır",
   composerE2eeBandDetail: "önce senin cihazlarında saklanır",
   byteCount: (count: string, limit: string) => `${count} / ${limit}`,
-  draftTooLarge: "Bu mesaj 16.384 baytı aşıyor. Göndermek için kısalt.",
+  draftTooLarge: "Mesaj 16.384 baytı aşıyor. Göndermek için kısalt.",
   send: "Gönder",
   sending: "Gönderiliyor…",
   sent: "Gönderildi",
@@ -312,11 +312,11 @@ export const messagesMessages: MessageCatalog["messages"] = {
       case "sent":
         return "Gönderildi";
       case "delivered":
-        return "İletildi";
+        return "Teslim edildi";
       case "notDelivered":
-        return "İletilmedi";
+        return "Teslim edilmedi";
       case "unknown":
-        return "İletim bilinmiyor";
+        return "Teslim bilinmiyor";
     }
   },
   deliveryTickDescription: (
@@ -337,60 +337,60 @@ export const messagesMessages: MessageCatalog["messages"] = {
       case "sending":
         return "Bu cihaza kaydediliyor.";
       case "notSent":
-        return "Kaydedilmedi. Yeniden dene ya da sil.";
+        return "Kaydedilmedi. Tekrar dene ya da sil.";
       case "queuedHere":
-        return "Bu cihaza kaydedildi. Cihazlarından henüz hiçbiri onaylamadı.";
+        return "Bu cihaza kaydedildi. Henüz karşı tarafın hiçbir cihazı onaylamadı.";
       case "inMailbox":
-        return "Cihazlarından biri alana kadar posta kutularında bekliyor.";
+        return "Karşı tarafın bir cihazı alana kadar posta kutusunda bekliyor.";
       case "sent":
-        return "Hesabından gönderildi. Bu cihazda alındı bilgisi tutulmuyor.";
+        return "Hesabından gönderildi. Bu cihazda teslim bilgisi yok.";
       case "delivered":
-        return "Cihazlarından biri ulaştığını onayladı.";
+        return "Karşı tarafın bir cihazı teslimi onayladı.";
       case "notDelivered":
-        return "İletim durdu. Mesaj bu cihazda kalır.";
+        return "Teslim durdu. Mesaj bu cihazda kalır.";
       case "unknown":
-        return "İletim durumu tam yenilenemedi.";
+        return "Teslim durumu tam yenilenemedi.";
     }
   },
   deliveryRefreshFailed: (time: string) => `Mesaj ayrıntıları yüklenemedi · ${time} denendi`,
   deliveryRefreshRetrying: "Mesaj ayrıntıları yükleniyor…",
-  retryDeliveryFacts: "Yeniden dene",
+  retryDeliveryFacts: "Tekrar dene",
   retryDelivery: "Tekrar dene",
-  retryRequested: "Yeniden deneme istendi.",
-  retryFailedTitle: "Yeniden deneme başlamadı",
-  cancelDelivery: "İletimi iptal et",
-  cancelDeliveryTitle: "Bu iletim iptal edilsin mi?",
+  retryRequested: "Tekrar deneniyor.",
+  retryFailedTitle: "Tekrar denenemedi",
+  cancelDelivery: "Teslimi iptal et",
+  cancelDeliveryTitle: "Teslim iptal edilsin mi?",
   cancelDeliveryDetail: (name: string) =>
-    `${name} kişisine ulaşmayı denemeyi bırakır ve posta kutusundaki kopyayı geri çeker. Mesaj bu cihazdaki geçmişinde kalır.`,
+    `${name} kişisine göndermeyi bırakır ve posta kutusundaki kopyayı geri çeker. Mesaj bu cihazda kalır.`,
   keepDelivery: "Denemeye devam et",
-  cancelRequested: "İletim iptal edildi.",
-  cancelMailboxKeptTitle: "İletim durdu, posta kutusundaki kopya kaldı",
+  cancelRequested: "Teslim iptal edildi.",
+  cancelMailboxKeptTitle: "Teslim durdu, posta kutusundaki kopya kaldı",
   cancelMailboxKeptDetail:
-    "Denemeyi bıraktı ama posta kutusundaki kopya geri çekilemedi. Yine de alabilir.",
+    "Gönderme durdu ama posta kutusundaki kopya geri çekilemedi. Karşı taraf yine de alabilir.",
   cancelNothingTitle: "İptal edilecek bir şey yok",
-  cancelNothingDetail: "Bu iletim zaten tamamlanmıştı.",
-  cancelNoLongerNeeded: "Bu iletim zaten tamamlandı, iptal edilecek bir şey yok.",
+  cancelNothingDetail: "Mesaj zaten teslim edilmişti.",
+  cancelNoLongerNeeded: "Mesaj zaten teslim edildi; iptal edilecek bir şey yok.",
   cancelFailedTitle: "İptal edilemedi",
-  diagnosticCode: (code: string) => `Tanı kodu: ${code}`,
+  diagnosticCode: (code: string) => `Hata kodu: ${code}`,
 
   // Conversation profile (design-system 10.9).
   profileEyebrow: "Profil",
   profileAdvanced: "Gelişmiş",
   profileUnavailable: "Profil kullanılamıyor",
   profileUnavailableDetail:
-    "Bu kişiyle artık arkadaş değilsiniz, bu yüzden profili gösterilmiyor.",
+    "Bu kişiyle artık arkadaş değilsin; profili gösterilmiyor.",
   profileAbout: "Hakkında",
   profileAccountId: "Hesap kimliği",
   profileRelationship: "İlişki",
   localControls: "Bu cihazda",
   localControlsDetail:
-    "Geçmiş ve okundu durumu her cihazında ayrı tutulur.",
+    "Geçmiş ve okundu bilgisi her cihazında ayrı tutulur.",
   clearThisDeviceEllipsis: "Bu cihazdan temizle…",
   clearThisDeviceTitle: "Bu cihazdaki kopya temizlensin mi?",
   clearThisDeviceDetail: (name: string) =>
-    `${name} ile konuşman ve okundu durumu bu cihazdan kaldırılır. Bu geri alınamaz.`,
+    `${name} ile sohbetin ve okundu bilgisi bu cihazdan silinir. Geri alınamaz.`,
   clearThisDeviceBoundary:
-    "Onun kopyası ve diğer cihazların konuşmayı korur.",
+    "Onun kopyası ve diğer cihazlarındaki sohbet kalır.",
   clearConfirmWord: "temizle",
   clearConfirmPrompt: (word: string) => `Onaylamak için "${word}" yaz`,
   confirmClearThisDevice: "Bu cihazdan temizle",
@@ -398,14 +398,14 @@ export const messagesMessages: MessageCatalog["messages"] = {
   blockPerson: "Engelle",
   blockTitle: (name: string) => `${name} engellensin mi?`,
   blockDetail:
-    "Artık sana mesaj gönderemez ve profil değişikliklerini göremez. Engeli daha sonra Kişiler'den kaldırabilirsin.",
+    "Artık sana mesaj gönderemez ve profilindeki değişiklikleri göremez. Engeli sonra Kişiler'den kaldırabilirsin.",
   // #37: mesaj bilgisi (ne zaman gönderildi, bu cihaz ne zaman aldı) ve bu cihazın saati.
   messageInfo: "Mesaj bilgisi",
   messageSentAt: "Gönderildi",
   messageReceivedAt: "Alındı",
-  messageInfoClockNote: "Gönderilme saati yazarın, alınma saati bu cihazın saatidir.",
+  messageInfoClockNote: "Gönderilme saati gönderenin, alınma saati bu cihazın saatine göre.",
   clockOff: (amount: string, behind: boolean) => (behind ? `Bu cihazın saati ~${amount} geride` : `Bu cihazın saati ~${amount} ileride`),
-  clockOffDetail: "Bu arada mesajlar sunucunun saatini kullanır, sıraları doğru kalır.",
+  clockOffDetail: "Mesajlar sunucunun saatini kullanır; sıraları doğru kalır.",
   clockAmount: (unit: "second" | "minute" | "hour", value: number) =>
     unit === "second" ? `${value} sn` : unit === "minute" ? `${value} dk` : `${value} sa`,
   clockHowToFix: "Nasıl düzeltilir",

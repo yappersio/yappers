@@ -4,7 +4,7 @@ import type { MessageCatalog } from "../../types";
 
 export const experienceSkyMessages: MessageCatalog["experienceSky"] = {
   header: {
-    refreshing: "Yeti\u015fiyor\u2026",
+    refreshing: "Eşitleniyor…",
     failed: "Yenilenemedi",
     encrypted: "Uçtan uca şifreli",
   },

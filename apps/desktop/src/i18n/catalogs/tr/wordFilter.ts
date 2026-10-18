@@ -6,17 +6,17 @@ export const wordFilterMessages: MessageCatalog["wordFilter"] = {
   section: {
     filterTitle: "Kelime filtresi",
     filterLead:
-      "Bu Space'in maskelediği, incelemeye aldığı ya da engellediği kelimeleri seç. Her üyenin Yappers'ı aynı listeyi uygular.",
+      "Bu Space'te gizlenecek, incelemeye alınacak ya da engellenecek kelimeleri seç. Her üyenin Yappers'ı aynı listeyi uygular.",
     honesty:
-      "Yappers, tutulan mesajların görünmesini engeller; ama değiştirilmiş bir uygulama, kanalın anahtarları her üyede olduğu için tutulan bir mesajı kendi cihazında yine de okuyabilir.",
+      "Yappers bekletilen mesajları göstermez; ama kanalın anahtarları her üyede olduğundan değiştirilmiş bir uygulama onları yine de okuyabilir.",
     loading: "Kelime filtresi yükleniyor",
-    loadFailedTitle: "Yappers kelime filtresini okuyamadı",
-    noPermission: "Kelime filtresini değiştirmek için Mesajları denetle izni gerekir.",
+    loadFailedTitle: "Kelime filtresi yüklenemedi",
+    noPermission: "Kelime filtresini değiştirmek için “Mesajları yönet” izni gerekir.",
 
     addLabel: "Kelime ekle",
     addPlaceholder: "spam, salak*",
     addHint:
-      "Kelimeleri virgülle ayır. Bir kelimenin sonuna * koyarsan onunla başlayan her kelimeyle eşleşir: salak* kelimesi salaklar'ı da yakalar.",
+      "Kelimeleri virgülle ayır. Sonuna * koyarsan onunla başlayan her kelime yakalanır: salak*, “salaklar”ı da yakalar.",
     addAction: "Ekle",
     actionLabel: "Bir mesajda bunlardan biri varsa",
     actions: {
@@ -25,10 +25,10 @@ export const wordFilterMessages: MessageCatalog["wordFilter"] = {
       block: "Engelle",
     },
     actionHints: {
-      mask: "Kelimenin yerine her mesajda *** gösterir.",
-      hold: "Mesajı, biri onaylayana kadar yazarı ve denetçiler dışında herkesten gizler.",
+      mask: "Kelimenin yerine *** gösterir.",
+      hold: "Biri onaylayana kadar mesajı yazarı ve moderatörler dışında herkesten gizler.",
       block:
-        "Onu da tutar; ayrıca gönderenin Yappers'ı kelimeyi söyleyerek göndermeyi reddeder.",
+        "Mesajı bekletir; ayrıca gönderen, kelime yüzünden mesajı gönderemez.",
     },
     entryProblem: (problem: string, label = ""): string => {
       switch (problem) {
@@ -39,7 +39,7 @@ export const wordFilterMessages: MessageCatalog["wordFilter"] = {
         case "too_long":
           return "Çok uzun: bir kelime en fazla 64 bayt olabilir.";
         case "control":
-          return "Satır sonlarını ve denetim karakterlerini kaldır.";
+          return "Satır sonlarını ve özel karakterleri kaldır.";
         case "no_letter":
           return "Bir kelimede en az bir harf ya da rakam olmalı.";
         case "duplicate":
@@ -62,14 +62,14 @@ export const wordFilterMessages: MessageCatalog["wordFilter"] = {
 
     presetsTitle: "Yerleşik listeler",
     presetsLead:
-      "Yappers ile gelen yaygın küfür listeleri. Kelimeleri gösterilmez ve aynı eylemleri alırlar.",
+      "Yappers ile gelen küfür listeleri. Kelimeleri gösterilmez, aynı kurallar uygulanır.",
     presetNames: { english: "İngilizce liste", turkish: "Türkçe liste" },
     presetOff: "Kapalı",
 
-    holdDaysLabel: "Tutulan mesajlar bekler",
+    holdDaysLabel: "Bekletilen mesajların süresi",
     holdDaysUnit: "gün",
     holdDaysHint:
-      "Kimsenin onaylamadığı tutulan bir mesaj, bu kadar gün sonra herkes için silinir (1 ile 90 arası).",
+      "Kimsenin onaylamadığı mesaj bu kadar gün sonra herkes için silinir (1–90).",
     holdDaysRange: "1 ile 90 gün arasında.",
     holdDaysDecrement: "Bir gün az",
     holdDaysIncrement: "Bir gün fazla",
@@ -80,10 +80,10 @@ export const wordFilterMessages: MessageCatalog["wordFilter"] = {
     revert: "Değişiklikleri geri al",
     saved: "Kelime filtresi kaydedildi.",
     nothingChanged: "Hiçbir şey değişmedi.",
-    saveFailed: "Yappers kelime filtresini kaydedemedi.",
+    saveFailed: "Kelime filtresi kaydedilemedi.",
     changedElsewhereTitle: "Kelime filtresi başka yerde değişti",
     changedElsewhere:
-      "Sen düzenlerken başka bir denetçi bir değişiklik kaydetti. Görmek için yeniden yükle; kaydedilmemiş değişikliklerin kaybolur.",
+      "Sen düzenlerken başka bir moderatör değişiklik kaydetti. Görmek için yeniden yükle; kaydedilmemiş değişikliklerin gider.",
     reload: "Yeniden yükle",
     saveConfirmTitle: "Kelime filtresi kaydedilsin mi?",
     saveConfirmDetail: (removedWords: number, offLists: number): string => {
@@ -93,16 +93,16 @@ export const wordFilterMessages: MessageCatalog["wordFilter"] = {
       return `${parts.join(" ve ")} bu Space'teki herkes için filtrelenmeyi bırakacak.`;
     },
     saveOverwriteDetail:
-      "Sen düzenlerken başka bir denetçi kelime filtresini değiştirdi. Kaydedersen onun değişikliklerinin yerini seninkiler alır.",
+      "Sen düzenlerken başka bir moderatör filtreyi değiştirdi. Kaydedersen onun değişikliklerinin yerine seninkiler geçer.",
     saveConfirmAction: "Kaydet",
-    saveChanged: "Sen karar verirken kelime filtresi değişti. Hiçbir şey kaydedilmedi.",
+    saveChanged: "Bu arada kelime filtresi değişti. Hiçbir şey kaydedilmedi.",
 
     queueTitle: "İncelemede bekleyenler",
     queueLead:
-      "Bir İncelemeye al ya da Engelle kelimesiyle eşleşen mesajlar burada bekler; yazarı ve denetçiler dışında kimse görmez. Birini herkese göstermek için onayla ya da sil.",
+      "“İncelemeye al” ya da “Engelle” kelimesine takılan mesajlar burada bekler; yazarı ve moderatörler dışında kimse görmez. Herkese göstermek için onayla ya da sil.",
     queueEmpty: "İncelemede bekleyen bir şey yok.",
-    queueLoading: "Tutulan mesajlar yükleniyor",
-    queueFailedTitle: "Yappers tutulan mesajları okuyamadı",
+    queueLoading: "Bekletilen mesajlar yükleniyor",
+    queueFailedTitle: "Bekletilen mesajlar yüklenemedi",
     queueRefresh: "Yenile",
     queueTruncated: "En yeni 200 gösteriliyor.",
     queueChannel: (name: string): string => `#${name}`,
@@ -115,9 +115,9 @@ export const wordFilterMessages: MessageCatalog["wordFilter"] = {
     deleteHeld: "Sil",
     deleteLabel: (author: string): string => `${author} kişisinin mesajını sil`,
     approveGone: "Bu mesaj artık incelemede beklemiyor.",
-    approveFailed: "Yappers mesajı onaylayamadı.",
-    deleteFailed: "Yappers mesajı silemedi.",
-    deleteConfirmTitle: "Bu tutulan mesaj silinsin mi?",
+    approveFailed: "Mesaj onaylanamadı.",
+    deleteFailed: "Mesaj silinemedi.",
+    deleteConfirmTitle: "Bu bekletilen mesaj silinsin mi?",
     deleteConfirmDetail: "Yazarı dahil herkes için silinir. Geri alınamaz.",
     deleteConfirmAction: "Mesajı sil",
     deleteGone: "Bu mesaj zaten silinmiş.",
@@ -142,8 +142,8 @@ export const wordFilterMessages: MessageCatalog["wordFilter"] = {
 
   note: {
     waiting: "İncelemede bekliyor",
-    forAuthor: "Bir denetçi onaylayana kadar yalnızca sen ve denetçiler görebilir.",
-    forModerator: "Biri onaylayana kadar yalnızca yazarı ve denetçiler görebilir.",
+    forAuthor: "Bir moderatör onaylayana kadar yalnızca sen ve moderatörler görebilir.",
+    forModerator: "Biri onaylayana kadar yalnızca yazarı ve moderatörler görebilir.",
     matched: (entries: string): string => `Eşleşen: ${entries}`,
     approve: "Onayla",
     deleteHeld: "Sil",
@@ -154,6 +154,6 @@ export const wordFilterMessages: MessageCatalog["wordFilter"] = {
       `Bu Space şunlara izin vermiyor: ${entries}. Göndermek için mesajı değiştir.`,
     heldTitle: "İncelemede bekliyor",
     held: (entries: string): string =>
-      `Başkaları görmeden önce bir denetçinin onaylaması gerekiyor. Şunlar var: ${entries}.`,
+      `Başkaları görmeden önce bir moderatörün onaylaması gerekiyor. Takılan kelimeler: ${entries}.`,
   },
 };

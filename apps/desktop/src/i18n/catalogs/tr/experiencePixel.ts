@@ -4,7 +4,7 @@ import type { MessageCatalog } from "../../types";
 
 export const experiencePixelMessages: MessageCatalog["experiencePixel"] = {
   encryption: {
-    short: "E2E",
+    short: "E2EE",
     full: "U\u00e7tan uca \u015fifreli",
   },
   skyline: {
@@ -14,7 +14,7 @@ export const experiencePixelMessages: MessageCatalog["experiencePixel"] = {
   place: {
     refreshing: "Yenileniyor",
     refreshFailed: "Yenilenemedi",
-    retry: "Yeniden dene",
+    retry: "Tekrar dene",
     hereNow: (count: string) => `${count} ki\u015fi burada`,
     members: (_count: number, shown: string) => `${shown} \u00fcye`,
   },
@@ -32,7 +32,7 @@ export const experiencePixelMessages: MessageCatalog["experiencePixel"] = {
     you: "Sen",
     more: (count: number) => `+${count}`,
     pathDirect: "do\u011frudan",
-    pathRelayed: "bir r\u00f6le \u00fczerinden",
+    pathRelayed: "sunucu üzerinden",
     pathConnecting: "ba\u011flan\u0131yor",
     pathOnline: "\u00e7evrimi\u00e7i, canl\u0131 ba\u011flant\u0131 yok",
     yourDevice: "senin cihaz\u0131n",
@@ -40,7 +40,7 @@ export const experiencePixelMessages: MessageCatalog["experiencePixel"] = {
   building: {
     choose: "Bina se\u00e7",
     title: (space: string) => `Bina: ${space}`,
-    description: "Bu Space'in sil\u00fcetinde hangi bina olarak duraca\u011f\u0131n\u0131 se\u00e7. Bu cihazda saklan\u0131r.",
+    description: "Bu Space şehirde hangi bina olsun, seç. Bu cihazda saklanır.",
     automatic: "Otomatik",
     use: "Binay\u0131 kullan",
     failed: "Bina bu cihazda kaydedilemedi.",
@@ -50,7 +50,7 @@ export const experiencePixelMessages: MessageCatalog["experiencePixel"] = {
       "round-tower": "Yuvarlak kule",
       "clock-tower": "Saat kulesi",
       lighthouse: "Deniz feneri",
-      "radio-mast": "Radyo direk",
+      "radio-mast": "Radyo direği",
       "suspension-bridge": "Asma k\u00f6pr\u00fc",
       "ferris-wheel": "D\u00f6nme dolap",
       observatory: "G\u00f6zlemevi",

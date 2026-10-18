@@ -187,9 +187,9 @@ describe("spaceCallOf: the call this device holds in a Space", () => {
       "This ends your call in Lounge and stops your stream.",
     );
     expect(spaceCallLine(enCatalog.calls, { ...named, channel: null })).toBe("This ends your call.");
-    expect(spaceCallLine(trCatalog.calls, named)).toBe("Bu, Lounge kanalındaki görüşmeni bitirir.");
+    expect(spaceCallLine(trCatalog.calls, named)).toBe("Lounge kanalındaki araman biter.");
     expect(spaceCallLine(trCatalog.calls, { ...named, sharing: true, channel: null })).toBe(
-      "Bu, görüşmeni bitirir ve yayınını durdurur.",
+      "Araman biter ve yayının durur.",
     );
   });
 });
@@ -317,8 +317,8 @@ describe("personCallLines: what a block or the end of a friendship adds to its q
     expect(personCallLines(enCatalog.calls, "Aiko", idle)).toEqual([]);
     const both = personCallsOf(callState(AIKO), sharer, AIKO);
     expect(personCallLines(trCatalog.calls, "Aiko", both)).toEqual([
-      "Bu ayrıca Aiko ile görüşmeni de bitirir.",
-      "Bu ayrıca Aiko kişisinden izlediğin yayını da durdurur.",
+      "Aiko ile araman da biter.",
+      "Aiko kişisinin yayınını izlemen de durur.",
     ]);
   });
 

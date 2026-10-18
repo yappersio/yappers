@@ -110,11 +110,11 @@ describe("the identity strip friend code", () => {
   });
 
   it("speaks Turkish and masks the code without translating or exposing its secret value", () => {
-    expect(byRole(draw(strip(), "tr"), "button", `Arkada\u015fl\u0131k kodunu kopyala: ${CODE}`))
+    expect(byRole(draw(strip(), "tr"), "button", `Arkadaş kodunu kopyala: ${CODE}`))
       .not.toBeNull();
     const html = draw(<IdentityFriendCodeControl entry={{ accountId: ACCOUNT, phase: "ready", code: CODE }}
       masked onAction={() => {}} />, "tr");
     expect(html).not.toContain(CODE);
-    expect(html).toContain('<span class="hub-visually-hidden">Payla\u015f\u0131rken arkada\u015fl\u0131k kodu gizli</span>');
+    expect(html).toContain('<span class="hub-visually-hidden">Ekran paylaşırken arkadaş kodu gizli</span>');
   });
 });

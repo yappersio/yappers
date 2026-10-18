@@ -9,62 +9,64 @@ type TriggerName = "panic" | "duress" | "inactivity";
 const SUBJECT = {
   panic: "Panik kısayolu",
   duress: "Baskı parolası",
-  inactivity: "Hareketsizlik silmesi",
+  inactivity: "Otomatik silme",
 } as const;
 
 const OBJECT = {
   panic: "panik kısayolunu",
   duress: "baskı parolasını",
-  inactivity: "hareketsizlik silmesini",
+  inactivity: "otomatik silmeyi",
 } as const;
+
+const capitalized = (text: string): string => `${text[0]?.toLocaleUpperCase("tr-TR") ?? ""}${text.slice(1)}`;
 
 export const deadhandMessages: MessageCatalog["deadhand"] = {
   settings: {
-    groupTitle: "Panik ve ölü adam anahtarı",
+    groupTitle: "Acil silme",
     groupDescription:
-      "Yappers'ı açmadan, Yappers'ın bu cihazda sakladığı her şeyi sil: bir kısayolla, ikinci bir parolayla ya da uzun süre uzak kaldığında. Her tetikleyici uygulama parolanı ister.",
+      "Yappers'ı açmadan bu cihazdaki her şeyi sil: bir kısayolla, ikinci bir parolayla ya da uzun süre açılmazsa. Hepsi uygulama parolası ister.",
     mobileGroupDescription:
-      "Yappers'ın bu cihazda sakladığı her şeyi sil: ikinci bir parolayla ya da uzun süre uzak kaldığında. Her tetikleyici uygulama parolanı ister.",
-    unreadableTitle: "Yappers bu ayarları okuyamadı",
-    unreadable: "Hiçbir şey değişmedi. Biraz sonra tekrar dene.",
-    needsPasswordTitle: "Önce bir uygulama parolası belirle",
+      "Bu cihazdaki her şeyi sil: ikinci bir parolayla ya da uzun süre açılmazsa. Hepsi uygulama parolası ister.",
+    unreadableTitle: "Bu ayarlar okunamadı",
+    unreadable: "Hiçbir şey değişmedi. Birazdan tekrar dene.",
+    needsPasswordTitle: "Önce uygulama parolası belirle",
     needsPassword:
-      "Bu tetikleyiciler bir uygulama parolası ister (yukarıda). Parolayı kaldırırsan hepsi kapanır.",
+      "Bunlar uygulama parolası ister (yukarıda). Parolayı kaldırırsan hepsi kapanır.",
     wipeTitle: "Silme geri alınamaz",
-    wipe: "Bu cihazdaki hesap anahtarlarını, mesajları, Space geçmişlerini, dosyaları, önbellekleri, ayarları ve günlükleri siler, süren aramaları ve aktarımları sonlandırır ve Yappers'ı yeni kurulmuş gibi yeniden başlatır. Başkalarında kalan kopyalar durur ve diğer cihazların haberdar edilmez: sonradan bunlardan birinde Ayarlar > Cihazlar'dan bu cihazı kaldır. Sonrasında hesabı yalnızca kurtarma kelimelerin ya da hesabının başka bir cihazı geri getirir.",
+    wipe: "Hesap anahtarların, mesajların, dosyaların ve ayarların bu cihazdan silinir; Yappers yeni kurulmuş gibi açılır. Diğer cihazların bundan haberdar olmaz: sonra birinden bu cihazı kaldır. Hesabını yalnızca kurtarma kelimelerin ya da başka bir cihazın geri getirir.",
     diskNote:
-      "Yappers'ın dosyaları diskte şifreli değildir; bu yüzden katı hâl sürücüde silinen veriler, sürücü o alanı yeniden kullanana kadar adli inceleme araçlarıyla okunabilir kalabilir. Bu ayarlar bu cihaza aittir; diğer cihazlarının kendi ayarları vardır.",
+      "Yappers'ın dosyaları diskte şifreli değil; SSD'de silinen veriler, disk o alanı yeniden kullanana kadar özel araçlarla okunabilir. Bu ayarlar yalnızca bu cihaz için.",
 
     panicTitle: "Panik kısayolu",
     panicDescription:
-      "Herhangi bir yerde, Yappers tepsideyken bile bir tuş bileşimine bas. Yappers uygulama parolanı ister ve doğruysa bu cihazdaki her şeyi siler.",
+      "Yappers arka plandayken bile her yerde bir tuş bileşimine bas. Yappers uygulama parolanı ister; doğruysa bu cihazdaki her şeyi siler.",
     panicSwitch: "Bu cihazı bir kısayolla sil",
     shortcutLabel: "Kısayol",
     shortcutChange: "Kısayolu değiştir",
     shortcutWorks: "Her uygulamada çalışır.",
     shortcutUnavailable:
-      "Yappers bu kısayolu alamadı, bu yüzden şu an hiçbir şey yapmıyor. Başka bir uygulama kullanıyor olabilir: başka bir tane seç.",
+      "Bu kısayol alınamadı, şu an çalışmıyor. Başka bir uygulama kullanıyor olabilir: başkasını seç.",
     shortcutStarting: "Kısayol hazırlanıyor…",
 
     duressTitle: "Baskı parolası",
     duressDescription:
-      "İkinci bir parola. Yappers'ın uygulama parolanı istediği yerde (açılışta ya da kilit ekranında) girilirse bu cihazı tek söz etmeden siler ve Yappers sıfırdan kurulmuş gibi açılır. Yappers bunu gerçek parolayı denetlediği gibi denetler; ikisini hiçbir şey ayırt ettirmez.",
+      "İkinci bir parola. Uygulama parolası istendiğinde (açılışta ya da kilit ekranında) bunu girersen bu cihaz sessizce silinir ve Yappers sıfırdan kurulmuş gibi açılır. Dışarıdan bakan biri farkı anlayamaz.",
     duressSwitch: "Bu cihazı ikinci bir parolayla sil",
     duressLabel: "Baskı parolası",
-    duressIsSet: "Belirlendi. Yappers onu bir daha göstermez.",
+    duressIsSet: "Belirlendi. Bir daha gösterilmez.",
     duressChange: "Baskı parolasını değiştir",
 
-    inactivityTitle: "Uzun süre uzak kalınca sil",
+    inactivityTitle: "Uzun süre açılmazsa sil",
     inactivityDescription:
-      "Yappers bu süre boyunca kilidi açılmadan kalırsa bu cihazdaki her şeyi siler: bir sonraki açılışta, herhangi bir şey istemeden önce, ya da tepsideki kilitliyken.",
-    inactivitySwitch: "Bu cihazı uzun süre kullanılmayınca sil",
+      "Yappers'ın kilidi bu süre boyunca açılmazsa bu cihazdaki her şey silinir: bir sonraki açılışta, hiçbir şey sormadan önce ya da Yappers kilitli dururken.",
+    inactivitySwitch: "Uzun süre kullanılmazsa bu cihazı sil",
     inactivityLabel: "Şu süre sonra sil",
     inactivityChange: "Süreyi değiştir",
     inactivityOption: (count: number): string => `${count} gün`,
     inactivityDue: (when: string): string =>
-      `Yappers'ın kilidini o zamana kadar açmazsan ${when} tarihinde siler.`,
+      `O zamana kadar kilidi açmazsan ${when} tarihinde silinir.`,
     inactivityClock:
-      "Süre, Yappers'ın kilidinin son açıldığı andan sayılır. Bilgisayarın saatini geriye almak bunu etkisiz kılabilir.",
+      "Süre, kilidin son açıldığı andan sayılır. Cihazın saatini geri almak bunu bozabilir.",
 
     done: (trigger: TriggerName, mode: "on" | "change" | "off"): string => {
       switch (mode) {
@@ -82,30 +84,28 @@ export const deadhandMessages: MessageCatalog["deadhand"] = {
     title: (trigger: TriggerName, mode: "on" | "change" | "off"): string => {
       switch (mode) {
         case "on":
-          return trigger === "inactivity"
-            ? "Hareketsizlik silmesini aç"
-            : `${OBJECT[trigger][0]?.toUpperCase()}${OBJECT[trigger].slice(1)} aç`;
+          return `${capitalized(OBJECT[trigger])} aç`;
         case "change":
           return trigger === "inactivity"
-            ? "Hareketsizlik süresini değiştir"
-            : `${OBJECT[trigger][0]?.toUpperCase()}${OBJECT[trigger].slice(1)} değiştir`;
+            ? "Silme süresini değiştir"
+            : `${capitalized(OBJECT[trigger])} değiştir`;
         case "off":
-          return `${OBJECT[trigger][0]?.toUpperCase()}${OBJECT[trigger].slice(1)} kapat`;
+          return `${capitalized(OBJECT[trigger])} kapat`;
       }
     },
     lead: (trigger: TriggerName, mode: "on" | "change" | "off"): string => {
       if (mode === "off") {
         return trigger === "duress"
-          ? "Yappers baskı parolasını unutur. Bundan sonra o parola yanlış parola sayılır."
-          : `Yappers ${OBJECT[trigger]} kullanmayı bırakır. Bu cihazdaki hiçbir şey silinmez.`;
+          ? "Baskı parolası unutulur. Bundan sonra o parola yanlış parola sayılır."
+          : `${capitalized(SUBJECT[trigger])} kapanır. Bu cihazdaki hiçbir şey silinmez.`;
       }
       switch (trigger) {
         case "panic":
-          return "Silme istemini açacak tuşları seç. Bunlara basınca uygulama parolan istenir ve doğruysa bu cihazdaki her şey silinir.";
+          return "Silmeyi başlatacak tuşları seç. Basınca uygulama parolan istenir; doğruysa bu cihazdaki her şey silinir.";
         case "duress":
-          return "İkinci bir parola seç. Yappers'ın uygulama parolanı istediği yerde bunu girmek, bu cihazı tek söz etmeden siler.";
+          return "İkinci bir parola seç. Uygulama parolası istendiğinde bunu girersen bu cihaz sessizce silinir.";
         case "inactivity":
-          return "Yappers'ın kilidi ne kadar açılmadan kalırsa bu cihazı sileceğini seç.";
+          return "Kilit ne kadar süre açılmazsa bu cihaz silinsin, seç.";
       }
     },
     submit: (mode: "on" | "change" | "off"): string => {
@@ -126,21 +126,21 @@ export const deadhandMessages: MessageCatalog["deadhand"] = {
     periodLabel: "Şu süre sonra sil",
     shortcutLabel: "Kısayol",
     shortcutHint:
-      "Ctrl, Alt ya da Win ekle; böylece yazı yazmak onu asla tetikleyemez. Tek başına Shift yetmez.",
+      "Ctrl, Alt ya da Win ekle ki yazarken yanlışlıkla basılmasın. Tek başına Shift yetmez.",
     shortcutNeedsModifier: "Bu tuşa Ctrl, Alt ya da Win ekle.",
     shortcutRecord: "Kısayol seç",
     shortcutRecording: "Tuşlara bas… (Esc iptal eder)",
     proofTitle: "Kurtarma kelimelerini sakladığını göster",
     proofWordsLead:
-      "Silmeden sonra hesabına dönmenin tek yolu kurtarma kelimelerin ya da başka bir cihazın. Kurtarma cümlenden şu kelimeleri gir.",
+      "Silmeden sonra hesabına yalnızca kurtarma kelimelerinle ya da başka bir cihazınla dönebilirsin. Şu kelimeleri gir.",
     proofWord: (position: number): string => `${position}. kelime`,
     showWord: "Kelimeyi göster",
-    proofUseDevice: "Bunun yerine başka bir cihaz kullan",
-    proofUseWords: "Bunun yerine kurtarma kelimelerini gir",
+    proofUseDevice: "Onun yerine başka bir cihaz kullan",
+    proofUseWords: "Onun yerine kurtarma kelimelerini gir",
     proofDeviceLead:
-      "Yappers hesabının başka bir cihazının kurulu olduğunu denetler. Silmeden sonra ondan eşleştirerek hesabı geri getirebilirsin.",
+      "Hesabının başka bir cihazda kurulu olduğuna bakılır. Silmeden sonra o cihazla eşleştirip hesabını geri getirebilirsin.",
     proofNoWordsLead:
-      "Bu cihazda kurtarma kelimelerin yok; bu yüzden Yappers hesabının başka bir cihazının kurulu olduğunu denetler. Silmeden sonra ondan eşleştirerek hesabı geri getirebilirsin.",
+      "Bu cihazda kurtarma kelimelerin yok; hesabının başka bir cihazda kurulu olduğuna bakılır. Silmeden sonra o cihazla eşleştirip hesabını geri getirebilirsin.",
   },
 
   confirm: {
@@ -149,32 +149,32 @@ export const deadhandMessages: MessageCatalog["deadhand"] = {
     description: (trigger: TriggerName, mode: "on" | "change" | "off"): string => {
       if (mode === "off") {
         return trigger === "duress"
-          ? "Yappers baskı parolasını unutur ve o parola yanlış parola sayılır. İstediğin zaman yenisini belirleyebilirsin."
-          : `Yappers ${OBJECT[trigger]} kullanmayı bırakır. Bu cihazdaki hiçbir şey silinmez. İstediğin zaman tekrar açabilirsin.`;
+          ? "Baskı parolası unutulur ve yanlış parola sayılır. İstediğin zaman yenisini belirleyebilirsin."
+          : `${capitalized(SUBJECT[trigger])} kapanır. Bu cihazdaki hiçbir şey silinmez. İstediğin zaman tekrar açabilirsin.`;
       }
       switch (trigger) {
         case "panic":
-          return "Bundan sonra kısayola basıp uygulama parolanı girmek bu cihazı siler: hesap anahtarlarını, mesajlarını, dosyalarını ve ayarlarını. Bu geri alınamaz ve süren arama ya da aktarımı sonlandırır. Hesabı yalnızca kurtarma kelimelerin ya da başka bir cihaz geri getirir.";
+          return "Bundan sonra kısayola basıp uygulama parolanı girersen bu cihazdaki hesap anahtarların, mesajların, dosyaların ve ayarların silinir; süren arama ya da aktarım kesilir. Geri alınamaz.";
         case "duress":
-          return "Bundan sonra Yappers'ın uygulama parolanı istediği yerde baskı parolasını girmek bu cihazı tek söz etmeden siler: hesap anahtarlarını, mesajlarını, dosyalarını ve ayarlarını. Bu geri alınamaz. Hesabı yalnızca kurtarma kelimelerin ya da başka bir cihaz geri getirir.";
+          return "Bundan sonra uygulama parolası istendiğinde baskı parolasını girersen bu cihazdaki hesap anahtarların, mesajların, dosyaların ve ayarların sessizce silinir. Geri alınamaz.";
         case "inactivity":
-          return "Bundan sonra Yappers seçilen süre boyunca kilidi açılmadan kalırsa bu cihazı siler: hesap anahtarlarını, mesajlarını, dosyalarını ve ayarlarını. Bu geri alınamaz. Hesabı yalnızca kurtarma kelimelerin ya da başka bir cihaz geri getirir.";
+          return "Bundan sonra kilit seçtiğin süre boyunca açılmazsa bu cihazdaki hesap anahtarların, mesajların, dosyaların ve ayarların silinir. Geri alınamaz.";
       }
     },
     action: (mode: "on" | "change" | "off"): string => (mode === "on" ? "Aç" : "Kapat"),
-    changed: "Sen karar verirken bu ayarlar değişti. Hiçbir şey değişmedi.",
+    changed: "Bu arada ayarlar değişti. Hiçbir şey değişmedi.",
   },
 
   panic: {
     title: "Bu cihazdaki veriler silinsin mi?",
-    lead: "Bu bilgisayardaki hesap anahtarlarını, mesajları, dosyaları ve ayarları siler ve Yappers'ı yeni kurulmuş gibi yeniden başlatır. Süren bir arama ya da dosya aktarımı sona erer. Geri alınamaz. Devam etmek için uygulama parolanı gir.",
+    lead: "Bu cihazdaki hesap anahtarları, mesajlar, dosyalar ve ayarlar silinir ve Yappers yeni kurulmuş gibi açılır. Süren arama ya da aktarım kesilir. Geri alınamaz. Devam etmek için uygulama parolanı gir.",
     passwordLabel: "Uygulama parolası",
     wipe: "Bu cihazdaki verileri sil",
     cancel: "Vazgeç",
-    wiping: "Bu cihaz siliniyor. Yappers birazdan yeniden başlar.",
+    wiping: "Bu cihaz siliniyor. Yappers birazdan yeniden açılır.",
     turnedOff: "Panik kısayolu kapatıldı. Hiçbir şey silinmedi.",
     shortcutFailed: (keys: string): string =>
-      `Yappers ${keys} panik kısayolunu alamadı. Başka bir uygulama kullanıyor olabilir.`,
+      `${keys} panik kısayolu alınamadı. Başka bir uygulama kullanıyor olabilir.`,
   },
 
   problem: (problem: string): string => {
@@ -182,11 +182,11 @@ export const deadhandMessages: MessageCatalog["deadhand"] = {
       case "password_empty":
         return "Uygulama parolanı gir.";
       case "password_too_long":
-        return "Bu parola çok uzun. En fazla 1.024 bayt (yaklaşık 1.000 karakter) kullan.";
+        return "Parola çok uzun. En fazla 1.024 bayt (yaklaşık 1.000 karakter) olabilir.";
       case "duress_empty":
         return "Baskı parolasını gir.";
       case "duress_too_long":
-        return "Bu parola çok uzun. En fazla 1.024 bayt (yaklaşık 1.000 karakter) kullan.";
+        return "Parola çok uzun. En fazla 1.024 bayt (yaklaşık 1.000 karakter) olabilir.";
       case "duress_mismatch":
         return "İki baskı parolası aynı değil.";
       case "shortcut_missing":
@@ -194,19 +194,19 @@ export const deadhandMessages: MessageCatalog["deadhand"] = {
       case "shortcut_unchanged":
         return "Panik kısayolu zaten bu.";
       case "shortcut_voice":
-        return "Bas-konuş zaten bu tuş bileşimini kullanıyor. Başka bir tane seç.";
+        return "Bu tuş bileşimi bas-konuş için kullanılıyor. Başkasını seç.";
       case "shortcut_unavailable":
-        return "Yappers bu kısayolu alamadı. Başka bir uygulama kullanıyor olabilir: başka bir tane seç.";
+        return "Bu kısayol alınamadı. Başka bir uygulama kullanıyor olabilir: başkasını seç.";
       case "period_unchanged":
         return "Süre zaten bu.";
       case "proof_incomplete":
         return "Üç kelimeyi de gir.";
       case "locked":
-        return "Yappers kilitli. Kilidini aç, sonra tekrar dene.";
+        return "Yappers kilitli. Kilidi açıp tekrar dene.";
       case "stale":
-        return "Bu sırada bu ayarlar değişti. Hiçbir şey değişmedi.";
+        return "Bu arada ayarlar değişti. Hiçbir şey değişmedi.";
       default:
-        return "Yappers bunu yapamadı. Hiçbir şey değişmedi.";
+        return "Yapılamadı. Hiçbir şey değişmedi.";
     }
   },
 

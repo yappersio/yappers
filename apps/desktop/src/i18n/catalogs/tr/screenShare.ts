@@ -14,7 +14,7 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   changeSourceLabel: "Paylaşmak için başka bir ekran ya da pencere seç",
   quality: "Kalite",
   qualityLabel: "Yayın kalitesi",
-  qualityHint: "Sen değiştirirken yayın sürer; izleyenler yeni bir görüntü alır.",
+  qualityHint: "Değiştirirken yayın sürer; izleyenler yeni görüntüyü alır.",
   previewLabel: "Paylaştığının önizlemesi",
   watchingShort: (count: number) => `${count} izliyor`,
   watchingCount: (count: number) =>
@@ -25,19 +25,19 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
         : `${count} kişi izliyor`,
   viewersLabel: "Kimler izliyor",
   viewersTitle: "Ekranını izleyenler",
-  viewersEmpty: "Henüz kimse yok. Bu görüşmedeki kişiler adının yanında İzle düğmesini görür.",
+  viewersEmpty: "Henüz kimse yok. Bu aramadakiler adının yanında “İzle” düğmesini görür.",
   viewersClose: "İzleyenler listesini kapat",
 
   // The Go Live modal.
   goLiveTitle: "Yayına başla",
   goLiveIn: (place: string) => `Ekranını ${place} içindeki herkesle paylaş.`,
   goLiveWith: (name: string) => `Ekranını ${name} ile paylaş.`,
-  goLiveHere: "Ekranını bu görüşmedeki herkesle paylaş.",
+  goLiveHere: "Ekranını bu aramadaki herkesle paylaş.",
   whatToShare: "Ne paylaşılsın",
   screen: "Ekran",
   screenDescription: "Ekranlarından birinin tamamı",
   window: "Pencere",
-  windowDescription: "Yalnızca tek bir uygulamanın penceresi",
+  windowDescription: "Yalnızca bir uygulamanın penceresi",
   resolution: "Çözünürlük",
   resolutionName: (resolution: "p720" | "p1080" | "p1440" | "source") => {
     switch (resolution) {
@@ -55,25 +55,25 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   frameRateName: (frameRate: number) => `${frameRate} fps`,
   directViewers: (count: number) =>
     count === 1
-      ? "Bağlantın bu kalitede 1 izleyiciyi doğrudan besliyor."
-      : `Bağlantın bu kalitede yaklaşık ${count} izleyiciyi doğrudan besliyor.`,
-  directViewersMore: "Sonrakiler yayını diğer izleyiciler üzerinden alır.",
+      ? "Bağlantın bu kalitede 1 izleyiciye doğrudan yetiyor."
+      : `Bağlantın bu kalitede yaklaşık ${count} izleyiciye doğrudan yetiyor.`,
+  directViewersMore: "Diğerleri yayını başka izleyiciler üzerinden alır.",
   directViewersNone:
-    "Bağlantın bu kalitede bir izleyiciyi doğrudan besleyemiyor. Daha düşük bir kalite seç.",
-  privacyMode: "Gizlilik kipi: daha az doğrudan izleyici",
+    "Bağlantın bu kalitede tek izleyiciye bile yetmiyor. Daha düşük bir kalite seç.",
+  privacyMode: "Gizlilik modu: daha az doğrudan izleyici",
   privacyModeHint:
-    "Gizlilik kipi her şeyi aktarıcılar üzerinden gönderir; bu yüzden yalnızca 720p ve 1080p, en çok 30 fps ile sunulur.",
-  onlyThisCall: "Yalnızca bu görüşmedeki kişiler izleyebilir.",
+    "Gizlilik modunda her şey aktarma sunucusundan geçer; yalnızca 720p ve 1080p, en çok 30 fps.",
+  onlyThisCall: "Yalnızca bu aramadakiler izleyebilir.",
   pickerNext: (surface: "monitor" | "window") =>
     surface === "window"
-      ? "Ardından sistemin hangi pencerenin paylaşılacağını soracak."
-      : "Ardından sistemin hangi ekranın paylaşılacağını soracak.",
+      ? "Sonra sistem hangi pencereyi paylaşacağını sorar."
+      : "Sonra sistem hangi ekranı paylaşacağını sorar.",
   includeSound: "Sesi de paylaş",
-  includeSoundHint: "Bilgisayarının çaldığı her şey; Yappers'ın kendi sesleri ve konuşmalar hariç",
+  includeSoundHint: "Bilgisayarında çalan her şey; Yappers'ın kendi sesleri ve aramalar hariç",
   goLive: "Yayına başla",
   goLiveWorking: "Seçimin bekleniyor…",
-  noQualityOffered: "Bu cihaz paylaşım için video kodlayamıyor.",
-  loadingSettings: "Bu cihazın neyi paylaşabildiği kontrol ediliyor…",
+  noQualityOffered: "Bu cihaz ekran paylaşımını desteklemiyor.",
+  loadingSettings: "Paylaşım seçenekleri yükleniyor…",
 
   // Going live, changing the source or the quality: what went wrong.
   startFailure: (reason: "unsupported" | "capture_failed" | "backend", code: string): string => {
@@ -81,7 +81,7 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
       return "Bu cihaz bu kalitede paylaşım yapamıyor. Daha düşük bir kalite seç.";
     }
     if (reason === "capture_failed") {
-      return "Ekranın yakalanamadı. Sistemin gizlilik ayarlarında Yappers'ın ekranını kaydetmesine izin verildiğini kontrol et.";
+      return "Ekran alınamadı. Sistemin gizlilik ayarlarında Yappers'ın ekran kaydına izin verdiğini kontrol et.";
     }
     return commandErrorMessage("tr", code, "screenShare.startFailure");
   },
@@ -89,7 +89,7 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   captureDenied: "Sistem Ayarları > Gizlilik > Ekran Kaydı'nda Yappers'a izin ver.",
   openSettings: "Ayarları aç",
   soundBlocked:
-    "İzleyicilere ses gitmiyor. Sistem Ayarları'nda Yappers'ın sistem sesini kaydetmesine izin ver.",
+    "İzleyenlere ses gitmiyor. Sistem Ayarları'nda Yappers'a sistem sesi kaydı izni ver.",
   qualityFailed: "Yayındayken bu kalite kullanılamıyor.",
   soundFailed: "Ses değiştirilemedi. Yayın olduğu gibi sürüyor.",
 
@@ -102,7 +102,7 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
       case "slow_upload":
         return "Bağlantın yavaş: kalite düşürüldü";
       case "relay_budget":
-        return "Aktarıcıdan izleyenler sınırlı: kalite düşürüldü";
+        return "Sunucu üzerinden izleyenler sınırlı: kalite düşürüldü";
     }
   },
 
@@ -131,14 +131,14 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   muteStream: "Yayının sesini kapat",
   unmuteStream: "Yayının sesini aç",
   streamVolumeFailed: "Yayın sesi kaydedilemedi.",
-  stripLabel: "Bu görüşmede",
+  stripLabel: "Bu aramada",
   dismissEnded: "Kapat",
   viewerNotice: (notice: "reconnecting" | "catching_up"): string => {
     switch (notice) {
       case "reconnecting":
         return "Yayına yeniden bağlanılıyor…";
       case "catching_up":
-        return "Bağlantı zayıf: yayına yetişiliyor";
+        return "Bağlantı zayıf: yayın toparlanıyor";
     }
   },
   watchEnded: (
@@ -154,11 +154,11 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
       | "decode_failed",
   ): string => commandErrorMessage("tr", "screen_watch_" + reason, "screenShare.watchEnded"),
   watchFailure: (code: string): string => commandErrorMessage("tr", code, "screenShare.watchFailure"),
-  streamEndedBeforeWatch: "Yayın, izleyemeden sona erdi",
+  streamEndedBeforeWatch: "Yayın, izleyemeden bitti",
 
   // Settings > Voice.
-  helpRelay: "Görüşmelerin ve yayınların aktarılmasına yardım et",
+  helpRelay: "Aramaları ve yayınları başkalarına aktar",
   helpRelayHint:
-    "Bağlantın elverdiğinde görüşmeleri ve yayınları başkalarına ilet. Yalnızca almak için bunu kapat. Gizlilik kipinde bu cihaz hiç aktarmaz.",
+    "Bağlantın yettiğinde aramaları ve yayınları başkalarına aktar. Yalnızca almak için kapat. Gizlilik modunda bu cihaz hiç aktarmaz.",
   helpRelayFailed: "Bu ayar kaydedilemedi.",
 };

@@ -7,21 +7,21 @@ import type { MessageCatalog } from "../../types";
 export const diagnosticsMessages: MessageCatalog["diagnostics"] = {
   title: "Tanılama",
   description:
-    "Bir hata bildirimi için gerekenler: bu sürüm, aktarma sunucuların ve bağlantı yolların, eşitlemenin durumu. Kimlikler sekiz karaktere kısaltılır; anahtar ya da mesaj metni eklenmez.",
-  loading: "Tanılama okunuyor...",
+    "Hata bildirmek için gerekenler: sürüm, aktarma sunucuların, bağlantıların ve eşitleme durumu. Kimlikler kısaltılır; anahtar ya da mesaj metni eklenmez.",
+  loading: "Tanılama yükleniyor…",
   refresh: "Tanılamayı yenile",
   reportLabel: "Rapor",
-  reportHint: "Aşağıdakilerin hepsi düz metin olarak, hata bildirimine yapıştırmak için.",
+  reportHint: "Hata bildirimine yapıştırmak için düz metin.",
   copy: "Tanılamayı kopyala",
   copied: "Tanılama kopyalandı",
   copyFailed: "Tanılama kopyalanamadı.",
   logsLabel: "Günlükler",
   logsHint:
-    "Son günlükler, en üstte bu raporla birlikte, seçtiğin bir dosyada. Anahtarlar, belirteçler, parolalar ve bağlantılar çıkarılır; mesaj metni ve kurtarma kelimeleri hiçbir zaman günlüğe yazılmaz.",
+    "Son günlükler bu raporla birlikte seçtiğin dosyaya kaydedilir. Anahtar, parola ve bağlantılar çıkarılır; mesajlar ve kurtarma kelimeleri günlüğe hiç yazılmaz.",
   saveLogs: "Günlükleri kaydet",
   shareLogs: "Günlükleri paylaş",
   shareLogsHint:
-    "Son günlükler, en üstte bu raporla birlikte, paylaşım menüsüyle. Anahtarlar, belirteçler, parolalar ve bağlantılar çıkarılır; mesaj metni ve kurtarma kelimeleri hiçbir zaman günlüğe yazılmaz.",
+    "Son günlükler bu raporla birlikte paylaşım menüsüyle gönderilir. Anahtar, parola ve bağlantılar çıkarılır; mesajlar ve kurtarma kelimeleri günlüğe hiç yazılmaz.",
   logsSaved: (destination: string) => `Günlükler ${destination} konumuna kaydedildi`,
   saveLogsFailed: (code: string): string => commandErrorMessage("tr", code, "diagnostics.saveLogsFailed"),
   unavailableLabel: "Okunamadı",
@@ -45,7 +45,7 @@ export const diagnosticsMessages: MessageCatalog["diagnostics"] = {
       case "connecting":
         return "Bağlanıyor";
       case "fell_back":
-        return "Sunucun yanıt vermiyor, bu yüzden varsayılan sunucular kullanılıyor";
+        return "Sunucun yanıt vermiyor; varsayılan sunucular kullanılıyor";
       case "off":
         return "Ağ çalışmadığı için kapalı";
       case "not_reported":
@@ -54,7 +54,7 @@ export const diagnosticsMessages: MessageCatalog["diagnostics"] = {
   },
   livePaths: "Canlı yollar",
   paths: (direct: number, relayed: number, unknown: number) =>
-    `${direct} doğrudan, ${relayed} aktarma üzerinden` +
+    `${direct} doğrudan, ${relayed} sunucu üzerinden` +
     `${unknown > 0 ? `, ${unknown} bilinmeyen` : ""}`,
   pathsNote: (spaces: number, unread: number) =>
     `Space ve kişi başına sayılır, ${spaces} Space üzerinden` +
@@ -91,11 +91,11 @@ export const diagnosticsMessages: MessageCatalog["diagnostics"] = {
   syncFailuresNone: "Yok",
   syncLastFailure: "Son cihaz eşitleme hatası",
   syncSkippedContacts: "Atlanan kişiler",
-  syncLastGovernanceFailure: "Son eş yönetim hatası",
+  syncLastGovernanceFailure: "Son Space ayarı eşitleme hatası",
   healthTitle: "Durum",
   healthData: "Yerel veriler",
   healthDataValue: (damaged: number, repaired: number, checking: boolean): string => {
-    const running = checking ? "; denetimler sürüyor" : "";
+    const running = checking ? "; kontrol sürüyor" : "";
     if (damaged === 0 && repaired === 0) return `Sorun bulunmadı${running}`;
     return `${damaged} hasarlı, ${repaired} onarıldı${running}`;
   },
@@ -106,7 +106,7 @@ export const diagnosticsMessages: MessageCatalog["diagnostics"] = {
   healthStoppedNone: "Yok",
   healthNoticeDamagedTitle: "Bazı yerel veriler hasarlı",
   healthNoticeDamaged:
-    "Yappers'ın bazı bölümleri çalışmayabilir. Hesabını kurtarma kelimeleriyle geri yüklemek bunu düzeltir.",
+    "Yappers'ın bazı bölümleri çalışmayabilir. Hesabını kurtarma kelimelerinle geri yüklersen düzelir.",
   healthNoticeFullTitle: "Depolama dolu",
   healthNoticeFull: "Yeni dosyalar saklanabilsin diye biraz yer aç.",
   healthNoticeStoppedTitle: "Bir arka plan hizmeti durdu",

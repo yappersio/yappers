@@ -5,7 +5,7 @@ import type { MessageCatalog } from "../../types";
 
 export const createFormsMessages: MessageCatalog["createForms"] = {
   nameTooLong: "Bu ad çok uzun.",
-  tryAgain: "Yeniden dene",
+  tryAgain: "Tekrar dene",
   skip: "Atla",
 
   admissionLegend: "Kimler katılabilir",
@@ -30,26 +30,26 @@ export const createFormsMessages: MessageCatalog["createForms"] = {
     }
   },
   admissionSaveFailed: (reason: string) =>
-    `Bu seçim kaydedilemedi. ${reason} Yeniden dene ya da Space ayarlarından değiştir.`,
+    `Bu seçim kaydedilemedi. ${reason} Tekrar dene ya da Space ayarlarından değiştir.`,
 
   iconLabel: "Space simgesi",
-  iconHint: "PNG ya da JPEG, en fazla 512 KiB. Space'teki herkes görür.",
+  iconHint: "PNG ya da JPEG, en fazla 512 KB. Space'teki herkes görür.",
   iconChoose: "Görsel seç",
   iconChange: "Görseli değiştir",
   iconRemove: "Görseli kaldır",
   iconSaveFailed: (reason: string) =>
-    `Simge kaydedilemedi. ${reason} Yeniden dene ya da Space ayarlarından ayarla.`,
+    `Simge kaydedilemedi. ${reason} Tekrar dene ya da Space ayarlarından ekle.`,
 
-  defaultChannelsFailedTitle: "Space hazır ama ilk kanalları eklenemedi",
+  defaultChannelsFailedTitle: "Space hazır ama ilk kanallar eklenemedi",
   defaultChannelsFailed: (reason: string) =>
     `${reason} Kanalları kanal listesinden ekleyebilirsin.`,
 
   categoryLabel: "Kategori",
   categoryNone: "Kategorisiz",
   categorySaveFailed: (reason: string) =>
-    `Kanal oluşturuldu ama bu kategoriye taşınamadı. ${reason} Yeniden dene ya da kanal listesinden taşı.`,
+    `Kanal oluşturuldu ama bu kategoriye taşınamadı. ${reason} Tekrar dene ya da kanal listesinden taşı.`,
   privateDescription:
-    "Yalnızca seçtiğin üyeler ve roller okur ve yazar. Sahip ve yöneticiler her zaman erişebilir.",
+    "Yalnızca seçtiğin üyeler ve roller okuyup yazar. Sahip ve yöneticiler her zaman girebilir.",
 
   channelKindLabel: (kind: "text" | "voice" | "announcement"): string => {
     switch (kind) {
@@ -66,16 +66,16 @@ export const createFormsMessages: MessageCatalog["createForms"] = {
       case "text":
         return "Mesajlar ve dosyalar";
       case "voice":
-        return "Canlı konuş";
+        return "Sesli konuş";
       case "announcement":
         return "Herkes okur, seçilenler yazar";
     }
   },
   writersLegend: "Kimler yazabilir",
   writersDescription:
-    "Space'teki herkes okuyabilir. Sen, sahip ve yöneticiler her zaman yazabilir; aşağıdan rol ya da üye ekle.",
+    "Space'teki herkes okur. Sen, sahip ve yöneticiler her zaman yazabilir; aşağıdan rol ya da üye ekle.",
   channelIconLabel: "Simge",
-  channelIconDescription: "Kanal adının önünde görünür. İsteğe bağlı.",
+  channelIconDescription: "Kanal adının önünde görünür.",
   channelIconNone: "Simge yok",
   channelIconChoose: "Simge seç",
   channelIconChange: "Simgeyi değiştir",

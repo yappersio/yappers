@@ -8,16 +8,16 @@ export function platformVaultErrorMessage(code: string): string | null {
 
 export const feedbackMessages: MessageCatalog["feedback"] = {
   close: "Bildirimi kapat",
-  iosBackupProtectionFailedTitle: "Cihaz yedek koruması başarısız",
+  iosBackupProtectionFailedTitle: "Yedekten koruma açılamadı",
   iosBackupProtectionFailedDetail:
-    "Yappers çalışmaya devam edebilir, ancak uygulama verileri iCloud veya cihaz yedeklerine dahil edilebilir. Hesabını kurtarma kelimelerinle geri yükle. Yappers sonraki açılışta korumayı yeniden deneyecek.",
-  diagnosticCode: (code: string) => `Tanı kodu: ${code}`,
+    "Yappers çalışır ama verileri iCloud ya da cihaz yedeğine girebilir. Hesabını kurtarma kelimelerinle geri yükle. Yappers bir sonraki açılışta tekrar dener.",
+  diagnosticCode: (code: string) => `Hata kodu: ${code}`,
   profileRefreshPending:
-    "Profil kaydedildi. Yerel görünüm henüz yenilenmedi.",
+    "Profil kaydedildi. Ekran henüz yenilenmedi.",
   deviceRefreshDegraded:
-    "Cihaz yetkisi iptal edildi. Kalıcı değişiklik tamamlandı, ancak yerel görünüm yenilenmedi.",
+    "Cihaz kaldırıldı. Ekran henüz yenilenmedi.",
   deviceRevokeCommittedDegraded:
-    "Cihaz yetkisi iptal edildi, ancak bazı yerel görünüm veya ağ yenileme işlemleri ilgi bekliyor.",
+    "Cihaz kaldırıldı; bazı ekranlar ya da ağ henüz güncellenmedi.",
   openIntentRejected:
-    "Bu açma isteği geçersiz, kullanılamıyor veya mevcut hesap durumunda izin verilmiyor.",
+    "Bu bağlantı açılamıyor: geçersiz ya da bu hesapta izin verilmiyor.",
 };

@@ -88,6 +88,6 @@ describe("Your friend code while this device shares its screen", () => {
     goLive();
     const html = draw(true, "tr");
     expect(html).not.toContain(CODE);
-    expect(html).toContain('<span class="hub-visually-hidden">Payla\u015f\u0131rken arkada\u015fl\u0131k kodu gizli</span>');
+    expect(html).toContain('<span class="hub-visually-hidden">Ekran paylaşırken arkadaş kodu gizli</span>');
   });
 });

@@ -296,7 +296,7 @@ describe("DiagnosticsView", () => {
   it("is in Turkish too", () => {
     const html = render({ locale: "tr" });
     expect(byRole(html, "button", "G\u{fc}nl\u{fc}kleri kaydet")).not.toBeNull();
-    expect(html).toContain("Son g\u{fc}nl\u{fc}kler, en \u{fc}stte bu raporla birlikte");
+    expect(html).toContain("Son günlükler bu raporla birlikte");
     expect(html).toContain("Tan\u0131lama");
     expect(html).toContain("Tan\u0131lamay\u0131 kopyala");
     expect(html).toContain('aria-label="Tan\u0131lamay\u0131 yenile"');
@@ -305,7 +305,7 @@ describe("DiagnosticsView", () => {
     expect(rowValue(html, "Derleme")).toBe("0123abcd \u00b7 release");
     expect(rowValue(html, "Ana sunucu")).toBe("relay.example.org:8443");
     expect(rowValue(html, "Sunucu ba\u011flant\u0131s\u0131")).toBe("Ba\u011fl\u0131");
-    expect(rowValue(html, "Canl\u0131 yollar")).toBe("1 do\u011frudan, 0 aktarma \u00fczerinden");
+    expect(rowValue(html, "Canl\u0131 yollar")).toBe("1 doğrudan, 0 sunucu üzerinden");
     expect(rowValue(html, "Son hesap e\u015fitlemesi")).toBe("A\u00e7\u0131l\u0131\u015fta");
     expect(rowValue(html, "Ula\u015f\u0131lan cihazlar")).toBe("3 cihazdan 2 tanesi ba\u015far\u0131l\u0131, 1 ertelendi, 0 ba\u015far\u0131s\u0131z");
     const never = render({ locale: "tr", snapshot: { ...SNAPSHOT, sync: { kind: "ready", value: null } } });

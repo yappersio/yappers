@@ -96,7 +96,7 @@ describe("ScopedSpaceSettingsSections: the Space section", () => {
     const html = render(true, SCOPED_PERMISSIONS, "tr");
     expect(byRole(html, "button", "Adı kaydet")).not.toBeNull();
     expect(byRole(html, "button", "Space'i sil")).not.toBeNull();
-    expect(html).toContain("Denetim");
+    expect(html).toContain("Moderasyon");
     expect(html).not.toContain("Moderation");
   });
 });

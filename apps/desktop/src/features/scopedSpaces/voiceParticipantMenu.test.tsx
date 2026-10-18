@@ -69,7 +69,7 @@ describe("voiceParticipantMenuEntries", () => {
     expect(volume.format?.(150)).toBe("150%");
     const turkish = voiceParticipantMenuEntries(input({ text: tr }));
     expect(slider(turkish).format?.(150)).toBe("%150");
-    expect(slider(turkish).label).toBe("Ses seviyesi");
+    expect(slider(turkish).label).toBe("Ses düzeyi");
   });
 
   it("names the mute after what choosing it does", () => {

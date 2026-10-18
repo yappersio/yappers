@@ -55,7 +55,7 @@ describe("HelpRelaySwitchView", () => {
   it("is written in Turkish when the app is", () => {
     const html = render({}, "tr");
     const name =
-      "G\u00f6r\u00fc\u015fmelerin ve yay\u0131nlar\u0131n aktar\u0131lmas\u0131na yard\u0131m et";
+      "Aramaları ve yayınları başkalarına aktar";
     expect(byRole(html, "switch", name)).not.toBeNull();
   });
 });

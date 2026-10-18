@@ -149,7 +149,7 @@ describe("VoiceLocalMuteBadge", () => {
     expect(html).toContain('data-scope="voice-participant"');
     expect(html).toContain('data-part="flag"');
     expect(html).toContain('data-flag="local-mute"');
-    const turkish = byRole(badge("voice-participant", "tr"), "img", "Senin i\u00e7in susturuldu");
+    const turkish = byRole(badge("voice-participant", "tr"), "img", "Senin için sessizde");
     expect(turkish).not.toBeNull();
   });
 

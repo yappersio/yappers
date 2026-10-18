@@ -309,8 +309,8 @@ describe("ScopedVoiceStageView", () => {
   it("localizes the stage", () => {
     const html = render(channelView(roster(), voiceState()), { locale: "tr" });
     expect(html).toContain("Ses \u00b7 3 ba\u011fl\u0131");
-    expect(byRole(html, "toolbar", "G\u00f6r\u00fc\u015fme denetimleri")).not.toBeNull();
-    expect(byRole(html, "button", "Ayr\u0131l")).not.toBeNull();
+    expect(byRole(html, "toolbar", "Ses kontrolleri")).not.toBeNull();
+    expect(byRole(html, "button", "Çık")).not.toBeNull();
   });
 });
 

@@ -14,7 +14,7 @@ export const dmFilesMessages: MessageCatalog["dmFiles"] = {
   download: "İndir",
   downloading: "İndiriliyor…",
   cancelDownload: "İndirmeyi iptal et",
-  retryDownload: "Yeniden dene",
+  retryDownload: "Tekrar dene",
   save: "Kaydet…",
   saving: "Kaydediliyor…",
   saved: (destination: string) => `${destination} konumuna kaydedildi`,

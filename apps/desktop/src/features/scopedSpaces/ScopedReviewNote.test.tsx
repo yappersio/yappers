@@ -104,7 +104,7 @@ describe("the note a held message wears", () => {
     const html = render({ own: true }, "tr");
     expect(html).toContain("\u0130ncelemede bekliyor");
     expect(html).toContain("6 g\u00fcn kald\u0131");
-    expect(html).toContain("Bir denet\u00e7i onaylayana kadar yaln\u0131zca sen ve denet\u00e7iler g\u00f6rebilir.");
+    expect(html).toContain("Bir moderatör onaylayana kadar yalnızca sen ve moderatörler görebilir.");
     expect(html).toContain("E\u015fle\u015fen: casino, salak*");
     expect(byRole(html, "button", "Onayla")).not.toBeNull();
     expect(byRole(html, "button", "Sil")).not.toBeNull();

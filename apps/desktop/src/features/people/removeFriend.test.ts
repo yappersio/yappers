@@ -85,7 +85,7 @@ describe("removeFriendRequest", () => {
     );
     expect(request.title).toBe("Yuki arkadaşlıktan çıkarılsın mı?");
     expect(request.description).toBe(
-      "Artık iki tarafta da arkadaş olmayacaksınız. İkiniz de daha sonra yeni bir istek gönderebilirsiniz.",
+      "İki taraf için de arkadaşlık biter. Sonra yeniden istek gönderebilirsin.",
     );
     expect(request.confirmLabel).toBe("Arkadaşlıktan çıkar");
   });

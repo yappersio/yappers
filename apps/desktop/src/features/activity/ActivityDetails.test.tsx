@@ -100,7 +100,7 @@ describe("Activity status and capabilities", () => {
   });
   it("speaks Turkish with the same capabilities", () => {
     const html = details(item, "tr");
-    expect(html).toContain("iletimi doğrulaması bekleniyor");
+    expect(html).toContain("teslimi onaylaması bekleniyor");
     expect(byRole(html, "button", "Tekrar dene")).not.toBeNull();
   });
   it("keeps exact retry outcomes distinct from old aggregate delivered/deferred counters", () => {

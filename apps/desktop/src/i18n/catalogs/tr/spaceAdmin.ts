@@ -6,17 +6,17 @@ import type { MessageCatalog } from "../../types";
 export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
   moderationLog: {
     title: "Moderasyon günlüğü",
-    description: "Bu cihazda bulunan kayıtlar. Sayfalar farklı kayıt gruplarını gösterir; daha yeni kayıtlar sonraki sayfalarda görünebilir. Adlar günceldir; zamanları yazarlar bildirir.",
+    description: "Bu cihazdaki kayıtlar. Daha yeni kayıtlar sonraki sayfalarda olabilir. Adlar güncel; zamanı kaydı yazan bildirir.",
     refresh: "Yenile",
-    loading: "Yerel kayıtlar okunuyor…",
-    unavailable: "Mevcut erişiminizle moderasyon geçmişi görüntülenemiyor.",
-    failed: "Moderasyon geçmişi okunamadı.",
+    loading: "Kayıtlar yükleniyor…",
+    unavailable: "Moderasyon geçmişini görme iznin yok.",
+    failed: "Moderasyon geçmişi yüklenemedi.",
     emptyPage: "Bu sayfada görünür kayıt yok.",
-    partial: "Geçmişin yalnızca bir bölümü gösteriliyor. Başka kayıtlar olabilir veya bu cihazda bunları göstermek için gereken kanıt ya da erişim bulunmayabilir.",
-    stale: "Bu sayfa okunduktan sonra yeni kayıtlar gelmiş olabilir. İlk sayfadan yeniden başlamak için Yenile'ye bas.",
+    partial: "Geçmişin yalnızca bir kısmı gösteriliyor. Başka kayıtlar da olabilir.",
+    stale: "Yeni kayıtlar gelmiş olabilir. Baştan görmek için “Yenile”ye bas.",
     next: "Sonraki kayıtlar",
-    captured: "Bu cihazda okunma zamanı",
-    authorTime: "Yazarın bildirdiği zaman",
+    captured: "Bu cihaza geliş zamanı",
+    authorTime: "Kaydı yazanın bildirdiği zaman",
     account: "Hesap",
     targetAccount: "Hedef hesap",
     channel: "Kanal",
@@ -30,7 +30,7 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
     },
     reasons: {
       rules_without_effect: "Geçerli kurallar bu kaydı etkisiz kılıyor.",
-      awaiting_evidence: "Gerekli kanıtlar bulunana kadar bekletiliyor.",
+      awaiting_evidence: "Eksik bilgiler gelene kadar bekletiliyor.",
       invalid_target: "Hedef, bu işlemin kurallarını karşılamıyor."
     },
     actions: {
@@ -52,8 +52,8 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
       role_deleted: "Rol silme",
       role_assigned: "Rol atama",
       role_unassigned: "Rol kaldırma",
-      admin_appointed: "Admin atama",
-      admin_removed: "Admin kaldırma",
+      admin_appointed: "Yönetici atama",
+      admin_removed: "Yöneticilikten çıkarma",
       ownership_transferred: "Sahiplik devri",
       word_filter_changed: "Kelime filtresi değişikliği",
       member_purged: "Üye mesajlarını silme",
@@ -66,7 +66,7 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
   // Members panel: titles and counts, in each concept's words.
   membersTitle: "Üyeler",
   hereNowTitle: "Şu an burada",
-  peersTitle: "Eşler",
+  peersTitle: "Bağlantılar",
   spaceKicker: "Space",
   membersCount: (total: number) => `${total} üye`,
   totalCount: (total: number) => `toplam ${total}`,
@@ -82,7 +82,7 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
     away: "Uzakta",
     offline: "Çevrimdışı",
     direct: "Doğrudan",
-    relayed: "Aktarıcı üzerinden",
+    relayed: "Sunucu üzerinden",
     reachable: "Çevrimiçi",
   },
   // Rows: what presence proved, and this device's path.
@@ -96,9 +96,9 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
   lastSeen: (ago: string) => `Son görülme ${ago}`,
   lastSeenNow: "Az önce görüldü",
   pathDirect: "doğrudan",
-  pathRelayed: "aktarıcı üzerinden",
+  pathRelayed: "sunucu üzerinden",
   linkDirect: "Doğrudan",
-  linkRelay: "Aktarıcı",
+  linkRelay: "Sunucu",
   rtt: (ms: number) => `${ms} ms`,
   // Finding a member (Aperture).
   findMember: "Üye bul",
@@ -110,17 +110,17 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
   moderationUnavailable: "Üye işlemleri kullanılamıyor",
   // Feet.
   offlineCount: (count: number) => `${count} çevrimdışı`,
-  offlineReach: "Döndüklerinde mesajlar onlara ulaşır",
+  offlineReach: "Döndüklerinde mesajları alırlar",
   showAll: (total: number) => (total === 1 ? "1 üyeyi göster" : `${total} üyenin tümünü göster`),
   showHereNow: "Burada olanları göster",
   endToEnd: "Uçtan uca şifreli",
   spaceIdLabel: "Space kimliği",
-  linkedPeers: (count: number) => (count === 0 ? "Şu an canlı bağlantı yok" : `${count} eşle bağlı`),
+  linkedPeers: (count: number) => (count === 0 ? "Şu an canlı bağlantı yok" : `${count} kişiye bağlı`),
   directCount: (count: number) => `${count} doğrudan`,
-  relayedCount: (count: number) => `${count} aktarıcı üzerinden`,
+  relayedCount: (count: number) => `${count} sunucu üzerinden`,
   shelfNote: (direct: number, relayed: number) =>
-    `${direct} doğrudan, ${relayed} aktarıcı üzerinden.`,
-  waitingForPeers: "Eşler bekleniyor.",
+    `${direct} doğrudan, ${relayed} sunucu üzerinden.`,
+  waitingForPeers: "Üyeler bekleniyor.",
   waitingForPeersDetail: (space: string) =>
     space.length > 0 ? `${space} içinden şu an kimseye ulaşılamıyor.` : "Şu an kimseye ulaşılamıyor.",
   // Moderation.
@@ -133,7 +133,7 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
     requests: "Katılma istekleri",
     history: "Geçmiş",
     roles: "Roller",
-    moderation: "Denetim",
+    moderation: "Moderasyon",
     members: "Üyeler",
   },
   ownerLabel: "Sahip",
@@ -147,19 +147,19 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
   backdropLabel: "Arka plan",
   backdropHint: "Yalnızca bu cihazda.",
   removeAvatarTitle: "Space görseli kaldırılsın mı?",
-  removeAvatarDetail: "Herkes onun yerine Space'in üretilmiş resmini görür.",
+  removeAvatarDetail: "Herkes onun yerine Space'in hazır simgesini görür.",
   categoriesCount: (count: number) => `${count} kategori`,
   renameCategoryTitle: "Kategoriyi yeniden adlandır",
   renameCategoryAction: (name: string) => `${name} kategorisini yeniden adlandır`,
   archiveCategoryAction: (name: string) => `${name} kategorisini arşivle`,
   archiveCategoryTitle: (name: string) => `${name} kategorisi arşivlensin mi?`,
-  archiveCategoryDetail: "Kategori bu Space'teki herkes için kalkar. Kanalları ve mesajları kalır.",
+  archiveCategoryDetail: "Kategori herkes için kalkar. Kanalları ve mesajları kalır.",
   joinPolicyDescription: (policy: ScopedJoinPolicy) => {
     switch (policy) {
       case "invite_only":
         return "Yalnızca adıyla davet ettiğin kişiler katılabilir.";
       case "approval":
-        return "Katılma bağlantısı olan herkes isteyebilir; her isteği sen onaylarsın.";
+        return "Katılma bağlantısı olan herkes istek gönderebilir; sen onaylarsın.";
       case "open":
         return "Katılma bağlantısı olan herkes hemen katılır.";
     }

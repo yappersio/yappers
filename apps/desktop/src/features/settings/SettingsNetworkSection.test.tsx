@@ -137,7 +137,7 @@ describe("NetworkSettingsView", () => {
     const html = render();
     expect(option(html, "default")).toContain("Yappers&#x27;s own relay (relay1.yappers.io).");
     expect(option(render({ locale: "tr" }), "default")).toContain(
-      "Yappers&#x27;ın kendi sunucusu (relay1.yappers.io).",
+      "Yappers&#x27;ın sunucusu (relay1.yappers.io).",
     );
   });
 
@@ -252,7 +252,7 @@ describe("NetworkSettingsView", () => {
     ).toContain("Yerel ağda aktarma sunucusu kullanılmıyor.");
     expect(
       render({ locale: "tr", status: { kind: "fallback_connecting", home: null, seq: 2 } }),
-    ).toContain("Varsayılan aktarma sunucularına bağlanılıyor...");
+    ).toContain("Varsayılan sunuculara bağlanılıyor…");
   });
 
   it("holds every control while a choice applies", () => {

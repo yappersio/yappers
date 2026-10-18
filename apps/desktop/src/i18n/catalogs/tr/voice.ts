@@ -20,13 +20,13 @@ export const voiceMessages: MessageCatalog["voice"] = {
   youSuffix: "(sen)",
   youTag: "Sen",
   speaking: "Konuşuyor",
-  muted: "Sesi kapalı",
-  deafened: "Sessiz",
+  muted: "Mikrofon kapalı",
+  deafened: "Ses kapalı",
   listening: "Dinliyor",
   linkConnecting: "Bağlanıyor…",
   linkReconnecting: "Yeniden bağlanıyor…",
   linkRelayed: (name: string) =>
-    `${name} ile doğrudan değil, bir aktarıcı üzerinden bağlısın; ses gecikebilir.`,
+    `${name} ile doğrudan değil, sunucu üzerinden bağlısın; ses gecikebilir.`,
   blocked: "Engellendi",
   blockedHint: "Onu engelledin, bu yüzden sesini duymazsın.",
 
@@ -38,17 +38,17 @@ export const voiceMessages: MessageCatalog["voice"] = {
   nowSpeaking: "Şimdi konuşan",
   live: "Canlı",
   liveFor: (minutes: number) =>
-    minutes === 0 ? "Bir dakikadan kısa süredir canlı" : `${minutes} dakikadır canlı`,
+    minutes === 0 ? "Bir dakikadan az süredir canlı" : `${minutes} dakikadır canlı`,
   inCallFor: (minutes: number) =>
     minutes === 0
-      ? "Bir dakikadan kısa süredir görüşmede"
-      : `${minutes} dakikadır görüşmede`,
+      ? "Bir dakikadan az süredir seste"
+      : `${minutes} dakikadır seste`,
   stageMetaLoading: "Ses",
   kickerChannel: (number: string) => `SK ${number}`,
   kickerVoice: "Ses",
   participantsError: "Bu kanalda kimlerin olduğu yüklenemedi.",
   linkCountsList: (direct: number, relayed: number) =>
-    relayed === 0 ? `${direct} doğrudan` : `${direct} doğrudan, ${relayed} aktarıcı`,
+    relayed === 0 ? `${direct} doğrudan` : `${direct} doğrudan, ${relayed} sunucu`,
   onThisLine: (names: readonly string[], more: number, locale: string) => {
     const list = new Intl.ListFormat(locale, { type: "conjunction" }).format(
       more > 0 ? [...names, `${more} kişi daha`] : names,
@@ -60,27 +60,27 @@ export const voiceMessages: MessageCatalog["voice"] = {
   pathSelf: "Bu cihaz",
   pathDirect: "Doğrudan",
   pathDirectRtt: (ms: number) => `Doğrudan · ${ms} ms`,
-  pathRelayed: "Aktarıcı üzerinden",
-  pathRelayedRtt: (ms: number) => `Aktarıcı üzerinden · ${ms} ms`,
-  pathRelayShort: "Aktarıcı",
-  pathRelayShortRtt: (ms: number) => `Aktarıcı · ${ms} ms`,
-  viaRelay: "Aktarıcıyla",
-  relayedTag: "Aktarılıyor",
-  relayNote: "Doğrudan değil, bir aktarıcı üzerinden bağlı; ses gecikebilir.",
+  pathRelayed: "Sunucu üzerinden",
+  pathRelayedRtt: (ms: number) => `Sunucu üzerinden · ${ms} ms`,
+  pathRelayShort: "Sunucu",
+  pathRelayShortRtt: (ms: number) => `Sunucu · ${ms} ms`,
+  viaRelay: "Sunucuyla",
+  relayedTag: "Sunucu üzerinden",
+  relayNote: "Doğrudan değil, sunucu üzerinden bağlı; ses gecikebilir.",
   emptyTitle: "Henüz kimse yok.",
-  emptyDescription: "Başlatmak için katıl.",
+  emptyDescription: "Başlamak için katıl.",
   joinVoice: "Sese katıl",
-  callControls: "Görüşme denetimleri",
-  leaveShort: "Ayrıl",
-  youAreMuted: "Sesin kapalı",
-  mutedHint: "sesin kapalı",
+  callControls: "Ses kontrolleri",
+  leaveShort: "Çık",
+  youAreMuted: "Mikrofonun kapalı",
+  mutedHint: "mikrofonun kapalı",
   holdToSpeak: "konuşmak için basılı tut",
   modeKey: "Mod",
   noiseSuppressionKey: "Gürültü engelleme",
   noiseSuppressionOn: "açık",
   voiceActivityOn: "Ses etkinliği · bas-konuş kapalı",
   linkCounts: (direct: number, relayed: number) =>
-    relayed === 0 ? `${direct} doğrudan` : `${direct} doğrudan · ${relayed} aktarıcı`,
+    relayed === 0 ? `${direct} doğrudan` : `${direct} doğrudan · ${relayed} sunucu`,
 
   // Voice session (context column).
   sessionTitle: "Ses oturumu",
@@ -88,14 +88,14 @@ export const voiceMessages: MessageCatalog["voice"] = {
   linksTitle: "Bağlantılar",
   connectedOf: (linked: number, total: number) => `${linked}/${total}`,
   connectedWord: "bağlı",
-  perPeerHeading: "Eş başına",
+  perPeerHeading: "Kişi başına",
   yourAudioHeading: "Senin sesin",
   latencyKey: "Gecikme",
   nodeLabel: (code: string) => `D\u00dc\u011e\u00dcM ${code}`,
   connectionHeading: "Bağlantı",
   audioHeading: "Ses",
   joinedAt: (time: string) => `Katıldı: ${time}`,
-  relayNoticeTitle: "Aktarıcı üzerinden",
+  relayNoticeTitle: "Sunucu üzerinden",
 
   // Şifreleme ifadeleri (sahip kararı 2026-09-26): kavramların çizdiği yerde, yalnızca doğruysa.
   // Protokol sabiti (hub-audio src/live_codec.rs): Opus, mono, 48 kHz; bit hızı gösterilmez.
@@ -108,24 +108,24 @@ export const voiceMessages: MessageCatalog["voice"] = {
   e2eeTopic: "uçtan uca şifreli",
   e2eeWord: "Şifreli",
   e2eeVoiceHint: "Ses uçtan uca şifreli",
-  sealedRelays: "Aktarıcılar yalnızca mühürlü paketleri iletir",
-  relayNodeHint: "Aktarıcı · yalnızca şifreli paketleri iletir",
+  sealedRelays: "Sunucular yalnızca şifreli paketleri iletir",
+  relayNodeHint: "Sunucu · yalnızca şifreli paketleri iletir",
   tileRelayHint: (look: "night" | "lens") =>
     look === "night"
       ? "Henüz doğrudan yol yok · ses uçtan uca şifreli kalır"
       : "Henüz doğrudan yol yok. Ses uçtan uca şifreli kalır.",
   panelRelayHintSealed: (name: string) =>
-    `${name} ile henüz doğrudan yol yok — ses bir aktarıcıdan geçer ve uçtan uca şifreli kalır`,
+    `${name} ile henüz doğrudan yol yok; ses sunucudan geçer ve uçtan uca şifreli kalır`,
   sessionRelayLead: (names: readonly string[], locale: string, look: "relay" | "lens") => {
     const list = new Intl.ListFormat(locale, { type: "conjunction" }).format(names);
     return look === "lens"
-      ? `${list}, doğrudan bir yol açılana kadar bir aktarıcı üzerinden bağlı.`
-      : `${list}, bir aktarıcı üzerinden bağlı.`;
+      ? `${list}, doğrudan yol açılana kadar sunucu üzerinden bağlı.`
+      : `${list}, sunucu üzerinden bağlı.`;
   },
   sessionRelayBody: (look: "relay" | "lens") =>
     look === "lens"
       ? "Ses uçtan uca şifreli kalır."
-      : "Ses uçtan uca şifreli kalır; aktarıcı okuyamadığı paketleri iletir.",
+      : "Ses uçtan uca şifreli kalır; sunucu okuyamadığı paketleri iletir.",
 
   // Voice panel.
   panelLabel: "Ses",
@@ -135,32 +135,32 @@ export const voiceMessages: MessageCatalog["voice"] = {
   channelInSpace: (channel: string, space: string) => `${channel} / ${space}`,
   placeSeparator: " / ",
   openStage: (place: string) => `${place}. Ses sahnesini aç`,
-  relayChip: (count: number) => `${count} aktarıcı`,
-  relayedChip: (count: number) => `${count} aktarılan`,
-  relayPeer: (name: string) => `${name} aktarıcıyla`,
+  relayChip: (count: number) => `${count} sunucu`,
+  relayedChip: (count: number) => `${count} sunucu üzerinden`,
+  relayPeer: (name: string) => `${name} sunucu üzerinden`,
   pttShort: "Bas-konuş",
-  pingLabel: (ms: number) => `Bu görüşmedeki en yavaş gidiş-dönüş: ${ms} ms`,
-  pingHint: "Bu cihaz ile görüşmedeki diğerleri arasındaki en yavaş gidiş-dönüş süresi.",
-  relayChipLabel: (count: number) => `${count} katılımcı bir aktarıcı üzerinden bağlı`,
-  relayChipHint: "Doğrudan değil, bir aktarıcı üzerinden bağlı; ses gecikebilir.",
-  mute: "Sesini kapat",
-  deafen: "Gelen sesi kapat",
+  pingLabel: (ms: number) => `Buradaki en yüksek gecikme: ${ms} ms`,
+  pingHint: "Bu cihaz ile diğerleri arasındaki en yüksek gecikme.",
+  relayChipLabel: (count: number) => `${count} kişi sunucu üzerinden bağlı`,
+  relayChipHint: "Doğrudan değil, sunucu üzerinden bağlı; ses gecikebilir.",
+  mute: "Mikrofonu kapat",
+  deafen: "Sesi kapat",
   settings: "Ses ayarları",
   closeSettings: "Ses ayarlarını kapat",
   pushToTalkHint: (key: string) => `Bas-konuş: ${key} tuşunu basılı tut`,
   transmitting: "Yayında",
-  retryMedia: "Yeniden dene",
+  retryMedia: "Tekrar dene",
   // Large calls (P-VOICE-FORWARDERS).
   relayingFor: (count: number) => `${count} kişiye ses aktarılıyor`,
   tryAnotherRoute: "Başka bir yol dene",
   callNotice: (notice: ScopedVoiceCallNotice): string => {
     switch (notice) {
       case "full":
-        return "Bu görüşme dolu (75 kişi).";
+        return "Burası dolu (75 kişi).";
       case "full_capacity":
-        return "Bu görüşme dolu: üyelerin bağlantıları daha fazla kişiyi taşıyamıyor.";
+        return "Burası dolu: üyelerin bağlantıları daha fazla kişiyi kaldırmıyor.";
       case "needs_update":
-        return "Daha fazla kişinin katılabilmesi için bu görüşmedeki birinin Yappers'ı güncellemesi gerekiyor.";
+        return "Daha fazla kişinin katılması için buradaki birinin Yappers'ı güncellemesi gerekiyor.";
       case "struggling":
         return "Bağlantın zorlanıyor: aynı anda daha az kişiyi duyuyorsun.";
       case "reconnecting":
@@ -185,15 +185,15 @@ export const voiceMessages: MessageCatalog["voice"] = {
   pushToTalk: "Bas-konuş",
   pushToTalkKey: "Bas-konuş tuşu",
   pushToTalkKeyHint: "Düğmeye bas, sonra konuşurken basılı tutacağın tuşa bas.",
-  pushToTalkOff: "Bir tuş kullanmak için Bas-konuş'u seç.",
+  pushToTalkOff: "Tuş için önce “Bas-konuş”u seç.",
   recordKey: "Bir tuş seç",
   recordingKey: "Bir tuşa bas… (Esc iptal eder)",
   clearKey: "Temizle",
-  globalShortcut: "Yappers odakta değilken de",
-  globalShortcutHint: "Bu tuş kullanımdayken diğer uygulamalar onu almaz.",
-  globalShortcutActive: "Bir ses kanalındayken her uygulamada çalışır.",
+  globalShortcut: "Başka uygulamadayken de çalışsın",
+  globalShortcutHint: "Bu sırada diğer uygulamalar bu tuşu kullanamaz.",
+  globalShortcutActive: "Sesteyken her uygulamada çalışır.",
   globalShortcutFailed: (key: string) =>
-    `${key} tüm uygulamalar için kaydedilemedi; bas-konuş yalnızca Yappers odaktayken çalışıyor. Yeniden denemek için başka bir tuş seç.`,
+    `${key} tüm uygulamalar için alınamadı; bas-konuş yalnızca Yappers öndeyken çalışıyor. Başka bir tuş seç.`,
   modifierCtrl: "Ctrl",
   modifierAlt: "Alt",
   modifierShift: "Shift",
@@ -201,7 +201,7 @@ export const voiceMessages: MessageCatalog["voice"] = {
   keyName: (code: string, fallback: string): string => {
     switch (code) {
       case "Backquote":
-        return "Esc altındaki tuş";
+        return "Esc'in altındaki tuş";
       case "Space":
         return "Boşluk";
       case "Enter":
@@ -241,33 +241,33 @@ export const voiceMessages: MessageCatalog["voice"] = {
   // Kişi başına ses seviyesi (deneme turu 1, T12): bir ses katılımcısının menüsü. Yalnızca bu
   // cihazda tutulur; karşı taraf bilmez.
   participantActions: (name: string) => `${name} işlemleri`,
-  participantVolume: "Ses seviyesi",
+  participantVolume: "Ses düzeyi",
   participantVolumeValue: (percent: number) => `%${percent}`,
-  muteForMe: "Benim için sustur",
+  muteForMe: "Benim için sessize al",
   unmuteForMe: "Benim için sesini aç",
-  mutedForMe: "Senin için susturuldu",
-  volumeNotKept: "Bu ses seviyesi şimdi geçerli, ama bu cihaza kaydedilemedi.",
-  volumeRefused: "Ses seviyesi değiştirilemedi.",
+  mutedForMe: "Senin için sessizde",
+  volumeNotKept: "Ses düzeyi şimdilik geçerli ama bu cihaza kaydedilemedi.",
+  volumeRefused: "Ses düzeyi değiştirilemedi.",
 
   // Yapay zekâ gürültü engelleme ve mikrofon testi (deneme turu 1, T17 ve T27), ses ayarlarında.
-  aiNoiseSuppression: "Yapay zekâ gürültü engelleme",
+  aiNoiseSuppression: "Yapay zekâlı gürültü engelleme",
   aiNoiseSuppressionHint:
-    "Sesin gönderilmeden önce mikrofonundaki klavye tıkırtısını, vantilatör gibi arka plan gürültülerini ayıklar. Bu cihazda çalışır.",
+    "Sesin gitmeden önce klavye tıkırtısı, vantilatör gibi arka plan gürültülerini temizler. Bu cihazda çalışır.",
   micTestTitle: "Mikrofon testi",
   micTestDescription:
-    "Mikrofonunun ne kadar yüksek olduğunu görmek için konuş. Burada söylediklerin kimseye gönderilmez.",
+    "Mikrofonunun sesini görmek için konuş. Burada söylediklerin kimseye gitmez.",
   micLevel: "Giriş düzeyi",
   micTestStarting: "Mikrofon başlatılıyor…",
   micTestListening: "Mikrofonun dinleniyor.",
-  micTestInCall: "Bir görüşmedesin, bu yüzden gösterge görüşmedeki mikrofonunu gösterir.",
-  micTestMuted: "Görüşmede sesin kapalı, bu yüzden hiçbir şey gönderilmez ve gösterge kıpırdamaz.",
-  micTestFailed: "Mikrofon testi cihazlarını kullanamadı.",
+  micTestInCall: "Sestesin; gösterge oradaki mikrofonunu gösterir.",
+  micTestMuted: "Mikrofonun kapalı; hiçbir şey gitmez, gösterge oynamaz.",
+  micTestFailed: "Mikrofon testi ses cihazlarını açamadı.",
   inputSensitivity: "Giriş duyarlılığı",
   inputSensitivityHint:
-    "Göstergedeki çizgiden daha sessiz sesler gönderilmez. Her şeyi göndermek için kapalı bırak.",
+    "Çizginin altındaki sesler gönderilmez. Her şeyi göndermek için kapalı bırak.",
   sensitivityValue: (percent: number) => (percent === 0 ? "Kapalı" : `%${percent}`),
   hearMyself: "Kendimi duy",
   hearMyselfHint:
-    "İşlenmiş mikrofon sesini hoparlörden çalar; gürültü engellemeyi değerlendirebilirsin. Yankıyı önlemek için kulaklık kullan.",
-  hearMyselfInCall: "Mikrofonunu kullanan bir görüşme sürerken kullanılamaz.",
+    "Mikrofon sesini hoparlörden çalar; gürültü engellemeyi deneyebilirsin. Yankı olmasın diye kulaklık kullan.",
+  hearMyselfInCall: "Sesteyken kullanılamaz.",
 };

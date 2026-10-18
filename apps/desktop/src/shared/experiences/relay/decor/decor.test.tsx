@@ -208,7 +208,7 @@ describe("Relay door column", () => {
         "data-part": "tag",
       })[0];
     expect(textContent(tag("en"))).toBe("People connect directly");
-    expect(textContent(tag("tr"))).toBe("\u0130nsanlar do\u011frudan ba\u011flan\u0131r");
+    expect(textContent(tag("tr"))).toBe("Herkes doğrudan bağlanır");
     expect(tag("tr").children.find((child) => child.tag === "b")?.children[0]?.text).toBe("do\u011frudan");
   });
 

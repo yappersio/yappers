@@ -159,7 +159,7 @@ describe("ScopedSpacesDashboard", () => {
     expect(byRole(html, "combobox", "Space'leri sırala")).not.toBeNull();
     expect(byRole(html, "button", "Space oluştur")).not.toBeNull();
     expect(byRole(html, "button", "Kodla katıl")).not.toBeNull();
-    expect(html).toContain("Space etkinlikleri yenilenemedi");
+    expect(html).toContain("Space&#x27;ler yenilenemedi");
     expect(html).toContain("8 üye");
     expect(html).toContain("Zebra Crew");
   });

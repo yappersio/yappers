@@ -186,7 +186,7 @@ describe("Aperture Space identity", () => {
   it("offers Retry after a failed refresh, in Turkish too", () => {
     const markup = render(<SpaceHeader {...props} status="error" onRetry={() => undefined} />, "tr");
     expect(markup).toContain("Yenilenemedi");
-    expect(markup).toContain("Yeniden dene");
+    expect(markup).toContain("Tekrar dene");
   });
 
   it("keeps one live status region and the same member facts through refresh and failure", () => {

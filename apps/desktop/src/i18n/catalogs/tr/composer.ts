@@ -17,18 +17,18 @@ export const composerMessages: MessageCatalog["composer"] = {
   cancelReply: "Yanıtı iptal et",
   replyKeyEscape: "Esc",
   replyHintCancel: "iptal",
-  replyStarted: (name: string) => `${name} kişisine yanıt veriliyor. Yanıtını yaz.`,
-  replyStartedToSelf: "Kendi mesajına yanıt veriliyor. Yanıtını yaz.",
+  replyStarted: (name: string) => `${name} kişisine yanıt. Yanıtını yaz.`,
+  replyStartedToSelf: "Kendi mesajına yanıt. Yanıtını yaz.",
   replyDropsEditTitle: "Değişiklikler atılsın mı?",
   replyDropsEditDescription:
-    "Düzenlediğin mesajda değişiklik yaptın. Başka bir mesaja yanıt vermek düzenlemeyi kapatır ve bu değişiklikleri atar.",
+    "Düzenlediğin mesajda değişiklik var. Başka bir mesajı yanıtlarsan düzenleme kapanır ve bu değişiklikler gider.",
   replyDropsEditConfirm: "At ve yanıtla",
 
   discardSendTitle: "Bu mesaj atılsın mı?",
   discardSendDetail:
-    "Gönderilmedi ve bu cihazda başka bir kopyası yok. Bu geri alınamaz.",
+    "Gönderilmedi ve bu cihazda başka kopyası yok. Geri alınamaz.",
   discardSendConfirm: "Mesajı at",
-  discardSendChanged: "Sen karar verirken bu mesaj değişti.",
+  discardSendChanged: "Bu arada mesaj değişti.",
 
   // Mentions (T22).
   mentionListLabel: "Bahsedebileceğin kişiler",
@@ -37,8 +37,8 @@ export const composerMessages: MessageCatalog["composer"] = {
   emojiSuggestionLabel: "Emoji \u00f6nerileri",
 
   // Files that are pasted or dropped (X4, B4).
-  filesBusy: "Başka bir dosya işlemi hâlâ sürüyor. Birazdan yeniden dene.",
-  filesNotWhileEditing: "Bir mesajı düzenlerken dosya eklenemez.",
+  filesBusy: "Başka bir dosya işlemi sürüyor. Birazdan tekrar dene.",
+  filesNotWhileEditing: "Mesaj düzenlenirken dosya eklenemez.",
   dropTitle: (count: number) =>
     count === 1 ? "Dosyayı mesajına eklemek için bırak" : `${count} dosyayı mesajına eklemek için bırak`,
   dropHint: (max: number) => `Bir mesaja en fazla ${max} dosya eklenebilir`,
@@ -46,15 +46,15 @@ export const composerMessages: MessageCatalog["composer"] = {
   // A long text pasted into the composer.
   longTextTitle: "Dosya olarak gönderilsin mi?",
   longTextDescription: (characters: string) =>
-    `Bunu yapıştırınca mesajın ${characters} karakter olur. Metin dosyası olarak gönderebilir ya da mesajda metin olarak bırakabilirsin.`,
+    `Yapıştırırsan mesaj ${characters} karakter olur. Metin dosyası olarak gönderebilir ya da mesajda bırakabilirsin.`,
   longTextDescriptionOverLimit: (characters: string, limit: string) =>
-    `Bunu yapıştırınca mesajın ${characters} karakter olur; bir mesajın alabileceğinden (${limit}) fazla. Bunun yerine metin dosyası olarak gönder.`,
+    `Yapıştırırsan mesaj ${characters} karakter olur; sınır ${limit}. Metin dosyası olarak gönder.`,
   /** A message limit as a phrase, for the prompt that says a text is over it. */
   limitCharacters: (count: string) => `${count} karakter`,
   limitBytes: (count: string) => `${count} bayt`,
   longTextPreviewLabel: "Metnin başı",
   sendAsFile: "message.txt olarak gönder",
-  keepAsText: "Metin olarak kalsın",
+  keepAsText: "Mesajda kalsın",
   dontPaste: "Yapıştırma",
 
   // The emoji picker (B4).
@@ -69,14 +69,14 @@ export const composerMessages: MessageCatalog["composer"] = {
   emojiNone: "Buna uyan emoji yok.",
   emojiLoading: "Emojiler y\u00fckleniyor\u2026",
   emojiLoadFailed: "Emojiler y\u00fcklenemedi.",
-  emojiRetry: "Emojileri yeniden dene",
+  emojiRetry: "Emojileri tekrar yükle",
   emojiCategories: "Emoji kategorileri",
   emojiCategoryLabel: (key: string) => EMOJI_CATEGORY_LABELS[key] ?? key,
   emojiTone: "Ten rengi",
   emojiToneLabels: ["Varsay\u0131lan ten rengi", "A\u00e7\u0131k ten rengi", "Orta a\u00e7\u0131k ten rengi",
     "Orta ten rengi", "Orta koyu ten rengi", "Koyu ten rengi"],
-  emojiVariants: "Varyantlar",
-  emojiVariantsTitle: (name) => `${name} varyantlar\u0131`,
+  emojiVariants: "Seçenekler",
+  emojiVariantsTitle: (name) => `${name} seçenekleri`,
   emojiBack: "Emojilere d\u00f6n",
   pickEmoji: (name: string) => `${name} ekle`,
 };

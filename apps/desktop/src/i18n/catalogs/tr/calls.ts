@@ -3,55 +3,55 @@ import type { MessageCatalog } from "../../types";
 
 export const callsMessages: MessageCatalog["calls"] = {
   authorizationEnded: {
-    blocked_locally: "Bu hesabı engellediğiniz için görüşme sona erdi.",
-    contact_ended: "Arkadaşlık artık etkin olmadığı için görüşme sona erdi.",
-    authority_changed: "Görüşmenin yetkileri değiştiği için görüşme sona erdi.",
+    blocked_locally: "Bu kişiyi engellediğin için arama bitti.",
+    contact_ended: "Arkadaşlık bittiği için arama bitti.",
+    authority_changed: "Arama izinleri değiştiği için arama bitti.",
   },
-  peerNeedsUpdate: (name: string) => `${name} bunun için Yappers'ı güncellemeli.`,
-  startCall: (name: string) => `${name} ile sesli görüşme başlat`,
+  peerNeedsUpdate: (name: string) => `${name} için Yappers güncellenmeli.`,
+  startCall: (name: string) => `${name} kişisini sesli ara`,
   callingThem: (name: string) => `${name} aranıyor…`,
   theyAreCalling: (name: string) => `${name} seni arıyor`,
-  inCallWith: (name: string) => `${name} ile görüşmedesin`,
-  callOffline: "Görüşmeler için bağlantı gerekir",
+  inCallWith: (name: string) => `${name} ile aramadasın`,
+  callOffline: "Arama için bağlantı gerekir",
 
   incomingLabel: "Gelen arama",
   incomingCaption: "Gelen sesli arama",
   accept: "Kabul et",
   accepting: "Kabul ediliyor…",
   decline: "Reddet",
-  acceptCall: (name: string) => `${name} kişisinden gelen aramayı kabul et`,
-  declineCall: (name: string) => `${name} kişisinden gelen aramayı reddet`,
-  acceptLeaves: (channel: string) => `Kabul edersen ${channel} kanalından ayrılırsın`,
-  acceptLeavesUnknown: "Kabul edersen ses kanalından ayrılırsın",
+  acceptCall: (name: string) => `${name} kişisinin aramasını kabul et`,
+  declineCall: (name: string) => `${name} kişisinin aramasını reddet`,
+  acceptLeaves: (channel: string) => `Kabul edersen ${channel} kanalından çıkarsın`,
+  acceptLeavesUnknown: "Kabul edersen ses kanalından çıkarsın",
   acceptLeavesStopsStream: (channel: string) =>
-    `Kabul edersen ${channel} kanalından ayrılırsın ve yayının durur`,
-  acceptLeavesUnknownStopsStream: "Kabul edersen ses kanalından ayrılırsın ve yayının durur",
+    `Kabul edersen ${channel} kanalından çıkarsın ve yayının durur`,
+  acceptLeavesUnknownStopsStream: "Kabul edersen ses kanalından çıkarsın ve yayının durur",
 
-  stageLabel: (name: string) => `${name} ile sesli görüşme`,
+  stageLabel: (name: string) => `${name} ile sesli arama`,
   calling: "Aranıyor…",
   ringing: "Çalıyor…",
   connecting: "Bağlanıyor…",
-  inCall: "Görüşmede",
-  cancelCall: "İptal",
-  cancelCallLabel: (name: string) => `${name} kişisine yaptığın aramayı iptal et`,
+  inCall: "Aramada",
+  cancelCall: "İptal et",
+  cancelCallLabel: (name: string) => `${name} kişisine aramayı iptal et`,
   hangUp: "Kapat",
-  hangUpLabel: (name: string) => `${name} ile görüşmeyi kapat`,
+  hangUpLabel: (name: string) => `${name} ile aramayı kapat`,
   peerVolumeLabel: (name: string) => `${name} için ses düzeyi`,
 
-  panelLabel: "Sesli görüşme",
-  panelPlace: "Doğrudan mesaj",
+  panelLabel: "Sesli arama",
+  panelPlace: "Özel mesaj",
   panelEnd: "Bitir",
   panelCalling: (name: string) => `${name} aranıyor…`,
   panelRinging: (name: string) => `${name} kişisinde çalıyor…`,
   panelConnecting: (name: string) => `${name} ile bağlanılıyor…`,
-  panelInCall: (name: string) => `${name} ile görüşmedesin`,
-  openConversation: (name: string) => `${name} ile konuşmayı aç`,
+  panelInCall: (name: string) => `${name} ile aramadasın`,
+  openConversation: (name: string) => `${name} ile sohbeti aç`,
 
   callLine: (outcome, direction, length): string => {
     const incoming = direction === "incoming";
     switch (outcome) {
       case "completed":
-        return `Görüşme, ${length}`;
+        return `Arama, ${length}`;
       case "missed":
         return "Cevapsız arama";
       case "no_answer":
@@ -59,7 +59,7 @@ export const callsMessages: MessageCatalog["calls"] = {
       case "declined":
         return incoming ? "Reddettin" : "Reddedildi";
       case "busy":
-        return incoming ? "Görüşmedeyken gelen cevapsız arama" : "Meşgul";
+        return incoming ? "Aramadayken gelen cevapsız arama" : "Meşgul";
       case "unavailable":
         return "Ulaşılamadı";
       case "cancelled":
@@ -67,87 +67,87 @@ export const callsMessages: MessageCatalog["calls"] = {
       case "answered_elsewhere":
         return "Başka bir cihazda yanıtlandı";
       case "failed":
-        return "Görüşme başarısız oldu";
+        return "Arama başarısız";
     }
   },
 
-  noticeBusyIncoming: (name: string) => `${name} sen görüşmedeyken aradı`,
+  noticeBusyIncoming: (name: string) => `Sen aramadayken ${name} aradı`,
   noticeNoAnswer: (name: string) => `${name} cevap vermedi`,
   noticeDeclined: (name: string) => `${name} aramayı reddetti`,
-  noticeBusy: (name: string) => `${name} başka bir görüşmede`,
-  noticeUnavailable: (name: string) => `${name} şu anda ulaşılamıyor`,
+  noticeBusy: (name: string) => `${name} başka bir aramada`,
+  noticeUnavailable: (name: string) => `${name} şu an ulaşılamıyor`,
   noticeMissed: (name: string) => `Cevapsız arama: ${name}`,
-  noticeFailed: (name: string) => `${name} ile görüşme beklenmedik şekilde sona erdi`,
+  noticeFailed: (name: string) => `${name} ile arama beklenmedik şekilde bitti`,
   noticeAnsweredElsewhere: "Aramayı başka bir cihazda yanıtladın",
   noticeVoiceLostSpace: (channel: string, space: string) =>
-    `${channel} kanalındaki ses görüşmesi bitti: artık ${space} içinde değilsin.`,
+    `${channel} kanalındaki ses bitti: artık ${space} içinde değilsin.`,
   noticeVoiceLostChannel: (channel: string) =>
-    `${channel} kanalındaki ses görüşmesi bitti: kanal artık kullanılamıyor.`,
-  noticeVoiceLost: (channel: string) => `${channel} kanalındaki ses görüşmesi bitti.`,
-  noticeVoiceLostUnknown: "Ses görüşmesi bitti.",
+    `${channel} kanalındaki ses bitti: kanal artık yok.`,
+  noticeVoiceLost: (channel: string) => `${channel} kanalındaki ses bitti.`,
+  noticeVoiceLostUnknown: "Ses bitti.",
   noticeAudioDeviceLost:
-    "Mikrofonun veya hoparlörün çalışmayı bıraktı. Görüşme sürüyor; cihaz geri gelince yeniden bağlanır.",
+    "Mikrofonun ya da hoparlörün çalışmıyor. Arama sürüyor; cihaz gelince yeniden bağlanır.",
   noticeAudioDeviceFallback:
-    "Ses cihazın kayboldu. Geri gelene kadar sistemin varsayılan cihazı kullanılıyor.",
+    "Ses cihazın gitti. Geri gelene kadar sistemin varsayılan cihazı kullanılıyor.",
   noticeAudioDeviceBack: "Ses cihazın geri geldi.",
 
   askLeaveAndCall: (channel: string, name: string) =>
-    `${channel} kanalından ayrılıp ${name} kişisini aramak ister misin?`,
+    `${channel} kanalından çıkıp ${name} kişisi aransın mı?`,
   askHangUpAndCall: (current: string, name: string) =>
-    `${current} ile görüşmeyi kapatıp ${name} kişisini aramak ister misin?`,
+    `${current} ile aramayı kapatıp ${name} kişisi aransın mı?`,
   askCancelAndCall: (current: string, name: string) =>
-    `${current} kişisine yaptığın aramayı iptal edip ${name} kişisini aramak ister misin?`,
+    `${current} aramasını iptal edip ${name} kişisi aransın mı?`,
   askDeclineAndCall: (caller: string, name: string) =>
-    `${caller} kişisinden gelen aramayı reddedip ${name} kişisini aramak ister misin?`,
+    `${caller} kişisinin aramasını reddedip ${name} kişisi aransın mı?`,
   askLeaveDeclineAndCall: (channel: string, caller: string, name: string) =>
-    `${channel} kanalından ayrılıp, ${caller} kişisinden gelen aramayı reddedip ${name} kişisini aramak ister misin?`,
+    `${channel} kanalından çıkıp ${caller} reddedilsin ve ${name} aransın mı?`,
   askCancelAndJoin: (name: string, channel: string) =>
-    `${name} kişisine yaptığın aramayı iptal edip ${channel} kanalına katılmak ister misin?`,
+    `${name} araması iptal edilip ${channel} kanalına geçilsin mi?`,
   askHangUpAndJoin: (name: string, channel: string) =>
-    `${name} ile görüşmeyi kapatıp ${channel} kanalına katılmak ister misin?`,
+    `${name} ile arama kapatılıp ${channel} kanalına geçilsin mi?`,
   askStopStreamAndMove: (channel: string) =>
-    `Başka kanala geçmek yayınını durdurur. ${channel} kanalına geçmek ister misin?`,
-  askDescriptionStopStream: "Bu ses kanalından ayrıldığında ekran paylaşımın sona erer.",
+    `Kanal değiştirirsen yayının durur. ${channel} kanalına geçilsin mi?`,
+  askDescriptionStopStream: "Bu ses kanalından çıkarsan ekran paylaşımın biter.",
   askAlsoStopsStream: "Ekran paylaşımın da durur.",
   askDescriptionLeave: (channel: string) =>
-    `Aynı anda tek bir görüşmede olabilirsin. Önce ${channel} kanalından ayrılırsın.`,
+    `Aynı anda tek aramada olabilirsin. Önce ${channel} kanalından çıkarsın.`,
   askDescriptionHangUp: (current: string) =>
-    `Aynı anda tek bir görüşmede olabilirsin. Önce ${current} ile görüşme sona erer.`,
+    `Aynı anda tek aramada olabilirsin. Önce ${current} ile arama biter.`,
   askDescriptionCancel: (current: string) =>
-    `Aynı anda tek bir görüşmede olabilirsin. Önce ${current} kişisine yaptığın arama iptal edilir.`,
+    `Aynı anda tek aramada olabilirsin. Önce ${current} araması iptal edilir.`,
   askDescriptionDecline: (caller: string) =>
-    `Aynı anda tek bir görüşmede olabilirsin. Önce ${caller} kişisinden gelen arama reddedilir.`,
+    `Aynı anda tek aramada olabilirsin. Önce ${caller} kişisinin araması reddedilir.`,
   askDescriptionLeaveDecline: (channel: string, caller: string) =>
-    `Aynı anda tek bir görüşmede olabilirsin. Önce ${channel} kanalından ayrılırsın ve ${caller} kişisinden gelen arama reddedilir.`,
-  confirmLeaveAndCall: "Ayrıl ve ara",
+    `Aynı anda tek aramada olabilirsin. Önce ${channel} kanalından çıkarsın ve ${caller} kişisinin araması reddedilir.`,
+  confirmLeaveAndCall: "Çık ve ara",
   confirmHangUpAndCall: "Kapat ve ara",
   confirmCancelAndCall: "İptal et ve ara",
   confirmDeclineAndCall: "Reddet ve ara",
-  confirmLeaveDeclineAndCall: "Ayrıl, reddet ve ara",
+  confirmLeaveDeclineAndCall: "Çık, reddet ve ara",
   confirmCancelAndJoin: "İptal et ve katıl",
   confirmHangUpAndJoin: "Kapat ve katıl",
   confirmStopStreamAndMove: "Yayını durdur ve geç",
   unknownChannel: "bu ses kanalı",
-  askChanged: "Sen karar verirken görüşmen değişti. Yeniden dene.",
-  endFailed: "Mevcut görüşme sona ermedi. Yeniden dene.",
-  ringGone: "Sen yanıtlamadan arama sona erdi.",
+  askChanged: "Bu arada araman değişti. Tekrar dene.",
+  endFailed: "Arama bitmedi. Tekrar dene.",
+  ringGone: "Sen yanıtlamadan arama bitti.",
 
   endsCall: (channel: string | null) =>
     channel === null
-      ? "Bu, görüşmeni bitirir."
-      : `Bu, ${channel} kanalındaki görüşmeni bitirir.`,
+      ? "Araman biter."
+      : `${channel} kanalındaki araman biter.`,
   endsCallAndStream: (channel: string | null) =>
     channel === null
-      ? "Bu, görüşmeni bitirir ve yayınını durdurur."
-      : `Bu, ${channel} kanalındaki görüşmeni bitirir ve yayınını durdurur.`,
-  endsCallWith: (name: string) => `Bu ayrıca ${name} ile görüşmeni de bitirir.`,
-  declinesCallFrom: (name: string) => `Bu ayrıca ${name} kişisinden gelen aramayı da reddeder.`,
+      ? "Araman biter ve yayının durur."
+      : `${channel} kanalındaki araman biter ve yayının durur.`,
+  endsCallWith: (name: string) => `${name} ile araman da biter.`,
+  declinesCallFrom: (name: string) => `${name} kişisinin araması da reddedilir.`,
   stopsWatching: (name: string) =>
-    `Bu ayrıca ${name} kişisinden izlediğin yayını da durdurur.`,
+    `${name} kişisinin yayınını izlemen de durur.`,
 
-  notificationTitle: (name: string) => `${name} kişisinden gelen arama`,
+  notificationTitle: (name: string) => `${name} arıyor`,
   notificationTitleHidden: "Gelen arama",
-  notificationBody: "Yanıtlamak veya reddetmek için Yappers'ı aç.",
+  notificationBody: "Yanıtlamak ya da reddetmek için Yappers'ı aç.",
 
   errorMessage: (code: string): string => commandErrorMessage("tr", code, "calls.errorMessage"),
 };

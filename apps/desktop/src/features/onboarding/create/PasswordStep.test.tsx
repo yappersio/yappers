@@ -59,7 +59,7 @@ describe("onboarding's password step", () => {
   it("goes back, and speaks Turkish", () => {
     expect(byRole(render("create"), "button", "Back")).not.toBeNull();
     const html = render("create", "tr");
-    expect(html).toContain("Bu uygulamay\u0131 bir parolayla koru");
+    expect(html).toContain("Yappers&#x27;ı parolayla koru");
     expect(byRole(html, "button", "\u015eimdilik ge\u00e7")).not.toBeNull();
     expect(byRole(html, "button", "Devam et")).not.toBeNull();
     expect(html).not.toContain("Skip for now");

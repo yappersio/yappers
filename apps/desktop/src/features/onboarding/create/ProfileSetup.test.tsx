@@ -71,7 +71,7 @@ describe("profile setup fields", () => {
       "Adın ya da bir takma ad",
     );
     expect(describedBy(html, "textbox", "Hakkında")).toBe(
-      "İsteğe bağlı. Kabul ettiğin kişiler görür.",
+      "İsteğe bağlı. Arkadaşların görür.",
     );
   });
 });

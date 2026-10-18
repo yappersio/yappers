@@ -164,10 +164,10 @@ describe("ScopedVoicePanel", () => {
       state: voice({ mediaActive: false, mediaError: "permission_denied" }),
       locale: "tr",
     });
-    expect(html).toContain("Yappers&#x27;\u0131n mikrofonunu kullanma izni yok.");
-    expect(byRole(html, "button", "Yeniden dene")).not.toBeNull();
+    expect(html).toContain("Yappers&#x27;ın mikrofon izni yok.");
+    expect(byRole(html, "button", "Tekrar dene")).not.toBeNull();
     expect(html).toContain("Ses olmadan ba\u011fl\u0131");
-    expect(byRole(html, "button", "Ayr\u0131l")).not.toBeNull();
+    expect(byRole(html, "button", "Çık")).not.toBeNull();
   });
 
   it("shows a refused command's own message, the audio refusal included", () => {
@@ -175,7 +175,7 @@ describe("ScopedVoicePanel", () => {
       "This device&#x27;s microphones and speakers can&#x27;t be listed right now.",
     );
     expect(render({ errorCode: "scoped_audio_unavailable", locale: "tr" })).toContain(
-      "Bu cihaz\u0131n mikrofonlar\u0131 ve hoparl\u00f6rleri \u015fu anda listelenemiyor.",
+      "Mikrofon ve hoparlörler bulunamadı.",
     );
   });
 
@@ -204,7 +204,7 @@ describe("ScopedVoicePanel", () => {
     expect(html).toContain(" \u00b7 118 ms");
     expect(
       render({ links: { ...NO_LINKS, direct: 1, relayed: 2 }, locale: "tr" }),
-    ).toContain("2 kat\u0131l\u0131mc\u0131 bir aktar\u0131c\u0131 \u00fczerinden ba\u011fl\u0131");
+    ).toContain("2 kişi sunucu üzerinden bağlı");
   });
 
   it("shows the slowest measured round trip only when presence measured one", () => {
