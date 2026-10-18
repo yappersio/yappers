@@ -3,17 +3,17 @@
 // composer grows upward; a card is a fixed box, so removing a file, its
 // spinner or an error note never moves its neighbours). Each card shows the
 // file's type glyph (from its name: the picker hands the UI only names and
-// sizes), the name shortened in the middle, the size, a remove button and,
+// sizes), the name shortened in the middle, the size, a small trash badge on its corner and,
 // for a file that cannot be sent, the reason in place of the size. A bounded
 // native image thumbnail replaces the glyph inside the same box.
 
-import { CloseIcon } from "../icons/HubIcons";
+import { ListX, Trash2 } from "lucide-react";
 import { useEffect, useRef, type RefObject } from "react";
 
 import { formatBytes } from "../../../i18n/format";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { detectFileKind, displayFileName, fileExtension } from "../../files/fileKind";
-import { HubButton, HubIconButton } from "../primitive/HubButton";
+import { HubIconButton } from "../primitive/HubButton";
 import { HubSpinner } from "../primitive/HubSpinner";
 import { FileNameText } from "./FileNameText";
 import { FileTypeIcon } from "./FileTypeIcon";
@@ -133,7 +133,7 @@ export function AttachmentTray({
                   size="xs"
                   disabled={disabled}
                   icon={
-                    removing ? <HubSpinner size={12} label={text.tray.removing} /> : <CloseIcon aria-hidden="true" />
+                    removing ? <HubSpinner size={12} label={text.tray.removing} /> : <Trash2 aria-hidden="true" />
                   }
                   onClick={() => onRemove(index)}
                 />
@@ -146,16 +146,15 @@ export function AttachmentTray({
         <span data-scope="attachment-tray" data-part="clear"
           className="hub-has-scope hub-scope-attachment-tray hub-has-part hub-part-clear"
         >
-          <HubButton
-            variant="quiet"
-            size="xs"
-            state={clearing ? "busy" : "idle"}
-            busyLabel={text.tray.clearing}
-            disabled={disabled && !clearing}
+          {/* #17: no "Remove all" text button; a small icon at the tray's end. */}
+          <HubIconButton
+            label={clearing ? text.tray.clearing : text.tray.clearAll}
+            size="sm"
+            aria-busy={clearing || undefined}
+            disabled={disabled}
+            icon={clearing ? <HubSpinner size={12} label={text.tray.clearing} /> : <ListX aria-hidden="true" />}
             onClick={onClear}
-          >
-            {text.tray.clearAll}
-          </HubButton>
+          />
         </span>
       )}
     </div>
