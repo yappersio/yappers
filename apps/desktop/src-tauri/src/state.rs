@@ -1346,7 +1346,14 @@ impl DesktopState {
                 hub_app::LocalDiagnosticProtocol::DeviceSync,
                 8,
             )
-            .map_err(|_| DesktopStateError::ActivityProjection)
+            .map_err(|error| {
+                tracing::warn!(
+                    operation = "device_sync_diagnostics",
+                    cause = %error,
+                    "activity query failed"
+                );
+                DesktopStateError::ActivityProjection
+            })
     }
 
     pub async fn friend_packet_rejection_diagnostics(
@@ -1359,7 +1366,14 @@ impl DesktopState {
         self.app
             .activity()
             .recent_friend_packet_rejections(identity.account_id(), 8)
-            .map_err(|_| DesktopStateError::ActivityProjection)
+            .map_err(|error| {
+                tracing::warn!(
+                    operation = "friend_packet_rejection_diagnostics",
+                    cause = %error,
+                    "activity query failed"
+                );
+                DesktopStateError::ActivityProjection
+            })
     }
     #[cfg(test)]
     pub fn open(data_dir: Option<&Path>) -> Result<Self, DesktopOpenError> {

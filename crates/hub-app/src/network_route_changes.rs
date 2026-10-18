@@ -163,6 +163,7 @@ impl crate::HubApp {
 
     pub(crate) fn notify_peer_account_state_changed(&self, local: AccountId, peer: AccountId) {
         self.network_route_changes.peer(local, peer);
+        self.friend_resync_peer_changed(local, peer);
         self.scoped_room_runtime.blocks().invalidate();
         let _ = self.state_invalidations.publish(
             local,

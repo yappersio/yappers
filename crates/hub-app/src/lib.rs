@@ -79,6 +79,7 @@ mod friend_private_decision;
 mod friend_request_outbound;
 mod friend_request_policy;
 mod friend_request_preview;
+mod friend_resync;
 mod friends;
 mod hub_card_bootstrap_import;
 mod inbox_processing_runtime;
@@ -606,6 +607,10 @@ pub struct HubApp {
         Arc<relationship_publication_runtime::RelationshipPublicationWakeRegistry>,
     relationship_publication_settlement:
         relationship_publication_settlement::RelationshipPublicationSettlement,
+    /// Test round #32/#43: the relationship documents account sync skips, and when it retries.
+    relationship_sync_failures: account_sync::RelationshipSyncFailures,
+    /// Test round #32: answering an accepted friend's new request ([`friend_resync`]).
+    friend_resync: friend_resync::FriendResyncState,
     /// LOW-5 (TH-32): each inbound protocol's work permits.
     responder_work: responder_work::ResponderWork,
     delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry,
@@ -780,6 +785,8 @@ impl HubApp {
                 relationship_publication_runtime::RelationshipPublicationWakeRegistry::default(),
             ),
             relationship_publication_settlement: Default::default(),
+            relationship_sync_failures: Default::default(),
+            friend_resync: Default::default(),
             responder_work: Default::default(),
             delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry::new(),
             network_route_changes: network_route_changes::NetworkRouteChanges::default(),

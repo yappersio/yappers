@@ -7,6 +7,7 @@ pub(crate) mod keys;
 mod publication;
 pub(crate) mod quarantine;
 mod reduction;
+mod repair;
 mod repository;
 pub(crate) mod reservation;
 pub(crate) mod retirement;
@@ -19,6 +20,7 @@ pub(crate) use audit::audit;
 pub(crate) use publication::{
     publish_authored_relationship_in_write, receipt_pin_for_publication_row,
 };
+pub(crate) use repair::rebuild_derived;
 pub(crate) use repository::{
     durable_write, persist_usage, read_account_usage, read_directory_usage,
 };
@@ -122,6 +124,9 @@ pub enum RelationshipStoreError {
     EventPublicationQuotaExceeded,
     #[error("relationship document publication is invalid")]
     InvalidDocumentPublication,
+    /// A synced relationship document failed the named check (test round #32/#43).
+    #[error("synced relationship document rejected: {0}")]
+    SyncedDocumentRejected(&'static str),
     #[error("relationship publication candidate changed")]
     PublicationCasConflict,
     #[error("relationship publication page request is invalid")]

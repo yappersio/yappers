@@ -301,7 +301,63 @@ impl<'app> FriendRequestAuthoring<'app> {
         created_at_ms: u64,
         entropy: &mut E,
     ) -> Result<AcceptedFriendRequest, AcceptFriendRequestError> {
-        let device = device.borrow();
+        self.accept_requested(
+            device.borrow(),
+            local_manifest_authority.into(),
+            local_hub_card,
+            peer_account,
+            request_id,
+            None,
+            created_at_ms,
+            entropy,
+        )
+    }
+
+    /// Test round #32: accepts `requested`, a new request of a contact this account already
+    /// holds as accepted (a device of it restored or behind its siblings), so the requester
+    /// takes the friendship back; the contact stays accepted, and no request shows.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn accept_resync<E: EntropySource>(
+        &self,
+        device: &DeviceKeyBundle,
+        local_manifest_authority: impl Into<LocalManifestAuthority>,
+        local_hub_card: &HubCard,
+        peer_account: AccountId,
+        request_id: FriendRequestId,
+        requested: SignedRelationshipEvent,
+        history: Option<hub_core::relationship::RelationshipLaneEvents>,
+        created_at_ms: u64,
+        entropy: &mut E,
+    ) -> Result<AcceptedFriendRequest, AcceptFriendRequestError> {
+        self.accept_requested(
+            device,
+            local_manifest_authority.into(),
+            local_hub_card,
+            peer_account,
+            request_id,
+            Some((requested, history)),
+            created_at_ms,
+            entropy,
+        )
+    }
+
+    /// `resync` names the request when the contact is already accepted; else the pending
+    /// request `request_id` is read from the view.
+    #[allow(clippy::too_many_arguments)]
+    fn accept_requested<E: EntropySource>(
+        &self,
+        device: &DeviceKeyBundle,
+        local_manifest_authority: LocalManifestAuthority,
+        local_hub_card: &HubCard,
+        peer_account: AccountId,
+        request_id: FriendRequestId,
+        resync: Option<(
+            SignedRelationshipEvent,
+            Option<hub_core::relationship::RelationshipLaneEvents>,
+        )>,
+        created_at_ms: u64,
+        entropy: &mut E,
+    ) -> Result<AcceptedFriendRequest, AcceptFriendRequestError> {
         let local = validate_local_manifest_authority(local_manifest_authority.into())?;
         validate_local_device(&local, device)?;
         let local_account = local.manifest.id_body.account_id;
@@ -314,7 +370,14 @@ impl<'app> FriendRequestAuthoring<'app> {
             .reserve_friend_action(local_account, peer_account)?;
         #[cfg(test)]
         crate::relationship_publication_settlement::run_between_reads_hook();
-        let requested_event = self.pending_request(local_account, peer_account, request_id)?;
+        let resyncing = resync.is_some();
+        let (requested_event, history) = match resync {
+            Some((event, history)) => (event, history),
+            None => (
+                self.pending_request(local_account, peer_account, request_id)?,
+                None,
+            ),
+        };
         let peer_route = self
             .app
             .store()
@@ -339,6 +402,7 @@ impl<'app> FriendRequestAuthoring<'app> {
                     requested_event_id,
                 })?,
                 causal_parent: requested_event_id,
+                history,
             },
             created_at_ms,
             entropy,
@@ -348,13 +412,18 @@ impl<'app> FriendRequestAuthoring<'app> {
             .account_view_after_write(local_account)?
             .checkpoint()
             .clone();
-        require_contact_state(
-            &checkpoint,
-            peer_account,
-            request_id,
-            ContactState::ACCEPTED,
-            delivery.envelope.delivery_id,
-        )?;
+        if resyncing {
+            // The contact may keep showing the first accepted request; it must stay accepted.
+            require_accepted_contact(&checkpoint, peer_account, delivery.envelope.delivery_id)?;
+        } else {
+            require_contact_state(
+                &checkpoint,
+                peer_account,
+                request_id,
+                ContactState::ACCEPTED,
+                delivery.envelope.delivery_id,
+            )?;
+        }
         self.app.notify_account_state_changed(local_account);
         let authority = self
             .app
@@ -428,6 +497,7 @@ impl<'app> FriendRequestAuthoring<'app> {
                         accepted_event_id,
                     })?,
                     causal_parent: accepted_event_id,
+                    history: None,
                 },
                 created_at_ms,
                 entropy,
@@ -522,6 +592,10 @@ impl<'app> FriendRequestAuthoring<'app> {
             decision_kind: draft.decision_kind,
             proof,
             return_hub_card: local_hub_card.clone(),
+            ext: hub_core::friend::FriendDecisionPayloadExt {
+                history: draft.history,
+                ..Default::default()
+            },
         };
         let plaintext = encode_canonical_body(&payload)?;
         let record = RelationshipDocumentRecord::relationship_event(&event)?;
@@ -818,6 +892,8 @@ struct DecisionDraft {
     event_kind: RelationshipEventKind,
     event_body: Vec<u8>,
     causal_parent: RelationshipEventId,
+    /// Test round #32: a re-sync acceptance's copy of the requester's own older events.
+    history: Option<hub_core::relationship::RelationshipLaneEvents>,
 }
 
 /// Plan slice S40c: every friendship `local_account` and `peer_account` still
@@ -945,6 +1021,20 @@ fn require_contact_state(
     } else {
         Err(AcceptFriendRequestError::AuthoredViewMissing { delivery_id })
     }
+}
+
+fn require_accepted_contact(
+    checkpoint: &hub_core::account_view::AccountViewCheckpoint,
+    peer_account: AccountId,
+    delivery_id: hub_core::ids::DeliveryId,
+) -> Result<(), AcceptFriendRequestError> {
+    let contacts = checkpoint.snapshot.id_body.contacts.as_slice();
+    contacts
+        .binary_search_by_key(&peer_account, |contact| contact.peer_account)
+        .ok()
+        .filter(|index| contacts[*index].state == ContactState::ACCEPTED)
+        .map(|_| ())
+        .ok_or(AcceptFriendRequestError::AuthoredViewMissing { delivery_id })
 }
 
 fn validate_local_device(

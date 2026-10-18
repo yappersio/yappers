@@ -560,6 +560,7 @@ impl Fixture {
             decision_kind: FriendDecisionKind::ACCEPTED,
             proof: self.proof(decision),
             return_hub_card: card,
+            ext: Default::default(),
         };
         let plaintext = encode_canonical_body(&payload).unwrap();
         let envelope = encrypt_packet(

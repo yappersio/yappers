@@ -15,6 +15,9 @@ use hub_store::{
 };
 use tokio::time::Instant;
 
+mod relationship_failures;
+pub(crate) use relationship_failures::RelationshipSyncFailures;
+
 use crate::{
     AcceptedContactHubCardAdoptionError, DeviceCatalogError, HubAccountRebuildError, HubApp,
     LocalAccountActivationError, LocalDeviceNode, ManifestRefreshNetworkError,
@@ -84,6 +87,8 @@ pub struct AccountSyncReport {
 pub enum AccountSyncDisposition {
     Converged,
     DeferredToPeer,
+    /// Every document applied but the relationship documents this pass skipped.
+    PartiallyConverged,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -476,6 +481,7 @@ impl AccountSyncUseCases {
                 sync,
             });
         }
+        let mut skipped_relationships = 0_u32;
         for entry in entries
             .values()
             .filter(|entry| entry.descriptor.relationship.is_some())
@@ -493,6 +499,36 @@ impl AccountSyncUseCases {
                     .clone()
                     .ok_or(AccountSyncError::InvalidCatalogEntry)?,
             )?;
+            // Test round #32/#43: one document this pass cannot apply is skipped, with one
+            // warning per change, and retried with backoff or once anything about it changes;
+            // the other documents still apply.
+            let key = (
+                identity.account_id(),
+                peer_device_id,
+                peer_device_generation,
+                entry.document_id,
+            );
+            let fingerprint = relationship_failures::fingerprint(
+                local_entries.get(&entry.document_id),
+                remote_entries.get(&entry.document_id).copied(),
+                authority.manifest().manifest_id,
+                self.app
+                    .store()
+                    .peer_governance()
+                    .persisted_frontier_token(
+                        identity.account_id(),
+                        descriptor.id_body.peer_account,
+                    )
+                    .ok()
+                    .flatten()
+                    .as_ref(),
+                self.app.store().relationship_repair_epoch(),
+            );
+            let failures = &self.app.relationship_sync_failures;
+            if !failures.should_attempt(key, fingerprint, Instant::now()) {
+                skipped_relationships = skipped_relationships.saturating_add(1);
+                continue;
+            }
             let sync = match self
                 .client
                 .sync_managed_relationship_document(
@@ -504,7 +540,10 @@ impl AccountSyncUseCases {
                 )
                 .await
             {
-                Ok(sync) => sync,
+                Ok(sync) => {
+                    failures.succeeded(key);
+                    sync
+                }
                 // A new contact's lane: the sibling holds no authority for that contact yet,
                 // so it refused the push and pulls the document itself, refreshing the
                 // authority first (P-SIBLING-SYNC). This pass goes on with the rest.
@@ -515,7 +554,19 @@ impl AccountSyncUseCases {
                     );
                     continue;
                 }
-                Err(error) => return Err(error.into()),
+                Err(error) if relationship_failures::is_local_failure(&error) => {
+                    return Err(error.into());
+                }
+                Err(error) => {
+                    skipped_relationships = skipped_relationships.saturating_add(1);
+                    if failures.reject(key, fingerprint, Instant::now()) {
+                        tracing::warn!(
+                            ?error,
+                            "account sync: a relationship document was skipped; the rest apply"
+                        );
+                    }
+                    continue;
+                }
             };
             reports.push(AccountDocumentSyncReport {
                 document_id: entry.document_id,
@@ -603,7 +654,11 @@ impl AccountSyncUseCases {
             documents: reports,
             account_core_document_id: Some(core_document_id),
             changed,
-            disposition: AccountSyncDisposition::Converged,
+            disposition: if skipped_relationships == 0 {
+                AccountSyncDisposition::Converged
+            } else {
+                AccountSyncDisposition::PartiallyConverged
+            },
             skipped_contacts: adoption.skipped_contacts,
             superseded_contacts: adoption.superseded_contacts,
             last_contact_skip: adoption.last_contact_skip,

@@ -437,7 +437,14 @@ impl DesktopState {
             .app
             .activity()
             .history_page(identity.account_id(), None, 100)
-            .map_err(|_| DesktopStateError::ActivityProjection)?;
+            .map_err(|error| {
+                tracing::warn!(
+                    operation = "contact_presence",
+                    cause = %error,
+                    "activity query failed"
+                );
+                DesktopStateError::ActivityProjection
+            })?;
         let confirmed = confirmed_local_contacts(
             &activity.items,
             identity.device_id(),
