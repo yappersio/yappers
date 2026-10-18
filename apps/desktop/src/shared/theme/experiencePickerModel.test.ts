@@ -7,14 +7,10 @@ import {
   applyPickerInput,
   cardSwitchAt,
   cardSwitchStartAt,
-  decideOsFlip,
   derivePickerView,
   isDayNight,
   isMatchWindows,
   latchFor,
-  OS_FLIP_INPUT_EVENTS,
-  OS_FLIP_MIN_DWELL_MS,
-  OS_FLIP_SETTLE_MS,
   reduceSwitchQueue,
   type PickerInput,
   type PickerVariant,
@@ -549,72 +545,5 @@ describe("timing and interruptions", () => {
     expect(cardSwitchAt(1_000, 1_016)).toBe(1_196);
     expect(cardSwitchAt(1_000, 1_090)).toBe(1_250);
     expect(cardSwitchAt(1_000, 1_400)).toBe(1_250);
-  });
-
-  const flip = {
-    hidden: false,
-    modalOpen: false,
-    transitionRunning: false,
-    changesExperience: false,
-    now: 50_000,
-    lastInputAt: 49_000,
-    reportedAt: 30_000,
-    lastFlip: null,
-  };
-
-  it("rule 6: moving the pointer counts as input", () => {
-    expect(OS_FLIP_INPUT_EVENTS).toContain("pointermove");
-    expect(OS_FLIP_INPUT_EVENTS).toContain("keydown");
-  });
-
-  it("rule 6: a hidden window switches at once", () => {
-    expect(decideOsFlip({ ...flip, hidden: true, modalOpen: true, changesExperience: true })).toEqual({
-      kind: "instant",
-    });
-  });
-
-  it("rule 6: a visible window waits for modals and transitions", () => {
-    expect(decideOsFlip({ ...flip, modalOpen: true })).toEqual({ kind: "waitForGates" });
-    expect(decideOsFlip({ ...flip, transitionRunning: true })).toEqual({ kind: "waitForGates" });
-  });
-
-  it("rule 6: a scheme-only flip plays at once; an experience change waits 10 s without input", () => {
-    expect(decideOsFlip(flip)).toEqual({ kind: "switch" });
-    expect(decideOsFlip({ ...flip, changesExperience: true })).toEqual({ kind: "waitForIdle", ms: 9_000 });
-    expect(decideOsFlip({ ...flip, changesExperience: true, lastInputAt: 40_000 })).toEqual({ kind: "switch" });
-  });
-
-  it("rule 6 hysteresis: a reported mode applies only once it has held for the settle time", () => {
-    const settledAt = flip.now - OS_FLIP_SETTLE_MS;
-    expect(decideOsFlip({ ...flip, reportedAt: settledAt + 1 })).toEqual({ kind: "hold", ms: 1 });
-    expect(decideOsFlip({ ...flip, reportedAt: settledAt + 1, hidden: true })).toEqual({ kind: "hold", ms: 1 });
-    expect(decideOsFlip({ ...flip, reportedAt: settledAt })).toEqual({ kind: "switch" });
-  });
-
-  it("rule 6 hysteresis: an automatic flip is never undone within the dwell, even while hidden", () => {
-    const at = 1_000_000;
-    const context = { ...flip, now: at + OS_FLIP_MIN_DWELL_MS - 1, reportedAt: at };
-    expect(decideOsFlip({ ...context, lastFlip: { at, reverts: true } })).toEqual({ kind: "hold", ms: 1 });
-    expect(decideOsFlip({ ...context, hidden: true, lastFlip: { at, reverts: true } })).toEqual({
-      kind: "hold",
-      ms: 1,
-    });
-    // A flip onwards (not back) is not held by the dwell.
-    expect(decideOsFlip({ ...context, lastFlip: { at, reverts: false } })).toEqual({ kind: "switch" });
-    // At the boundary the flip back plays.
-    expect(
-      decideOsFlip({ ...context, now: at + OS_FLIP_MIN_DWELL_MS, lastFlip: { at, reverts: true } }),
-    ).toEqual({ kind: "switch" });
-  });
-
-  it("rule 6 hysteresis: the 06:40 to 07:00 flap lands one flip, not three", () => {
-    // Sky at 06:40 (Windows light); dark reported at 06:45, light again at 06:52.
-    const minute = 60_000;
-    const toDark = { ...flip, now: 45 * minute + OS_FLIP_SETTLE_MS, reportedAt: 45 * minute };
-    expect(decideOsFlip(toDark)).toEqual({ kind: "switch" });
-    const back = { ...flip, now: 52 * minute + OS_FLIP_SETTLE_MS, reportedAt: 52 * minute };
-    const decision = decideOsFlip({ ...back, lastFlip: { at: toDark.now, reverts: true } });
-    expect(decision.kind).toBe("hold");
-    expect(back.now + (decision.kind === "hold" ? decision.ms : 0)).toBe(toDark.now + OS_FLIP_MIN_DWELL_MS);
   });
 });

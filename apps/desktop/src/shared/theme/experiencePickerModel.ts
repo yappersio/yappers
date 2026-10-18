@@ -231,14 +231,11 @@ export const CARD_DEBOUNCE_MS = 150;
 export const CARD_ACCENT_MS = 180;
 /** Past this much preparation the switch happens without its flourish. */
 export const PREPARE_LIMIT_MS = 1_500;
-/** Pointer or keyboard input for rule 6; moving the pointer counts. */
-export const OS_FLIP_INPUT_EVENTS = ["pointerdown", "pointermove", "keydown", "wheel"] as const;
-/** A Windows flip that changes the experience waits for this much input silence. */
-export const OS_FLIP_IDLE_MS = 10_000;
-/** A reported Windows mode applies only once it has held this long (a bounce never lands). */
-export const OS_FLIP_SETTLE_MS = 10_000;
-/** An automatic flip is never undone by the next one sooner than this. */
-export const OS_FLIP_MIN_DWELL_MS = 15 * 60_000;
+/**
+ * The system's light or dark applies this long after its last change (#29d, owner 2026-10-18): at
+ * once to the eye, but a mode that flaps within a second never flickers the app.
+ */
+export const OS_SCHEME_DEBOUNCE_MS = 1_000;
 /** Palette commands start after the palette's exit. */
 export const PALETTE_EXIT_MS = 140;
 
@@ -339,52 +336,4 @@ export function reduceSwitchQueue<R extends SwitchQueueRequest>(
       return step({ running: state.running, pending }, { cancel });
     }
   }
-}
-
-export interface OsFlipContext {
-  /** The window is hidden or minimised. */
-  hidden: boolean;
-  modalOpen: boolean;
-  /** A Space portal or an experience switch is running. */
-  transitionRunning: boolean;
-  /** The flip changes the experience (and so the geometry), not only the scheme. */
-  changesExperience: boolean;
-  now: number;
-  lastInputAt: number;
-  /** When Windows last reported the mode this flip goes to. */
-  reportedAt: number;
-  /** The last automatic flip, and whether this one would undo it; null before the first. */
-  lastFlip: { at: number; reverts: boolean } | null;
-}
-
-export type OsFlipDecision =
-  | { kind: "instant" }
-  | { kind: "switch" }
-  | { kind: "waitForGates" }
-  | { kind: "waitForIdle"; ms: number }
-  | { kind: "hold"; ms: number };
-
-/**
- * A Windows light or dark change under an `auto` selection (rule 6), with
- * hysteresis: the reported mode applies only once it has held for 10 s, and
- * an automatic flip is undone no sooner than 15 min after it, so a mode that
- * flaps never flips the look back and forth. Then: at once while hidden;
- * otherwise after modals close and transitions settle, and, when the
- * experience changes, after 10 s without pointer or keyboard input.
- */
-export function decideOsFlip(context: OsFlipContext): OsFlipDecision {
-  const settle = context.reportedAt + OS_FLIP_SETTLE_MS - context.now;
-  const dwell =
-    context.lastFlip !== null && context.lastFlip.reverts
-      ? context.lastFlip.at + OS_FLIP_MIN_DWELL_MS - context.now
-      : 0;
-  const hold = Math.max(settle, dwell);
-  if (hold > 0) return { kind: "hold", ms: hold };
-  if (context.hidden) return { kind: "instant" };
-  if (context.modalOpen || context.transitionRunning) return { kind: "waitForGates" };
-  if (context.changesExperience) {
-    const quiet = context.now - context.lastInputAt;
-    if (quiet < OS_FLIP_IDLE_MS) return { kind: "waitForIdle", ms: OS_FLIP_IDLE_MS - quiet };
-  }
-  return { kind: "switch" };
 }
