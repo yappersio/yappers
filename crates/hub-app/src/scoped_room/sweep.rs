@@ -1312,9 +1312,13 @@ impl ScopedRoomUseCases {
         } else {
             epoch_rotation::unsealed_readers_with_bundles(&self.app, &state, channel_id)?
         };
-        if !unsealed.is_empty()
+        // Review finding 2: only a `manage_channels` holder's seal of another
+        // account's device counts (`index::counted_key_holders`), so only one
+        // seals for another account; a reader's would never count.
+        if manages_channels
+            && !unsealed.is_empty()
             && gate.acts(RankedSteps::RESEAL, || {
-                eligible_devices(store, &state, channel_id, false)
+                eligible_devices(store, &state, channel_id, true)
             })?
         {
             let grants = self.seal_current_epoch(device, author, &state, channel_id, &unsealed)?;
@@ -1323,7 +1327,8 @@ impl ScopedRoomUseCases {
             }
         }
         let recipients = epoch_rotation::history_readers(&state, channel_id);
-        if !complete
+        if manages_channels
+            && !complete
             && epoch_rotation::history_lacking_with_bundles(
                 &self.app,
                 &state,
@@ -1331,7 +1336,7 @@ impl ScopedRoomUseCases {
                 &recipients,
             )?
             && gate.acts(RankedSteps::HISTORY, || {
-                eligible_devices(store, &state, channel_id, false)
+                eligible_devices(store, &state, channel_id, true)
             })?
         {
             let grants =
@@ -1444,8 +1449,9 @@ impl ScopedRoomUseCases {
                     .is_empty()
             });
         let seals_others = others_lacking
+            && manages_channels
             && gate.acts(RankedSteps::DEVICES, || {
-                eligible_devices(store, &state, channel_id, false)
+                eligible_devices(store, &state, channel_id, true)
             })?;
         let mut grants = Vec::new();
         for account in accounts {

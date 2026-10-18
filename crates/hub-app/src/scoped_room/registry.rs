@@ -471,6 +471,10 @@ struct CompleteChannelKeys {
     seal_generation: u64,
 }
 
+/// The most epochs this device remembers having asked a key for
+/// ([`ScopedRoomRuntime::note_key_wanted`]).
+const KEYS_WANTED: usize = 1_024;
+
 #[derive(Default)]
 pub(crate) struct ScopedRoomRuntime {
     group_calls: super::group_calls::GroupCalls,
@@ -581,6 +585,8 @@ pub(crate) struct ScopedRoomRuntime {
     membership_changes: ScopedMembershipChanges,
     /// #35: see [`Self::outgoing_join_wake`].
     outgoing_join_wake: tokio::sync::Notify,
+    /// Review finding 2: see [`Self::note_key_wanted`].
+    keys_wanted: Mutex<BTreeSet<ChannelKeyEpochId>>,
     /// ADR 0055 plan slice S37f: see [`Self::removal_notices`].
     removal_notices: super::join::ScopedRemovalNotices,
     /// ADR 0055 plan slice S37d: per room, the operations an admission
@@ -1948,6 +1954,20 @@ impl ScopedRoomRuntime {
 
     pub(super) const fn membership_changes(&self) -> &ScopedMembershipChanges {
         &self.membership_changes
+    }
+
+    /// Review finding 2: whether this device has not yet asked for a key of
+    /// `epoch` (`super::key_wanted::want`), noting that it now has. At most
+    /// [`KEYS_WANTED`] epochs are kept; past it the oldest asks go.
+    pub(super) fn note_key_wanted(&self, epoch: ChannelKeyEpochId) -> bool {
+        let mut wanted = self
+            .keys_wanted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if wanted.len() >= KEYS_WANTED {
+            wanted.pop_first();
+        }
+        wanted.insert(epoch)
     }
 
     /// #35: wakes the task asking about this device's pending join requests

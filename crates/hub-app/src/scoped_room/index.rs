@@ -116,6 +116,7 @@ use hub_core::{
         RoomOperationId, RoomScopeId,
     },
     room_operation::RoomOperationKind,
+    room_permissions::RoomPermissions,
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_control::{DecodedRoomScopedControlAction, decode_room_scoped_control_action},
     room_scoped_operation::RoomScopedAnchor,
@@ -137,7 +138,7 @@ use hub_store::{
     Store, chain_positions_key, chain_touches_key, content_key, epoch_content_key, fallout_key,
     fingerprints_key, held_chains_key, index_meta_key, key_grants_key, lane_chain_key, lanes_key,
     late_unread_key, late_unread_range, loss_snapshots_key, mentions_key, message_ids_key,
-    messages_key, refusals_key, seal_recipients_key, timeline_key, touches_key,
+    messages_key, refusals_key, seal_holders_key, seal_recipients_key, timeline_key, touches_key,
     unread_counters_key,
 };
 
@@ -205,7 +206,7 @@ pub(super) const EDIT_WINNER_WALK_ROWS: usize = 32;
 /// built under an older version read differently. A room whose meta row
 /// names any other version, or none, rebuilds before this device serves
 /// another read of it ([`ensure_index_ready`]).
-const INDEX_VERSION: u32 = 4;
+const INDEX_VERSION: u32 = 5;
 
 /// How many of one (account, room, channel)'s late unread arrivals this
 /// device keeps (design section 3.7, M8), the oldest dropped past it.
@@ -4102,12 +4103,16 @@ impl<'a> IndexBatch<'a> {
         Ok(())
     }
 
-    /// Writes the key-grant and seal-recipient rows of `operation`, a
-    /// `KEYS_SEALED_V2` stored as `row` (see the module doc's "Sealed keys"): two rows per grant, the
-    /// key-grant row recording whether the seal has effect, and a history row
-    /// for a grant that carries its epoch's history key (P-SPACE-SCALE
-    /// R-SPACE-1 C). A seal with effect releases its epoch for this device's
-    /// decrypt worker, which tries the grants sealed to it once more.
+    /// Writes the rows of `operation`, a `KEYS_SEALED_V2` stored as `row`
+    /// (see the module doc's "Sealed keys"): one holder row naming every key
+    /// it carries ([`SealHolders`]), and for each key to a device of this
+    /// device's own account its key-grant and seal-recipient rows, recording
+    /// whether the seal has effect, and a history row for a grant that
+    /// carries its epoch's history key (P-SPACE-SCALE R-SPACE-1 C). Keys to
+    /// other accounts' devices get no row of their own (kick cost 1b): who
+    /// holds them is the holder row's. A seal with effect releases its epoch
+    /// for this device's decrypt worker, which tries the grants sealed to it
+    /// once more.
     fn write_seal(
         &mut self,
         operation: &SignedRoomScopedOperation,
@@ -4118,8 +4123,36 @@ impl<'a> IndexBatch<'a> {
         self.app.scoped_room_runtime.note_seal_written(self.room_id);
         let operation_id = operation.unsigned.operation_id;
         let effective = row.standing == ContentStanding::Effective;
+        let own = self
+            .app
+            .scoped_room_runtime
+            .local_account_id(self.app.store())?;
+        let holders = SealHolders {
+            lane_scope: row.chain.lane_scope,
+            grantor: keys_sealed_v2_grantor(operation).account_id,
+            effective,
+            grants: grants
+                .iter()
+                .map(|grant| {
+                    (
+                        grant.recipient,
+                        grant.target_account_id,
+                        grant.target_device_id,
+                        grant.target_device_generation,
+                    )
+                })
+                .collect(),
+        };
+        self.rows.put(
+            Table::SealHolders,
+            &seal_holders_key(epoch_id, operation_id),
+            holders.encode(),
+        );
         for (index, grant) in grants.iter().enumerate() {
             let index = u16::try_from(index).map_err(|_| corrupt())?;
+            if grant.target_account_id != own {
+                continue;
+            }
             let value = KeyGrantValue {
                 lane_scope: row.chain.lane_scope,
                 recipient: grant.recipient,
@@ -5863,6 +5896,57 @@ impl KeyGrantValue {
     }
 }
 
+/// Kick cost 1b: one seal's holder row ([`hub_store::seal_holders_key`]):
+/// the account that sealed it, whether the seal has effect, and each key it
+/// carries as (recipient incarnation, account, device, generation).
+pub(super) struct SealHolders {
+    pub(super) lane_scope: RoomScopeId,
+    pub(super) grantor: AccountId,
+    pub(super) effective: bool,
+    pub(super) grants: Vec<(RoomOperationId, AccountId, DeviceId, u32)>,
+}
+
+impl SealHolders {
+    pub(super) fn encode(&self) -> Vec<u8> {
+        let mut out = RowWriter::default();
+        out.bytes(self.lane_scope.as_bytes());
+        out.bytes(self.grantor.as_bytes());
+        out.flag(self.effective);
+        out.u32(u32::try_from(self.grants.len()).unwrap_or(u32::MAX));
+        for (recipient, account, device, generation) in &self.grants {
+            out.bytes(recipient.as_bytes());
+            out.bytes(account.as_bytes());
+            out.bytes(device.as_bytes());
+            out.u32(*generation);
+        }
+        out.finish()
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, ScopedRoomError> {
+        let mut input = RowReader(bytes);
+        let lane_scope = RoomScopeId::from_bytes(input.id()?);
+        let grantor = AccountId::from_bytes(input.id()?);
+        let effective = input.flag()?;
+        let count = input.u32()? as usize;
+        let mut grants = Vec::with_capacity(count.min(4_096));
+        for _ in 0..count {
+            grants.push((
+                RoomOperationId::from_bytes(input.id()?),
+                AccountId::from_bytes(input.id()?),
+                DeviceId::from_bytes(input.id()?),
+                input.u32()?,
+            ));
+        }
+        input.finish()?;
+        Ok(Self {
+            lane_scope,
+            grantor,
+            effective,
+            grants,
+        })
+    }
+}
+
 /// One grant of a seal as the index rows name it: its recipient incarnation
 /// and target, and whether it carries its epoch's history key.
 struct SealedGrantRow {
@@ -6101,30 +6185,92 @@ fn counted_key_rows(
     Ok(counted)
 }
 
-/// Every (account, device, device generation) a grant of `epoch_id` that
-/// counts in `state` is sealed to, one per grant, in the order of
-/// [`counted_key_rows`] (ADR 0055 plan slice S46a): who holds the epoch's
-/// key, read from the key-grant rows alone, never from the seals carrying
-/// the grants -- what every holder check needs (P-SPACE-SCALE R-SPACE-1 A).
+/// Every (account, device, device generation) a key of `epoch_id` that
+/// counts in `state` is sealed to, one per key, in seal order (ADR 0055
+/// plan slice S46a): who holds the epoch's key, read from the seals' holder
+/// rows alone, never from the seals -- what every holder check needs
+/// (P-SPACE-SCALE R-SPACE-1 A). A key counts when its seal has effect, its
+/// recipient incarnation does, and -- review finding 2 -- its sealer may
+/// vouch for it: an account holding `manage_channels` now, or the key's own
+/// account sealing its own devices. A member who seals junk to another
+/// leaves that one unsealed, for a `manage_channels` holder to seal. A seal
+/// a device said its key does not open (`super::key_wanted`) is left out
+/// for that device.
 pub(super) fn counted_key_holders(
     store: &Store,
     state: &GovernanceState,
     epoch_id: ChannelKeyEpochId,
 ) -> Result<Vec<(AccountId, DeviceId, u32)>, ScopedRoomError> {
-    Ok(counted_key_rows(store, state, epoch_id, None)?
-        .into_iter()
-        .map(|row| {
-            (
-                row.target_account_id,
-                row.target_device_id,
-                row.target_device_generation,
-            )
-        })
-        .collect())
+    let (start, end) = (
+        seal_holders_key(epoch_id, RoomOperationId::from_bytes(ZERO_ID)),
+        seal_holders_key(epoch_id, RoomOperationId::from_bytes(MAX_ID)),
+    );
+    let vouches = |grantor: AccountId, target: AccountId| {
+        grantor == target
+            || state
+                .permission_of(grantor)
+                .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS))
+    };
+    let disowned = super::key_wanted::disowned(store, epoch_id)?;
+    let mut holders = Vec::new();
+    for (key, value) in
+        store.room_scoped_index_range(Table::SealHolders, &start, &end, usize::MAX)?
+    {
+        let seal = RoomOperationId::from_bytes(
+            key.get(32..64)
+                .and_then(|bytes| bytes.try_into().ok())
+                .ok_or_else(corrupt)?,
+        );
+        let row = SealHolders::decode(&value)?;
+        if !row.effective {
+            continue;
+        }
+        for (recipient, account, device, generation) in row.grants {
+            if state.incarnation_effective(account, recipient)
+                && vouches(row.grantor, account)
+                && !disowned.contains(&(device, generation, seal))
+            {
+                holders.push((account, device, generation));
+            }
+        }
+    }
+    Ok(holders)
 }
 
-/// One affected account/device generation only, from indexed grant rows.
-/// Holder checks never read/decode the signed seal carrying the ciphertext.
+/// The seals of `epoch` whose holder rows carry a key to `device` at
+/// `generation`, whether or not it counts (`super::key_wanted`).
+pub(super) fn seals_to_device(
+    store: &Store,
+    epoch: ChannelKeyEpochId,
+    device: DeviceId,
+    generation: u32,
+) -> Result<Vec<RoomOperationId>, ScopedRoomError> {
+    let (start, end) = (
+        seal_holders_key(epoch, RoomOperationId::from_bytes(ZERO_ID)),
+        seal_holders_key(epoch, RoomOperationId::from_bytes(MAX_ID)),
+    );
+    let mut seals = Vec::new();
+    for (key, value) in
+        store.room_scoped_index_range(Table::SealHolders, &start, &end, usize::MAX)?
+    {
+        let row = SealHolders::decode(&value)?;
+        if row
+            .grants
+            .iter()
+            .any(|(_, _, held, held_generation)| *held == device && *held_generation == generation)
+        {
+            seals.push(RoomOperationId::from_bytes(
+                key.get(32..64)
+                    .and_then(|bytes| bytes.try_into().ok())
+                    .ok_or_else(corrupt)?,
+            ));
+        }
+    }
+    Ok(seals)
+}
+
+/// Whether a key of `epoch` that counts ([`counted_key_holders`]) reaches
+/// `account`'s `device` at `generation`.
 pub(super) fn counted_account_device_holds(
     store: &Store,
     state: &GovernanceState,
@@ -6133,9 +6279,9 @@ pub(super) fn counted_account_device_holds(
     device: DeviceId,
     generation: u32,
 ) -> Result<bool, ScopedRoomError> {
-    Ok(counted_key_rows(store, state, epoch, Some(device))?
+    Ok(counted_key_holders(store, state, epoch)?
         .iter()
-        .any(|row| row.target_account_id == account && row.target_device_generation == generation))
+        .any(|held| *held == (account, device, generation)))
 }
 
 /// Every grant of `epoch_id` that counts in `state`, the room's governance
@@ -6151,6 +6297,56 @@ pub(super) fn counted_key_grants(
     device_id: Option<DeviceId>,
 ) -> Result<Vec<CountedKeyGrant>, ScopedRoomError> {
     let mut counted = Vec::new();
+    // Kick cost 1b: other accounts' keys have no key-grant row; every key
+    // is read from the seals' holder rows.
+    if device_id.is_none() {
+        let (start, end) = (
+            seal_holders_key(epoch_id, RoomOperationId::from_bytes(ZERO_ID)),
+            seal_holders_key(epoch_id, RoomOperationId::from_bytes(MAX_ID)),
+        );
+        for (key, value) in
+            store.room_scoped_index_range(Table::SealHolders, &start, &end, usize::MAX)?
+        {
+            let seal = RoomOperationId::from_bytes(
+                key.get(32..64)
+                    .and_then(|bytes| bytes.try_into().ok())
+                    .ok_or_else(corrupt)?,
+            );
+            let row = SealHolders::decode(&value)?;
+            if !row.effective {
+                continue;
+            }
+            let mut operation = None;
+            for (index, (recipient, account, device, generation)) in
+                row.grants.into_iter().enumerate()
+            {
+                if !state.incarnation_effective(account, recipient) {
+                    continue;
+                }
+                if operation.is_none() {
+                    #[cfg(test)]
+                    KEYS_SEALED_READS.with(|reads| reads.set(reads.get() + 1));
+                    operation = Some(
+                        store
+                            .room_scoped_durable_operation(row.lane_scope, seal)?
+                            .ok_or_else(corrupt)?,
+                    );
+                }
+                let Some(operation) = &operation else {
+                    continue;
+                };
+                let place = u16::try_from(index).map_err(|_| corrupt())?;
+                counted.push(CountedKeyGrant {
+                    key: key_grants_key(epoch_id, device, seal, place).to_vec(),
+                    target_account_id: account,
+                    target_device_id: device,
+                    target_device_generation: generation,
+                    grant: SealedKeyGrant::of_seal(operation, index)?,
+                });
+            }
+        }
+        return Ok(counted);
+    }
     for row in counted_key_rows(store, state, epoch_id, device_id)? {
         #[cfg(test)]
         KEYS_SEALED_READS.with(|reads| reads.set(reads.get() + 1));
@@ -8896,7 +9092,7 @@ pub(super) fn force_stale_for_test(store: &Store, room_id: RoomId) -> Result<(),
 /// content table, not the fallout queue, the index meta or this device's
 /// own snapshots and refusals.
 #[cfg(test)]
-pub(super) const REBUILT_TABLES: [RoomScopedIndexTable; 16] = [
+pub(super) const REBUILT_TABLES: [RoomScopedIndexTable; 17] = [
     Table::ChainPositions,
     Table::LaneAnchors,
     Table::Content,
@@ -8912,6 +9108,7 @@ pub(super) const REBUILT_TABLES: [RoomScopedIndexTable; 16] = [
     Table::KeyGrants,
     Table::SealRecipients,
     Table::KeyHistoryGrants,
+    Table::SealHolders,
     Table::Fingerprints,
 ];
 

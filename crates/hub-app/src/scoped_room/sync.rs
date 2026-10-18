@@ -2622,6 +2622,26 @@ async fn handle_inbound_frame(
             }
             Ok(LoopControl::Continue)
         }
+        // Review finding 2: see `super::key_wanted`.
+        RoomScopedFrameKind::KeyWanted {
+            topic,
+            epoch_id,
+            device_id,
+            device_generation,
+        } => {
+            if let Some(channel_id) = super::key_wanted::disown(
+                app,
+                room_id,
+                peer_account_id,
+                topic,
+                epoch_id,
+                device_id,
+                device_generation,
+            ) {
+                super::key_wanted::reseal(app, device, room_id, channel_id);
+            }
+            Ok(LoopControl::Continue)
+        }
         // R-FRIEND-1: see the module doc's "Member invite requests".
         RoomScopedFrameKind::MemberInviteRequest { nonce } => {
             serve_member_invite_request(app, room_id, peer_account_id, queue, nonce, device)?;

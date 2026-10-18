@@ -312,10 +312,10 @@ fn sealed_accounts(
     state: &GovernanceState,
     epoch_id: ChannelKeyEpochId,
 ) -> BTreeSet<AccountId> {
-    index::counted_key_grants(account.app.store(), state, epoch_id, None)
+    index::counted_key_holders(account.app.store(), state, epoch_id)
         .expect("read the sealed keys")
         .into_iter()
-        .map(|counted| counted.target_account_id)
+        .map(|(account_id, _, _)| account_id)
         .collect()
 }
 
@@ -549,6 +549,158 @@ fn a_kick_past_the_batch_bound_rotates_its_channels_in_batches_of_their_own() {
         assert!(!state.is_member(bob.account_id()));
         assert_eq!(sealed_accounts(&owner, &state, rotated.epoch_id), remaining);
         assert_eq!(refresh(&owner, &state, *channel_id), EpochRefresh::Fresh);
+    }
+}
+
+/// The devices `account` counts as holding `epoch_id` in `state`.
+fn holders(
+    account: &TestAccount,
+    state: &GovernanceState,
+    epoch_id: ChannelKeyEpochId,
+) -> Vec<(AccountId, hub_core::ids::DeviceId, u32)> {
+    let mut holders =
+        index::counted_key_holders(account.app.store(), state, epoch_id).expect("read the holders");
+    holders.sort_unstable();
+    holders
+}
+
+/// Review finding 2: a seal of another account's device counts toward who
+/// holds the key only from a `manage_channels` holder; a reader's -- junk or
+/// not -- leaves that device unsealed for a manager to seal. A device's own
+/// account still vouches for its own devices.
+#[test]
+fn a_seal_from_a_reader_does_not_count_for_another_account() {
+    let owner = TestAccount::create("rf2-junk-owner");
+    let bob = TestAccount::create("rf2-junk-bob");
+    let carol = TestAccount::create("rf2-junk-carol");
+    let (room_id, _general) = room_with_members(&owner, &[&bob, &carol], 1_000);
+    let state = space_state(&owner, room_id);
+    let bob_membership = state.membership(bob.account_id()).expect("bob is a member");
+    let bob_key = (
+        bob.account_id(),
+        bob.device().device_id(),
+        bob.device().generation(),
+    );
+    let epoch = ChannelKeyEpochId::from_bytes([7; 32]);
+    let mut delta = hub_store::RoomScopedIndexDelta::for_room(room_id);
+    for (seal, grantor) in [
+        (1_u8, carol.account_id()),
+        (2, owner.account_id()),
+        (3, bob.account_id()),
+    ] {
+        let row = index::SealHolders {
+            lane_scope: hub_core::ids::RoomScopeId::from_bytes([9; 32]),
+            grantor,
+            effective: true,
+            grants: vec![(bob_membership, bob_key.0, bob_key.1, bob_key.2)],
+        };
+        delta.put(
+            hub_store::RoomScopedIndexTable::SealHolders,
+            &hub_store::seal_holders_key(epoch, RoomOperationId::from_bytes([seal; 32])),
+            &row.encode(),
+        );
+        if seal == 1 {
+            owner
+                .app
+                .store()
+                .commit_room_scoped_index(&delta)
+                .expect("store the reader's seal");
+            assert!(
+                holders(&owner, &state, epoch).is_empty(),
+                "a reader's seal counts"
+            );
+            delta = hub_store::RoomScopedIndexDelta::for_room(room_id);
+        }
+    }
+    owner
+        .app
+        .store()
+        .commit_room_scoped_index(&delta)
+        .expect("store the manager's and bob's own seals");
+    assert_eq!(holders(&owner, &state, epoch), vec![bob_key, bob_key]);
+}
+
+/// Review finding 2: a device whose counted key does not open asks once per
+/// epoch; a `manage_channels` holder stops counting that device's seals of
+/// the epoch, once per (epoch, device), and its reseal counts again.
+#[tokio::test]
+async fn key_wanted_is_bounded_and_reaches_a_reseal() {
+    let owner = TestAccount::create("rf2-wanted-owner");
+    let bob = TestAccount::create("rf2-wanted-bob");
+    let (room_id, general) = room_with_members(&owner, &[&bob], 1_000);
+    let epoch = current_epoch(&owner, room_id, general);
+    let topic = index::channel_topic(room_id, general).expect("the channel's topic");
+    let bob_key = (
+        bob.account_id(),
+        bob.device().device_id(),
+        bob.device().generation(),
+    );
+    let state = space_state(&owner, room_id);
+    assert!(holders(&owner, &state, epoch.epoch_id).contains(&bob_key));
+    assert!(bob.app.scoped_room_runtime.note_key_wanted(epoch.epoch_id));
+    assert!(!bob.app.scoped_room_runtime.note_key_wanted(epoch.epoch_id));
+
+    let disown = || {
+        super::key_wanted::disown(
+            &owner.app,
+            room_id,
+            bob.account_id(),
+            topic,
+            epoch.epoch_id,
+            bob_key.1,
+            bob_key.2,
+        )
+    };
+    assert_eq!(disown(), Some(general));
+    assert!(!holders(&owner, &state, epoch.epoch_id).contains(&bob_key));
+    assert_eq!(disown(), None, "one request per epoch and device");
+    owner
+        .app
+        .scoped_rooms()
+        .refresh_channel_epoch_under_room_lock(owner.device(), room_id, general, 2_000)
+        .expect("reseal the epoch");
+    let state = space_state(&owner, room_id);
+    assert!(holders(&owner, &state, epoch.epoch_id).contains(&bob_key));
+    assert_eq!(disown(), None, "still one request per epoch and device");
+}
+
+/// Holder answers come from the governance and the seals alone: two devices
+/// that admit the same kick, its records and its rotation in opposite
+/// orders count the same holders.
+#[test]
+fn holders_are_the_same_whatever_order_the_seals_arrive_in() {
+    let owner = TestAccount::create("rf2-order-owner");
+    let bob = TestAccount::create("rf2-order-bob");
+    let carol = TestAccount::create("rf2-order-carol");
+    let dave = TestAccount::create("rf2-order-dave");
+    let (room_id, general) = room_with_members(&owner, &[&bob, &carol, &dave], 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob.account_id(), 2_000)
+        .expect("owner kicks bob");
+    let space = authoring::space_scope(room_id);
+    let channel = authoring::channel_scope(room_id, general);
+    let lane = writer_lane(&owner, room_id, general, &owner);
+    for scope in [space, channel, lane] {
+        import_scope(&owner, &carol, room_id, scope);
+    }
+    for scope in [lane, channel, space] {
+        let operations = authoring::fetch_scope_operations(owner.app.store(), scope)
+            .expect("read the owner's scope");
+        dave.app
+            .scoped_rooms()
+            .import_operations(room_id, operations, Vec::new())
+            .expect("import out of order");
+    }
+    let epoch = current_epoch(&owner, room_id, general);
+    let expected = holders(&owner, &space_state(&owner, room_id), epoch.epoch_id);
+    assert!(!expected.is_empty());
+    for account in [&carol, &dave] {
+        assert_eq!(
+            holders(account, &space_state(account, room_id), epoch.epoch_id),
+            expected
+        );
     }
 }
 
