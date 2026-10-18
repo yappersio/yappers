@@ -460,9 +460,6 @@ export const scopedSpacesMessages = {
   joinHistoryAll: "All",
   join: "Join",
   joining: "Joining…",
-  joinRequestPending: "Your request was sent. When it is approved, press Check approval to join.",
-  joinCheckApproval: "Check approval",
-  joinStillWaiting: "Still waiting for approval.",
   close: "Close",
 
   // Join policy, join link and requests (S7b2c, brief item 3, owner decision 23).

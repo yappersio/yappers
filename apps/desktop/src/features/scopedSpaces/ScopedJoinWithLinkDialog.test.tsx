@@ -44,10 +44,6 @@ function typed(code: string, name = ""): JoinDialogState {
 }
 
 /** The request went out (`times` responses said it waits), the link and name kept. */
-function waiting(state: JoinDialogState, times = 1): JoinDialogState {
-  return stateAfter(Array.from({ length: times }, () => ({ kind: "requested" as const })), state);
-}
-
 function render(state: JoinDialogState, locale: Locale = "en"): string {
   return renderToStaticMarkup(
     <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
@@ -70,14 +66,12 @@ beforeEach(() => {
 });
 
 describe("the join dialog's steps", () => {
-  it("starts each opening from the prefill, grouped, and forgets what a request left", () => {
+  it("starts each opening from the prefill, grouped, and forgets what was typed", () => {
     expect(stateAfter([{ kind: "open", prefill: "7k2p9qxmab" }])).toEqual({
       ...JOIN_DIALOG_START,
       link: CODE,
     });
-    const left = waiting(typed("7k2p9qxmab", "Ada"), 2);
-    expect(left).toMatchObject({ pending: true, stillWaiting: true });
-    expect(stateAfter([{ kind: "open", prefill: "" }], left)).toEqual(JOIN_DIALOG_START);
+    expect(stateAfter([{ kind: "open", prefill: "" }], typed("7k2p9qxmab", "Ada"))).toEqual(JOIN_DIALOG_START);
   });
 
   it("shows a typed code grouped, its dash included, and a long link as pasted", () => {
@@ -92,22 +86,6 @@ describe("the join dialog's steps", () => {
     expect(stateAfter([{ kind: "link", value: "7k2p9" }], failed).linkError).toBeNull();
   });
 
-  it("goes pending on the first request, and is still waiting once a check finds it so", () => {
-    const sent = waiting(typed("7k2p9qxmab"));
-    expect(sent).toMatchObject({ pending: true, stillWaiting: false, link: CODE });
-    const checked = waiting(sent);
-    expect(checked).toMatchObject({ pending: true, stillWaiting: true, link: CODE });
-    expect(waiting(checked)).toEqual(checked);
-  });
-
-  it("takes no typing while a request waits, for its fields are not on screen", () => {
-    const sent = waiting(typed("7k2p9qxmab", "Ada"));
-    const typing: JoinDialogAction[] = [
-      { kind: "link", value: "other" },
-      { kind: "name", value: "Bo" },
-    ];
-    expect(stateAfter(typing, sent)).toBe(sent);
-  });
 });
 
 describe("the join form", () => {
@@ -117,83 +95,6 @@ describe("the join form", () => {
     expect(html).not.toContain("Name for the owner");
     expect(html).toContain(CODE);
     expect(byRole(html, "button", "Join")).not.toBeNull();
-    expect(byRole(html, "button", "Check approval")).toBeNull();
-  });
-});
-
-describe("a pending request", () => {
-  it("offers Check approval that redeems the same link again", async () => {
-    redeem
-      .mockResolvedValueOnce({ outcome: "requestPending", spaceId: SPACE_ID })
-      .mockResolvedValueOnce({ outcome: "joined", spaceId: SPACE_ID });
-
-    // Join sends the request, and it waits for approval.
-    const form = typed("7k2p9qxmab", " Ada ");
-    await expect(attemptScopedJoin(form, enCatalog)).resolves.toEqual({ kind: "pending" });
-    const state = waiting(form);
-
-    // The dialog keeps the link, and its primary button now checks approval.
-    expect(state.link).toBe(CODE);
-    const html = render(state);
-    expect(html).toContain(TEXT.joinRequestPending);
-    expect(TEXT.joinRequestPending).toBe(
-      "Your request was sent. When it is approved, press Check approval to join.",
-    );
-    const check = byRole(html, "button", "Check approval");
-    expect(check).not.toBeNull();
-    expect(check?.attrs["aria-disabled"]).not.toBe("true");
-    expect(byRole(html, "button", "Join")).toBeNull();
-    expect(html).not.toContain("Invite code or link");
-    expect(html).not.toContain("Still waiting for approval.");
-
-    // Check approval redeems the very same link and name again, and this time it joins.
-    await expect(attemptScopedJoin(state, enCatalog)).resolves.toEqual({
-      kind: "joined",
-      spaceId: SPACE_ID,
-    });
-    expect(redeem).toHaveBeenCalledTimes(2);
-    expect(redeem).toHaveBeenNthCalledWith(1, scopedSpaceQueryStore, CODE, "Ada", null);
-    expect(redeem).toHaveBeenNthCalledWith(2, scopedSpaceQueryStore, CODE, "Ada", null);
-  });
-
-  it("stays pending and says it is still waiting when a check finds no approval yet", async () => {
-    redeem.mockResolvedValue({ outcome: "requestPending", spaceId: SPACE_ID });
-    const sent = waiting(typed("7k2p9qxmab"));
-    await expect(attemptScopedJoin(sent, enCatalog)).resolves.toEqual({ kind: "pending" });
-    const html = render(waiting(sent));
-    expect(html).toContain("Still waiting for approval.");
-    expect(byRole(html, "button", "Check approval")).not.toBeNull();
-  });
-
-  it("redeems a long join link as pasted, every time", async () => {
-    const link = "yapjoin1:AbC-d_e";
-    redeem.mockResolvedValue({ outcome: "requestPending", spaceId: SPACE_ID });
-    const sent = waiting(typed(link));
-    await attemptScopedJoin(sent, enCatalog);
-    await attemptScopedJoin(waiting(sent), enCatalog);
-    expect(redeem).toHaveBeenCalledTimes(2);
-    expect(redeem).toHaveBeenNthCalledWith(1, scopedSpaceQueryStore, link, null, null);
-    expect(redeem).toHaveBeenNthCalledWith(2, scopedSpaceQueryStore, link, null, null);
-  });
-
-  it("shows a failed check in the dialog and stays pending: no field is there for it", async () => {
-    redeem.mockResolvedValue({ outcome: "error", errorCode: "code_expired" });
-    const sent = waiting(typed("7k2p9qxmab"));
-    await expect(attemptScopedJoin(sent, enCatalog)).resolves.toEqual({
-      kind: "failed",
-      message: TEXT.errorMessage("code_expired"),
-    });
-    // The failure is the dialog's line, not state: the request still waits, its link kept.
-    expect(sent).toMatchObject({ pending: true, link: CODE, linkError: null });
-  });
-
-  it("offers Onayı kontrol et in Turkish, and its note names the button", () => {
-    const html = render(waiting(typed("7k2p9qxmab")), "tr");
-    expect(byRole(html, "button", "Onayı kontrol et")).not.toBeNull();
-    expect(textContent(parseMarkup(html))).toContain(trCatalog.scopedSpaces.joinRequestPending);
-    expect(trCatalog.scopedSpaces.joinRequestPending).toContain("Onayı kontrol et");
-    expect(html).not.toContain("Check approval");
-    expect(render(waiting(typed("7k2p9qxmab"), 2), "tr")).toContain("Hâlâ onay bekleniyor.");
   });
 });
 

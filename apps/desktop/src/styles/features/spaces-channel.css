@@ -943,16 +943,6 @@
   gap: var(--hub-space-4);
 }
 
-.hub-scope-space-join.hub-part-pending {
-  margin: 0;
-  color: var(--hub-text-body);
-}
-
-.hub-scope-space-join.hub-part-waiting {
-  margin: 0;
-  color: var(--hub-text-secondary);
-}
-
 .hub-scope-space-join.hub-part-preview {
   display: flex;
   align-items: flex-start;

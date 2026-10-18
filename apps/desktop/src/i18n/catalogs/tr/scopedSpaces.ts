@@ -436,9 +436,6 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   joinHistoryAll: "Tümü",
   join: "Katıl",
   joining: "Katılınıyor…",
-  joinRequestPending: "İsteğin gönderildi. Onaylandığında katılmak için Onayı kontrol et'e bas.",
-  joinCheckApproval: "Onayı kontrol et",
-  joinStillWaiting: "Hâlâ onay bekleniyor.",
   close: "Kapat",
 
   // Join policy, join link and requests (S7b2c, brief item 3, owner decision 23).

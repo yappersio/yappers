@@ -78,10 +78,6 @@ export interface JoinDialogState {
   history: ScopedJoinHistoryChoice;
   /** The code field's own error line. */
   linkError: string | null;
-  /** The request went out and waits for approval: the dialog offers Check approval. */
-  pending: boolean;
-  /** A check found the request still waiting. */
-  stillWaiting: boolean;
 }
 
 export const JOIN_DIALOG_START: JoinDialogState = {
@@ -90,8 +86,6 @@ export const JOIN_DIALOG_START: JoinDialogState = {
   note: "",
   history: "last_30_days",
   linkError: null,
-  pending: false,
-  stillWaiting: false,
 };
 
 export type JoinDialogAction =
@@ -100,15 +94,12 @@ export type JoinDialogAction =
   | { kind: "name"; value: string }
   | { kind: "note"; value: string }
   | { kind: "history"; value: ScopedJoinHistoryChoice }
-  | { kind: "linkError"; message: string }
-  | { kind: "requested" };
+  | { kind: "linkError"; message: string };
 
 /**
  * The dialog's steps (pure): each opening starts from the prefill; typing
- * shows a code grouped and clears its error; a request that went out turns
- * the dialog pending with its link and name kept, so Check approval redeems
- * the same link again, and one that is still waiting when it asks again says
- * so.
+ * shows a code grouped and clears its error. A request that went out closes
+ * the dialog: it waits in the Spaces list (#35).
  */
 export function joinDialogReducer(
   state: JoinDialogState,
@@ -118,20 +109,15 @@ export function joinDialogReducer(
     case "open":
       return { ...JOIN_DIALOG_START, link: formatShortCodeInput(action.prefill) };
     case "link":
-      // The fields are not on screen while a request waits.
-      return state.pending
-        ? state
-        : { ...state, link: formatShortCodeInput(action.value), linkError: null };
+      return { ...state, link: formatShortCodeInput(action.value), linkError: null };
     case "name":
-      return state.pending ? state : { ...state, displayName: action.value };
+      return { ...state, displayName: action.value };
     case "note":
-      return state.pending ? state : { ...state, note: action.value };
+      return { ...state, note: action.value };
     case "history":
-      return state.pending ? state : { ...state, history: action.value };
+      return { ...state, history: action.value };
     case "linkError":
       return { ...state, linkError: action.message };
-    case "requested":
-      return { ...state, linkError: null, pending: true, stillWaiting: state.pending };
   }
 }
 
@@ -145,12 +131,9 @@ export type JoinAttempt =
   | { kind: "failed"; message: string; errorCode?: "scoped_space_full" | "scoped_rejected" };
 
 /**
- * Redeems what the dialog holds (Join, and every Check approval after a
- * request went out, with the same link, name and note). An empty field and a
- * code's own failures (malformed, not found, expired, the registry
- * unreachable, a friend code) belong to the code field while it is on screen;
- * with a request pending there is no field, so every failure goes to the
- * dialog.
+ * Redeems what the dialog holds. An empty field and a code's own failures
+ * (malformed, not found, expired, the registry unreachable, a friend code)
+ * belong to the code field; every other failure goes to the dialog.
  */
 export async function attemptScopedJoin(
   state: JoinDialogState,
@@ -182,7 +165,7 @@ export async function attemptScopedJoin(
         result.errorCode === "code_wrong_kind"
           ? messages.shortCodes.wrongKindInSpaceField
           : text.errorMessage(result.errorCode);
-      return !state.pending && isInlineCodeError(result.errorCode)
+      return isInlineCodeError(result.errorCode)
         ? { kind: "fieldError", message }
         : { kind: "failed", message };
     }
@@ -197,11 +180,7 @@ export async function attemptScopedJoin(
  * approval, an optional note to the owner with its counter. A code shows
  * uppercased and grouped as it is typed (`formatShortCodeInput`). A joined
  * Space opens with its portal's route. A request that waits for approval
- * turns the dialog into its pending state ("Your request was sent...") with
- * the link kept: its primary button becomes Check approval, which redeems
- * the same link again (the request is approved on the owner's side, and the
- * next redemption joins), and opens the Space once it joins; while the
- * request still waits, the dialog says so, and Close leaves it. An empty
+ * closes the dialog with a toast: it waits in the Spaces list (#35). An empty
  * field and a code's own failures sit in the field's own line, every other
  * error in the feedback slot. While the network starts, the preview of a code
  * waiting for it is the look's `NetworkLoader` (C27), read again once it runs.
@@ -276,18 +255,17 @@ function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
   // Every joinable Space offers the history window; it is stored right before the join.
   const showHistory = preview.phase === "ready" && answer?.status === "open" &&
     answer.spaceId !== null && answer.details?.admission !== "invite_only";
-  const canSubmit = !full && (state.pending || (preview.phase === "ready" && answer !== null &&
+  const canSubmit = !full && preview.phase === "ready" && answer !== null &&
     (answer.status === "alreadyMember" ||
       (answer.status === "open" && answer.details?.admission !== "invite_only" &&
-        (!asksApproval || joinNoteFits(state.note))))));
+        (!asksApproval || joinNoteFits(state.note))));
 
   return (
     <ScopedJoinDialogView
       scanTargetKey={`${accountId}:${session.epoch}`}
       open
       state={state}
-      dirty={!state.pending &&
-        (state.link !== start || state.displayName !== ownName || state.note !== "")}
+      dirty={state.link !== start || state.displayName !== ownName || state.note !== ""}
       showNote={asksApproval}
       showHistory={showHistory}
       full={full}
@@ -297,7 +275,7 @@ function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
       network={network}
       onRetry={() => void query.refresh()}
       submitDisabled={!canSubmit}
-      submitLabel={!state.pending && answer?.status === "alreadyMember" ? messages.messageBody.invite.open : undefined}
+      submitLabel={answer?.status === "alreadyMember" ? messages.messageBody.invite.open : undefined}
       onLinkChange={(value) => {
         setRefusedFull(false);
         query.setInput(formatShortCodeInput(value));
@@ -311,12 +289,12 @@ function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
         const current = query.capture();
         if (!current() || !canSubmit) return;
         if (scopedJoinPreviewIsFull(query.getSnapshot())) return { ok: false, message: text.spaceFull };
-        if (!state.pending && answer?.status === "alreadyMember" && answer.spaceId !== null) {
+        if (answer?.status === "alreadyMember" && answer.spaceId !== null) {
           close();
           void navigate(buildSpaceRoute(answer.spaceId), { state: productLocationState(accountId) });
           return { ok: true };
         }
-        if (!state.pending && showHistory && answer?.spaceId != null) {
+        if (showHistory && answer?.spaceId != null) {
           try {
             await scopedChooseJoinHistory(answer.spaceId, state.history);
           } catch (error) {
@@ -367,9 +345,7 @@ function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
 /**
  * The join dialog as `state` shows it, presentational (the dialog holds the
  * state): the code or link field, the optional display name and, with
- * `showNote`, the optional note to the owner, or, with a request pending,
- * its status line (and the still-waiting line after a check that found it
- * so) under Check approval and Close.
+ * `showNote`, the optional note to the owner, and the history window.
  */
 export function ScopedJoinDialogView({
   scanTargetKey = "",
@@ -428,33 +404,14 @@ export function ScopedJoinDialogView({
       onClose={onClose}
       title={text.joinWithLinkTitle}
       size="md"
-      initialFocus={state.pending ? "close" : linkRef}
+      initialFocus={linkRef}
       dirty={dirty}
-      submitLabel={submitLabel ?? (state.pending ? text.joinCheckApproval : text.join)}
+      submitLabel={submitLabel ?? text.join}
       submitDisabled={submitDisabled}
-      cancelLabel={state.pending ? text.close : undefined}
       feedback={null}
       onSubmit={onSubmit}
       portal={portal}
     >
-      {state.pending ? (
-        <div data-scope="space-join" data-part="fields"
-          className="hub-has-scope hub-scope-space-join hub-has-part hub-part-fields"
-        >
-          <p data-scope="space-join" data-part="pending" data-type="body"
-            className="hub-has-scope hub-scope-space-join hub-has-part hub-part-pending"
-          >
-            {full ? (fullNoticeInFeedback ? null : text.spaceFull) : text.joinRequestPending}
-          </p>
-          {state.stillWaiting && !full && (
-            <p data-scope="space-join" data-part="waiting" data-type="caption"
-              className="hub-has-scope hub-scope-space-join hub-has-part hub-part-waiting"
-            >
-              {text.joinStillWaiting}
-            </p>
-          )}
-        </div>
-      ) : (
         <div data-scope="space-join" data-part="fields"
           className="hub-has-scope hub-scope-space-join hub-has-part hub-part-fields"
         >
@@ -478,8 +435,8 @@ export function ScopedJoinDialogView({
               }}
             />
           </HubField>
-          <MobileQrScanButton kind="space" targetKey={scanTargetKey} disabled={!open || state.pending} onValue={onLinkChange} />
-          <IOSQrScanButton kind="space" targetKey={scanTargetKey} disabled={!open || state.pending} onValue={onLinkChange} />
+          <MobileQrScanButton kind="space" targetKey={scanTargetKey} disabled={!open} onValue={onLinkChange} />
+          <IOSQrScanButton kind="space" targetKey={scanTargetKey} disabled={!open} onValue={onLinkChange} />
           {preview !== undefined &&
             (network === "connecting" && (preview.phase === "loading" || preview.phase === "failed") ? (
               <NetworkLoader
@@ -533,7 +490,6 @@ export function ScopedJoinDialogView({
             </HubField>
           )}
         </div>
-      )}
     </HubFormDialog>
   );
 }
