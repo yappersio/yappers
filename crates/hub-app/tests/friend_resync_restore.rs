@@ -338,11 +338,13 @@ async fn a_request_to_an_existing_friend_resyncs_both_sides_online_offline_and_a
         d2.audit();
         friend.audit();
         d1.start(&mailbox).await;
+        // The contact projection follows the converged records asynchronously (slower under load).
         until(
             "siblings converged",
             || {
                 d1.document_records(friend_account) >= old_history + 2
                     && d2.document_records(friend_account) == d1.document_records(friend_account)
+                    && d1.contact(friend_account) == Some(ContactState::ACCEPTED)
             },
             || {
                 format!(
