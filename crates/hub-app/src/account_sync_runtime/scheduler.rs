@@ -128,25 +128,15 @@ fn idle_resync_delay(interval: Duration) -> Duration {
 }
 
 /// The wait before retrying a route after its `attempts`th consecutive failed pass, spread
-/// per route by up to a quarter, so siblings that failed together do not retry in step.
-fn failure_retry_delay(key: RouteKey, attempts: u8) -> Duration {
+/// by up to a quarter (OsEntropy), so siblings that failed together do not retry in step.
+fn failure_retry_delay(attempts: u8) -> Duration {
     let delay = crate::backoff::capped_doubling(
         u32::from(attempts),
         FAILURE_RETRY_BASE,
         8,
         FAILURE_RETRY_CAP,
     );
-    let sample = u32::from_le_bytes(
-        key.1.as_bytes()[..4]
-            .try_into()
-            .expect("device id is 32 bytes"),
-    );
-    let spread_ms = u64::try_from(delay.as_millis() / 4).unwrap_or(u64::MAX);
-    let jitter_ms =
-        u64::from(sample.wrapping_add(u32::from(attempts))) % spread_ms.saturating_add(1);
-    delay
-        .saturating_add(Duration::from_millis(jitter_ms))
-        .min(FAILURE_RETRY_CAP)
+    crate::backoff::spread_up(delay, 4, FAILURE_RETRY_CAP)
 }
 
 /// A wake of a route: the earliest start of its pass, and what woke it.
@@ -299,10 +289,7 @@ impl PendingRoutes {
             .map_or(1, |(attempts, _)| attempts.saturating_add(1));
         self.failures.insert(
             key,
-            (
-                attempts,
-                Instant::now() + failure_retry_delay(key, attempts),
-            ),
+            (attempts, Instant::now() + failure_retry_delay(attempts)),
         );
     }
 

@@ -431,16 +431,7 @@ pub(super) fn retry_delay_ms(attempts: u8) -> u64 {
         8,
         Duration::from_secs(300),
     );
-    let nominal_ms = u64::try_from(nominal.as_millis()).unwrap_or(u64::MAX);
-    let spread = nominal_ms / 5;
-    // OsEntropy, so devices that failed together do not retry in step.
-    let mut bytes = [0_u8; 8];
-    let jitter = if hub_crypto::EntropySource::fill(&mut OsEntropy, &mut bytes).is_ok() {
-        u64::from_le_bytes(bytes) % (spread + 1)
-    } else {
-        spread / 2
-    };
-    nominal_ms.saturating_sub(spread).saturating_add(jitter)
+    u64::try_from(crate::backoff::spread_down(nominal, 5).as_millis()).unwrap_or(u64::MAX)
 }
 
 /// When a route that expires at `expires_at_ms` is signed again: the horizon before it,

@@ -16,8 +16,7 @@ use crate::{
     AccountNetworkRuntimeError, AccountProtocolServerError, AccountShortCodeError,
     AccountSyncRuntimeSnapshot, DefaultMailboxRoute, HubApp, ImportHubCardError,
     IncomingAudioSessions, LocalDeviceRouteEnvelopeError, LocalHubCardError,
-    RoutePublicationRuntimeError, ShortCodeUseError,
-    account_network_runtime::{jittered_retry_delay, optional_retry_delay},
+    RoutePublicationRuntimeError, ShortCodeUseError, account_network_runtime::optional_retry_delay,
     spawn_short_code_republisher,
 };
 
@@ -754,7 +753,7 @@ impl AccountNetworkSupervisor {
         // The one deliberate exception to "retries end": a stopped network is retried with a
         // backoff growing to 5 minutes and no cap, so the device comes back online by itself.
         let due = Instant::now()
-            + jittered_retry_delay(self.refresh_failures, START_RETRY_FIRST, RECOVER_RETRY_CAP);
+            + crate::backoff::jittered(START_RETRY_FIRST, RECOVER_RETRY_CAP, self.refresh_failures);
         tracing::warn!(
             reason = error.failure_class().as_code(),
             failures = self.refresh_failures,
@@ -788,7 +787,7 @@ impl AccountNetworkSupervisor {
     /// that failed together do not retry in step.
     #[must_use]
     pub fn start_retry_delay(failures: u32) -> std::time::Duration {
-        jittered_retry_delay(failures, START_RETRY_FIRST, START_RETRY_CAP)
+        crate::backoff::jittered(START_RETRY_FIRST, START_RETRY_CAP, failures)
     }
 
     /// Restarts the runtime for a manifest change only a restart carries:

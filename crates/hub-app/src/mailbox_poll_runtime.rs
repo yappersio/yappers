@@ -816,10 +816,10 @@ async fn run_runtime<P: MailboxPoller>(
                         Some(true) => {
                             poll_failures = poll_failures.saturating_add(1);
                             next_poll = tokio::time::Instant::now()
-                                + crate::account_network_runtime::jittered_retry_delay(
-                                    poll_failures,
+                                + crate::backoff::jittered(
                                     interval,
                                     POLL_FAILURE_CAP.max(interval),
+                                    poll_failures,
                                 );
                         }
                         Some(false) if poll_failures > 0 => {

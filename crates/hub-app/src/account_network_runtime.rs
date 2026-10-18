@@ -13,7 +13,7 @@ use hub_core::{
     manifest::ActiveDeviceEntry,
     wire::ContactState,
 };
-use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
+use hub_crypto::DeviceKeyBundle;
 use hub_net::{
     EndpointMode, FilesystemBlobStore, IrohEndpoint, IrohEndpointAddr, IrohScopedDialer,
     KnownPeerGroup, RelayChoice, RelayFallbackTask, RelayFallbackTimings, RelayRouteStatus,
@@ -28,7 +28,6 @@ use crate::account_attachment_fetcher::AccountAttachmentFetcher;
 use crate::account_recovery_discovery::AccountRecoveryDiscoveryRuntime;
 use crate::account_restore::service::AccountRestoreServiceRuntime;
 use crate::account_scoped_sessions::AccountScopedSessions;
-use crate::backoff::capped_doubling;
 use crate::inbox_processing_runtime::InboxProcessingRuntime;
 use crate::profile_publication::ProfilePublicationRuntime;
 use crate::route_publication_runtime::RoutePublicationRuntime;
@@ -276,21 +275,7 @@ impl Degradations {
 /// half of it to all of it, so devices that failed together do not retry in
 /// step.
 pub(crate) fn optional_retry_delay(failures: u32) -> Duration {
-    jittered_retry_delay(failures, OPTIONAL_RETRY_BASE, OPTIONAL_RETRY_CAP)
-}
-
-/// The wait before the `failures`th retry: doubling from `first` up to
-/// `cap`, then somewhere from half of it to all of it.
-pub(crate) fn jittered_retry_delay(failures: u32, first: Duration, cap: Duration) -> Duration {
-    let base = capped_doubling(failures, first, 16, cap);
-    let half_ms = u64::try_from(base.as_millis() / 2).unwrap_or(u64::MAX);
-    let mut bytes = [0_u8; 8];
-    let jitter_ms = if OsEntropy.fill(&mut bytes).is_ok() {
-        u64::from_le_bytes(bytes) % half_ms.saturating_add(1)
-    } else {
-        half_ms
-    };
-    Duration::from_millis(half_ms.saturating_add(jitter_ms))
+    crate::backoff::jittered(OPTIONAL_RETRY_BASE, OPTIONAL_RETRY_CAP, failures)
 }
 
 pub struct AccountNetworkRuntime {

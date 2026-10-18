@@ -324,11 +324,8 @@ fn observe_peer_flush(
         let failures = peer_backoff
             .get(&key)
             .map_or(1, |backoff| backoff.failures.saturating_add(1));
-        let delay = crate::account_network_runtime::jittered_retry_delay(
-            failures,
-            PEER_DIRECT_RETRY_FIRST,
-            PEER_DIRECT_RETRY_CAP,
-        );
+        let delay =
+            crate::backoff::jittered(PEER_DIRECT_RETRY_FIRST, PEER_DIRECT_RETRY_CAP, failures);
         peer_backoff.insert(
             key,
             PeerDirectBackoff {

@@ -37,10 +37,10 @@ impl AccountBackoffs {
             .0
             .get(&account)
             .map_or(1, |(attempts, _)| attempts.saturating_add(1));
-        let delay = crate::account_network_runtime::jittered_retry_delay(
-            u32::from(attempts),
+        let delay = crate::backoff::jittered(
             base.max(Duration::from_secs(1)),
             REFRESH_RETRY_CAP,
+            u32::from(attempts),
         );
         self.0
             .insert(account, (attempts, tokio::time::Instant::now() + delay));
