@@ -2320,18 +2320,7 @@ fn build_routes_selected(
                 Err(error) if is_unresolved_contact_route(&error) => {
                     tracing::warn!(peer = ?peer_account, ?error, "account network: a contact has no delivery route");
                     unresolved_delivery_peers = unresolved_delivery_peers.saturating_add(1);
-                    let accepted =
-                        checkpoint
-                            .snapshot
-                            .id_body
-                            .contacts
-                            .as_slice()
-                            .iter()
-                            .any(|contact| {
-                                contact.peer_account == peer_account
-                                    && contact.state == ContactState::ACCEPTED
-                            });
-                    if accepted {
+                    if accepted_peers.contains(&peer_account) {
                         let candidates =
                             match crate::delivery_retry::recipient_devices::refresh_candidates(
                                 app,

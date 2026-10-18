@@ -659,7 +659,6 @@ async fn run_runtime(
     }
 }
 
-/// The first four bytes of a device id, for diagnostics.
 /// Whether the sibling of `key` is inactive (`own_devices`).
 fn sibling_inactive(app: &Weak<HubApp>, key: RouteKey) -> bool {
     let Some(app) = app.upgrade() else {
@@ -676,6 +675,7 @@ fn unpark_seen(app: &Weak<HubApp>, pending: &mut PendingRoutes) {
     }
 }
 
+/// The first four bytes of a device id, for diagnostics.
 fn short_device(device: hub_core::ids::DeviceId) -> String {
     device.as_bytes()[..4]
         .iter()

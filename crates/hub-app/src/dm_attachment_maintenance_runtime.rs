@@ -77,17 +77,25 @@ async fn run(
     let mut signals_open = true;
     loop {
         tokio::select! {
-            shutdown=commands.recv()=>{if let Some(reply)=shutdown{let _=reply.send(());}break;},
-            _=ticker.tick()=>{
-                if let Err(error)=reconcile(Arc::clone(&app),Arc::clone(&device),false).await {
-                    tracing::warn!(?error,"DM attachment pin maintenance deferred");
+            shutdown = commands.recv() => {
+                if let Some(reply) = shutdown {
+                    let _ = reply.send(());
+                }
+                break;
+            },
+            _ = ticker.tick() => {
+                if let Err(error) = reconcile(Arc::clone(&app), Arc::clone(&device), false).await {
+                    tracing::warn!(?error, "DM attachment pin maintenance deferred");
                 }
             },
-            changed=signals.changed(),if signals_open=>{
-                if changed.is_err(){signals_open=false;continue;}
+            changed = signals.changed(), if signals_open => {
+                if changed.is_err() {
+                    signals_open = false;
+                    continue;
+                }
                 signals.borrow_and_update();
-                if let Err(error)=reconcile(Arc::clone(&app),Arc::clone(&device),false).await {
-                    tracing::warn!(?error,"DM attachment pin maintenance deferred");
+                if let Err(error) = reconcile(Arc::clone(&app), Arc::clone(&device), false).await {
+                    tracing::warn!(?error, "DM attachment pin maintenance deferred");
                 }
             }
         }
