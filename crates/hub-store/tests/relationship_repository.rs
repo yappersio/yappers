@@ -2588,15 +2588,18 @@ fn each_cross_index_and_usage_loss_opens_with_relationships_degraded() {
             .unwrap();
         write.commit().unwrap();
         drop(database);
+        // Test round #43: the lane caches derive from the signed event rows and are rebuilt.
+        let expected = if table_name.starts_with("relationship_lane_") {
+            hub_store::StoreTableState::Repaired
+        } else {
+            hub_store::StoreTableState::Degraded
+        };
         assert!(
             Store::open(Some(temp.path()))
                 .unwrap()
                 .run_deferred_audits()
                 .iter()
-                .any(|finding| {
-                    finding.table == "relationships"
-                        && finding.state == hub_store::StoreTableState::Degraded
-                }),
+                .any(|finding| finding.table == "relationships" && finding.state == expected),
             "unreported loss of {table_name}"
         );
     }

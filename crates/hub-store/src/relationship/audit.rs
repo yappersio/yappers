@@ -39,9 +39,17 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
     audit_inner(database).map_err(audit_error)
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl crate::Store {
+    /// The relationship audit now; the deferred startup checks run once per open.
+    pub fn audit_relationships_for_tests(&self) -> Result<(), StoreError> {
+        audit(&self.database())
+    }
+}
+
 // Preserve named checks in the health finding that the app logs. Every fallback is static:
 // nested document errors may contain untrusted record keys, so never format their values.
-fn audit_error(error: RelationshipStoreError) -> StoreError {
+pub(super) fn audit_error(error: RelationshipStoreError) -> StoreError {
     StoreError::Corrupt(match error {
         RelationshipStoreError::Store(error) => return error,
         RelationshipStoreError::Corrupt(reason) => reason,
@@ -124,6 +132,7 @@ fn audit_error(error: RelationshipStoreError) -> StoreError {
         RelationshipStoreError::InvalidDocumentPublication => {
             "relationship document publication is invalid"
         }
+        RelationshipStoreError::SyncedDocumentRejected(check) => check,
         RelationshipStoreError::PublicationCasConflict => {
             "relationship publication candidate changed"
         }
@@ -620,11 +629,23 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
         .keys()
         .copied()
         .collect::<BTreeSet<_>>();
+    // R-SYNC-6: account sync reserves a sibling catalog's relationships before their
+    // documents arrive, and a failed or interrupted document sync leaves the reservation
+    // unmaterialized. Such a row names no signed evidence yet; its descriptor, quotas and
+    // gates are still checked, and a materialized one still needs its document.
+    let pending_documents = reservations
+        .iter()
+        .filter(|(_, reservation)| !reservation.is_materialized())
+        .map(|(key, _)| *key)
+        .collect::<BTreeSet<_>>();
     let expected_reservations = event_documents
         .union(&publication_documents)
         .copied()
         .collect::<BTreeSet<_>>()
         .union(&catalog_documents)
+        .copied()
+        .collect::<BTreeSet<_>>()
+        .union(&pending_documents)
         .copied()
         .collect::<BTreeSet<_>>();
     if reservation_keys != expected_reservations {
@@ -793,6 +814,61 @@ fn add_expected_reservation_usage(
 #[cfg(test)]
 mod tests {
     use crate::{Store, StoreError, schema};
+    use redb::ReadableTable;
+
+    #[test]
+    fn pending_capacity_does_not_allow_a_missing_materialized_document() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let account = hub_core::ids::AccountId::from_bytes([41; 32]);
+        let descriptor = hub_core::document::RelationshipDocumentIdBody {
+            version: hub_core::wire::WireVersion::new(),
+            owner_account: account,
+            peer_account: hub_core::ids::AccountId::from_bytes([42; 32]),
+            generation: 1,
+        };
+        let document = hub_core::document::derive_relationship_document_id(&descriptor).unwrap();
+        store
+            .relationships()
+            .reserve_sibling_catalog(
+                account,
+                &[hub_core::device_catalog::CatalogEntry {
+                    version: hub_core::wire::WireVersion::new(),
+                    document_id: document,
+                    descriptor: hub_core::document::SyncDocumentDescriptor::relationship(
+                        descriptor,
+                    ),
+                    heads: hub_core::device_sync::SyncHeads::new(Vec::new()).unwrap(),
+                }],
+            )
+            .unwrap();
+        let database = store.database();
+        super::audit(&database).unwrap();
+        let write = database.begin_write().unwrap();
+        {
+            let mut table = write
+                .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
+                .unwrap();
+            let key = super::keys::reservation_key(account, document);
+            let mut reservation =
+                super::reservation::decode(table.get(key.as_slice()).unwrap().unwrap().value())
+                    .unwrap();
+            reservation.materialize().unwrap();
+            table
+                .insert(
+                    key.as_slice(),
+                    super::reservation::encode(&reservation).unwrap().as_slice(),
+                )
+                .unwrap();
+        }
+        write.commit().unwrap();
+        assert!(matches!(
+            super::audit(&database),
+            Err(StoreError::Corrupt(
+                "relationship reservation materialization mismatches document"
+            ))
+        ));
+    }
 
     #[test]
     fn audit_diagnostic_never_formats_untrusted_document_keys() {

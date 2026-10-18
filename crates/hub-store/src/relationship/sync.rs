@@ -148,7 +148,9 @@ impl RelationshipRepository<'_> {
         admission: Option<&super::PreparedRelationshipGrowthAdmission>,
     ) -> Result<SyncedRelationshipCommit, RelationshipStoreError> {
         if candidate.descriptor() != &descriptor.id_body || reductions.is_empty() {
-            return Err(RelationshipStoreError::InvalidDocumentPublication);
+            return Err(RelationshipStoreError::SyncedDocumentRejected(
+                "descriptor or reductions missing",
+            ));
         }
         let records = candidate.records()?;
         validate_reduction_coverage(&descriptor.id_body, &records, reductions)?;
@@ -198,7 +200,9 @@ impl RelationshipRepository<'_> {
             let mut previous =
                 RelationshipDocument::load(descriptor.id_body.clone(), &snapshot.bytes)?;
             if !records_are_subset(&previous.records()?, &records)? {
-                return Err(RelationshipStoreError::InvalidDocumentPublication);
+                return Err(RelationshipStoreError::SyncedDocumentRejected(
+                    "records drop baseline records",
+                ));
             }
             previous.metrics().change_count
         } else {
@@ -208,7 +212,9 @@ impl RelationshipRepository<'_> {
             snapshot.heads != candidate_snapshot.heads || snapshot.bytes != candidate_snapshot.bytes
         });
         if !document_changed {
-            let document = baseline.ok_or(RelationshipStoreError::InvalidDocumentPublication)?;
+            let document = baseline.ok_or(RelationshipStoreError::SyncedDocumentRejected(
+                "unchanged document has no baseline",
+            ))?;
             let expected_reservation =
                 expected_reservation.ok_or(RelationshipStoreError::MissingPeerReservation)?;
             let reservation_key =
@@ -262,7 +268,9 @@ impl RelationshipRepository<'_> {
             if validated_account_usage != account_usage
                 || validated_directory_usage != directory_usage
             {
-                return Err(RelationshipStoreError::InvalidDocumentPublication);
+                return Err(RelationshipStoreError::SyncedDocumentRejected(
+                    "unchanged document usage changed",
+                ));
             }
             persist_prepared_peer_states_in_transaction(
                 &write,
@@ -377,24 +385,30 @@ fn validate_reduction_coverage(
                 selector.peer_account,
             )
         {
-            return Err(RelationshipStoreError::InvalidDocumentPublication);
+            return Err(RelationshipStoreError::SyncedDocumentRejected(
+                "reduction selector order, overflow or pair",
+            ));
         }
         previous_selector = Some(selector);
         for event in reduction.verified_events() {
             expected_records.push(
-                RelationshipDocumentRecord::relationship_event(event)
-                    .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?,
+                RelationshipDocumentRecord::relationship_event(event).map_err(|_| {
+                    RelationshipStoreError::SyncedDocumentRejected("reduction event record")
+                })?,
             );
         }
         for opening in reduction.verified_freeze_openings() {
             expected_records.push(
-                RelationshipDocumentRecord::freeze_opening(descriptor, opening)
-                    .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?,
+                RelationshipDocumentRecord::freeze_opening(descriptor, opening).map_err(|_| {
+                    RelationshipStoreError::SyncedDocumentRejected("reduction freeze record")
+                })?,
             );
         }
     }
     if actual != index_records(&expected_records)? {
-        return Err(RelationshipStoreError::InvalidDocumentPublication);
+        return Err(RelationshipStoreError::SyncedDocumentRejected(
+            "records not covered by verified reductions",
+        ));
     }
     Ok(())
 }
@@ -413,19 +427,30 @@ fn index_records(
         if record.record_kind == RelationshipDocumentRecordKind::RELATIONSHIP_EVENT {
             let id = record
                 .event_id
-                .ok_or(RelationshipStoreError::InvalidDocumentPublication)?;
+                .ok_or(RelationshipStoreError::SyncedDocumentRejected(
+                    "event record without id",
+                ))?;
             if events.insert(id, record.clone()).is_some() {
-                return Err(RelationshipStoreError::InvalidDocumentPublication);
+                return Err(RelationshipStoreError::SyncedDocumentRejected(
+                    "duplicate event record",
+                ));
             }
         } else if record.record_kind == RelationshipDocumentRecordKind::FREEZE_OPENING {
-            let id = record
-                .freeze_evidence_id
-                .ok_or(RelationshipStoreError::InvalidDocumentPublication)?;
+            let id =
+                record
+                    .freeze_evidence_id
+                    .ok_or(RelationshipStoreError::SyncedDocumentRejected(
+                        "freeze record without id",
+                    ))?;
             if freezes.insert(id, record.clone()).is_some() {
-                return Err(RelationshipStoreError::InvalidDocumentPublication);
+                return Err(RelationshipStoreError::SyncedDocumentRejected(
+                    "duplicate freeze record",
+                ));
             }
         } else {
-            return Err(RelationshipStoreError::InvalidDocumentPublication);
+            return Err(RelationshipStoreError::SyncedDocumentRejected(
+                "unknown record kind",
+            ));
         }
     }
     Ok((events, freezes))
@@ -464,9 +489,9 @@ pub(crate) fn apply_document_usage(
     next_bytes: usize,
     materialized: bool,
 ) -> Result<(), RelationshipStoreError> {
-    let record_delta = next_records
-        .checked_sub(previous_records)
-        .ok_or(RelationshipStoreError::InvalidDocumentPublication)?;
+    let record_delta = next_records.checked_sub(previous_records).ok_or(
+        RelationshipStoreError::SyncedDocumentRejected("document record count shrinks"),
+    )?;
     let record_delta =
         u64::try_from(record_delta).map_err(|_| RelationshipStoreError::DocumentQuotaExceeded)?;
     let previous_bytes =
@@ -723,6 +748,77 @@ mod tests {
                     .unwrap(),
             )
         }
+    }
+
+    #[test]
+    fn startup_repair_rebuilds_lane_caches_and_an_unreadable_document_from_signed_events() {
+        fn signed_rows(store: &Store) -> Vec<(Vec<u8>, Vec<u8>)> {
+            let database = store.database();
+            let read = database.begin_read().unwrap();
+            read.open_table(schema::RELATIONSHIP_EVENTS)
+                .unwrap()
+                .iter()
+                .unwrap()
+                .map(|entry| {
+                    let (key, value) = entry.unwrap();
+                    (key.value().to_vec(), value.value().to_vec())
+                })
+                .collect()
+        }
+        fn records(store: &Store, descriptor: &RelationshipDocumentDescriptor) -> usize {
+            let snapshot = store
+                .documents()
+                .get_relationship(descriptor)
+                .unwrap()
+                .unwrap();
+            RelationshipDocument::load(descriptor.id_body.clone(), &snapshot.bytes)
+                .unwrap()
+                .records()
+                .unwrap()
+                .len()
+        }
+
+        let fixture = Fixture::new();
+        crate::relationship::audit(&fixture.store.database()).unwrap();
+        let before = signed_rows(&fixture.store);
+        let before_records = records(&fixture.store, &fixture.descriptor);
+        let document = fixture.state().0;
+        {
+            let database = fixture.store.database();
+            let write = database.begin_write().unwrap();
+            for table in [
+                schema::RELATIONSHIP_LANE_INDEX,
+                schema::RELATIONSHIP_LANE_REDUCTION,
+            ] {
+                write
+                    .open_table(table)
+                    .unwrap()
+                    .retain(|_, _| false)
+                    .unwrap();
+            }
+            crate::documents::replace_relationship_document_in_transaction(
+                &write,
+                &fixture.descriptor,
+                Some(document.revision),
+                &document.heads,
+                b"not an automerge document",
+            )
+            .unwrap();
+            write.commit().unwrap();
+        }
+        drop(fixture.store);
+        let reopened = Store::open(Some(fixture._directory.path())).unwrap();
+        let findings = reopened.run_deferred_audits();
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.table == "relationships"
+                    && finding.state == crate::StoreTableState::Repaired)
+        );
+        crate::relationship::audit(&reopened.database()).unwrap();
+        assert_eq!(signed_rows(&reopened), before);
+        assert_eq!(records(&reopened, &fixture.descriptor), before_records);
+        assert_eq!(reopened.relationship_repair_epoch(), 1);
     }
 
     #[test]

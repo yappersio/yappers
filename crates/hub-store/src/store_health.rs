@@ -92,6 +92,7 @@ pub(crate) struct StoreHealth {
     tables: Mutex<Vec<StoreTableHealth>>,
     deferred_run: Mutex<()>,
     deferred_done: AtomicBool,
+    relationship_repair_epoch: AtomicU64,
     /// Content-lease clock time before which a write skips its budget scan.
     budget_scan_after_ms: AtomicU64,
     #[cfg(test)]
@@ -334,9 +335,12 @@ const DEFERRED_AUDITS: &[StoreCheck] = &[
     degraded("manifest_candidates", |store| {
         crate::manifest::audit_candidates(&store.database()).map_err(reason)
     }),
-    degraded("relationships", |store| {
-        crate::relationship::audit(&store.database()).map_err(reason)
-    }),
+    StoreCheck {
+        table: "relationships",
+        check: |store| crate::relationship::audit(&store.database()).map_err(reason),
+        // Rebuilds only what the signed event rows derive (#43); the check runs again after.
+        repair: Some(crate::relationship::rebuild_derived),
+    },
     degraded("peer_governance", |store| {
         crate::peer_governance::audit(&store.database()).map_err(reason)
     }),
@@ -377,6 +381,19 @@ fn clear_tables(
 }
 
 impl Store {
+    /// Counts relationship repairs in this process, so a quarantined sync retries after one.
+    pub fn relationship_repair_epoch(&self) -> u64 {
+        self.store_health
+            .relationship_repair_epoch
+            .load(Ordering::Acquire)
+    }
+
+    pub(crate) fn note_relationship_index_repair(&self) {
+        self.store_health
+            .relationship_repair_epoch
+            .fetch_add(1, Ordering::Release);
+    }
+
     /// The tables the checks found wrong so far and the content storage
     /// budget, measured now.
     pub fn health(&self) -> Result<StoreHealthReport, PhysicalBlobStoreError> {
