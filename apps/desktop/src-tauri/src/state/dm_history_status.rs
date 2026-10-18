@@ -79,20 +79,23 @@ impl DesktopState {
     pub async fn get_dm_history_sync_status(
         &self,
     ) -> Result<DmHistorySyncStatusResponse, DesktopStateError> {
+        // Code review P5 #3: `network` is read on its own, never waited on under `operations`.
+        let (running, snapshot) = {
+            let network = self.network.lock().await;
+            let live = network
+                .subscribe_dm_history()
+                .filter(channel_is_live)
+                .is_some();
+            (
+                network
+                    .running_identity()
+                    .map(|identity| identity.account_id()),
+                live.then(|| network.dm_history_snapshot()).flatten(),
+            )
+        };
         let _operation = self.operations.lock().await;
         let account = self.event_account_id();
-        let network = self.network.lock().await;
-        let ready = account.is_some_and(|account| {
-            network
-                .running_identity()
-                .is_some_and(|identity| identity.account_id() == account)
-        });
-        let receiver = network.subscribe_dm_history().filter(channel_is_live);
-        let snapshot = if ready && receiver.is_some() {
-            network.dm_history_snapshot()
-        } else {
-            None
-        };
+        let snapshot = snapshot.filter(|_| account.is_some() && running == account);
         Ok(DmHistorySyncStatusResponse::from_snapshot(
             account.map(|account| encode_id(account.as_bytes())),
             self.event_session_id(),
@@ -114,20 +117,20 @@ pub(crate) fn spawn_status_forwarder(app: AppHandle) {
             {
                 let state = app.state::<DesktopState>();
                 // Match account/lifecycle mutation order. Emission is synchronous metadata-only.
+                // `network` first and on its own (code review P5 #3).
+                let (running, live) = {
+                    let network = state.network.lock().await;
+                    (
+                        network
+                            .running_identity()
+                            .map(|identity| identity.account_id()),
+                        network.subscribe_dm_history().filter(channel_is_live),
+                    )
+                };
                 let _operation = state.operations.lock().await;
                 let account = state.event_account_id();
                 let session = state.event_session_id();
-                let network = state.network.lock().await;
-                let ready = account.is_some_and(|account| {
-                    network
-                        .running_identity()
-                        .is_some_and(|identity| identity.account_id() == account)
-                });
-                let binding = if ready {
-                    network.subscribe_dm_history().filter(channel_is_live)
-                } else {
-                    None
-                };
+                let binding = live.filter(|_| account.is_some() && running == account);
                 if !same_binding(&receiver, &binding) {
                     receiver = binding;
                 }

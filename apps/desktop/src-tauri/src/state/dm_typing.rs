@@ -32,24 +32,26 @@ impl DesktopState {
         active: bool,
     ) -> Result<DmTypingResponse, DesktopStateError> {
         let peer = parse_account_id(&peer)?;
-        let (sender, account, session, generation) = {
+        // Code review P5 #3: `network` is read on its own, never waited on under `operations`
+        // (a network start or refresh holds it across network I/O); the short `operations`
+        // check after it refuses a read that a lock or account change made stale.
+        let (sender, running) = {
+            let network = self.network.lock().await;
+            let sender = network
+                .dm_typing_sender()
+                .ok_or(DesktopStateError::FriendNetworkUnavailable)?;
+            (sender, network.running_identity().map(|i| i.account_id()))
+        };
+        let (account, session, generation) = {
             let _operation = self.operations.lock().await;
             self.require_app_unlocked()?;
             let account = self
                 .event_account_id()
                 .ok_or(DesktopStateError::FriendNetworkUnavailable)?;
-            let network = self.network.lock().await;
-            if network
-                .running_identity()
-                .is_none_or(|i| i.account_id() != account)
-            {
+            if running != Some(account) {
                 return Err(DesktopStateError::FriendNetworkUnavailable);
             }
-            let sender = network
-                .dm_typing_sender()
-                .ok_or(DesktopStateError::FriendNetworkUnavailable)?;
             (
-                sender,
                 account,
                 self.event_session_id(),
                 self.network_generation_value.load(Ordering::Acquire),
@@ -91,17 +93,19 @@ pub(crate) fn spawn_typing_forwarder(app: AppHandle) {
         loop {
             {
                 let state = app.state::<DesktopState>();
+                // `network` first and on its own (code review P5 #3).
+                let running = state
+                    .network
+                    .lock()
+                    .await
+                    .running_identity()
+                    .map(|i| i.account_id());
                 let _operation = state.operations.lock().await;
                 let account = state.event_account_id();
                 let session = state.event_session_id();
                 let generation = state.network_generation_value.load(Ordering::Acquire);
-                let network = state.network.lock().await;
-                let ready = state.app_locked() != Some(true)
-                    && account.is_some_and(|a| {
-                        network
-                            .running_identity()
-                            .is_some_and(|i| i.account_id() == a)
-                    });
+                let ready =
+                    state.app_locked() != Some(true) && account.is_some_and(|a| running == Some(a));
                 let epoch = if ready {
                     account.and_then(|a| state.app.dm_typing_generation(a))
                 } else {

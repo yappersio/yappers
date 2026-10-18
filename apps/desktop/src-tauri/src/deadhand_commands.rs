@@ -29,10 +29,12 @@ const MAIN_WINDOW_LABEL: &str = "main";
 const TIMER_INTERVAL: Duration = Duration::from_secs(60);
 
 #[tauri::command]
-pub fn deadhand_status(
+pub async fn deadhand_status(
     state: State<'_, DesktopState>,
 ) -> Result<DeadhandStatusResponse, CommandError> {
-    state.deadhand_status().map_err(Into::into)
+    // Code review P5 #5: on a runtime worker, never the UI thread; the store read hands the
+    // worker's other tasks on.
+    hub_app::run_store_work(|| state.deadhand_status()).map_err(Into::into)
 }
 
 #[tauri::command]

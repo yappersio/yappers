@@ -1507,7 +1507,8 @@ impl DesktopState {
             device.lock();
             return Err(scoped_stale_binding());
         }
-        let result = (|| {
+        // Code review P5 #5: the store write hands the worker's other tasks on.
+        let result = hub_app::run_store_work(|| {
             let scoped = self.app.scoped_rooms();
             let signing = device.signing_device();
             // A request's send tells its mentions itself, and only when it
@@ -1531,7 +1532,7 @@ impl DesktopState {
                     .send_text(signing, room_id, channel_id, &text, now)
                     .map(|sent| (sent, false)),
             }
-        })();
+        });
         device.lock();
         let (sent, mentions_told) = result.map_err(map_scoped_room_error)?;
         trace.operation(sent.operation_id.as_bytes());
@@ -1570,14 +1571,16 @@ impl DesktopState {
             device.lock();
             return Err(scoped_stale_binding());
         }
-        let result = self.app.scoped_rooms().edit_text(
-            device.signing_device(),
-            room_id,
-            channel_id,
-            create_operation_id,
-            &text,
-            now,
-        );
+        let result = hub_app::run_store_work(|| {
+            self.app.scoped_rooms().edit_text(
+                device.signing_device(),
+                room_id,
+                channel_id,
+                create_operation_id,
+                &text,
+                now,
+            )
+        });
         device.lock();
         let sent = result.map_err(map_scoped_room_error)?;
         Ok(ScopedMessageSentResponse {
@@ -1605,13 +1608,15 @@ impl DesktopState {
             device.lock();
             return Err(scoped_stale_binding());
         }
-        let result = self.app.scoped_rooms().delete_message(
-            device.signing_device(),
-            room_id,
-            channel_id,
-            create_operation_id,
-            now,
-        );
+        let result = hub_app::run_store_work(|| {
+            self.app.scoped_rooms().delete_message(
+                device.signing_device(),
+                room_id,
+                channel_id,
+                create_operation_id,
+                now,
+            )
+        });
         device.lock();
         let tombstone_operation_id = result.map_err(map_scoped_room_error)?;
         Ok(ScopedDeleteMessageResponse {
@@ -1809,15 +1814,17 @@ impl DesktopState {
             device.lock();
             return Err(scoped_stale_binding());
         }
-        let result = self.app.scoped_rooms().set_reaction(
-            device.signing_device(),
-            room_id,
-            channel_id,
-            message_id,
-            &emoji,
-            present,
-            now,
-        );
+        let result = hub_app::run_store_work(|| {
+            self.app.scoped_rooms().set_reaction(
+                device.signing_device(),
+                room_id,
+                channel_id,
+                message_id,
+                &emoji,
+                present,
+                now,
+            )
+        });
         device.lock();
         let operation_id = result.map_err(map_scoped_room_error)?;
         Ok(ScopedOperationResponse::new(operation_id))

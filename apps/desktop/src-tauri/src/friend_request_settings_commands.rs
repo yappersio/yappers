@@ -7,17 +7,19 @@ use crate::commands::CommandError;
 use crate::state::{DesktopState, FriendRequestSourcesDto};
 
 #[tauri::command]
-pub fn friend_request_sources(state: State<'_, DesktopState>) -> FriendRequestSourcesDto {
-    state.friend_request_sources()
+pub async fn friend_request_sources(
+    state: State<'_, DesktopState>,
+) -> Result<FriendRequestSourcesDto, CommandError> {
+    // Code review P5 #5: on a runtime worker, never the UI thread; the store read hands the
+    // worker's other tasks on.
+    Ok(hub_app::run_store_work(|| state.friend_request_sources()))
 }
 
 /// Keeps both switches; answers with the setting as kept.
 #[tauri::command]
-pub fn set_friend_request_sources(
+pub async fn set_friend_request_sources(
     sources: FriendRequestSourcesDto,
     state: State<'_, DesktopState>,
 ) -> Result<FriendRequestSourcesDto, CommandError> {
-    state
-        .set_friend_request_sources(sources)
-        .map_err(Into::into)
+    hub_app::run_store_work(|| state.set_friend_request_sources(sources)).map_err(Into::into)
 }

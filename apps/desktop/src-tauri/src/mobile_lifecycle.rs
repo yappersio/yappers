@@ -26,11 +26,7 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
         let Some(state) = app.try_state::<DesktopState>() else {
             return;
         };
-        let outcome = tauri::async_runtime::block_on(async {
-            tokio::time::timeout(EXIT_SHUTDOWN_TIMEOUT, state.shutdown_network())
-                .await
-                .ok()
-        });
+        let outcome = crate::shutdown_on_worker(app, EXIT_SHUTDOWN_TIMEOUT);
         let clean = state.consume_shutdown_outcome(outcome);
         if !clean {
             eprintln!("Hub mobile shutdown completed in a degraded state");

@@ -702,7 +702,7 @@ impl DesktopState {
             device.lock();
             return Err(scoped_stale_binding());
         }
-        let result = (|| {
+        let result = hub_app::run_store_work(|| {
             let commit_now = now_ms()?;
             scoped
                 .ensure_writer_lane(device.signing_device(), room_id, channel_id, commit_now)
@@ -716,7 +716,7 @@ impl DesktopState {
                     commit_now,
                 )
                 .map_err(map_scoped_room_error)
-        })();
+        });
         device.lock();
         drop(_operation);
         #[cfg(test)]
@@ -1146,7 +1146,7 @@ impl DesktopState {
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
         let _operation = self.operations.lock().await;
-        let result = (|| {
+        let result = hub_app::run_store_work(|| {
             if !self.device_binding_is_current(&binding, &device)
                 || !self.device_unlock_binding_is_current(expected_binding)
             {
@@ -1161,7 +1161,7 @@ impl DesktopState {
             let file = scoped_available_attachment_reference(view.content, origin)?;
             self.require_scoped_attachment_origin_reference(room, channel, &file)?;
             Ok(super::attachment_safety::ReceivedAttachmentExportDescriptor::SpaceChannel(file))
-        })();
+        });
         device.lock();
         result
     }

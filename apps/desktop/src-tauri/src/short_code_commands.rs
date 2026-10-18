@@ -64,19 +64,23 @@ pub async fn create_space_short_code(
 }
 
 #[tauri::command]
-pub fn space_short_codes(
+pub async fn space_short_codes(
     space_id: String,
     state: State<'_, DesktopState>,
 ) -> Result<SpaceShortCodesResponse, CommandError> {
-    state.space_short_codes(space_id).map_err(Into::into)
+    // Code review P5 #5: on a runtime worker, never the UI thread; the store read hands the
+    // worker's other tasks on.
+    hub_app::run_store_work(|| state.space_short_codes(space_id)).map_err(Into::into)
 }
 
 #[tauri::command]
-pub fn revoke_space_short_code(
+pub async fn revoke_space_short_code(
     code: String,
     state: State<'_, DesktopState>,
 ) -> Result<RevokeSpaceShortCodeResponse, CommandError> {
-    state.revoke_space_short_code(code).map_err(Into::into)
+    // Code review P5 #5: on a runtime worker, never the UI thread; the store read hands the
+    // worker's other tasks on.
+    hub_app::run_store_work(|| state.revoke_space_short_code(code)).map_err(Into::into)
 }
 
 #[tauri::command]

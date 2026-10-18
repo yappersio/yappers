@@ -390,6 +390,8 @@ impl DesktopState {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(DesktopStateError::PairingStart);
         }
+        // Read before `operations`, never waited on under it (code review P5 #3).
+        let mode = self.network.lock().await.endpoint_mode();
         let _operation = self.operations.lock().await;
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(DesktopStateError::PairingStart);
@@ -401,7 +403,6 @@ impl DesktopState {
         self.require_account_lifecycle_idle()?;
         self.require_fresh_pairing_allowed()?;
         self.reap_pairing_task().await?;
-        let mode = self.network.lock().await.endpoint_mode();
         let relays = self.relay_settings.choice();
         let attempt_id = self.next_pairing_attempt.fetch_add(1, Ordering::AcqRel) + 1;
         let mut pairing = self
@@ -427,6 +428,8 @@ impl DesktopState {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(DesktopStateError::PairingRecovery);
         }
+        // Read before `operations`, never waited on under it (code review P5 #3).
+        let mode = self.network.lock().await.endpoint_mode();
         let _operation = self.operations.lock().await;
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(DesktopStateError::PairingRecovery);
@@ -436,7 +439,6 @@ impl DesktopState {
         // import wins over a recovery start too.
         self.require_account_lifecycle_idle()?;
         self.reap_pairing_task().await?;
-        let mode = self.network.lock().await.endpoint_mode();
         let relays = self.relay_settings.choice();
         let attempt_id = self.next_pairing_attempt.fetch_add(1, Ordering::AcqRel) + 1;
         let mut pairing = self

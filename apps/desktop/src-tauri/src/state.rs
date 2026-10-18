@@ -259,6 +259,9 @@ pub struct DesktopState {
     schema_version: u64,
     account: Mutex<StartupAccount>,
     restore_backup_selections: Mutex<restore_backup_selection::RestoreBackupSelections>,
+    /// Serializes account and store commands. Never wait on `network` while holding it: a
+    /// network start or refresh holds `network` across network I/O, so every command would
+    /// queue behind that refresh (code review P5 #3). Read `network` first, then take this.
     operations: AsyncMutex<()>,
     joiner_pairing: Mutex<JoinerPairingState>,
     joiner_pairing_task: Mutex<Option<joiner_pairing::JoinerPairingTaskSlot>>,

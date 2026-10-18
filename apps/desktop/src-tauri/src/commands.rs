@@ -240,8 +240,10 @@ const fn profile_avatar_code(error: hub_core::profile_avatar::SmallAvatarError) 
     }
 }
 
+/// Async (code review P5 #5): the snapshot may rebuild the account view, which never runs on
+/// the UI thread.
 #[tauri::command]
-pub fn get_app_snapshot(app: AppHandle) -> Result<AppSnapshot, CommandError> {
+pub async fn get_app_snapshot(app: AppHandle) -> Result<AppSnapshot, CommandError> {
     match app.try_state::<DesktopState>() {
         Some(state) => state.snapshot().map_err(Into::into),
         None => Err(CommandError {
@@ -1522,10 +1524,12 @@ pub async fn remove_devices(
 
 /// #34: the restore step's device list.
 #[tauri::command]
-pub fn restore_device_review(
+pub async fn restore_device_review(
     state: State<'_, DesktopState>,
 ) -> Result<Vec<crate::state::OwnDeviceResponse>, CommandError> {
-    state.restore_device_review().map_err(Into::into)
+    // Code review P5 #5: on a runtime worker, never the UI thread; the store read hands the
+    // worker's other tasks on.
+    hub_app::run_store_work(|| state.restore_device_review()).map_err(Into::into)
 }
 
 /// #34: "I still use it".
