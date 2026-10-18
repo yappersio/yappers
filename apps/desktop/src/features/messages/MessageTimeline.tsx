@@ -614,7 +614,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
   const startReply = useCallback(() => {
     composerReplies.begin(replyKey, directReplyOf(message, accountId, peerName));
   }, [accountId, message, peerName, replyKey]);
-  const body = useMessageBody(message.text, accountId);
+  const body = useMessageBody(message.unreadable === true ? text.unreadableMessage : message.text, accountId);
   const emojiOnly = useMemo(() => isEmojiOnlyMessage(message.text), [message.text]);
   const time = useMemo(
     () => ({ label: timeLabel, dateTime: new Date(message.createdAtMs).toISOString() }),

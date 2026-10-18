@@ -243,6 +243,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
   yesterday: "Dün",
   newMessagesDivider: "Yeni mesajlar",
   needsNewerVersion: "Bu mesaj için Yappers'ın daha yeni bir sürümü gerekiyor",
+  unreadableMessage: "Bu mesaj okunamıyor",
   jumpToNew: (count: number) =>
     count === 0 ? "En yeniye git" : `${count} yeni mesaj`,
   newMessagesFrom: (name: string, count: number) => `${name} kişisinden ${count} yeni mesaj`,

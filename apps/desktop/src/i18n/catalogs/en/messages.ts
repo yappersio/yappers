@@ -224,6 +224,7 @@ export const messagesMessages = {
   yesterday: "Yesterday",
   newMessagesDivider: "New messages",
   needsNewerVersion: "This message needs a newer version of Yappers",
+  unreadableMessage: "This message can't be read",
   jumpToNew: (count: number) =>
     count === 0
       ? "Jump to the newest"

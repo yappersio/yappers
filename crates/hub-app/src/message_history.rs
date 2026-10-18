@@ -88,6 +88,9 @@ pub struct ConversationMessage {
     pub text: String,
     /// When its author last edited the DM, `None` for one never edited.
     pub edited_at_ms: Option<u64>,
+    /// This device cannot open the DM: `text` and `attachments` are empty, and it shows as a
+    /// placeholder (code review app-sync-dm #4).
+    pub unreadable: bool,
     /// The DM this one answers (test round 1, T20), `None` for one that
     /// answers nothing.
     pub reply_to: Option<ConversationReply>,
@@ -445,7 +448,13 @@ impl<'app> MessageHistoryUseCases<'app> {
             .message_archive()
             .reactions(local_account, peer, target)?
         {
-            let body = row.open(device)?;
+            let body = match row.open(device) {
+                Ok(body) => body,
+                Err(error) => {
+                    tracing::warn!(%error, "message history: an unreadable reaction was skipped");
+                    continue;
+                }
+            };
             if body.present {
                 let actors = opened.entry(body.emoji.as_str().to_owned()).or_default();
                 if !actors.contains(&row.reactor()) {
@@ -584,7 +593,13 @@ impl<'app> MessageHistoryUseCases<'app> {
                 {
                     continue;
                 }
-                let opened = open_archived(device, message)?;
+                let opened = match open_archived(device, message) {
+                    Ok(opened) => opened,
+                    Err(error) => {
+                        tracing::warn!(%error, "shared content: an unreadable DM was skipped");
+                        continue;
+                    }
+                };
                 let entry = |item| DirectMessageSharedEntry {
                     delivery_id: message.delivery_id(),
                     direction: message.direction(),
@@ -887,22 +902,45 @@ impl<'app> MessageHistoryUseCases<'app> {
             .map(|edit| (edit.target(), edit))
             .collect();
         let mut opened = Vec::with_capacity(page.messages.len());
+        let mut wrong_device = false;
         for message in page.messages {
             let edit = edits.remove(&message.delivery_id());
-            let body = open_edited(device, &message, edit.as_ref())?;
+            // Code review app-sync-dm #4: a DM this device cannot open is one placeholder.
+            let body = match open_edited(device, &message, edit.as_ref()) {
+                Ok(body) => Some(body),
+                Err(error) => {
+                    wrong_device |= matches!(
+                        error,
+                        MessageHistoryError::Store(MessageArchiveStoreError::WrongDevice)
+                    );
+                    tracing::warn!(%error, "message history: an archived DM cannot be opened");
+                    None
+                }
+            };
             opened.push((message, body, edit.map(|edit| edit.edited_at_ms())));
+        }
+        // A device none of the page was sealed for opens no page at all.
+        if wrong_device && opened.iter().all(|(_, body, _)| body.is_none()) {
+            return Err(MessageArchiveStoreError::WrongDevice.into());
         }
         let mut targets: BTreeMap<DeliveryId, (LocalMessageDirection, String)> = opened
             .iter()
-            .map(|(message, body, _)| {
-                (
-                    message.delivery_id(),
-                    (message.direction(), body.excerpt_source().to_owned()),
-                )
+            .filter_map(|(message, body, _)| {
+                body.as_ref().map(|body| {
+                    (
+                        message.delivery_id(),
+                        (message.direction(), body.excerpt_source().to_owned()),
+                    )
+                })
             })
             .collect();
         let mut messages = Vec::with_capacity(opened.len());
         for (message, body, edited_at_ms) in opened {
+            let unreadable = body.is_none();
+            let body = body.unwrap_or(OpenedDirectMessage {
+                text: String::new(),
+                attachments: Vec::new(),
+            });
             let reply_to = match message.reply_to() {
                 Some(target) => Some(self.resolve_reply(
                     device,
@@ -929,6 +967,7 @@ impl<'app> MessageHistoryUseCases<'app> {
                     .map(|attachment| conversation_attachment(self.app, attachment))
                     .collect(),
                 text: body.text,
+                unreadable,
                 edited_at_ms,
                 reply_to,
                 reactions: self.opened_reactions(
@@ -976,7 +1015,12 @@ impl<'app> MessageHistoryUseCases<'app> {
                 .store()
                 .message_archive()
                 .edit(local_account, target)?;
-            let body = open_edited(device, &archived, edit.as_ref())?;
+            let Ok(body) = open_edited(device, &archived, edit.as_ref()) else {
+                return Ok(ConversationReply {
+                    delivery_id: target,
+                    state: ConversationReplyState::Missing,
+                });
+            };
             entry.insert((archived.direction(), body.excerpt_source().to_owned()));
         }
         let (direction, text) = &known[&target];
@@ -1051,6 +1095,7 @@ pub(crate) fn open_archived(
 
 /// Opens `message` as [`open_archived`] does, its text or caption replaced
 /// by `edit`'s, its newest edit (P-MULTI-DEVICE-DM, D4).
+/// An edit this device cannot open leaves the original text (code review app-sync-dm #4).
 fn open_edited(
     device: &DeviceKeyBundle,
     message: &ArchivedMessage,
@@ -1058,7 +1103,15 @@ fn open_edited(
 ) -> Result<OpenedDirectMessage, MessageHistoryError> {
     let mut opened = open_archived(device, message)?;
     if let Some(edit) = edit {
-        opened.text = open_local_message(device, &edit.binding(device)?, edit.sealed())?;
+        match edit.binding(device).and_then(|binding| {
+            open_local_message(device, &binding, edit.sealed())
+                .map_err(hub_store::MessageArchiveStoreError::from)
+        }) {
+            Ok(text) => opened.text = text,
+            Err(error) => {
+                tracing::warn!(%error, "message history: an edit cannot be opened; original shown");
+            }
+        }
     }
     Ok(opened)
 }

@@ -420,6 +420,8 @@ export interface ConversationMessageSnapshot {
   text: string;
   /** When its author last edited it, `null` for a DM never edited; absent on one still sending. */
   editedAtMs?: number | null;
+  /** This device cannot open the DM: `text` and `attachments` are empty. */
+  unreadable?: boolean;
   /** The DM this one answers, `null` for one that answers nothing. */
   replyTo: ConversationReplySnapshot | null;
   /** The files the DM carries (test round 1, T29h), empty for one that carries none. */
