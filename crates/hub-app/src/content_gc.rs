@@ -274,12 +274,7 @@ async fn execute_claim(
 fn store_tag(pin: PhysicalBlobPin) -> PhysicalBlobTag {
     match pin {
         PhysicalBlobPin::Content(content_id) => PhysicalBlobTag::Content(content_id),
-        // ADR 0055 plan slice S23b2: a scoped attachment's own owner row is
-        // added directly by its authoring use case
-        // (`hub_app::scoped_room::attachment_authoring`), never through this
-        // generic GC-candidate reconciliation path, so this arm is not
-        // reachable today -- kept so this exhaustive match stays total over
-        // `PhysicalBlobPin` rather than silently excluding the new variant.
+        // Not reached today: a scoped attachment's owner row comes from its authoring.
         PhysicalBlobPin::ScopedAttachment(content_id) => {
             PhysicalBlobTag::ScopedAttachment(content_id)
         }

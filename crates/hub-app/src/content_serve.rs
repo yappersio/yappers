@@ -876,7 +876,6 @@ async fn admit_generic_get(
         signals,
         active_policy_serves,
         hash,
-        now_ms,
         record,
         class,
     )
@@ -898,7 +897,6 @@ async fn admit_content_get(
     signals: &watch::Receiver<ContentResourceSignals>,
     active_policy_serves: Arc<AtomicU16>,
     hash: CiphertextBlobHash,
-    _now_ms: u64,
     record: ContentPinRecord,
     class: ServeClass,
 ) -> Result<ServeAdmission, AbortReason> {

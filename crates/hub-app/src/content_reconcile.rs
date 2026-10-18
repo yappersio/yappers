@@ -217,10 +217,6 @@ pub enum ContentPinReconciliationError {
     ClockUnavailable,
     #[error("content pin list contains a duplicate content id")]
     DuplicatePin,
-    #[error("durable pinned content has no Iroh pin: {0:?}")]
-    MissingPin(ContentId),
-    #[error("durable content and Iroh pin hashes disagree: {0:?}")]
-    PinHashMismatch(ContentId),
     #[error("durable pin references missing or partial Iroh ciphertext: {0:?}")]
     PinnedBlobIncomplete(ContentId),
     #[error("durable pin and complete Iroh ciphertext size disagree: {0:?}")]
