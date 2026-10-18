@@ -443,8 +443,10 @@ impl<S> MailboxProtocolHandler<S> {
 impl<S: MailboxProtocolService> HubProtocolHandler for MailboxProtocolHandler<S> {
     /// Serves the connection's streams concurrently, up to its stream limit,
     /// until the client closes it or it idles out. The first request must
-    /// arrive within the handshake deadline. A failed request ends the
-    /// connection; the client reconnects.
+    /// arrive within the handshake deadline. A failed request fails only its
+    /// own stream, which is reset at once; the connection and the client's
+    /// other requests on it go on (net-room-mailbox #8). Only a connection
+    /// error or the idle timeout ends it.
     async fn accept(&self, connection: HubConnection) -> Result<(), AcceptError> {
         let limits = connection.limits();
         let first = tokio::time::timeout(limits.post_alpn_accept_timeout, connection.accept_bi())
@@ -466,7 +468,9 @@ impl<S: MailboxProtocolService> HubProtocolHandler for MailboxProtocolHandler<S>
                 tokio::select! {
                     next = connection.accept_bi() => next,
                     Some(served) = requests.next() => {
-                        served?;
+                        if let Err(error) = served {
+                            tracing::debug!(%error, "mailbox request failed");
+                        }
                         continue;
                     }
                 }
@@ -481,19 +485,38 @@ impl<S: MailboxProtocolService> HubProtocolHandler for MailboxProtocolHandler<S>
     }
 }
 
+/// The code a failed request's stream is reset and stopped with.
+const REQUEST_FAILED_CODE: u8 = 1;
+
 impl<S: MailboxProtocolService> MailboxProtocolHandler<S> {
-    /// Answers the one request `stream` carries.
+    /// Answers the one request `stream` carries; a request that fails resets
+    /// its stream both ways, so the client fails it at once rather than at its
+    /// deadline.
     async fn serve(
         &self,
         connection: &HubConnection,
         mut stream: HubBiStream,
         limits: ProtocolLimits,
     ) -> Result<(), AcceptError> {
+        let served = self.answer(connection, &mut stream, limits).await;
+        if served.is_err() {
+            let _ = stream.send_mut().reset(REQUEST_FAILED_CODE.into());
+            let _ = stream.recv_mut().stop(REQUEST_FAILED_CODE.into());
+        }
+        served
+    }
+
+    async fn answer(
+        &self,
+        connection: &HubConnection,
+        stream: &mut HubBiStream,
+        limits: ProtocolLimits,
+    ) -> Result<(), AcceptError> {
         let deadline = AuthorityExchangeDeadline::start(self.deadline_policy)
             .map_err(AcceptError::from_err)?;
         let mut authority_admission = connection.authority_transfer_resources().begin_transfer();
         let request = read_request(
-            &mut stream,
+            stream,
             deadline,
             &mut authority_admission,
             self.recovery_only,
@@ -549,7 +572,7 @@ impl<S: MailboxProtocolService> MailboxProtocolHandler<S> {
         .map_err(AcceptError::from_err)?;
         tokio::time::timeout_at(
             response_deadline,
-            write_response(&mut stream, &mut response, limits),
+            write_response(stream, &mut response, limits),
         )
         .await
         .map_err(|_| AcceptError::from_err(FrameIoError::WriteTimeout))??;
@@ -2459,6 +2482,92 @@ mod resolver_governance_tests {
             handshakes += 1;
         }
         assert_eq!(handshakes, 1);
+        drop(mailbox);
+        client.close().await;
+        router.shutdown().await.unwrap();
+    }
+
+    /// Answers a fetch after a while and refuses every other request at once.
+    #[derive(Debug)]
+    struct SlowFetchService;
+
+    impl MailboxProtocolService for SlowFetchService {
+        async fn handle(
+            &self,
+            _peer: MailboxPeer,
+            request: MailboxProtocolRequest,
+        ) -> Result<MailboxProtocolResponse, MailboxProtocolServiceError> {
+            if !matches!(
+                request,
+                MailboxProtocolRequest::Authorized {
+                    operation: MailboxOperation::FETCH,
+                    ..
+                }
+            ) {
+                return Err(MailboxProtocolServiceError::Rejected("wrong request"));
+            }
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            DelayedResponseService {
+                delay: Duration::ZERO,
+            }
+            .handle(_peer, request)
+            .await
+        }
+    }
+
+    /// net-room-mailbox #8: a request that fails ends only its own stream; a
+    /// fetch in flight on the same connection still gets its answer.
+    #[tokio::test]
+    async fn a_failed_request_leaves_the_others_on_its_connection_running() {
+        let server = EndpointConfig::new(
+            IrohSecretKey::from_bytes(&[87; 32]),
+            EndpointMode::LocalOnly,
+        )
+        .bind()
+        .await
+        .unwrap();
+        let router = HubRouterBuilder::new(server)
+            .with_handshake_admission(HandshakeAdmissionPolicy::MAILBOX_SERVICE)
+            .accept_handler_with_limits(
+                HubProtocol::Mailbox,
+                MailboxProtocolHandler::new(SlowFetchService),
+                ProtocolLimits::mailbox_service(),
+            )
+            .unwrap()
+            .spawn()
+            .unwrap();
+        let client = EndpointConfig::new(
+            IrohSecretKey::from_bytes(&[88; 32]),
+            EndpointMode::LocalOnly,
+        )
+        .bind()
+        .await
+        .unwrap();
+        let events = HubConnectionEvents::new();
+        let mut established = events.subscribe();
+        let mailbox = MailboxClient::with_connection_events(events);
+        let destination = router.endpoint().addr();
+        let fetch = fetch_request();
+        let (fetched, timed) = tokio::join!(
+            mailbox.fetch(&client, destination.clone(), &fetch),
+            async {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                mailbox
+                    .time(
+                        &client,
+                        destination.clone(),
+                        MailboxRequestId::from_bytes([89; 16]),
+                    )
+                    .await
+            }
+        );
+        assert!(timed.is_err(), "the refused request fails");
+        assert_eq!(fetched.unwrap().complete.item_count, 0);
+        let mut handshakes = 0;
+        while established.try_recv().is_ok() {
+            handshakes += 1;
+        }
+        assert_eq!(handshakes, 1, "both requests rode one connection");
         drop(mailbox);
         client.close().await;
         router.shutdown().await.unwrap();
