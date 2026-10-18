@@ -1,0 +1,173 @@
+use super::*;
+
+fn copy() -> NoticeCopy {
+    NoticeCopy {
+        new_message: "New message".into(),
+        new_mention: "New mention".into(),
+        channel_title: "{space} › #{channel}".into(),
+        channel_only_title: "#{channel}".into(),
+        channel_body: "{sender}: {text}".into(),
+        mention_body: "{sender} mentioned you: {text}".into(),
+        call_title: "{name} is calling".into(),
+        call_title_hidden: "Incoming call".into(),
+        call_body: "Tap to answer".into(),
+        locked_title: "Yappers".into(),
+        locked_body: "You have new activity.".into(),
+    }
+}
+
+fn policy() -> Policy {
+    let mut channels = HashMap::new();
+    channels.insert("c1".to_owned(), "general".to_owned());
+    let mut spaces = HashMap::new();
+    spaces.insert(
+        "s1".to_owned(),
+        SpaceFacts {
+            name: "Atlas".into(),
+            group: false,
+            channels,
+        },
+    );
+    spaces.insert(
+        "g1".to_owned(),
+        SpaceFacts {
+            name: "Family".into(),
+            group: true,
+            channels: HashMap::new(),
+        },
+    );
+    let mut contacts = HashMap::new();
+    contacts.insert("p1".to_owned(), "Ayşe".to_owned());
+    Policy {
+        account_id: "me".into(),
+        enabled: true,
+        show_content: true,
+        do_not_disturb: false,
+        muted_spaces: vec![],
+        muted_channels: vec![],
+        muted_chats: vec![],
+        levels: HashMap::from([("s1".to_owned(), Level::All)]),
+        own_names: vec!["Caner".into()],
+        contacts,
+        spaces,
+        copy: copy(),
+    }
+}
+
+#[test]
+fn templates_take_each_value_once_and_never_read_a_value_as_a_template() {
+    assert_eq!(
+        render("{sender}: {text}", &[("sender", "{text}"), ("text", "hi")]),
+        "{text}: hi"
+    );
+    assert_eq!(render("{unknown} {", &[("text", "x")]), "{unknown} {");
+    assert_eq!(render("plain", &[]), "plain");
+}
+
+#[test]
+fn a_long_text_is_folded_to_one_line_and_cut_with_an_ellipsis() {
+    assert_eq!(excerpt("a\n  b\tc"), "a b c");
+    let cut = excerpt(&"x".repeat(MAX_NOTICE_BODY + 10));
+    assert_eq!(cut.chars().count(), MAX_NOTICE_BODY);
+    assert!(cut.ends_with('\u{2026}'));
+}
+
+#[test]
+fn a_mention_is_the_whole_name_after_an_at_sign_in_any_case_and_accent() {
+    assert!(mentions_name("hey @caner look", "Caner"));
+    assert!(mentions_name("@CANER'e bak", "Caner"));
+    assert!(mentions_name("@cagri", "Çağrı"));
+    assert!(!mentions_name("mail@caner.test", "Caner"));
+    assert!(!mentions_name("@Canerlar", "Caner"));
+    assert!(!mentions_name("@a", "a"));
+    assert!(mentions_any("ping @Ayşe", &["Bob".into(), "ayse".into()]));
+}
+
+#[test]
+fn dnd_mutes_and_levels_decide_what_a_channel_can_say() {
+    let mut rules = policy();
+    assert_eq!(channel_level(&rules, "s1", "c1"), Some(Level::All));
+    // A Space the webview did not name a level for notifies of mentions; a group of everything.
+    assert_eq!(channel_level(&rules, "s2", "c1"), Some(Level::Mentions));
+    assert_eq!(channel_level(&rules, "g1", "t1"), Some(Level::All));
+    assert!(level_admits(Level::Mentions, true));
+    assert!(!level_admits(Level::Mentions, false));
+    rules.muted_channels = vec!["s1/c1".into()];
+    assert_eq!(channel_level(&rules, "s1", "c1"), None);
+    assert_eq!(channel_level(&rules, "s1", "c2"), Some(Level::All));
+    rules.muted_chats = vec!["group:g1".into()];
+    assert_eq!(channel_level(&rules, "g1", "t1"), None);
+    rules.levels.insert("s3".into(), Level::Nothing);
+    assert_eq!(channel_level(&rules, "s3", "c1"), None);
+    rules.do_not_disturb = true;
+    assert_eq!(channel_level(&rules, "s1", "c2"), None);
+}
+
+#[test]
+fn a_dm_notifies_only_from_an_unmuted_friend_with_notifications_on() {
+    let mut rules = policy();
+    assert!(direct_open(&rules, "p1"));
+    assert!(!direct_open(&rules, "stranger"));
+    rules.muted_chats = vec!["dm:p1".into()];
+    assert!(!direct_open(&rules, "p1"));
+    rules.muted_chats.clear();
+    rules.enabled = false;
+    assert!(!direct_open(&rules, "p1"));
+}
+
+#[test]
+fn notices_say_what_the_webview_would_and_nothing_while_locked() {
+    let rules = policy();
+    let dm = direct_notice(&rules, "p1", "hello\nthere", false);
+    assert_eq!(
+        (dm.title.as_str(), dm.body.as_str()),
+        ("Ayşe", "hello there")
+    );
+    assert!(dm.target.unwrap().contains("\"peerAccountId\":\"p1\""));
+    let locked = direct_notice(&rules, "p1", "secret", true);
+    assert_eq!(locked.body, "You have new activity.");
+    assert_eq!(locked.target, None);
+
+    let message = ChannelMessage {
+        sender: Some("Ayşe"),
+        text: "hi @Caner",
+        mention: true,
+    };
+    let notice = channel_notice(&rules, "s1", "c1", &message, false);
+    assert_eq!(notice.title, "Atlas › #general");
+    assert_eq!(notice.body, "Ayşe mentioned you: hi @Caner");
+    let unnamed = channel_notice(&rules, "s9", "c9", &message, false);
+    assert_eq!(unnamed.title, "Yappers");
+    assert_eq!(
+        channel_notice(&rules, "s1", "c9", &message, false).title,
+        "Atlas"
+    );
+
+    let mut hidden = policy();
+    hidden.show_content = false;
+    assert_eq!(direct_notice(&hidden, "p1", "x", false).body, "New message");
+    assert_eq!(
+        channel_notice(&hidden, "s1", "c1", &message, false).body,
+        "New mention"
+    );
+    assert_eq!(call_notice(&hidden, "p1", false).title, "Incoming call");
+    assert_eq!(call_notice(&rules, "p1", false).title, "Ayşe is calling");
+    assert_eq!(call_notice(&rules, "p1", true).target, None);
+}
+
+#[test]
+fn a_message_is_told_once_and_never_one_from_before_the_background() {
+    assert!(!first_tell("t:a", 90, 100));
+    assert!(first_tell("t:a", 110, 100));
+    assert!(!first_tell("t:a", 110, 100));
+    assert!(first_tell("t:a", 120, 100));
+    assert!(first_tell("t:b", 120, 100));
+}
+
+#[test]
+fn a_policy_past_its_bounds_is_refused() {
+    let mut rules = policy();
+    assert!(rules.bounded());
+    rules.own_names = vec![String::new(); MAX_POLICY_ENTRIES + 1];
+    assert!(!rules.bounded());
+}

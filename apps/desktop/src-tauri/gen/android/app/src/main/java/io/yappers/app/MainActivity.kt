@@ -225,7 +225,14 @@ class MainActivity : TauriActivity() {
     activeWebView?.evaluateJavascript("window.dispatchEvent(new Event('hub:open-url'))", null)
   }
 
+  /** The engine Rust's background notifications go through (`AndroidBackgroundPlugin`). */
+  fun notifications(): AndroidNotificationEngine? = notificationEngine
+
   private fun acceptNotificationIntent(source: Intent) {
+    // A ring's full-screen intent opens the app over the lock screen and wakes it (#3).
+    if (source.action == AndroidNotificationEngine.TAP_ACTION && source.getBooleanExtra(AndroidNotificationEngine.RING_EXTRA, false) && Build.VERSION.SDK_INT >= 27) {
+      setShowWhenLocked(true); setTurnScreenOn(true)
+    }
     if (notificationEngine?.acceptIntent(source) == true) {
       activeWebView?.evaluateJavascript("window.dispatchEvent(new Event('hub:notification-click'))", null)
     }
@@ -269,6 +276,16 @@ class MainActivity : TauriActivity() {
     acceptNotificationIntent(intent)
     acceptOpenIntent(intent)
     debugPreviewUrl(intent)?.let { openDebugPreview(it) }
+  }
+
+  override fun onResume() {
+    super.onResume()
+    notificationEngine?.foreground()
+  }
+
+  override fun onStop() {
+    if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(false); setTurnScreenOn(false) }
+    super.onStop()
   }
 
   override fun onConfigurationChanged(configuration: Configuration) {

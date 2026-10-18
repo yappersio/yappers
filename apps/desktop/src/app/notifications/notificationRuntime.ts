@@ -3,7 +3,7 @@
 // knows the concrete singletons; `NotificationOwner` mounts what it makes.
 
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { isAndroidRuntime, isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { createAndroidOsNotifier } from "../../mobile/androidNotifications";
 
 import { scopedChannelMessages } from "../../bridge/scopedMessagesBridge";
@@ -63,8 +63,10 @@ export function createDesktopNotificationEngine(
     visualNotice: logoNotification,
     notifier: isMobileRuntime() ? createAndroidOsNotifier() : createOsNotifier(),
     // OS channels own message/request sounds once; voice presence remains a local cue.
+    // On Android's screen the app's own sound plays and its notification stays quiet (#10).
     sounds: isMobileRuntime() ? { play: (kind) => {
-      if (kind === "voiceJoin" || kind === "voiceLeave" || !notificationPreferencesStore.getState().preferences.desktop) localSounds.play(kind);
+      if (kind === "voiceJoin" || kind === "voiceLeave" || !notificationPreferencesStore.getState().preferences.desktop ||
+        (isAndroidRuntime() && document.visibilityState === "visible")) localSounds.play(kind);
     } } : localSounds,
     badge: createTaskbarBadge({
       overlay: usesOverlayIcon(navigator.userAgent),

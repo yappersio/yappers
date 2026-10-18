@@ -1,0 +1,684 @@
+//! Notifications while the webview is paused (test round 2026-10-15 #3, Android).
+//!
+//! In the foreground the webview's watchers decide what notifies (`app/notifications/`). Android
+//! pauses the webview when the app leaves the screen, so from the window's `Suspended` to its
+//! `Resumed` this module decides instead, from the same events the webview would have heard:
+//! a `Conversation` or `SpaceChannel` invalidation, and a DM call that starts ringing here.
+//! Nothing polls: it only reads the newest page of the conversation an event names.
+//!
+//! The rules are the webview's (`notificationDecision.ts`), on a snapshot the webview pushes
+//! whenever they or the names change ([`set_background_notify_policy`]): notifications on, Do Not
+//! Disturb, muted Spaces, channels and chats, each Space's level (all, only mentions, nothing),
+//! whether content shows, the names the reader is mentioned by and the localized wording. While
+//! the app is locked every notice is the locked one. A message is news once: the newest one past
+//! what this module already told of, and never one older than the moment the app went to the
+//! background (the webview told of those).
+//!
+//! The decision is platform-neutral; only Android shows it (`android_background.rs`), one
+//! notification per conversation so the webview's own after a resume replaces it.
+#![cfg_attr(not(target_os = "android"), allow(dead_code))]
+
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+use serde::Deserialize;
+
+/// The most entries a list or map of the policy may carry.
+const MAX_POLICY_ENTRIES: usize = 4_096;
+/// The longest body, in characters, as `MAX_NOTICE_BODY` in `notificationText.ts`.
+const MAX_NOTICE_BODY: usize = 160;
+/// The newest messages read for an event: what can have arrived since the last one.
+const PAGE_MESSAGES: usize = 20;
+/// The conversations whose last notified message is remembered.
+const MAX_REMEMBERED: usize = 512;
+/// A name shorter than this is never a mention (`mentions.ts`).
+const MIN_NAME_CHARS: usize = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Level {
+    All,
+    Mentions,
+    Nothing,
+}
+
+/// The wording, from the catalog: templates with `{space}`, `{channel}`, `{sender}`, `{text}`
+/// and `{name}` where the webview's functions take arguments.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct NoticeCopy {
+    new_message: String,
+    new_mention: String,
+    channel_title: String,
+    channel_only_title: String,
+    channel_body: String,
+    mention_body: String,
+    call_title: String,
+    call_title_hidden: String,
+    call_body: String,
+    locked_title: String,
+    locked_body: String,
+}
+
+/// What the device knows of a Space or a group: its name, its channels' names, whether it is a
+/// group chat (muted as `group:<id>`).
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SpaceFacts {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    group: bool,
+    #[serde(default)]
+    channels: HashMap<String, String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Policy {
+    account_id: String,
+    enabled: bool,
+    show_content: bool,
+    do_not_disturb: bool,
+    #[serde(default)]
+    muted_spaces: Vec<String>,
+    /// `<space>/<channel>`, as `channelMuteKey`.
+    #[serde(default)]
+    muted_channels: Vec<String>,
+    /// `dm:<peer>` and `group:<space>`, as the chat preferences.
+    #[serde(default)]
+    muted_chats: Vec<String>,
+    /// The level of each Space the webview knows; a Space it does not know notifies of mentions.
+    #[serde(default)]
+    levels: HashMap<String, Level>,
+    #[serde(default)]
+    own_names: Vec<String>,
+    /// Accepted friends and the names the device shows for them.
+    #[serde(default)]
+    contacts: HashMap<String, String>,
+    #[serde(default)]
+    spaces: HashMap<String, SpaceFacts>,
+    copy: NoticeCopy,
+}
+
+impl Policy {
+    fn bounded(&self) -> bool {
+        [
+            self.muted_spaces.len(),
+            self.muted_channels.len(),
+            self.muted_chats.len(),
+            self.levels.len(),
+            self.own_names.len(),
+            self.contacts.len(),
+            self.spaces.len(),
+        ]
+        .into_iter()
+        .all(|count| count <= MAX_POLICY_ENTRIES)
+            && self
+                .spaces
+                .values()
+                .all(|space| space.channels.len() <= MAX_POLICY_ENTRIES)
+    }
+
+    /// Whether anything can notify at all.
+    fn open(&self) -> bool {
+        self.enabled && !self.do_not_disturb
+    }
+
+    fn chat_muted(&self, key: &str) -> bool {
+        self.muted_chats.iter().any(|muted| muted == key)
+    }
+}
+
+/// One notification: its words and the conversation a tap opens (`noticeTarget.ts`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Notice {
+    pub title: String,
+    pub body: String,
+    pub target: Option<String>,
+}
+
+static POLICY: Mutex<Option<Arc<Policy>>> = Mutex::new(None);
+/// When the window last went to the background, in Unix milliseconds; 0 while it is shown.
+static BACKGROUND_SINCE_MS: AtomicU64 = AtomicU64::new(0);
+/// The newest message told of per conversation key, by the time it reached this device.
+static TOLD: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
+
+/// The webview's snapshot of the rules (see the module doc); `null` forgets it, and nothing
+/// notifies from here until the next one.
+#[tauri::command]
+pub fn set_background_notify_policy(policy: Option<Policy>) -> Result<(), String> {
+    let policy = match policy {
+        Some(policy) if !policy.bounded() => return Err("background_policy_too_large".to_owned()),
+        other => other.map(Arc::new),
+    };
+    *POLICY.lock().unwrap_or_else(PoisonError::into_inner) = policy;
+    Ok(())
+}
+
+fn policy() -> Option<Arc<Policy>> {
+    POLICY
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
+/// The window went to the background (`now_ms`) or came back (`None`).
+pub(crate) fn set_background(now_ms: Option<u64>) {
+    BACKGROUND_SINCE_MS.store(now_ms.unwrap_or(0), Ordering::Release);
+}
+
+/// Since when the app is in the background; `None` while the webview decides.
+fn background_since() -> Option<u64> {
+    match BACKGROUND_SINCE_MS.load(Ordering::Acquire) {
+        0 => None,
+        since => Some(since),
+    }
+}
+
+/// Whether the message of `key` that reached this device at `received_ms` is news: after the
+/// app went to the background and after the last one told of. Marks it told when it is.
+fn first_tell(key: &str, received_ms: u64, background_since_ms: u64) -> bool {
+    let mut told = TOLD.lock().unwrap_or_else(PoisonError::into_inner);
+    let told = told.get_or_insert_with(HashMap::new);
+    if received_ms < background_since_ms || told.get(key).is_some_and(|last| received_ms <= *last) {
+        return false;
+    }
+    if told.len() >= MAX_REMEMBERED && !told.contains_key(key) {
+        told.clear();
+    }
+    told.insert(key.to_owned(), received_ms);
+    true
+}
+
+// -- The rules --
+
+/// The level a channel message is weighed at, or `None` when nothing of it can notify.
+fn channel_level(policy: &Policy, space_id: &str, channel_id: &str) -> Option<Level> {
+    if !policy.open()
+        || policy.muted_spaces.iter().any(|muted| muted == space_id)
+        || policy
+            .muted_channels
+            .iter()
+            .any(|muted| muted.split_once('/') == Some((space_id, channel_id)))
+    {
+        return None;
+    }
+    let group = policy.spaces.get(space_id).is_some_and(|space| space.group);
+    if group && policy.chat_muted(&format!("group:{space_id}")) {
+        return None;
+    }
+    let level = policy.levels.get(space_id).copied().unwrap_or(if group {
+        Level::All
+    } else {
+        Level::Mentions
+    });
+    (level != Level::Nothing).then_some(level)
+}
+
+fn level_admits(level: Level, mention: bool) -> bool {
+    match level {
+        Level::All => true,
+        Level::Mentions => mention,
+        Level::Nothing => false,
+    }
+}
+
+/// Whether a DM from `peer` can notify: an accepted friend, not muted.
+fn direct_open(policy: &Policy, peer: &str) -> bool {
+    policy.open() && policy.contacts.contains_key(peer) && !policy.chat_muted(&format!("dm:{peer}"))
+}
+
+// -- The words --
+
+/// `template` with each `{key}` of `values` replaced, in one pass: a value is never read again
+/// as a template.
+fn render(template: &str, values: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len() + 64);
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        match after.find('}').and_then(|close| {
+            let key = &after[..close];
+            values
+                .iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, value)| (close, *value))
+        }) {
+            Some((close, value)) => {
+                out.push_str(value);
+                rest = &after[close + 1..];
+            }
+            None => {
+                out.push('{');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `text` on one line, cut at [`MAX_NOTICE_BODY`] characters with an ellipsis.
+fn excerpt(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= MAX_NOTICE_BODY {
+        return line;
+    }
+    let cut: String = line.chars().take(MAX_NOTICE_BODY - 1).collect();
+    format!("{}\u{2026}", cut.trim_end())
+}
+
+fn locked_notice(policy: &Policy) -> Notice {
+    Notice {
+        title: policy.copy.locked_title.clone(),
+        body: policy.copy.locked_body.clone(),
+        target: None,
+    }
+}
+
+fn direct_target(peer: &str) -> String {
+    serde_json::json!({ "kind": "direct", "peerAccountId": peer }).to_string()
+}
+
+pub(crate) fn direct_notice(policy: &Policy, peer: &str, text: &str, locked: bool) -> Notice {
+    if locked {
+        return locked_notice(policy);
+    }
+    let text = if policy.show_content {
+        excerpt(text)
+    } else {
+        String::new()
+    };
+    Notice {
+        title: policy.contacts.get(peer).cloned().unwrap_or_default(),
+        body: if text.is_empty() {
+            policy.copy.new_message.clone()
+        } else {
+            text
+        },
+        target: Some(direct_target(peer)),
+    }
+}
+
+pub(crate) struct ChannelMessage<'a> {
+    pub sender: Option<&'a str>,
+    pub text: &'a str,
+    pub mention: bool,
+}
+
+pub(crate) fn channel_notice(
+    policy: &Policy,
+    space_id: &str,
+    channel_id: &str,
+    message: &ChannelMessage<'_>,
+    locked: bool,
+) -> Notice {
+    if locked {
+        return locked_notice(policy);
+    }
+    let copy = &policy.copy;
+    let space = policy.spaces.get(space_id);
+    let channel_name = space
+        .and_then(|space| space.channels.get(channel_id))
+        .map_or("", String::as_str);
+    let title = match space.filter(|space| !space.name.trim().is_empty()) {
+        // A group chat is named by itself, as the webview's `channelNotice` is given it; so is a
+        // Space whose channel the device has no name for yet.
+        Some(space) if space.group || channel_name.is_empty() => space.name.clone(),
+        None if channel_name.is_empty() => copy.locked_title.clone(),
+        Some(space) => render(
+            &copy.channel_title,
+            &[("space", &space.name), ("channel", channel_name)],
+        ),
+        None => render(&copy.channel_only_title, &[("channel", channel_name)]),
+    };
+    let text = if policy.show_content {
+        excerpt(message.text)
+    } else {
+        String::new()
+    };
+    let body = match message
+        .sender
+        .map(str::trim)
+        .filter(|sender| !sender.is_empty())
+    {
+        _ if text.is_empty() => {
+            if message.mention {
+                copy.new_mention.clone()
+            } else {
+                copy.new_message.clone()
+            }
+        }
+        None => text,
+        Some(sender) => render(
+            if message.mention {
+                &copy.mention_body
+            } else {
+                &copy.channel_body
+            },
+            &[("sender", sender), ("text", &text)],
+        ),
+    };
+    Notice {
+        title,
+        body,
+        target: Some(
+            serde_json::json!({ "kind": "channel", "spaceId": space_id, "channelId": channel_id })
+                .to_string(),
+        ),
+    }
+}
+
+pub(crate) fn call_notice(policy: &Policy, peer: &str, locked: bool) -> Notice {
+    let copy = &policy.copy;
+    let name = policy
+        .contacts
+        .get(peer)
+        .filter(|_| policy.show_content && !locked);
+    Notice {
+        title: name.map_or_else(
+            || copy.call_title_hidden.clone(),
+            |name| render(&copy.call_title, &[("name", name)]),
+        ),
+        body: copy.call_body.clone(),
+        target: (!locked).then(|| direct_target(peer)),
+    }
+}
+
+// -- Mentions (`mentions.ts`) --
+
+/// Lower case without the accents of Latin letters, the Turkish dotless i as i, whitespace runs
+/// folded to one space. The webview folds with full Unicode decomposition; this covers the
+/// letters names are written with here.
+fn fold(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut space = false;
+    for character in value.trim().chars().flat_map(char::to_lowercase) {
+        if character.is_whitespace() {
+            space = true;
+            continue;
+        }
+        if ('\u{300}'..='\u{36f}').contains(&character) {
+            continue;
+        }
+        if space && !out.is_empty() {
+            out.push(' ');
+        }
+        space = false;
+        out.push(match character {
+            'à'..='å' | 'ā' | 'ă' | 'ą' => 'a',
+            'ç' | 'ć' | 'č' => 'c',
+            'è'..='ë' | 'ē' | 'ę' | 'ě' => 'e',
+            'ì'..='ï' | 'ı' | 'ī' | 'į' => 'i',
+            'ğ' => 'g',
+            'ñ' | 'ń' | 'ň' => 'n',
+            'ò'..='ö' | 'ø' | 'ō' | 'ő' => 'o',
+            'ş' | 'ś' | 'š' => 's',
+            'ù'..='ü' | 'ū' | 'ů' | 'ű' => 'u',
+            'ý' | 'ÿ' => 'y',
+            'ž' | 'ź' | 'ż' => 'z',
+            other => other,
+        });
+    }
+    out
+}
+
+fn word(character: char) -> bool {
+    character.is_alphanumeric() || character == '_'
+}
+
+/// Whether `text` mentions `name`: "@name" at word boundaries, case and accents aside.
+fn mentions_name(text: &str, name: &str) -> bool {
+    let target = fold(name);
+    if target.chars().count() < MIN_NAME_CHARS {
+        return false;
+    }
+    let haystack = fold(text);
+    let needle = format!("@{target}");
+    let mut from = 0;
+    while let Some(found) = haystack[from..].find(&needle) {
+        let at = from + found;
+        let before = haystack[..at].chars().next_back();
+        let after = haystack[at + needle.len()..].chars().next();
+        if !before.is_some_and(|c| word(c) || c == '.') && !after.is_some_and(word) {
+            return true;
+        }
+        from = at + 1;
+        while !haystack.is_char_boundary(from) {
+            from += 1;
+        }
+    }
+    false
+}
+
+fn mentions_any(text: &str, names: &[String]) -> bool {
+    names.iter().any(|name| mentions_name(text, name))
+}
+
+// -- The watcher (Android) --
+
+#[cfg(target_os = "android")]
+pub(crate) use watcher::spawn;
+
+#[cfg(target_os = "android")]
+mod watcher {
+    use hub_app::{DmCallDirection, DmCallPhase, StateInvalidationScope};
+    use serde_json::Value;
+    use tauri::{AppHandle, Manager};
+    use tokio::sync::broadcast::error::RecvError;
+
+    use super::{
+        ChannelMessage, PAGE_MESSAGES, call_notice, channel_level, channel_notice, direct_notice,
+        direct_open, first_tell, level_admits, mentions_any, policy,
+    };
+    use crate::{
+        android_background,
+        state::{DesktopState, encode_id},
+    };
+
+    /// Follows the events of the module doc for as long as the state lives.
+    pub(crate) fn spawn(app: AppHandle) {
+        let state = app.state::<DesktopState>();
+        let mut invalidations = state.subscribe_state_invalidations();
+        let mut calls = state.subscribe_dm_call();
+        tauri::async_runtime::spawn(async move {
+            let mut ringing: Option<String> = None;
+            loop {
+                tokio::select! {
+                    received = invalidations.recv() => match received {
+                        Ok(invalidation) => {
+                            let Some(since) = super::background_since() else { continue };
+                            let account = encode_id(invalidation.account_id.as_bytes());
+                            for scope in invalidation.scopes.as_slice() {
+                                match scope {
+                                    StateInvalidationScope::Conversation { peer_account_id } => {
+                                        let peer = encode_id(peer_account_id.as_bytes());
+                                        direct(&app, &account, &peer, since).await;
+                                    }
+                                    StateInvalidationScope::SpaceChannel { room_id, channel_id } => {
+                                        let space = encode_id(room_id.as_bytes());
+                                        let channel = encode_id(channel_id.as_bytes());
+                                        channel_message(&app, &account, &space, &channel, since).await;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        Err(RecvError::Lagged(_)) => {}
+                        Err(RecvError::Closed) => return,
+                    },
+                    changed = calls.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                        let view = *calls.borrow_and_update();
+                        let ring = view.filter(|view| {
+                            view.direction == DmCallDirection::Incoming
+                                && view.phase == DmCallPhase::Ringing
+                        });
+                        let call = ring.map(|view| encode_id(view.call_id.as_bytes()));
+                        if call == ringing {
+                            continue;
+                        }
+                        if let Some(ended) = ringing.take() {
+                            android_background::cancel_ring(ended);
+                        }
+                        if let (Some(view), Some(call)) = (ring, call) {
+                            let peer = encode_id(view.peer_account_id.as_bytes());
+                            if ring_call(&app, &peer, &call) {
+                                ringing = Some(call);
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    /// Whether the app is locked; a failed read counts as locked.
+    fn locked(app: &AppHandle) -> bool {
+        app.state::<DesktopState>()
+            .app_lock_status()
+            .ok()
+            .and_then(|status| serde_json::to_value(status).ok())
+            .and_then(|status| status["locked"].as_bool())
+            .unwrap_or(true)
+    }
+
+    async fn direct(app: &AppHandle, account: &str, peer: &str, since: u64) {
+        let Some(policy) = policy().filter(|policy| policy.account_id == account) else {
+            return;
+        };
+        if !direct_open(&policy, peer) {
+            return;
+        }
+        let state = app.state::<DesktopState>();
+        let Ok(page) = state.conversation_page(peer.to_owned(), None).await else {
+            return;
+        };
+        let Ok(page) = serde_json::to_value(&page) else {
+            return;
+        };
+        let newest = page["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|message| message["direction"] == "incoming")
+            .filter_map(|message| Some((message["admittedAtMs"].as_u64()?, message)))
+            .max_by_key(|(admitted, _)| *admitted);
+        let Some((admitted, message)) = newest else {
+            return;
+        };
+        if !first_tell(&format!("dm:{peer}"), admitted, since) {
+            return;
+        }
+        let text = message["text"].as_str().unwrap_or_default();
+        android_background::notify(account, &direct_notice(&policy, peer, text, locked(app)));
+    }
+
+    async fn channel_message(
+        app: &AppHandle,
+        account: &str,
+        space: &str,
+        channel: &str,
+        since: u64,
+    ) {
+        let Some(policy) = policy().filter(|policy| policy.account_id == account) else {
+            return;
+        };
+        let Some(level) = channel_level(&policy, space, channel) else {
+            return;
+        };
+        let state = app.state::<DesktopState>();
+        let Ok(page) = state
+            .scoped_channel_messages(space.to_owned(), channel.to_owned(), None, PAGE_MESSAGES)
+            .await
+        else {
+            return;
+        };
+        let Ok(page) = serde_json::to_value(&page) else {
+            return;
+        };
+        let received = |message: &Value| {
+            message["receivedAtMs"]
+                .as_u64()
+                .or_else(|| message["createdAtMs"].as_u64())
+        };
+        let fresh: Vec<&Value> = page["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|message| {
+                message["authorAccountId"] != account
+                    && message["blockedAuthor"] != true
+                    && message["content"]["kind"] == "available"
+                    && received(message).is_some_and(|at| at >= since)
+            })
+            .collect();
+        let mentions = |message: &Value| {
+            message["newcomer"] != true
+                && (message["replyTo"]["mentionsReader"] == true
+                    || mentions_any(
+                        message["content"]["text"].as_str().unwrap_or_default(),
+                        &policy.own_names,
+                    ))
+        };
+        let Some(newest) = fresh.iter().filter_map(|message| received(message)).max() else {
+            return;
+        };
+        let subject = fresh
+            .iter()
+            .copied()
+            .find(|message| mentions(message))
+            .or_else(|| {
+                fresh
+                    .iter()
+                    .copied()
+                    .find(|message| received(message) == Some(newest))
+            });
+        let Some(subject) = subject else {
+            return;
+        };
+        let mention = mentions(subject);
+        if !level_admits(level, mention)
+            || !first_tell(&format!("{space}/{channel}"), newest, since)
+        {
+            return;
+        }
+        let author = subject["authorAccountId"].as_str().unwrap_or_default();
+        let message = ChannelMessage {
+            sender: policy.contacts.get(author).map(String::as_str),
+            text: subject["content"]["text"].as_str().unwrap_or_default(),
+            mention,
+        };
+        let notice = channel_notice(&policy, space, channel, &message, locked(app));
+        android_background::notify(account, &notice);
+    }
+
+    /// Rings for an incoming DM call while in the background; whether it rang.
+    fn ring_call(app: &AppHandle, peer: &str, call: &str) -> bool {
+        if super::background_since().is_none() {
+            return false;
+        }
+        let Some(policy) = policy() else {
+            return false;
+        };
+        if !direct_open(&policy, peer) {
+            return false;
+        }
+        let notice = call_notice(&policy, peer, locked(app));
+        android_background::ring(&policy.account_id, call, &notice);
+        true
+    }
+}
+
+#[cfg(test)]
+#[path = "background_notify_tests.rs"]
+mod tests;

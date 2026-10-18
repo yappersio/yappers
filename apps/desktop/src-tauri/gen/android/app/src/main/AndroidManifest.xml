@@ -10,6 +10,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- #3: the background connection keeps the node receiving messages and calls. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
+    <!-- #3: an incoming call rings full screen over the lock screen. -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
@@ -27,6 +31,8 @@
         android:usesCleartextTraffic="${usesCleartextTraffic}">
         <service android:name=".AndroidVoiceService" android:exported="false"
             android:foregroundServiceType="microphone|mediaPlayback" />
+        <service android:name=".AndroidConnectionService" android:exported="false"
+            android:foregroundServiceType="remoteMessaging" />
         <activity
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|fontScale|smallestScreenSize|screenLayout|uiMode"
             android:launchMode="singleTask"
@@ -50,6 +56,7 @@
         </activity>
 
         <activity android:name=".QrScannerActivity" android:exported="false"
+            android:screenOrientation="portrait"
             android:theme="@style/Theme.hub_desktop" />
 
         <provider android:name="androidx.core.content.FileProvider"

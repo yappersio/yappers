@@ -306,7 +306,13 @@ class AndroidAudioPlugin(private val activity: Activity) : Plugin(activity) {
     val engine = streams.values.firstOrNull { it.isRunning }
     val active = allowed() && focused && leases > 0 && engine != null
     val stale = args.speaker != null && (!active || args.expectedSessionKey != sessionKey)
-    if (!stale && args.speaker != null) routing.setSpeaker(args.speaker!!)
+    // A switch answers once the system routed it (#9), so the reply names the new device.
+    if (!stale && args.speaker != null) routing.setSpeaker(args.speaker!!) { resolveRoute(invoke, false) }
+    else resolveRoute(invoke, stale)
+  }
+  private fun resolveRoute(invoke: Invoke, stale: Boolean) {
+    val engine = streams.values.firstOrNull { it.isRunning }
+    val active = allowed() && focused && leases > 0 && engine != null
     val device = if (active) routing.device(engine?.outputDevice()) else null
     invoke.resolve(JSObject().apply {
       put("supported", true); put("active", active); put("sessionKey", if (active) sessionKey else null)

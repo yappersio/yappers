@@ -1,0 +1,77 @@
+// The rules the native side follows while the webview is paused (test round 2026-10-15 #3,
+// `src-tauri/src/background_notify.rs`): a snapshot of this device's notification preferences,
+// levels and chat mutes, the names a notice can show, and the wording as templates. Pushed
+// whenever one of them may have changed and when the app leaves the screen; Rust keeps the last.
+
+import { invoke } from "@tauri-apps/api/core";
+
+import { notificationLevelsStore, spaceNotificationLevel } from "../app/notifications/notificationLevels";
+import { notificationPreferencesStore } from "../app/notifications/notificationPreferences";
+import { readReadyAccount } from "../app/notifications/readAccount";
+import { readChatPreferences } from "../features/groups/chatPreferences";
+import { groupDataSnapshot } from "../features/groups/groupData";
+import { contactDisplayName, knownMemberNames } from "../features/people/personName";
+import { scopedSpaceQueryStore } from "../features/scopedSpaces/scopedSpaceQueryStore";
+import { SCOPED_SPACE_LIST_KEY, scopedChannelsKey, scopedMembersKey } from "../features/scopedSpaces/scopedSpaceQueryRuntime";
+import { canonicalStore } from "../state/canonical/canonicalStore";
+
+/** The wording with `{space}`, `{channel}`, `{sender}`, `{text}` and `{name}` left to fill. */
+export interface BackgroundCopy {
+  newMessage: string; newMention: string; channelTitle: string; channelOnlyTitle: string; channelBody: string;
+  mentionBody: string; callTitle: string; callTitleHidden: string; callBody: string; lockedTitle: string; lockedBody: string;
+}
+
+/** The most entries of one kind pushed; Rust refuses more than 4096. */
+const MAX_ENTRIES = 2_048;
+
+export function backgroundPolicy(accountId: string, copy: BackgroundCopy) {
+  const preferences = notificationPreferencesStore.getState().preferences;
+  const account = readReadyAccount(canonicalStore, accountId);
+  if (account === null) return null;
+  const entries = scopedSpaceQueryStore.getState().entries;
+  const memberNames = knownMemberNames(entries);
+  const contacts: Record<string, string> = {};
+  for (const contact of account.contacts.slice(0, MAX_ENTRIES)) {
+    if (contact.state === "accepted") contacts[contact.accountId] = contactDisplayName(contact, memberNames);
+  }
+  const ownNames = new Set<string>(account.displayName ? [account.displayName] : []);
+  const levels: Record<string, string> = {};
+  const spaces: Record<string, { name: string; group: boolean; channels: Record<string, string> }> = {};
+  const list = entries[SCOPED_SPACE_LIST_KEY];
+  for (const space of list?.kind === "spaceList" ? list.spaces.slice(0, MAX_ENTRIES) : []) {
+    levels[space.spaceId] = spaceNotificationLevel(preferences, notificationLevelsStore.getState(), space.spaceId);
+    const channels: Record<string, string> = {};
+    const known = entries[scopedChannelsKey(space.spaceId)];
+    for (const channel of known?.kind === "channels" ? known.channels.slice(0, MAX_ENTRIES) : []) channels[channel.channelId] = channel.name;
+    spaces[space.spaceId] = { name: space.name, group: false, channels };
+    const members = entries[scopedMembersKey(space.spaceId)];
+    const local = members?.kind === "members" ? members.members.find((member) => member.isLocal) : undefined;
+    if (local?.displayName) ownNames.add(local.displayName);
+  }
+  const groups = groupDataSnapshot();
+  if (groups.accountId === accountId) {
+    for (const group of groups.groups.slice(0, MAX_ENTRIES)) {
+      if (group.archived) continue;
+      spaces[group.groupId] = { name: group.name, group: true, channels: { [group.textChannelId]: group.name } };
+      levels[group.groupId] = spaceNotificationLevel(preferences, notificationLevelsStore.getState(), group.groupId);
+    }
+  }
+  return {
+    accountId, enabled: preferences.desktop, showContent: preferences.showContent, doNotDisturb: preferences.doNotDisturb,
+    mutedSpaces: preferences.mutedSpaces.slice(0, MAX_ENTRIES), mutedChannels: preferences.mutedChannels.slice(0, MAX_ENTRIES),
+    mutedChats: readChatPreferences(accountId).muted.slice(0, MAX_ENTRIES), levels, ownNames: [...ownNames].slice(0, MAX_ENTRIES),
+    contacts, spaces, copy,
+  };
+}
+
+/** Sends the current snapshot; never throws (the preview and the tests have no native side). */
+export function pushBackgroundPolicy(accountId: string | null, copy: BackgroundCopy): void {
+  try {
+    const policy = accountId === null ? null : backgroundPolicy(accountId, copy);
+    // An account not loaded yet keeps the last snapshot; only a departed one clears it.
+    if (accountId !== null && policy === null) return;
+    void invoke("set_background_notify_policy", { policy }).catch(() => undefined);
+  } catch {
+    // No native side: nothing to keep.
+  }
+}

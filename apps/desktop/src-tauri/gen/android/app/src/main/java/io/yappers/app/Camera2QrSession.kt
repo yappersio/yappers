@@ -41,6 +41,9 @@ internal class Camera2QrSession(
   private var surface: Surface? = null
   private var worker: HandlerThread? = null
   private var lastDecode = 0L
+  /** The visible share of the sensor frame's width and height (`transformPreview`). */
+  @Volatile private var cropWidth = 1f
+  @Volatile private var cropHeight = 1f
 
   fun start(texture: SurfaceTexture) {
     stop()
@@ -125,7 +128,9 @@ internal class Camera2QrSession(
       val bytes = ByteArray(width * height)
       luminance = bytes
       for (y in 0 until height) for (x in 0 until width) bytes[y * width + x] = buffer.get(offset + y * stride + x * pixel)
-      val source = PlanarYUVLuminanceSource(bytes, width, height, 0, 0, width, height, false)
+      val cropW = (width * cropWidth).toInt().coerceIn(1, width)
+      val cropH = (height * cropHeight).toInt().coerceIn(1, height)
+      val source = PlanarYUVLuminanceSource(bytes, width, height, (width - cropW) / 2, (height - cropH) / 2, cropW, cropH, false)
       val decoder = QRCodeReader()
       val text = try {
         decoder.decode(BinaryBitmap(HybridBinarizer(source)), mapOf(DecodeHintType.TRY_HARDER to true)).text
@@ -137,23 +142,37 @@ internal class Camera2QrSession(
     finally { luminance?.fill(0); image.close() }
   }
 
+  /**
+   * The SurfaceTexture already turns the sensor image to the display's natural orientation, so
+   * the preview only turns back the display's own rotation (as Camera2Basic does), then fills the
+   * view at one scale. The decoder reads only the part of the frame this leaves visible.
+   */
   private fun transformPreview(size: Size, characteristics: CameraCharacteristics) {
     val width = preview.width.toFloat(); val height = preview.height.toFloat()
     if (width <= 0 || height <= 0) return
     @Suppress("DEPRECATION")
     val degrees = when (preview.display?.rotation) { Surface.ROTATION_90 -> 90; Surface.ROTATION_180 -> 180; Surface.ROTATION_270 -> 270; else -> 0 }
     val sensor = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
-    val angle = (sensor - degrees + 360) % 360
-    val rotatedWidth = if (angle % 180 == 0) size.width else size.height
-    val rotatedHeight = if (angle % 180 == 0) size.height else size.width
-    val scale = maxOf(width / rotatedWidth, height / rotatedHeight)
+    // The content as the TextureView receives it: the buffer in the natural orientation.
+    val contentWidth = (if (sensor % 180 == 0) size.width else size.height).toFloat()
+    val contentHeight = (if (sensor % 180 == 0) size.height else size.width).toFloat()
+    val angle = (360 - degrees) % 360
+    val shownWidth = if (angle % 180 == 0) contentWidth else contentHeight
+    val shownHeight = if (angle % 180 == 0) contentHeight else contentWidth
+    val scale = maxOf(width / shownWidth, height / shownHeight)
     val desired = Matrix().apply {
-      postTranslate(-size.width / 2f, -size.height / 2f)
+      postTranslate(-contentWidth / 2f, -contentHeight / 2f)
       postRotate(angle.toFloat()); postScale(scale, scale); postTranslate(width / 2f, height / 2f)
     }
     val inverse = Matrix()
-    Matrix().apply { setScale(width / size.width, height / size.height) }.invert(inverse)
+    Matrix().apply { setScale(width / contentWidth, height / contentHeight) }.invert(inverse)
     preview.setTransform(Matrix().apply { setConcat(desired, inverse) })
+    // Visible share of each screen axis, mapped onto the sensor frame's axes.
+    val visibleX = (width / scale / shownWidth).coerceIn(0.1f, 1f)
+    val visibleY = (height / scale / shownHeight).coerceIn(0.1f, 1f)
+    val swapped = ((sensor - degrees + 360) % 180) != 0
+    cropWidth = if (swapped) visibleY else visibleX
+    cropHeight = if (swapped) visibleX else visibleY
   }
 
   private fun fail(code: String, epoch: Int) {
