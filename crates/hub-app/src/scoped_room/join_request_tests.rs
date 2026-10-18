@@ -336,9 +336,13 @@ fn record_join_request_publishes_a_space_invalidation_on_store_and_refresh() {
             .try_recv()
             .expect("the stored request's invalidation");
         assert_eq!(published.account_id, owner.account_id());
+        // #36: the Space list badges the Spaces with requests waiting.
         assert_eq!(
             published.scopes.as_ref(),
-            &[StateInvalidationScope::Space { room_id }]
+            &[
+                StateInvalidationScope::SpaceList,
+                StateInvalidationScope::Space { room_id }
+            ]
         );
     }
 }

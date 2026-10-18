@@ -46,6 +46,15 @@ pub struct ScopedSpaceMembersPageResponse {
     total: usize,
 }
 
+/// #52: one page of a picker's member search: `next` is the opaque cursor
+/// of the page after it, `null` on the last.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedSpaceMemberSearchResponse {
+    members: Vec<ScopedSpaceMemberDto>,
+    next: Option<String>,
+}
+
 impl DesktopState {
     /// What the window shows: the Space `space_id` with `channel_id` open,
     /// or nothing for no `space_id` (see the module doc).
@@ -114,6 +123,40 @@ impl DesktopState {
                 .collect(),
             next: page.next.map(|account_id| encode_id(account_id.as_bytes())),
             total: page.total,
+        })
+    }
+
+    /// #52: the members of `space_id` a picker's `query` names, a page at a
+    /// time (`ScopedRoomUseCases::search_space_members`).
+    pub async fn scoped_search_space_members(
+        &self,
+        space_id: String,
+        query: String,
+        after: Option<String>,
+        limit: usize,
+    ) -> Result<ScopedSpaceMemberSearchResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let after = after
+            .map(|cursor| {
+                data_encoding::HEXLOWER
+                    .decode(cursor.as_bytes())
+                    .map_err(|_| scoped_invalid_input())
+            })
+            .transpose()?;
+        let _operation = self.operations.lock().await;
+        self.ready_account()?;
+        let page = self
+            .app
+            .scoped_rooms()
+            .search_space_members(room_id, &query, after.as_deref(), limit)
+            .map_err(map_scoped_projection_error)?;
+        Ok(ScopedSpaceMemberSearchResponse {
+            members: page
+                .members
+                .into_iter()
+                .map(scoped_space_member_dto)
+                .collect(),
+            next: page.next.map(|cursor| encode_id(&cursor)),
         })
     }
 

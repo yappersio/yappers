@@ -193,7 +193,13 @@ pub(super) fn received(
         }
     }
     if changed {
-        let _ = app.publish_state_invalidation(local, [StateInvalidationScope::Space { room_id }]);
+        let _ = app.publish_state_invalidation(
+            local,
+            [
+                StateInvalidationScope::SpaceList,
+                StateInvalidationScope::Space { room_id },
+            ],
+        );
     }
 }
 

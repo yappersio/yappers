@@ -236,19 +236,26 @@ impl ScopedRoomUseCases {
     ///
     /// TH-36: `request` is the request as its requester's device signed it,
     /// which the link device checked; it is stored, and relayed, verbatim.
+    ///
+    /// #35: `pending_since_ms` is when a requester asking again first asked:
+    /// a denial of that first request refuses this one too
+    /// ([`hub_store::Store::put_signed_room_scoped_join_request_since`]).
     pub(crate) fn record_signed_join_request(
         &self,
         room_id: RoomId,
         request: &SignedRoomJoinLinkRequest,
         link: &GovernanceJoinLink,
         now_ms: u64,
+        pending_since_ms: Option<u64>,
     ) -> Result<ScopedJoinRequestRecorded, ScopedJoinRequestError> {
         self.record_join_request_with(
             room_id,
             request.statement.requester_account_id,
             link,
             now_ms,
-            |store| store.put_signed_room_scoped_join_request(room_id, request),
+            |store| {
+                store.put_signed_room_scoped_join_request_since(room_id, request, pending_since_ms)
+            },
         )
     }
 
@@ -273,7 +280,7 @@ impl ScopedRoomUseCases {
             link,
             now_ms,
         );
-        self.record_signed_join_request(room_id, &request, link, now_ms)
+        self.record_signed_join_request(room_id, &request, link, now_ms, None)
     }
 
     fn record_join_request_with(
@@ -345,9 +352,13 @@ impl ScopedRoomUseCases {
         // the book again. Best-effort, like every other publish: the request
         // is stored whether or not anyone listens.
         let local_account_id = self.local_account_id()?;
+        // #36: the Space list badges the Spaces with requests waiting.
         let _ = self.app.publish_state_invalidation(
             local_account_id,
-            [StateInvalidationScope::Space { room_id }],
+            [
+                StateInvalidationScope::SpaceList,
+                StateInvalidationScope::Space { room_id },
+            ],
         );
         Ok(ScopedJoinRequestRecorded::Stored)
     }
@@ -492,6 +503,13 @@ impl ScopedRoomUseCases {
             }
         };
         store.remove_room_scoped_join_request(room_id, requester_account_id)?;
+        let _ = self.app.publish_state_invalidation(
+            self.local_account_id()?,
+            [
+                StateInvalidationScope::SpaceList,
+                StateInvalidationScope::Space { room_id },
+            ],
+        );
         Ok(ticket)
     }
 
@@ -525,7 +543,49 @@ impl ScopedRoomUseCases {
         )?;
         let entry = join_request_relay::relayed(&request, true);
         join_request_relay::relay(&self.app, room_id, vec![entry]);
+        let _ = self.app.publish_state_invalidation(
+            local_account_id,
+            [
+                StateInvalidationScope::SpaceList,
+                StateInvalidationScope::Space { room_id },
+            ],
+        );
         Ok(removed)
+    }
+
+    /// #36: how many join requests wait in each Space whose requests the
+    /// local account decides, Spaces with none left out: one read of each
+    /// Space's bounded book (`MAX_ROOM_SCOPED_JOIN_REQUESTS_PER_ROOM`), no
+    /// write, whatever the Spaces' sizes.
+    pub fn pending_join_request_counts(
+        &self,
+        now_ms: u64,
+    ) -> Result<Vec<(RoomId, usize)>, ScopedJoinRequestError> {
+        let local_account_id = self.local_account_id()?;
+        let store = self.app.store();
+        let mut counts = Vec::new();
+        for room_id in store
+            .room_scoped_known_rooms()
+            .map_err(ScopedRoomError::from)?
+        {
+            let Ok(state) = governance::state(&self.app, room_id) else {
+                continue;
+            };
+            if require_invite_permission(&state, room_id, local_account_id).is_err() {
+                continue;
+            }
+            let waiting = store
+                .room_scoped_join_requests(room_id)?
+                .iter()
+                .filter(|request| {
+                    !join_request_relay::resolved(&state, request.requester_account_id, now_ms)
+                })
+                .count();
+            if waiting > 0 {
+                counts.push((room_id, waiting));
+            }
+        }
+        Ok(counts)
     }
 
     /// The open invite to `requester_account_id` this device holds, as a

@@ -337,6 +337,21 @@ pub struct ScopedSpaceMemberPage {
     pub total: usize,
 }
 
+/// #52: one page of [`ScopedRoomUseCases::search_space_members`].
+#[derive(Clone, Debug)]
+pub struct ScopedSpaceMemberSearchPage {
+    pub members: Vec<ScopedSpaceMember>,
+    /// Where the next page goes on, opaque; `None` on the last page.
+    pub next: Option<Vec<u8>>,
+}
+
+/// #52: the most members one search page holds.
+pub const SPACE_MEMBER_SEARCH_LIMIT: usize = 50;
+/// #52: the longest search query, in bytes.
+const SPACE_MEMBER_SEARCH_QUERY_BYTES: usize = 64;
+/// #52: the shortest query read as an account id prefix too.
+const ACCOUNT_PREFIX_MIN: usize = 4;
+
 /// One of a Space's roles, summarised for a role list (ADR 0055 plan slice
 /// S33b, owner decision 30): its id -- its definition's operation id, which
 /// every assignment names -- its name, mask and look as its concurrent
@@ -1452,6 +1467,127 @@ impl ScopedRoomUseCases {
         })
     }
 
+    /// #52: the current members of `room_id` a picker's `query` names, a
+    /// bounded page at a time: on the first page the local account and the
+    /// members whose account id starts with a hex `query` (the member list
+    /// shows a member without a name by its id), then on every page the
+    /// members whose shown name has a word that starts with `query`
+    /// (`member_profiles`' word index, a bounded range read), in name order.
+    /// No list of every member is read. An empty query finds no member: a
+    /// picker shows the Space's roles then. `after` is a page's `next`.
+    pub fn search_space_members(
+        &self,
+        room_id: RoomId,
+        query: &str,
+        after: Option<&[u8]>,
+        limit: usize,
+    ) -> Result<ScopedSpaceMemberSearchPage, ScopedProjectionError> {
+        let invalid = || {
+            ScopedProjectionError::from(ScopedRoomError::Rejected(
+                ScopedRejectReason::InvalidPayload,
+            ))
+        };
+        let local_account_id = self.local_account_id()?;
+        let state = governance::state(&self.app, room_id)?;
+        if !state.is_member(local_account_id) {
+            return Err(ScopedRoomError::NotSpaceMember {
+                room_id,
+                account_id: local_account_id,
+            }
+            .into());
+        }
+        let query = query.trim().to_lowercase();
+        if query.len() > SPACE_MEMBER_SEARCH_QUERY_BYTES {
+            return Err(invalid());
+        }
+        let limit = limit.clamp(1, SPACE_MEMBER_SEARCH_LIMIT);
+        let after = match after {
+            None => None,
+            Some(cursor) => {
+                if cursor.len() < AccountId::BYTE_LEN {
+                    return Err(invalid());
+                }
+                let (account, word) = cursor.split_at(AccountId::BYTE_LEN);
+                let account: [u8; 32] = account.try_into().map_err(|_| invalid())?;
+                let word = std::str::from_utf8(word).map_err(|_| invalid())?;
+                Some((word.to_owned(), AccountId::from_bytes(account)))
+            }
+        };
+        if query.is_empty() {
+            return Ok(ScopedSpaceMemberSearchPage {
+                members: Vec::new(),
+                next: None,
+            });
+        }
+        // The first page's own finds, read again on every page so a later
+        // page leaves them out.
+        let mut first: Vec<AccountId> = Vec::new();
+        if member_profiles::local_member_name(&self.app, local_account_id)
+            .is_some_and(|name| member_profiles::name_match(&name, &query).is_some())
+        {
+            first.push(local_account_id);
+        }
+        if let Some(lower) = account_prefix_floor(&query) {
+            let mut candidates = state.members_after(Some(lower));
+            let exact = state
+                .membership(lower)
+                .map(|membership| (lower, membership));
+            for (account_id, _) in exact.into_iter().chain(&mut candidates) {
+                if first.len() >= limit {
+                    break;
+                }
+                let hex = hex_id(account_id);
+                if !hex.starts_with(&query) {
+                    break;
+                }
+                if !first.contains(&account_id) {
+                    first.push(account_id);
+                }
+            }
+        }
+        let mut accounts = if after.is_none() {
+            first.clone()
+        } else {
+            Vec::new()
+        };
+        let wanted = limit.saturating_sub(accounts.len()).max(1);
+        let found = member_profiles::member_name_search(
+            &self.app,
+            room_id,
+            &query,
+            after.as_ref(),
+            wanted,
+            wanted.saturating_mul(4),
+        );
+        for account_id in found.accounts {
+            // The names rows can hold a member removed a moment ago.
+            if state.is_member(account_id) && !first.contains(&account_id) {
+                accounts.push(account_id);
+            }
+        }
+        let next = found.next.map(|(word, account_id)| {
+            let mut cursor = account_id.as_bytes().to_vec();
+            cursor.extend_from_slice(word.as_bytes());
+            cursor
+        });
+        let rank = self.space_role_ranks(room_id, &state)?;
+        let members = accounts
+            .into_iter()
+            .filter_map(|account_id| {
+                let membership = state.membership(account_id)?;
+                Some(self.space_member(
+                    room_id,
+                    &state,
+                    &rank,
+                    local_account_id,
+                    account_id,
+                    membership,
+                ))
+            })
+            .collect();
+        Ok(ScopedSpaceMemberSearchPage { members, next })
+    }
+
     /// Each of `room_id`'s roles by its place in the Space's role order.
     fn space_role_ranks(
         &self,
@@ -2516,4 +2652,31 @@ pub(super) fn known_channel_ids(
         .channels()
         .map(|(channel_id, _)| channel_id)
         .collect())
+}
+
+/// #52: the lowest account id a hex `query` of at least [`ACCOUNT_PREFIX_MIN`]
+/// characters starts, `None` for any other query.
+fn account_prefix_floor(query: &str) -> Option<AccountId> {
+    if query.len() < ACCOUNT_PREFIX_MIN
+        || query.len() > AccountId::BYTE_LEN * 2
+        || !query.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    let mut bytes = [0_u8; 32];
+    for (index, digit) in query.bytes().enumerate() {
+        let nibble = char::from(digit).to_digit(16)? as u8;
+        bytes[index / 2] |= if index % 2 == 0 { nibble << 4 } else { nibble };
+    }
+    Some(AccountId::from_bytes(bytes))
+}
+
+/// An account id as the desktop shows it: lowercase hex.
+fn hex_id(account_id: AccountId) -> String {
+    use std::fmt::Write;
+    let mut hex = String::with_capacity(64);
+    for byte in account_id.as_bytes() {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
 }

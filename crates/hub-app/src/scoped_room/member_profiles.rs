@@ -95,6 +95,10 @@
 //! profile revision and photo), read once from the store and then updated
 //! in place by every card this module stores or drops
 //! ([`ScopedMemberProfiles`]), so a new card costs one row, never a reload.
+//! #52: beside them a word index -- each word start of a lowercased name,
+//! at most [`NAME_INDEX_WORDS`] per name -- answers a picker's search by a
+//! bounded range read ([`member_name_search`]), updated with the row it
+//! indexes.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -217,16 +221,103 @@ pub(super) struct ScopedMemberProfiles {
     local_profile: Mutex<Option<ProfileView>>,
 }
 
-/// One Space's names rows, by account and by photo.
+/// One Space's names rows, by account, by photo and by word.
 #[derive(Default)]
 struct HeldNames {
     by_account: BTreeMap<AccountId, RoomScopedMemberName>,
     by_photo: BTreeMap<CiphertextBlobHash, BTreeSet<AccountId>>,
+    /// #52: each name from each of its word starts on, lowercased.
+    by_word: BTreeSet<(String, AccountId)>,
+}
+
+/// #52: the most word starts of one name the index keeps.
+pub(super) const NAME_INDEX_WORDS: usize = 8;
+
+/// #52: `name` lowercased from each of its word starts on (a letter or
+/// digit after anything else), at most [`NAME_INDEX_WORDS`].
+pub(super) fn name_words(name: &str) -> Vec<String> {
+    let name = name.trim().to_lowercase();
+    let mut words = Vec::new();
+    let mut previous: Option<char> = None;
+    for (offset, character) in name.char_indices() {
+        if character.is_alphanumeric() && !previous.is_some_and(char::is_alphanumeric) {
+            words.push(name[offset..].to_owned());
+            if words.len() == NAME_INDEX_WORDS {
+                break;
+            }
+        }
+        previous = Some(character);
+    }
+    words
+}
+
+/// #52: the first of `name`'s word starts `query` (lowercased) begins.
+pub(super) fn name_match(name: &str, query: &str) -> Option<String> {
+    name_words(name)
+        .into_iter()
+        .find(|word| word.starts_with(query))
+}
+
+/// #52: what one search read of a Space's names found: the accounts in
+/// name order, and where the next read starts after.
+pub(super) struct NameSearch {
+    pub(super) accounts: Vec<AccountId>,
+    pub(super) next: Option<(String, AccountId)>,
 }
 
 impl HeldNames {
+    /// #52: at most `limit` accounts whose name has a word start `query`
+    /// begins, after `after`, reading at most `budget` index rows. An
+    /// account counts once, at its first matching word.
+    fn search(
+        &self,
+        query: &str,
+        after: Option<&(String, AccountId)>,
+        limit: usize,
+        budget: usize,
+    ) -> NameSearch {
+        use std::ops::Bound;
+        let start = match after {
+            Some(after) => Bound::Excluded(after.clone()),
+            None => Bound::Included((query.to_owned(), AccountId::from_bytes([0; 32]))),
+        };
+        let mut accounts = Vec::new();
+        let mut last = None;
+        for (examined, (word, account_id)) in
+            self.by_word.range((start, Bound::Unbounded)).enumerate()
+        {
+            if !word.starts_with(query) {
+                return NameSearch {
+                    accounts,
+                    next: None,
+                };
+            }
+            if accounts.len() == limit || examined == budget {
+                return NameSearch {
+                    accounts,
+                    next: last,
+                };
+            }
+            last = Some((word.clone(), *account_id));
+            let first = self
+                .by_account
+                .get(account_id)
+                .and_then(|name| name_match(&name.display_name, query));
+            if first.as_deref() == Some(word.as_str()) {
+                accounts.push(*account_id);
+            }
+        }
+        NameSearch {
+            accounts,
+            next: None,
+        }
+    }
+
     fn insert(&mut self, name: RoomScopedMemberName) {
         self.remove(name.account_id);
+        for word in name_words(&name.display_name) {
+            self.by_word.insert((word, name.account_id));
+        }
         if let Some(photo) = name.photo {
             self.by_photo
                 .entry(photo.hash)
@@ -240,6 +331,9 @@ impl HeldNames {
         let Some(old) = self.by_account.remove(&account_id) else {
             return;
         };
+        for word in name_words(&old.display_name) {
+            self.by_word.remove(&(word, account_id));
+        }
         if let Some(photo) = old.photo
             && let Some(accounts) = self.by_photo.get_mut(&photo.hash)
         {
@@ -1088,6 +1182,28 @@ pub(super) fn member_name(
         })
 }
 
+/// #52: [`HeldNames::search`] over `room_id`'s names rows: `query` is
+/// lowercased already.
+pub(super) fn member_name_search(
+    app: &HubApp,
+    room_id: RoomId,
+    query: &str,
+    after: Option<&(String, AccountId)>,
+    limit: usize,
+    budget: usize,
+) -> NameSearch {
+    app.scoped_room_runtime
+        .member_profiles()
+        .with_held(app, room_id, |names| {
+            names.search(query, after, limit, budget)
+        })
+}
+
+/// #52: the local account's own name, as [`member_name`] names it.
+pub(super) fn local_member_name(app: &HubApp, local_account_id: AccountId) -> Option<String> {
+    local_profile(app, local_account_id).map(|profile| profile.display_name.as_str().to_owned())
+}
+
 /// Drops the stored cards of `room_id`'s accounts that are no members of
 /// `state` any more (see the module doc's "Removal").
 pub(super) fn drop_lost(app: &HubApp, room_id: RoomId, state: &GovernanceState) {
@@ -1304,5 +1420,51 @@ mod tests {
         names.remove(account(2));
         assert!(names.by_photo.is_empty());
         assert_eq!(names.by_account.len(), 1);
+    }
+
+    /// #52: a name is found from each of its word starts, once per account
+    /// at its first matching word, a bounded page at a time; a renamed or
+    /// removed member leaves its old words.
+    #[test]
+    fn held_names_search_by_word_start_in_bounded_pages() {
+        let mut names = HeldNames::default();
+        let row = |byte, name: &str| RoomScopedMemberName {
+            account_id: account(byte),
+            profile_revision: 1,
+            display_name: name.to_owned(),
+            photo: None,
+        };
+        names.insert(row(1, "Caner MacBook"));
+        names.insert(row(2, "Mac Mac"));
+        names.insert(row(3, "Macy"));
+        names.insert(row(4, "Ada"));
+        assert_eq!(
+            name_words("  Caner-MacBook 2 "),
+            vec!["caner-macbook 2", "macbook 2", "2"]
+        );
+        let all = names.search("mac", None, 10, 40);
+        assert_eq!(all.accounts, vec![account(2), account(1), account(3)]);
+        assert!(all.next.is_none());
+        assert_eq!(
+            names.search("caner mac", None, 10, 40).accounts,
+            vec![account(1)]
+        );
+
+        let first = names.search("mac", None, 2, 40);
+        assert_eq!(first.accounts, vec![account(2), account(1)]);
+        let second = names.search("mac", first.next.as_ref(), 2, 40);
+        assert_eq!(second.accounts, vec![account(3)]);
+        assert!(second.next.is_none());
+        // The first row read is "Mac Mac"'s second word, which counts at
+        // its first.
+        let bounded = names.search("mac", None, 10, 2);
+        assert_eq!(bounded.accounts, vec![account(2)]);
+        assert!(bounded.next.is_some());
+
+        names.insert(row(3, "Zed"));
+        names.remove(account(2));
+        assert_eq!(names.search("mac", None, 10, 40).accounts, vec![account(1)]);
+        assert_eq!(names.search("ze", None, 10, 40).accounts, vec![account(3)]);
+        assert_eq!(names.by_word.len(), 4);
     }
 }

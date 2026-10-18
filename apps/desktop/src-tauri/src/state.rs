@@ -182,7 +182,7 @@ mod scoped_moderation;
 mod scoped_moderation_log;
 pub use scoped_moderation_log::ScopedModerationLogResponse;
 mod scoped_presence_scale;
-pub use scoped_presence_scale::ScopedSpaceMembersPageResponse;
+pub use scoped_presence_scale::{ScopedSpaceMemberSearchResponse, ScopedSpaceMembersPageResponse};
 mod scoped_roles;
 mod scoped_space_settings;
 mod scoped_spaces;
@@ -215,8 +215,9 @@ pub use scoped_space_settings::{
     ScopedApproveJoinRequestResponse, ScopedCreateCategoryResponse, ScopedDenyJoinRequestResponse,
     ScopedFetchSpaceAvatarResponse, ScopedHistoryPolicyResponse, ScopedJoinGuardResponse,
     ScopedJoinLinkResponse, ScopedJoinLinksResponse, ScopedJoinPolicyResponse,
-    ScopedMessageSearchResponse, ScopedOperationResponse, ScopedPendingJoinRequestsResponse,
-    ScopedRedeemJoinLinkResponse, ScopedSpaceAvatarImageResponse,
+    ScopedJoinRequestCountsResponse, ScopedMessageSearchResponse, ScopedOperationResponse,
+    ScopedPendingJoinRequestsResponse, ScopedPendingJoinsResponse, ScopedRedeemJoinLinkResponse,
+    ScopedSpaceAvatarImageResponse,
 };
 pub(crate) use scoped_spaces::ScopedErrorKind;
 pub use scoped_spaces::{

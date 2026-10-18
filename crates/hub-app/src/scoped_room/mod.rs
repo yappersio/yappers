@@ -168,6 +168,8 @@ mod join_preview;
 // ADR 0055 plan slice S25b1, owner decision 23: the join policy and the
 // device-local join request book's use cases.
 mod join_request;
+mod outgoing_join;
+pub use outgoing_join::ScopedPendingJoin;
 // 6e E1 (R-SPACE-3): the join request book relayed among the devices that
 // may decide it.
 mod join_request_relay;
@@ -394,8 +396,9 @@ pub use projection::{
     ScopedMessageDelivery, ScopedMessagePage, ScopedMessagePageRequest, ScopedMessageReply,
     ScopedMessageView, ScopedPeerLink, ScopedProjectionError, ScopedReactionSummary,
     ScopedReplyState, ScopedRoleSummary, ScopedSpaceAvatarSummary, ScopedSpaceMember,
-    ScopedSpaceMemberPage, ScopedSpaceSummary, ScopedSyncingSpace, ScopedSyncingState,
-    ScopedVoiceLinkRetry, ScopedVoiceLinkState, ScopedVoiceLinkStatus, ScopedVoiceParticipant,
+    ScopedSpaceMemberPage, ScopedSpaceMemberSearchPage, ScopedSpaceSummary, ScopedSyncingSpace,
+    ScopedSyncingState, ScopedVoiceLinkRetry, ScopedVoiceLinkState, ScopedVoiceLinkStatus,
+    ScopedVoiceParticipant,
 };
 pub use purge::{ScopedPrunePreview, ScopedPurgePreview, ScopedPurgeWindow};
 pub use reactions::{MAX_SCOPED_MESSAGE_REACTORS, MAX_SCOPED_REACTION_CHIPS};

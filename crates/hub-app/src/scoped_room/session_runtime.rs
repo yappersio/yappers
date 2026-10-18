@@ -1129,6 +1129,8 @@ enum RuntimeCommand {
         cancel: CancellationToken,
         display_name: Option<String>,
         note: Option<String>,
+        /// #35: when this device first asked, when it asks again.
+        pending_since_ms: Option<u64>,
         reply: oneshot::Sender<Result<ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError>>,
     },
     /// ADR 0055 plan slice S23c2a, owner decision 21: forward a requester's
@@ -1228,6 +1230,9 @@ pub(crate) struct ScopedRoomSessionRuntime {
     /// OR-3: the task showing content dated ahead once it is due
     /// (`super::due_content`).
     due_content: JoinHandle<()>,
+    /// #35: the task asking again about the join requests this device
+    /// waits on (`super::outgoing_join`).
+    outgoing_joins: JoinHandle<()>,
 }
 
 /// A bounded explicit service pin spanning the caller's ensure/permit handoff.
@@ -1341,6 +1346,12 @@ impl ScopedRoomSessionRuntime {
         let relayed_flush = super::relayed_flush::spawn(Arc::clone(&app), cancel.clone());
         let due_content = super::due_content::spawn(Arc::clone(&app), cancel.clone());
         let client_app = Arc::downgrade(&app);
+        let client = ScopedRoomSessionClient {
+            commands: commands_tx,
+            app: client_app,
+        };
+        let outgoing_joins =
+            super::outgoing_join::spawn(Arc::clone(&app), client.clone(), cancel.clone());
         let join = tokio::spawn(run(
             app,
             identity,
@@ -1356,12 +1367,10 @@ impl ScopedRoomSessionRuntime {
         Self {
             cancel,
             join,
-            client: ScopedRoomSessionClient {
-                commands: commands_tx,
-                app: client_app,
-            },
+            client,
             relayed_flush,
             due_content,
+            outgoing_joins,
         }
     }
 
@@ -1373,9 +1382,11 @@ impl ScopedRoomSessionRuntime {
         let sessions = self.join.await;
         let flush = self.relayed_flush.await;
         let due = self.due_content.await;
+        let outgoing = self.outgoing_joins.await;
         sessions
             .and(flush)
             .and(due)
+            .and(outgoing)
             .map_err(|_join_error| ScopedRoomSessionRuntimeError::TaskPanicked)
     }
 }
@@ -1464,6 +1475,35 @@ impl ScopedRoomSessionClient {
         display_name: Option<String>,
         note: Option<String>,
     ) -> Result<ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError> {
+        let asked_at_ms = current_time_ms();
+        let redemption = self
+            .redeem_join_link_since(join_link.clone(), display_name.clone(), note.clone(), None)
+            .await;
+        // #35: a stored request is waited on in the background
+        // (`super::outgoing_join`); a join ends any wait.
+        if let (Some(app), Ok(redemption)) = (self.app.upgrade(), &redemption) {
+            super::outgoing_join::note_redeemed(
+                &app,
+                &join_link,
+                display_name,
+                note,
+                asked_at_ms,
+                *redemption,
+            );
+        }
+        redemption
+    }
+
+    /// [`Self::redeem_join_link`] once, without noting its outcome: with
+    /// `pending_since_ms`, as a requester asking again about the request it
+    /// first signed then (#35).
+    pub(crate) async fn redeem_join_link_since(
+        &self,
+        join_link: ScopedJoinLink,
+        display_name: Option<String>,
+        note: Option<String>,
+        pending_since_ms: Option<u64>,
+    ) -> Result<ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError> {
         let app = self
             .app
             .upgrade()
@@ -1484,6 +1524,7 @@ impl ScopedRoomSessionClient {
                 join_link,
                 display_name,
                 note,
+                pending_since_ms,
                 reply,
                 reservation,
                 cancel,
@@ -3774,6 +3815,7 @@ async fn run(
                         join_link,
                         display_name,
                         note,
+                        pending_since_ms,
                         reply,
                         reservation,
                         cancel,
@@ -3785,7 +3827,7 @@ async fn run(
                             let _slot = reservation;
                             tokio::select! { biased;
                                 _ = cancel.cancelled() => OutboundAttemptOutcome::JoinLinkRedemption(Err(ScopedJoinLinkRedemptionError::RuntimeShuttingDown)),
-                                result = join_link_redemption_attempt_outcome(redeem_app, redeem_dialer, redeem_device, join_link, display_name, note) => result,
+                                result = join_link_redemption_attempt_outcome(redeem_app, redeem_dialer, redeem_device, join_link, display_name, note, pending_since_ms) => result,
                             }
                         });
                         join_link_replies.insert(abort_handle.id(), reply);
@@ -6500,9 +6542,19 @@ async fn join_link_redemption_attempt_outcome(
     join_link: ScopedJoinLink,
     display_name: Option<String>,
     note: Option<String>,
+    pending_since_ms: Option<u64>,
 ) -> OutboundAttemptOutcome {
     OutboundAttemptOutcome::JoinLinkRedemption(
-        run_join_link_redemption_attempt(app, dialer, device, join_link, display_name, note).await,
+        run_join_link_redemption_attempt(
+            app,
+            dialer,
+            device,
+            join_link,
+            display_name,
+            note,
+            pending_since_ms,
+        )
+        .await,
     )
 }
 
@@ -6531,6 +6583,7 @@ async fn run_join_link_redemption_attempt(
     join_link: ScopedJoinLink,
     display_name: Option<String>,
     note: Option<String>,
+    pending_since_ms: Option<u64>,
 ) -> Result<JoinLinkRedemptionOutcome, ScopedJoinLinkRedemptionError> {
     let remote = join_link.issuer_endpoint_hint().endpoint_addr()?;
     let mut work = None;
@@ -6541,6 +6594,7 @@ async fn run_join_link_redemption_attempt(
             display_name: display_name.clone(),
             note: note.clone(),
             work,
+            pending_since_ms,
         };
         // Audit NET-02: the handshake's authority exchange stretches the
         // deadline of the session it runs in.
