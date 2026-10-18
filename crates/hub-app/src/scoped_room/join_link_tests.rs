@@ -1853,3 +1853,38 @@ async fn a_pending_request_joins_by_itself_once_approved() {
     let _ = joiner_runtime.shutdown().await;
     let _ = owner_runtime.shutdown().await;
 }
+
+/// A redemption by an account that is already a member -- its first answer
+/// lost, or the join finished in the background (#35) -- joins at once:
+/// the member needs no answer from the link device, whose second dial of
+/// the same pair the double-dial rule could close (swarm 2026-10-18 s5),
+/// and which may be offline by then.
+#[tokio::test(start_paused = true)]
+async fn a_member_redeeming_its_link_again_is_joined() {
+    let base = test_now_ms();
+    let owner = TestAccount::create("join-again-owner").await;
+    let requester = TestAccount::create("join-again-requester").await;
+    let (room_id, channel_id, link) =
+        owner_creates_space_with_history_and_join_link(&owner, RoomScopedJoinPolicy::OPEN, base);
+    let network = MemoryNetwork::new();
+    let owner_runtime = spawn_runtime(&owner, &network);
+    let requester_runtime = spawn_runtime(&requester, &network);
+
+    let first = requester_runtime
+        .redeem_join_link(link.clone(), None, None)
+        .await
+        .expect("the first redemption succeeds");
+    assert_eq!(first, ScopedJoinLinkRedemption::Joined(room_id));
+    wait_for(|| has_message_text(&requester, room_id, channel_id, "before you joined")).await;
+
+    let _ = owner_runtime.shutdown().await;
+    for _ in 0..2 {
+        let again = requester_runtime
+            .redeem_join_link(link.clone(), None, None)
+            .await
+            .expect("redeeming again succeeds");
+        assert_eq!(again, ScopedJoinLinkRedemption::Joined(room_id));
+    }
+
+    let _ = requester_runtime.shutdown().await;
+}
