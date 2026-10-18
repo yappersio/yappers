@@ -18,6 +18,8 @@ const COMMAND_CAPACITY: usize = 32;
 const COMPLETION_EVENT_CAPACITY: usize = 32;
 const MAX_CONTINUATION_ROUNDS: u8 = 10;
 const POLL_ROUND_TIMEOUT: Duration = Duration::from_secs(75);
+/// The longest wait between polls while every mailbox fails.
+const POLL_FAILURE_CAP: Duration = Duration::from_secs(5 * 60);
 pub const MAX_MAILBOX_POLL_DESTINATIONS: usize = 2;
 pub const MAX_MAILBOX_POLL_ITEMS_PER_ROUND: usize =
     MAX_MAILBOX_FETCH_ITEMS * MAX_MAILBOX_POLL_DESTINATIONS;
@@ -396,6 +398,18 @@ impl<P: MailboxPoller> PollScheduler<P> {
             .collect()
     }
 
+    /// After a round: whether every destination polled failed (`None` while none was).
+    fn all_failed(&self) -> Option<bool> {
+        let mut latest = self
+            .destinations
+            .iter()
+            .filter(|destination| !destination.retired)
+            .filter_map(|destination| destination.last_succeeded)
+            .peekable();
+        latest.peek()?;
+        Some(latest.all(|succeeded| !succeeded))
+    }
+
     fn has_active(&self) -> bool {
         self.destinations
             .iter()
@@ -742,10 +756,12 @@ async fn run_runtime<P: MailboxPoller>(
 ) {
     let local_mailbox = scheduler.config.local_mailbox;
     let mut observed_addr = endpoint.addr();
-    let mut interval = tokio::time::interval_at(
-        tokio::time::Instant::now() + scheduler.config.interval,
-        scheduler.config.interval,
-    );
+    // Code review P1 #10: polls follow a deadline, not a ticker, so a missed one after sleep
+    // fires once; rounds where every mailbox failed back off (jittered) up to
+    // `POLL_FAILURE_CAP`, and the mailbox stays the backstop at that pace.
+    let interval = scheduler.config.interval;
+    let mut next_poll = tokio::time::Instant::now() + interval;
+    let mut poll_failures = 0_u32;
     scheduler.set_destinations(poll_targets(&destinations, local_mailbox));
     let _ = scheduler.request_poll(MailboxPollTrigger::Startup, startup_reply);
     let mut receipt_retry = Some(spawn_receipt_retry(&scheduler.poller));
@@ -762,6 +778,7 @@ async fn run_runtime<P: MailboxPoller>(
                     if changed {
                         destinations = next;
                         scheduler.set_destinations(poll_targets(&destinations, local_mailbox));
+                        poll_failures = 0;
                         scheduler.trigger_automatic(MailboxPollTrigger::DestinationsChanged);
                     }
                     let _ = reply.send(changed);
@@ -782,9 +799,11 @@ async fn run_runtime<P: MailboxPoller>(
                     return;
                 };
                 observed_addr = changed;
+                poll_failures = 0;
                 scheduler.trigger_automatic(MailboxPollTrigger::EndpointAddressChanged);
             },
-            _ = interval.tick() => {
+            () = tokio::time::sleep_until(next_poll) => {
+                next_poll = tokio::time::Instant::now() + interval;
                 if receipt_retry.is_none() {
                     receipt_retry = Some(spawn_receipt_retry(&scheduler.poller));
                 }
@@ -792,6 +811,24 @@ async fn run_runtime<P: MailboxPoller>(
             },
             (index, result) = scheduler.next_completion(), if scheduler.has_active() => {
                 scheduler.complete(index, result);
+                if !scheduler.has_active() {
+                    match scheduler.all_failed() {
+                        Some(true) => {
+                            poll_failures = poll_failures.saturating_add(1);
+                            next_poll = tokio::time::Instant::now()
+                                + crate::account_network_runtime::jittered_retry_delay(
+                                    poll_failures,
+                                    interval,
+                                    POLL_FAILURE_CAP.max(interval),
+                                );
+                        }
+                        Some(false) if poll_failures > 0 => {
+                            poll_failures = 0;
+                            next_poll = tokio::time::Instant::now() + interval;
+                        }
+                        _ => {}
+                    }
+                }
                 if receipt_retry.is_none() {
                     receipt_retry = Some(spawn_receipt_retry(&scheduler.poller));
                 }
@@ -965,6 +1002,7 @@ mod tests {
     struct FakePoller {
         calls: mpsc::UnboundedSender<IrohEndpointId>,
         stuck: Option<IrohEndpointId>,
+        failing: bool,
     }
 
     impl MailboxPoller for FakePoller {
@@ -977,13 +1015,14 @@ mod tests {
         ) -> impl Future<Output = MailboxPollAttempt> + Send {
             let _ = self.calls.send(destination.id);
             let stuck = self.stuck == Some(destination.id);
+            let failing = self.failing;
             async move {
                 if stuck {
                     std::future::pending::<()>().await;
                 }
                 MailboxPollAttempt {
                     report: MailboxPollReport::default(),
-                    error: None,
+                    error: failing.then_some(MailboxInboxError::PollRoundTimeout),
                 }
             }
         }
@@ -1005,7 +1044,11 @@ mod tests {
     ) -> (MailboxPollRuntime, mpsc::UnboundedReceiver<IrohEndpointId>) {
         let (calls, received) = mpsc::unbounded_channel();
         let runtime = MailboxPollRuntime::spawn_with(
-            Arc::new(FakePoller { calls, stuck }),
+            Arc::new(FakePoller {
+                calls,
+                stuck,
+                failing: false,
+            }),
             endpoint,
             MailboxPollDestinations::new(destinations).unwrap(),
             config,
@@ -1080,7 +1123,11 @@ mod tests {
         let (summary_snapshots, _) = watch::channel(None);
         let (completions, _) = broadcast::channel(4);
         let mut scheduler = PollScheduler {
-            poller: Arc::new(FakePoller { calls, stuck: None }),
+            poller: Arc::new(FakePoller {
+                calls,
+                stuck: None,
+                failing: false,
+            }),
             config: MailboxPollRuntimeConfig::default(),
             destinations: Vec::new(),
             waiters: Vec::new(),
@@ -1259,5 +1306,34 @@ mod tests {
         let calls = drain(&mut received);
         assert_eq!(calls.iter().filter(|id| **id == stuck.id).count(), 1);
         assert!(calls.iter().filter(|id| **id == healthy.id).count() >= 4);
+    }
+
+    /// Code review P1 #10: a mailbox that keeps failing is polled at a growing interval,
+    /// not at every tick.
+    #[tokio::test]
+    async fn a_failing_mailbox_is_polled_with_a_growing_backoff() {
+        let endpoint = local_endpoint(43).await;
+        let (calls, mut received) = mpsc::unbounded_channel();
+        let config = MailboxPollRuntimeConfig::new(Duration::from_millis(20), 16).unwrap();
+        let mut runtime = MailboxPollRuntime::spawn_with(
+            Arc::new(FakePoller {
+                calls,
+                stuck: None,
+                failing: true,
+            }),
+            endpoint.clone(),
+            MailboxPollDestinations::new(vec![addr(44)]).unwrap(),
+            config,
+        )
+        .unwrap();
+        assert!(runtime.wait_startup().await.is_err());
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let polls = drain(&mut received).len();
+        assert!(
+            (2..20).contains(&polls),
+            "a failing mailbox was polled {polls} times in 2 s at a 20 ms interval"
+        );
+        runtime.shutdown().await.unwrap();
+        endpoint.close().await;
     }
 }

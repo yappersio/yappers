@@ -589,3 +589,55 @@ fn a_parked_route_waits_for_its_sibling_to_be_seen() {
         vec![route(7)]
     );
 }
+
+/// Code review P1 (unranked): with no ticker, a finished route stays queued behind its own
+/// delay. A failing pass is retried by its failure backoff (seconds), not at a 60 s tick.
+#[tokio::test]
+async fn a_failed_route_is_retried_by_its_backoff_without_a_ticker() {
+    let directory = tempfile::tempdir().unwrap();
+    let password = VaultPassword::new("account-sync-runtime-retry");
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    app.create_account(InitialVaultProtector::Password(&password))
+        .unwrap();
+    let node = app
+        .unlock_local_device_password(&password, 1)
+        .unwrap()
+        .bind(hub_net::EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let identity = node.identity();
+    let endpoint = node.endpoint().clone();
+    let unreachable = EndpointAddr::new(SecretKey::from_bytes(&[98; 32]).public())
+        .with_ip_addr("127.0.0.1:9".parse::<SocketAddr>().unwrap());
+    let runtime = AccountSyncRuntime::spawn(
+        Arc::clone(&app),
+        endpoint.clone(),
+        identity,
+        node.shared_signing_device(),
+        vec![AccountSyncRoute::new(
+            identity.account_id(),
+            DeviceId::from_bytes([98; 32]),
+            1,
+            unreachable,
+        )],
+        AccountSyncRuntimeConfig::new(Duration::from_secs(60), Duration::from_millis(300)).unwrap(),
+    )
+    .unwrap();
+    let mut snapshots = runtime.subscribe();
+    let mut failed_passes = 0;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while failed_passes < 2 {
+            snapshots.changed().await.unwrap();
+            if snapshots
+                .borrow_and_update()
+                .is_some_and(|snapshot| snapshot.report.failed > 0)
+            {
+                failed_passes += 1;
+            }
+        }
+    })
+    .await
+    .expect("the failed route is retried well before a 60 s interval");
+    runtime.shutdown().await.unwrap();
+    endpoint.close().await;
+}

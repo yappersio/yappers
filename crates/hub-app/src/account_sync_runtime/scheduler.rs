@@ -413,8 +413,6 @@ async fn run_runtime(
         BTreeMap::<RouteKey, Vec<oneshot::Sender<Result<(), AccountSyncRuntimeError>>>>::new();
     let mut pending = PendingRoutes::default();
     let mut active_routes = BTreeSet::new();
-    let mut interval = tokio::time::interval_at(Instant::now() + config.interval, config.interval);
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     pending.queue(routes.keys().copied());
     spawn_available_routes(
         &mut syncs,
@@ -583,23 +581,6 @@ async fn run_runtime(
                 }
                 Err(_) => sibling_wakes_open = false,
             },
-            _ = interval.tick() => {
-                pending.queue(routes.keys().copied());
-                spawn_available_routes(
-                    &mut syncs,
-                    &mut task_owners,
-                    &mut cancellations,
-                    &app,
-                    &endpoint,
-                    identity,
-                    &local_device,
-                    &routes,
-                    &mut pending,
-                    &mut active_routes,
-                    config.attempt_timeout,
-                    AccountSyncTrigger::Interval,
-                );
-            },
             _ = wait_retry_deadline(retry_deadline) => {
                 spawn_available_routes(
                     &mut syncs,
@@ -657,11 +638,24 @@ async fn run_runtime(
                                     pending.park(completion.key);
                                 } else {
                                     pending.failed(completion.key);
+                                    pending.queue([completion.key]);
                                 }
                             } else {
+                                // Code review P1: no ticker re-queues routes. A finished route
+                                // stays queued behind its own delay: the idle resync, or, after a
+                                // pass that changed something, one interval.
+                                let quiet = completion.report.changed_routes == 0;
+                                let current = pending.activity_generation(completion.key)
+                                    == completion.activity_generation;
                                 pending.completed(completion.key, completion.activity_generation,
-                                    completion.report.changed_routes == 0,
+                                    quiet,
                                     config.interval);
+                                if !quiet && current {
+                                    pending
+                                        .idle_until
+                                        .insert(completion.key, Instant::now() + config.interval);
+                                }
+                                pending.queue([completion.key]);
                             }
                             tracing::debug!(
                                 local = %short_device(identity.device_id()),
@@ -699,6 +693,7 @@ async fn run_runtime(
                             let cancelled = cancelled_routes.remove(&key);
                             if !cancelled {
                                 pending.failed(key);
+                                pending.queue([key]);
                                 snapshots.send_replace(Some(AccountSyncRuntimeSnapshot {
                                     trigger,
                                     report: runtime_task_failure_report(1),
