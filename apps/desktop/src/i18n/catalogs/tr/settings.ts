@@ -61,7 +61,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   mobileDataStorage: "Veri ve depolama",
   changeSection: "Ayarlar bölümünü değiştir",
   groupAccount: "Hesap",
-  groupExperience: "Görünüm",
+  groupExperience: "Tercihler",
   groupNetwork: "Ağ",
   groupSystem: "Sistem",
   sectionProfile: "Profil",

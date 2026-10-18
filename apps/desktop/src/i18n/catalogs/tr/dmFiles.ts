@@ -4,7 +4,7 @@ import type { MessageCatalog } from "../../types";
 
 
 
-/** Doğrudan mesajlardaki dosyalar (test turu 1, T29h): yazma alanı, dosya kartı ve hata nedenleri. */
+/** Özel mesajlardaki dosyalar (test turu 1, T29h): yazma alanı, dosya kartı ve hata nedenleri. */
 export const dmFilesMessages: MessageCatalog["dmFiles"] = {
   // The composer.
   attachFiles: "Dosya ekle",
