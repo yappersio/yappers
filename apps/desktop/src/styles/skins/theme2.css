@@ -91,6 +91,8 @@ html .hub-scope-space-channel .hub-scope-channel-start.hub-part-mark {
 .hub-exp-sky .hub-scope-space-channel .hub-scope-channel-start.hub-part-window {
   width: 40px;
   height: 40px;
+  /* The 96 px window's drop shadow read as a stray arc under the 40 px mark (#48): only the ring. */
+  box-shadow: 0 0 0 2px var(--hub-surface-reading-solid), 0 0 0 3px var(--hub-line-default);
 }
 
 .hub-exp-lens .hub-scope-space-channel .hub-scope-channel-start.hub-part-lens {

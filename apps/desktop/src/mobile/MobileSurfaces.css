@@ -60,17 +60,15 @@
   :root[data-mobile-runtime] .mobile-stage-content .hub-scope-space-channel.hub-part-root[data-phase="empty"] {
     inline-size: 100%;
   }
-  /* The empty channel uses one centred column within its own viewport width. */
+  /* The empty channel keeps the start block's one alignment (#48): the mark beside left-aligned lines,
+     like a channel with messages (Discord), never a centred title over left-aligned lines. */
   :root[data-mobile-runtime] .hub-empty-region.hub-scope-space-channel.hub-part-empty
     > .hub-scope-space-channel.hub-part-start {
     box-sizing: border-box;
     inline-size: 100%;
     max-inline-size: 100%;
-    grid-template-columns: minmax(0, 1fr);
-    justify-items: center;
     gap: var(--hub-space-3);
     padding-inline: var(--hub-space-4);
-    text-align: center;
   }
   :root[data-mobile-runtime] .hub-empty-region .hub-scope-space-channel.hub-part-start-copy {
     inline-size: 100%;
@@ -81,7 +79,6 @@
   }
   :root[data-mobile-runtime] .hub-empty-region .hub-scope-space-channel.hub-part-start-line {
     display: grid;
-    justify-items: center;
     gap: var(--hub-space-1);
   }
   :root[data-mobile-runtime] .hub-empty-region .hub-scope-space-channel.hub-part-start-e2ee {
