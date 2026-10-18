@@ -111,10 +111,10 @@ describe("the join dialog's steps", () => {
 });
 
 describe("the join form", () => {
-  it("asks for the code or link and a display name under Join", () => {
+  it("asks for the code or link under Join; the name waits for a Space that needs approval (#21)", () => {
     const html = render(typed("7k2p9qxmab"));
     expect(html).toContain("Invite code or link");
-    expect(html).toContain("Name for the owner");
+    expect(html).not.toContain("Name for the owner");
     expect(html).toContain(CODE);
     expect(byRole(html, "button", "Join")).not.toBeNull();
     expect(byRole(html, "button", "Check approval")).toBeNull();

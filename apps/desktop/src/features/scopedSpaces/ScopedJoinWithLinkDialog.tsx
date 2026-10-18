@@ -485,17 +485,20 @@ export function ScopedJoinDialogView({
             ) : (
               <ScopedJoinPreviewView preview={preview} full={full || scopedJoinPreviewIsFull(preview)} showFullNotice={!fullNoticeInFeedback} onRetry={onRetry ?? (() => undefined)} />
             ))}
-          <HubField
-            label={text.joinDisplayNameLabel}
-            description={text.joinDisplayNameHint}
-            optionalLabel={text.optional}
-          >
-            <HubTextField
-              value={state.displayName}
-              maxLength={DISPLAY_NAME_MAX}
-              onChange={(event) => onNameChange(event.target.value)}
-            />
-          </HubField>
+          {/* #21: only the fields that apply: the name goes with a request the owner decides. */}
+          {showNote && (
+            <HubField
+              label={text.joinDisplayNameLabel}
+              description={text.joinDisplayNameHint}
+              optionalLabel={text.optional}
+            >
+              <HubTextField
+                value={state.displayName}
+                maxLength={DISPLAY_NAME_MAX}
+                onChange={(event) => onNameChange(event.target.value)}
+              />
+            </HubField>
+          )}
           {showHistory && (
             <HubField label={text.joinHistoryLabel}>
               <HubSegmented
