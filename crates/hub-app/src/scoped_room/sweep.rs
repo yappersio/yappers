@@ -593,6 +593,7 @@ fn join_due(
 /// P-SPACE-SCALE SS6: one channel's ranked steps a sweep deferred (see the
 /// module doc's "Who acts"): when they are due, which, for which accounts'
 /// devices, and the channel's equal-exchange count when they were deferred.
+#[derive(Clone)]
 pub(super) struct RankedSweep {
     pub(super) at: Instant,
     steps: RankedSteps,
@@ -784,20 +785,29 @@ async fn watch_room(
             // sweep back.
             () = tokio::time::sleep_until(wake.unwrap_or_else(Instant::now)), if wake.is_some() => {
                 if let Some(sweep) = due.take() {
-                    run_sweep(&app, &device, room_id, sweep, &mut ranked);
+                    ranked = off_runtime(&app, &device, ranked, move |app, device, ranked| {
+                        run_sweep(app, device, room_id, sweep, ranked);
+                    })
+                    .await;
                 }
             }
             () = tokio::time::sleep_until(deferred_wake.unwrap_or_else(Instant::now)),
                 if deferred_wake.is_some() =>
             {
                 if let Some(sweep) = deferred.take() {
-                    run_sweep(&app, &device, room_id, sweep, &mut ranked);
+                    ranked = off_runtime(&app, &device, ranked, move |app, device, ranked| {
+                        run_sweep(app, device, room_id, sweep, ranked);
+                    })
+                    .await;
                 }
             }
             () = tokio::time::sleep_until(ranked_wake.unwrap_or_else(Instant::now)),
                 if ranked_wake.is_some() =>
             {
-                run_ranked(&app, &device, room_id, &mut ranked);
+                ranked = off_runtime(&app, &device, ranked, move |app, device, ranked| {
+                    run_ranked(app, device, room_id, ranked);
+                })
+                .await;
             }
             () = tokio::time::sleep_until(checkpoint_at.unwrap_or_else(Instant::now)),
                 if checkpoint_at.is_some() =>
@@ -886,6 +896,34 @@ async fn watch_room(
                     );
                 }
             }
+        }
+    }
+}
+
+/// Runs one sweep step on a blocking thread, off the async runtime it would
+/// otherwise hold for as long as it seals (review finding 4), and hands the
+/// ranked steps back. A step that panicked leaves them as they were.
+async fn off_runtime(
+    app: &Arc<HubApp>,
+    device: &Arc<DeviceKeyBundle>,
+    ranked: BTreeMap<RoomChannelId, RankedSweep>,
+    step: impl FnOnce(&Arc<HubApp>, &DeviceKeyBundle, &mut BTreeMap<RoomChannelId, RankedSweep>)
+    + Send
+    + 'static,
+) -> BTreeMap<RoomChannelId, RankedSweep> {
+    let (app, device) = (Arc::clone(app), Arc::clone(device));
+    let kept = ranked.clone();
+    match tokio::task::spawn_blocking(move || {
+        let mut ranked = ranked;
+        step(&app, &device, &mut ranked);
+        ranked
+    })
+    .await
+    {
+        Ok(ranked) => ranked,
+        Err(error) => {
+            tracing::warn!(?error, "scoped sweep: a sweep task failed");
+            kept
         }
     }
 }
@@ -1136,9 +1174,16 @@ impl ScopedRoomUseCases {
         let losses = target.losses.as_ref();
         // ADR 0055 plan slice S37e: each checked account's authority is
         // resolved once, for every channel; `None` checks every member's.
+        // A sweep that checks every member's devices resolves them once, not
+        // once per channel.
         let devices = match &target.accounts {
             Some(accounts) => Some(self.device_authorities(room_id, accounts.iter().copied())?),
-            None => None,
+            None => {
+                let state = governance::state(&self.app, room_id)?;
+                let members: Vec<AccountId> =
+                    state.members().map(|(account_id, _)| account_id).collect();
+                Some(self.device_authorities(room_id, members)?)
+            }
         };
         let mut deferred = Vec::new();
         for channel_id in channel_ids {
@@ -1267,9 +1312,13 @@ impl ScopedRoomUseCases {
         } else {
             epoch_rotation::unsealed_readers_with_bundles(&self.app, &state, channel_id)?
         };
-        if !unsealed.is_empty()
+        // Review finding 2: only a `manage_channels` holder's seal of another
+        // account's device counts (`index::counted_key_holders`), so only one
+        // seals for another account; a reader's would never count.
+        if manages_channels
+            && !unsealed.is_empty()
             && gate.acts(RankedSteps::RESEAL, || {
-                eligible_devices(store, &state, channel_id, false)
+                eligible_devices(store, &state, channel_id, true)
             })?
         {
             let grants = self.seal_current_epoch(device, author, &state, channel_id, &unsealed)?;
@@ -1278,7 +1327,8 @@ impl ScopedRoomUseCases {
             }
         }
         let recipients = epoch_rotation::history_readers(&state, channel_id);
-        if !complete
+        if manages_channels
+            && !complete
             && epoch_rotation::history_lacking_with_bundles(
                 &self.app,
                 &state,
@@ -1286,7 +1336,7 @@ impl ScopedRoomUseCases {
                 &recipients,
             )?
             && gate.acts(RankedSteps::HISTORY, || {
-                eligible_devices(store, &state, channel_id, false)
+                eligible_devices(store, &state, channel_id, true)
             })?
         {
             let grants =
@@ -1399,8 +1449,9 @@ impl ScopedRoomUseCases {
                     .is_empty()
             });
         let seals_others = others_lacking
+            && manages_channels
             && gate.acts(RankedSteps::DEVICES, || {
-                eligible_devices(store, &state, channel_id, false)
+                eligible_devices(store, &state, channel_id, true)
             })?;
         let mut grants = Vec::new();
         for account in accounts {

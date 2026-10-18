@@ -184,7 +184,7 @@ impl DesktopState {
         let room_id = parse_scoped_room_id(&space_id)?;
         let account_id = parse_scoped_account_id(&account_id)?;
         let scoped = self.app.scoped_rooms();
-        self.scoped_moderation_write(|device, now| {
+        self.scoped_moderation_write(move |device, now| {
             scoped.kick_member(device, room_id, account_id, now)
         })
         .await
@@ -204,7 +204,7 @@ impl DesktopState {
         let account_id = parse_scoped_account_id(&account_id)?;
         let purge = purge.as_deref().map(parse_purge_window).transpose()?;
         let scoped = self.app.scoped_rooms();
-        self.scoped_moderation_write(|device, now| {
+        self.scoped_moderation_write(move |device, now| {
             scoped.ban_member(device, room_id, account_id, purge, now)
         })
         .await
@@ -223,7 +223,7 @@ impl DesktopState {
         let account_id = parse_scoped_account_id(&account_id)?;
         let window = parse_purge_window(&window)?;
         let scoped = self.app.scoped_rooms();
-        self.scoped_moderation_write(|device, now| {
+        self.scoped_moderation_write(move |device, now| {
             scoped.purge_member_messages(device, room_id, account_id, window, now)
         })
         .await
@@ -326,7 +326,7 @@ impl DesktopState {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         let scoped = self.app.scoped_rooms();
-        self.scoped_moderation_write(|device, now| {
+        self.scoped_moderation_write(move |device, now| {
             scoped.set_channel_slow_mode(device, room_id, channel_id, seconds, now)
         })
         .await
@@ -341,7 +341,7 @@ impl DesktopState {
     ) -> Result<ScopedOperationResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let scoped = self.app.scoped_rooms();
-        self.scoped_moderation_write(|device, now| {
+        self.scoped_moderation_write(move |device, now| {
             scoped.set_new_member_wait(device, room_id, minutes, now)
         })
         .await
@@ -377,7 +377,7 @@ impl DesktopState {
         let room_id = parse_scoped_room_id(&space_id)?;
         let account_id = parse_scoped_account_id(&account_id)?;
         let scoped = self.app.scoped_rooms();
-        self.scoped_moderation_write(|device, now| {
+        self.scoped_moderation_write(move |device, now| {
             scoped.unban_member(device, room_id, account_id, now)
         })
         .await
@@ -391,7 +391,7 @@ impl DesktopState {
     ) -> Result<ScopedOperationResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let scoped = self.app.scoped_rooms();
-        self.scoped_moderation_write(|device, now| scoped.leave_space(device, room_id, now))
+        self.scoped_moderation_write(move |device, now| scoped.leave_space(device, room_id, now))
             .await
     }
 
@@ -419,7 +419,9 @@ impl DesktopState {
     /// read there.
     async fn scoped_moderation_write(
         &self,
-        author: impl FnOnce(&DeviceKeyBundle, u64) -> Result<RoomOperationId, ScopedRoomError>,
+        author: impl FnOnce(&DeviceKeyBundle, u64) -> Result<RoomOperationId, ScopedRoomError>
+        + Send
+        + 'static,
     ) -> Result<ScopedOperationResponse, DesktopStateError> {
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
@@ -430,7 +432,17 @@ impl DesktopState {
             return Err(scoped_stale_binding());
         }
         let clock = now_ms();
-        let result = clock.map(|now| author(device.signing_device(), now));
+        // A kick or ban seals a key to every reader of each channel it
+        // rotates: off the async runtime, which it would otherwise hold.
+        let (result, device) = tokio::task::spawn_blocking(move || {
+            let result = clock.map(|now| author(device.signing_device(), now));
+            (result, device)
+        })
+        .await
+        .map_err(|error| {
+            tracing::warn!(?error, "scoped moderation: the write task failed");
+            DesktopStateError::StateUnavailable
+        })?;
         device.lock();
         let operation_id = result?.map_err(map_scoped_room_error)?;
         Ok(ScopedOperationResponse::new(operation_id))

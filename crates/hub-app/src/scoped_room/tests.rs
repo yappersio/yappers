@@ -2429,11 +2429,13 @@ fn duplicate_batch_is_idempotent() {
     assert!(revision_after_first > 0);
     let imported_state =
         governance::state(&importer.app, room_id).expect("read the importer's governance");
-    let device = Some(owner.device().device_id());
+    // Kick cost 1b: another account's key is indexed by its seal's holder row.
+    let device = owner.device().device_id();
     assert!(
-        !index::counted_key_grants(importer.app.store(), &imported_state, epoch_id, device)
+        index::counted_key_holders(importer.app.store(), &imported_state, epoch_id)
             .expect("read the importer's sealed keys")
-            .is_empty(),
+            .iter()
+            .any(|(_, held, _)| *held == device),
         "the epoch key grant must be durably admitted alongside the operations"
     );
 

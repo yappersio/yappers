@@ -252,6 +252,16 @@ mod author;
 mod checkpoint;
 mod cuts;
 mod graph;
+
+/// Test-only: runs `run` with every loss keeping its whole frontier (see
+/// `graph::Graph::derive_reduced_frontier`).
+#[cfg(test)]
+pub(crate) fn with_whole_loss_frontiers<T>(run: impl FnOnce() -> T) -> T {
+    graph::WHOLE_LOSS_FRONTIERS.with(|whole| whole.set(true));
+    let result = run();
+    graph::WHOLE_LOSS_FRONTIERS.with(|whole| whole.set(false));
+    result
+}
 mod input;
 mod member_count;
 mod member_count_accounts;

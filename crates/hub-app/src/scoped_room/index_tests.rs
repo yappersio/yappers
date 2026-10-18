@@ -1771,17 +1771,18 @@ fn a_seal_costs_its_admission_two_rows_per_grant() {
         .take_admission_rows()
         .expect("the second seal committed");
 
-    for (rows, grants) in [(&one, 1), (&two, 2)] {
-        assert_eq!(
-            rows.index.get(&RoomScopedIndexTable::KeyGrants),
-            Some(&grants)
-        );
+    // Kick cost 1b: one holder row per seal, and per-key rows only for keys
+    // to this device's own account; the second seal's key to `third` adds
+    // none.
+    for rows in [&one, &two] {
+        assert_eq!(rows.index.get(&RoomScopedIndexTable::SealHolders), Some(&1));
+        assert_eq!(rows.index.get(&RoomScopedIndexTable::KeyGrants), Some(&1));
         assert_eq!(
             rows.index.get(&RoomScopedIndexTable::SealRecipients),
-            Some(&grants)
+            Some(&1)
         );
     }
-    assert_eq!(two.total(), one.total() + 2, "{one:?} {two:?}");
+    assert_eq!(two.total(), one.total(), "{one:?} {two:?}");
     assert_index_rebuilds(&member, room_id, "after both seals");
 }
 
@@ -2035,9 +2036,20 @@ fn holders_both_ways(
         .map(|epoch| {
             let from_rows = index::counted_key_holders(store, &state, epoch.epoch_id)
                 .expect("read the key holders");
+            // Review finding 2: a key counts toward its holders only from a
+            // `manage_channels` holder, or from its own account.
             let from_seals = index::counted_key_grants(store, &state, epoch.epoch_id, None)
                 .expect("read the sealed keys")
                 .into_iter()
+                .filter(|counted| {
+                    let grantor = counted.grant.grantor_account_id();
+                    grantor == counted.target_account_id
+                        || state.permission_of(grantor).is_some_and(|held| {
+                            held.contains(
+                                hub_core::room_permissions::RoomPermissions::MANAGE_CHANNELS,
+                            )
+                        })
+                })
                 .map(|counted| {
                     (
                         counted.target_account_id,
@@ -2085,29 +2097,16 @@ fn counted_key_holders_counts_as_counted_key_grants() {
                 "epoch {epoch_id:?}"
             );
         }
-        // The member's seal before the kick counts beside the owner's own:
-        // one holder per grant, the owner's device twice.
+        // Review finding 2: the member's seal of the owner's device before
+        // the kick does not count -- the member holds no `manage_channels`
+        // -- so the owner's device counts once, by its own seal.
         assert!(
-            both.iter().any(|(_, from_rows, _)| {
-                from_rows.len() > from_rows.iter().collect::<BTreeSet<_>>().len()
+            both.iter().all(|(_, from_rows, _)| {
+                from_rows.len() == from_rows.iter().collect::<BTreeSet<_>>().len()
             }),
             "{both:?}"
         );
     }
-
-    let counted: usize = holders_both_ways(&owner, room_id, channel_id)
-        .iter()
-        .map(|(_, from_rows, _)| from_rows.len())
-        .sum();
-    let rows = index::index_rows(owner.app.store())
-        .expect("read the owner's index")
-        .into_keys()
-        .filter(|(table, _)| *table == RoomScopedIndexTable::KeyGrants)
-        .count();
-    assert!(
-        rows > counted,
-        "the seal without effect left a row that counts for nobody"
-    );
 }
 
 /// P-SPACE-SCALE R-SPACE-1 A: the key holders read no operation. A store
@@ -2124,13 +2123,13 @@ fn counted_key_holders_reads_no_operation() {
 
     let mut delta = hub_store::RoomScopedIndexDelta::default();
     for ((table, key), value) in index::index_rows(owner.app.store()).expect("read the index") {
-        if table == RoomScopedIndexTable::KeyGrants {
+        if table == RoomScopedIndexTable::SealHolders {
             delta.put(table, &key, &value);
         }
     }
     let bare = third.app.store();
     bare.commit_room_scoped_index(&delta)
-        .expect("copy the key-grant rows");
+        .expect("copy the holder rows");
 
     for epoch in state.channel_key_epochs(channel_id) {
         let from_owner = index::counted_key_holders(owner.app.store(), &state, epoch.epoch_id)
@@ -2184,10 +2183,9 @@ fn an_admin_send_reads_no_more_seals_as_epochs_and_grants_grow() {
             .len();
     }
     assert!(grants >= 20, "{grants} grants");
-    assert_eq!(
-        index::take_keys_sealed_reads(),
-        u64::try_from(grants).expect("a grant count fits")
-    );
+    // Kick cost 1b: the holder rows read each seal once, whatever its keys.
+    let reads = index::take_keys_sealed_reads();
+    assert!(reads > 0 && reads <= u64::try_from(grants).expect("a grant count fits"));
 }
 
 /// `member`'s operation of `kind` with `body` at `seq` of its lane of

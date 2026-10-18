@@ -166,7 +166,7 @@ use std::{
 use hub_core::{
     bounded::BoundedVec,
     ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
-    limits::ROOM_SCOPED_CHAIN_CUTOFFS,
+    limits::{ROOM_SCOPED_CHAIN_CUTOFFS, ROOM_SCOPED_KEYS_SEALED_V2_GROUPS},
     room_permissions::RoomPermissions,
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_control::{
@@ -242,7 +242,7 @@ impl ScopedRoomUseCases {
         subject_account_id: AccountId,
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
-        self.author_denial(
+        self.denial_and_rotations(
             device,
             room_id,
             RoomScopedDenialKind::GRANT_REVOKED,
@@ -273,7 +273,7 @@ impl ScopedRoomUseCases {
         purge: Option<ScopedPurgeWindow>,
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
-        self.author_denial(
+        self.denial_and_rotations(
             device,
             room_id,
             RoomScopedDenialKind::ACCOUNT_BANNED,
@@ -308,6 +308,28 @@ impl ScopedRoomUseCases {
             None,
             now_ms,
         )
+        .map(|(operation_id, _)| operation_id)
+    }
+
+    /// A kick or a ban ([`Self::author_denial`]), then -- once its batch,
+    /// with every rotation that fit, committed and the room's lock is free
+    /// -- each channel it left exposed past the batch's bound, in batches
+    /// of their own ([`Self::rotate_left_exposed`]).
+    fn denial_and_rotations(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        kind: RoomScopedDenialKind,
+        subject_account_id: AccountId,
+        purge: Option<ScopedPurgeWindow>,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        let (operation_id, left_exposed) =
+            self.author_denial(device, room_id, kind, subject_account_id, purge, now_ms)?;
+        if left_exposed {
+            self.rotate_left_exposed(device, room_id, now_ms);
+        }
+        Ok(operation_id)
     }
 
     /// Cuts `subject_account_id`'s use of its latest statement-free loss
@@ -489,6 +511,8 @@ impl ScopedRoomUseCases {
     /// ([`Self::author_loss_batch`]) that, for a kick or a ban by a
     /// `manage_channels` holder, also rotates every channel it leaves
     /// exposed.
+    /// Also returns whether channels were left exposed past the batch's
+    /// bound, which [`Self::denial_and_rotations`] then rotates.
     fn author_denial(
         &self,
         device: &DeviceKeyBundle,
@@ -497,7 +521,7 @@ impl ScopedRoomUseCases {
         subject_account_id: AccountId,
         purge: Option<ScopedPurgeWindow>,
         now_ms: u64,
-    ) -> Result<RoomOperationId, ScopedRoomError> {
+    ) -> Result<(RoomOperationId, bool), ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
 
@@ -575,7 +599,7 @@ impl ScopedRoomUseCases {
             .permission_of(account_id)
             .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
         let rotate = kind != RoomScopedDenialKind::MEMBER_LEFT && manages_channels;
-        self.author_loss_batch(
+        let left_exposed = self.author_loss_batch(
             device,
             local_authority,
             revocations,
@@ -601,7 +625,7 @@ impl ScopedRoomUseCases {
             self.app.scoped_room_runtime.membership_changes().publish();
         }
 
-        Ok(denial_operation_id)
+        Ok((denial_operation_id, left_exposed))
     }
 
     /// What this device owes `room_id` of its own account's revoked devices
@@ -805,7 +829,10 @@ impl ScopedRoomUseCases {
     /// revocations' own; each channel a record changes is woken beside them.
     /// A batch of more than [`MAX_LOSS_BATCH_OPERATIONS`] operations is
     /// refused with [`ScopedRoomError::LossBatchTooLarge`] and commits
-    /// nothing (P-SPACE-AUTHZ decision D5).
+    /// nothing (P-SPACE-AUTHZ decision D5). The rotations are counted before
+    /// they are sealed: those that would take the batch past the bound are
+    /// left out, and `true` says some were, for the caller to rotate after,
+    /// each in a batch of its own ([`Self::rotate_left_exposed`]).
     pub(super) fn author_loss_batch(
         &self,
         device: &DeviceKeyBundle,
@@ -814,7 +841,7 @@ impl ScopedRoomUseCases {
         rotate: bool,
         mut invalidations: Vec<StateInvalidationScope>,
         now_ms: u64,
-    ) -> Result<(), ScopedRoomError> {
+    ) -> Result<bool, ScopedRoomError> {
         let room_id = author.room_id();
         let account_id = author.account_id();
         let revocation_ids: BTreeSet<RoomOperationId> = revocations
@@ -857,6 +884,9 @@ impl ScopedRoomUseCases {
         // record and rotation is signed after (`governance::sign`'s batch).
         let mut context = revocations;
         let mut rotated_keys = Vec::new();
+        let mut left_exposed = false;
+        // What the records leave of the bound, for the rotations.
+        let mut rotation_budget = loss_batch_limit().saturating_sub(planned);
         for channel_id in seen {
             let records = self.author_loss_records(
                 device,
@@ -873,11 +903,18 @@ impl ScopedRoomUseCases {
                     channel_id,
                 });
             }
-            if rotate
+            // Counted before anything is sealed: the announcement, a lane
+            // opening and one seal per group of readers' accounts.
+            let rotates_here = rotate
+                && !left_exposed
+                && self.rotation_ops_bound(room_id, channel_id)? <= rotation_budget;
+            left_exposed |= rotate && !rotates_here;
+            if rotates_here
                 && let Some(epoch) = self.rotate_exposed_channel(
                     device, &author, room_id, channel_id, &context, now_ms,
                 )?
             {
+                rotation_budget = rotation_budget.saturating_sub(epoch.operations.len());
                 context.extend(epoch.operations);
                 rotated_keys.push((epoch.epoch_id, epoch.epoch_key));
             }
@@ -896,7 +933,57 @@ impl ScopedRoomUseCases {
                 .scoped_room_runtime
                 .cache_channel_epoch_key(epoch_id, epoch_key);
         }
-        Ok(())
+        Ok(left_exposed)
+    }
+
+    /// The most operations rotating `channel_id` now authors: its
+    /// announcement, a writer-lane opening and one `KEYS_SEALED_V2` per
+    /// [`ROOM_SCOPED_KEYS_SEALED_V2_GROUPS`] reading accounts -- read from the
+    /// governance alone, before any key is sealed.
+    fn rotation_ops_bound(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+    ) -> Result<usize, ScopedRoomError> {
+        let state = governance::state(&self.app, room_id)?;
+        let readers = state
+            .members()
+            .filter(|(account_id, _)| state.channel_lane_basis(channel_id, *account_id).is_some())
+            .count();
+        Ok(2 + readers.div_ceil(ROOM_SCOPED_KEYS_SEALED_V2_GROUPS))
+    }
+
+    /// Rotates, one channel per batch and each under the room lock of its
+    /// own, every channel of `room_id` a loss batch left exposed past its
+    /// bound ([`Self::author_loss_batch`]). Each batch rotates for every
+    /// loss pending when it starts, so a ban wave issued meanwhile shares
+    /// the next rotation of each channel left. A channel that fails is
+    /// logged and left to the send path and the sweep, which rotate it too.
+    pub(super) fn rotate_left_exposed(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        now_ms: u64,
+    ) {
+        let channel_ids = match projection::known_channel_ids(&self.app, room_id) {
+            Ok(channel_ids) => channel_ids,
+            Err(error) => {
+                tracing::warn!(room = ?room_id, ?error, "scoped loss: listing channels to rotate failed");
+                return;
+            }
+        };
+        for channel_id in channel_ids {
+            if let Err(error) =
+                self.refresh_channel_epoch_under_room_lock(device, room_id, channel_id, now_ms)
+            {
+                tracing::warn!(
+                    room = ?room_id,
+                    channel = ?channel_id,
+                    ?error,
+                    "scoped loss: rotating a channel left exposed failed"
+                );
+            }
+        }
     }
 
     /// Completes, in `channel_id`, every loss whose author could not record

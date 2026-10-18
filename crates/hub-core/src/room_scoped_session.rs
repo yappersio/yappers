@@ -89,8 +89,8 @@ use crate::{
         SignedCheckpointAttestation, checkpoint_page_entries,
     },
     ids::{
-        AccountId, CiphertextBlobHash, ContentId, DeviceId, ManifestId, RoomChannelId, RoomId,
-        RoomOperationId, RoomScopeId,
+        AccountId, ChannelKeyEpochId, CiphertextBlobHash, ContentId, DeviceId, ManifestId,
+        RoomChannelId, RoomId, RoomOperationId, RoomScopeId,
     },
     limits::{
         CHECKPOINT_ATTESTATIONS_KEPT, CHECKPOINT_STUB_DETAILS_PER_PAGE, QR_HUB_CARD_PAYLOAD_BYTES,
@@ -1803,6 +1803,17 @@ pub enum RoomScopedFrameKind {
         nonce: [u8; 16],
         invite: Option<RoomScopedMemberInviteCard>,
     },
+    /// Review finding 2: the sender's `device` at `device_generation`
+    /// cannot open any key of the epoch `epoch_id` of the channel `topic`
+    /// names that counts as sealed to it. A notice to session peers, once
+    /// per epoch; a `manage_channels` holder stops counting those keys for
+    /// the device and seals it the epoch again.
+    KeyWanted {
+        topic: RoomScopeId,
+        epoch_id: ChannelKeyEpochId,
+        device_id: DeviceId,
+        device_generation: u32,
+    },
     /// A tag this build does not know. Only decoding produces it, and the
     /// codec reports such a frame as `CanonicalWireError::Unknown` without
     /// reading past the tag, so no decoded frame carries it and no build
@@ -2493,6 +2504,20 @@ impl RoomScopedFrameKind {
                 }
                 Ok(())
             }
+            Self::KeyWanted {
+                epoch_id,
+                device_id,
+                device_generation,
+                ..
+            } => {
+                if epoch_id.as_bytes() == &[0; 32]
+                    || device_id.as_bytes() == &[0; 32]
+                    || *device_generation == 0
+                {
+                    return Err(RoomScopedSessionShapeError::InvalidSelector);
+                }
+                Ok(())
+            }
             Self::Unknown { tag } => Err(RoomScopedSessionShapeError::UnknownFrameKind(*tag)),
         }
     }
@@ -2671,6 +2696,7 @@ frame_kinds! {
     56 => JoinRequestRelay { topic, entries, ext },
     57 => MemberInviteRequest { nonce },
     58 => MemberInviteResponse { nonce, invite },
+    59 => KeyWanted { topic, epoch_id, device_id, device_generation },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

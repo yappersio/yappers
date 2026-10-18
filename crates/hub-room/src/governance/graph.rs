@@ -248,6 +248,18 @@ pub(super) struct Derived {
     /// Each chain's highest maximal operation pruned to a stub, by sequence
     /// and id (P-SPACE-CHECKPOINTS SC4b).
     pub(super) stubbed: BTreeMap<usize, (u64, RoomOperationId)>,
+    /// A loss's frontier keeps only the chains its rules read by chain (see
+    /// [`Graph::derive_reduced_frontier`]): for another chain, whether a record
+    /// lies inside it is this loss's causal past ([`Graph::in_past`]).
+    pub(super) partial_of: Option<RoomOperationId>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: losses on this thread keep their whole frontier, so a test
+    /// can show the reduced one judges every record the same.
+    pub(super) static WHOLE_LOSS_FRONTIERS: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
 }
 
 /// Every stored record, indexed.
@@ -751,7 +763,16 @@ impl Graph {
                 .remove(&self.nodes[node].id())
                 .and_then(|frontier| self.resolve_frontier(frontier));
             if subject::is_loss(&self.nodes[node].action) {
-                let frontier = seeded.unwrap_or_else(|| self.derive_frontier(node));
+                let subject = self.loss_subject(node);
+                let mut frontier = match seeded {
+                    // A stored frontier is whole or already reduced: either
+                    // answers through `partial_of` exactly.
+                    Some(seeded) => seeded,
+                    None => self.derive_reduced_frontier(node, subject),
+                };
+                if subject.is_some() {
+                    frontier.partial_of = Some(self.nodes[node].id());
+                }
                 self.nodes[node].frontier = Some(frontier);
             } else if let Some(frontier) = seeded {
                 let _ = self.nodes[node].checkpoint_frontier.set(frontier);
@@ -894,7 +915,98 @@ impl Graph {
             public: frontier,
             maxima,
             stubbed,
+            partial_of: None,
         })
+    }
+
+    /// The account a loss's rules read its frontier by chain for: the
+    /// subject of a denial, a device loss or a revocation cutoff (their
+    /// cutoff coverage and live incarnation), and of a role or Admin loss.
+    /// `None` keeps the whole frontier.
+    fn loss_subject(&self, node: NodeId) -> Option<AccountId> {
+        use DecodedRoomScopedControlAction as Action;
+        let named_subject = |id: RoomOperationId| {
+            self.get(id)
+                .and_then(|named| match &self.nodes[named].action {
+                    Action::RoleAssigned(assigned) => Some(assigned.subject_account_id),
+                    Action::AdminAppointed(appointed) => Some(appointed.subject_account_id),
+                    _ => None,
+                })
+        };
+        match &self.nodes[node].action {
+            Action::Denial(denial) => Some(denial.subject_account_id),
+            Action::DeviceRevoked(loss) => Some(loss.subject_account_id),
+            Action::RevocationCutoff(cutoff) => Some(cutoff.subject_account_id),
+            Action::RoleUnassigned(unassigned) => named_subject(unassigned.assignment_operation_id),
+            Action::AdminRemoved(removed) => named_subject(removed.appointment_operation_id),
+            _ => None,
+        }
+    }
+
+    /// A loss's frontier ([`Self::derive_frontier`]) reduced, for a loss of
+    /// `subject`, to the chains its rules read chain by chain: those where its
+    /// causal past holds a record of the subject, one founding or denying an
+    /// incarnation of the subject, or another loss. Every other chain is
+    /// answered by the loss's causal past ([`Derived::partial_of`]), so
+    /// [`Graph::contains`] answers exactly as with the whole frontier, while a
+    /// kick in a large Space keeps a handful of chains instead of one per
+    /// member. The kept chains come from the past alone, so every device and
+    /// every arrival order derives the same frontier.
+    fn derive_reduced_frontier(&self, node: NodeId, subject: Option<AccountId>) -> Derived {
+        let mut derived = self.derive_frontier(node);
+        let Some(subject) = subject else {
+            return derived;
+        };
+        #[cfg(test)]
+        if WHOLE_LOSS_FRONTIERS.with(std::cell::Cell::get) {
+            return derived;
+        }
+        use DecodedRoomScopedControlAction as Action;
+        let mut kept: BTreeSet<usize> = BTreeSet::new();
+        let mut visited = BTreeSet::new();
+        let mut stack: Vec<NodeId> = self.walk_edges(node).collect();
+        while let Some(current) = stack.pop() {
+            if !visited.insert(current) {
+                continue;
+            }
+            let record = &self.nodes[current];
+            let relevant = record.author() == subject
+                || subject::is_loss(&record.action)
+                || match &record.action {
+                    Action::SpaceCreated(action) => action.genesis.creator_account_id == subject,
+                    Action::TargetInviteAccepted(action) => action.target_account_id == subject,
+                    Action::Denial(action) => action.subject_account_id == subject,
+                    _ => false,
+                };
+            if relevant {
+                kept.insert(record.chain);
+            }
+            stack.extend(self.walk_edges(current));
+        }
+        // Below a stub a chain's records are pruned: it is kept when it is
+        // the subject's or founds or denies the subject's incarnations.
+        let founders: BTreeSet<usize> = self
+            .member_chains
+            .founders(subject)
+            .chain(self.member_chains.deniers(subject))
+            .collect();
+        derived.maxima.retain(|chain, _| kept.contains(chain));
+        derived.stubbed.retain(|chain, _| {
+            kept.contains(chain)
+                || founders.contains(chain)
+                || self.chains[*chain].account == subject
+        });
+        let refs: BTreeSet<ChainRef> = derived
+            .maxima
+            .keys()
+            .chain(derived.stubbed.keys())
+            .map(|chain| self.chains[*chain].chain_ref)
+            .collect();
+        derived
+            .public
+            .maxima
+            .retain(|chain_ref, _| refs.contains(chain_ref));
+        derived
     }
 
     /// The buckets a present record writes into: its written subjects and
@@ -985,6 +1097,7 @@ impl Graph {
             public: Frontier { maxima: public },
             maxima,
             stubbed,
+            partial_of: None,
         }
     }
 
@@ -1003,7 +1116,10 @@ impl Graph {
             return true;
         }
         let Some(maxima) = frontier.maxima.get(&record.chain) else {
-            return false;
+            return frontier
+                .partial_of
+                .and_then(|loss| self.get(loss))
+                .is_some_and(|loss| self.in_past(loss, node));
         };
         maxima.iter().any(|maximal| {
             let maximal_record = &self.nodes[*maximal];

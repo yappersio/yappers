@@ -1344,6 +1344,8 @@ impl ScopedRoomUseCases {
             }
         }
         failures.record(epoch.epoch_id, state, keys);
+        // Review finding 2: every counted key failed to open here.
+        super::key_wanted::want(&self.app, state, epoch, local_device);
         Ok(None)
     }
 
