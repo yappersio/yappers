@@ -311,6 +311,7 @@ fn settings_of(quality: ShareQuality, config: &CaptureConfig, sound: bool) -> Sh
             height: config.height,
             fps: config.capture_fps,
             audio: sound,
+            source: hub_app::StreamSource::SCREEN,
         },
     }
 }

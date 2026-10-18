@@ -1800,6 +1800,7 @@ mod tests {
                 height: 720,
                 fps: 30,
                 audio: false,
+                source: hub_app::StreamSource::SCREEN,
             },
         };
         tokio::time::timeout(Duration::from_secs(10), async {

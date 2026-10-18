@@ -43,9 +43,9 @@ pub use screen_share::{
     AnnouncedStream, EncodedVideoFrame, EncoderTargets, LiveShare, LiveViewer, LockStopped,
     PushOutcome, RelaySettings, ScreenShareError, ScreenShareState, ScreenShareUseCases, ShareEnd,
     ShareFrameRate, ShareQuality, ShareResolution, ShareSession, ShareSettings, SharerEvent,
-    SharerNotice, StreamAudioFrame, StreamInfo, StreamPeer, StreamSettings, VideoDecoders,
-    ViewerEvent, ViewerFrame, ViewerNotice, WatchEnd, WatchParent, WatchSession, WatchStatus,
-    WatchTotals,
+    SharerNotice, StreamAudioFrame, StreamInfo, StreamPeer, StreamSettings, StreamSource,
+    VideoDecoders, ViewerEvent, ViewerFrame, ViewerNotice, WatchEnd, WatchParent, WatchSession,
+    WatchStatus, WatchTotals,
 };
 pub(crate) use screen_share::{ScreenShareRuntime, ShareScope, ShareScopeKey, VoiceLinkCarrier};
 mod forward_control;

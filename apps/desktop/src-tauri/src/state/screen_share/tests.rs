@@ -18,7 +18,8 @@ fn settings_input() -> ShareSettingsInput {
     serde_json::from_value(json!({
         "quality": { "resolution": "p1080", "frameRate": 30 },
         "stream": {
-            "codec": "h264_annexb", "width": 1920, "height": 1080, "fps": 30, "audio": false
+            "codec": "h264_annexb", "width": 1920, "height": 1080, "fps": 30, "audio": false,
+            "source": "screen"
         }
     }))
     .unwrap()
@@ -74,7 +75,8 @@ fn settings_with_sound() -> ShareSettingsInput {
     serde_json::from_value(json!({
         "quality": { "resolution": "p1080", "frameRate": 30 },
         "stream": {
-            "codec": "h264_annexb", "width": 1920, "height": 1080, "fps": 30, "audio": true
+            "codec": "h264_annexb", "width": 1920, "height": 1080, "fps": 30, "audio": true,
+            "source": "screen"
         }
     }))
     .unwrap()
@@ -474,7 +476,8 @@ async fn a_start_or_watch_with_a_malformed_request_is_refused_before_hub_app_hea
     let mut input = json!({
         "quality": { "resolution": "p1080", "frameRate": 24 },
         "stream": {
-            "codec": "vp8", "width": 1280, "height": 720, "fps": 24, "audio": false
+            "codec": "vp8", "width": 1280, "height": 720, "fps": 24, "audio": false,
+            "source": "screen"
         }
     });
     let odd_rate: ShareSettingsInput = serde_json::from_value(input.clone()).unwrap();

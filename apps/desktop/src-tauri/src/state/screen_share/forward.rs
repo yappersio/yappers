@@ -190,6 +190,7 @@ mod tests {
             height: 720,
             fps: 30,
             audio: false,
+            ext: Default::default(),
         }
     }
 

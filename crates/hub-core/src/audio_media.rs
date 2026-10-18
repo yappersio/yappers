@@ -13,12 +13,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     audio_session::AudioReceiverReport,
-    codec::{CanonicalBody, CanonicalShapeError, WireBody, private},
+    codec::{CanonicalBody, CanonicalShapeError, ExtensionRegion, WireBody, private},
     ids::{AccountId, AudioSessionId, DeviceId, EncryptionKeyId, RoomChannelId, RoomId},
     limits::{
         AUDIO_SESSION_BODY_BYTES, ENCRYPTED_MEDIA_FRAME_CIPHERTEXT_BYTES, MEDIA_FRAME_AAD_BYTES,
         MEDIA_KEY_GRANT_AAD_BYTES, MEDIA_KEY_GRANT_LIFETIME_MS, MEDIA_KEY_GRANT_SIGNED_BYTES,
-        MEDIA_KEY_GRANT_UNSIGNED_BYTES,
+        MEDIA_KEY_GRANT_UNSIGNED_BYTES, SMALL_EXTENSION_BYTES,
     },
     message::MessageType,
     video_media::StreamControl,
@@ -388,6 +388,15 @@ impl private::Sealed for MediaControlMessage {}
 impl CanonicalBody for MediaControlMessage {
     const BODY_NAME: &'static str = "media-control-message-v1";
     const MAX_BODY_BYTES: usize = AUDIO_SESSION_BODY_BYTES;
+    const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
+
+    /// A stream control sits last, so its region is this message's.
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        match self {
+            Self::Stream(control) => control.extensions(),
+            Self::ReceiverReport(_) | Self::MediaKeyGrant(_) => None,
+        }
+    }
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         match self {

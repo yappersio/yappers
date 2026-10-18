@@ -675,6 +675,8 @@ impl VoiceLinkFrameKind {
             Self::Forward(
                 ForwardControl::Attach { ext, .. } | ForwardControl::Attached { ext, .. },
             ) => Some(ext),
+            // Only a zero-byte unit follows the control.
+            Self::Stream(control) => control.extensions(),
             _ => None,
         }
     }

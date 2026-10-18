@@ -44,14 +44,14 @@ use serde::{
 use crate::{
     audio_media::SignedMediaKeyGrant,
     codec::{
-        CanonicalBody, CanonicalShapeError, CanonicalWireError, decode_canonical_body,
-        encode_canonical_body, private,
+        CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion,
+        decode_canonical_body, encode_canonical_body, extensions, private,
     },
     ids::{AccountId, AudioSessionId, DeviceId, RoomChannelId, RoomId},
     limits::{
-        STREAM_CONTROL_BYTES, STREAM_MAX_CHILDREN, STREAM_MAX_DEPTH, VIDEO_FRAME_HEADER_BYTES,
-        VIDEO_FRAME_MAX_BYTES, VIDEO_FRAME_ORIGIN_BYTES, VIDEO_FRAME_PAYLOAD_MAX_BYTES,
-        VIDEO_MAX_DIMENSION, VIDEO_MAX_FPS,
+        SMALL_EXTENSION_BYTES, STREAM_CONTROL_BYTES, STREAM_MAX_CHILDREN, STREAM_MAX_DEPTH,
+        VIDEO_FRAME_HEADER_BYTES, VIDEO_FRAME_MAX_BYTES, VIDEO_FRAME_ORIGIN_BYTES,
+        VIDEO_FRAME_PAYLOAD_MAX_BYTES, VIDEO_MAX_DIMENSION, VIDEO_MAX_FPS,
     },
     wire::{AudioCodecProfile, Ed25519Signature, VideoPayloadDigest, WireVersion},
 };
@@ -268,9 +268,40 @@ pub struct StreamWatch {
     pub decoders: VideoDecoders,
 }
 
+/// What a share shows: a screen or window, or (DM calls) the sharer's
+/// camera. An open code: a code this build does not know shows as a screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct StreamSource(u8);
+
+impl StreamSource {
+    pub const SCREEN: Self = Self(0);
+    pub const CAMERA: Self = Self(1);
+
+    #[must_use]
+    pub const fn code(self) -> u8 {
+        self.0
+    }
+
+    #[must_use]
+    pub const fn is_camera(self) -> bool {
+        self.0 == Self::CAMERA.0
+    }
+}
+
+extensions! {
+    /// P-FORWARD-COMPAT: the fields a stream info gained after v1's core.
+    pub struct StreamInfoExtensions {
+        /// Ignorable: an older reader shows the stream as a screen. Absent
+        /// for a screen.
+        2 => source: StreamSource,
+    }
+}
+
 /// The stream a viewer gets, sent as a watch is accepted, on every change,
-/// and to every linked peer as the share starts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// and to every linked peer as the share starts. Its extension region is the
+/// last element of every body that carries it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreamInfo {
     pub generation: u64,
     pub codec: AudioCodecProfile,
@@ -279,9 +310,24 @@ pub struct StreamInfo {
     pub fps: u8,
     /// The stream carries sound.
     pub audio: bool,
+    pub ext: StreamInfoExtensions,
 }
 
 impl StreamInfo {
+    /// What the stream shows; a screen when the field is absent or unknown.
+    #[must_use]
+    pub fn source(&self) -> StreamSource {
+        match self.ext.source {
+            Some(source) if source.is_camera() => StreamSource::CAMERA,
+            _ => StreamSource::SCREEN,
+        }
+    }
+
+    /// Sets the source: a screen leaves the field absent, the old encoding.
+    pub fn set_source(&mut self, source: StreamSource) {
+        self.ext.source = (source != StreamSource::SCREEN).then_some(source);
+    }
+
     pub fn validate_shape(&self) -> Result<(), VideoShapeError> {
         if self.generation == 0 {
             return Err(VideoShapeError::ZeroGeneration);
@@ -456,6 +502,16 @@ impl StreamControl {
                 reparent.parent.validate_shape()
             }
             Self::Progress(progress) => nonzero_generation(progress.generation),
+        }
+    }
+
+    /// This control's extension region, the last element of its encoding:
+    /// a stream info's. Every body that carries a control last hands it on.
+    #[must_use]
+    pub fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        match self {
+            Self::Info(info) => Some(&info.ext),
+            _ => None,
         }
     }
 
@@ -857,6 +913,11 @@ impl private::Sealed for StreamControl {}
 impl CanonicalBody for StreamControl {
     const BODY_NAME: &'static str = "stream-control-v1";
     const MAX_BODY_BYTES: usize = STREAM_CONTROL_BYTES;
+    const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
+
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        StreamControl::extensions(self)
+    }
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         StreamControl::validate_shape(self)
