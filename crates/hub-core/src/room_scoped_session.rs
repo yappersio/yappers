@@ -195,6 +195,10 @@ extensions! {
         /// TH-36: the request as the requester's device signed it, critical: a link device
         /// stores, and every device holding `invite` relays, only a signed request.
         7 => request: Box<SignedRoomJoinLinkRequest>,
+        /// #35: when the requester first asked, ignorable: a requester waiting on its request
+        /// asks again with it, and a link device holding a denial of that first request answers
+        /// it refused instead of storing the request anew. A device that knows it not stores it.
+        8 => pending_since_ms: u64,
     }
 }
 
@@ -4508,5 +4512,41 @@ mod history_request_nonce_tests {
             ext.request_nonce = Some([0; 16]);
             assert!(frame.validate_shape().is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod pending_since_tests {
+    //! #35: `pending_since_ms` is an ignorable field of a join-link request's
+    //! extension region: a reader that knows it not keeps the rest.
+
+    use super::*;
+    use crate::codec::ExtensionRegion;
+
+    extensions! {
+        /// The region as a build from before `pending_since_ms` reads it.
+        pub struct JoinLinkRequestExtBefore {
+            2 => note: RoomScopedJoinLinkNote,
+            5 => proof: RoomJoinLinkProof,
+            6 => work: RoomJoinLinkWork,
+            7 => request: Box<SignedRoomJoinLinkRequest>,
+        }
+    }
+
+    #[test]
+    fn a_reader_without_pending_since_skips_it_and_keeps_the_rest() {
+        let note = RoomScopedJoinLinkNote::new("Hi".to_owned()).unwrap();
+        let newer = JoinLinkRequestExt {
+            note: Some(note.clone()),
+            pending_since_ms: Some(1_234),
+            ..JoinLinkRequestExt::default()
+        };
+        let bytes = postcard::to_allocvec(&newer).unwrap();
+        let older: JoinLinkRequestExtBefore = postcard::from_bytes(&bytes).unwrap();
+        assert_eq!(older.note, Some(note));
+        assert_eq!(older.unknown.len(), 1);
+        assert_eq!(older.unknown_critical(), None);
+        let again: JoinLinkRequestExt = postcard::from_bytes(&bytes).unwrap();
+        assert_eq!(again, newer);
     }
 }

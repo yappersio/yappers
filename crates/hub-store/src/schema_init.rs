@@ -250,6 +250,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_GOV_STUBS)?;
     write.open_table(schema::ACCOUNT_BLOCKS)?;
     write.open_table(schema::ROOM_SCOPED_LANE_FLOORS)?;
+    write.open_table(schema::ROOM_SCOPED_OUTGOING_JOINS)?;
     Ok(())
 }
 
@@ -290,7 +291,12 @@ fn require_current_table_set(database: &redb::Database) -> StoreResult<bool> {
         .into_iter()
         .map(str::to_owned)
         .collect::<BTreeSet<_>>();
-    if found != expected {
+    // A table added after the baseline may be missing; `open_current_tables`
+    // creates it.
+    let added_only = expected
+        .difference(&found)
+        .all(|missing| schema::ADDED_TABLES.contains(&missing.as_str()));
+    if !found.is_subset(&expected) || !added_only {
         return Err(StoreError::TableSetMismatch);
     }
     Ok(false)
