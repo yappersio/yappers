@@ -647,6 +647,7 @@ impl DesktopState {
     /// Notes that the card names the choice's mailbox, once it does, after a
     /// start of `network` (see "Which choice wins" in the module doc).
     pub(super) fn note_mailbox_applied(&self, network: &DesktopNetwork) {
+        self.push_settings.network_changed();
         if network.endpoint_mode() == EndpointMode::LocalOnly {
             return;
         }

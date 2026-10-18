@@ -54,6 +54,8 @@ impl From<DesktopStateError> for CommandError {
         };
         let code = match error {
             DesktopStateError::StateUnavailable => "state_unavailable",
+            DesktopStateError::PushSettingsUnavailable => "push_settings_unavailable",
+            DesktopStateError::InvalidPushToken => "invalid_push_token",
             DesktopStateError::AccountExists => "account_exists",
             DesktopStateError::InvalidSeedPhrase => "invalid_seed_phrase",
             DesktopStateError::SeedInputTooLong => "seed_input_too_long",

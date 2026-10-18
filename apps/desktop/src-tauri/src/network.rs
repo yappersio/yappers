@@ -420,6 +420,9 @@ const fn cleanup_disposition_code(disposition: CleanupDisposition) -> &'static s
 }
 
 impl DesktopNetwork {
+    pub(crate) fn push_network(&self) -> Option<hub_app::push_registration::PushNetwork> {
+        self.full_supervisor()?.push_network()
+    }
     pub fn new(config: Option<DesktopNetworkConfig>, process_session: u64) -> Self {
         Self {
             config,

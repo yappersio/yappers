@@ -1,0 +1,301 @@
+use super::{
+    DesktopState, DesktopStateError, encode_id, now_ms,
+    settings_file::{read_settings_file, write_settings_file},
+};
+use hub_app::push_registration::{
+    PushDefaultReason, PushNetwork, PushRegistration, PushSettingsStorage, PushSnapshot, PushState,
+    PushWakeOutcome,
+};
+use hub_core::{
+    bounded::BoundedBytes,
+    push::{
+        PushEnvironment, PushPlatform, PushRegistrationPlain, PushRegistrationPlainExt,
+        PushWakeClass,
+    },
+    wire::WireVersion,
+};
+use hub_net::EndpointMode;
+use serde::Serialize;
+use std::{
+    io,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError, atomic::Ordering},
+    time::Duration,
+};
+use tokio::sync::watch;
+
+struct SettingsFile(PathBuf);
+impl PushSettingsStorage for SettingsFile {
+    fn load(&self) -> io::Result<Option<Vec<u8>>> {
+        read_settings_file(&self.0).map_err(io::Error::other)
+    }
+    fn save(&self, bytes: &[u8]) -> io::Result<()> {
+        write_settings_file(&self.0, &bytes)
+    }
+}
+
+pub(super) struct DesktopPushSettings {
+    registration: Option<Arc<PushRegistration>>,
+    network_changed: watch::Sender<()>,
+    task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
+}
+impl DesktopPushSettings {
+    pub(super) fn open(data_dir: &Path, privacy: bool) -> Self {
+        let registration = PushRegistration::open(
+            Arc::new(SettingsFile(data_dir.join("push-settings.json"))),
+            cfg!(any(target_os = "android", target_os = "ios")),
+            privacy,
+        );
+        if let Err(error) = &registration {
+            tracing::warn!(%error, "push settings could not be opened");
+        }
+        Self {
+            registration: registration.ok().map(Arc::new),
+            network_changed: watch::channel(()).0,
+            task: Mutex::new(None),
+        }
+    }
+    pub(super) fn network_changed(&self) {
+        self.network_changed.send_replace(());
+    }
+    pub(super) fn stop(&self) {
+        if let Some(task) = self
+            .task
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            task.abort();
+        }
+    }
+}
+impl Drop for DesktopPushSettings {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushSettingsResponse {
+    enabled: bool,
+    explicit: Option<bool>,
+    default_reason: &'static str,
+    state: &'static str,
+    reason: Option<&'static str>,
+    attempts: Option<u8>,
+    revision: u64,
+}
+impl From<PushSnapshot> for PushSettingsResponse {
+    fn from(value: PushSnapshot) -> Self {
+        let (state, reason, attempts) = match value.state {
+            PushState::Off => ("off", None, None),
+            PushState::Pending => ("pending", None, None),
+            PushState::Registered => ("registered", None, None),
+            PushState::Unsupported(reason) => ("unsupported", Some(reason.reason()), None),
+            PushState::Failed(attempts) => ("failed", None, Some(attempts)),
+        };
+        Self {
+            enabled: value.enabled,
+            explicit: value.explicit,
+            revision: value.revision,
+            state,
+            reason,
+            attempts,
+            default_reason: match value.default_reason {
+                PushDefaultReason::Desktop => "desktop",
+                PushDefaultReason::Privacy => "privacy",
+                PushDefaultReason::None => "none",
+            },
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushIncomingCall {
+    call_id: String,
+    peer_account_id: String,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushWakeResponse {
+    fetched_items: u32,
+    incoming_call: Option<PushIncomingCall>,
+    timed_out: bool,
+}
+impl From<PushWakeOutcome> for PushWakeResponse {
+    fn from(value: PushWakeOutcome) -> Self {
+        Self {
+            fetched_items: value.fetched_items,
+            timed_out: value.timed_out,
+            incoming_call: value.incoming_call.map(|call| PushIncomingCall {
+                call_id: encode_id(call.call_id.as_bytes()),
+                peer_account_id: encode_id(call.peer_account_id.as_bytes()),
+            }),
+        }
+    }
+}
+
+impl DesktopState {
+    pub(crate) fn push_registration(&self) -> Result<Arc<PushRegistration>, DesktopStateError> {
+        self.push_settings
+            .registration
+            .clone()
+            .ok_or(DesktopStateError::PushSettingsUnavailable)
+    }
+    pub fn push_settings_get(&self) -> Result<PushSettingsResponse, DesktopStateError> {
+        Ok(self.push_registration()?.snapshot().into())
+    }
+    pub fn push_settings_set(
+        &self,
+        enabled: bool,
+    ) -> Result<PushSettingsResponse, DesktopStateError> {
+        self.push_registration()?
+            .set_choice(enabled)
+            .map(Into::into)
+            .map_err(|error| {
+                tracing::warn!(%error, "push preference was not saved");
+                DesktopStateError::PushSettingsUnavailable
+            })
+    }
+    pub fn push_token_updated(
+        &self,
+        platform: u8,
+        environment: u8,
+        token: Vec<u8>,
+        voip_token: Option<Vec<u8>>,
+    ) -> Result<PushSettingsResponse, DesktopStateError> {
+        let platform = match platform {
+            1 => PushPlatform::APNS,
+            2 => PushPlatform::FCM,
+            _ => return Err(DesktopStateError::InvalidPushToken),
+        };
+        let environment = match environment {
+            1 => PushEnvironment::PRODUCTION,
+            2 => PushEnvironment::SANDBOX,
+            _ => return Err(DesktopStateError::InvalidPushToken),
+        };
+        let tokens = PushRegistrationPlain {
+            version: WireVersion::new(),
+            platform,
+            environment,
+            token: BoundedBytes::new(token).map_err(|_| DesktopStateError::InvalidPushToken)?,
+            voip_token: voip_token
+                .map(BoundedBytes::new)
+                .transpose()
+                .map_err(|_| DesktopStateError::InvalidPushToken)?,
+            created_at_ms: now_ms()?,
+            ext: PushRegistrationPlainExt::default(),
+        };
+        tokens
+            .validate_shape()
+            .map_err(|_| DesktopStateError::InvalidPushToken)?;
+        self.push_registration()?
+            .token_updated(tokens)
+            .map(Into::into)
+            .map_err(|_| DesktopStateError::PushSettingsUnavailable)
+    }
+    pub(crate) async fn push_network_context(&self) -> (u64, bool, Option<PushNetwork>) {
+        let network = self.network.lock().await;
+        (
+            self.network_generation_value.load(Ordering::Acquire),
+            network.endpoint_mode() == EndpointMode::RelayOnly,
+            (!self.shutting_down.load(Ordering::Acquire))
+                .then(|| network.push_network())
+                .flatten(),
+        )
+    }
+    pub(crate) fn start_push_registration(&self, app: tauri::AppHandle) {
+        if !cfg!(any(target_os = "android", target_os = "ios")) {
+            return;
+        }
+        let Ok(registration) = self.push_registration() else {
+            return;
+        };
+        let mut task = self
+            .push_settings
+            .task
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if task.is_some() {
+            return;
+        }
+        let changes = self.push_settings.network_changed.subscribe();
+        *task = Some(tauri::async_runtime::spawn(crate::push_commands::run(
+            app,
+            registration,
+            changes,
+        )));
+    }
+    pub async fn handle_push_wake(
+        &self,
+        class: PushWakeClass,
+        budget: Duration,
+    ) -> PushWakeResponse {
+        if !cfg!(any(target_os = "android", target_os = "ios")) {
+            return PushWakeOutcome::default().into();
+        }
+        let mut changed = self.push_settings.network_changed.subscribe();
+        let deadline = tokio::time::Instant::now() + budget;
+        tokio::time::timeout_at(deadline, async {
+            loop {
+                changed.borrow_and_update();
+                let (generation, _, context) = self.push_network_context().await;
+                if let Some(context) = context {
+                    let outcome = context
+                        .handle_push_wake(
+                            class,
+                            deadline.saturating_duration_since(tokio::time::Instant::now()),
+                        )
+                        .await;
+                    return if self.network_generation_is_current(generation) {
+                        outcome
+                    } else {
+                        PushWakeOutcome::default()
+                    };
+                }
+                if self.shutting_down.load(Ordering::Acquire) || changed.changed().await.is_err() {
+                    return PushWakeOutcome::default();
+                }
+            }
+        })
+        .await
+        .unwrap_or(PushWakeOutcome {
+            timed_out: true,
+            ..PushWakeOutcome::default()
+        })
+        .into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hub_app::push_registration::PushRecord;
+    #[test]
+    fn existing_settings_file_round_trips_push_state_without_store_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = SettingsFile(dir.path().join("push-settings.json"));
+        let saved = PushRecord {
+            push_choice: Some(false),
+            unregister_pending: true,
+            ..PushRecord::default()
+        };
+        storage.save(&saved.encode().unwrap()).unwrap();
+        let loaded = PushRecord::decode(&storage.load().unwrap().unwrap()).unwrap();
+        assert_eq!(loaded.push_choice, Some(false));
+        assert!(loaded.unregister_pending);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+    #[test]
+    fn desktop_snapshot_is_unsupported_without_exposing_tokens() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = DesktopPushSettings::open(dir.path(), false);
+        let snapshot = settings.registration.as_ref().unwrap().snapshot();
+        let value = serde_json::to_value(PushSettingsResponse::from(snapshot)).unwrap();
+        assert_eq!(value["state"], "unsupported");
+        assert_eq!(value["reason"], "no native push");
+        assert!(value.get("platformTokens").is_none());
+    }
+}

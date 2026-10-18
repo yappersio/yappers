@@ -189,10 +189,13 @@ mod scoped_spaces;
 pub use scoped_dashboard::ScopedSpacesDashboardResponse;
 mod scoped_targeted_invites;
 pub use scoped_targeted_invites::ScopedTargetedInvitesResponse;
+mod push_settings;
 mod scoped_voice;
 mod scoped_word_filter;
 mod screen_share;
 mod settings_file;
+use push_settings::DesktopPushSettings;
+pub use push_settings::{PushSettingsResponse, PushWakeResponse};
 mod short_codes;
 pub use scoped_attachments::{
     ScopedAttachmentSelectionRef, ScopedExportAttachmentResponse, ScopedFetchAttachmentResponse,
@@ -352,6 +355,7 @@ pub struct DesktopState {
     /// Status sharing and typing indicators (plan slices S44f and S45c; see
     /// `state/presence_settings.rs`).
     presence_settings: DesktopPresenceSettings,
+    push_settings: DesktopPushSettings,
     /// Backups to trusted friends (P-ACCOUNT-BACKUP; see `state/backup_production.rs`).
     backup_production: backup_production::BackupProduction,
     mirror_spaces: DesktopMirrorSpaces,
@@ -717,6 +721,8 @@ impl fmt::Debug for AccountBackupResponse {
 #[derive(Debug)]
 pub enum DesktopStateError {
     StateUnavailable,
+    PushSettingsUnavailable,
+    InvalidPushToken,
     AccountExists,
     InvalidSeedPhrase,
     SeedInputTooLong,
@@ -1516,6 +1522,12 @@ impl DesktopState {
         );
         let relay_settings = DesktopRelaySettings::open(app.store().data_dir());
         let presence_settings = DesktopPresenceSettings::open(app.store().data_dir());
+        let push_settings = DesktopPushSettings::open(
+            app.store().data_dir(),
+            network_config
+                .as_ref()
+                .is_some_and(|c| c.mode() == EndpointMode::RelayOnly),
+        );
         let mirror_spaces = DesktopMirrorSpaces::open(app.store().data_dir());
         let device_book = DeviceBook::open(
             app.store().data_dir(),
@@ -1612,6 +1624,7 @@ impl DesktopState {
             relay_settings,
             relay_status: RelayStatusPublisher::default(),
             presence_settings,
+            push_settings,
             backup_production: backup_production::BackupProduction::default(),
             mirror_spaces,
             device_book,
@@ -3525,6 +3538,7 @@ impl DesktopState {
         &self,
         operation_drain_timeout: Duration,
     ) -> DesktopShutdownOutcome {
+        self.push_settings.stop();
         // Plan slice S44f: peers see this device go offline at once, its
         // going-offline states enqueued before the sessions end; best effort
         // and without waiting, so it costs the deadlines below nothing.
