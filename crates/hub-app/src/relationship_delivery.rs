@@ -5,9 +5,9 @@
 //! The intent invalidates existing permits and prevents new ones until dropped.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     future::Future,
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex, PoisonError, Weak},
 };
 
 use hub_core::ids::AccountId;
@@ -76,8 +76,6 @@ pub struct RelationshipDeliveryCoordinator {
 struct RelationshipDeliveryRegistry {
     peers: BTreeMap<RelationshipDeliveryKey, Weak<RelationshipDeliveryState>>,
     locals: BTreeMap<AccountId, Weak<RelationshipCloseState>>,
-    overflowed_peers: BTreeSet<RelationshipDeliveryKey>,
-    overflowed_locals: BTreeSet<AccountId>,
 }
 
 impl RelationshipDeliveryCoordinator {
@@ -137,35 +135,18 @@ impl RelationshipDeliveryCoordinator {
         }
     }
 
-    /// Removes dead weak peer states. Overflow tombstones remain fail-closed.
-    pub fn prune(&self) -> usize {
-        let mut registry = self
-            .registry
-            .lock()
-            .expect("relationship delivery registry poisoned");
-        let before = registry.peers.len();
-        Self::prune_registry(&mut registry);
-        before - registry.peers.len()
-    }
-
     fn state_for(&self, key: RelationshipDeliveryKey) -> Arc<RelationshipDeliveryState> {
-        let mut registry = self
-            .registry
-            .lock()
-            .expect("relationship delivery registry poisoned");
-        Self::prune_registry(&mut registry);
+        let mut registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(state) = registry.peers.get(&key).and_then(Weak::upgrade) {
             return state;
         }
 
         let local = self.local_state_for(&mut registry, key.local_account);
-        let peer_overflowed = registry.overflowed_peers.contains(&key);
         let state = Arc::new(RelationshipDeliveryState {
             local,
             peer: Arc::new(RelationshipCloseState::new(
                 Arc::downgrade(&self.registry),
                 RelationshipCloseScope::Peer(key),
-                peer_overflowed,
             )),
         });
         registry.peers.insert(key, Arc::downgrade(&state));
@@ -181,11 +162,9 @@ impl RelationshipDeliveryCoordinator {
             return state;
         }
 
-        let overflowed = registry.overflowed_locals.contains(&local_account);
         let state = Arc::new(RelationshipCloseState::new(
             Arc::downgrade(&self.registry),
             RelationshipCloseScope::Local(local_account),
-            overflowed,
         ));
         registry
             .locals
@@ -200,11 +179,7 @@ impl RelationshipDeliveryCoordinator {
         Arc<RelationshipCloseState>,
         Vec<Arc<RelationshipDeliveryState>>,
     ) {
-        let mut registry = self
-            .registry
-            .lock()
-            .expect("relationship delivery registry poisoned");
-        Self::prune_registry(&mut registry);
+        let mut registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
         let parent = self.local_state_for(&mut registry, local_account);
         let peers = registry
             .peers
@@ -216,11 +191,6 @@ impl RelationshipDeliveryCoordinator {
             })
             .collect();
         (parent, peers)
-    }
-
-    fn prune_registry(registry: &mut RelationshipDeliveryRegistry) {
-        registry.peers.retain(|_, state| state.strong_count() != 0);
-        registry.locals.retain(|_, state| state.strong_count() != 0);
     }
 }
 
@@ -246,16 +216,47 @@ impl RelationshipCloseState {
     fn new(
         registry: Weak<Mutex<RelationshipDeliveryRegistry>>,
         scope: RelationshipCloseScope,
-        overflowed: bool,
     ) -> Self {
         Self {
-            fence: Mutex::new(RelationshipFenceState {
-                overflowed,
-                ..RelationshipFenceState::default()
-            }),
+            fence: Mutex::new(RelationshipFenceState::default()),
             changed: tokio::sync::Notify::new(),
             registry,
             scope,
+        }
+    }
+
+    fn fence(&self) -> std::sync::MutexGuard<'_, RelationshipFenceState> {
+        self.fence.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The last holder of a fence is gone: its registry entry goes with it, so no acquire scans
+/// for dead entries. Nothing holds the registry's lock while a fence drops.
+impl Drop for RelationshipCloseState {
+    fn drop(&mut self) {
+        let Some(registry) = self.registry.upgrade() else {
+            return;
+        };
+        let mut registry = registry.lock().unwrap_or_else(PoisonError::into_inner);
+        match self.scope {
+            RelationshipCloseScope::Local(account_id) => {
+                if registry
+                    .locals
+                    .get(&account_id)
+                    .is_some_and(|state| state.strong_count() == 0)
+                {
+                    registry.locals.remove(&account_id);
+                }
+            }
+            RelationshipCloseScope::Peer(key) => {
+                if registry
+                    .peers
+                    .get(&key)
+                    .is_some_and(|state| state.strong_count() == 0)
+                {
+                    registry.peers.remove(&key);
+                }
+            }
         }
     }
 }
@@ -264,26 +265,13 @@ impl RelationshipCloseState {
 struct RelationshipFenceState {
     generation: u64,
     active_closes: usize,
-    overflowed: bool,
 }
 
 impl RelationshipDeliveryState {
     fn acquire_generations(&self) -> Result<(u64, u64), RelationshipDeliveryClosed> {
-        let local = self
-            .local
-            .fence
-            .lock()
-            .expect("relationship delivery fence poisoned");
-        let peer = self
-            .peer
-            .fence
-            .lock()
-            .expect("relationship delivery fence poisoned");
-        if local.overflowed
-            || local.active_closes != 0
-            || peer.overflowed
-            || peer.active_closes != 0
-        {
+        let local = self.local.fence();
+        let peer = self.peer.fence();
+        if local.active_closes != 0 || peer.active_closes != 0 {
             Err(RelationshipDeliveryClosed::ClosedBeforeStart)
         } else {
             Ok((local.generation, peer.generation))
@@ -319,92 +307,33 @@ impl RelationshipDeliveryState {
     }
 
     fn generations_are_open(&self, local_generation: u64, peer_generation: u64) -> bool {
-        let local = self
-            .local
-            .fence
-            .lock()
-            .expect("relationship delivery fence poisoned");
-        let peer = self
-            .peer
-            .fence
-            .lock()
-            .expect("relationship delivery fence poisoned");
-        !local.overflowed
-            && local.active_closes == 0
+        let local = self.local.fence();
+        let peer = self.peer.fence();
+        local.active_closes == 0
             && local.generation == local_generation
-            && !peer.overflowed
             && peer.active_closes == 0
             && peer.generation == peer_generation
     }
 }
 
 impl RelationshipCloseState {
-    fn begin_close(&self) -> bool {
-        let (counted, overflowed) = {
-            let mut fence = self
-                .fence
-                .lock()
-                .expect("relationship delivery fence poisoned");
-            match (
-                fence.active_closes.checked_add(1),
-                fence.generation.checked_add(1),
-            ) {
-                (Some(active_closes), Some(generation)) if !fence.overflowed => {
-                    fence.active_closes = active_closes;
-                    fence.generation = generation;
-                    (true, false)
-                }
-                _ => {
-                    fence.overflowed = true;
-                    (false, true)
-                }
-            }
-        };
-        if overflowed {
-            self.retain_overflow_tombstone();
-        }
-        self.changed.notify_waiters();
-        counted
-    }
-
-    fn end_close(&self, counted: bool) {
-        let mut overflowed = false;
-        if counted {
-            let mut fence = self
-                .fence
-                .lock()
-                .expect("relationship delivery fence poisoned");
-            if !fence.overflowed {
-                match fence.active_closes.checked_sub(1) {
-                    Some(active_closes) => fence.active_closes = active_closes,
-                    None => {
-                        fence.overflowed = true;
-                        overflowed = true;
-                    }
-                }
-            }
-        }
-        if overflowed {
-            self.retain_overflow_tombstone();
+    /// Closes the fence and cancels every permit taken before it; a u64 generation does not
+    /// wrap in practice.
+    fn begin_close(&self) {
+        {
+            let mut fence = self.fence();
+            fence.active_closes += 1;
+            fence.generation = fence.generation.wrapping_add(1);
         }
         self.changed.notify_waiters();
     }
 
-    fn retain_overflow_tombstone(&self) {
-        let Some(registry) = self.registry.upgrade() else {
-            return;
-        };
-        let mut registry = registry
-            .lock()
-            .expect("relationship delivery registry poisoned");
-        match self.scope {
-            RelationshipCloseScope::Local(account_id) => {
-                registry.overflowed_locals.insert(account_id);
-            }
-            RelationshipCloseScope::Peer(key) => {
-                registry.overflowed_peers.insert(key);
-            }
+    fn end_close(&self) {
+        {
+            let mut fence = self.fence();
+            fence.active_closes = fence.active_closes.saturating_sub(1);
         }
+        self.changed.notify_waiters();
     }
 }
 
@@ -472,33 +401,30 @@ impl RelationshipDeliveryPermit {
 pub struct RelationshipCloseIntent {
     state: Arc<RelationshipCloseState>,
     _peer_owner: Option<Arc<RelationshipDeliveryState>>,
-    counted: bool,
 }
 
 impl RelationshipCloseIntent {
     fn begin_peer(peer_owner: Arc<RelationshipDeliveryState>) -> Self {
         let state = Arc::clone(&peer_owner.peer);
-        let counted = state.begin_close();
+        state.begin_close();
         Self {
             state,
             _peer_owner: Some(peer_owner),
-            counted,
         }
     }
 
     fn begin_local(state: Arc<RelationshipCloseState>) -> Self {
-        let counted = state.begin_close();
+        state.begin_close();
         Self {
             state,
             _peer_owner: None,
-            counted,
         }
     }
 }
 
 impl Drop for RelationshipCloseIntent {
     fn drop(&mut self) {
-        self.state.end_close(self.counted);
+        self.state.end_close();
     }
 }
 
@@ -636,7 +562,6 @@ mod tests {
         let unrelated = coordinator.acquire(key(9, 9)).expect("unrelated permit");
         let intent = coordinator.begin_close(peer);
         drop(unrelated);
-        coordinator.prune();
 
         assert!(matches!(
             coordinator.acquire(peer),
@@ -744,7 +669,6 @@ mod tests {
         let intent = coordinator.begin_close_for_local(local_account);
         assert_eq!(intent.peer_count(), 0);
         drop(unrelated);
-        coordinator.prune();
 
         assert!(matches!(
             coordinator.acquire(key(1, 2)),
@@ -781,57 +705,13 @@ mod tests {
     }
 
     #[test]
-    fn registry_prunes_dropped_peer_state() {
+    fn a_dropped_peer_state_leaves_the_registry() {
         let coordinator = RelationshipDeliveryCoordinator::default();
+        let peer_entries = || coordinator.registry.lock().unwrap().peers.len();
         let permit = coordinator.acquire(key(1, 2)).expect("permit");
-        assert_eq!(coordinator.prune(), 0);
+        assert_eq!(peer_entries(), 1);
         drop(permit);
-        assert_eq!(coordinator.prune(), 1);
-    }
-
-    #[test]
-    fn generation_overflow_fails_closed_permanently() {
-        let coordinator = RelationshipDeliveryCoordinator::default();
-        let peer = key(1, 2);
-        let state = coordinator.state_for(peer);
-        state.peer.fence.lock().expect("fence").generation = u64::MAX;
-
-        let intent = coordinator.begin_close(peer);
-        assert!(matches!(
-            coordinator.acquire(peer),
-            Err(RelationshipDeliveryClosed::ClosedBeforeStart)
-        ));
-        drop(intent);
-        drop(state);
-        assert!(coordinator.prune() >= 1);
-        assert!(matches!(
-            coordinator.acquire(peer),
-            Err(RelationshipDeliveryClosed::ClosedBeforeStart)
-        ));
-    }
-
-    #[test]
-    fn parent_generation_overflow_fails_local_account_closed() {
-        let coordinator = RelationshipDeliveryCoordinator::default();
-        let peer = key(1, 2);
-        let state = coordinator.state_for(peer);
-        state.local.fence.lock().expect("fence").generation = u64::MAX;
-
-        let intent = coordinator.begin_close_for_local(AccountId::from_bytes([1; 32]));
-        assert!(matches!(
-            coordinator.acquire(peer),
-            Err(RelationshipDeliveryClosed::ClosedBeforeStart)
-        ));
-        assert!(matches!(
-            coordinator.acquire(key(1, 3)),
-            Err(RelationshipDeliveryClosed::ClosedBeforeStart)
-        ));
-        drop(intent);
-        drop(state);
-        assert!(coordinator.prune() >= 1);
-        assert!(matches!(
-            coordinator.acquire(peer),
-            Err(RelationshipDeliveryClosed::ClosedBeforeStart)
-        ));
+        assert_eq!(peer_entries(), 0);
+        assert!(coordinator.registry.lock().unwrap().locals.is_empty());
     }
 }
