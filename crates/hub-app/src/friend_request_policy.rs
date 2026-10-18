@@ -28,8 +28,8 @@
 //! [`BASE_WORK_BITS`] (about a second) just past half to [`MAX_WORK_BITS`] (about half a
 //! minute) at full, and nothing while calm. The friend codes publish the level in their
 //! tickets' extension region (`short_codes`), which is what a sender resolves before it
-//! sends; the republisher checks the level every [`WORK_LEVEL_CHECK_EVERY`] and as requests
-//! arrive, so it falls back as the window empties.
+//! sends; the republisher checks the level as requests arrive and, while work is asked, as
+//! the account's projection changes, so it falls back as the window empties.
 //!
 //! A request is held to the level last published, never to one no sender could have read:
 //! a raised level applies [`RAISE_GRACE_MS`] after it was published, so a sender that resolved
@@ -51,7 +51,6 @@ use std::{
     io::Write,
     path::Path,
     sync::{Mutex, MutexGuard, PoisonError},
-    time::Duration,
 };
 
 use hub_core::ids::AccountId;
@@ -64,8 +63,6 @@ pub const BASE_WORK_BITS: u8 = 9;
 pub const MAX_WORK_BITS: u8 = 14;
 /// How long after a raised level is published it applies.
 pub const RAISE_GRACE_MS: u64 = 10 * 60 * 1_000;
-/// How often the republisher compares the level asked with the one published.
-pub const WORK_LEVEL_CHECK_EVERY: Duration = Duration::from_secs(60);
 /// Verifications one sender account gets per window.
 pub const VERIFICATIONS_PER_SENDER: u8 = 4;
 /// Verifications all senders together get per window.

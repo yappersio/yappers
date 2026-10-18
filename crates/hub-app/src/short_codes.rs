@@ -65,9 +65,9 @@
 //! region, the proof of work the account asks of a friend request from a
 //! stranger (`crate::friend_request_policy`), as the pending window makes it
 //! when the ticket is sealed. The republisher compares it with the one
-//! published every [`crate::friend_request_policy::WORK_LEVEL_CHECK_EVERY`]
-//! and whenever a request arrives, and publishes the friend codes at once
-//! when it changed; each publish tells the app the level it published,
+//! published whenever a request arrives and, while it asks for work, whenever
+//! the account's projection changes (an answered request frees the window),
+//! and publishes the friend codes at once when it changed; each publish tells the app the level it published,
 //! which is the one requests are held to. A resolver hands it on
 //! ([`ResolvedShortCode::FriendInvite`]) for the sender to solve.
 //!
@@ -122,7 +122,6 @@ use zeroize::Zeroizing;
 use crate::{
     AccountFriendControlError, AccountShortCodeError, HubApp,
     account_friendship::code_invite_of_card,
-    friend_request_policy::WORK_LEVEL_CHECK_EVERY,
     scoped_invite_link::{SCOPED_INVITE_LINK_PREFIX, ScopedInviteLink},
     scoped_join_link::{SCOPED_JOIN_LINK_PREFIX, ScopedJoinLink},
 };
@@ -148,6 +147,9 @@ const _: () = assert!(
 );
 const SHORT_CODE_RETRY_INITIAL: Duration = Duration::from_secs(1);
 const SHORT_CODE_RETRY_MAX: Duration = Duration::from_secs(60);
+/// #10: the fast retries a failed pass gets; past them the codes wait for the next periodic
+/// pass, which gets the same again.
+const SHORT_CODE_RETRIES: u32 = 10;
 /// The file the kept codes live in, in the data directory.
 const BOOK_FILE: &str = "short-codes.v2";
 /// How long a friend code's records, once published, are taken as held by
@@ -1598,9 +1600,9 @@ impl<'a> Reader<'a> {
 /// pass makes the current card's invite with the signing device `device`
 /// holds, and a device sent there -- the network started again -- runs a
 /// pass for the friend codes alone at once, which publishes them only when
-/// their invite changed. So does a check of the work asked of strangers,
-/// every [`WORK_LEVEL_CHECK_EVERY`] and as requests arrive, which publishes
-/// them only when the level changed.
+/// their invite changed. So does a check of the work asked of strangers, as
+/// requests arrive and, while work is asked, as the account's projection
+/// changes, which publishes them only when the level changed.
 pub fn spawn_short_code_republisher(
     app: Arc<HubApp>,
     registry: Arc<dyn ShortCodeRegistry>,
@@ -1615,11 +1617,15 @@ pub fn spawn_short_code_republisher(
         let mut retry_keys = Vec::new();
         let mut retry_all = false;
         let mut retry_delay = SHORT_CODE_RETRY_INITIAL;
-        let mut next_level_check = Instant::now() + WORK_LEVEL_CHECK_EVERY;
+        let mut retries = 0_u32;
+        let mut invalidations = app.subscribe_state_invalidations();
+        let mut invalidations_open = true;
         loop {
             let periodic = every_code && Instant::now() >= next_periodic_pass;
             if periodic {
                 next_periodic_pass = Instant::now() + SHORT_CODE_REPUBLISH_EVERY;
+                retries = 0;
+                retry_delay = SHORT_CODE_RETRY_INITIAL;
             }
             let only = if every_code && !periodic && !retry_all {
                 Some(retry_keys.as_slice())
@@ -1662,27 +1668,46 @@ pub fn spawn_short_code_republisher(
                 // Advance it only after actually retrying the pending codes.
                 if every_code {
                     retry_delay = (retry_delay * 2).min(SHORT_CODE_RETRY_MAX);
+                    retries += 1;
+                    if retries > SHORT_CODE_RETRIES {
+                        retry_at = None;
+                    }
                 }
             } else if every_code {
                 retry_at = None;
                 retry_delay = SHORT_CODE_RETRY_INITIAL;
+                retries = 0;
             }
             let next_pass =
                 retry_at.map_or(next_periodic_pass, |retry| retry.min(next_periodic_pass));
-            tokio::select! {
-                biased;
-                () = cancel.cancelled() => return,
-                () = tokio::time::sleep_until(next_pass) => every_code = true,
-                changed = device.changed(), if device_open => {
-                    device_open = changed.is_ok();
-                    every_code = false;
+            every_code = loop {
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return,
+                    () = tokio::time::sleep_until(next_pass) => break true,
+                    changed = device.changed(), if device_open => {
+                        device_open = changed.is_ok();
+                        break false;
+                    }
+                    () = app.friend_request_window_changed() => break false,
+                    // #10: an answered request frees the window, so the level may fall; with no
+                    // work asked, only a request (signalled above) can change it.
+                    received = invalidations.recv(),
+                    if invalidations_open && app.published_friend_request_work_bits() > 0 => {
+                        match received {
+                            Ok(invalidation)
+                                if !invalidation
+                                    .scopes
+                                    .as_ref()
+                                    .contains(&crate::StateInvalidationScope::AccountProjection) => {}
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                                invalidations_open = false;
+                            }
+                            _ => break false,
+                        }
+                    }
                 }
-                () = tokio::time::sleep_until(next_level_check) => {
-                    next_level_check = Instant::now() + WORK_LEVEL_CHECK_EVERY;
-                    every_code = false;
-                }
-                () = app.friend_request_window_changed() => every_code = false,
-            }
+            };
         }
     })
 }
