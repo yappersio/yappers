@@ -85,6 +85,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   profileDescription: "Profilin, arkadaşlarının gördüğü gibi.",
   profileBanner: "Kapak",
   profileSaved: "Profil bu cihaza kaydedildi.",
+  profileSavedOffline: "Tekrar çevrimiçi olunca paylaşılır.",
   profileRefreshPending:
     "Profil güncellemesi uygulanmış olabilir. Geçerli hesap durumu yenilendi.",
   profileRefreshFailed:

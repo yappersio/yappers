@@ -3,6 +3,7 @@ import { useRef, useState } from "react";
 
 import type { ScopedSpaceAvatarSummary } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
+import { toast } from "../../shared/ui/overlay/toast";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { PHOTO_ACCEPT, PhotoCropDialog, type PhotoApplyResult } from "../../shared/ui/photo/PhotoCropDialog";
 import type { EncodedPhoto } from "../../shared/ui/photo/photoEncoding";
@@ -54,7 +55,6 @@ export function ScopedSpaceAvatarEditor({
   const [file, setFile] = useState<File | null>(null);
   const [cropOpen, setCropOpen] = useState(false);
   const [removing, setRemoving] = useState(false);
-  const [saved, setSaved] = useState<string | null>(null);
   /** The icon the dialog opened over: an operation id, or null for none. */
   const openedOver = useRef<string | null>(null);
 
@@ -62,7 +62,6 @@ export function ScopedSpaceAvatarEditor({
     const picked = files[0];
     if (picked === undefined || removing) return;
     openedOver.current = currentAvatarOperationId(spaceId);
-    setSaved(null);
     setFile(picked);
     setCropOpen(true);
   }
@@ -77,7 +76,7 @@ export function ScopedSpaceAvatarEditor({
     }
     const result = await setScopedSpaceAvatarAction(scopedSpaceQueryStore, spaceId, encoding.avatarBase64);
     if (!result.ok) return { ok: false, message: errorLine(result.errorCode) };
-    setSaved(photos.spaceSaved);
+    toast.show({ tone: "positive", title: photos.spaceSaved, dedupeKey: `space-icon:${spaceId}`, owner: "space-settings" });
     return { ok: true };
   }
 
@@ -107,7 +106,6 @@ export function ScopedSpaceAvatarEditor({
   async function removeAvatar() {
     if (removing || cropOpen) return;
     setRemoving(true);
-    setSaved(null);
     try {
       await confirm({
         title: admin.removeAvatarTitle,
@@ -117,7 +115,7 @@ export function ScopedSpaceAvatarEditor({
         action: async () => {
           const result = await clearScopedSpaceAvatarAction(scopedSpaceQueryStore, spaceId);
           if (!result.ok) return { ok: false, message: errorLine(result.errorCode) };
-          setSaved(photos.spaceRemoved);
+          toast.show({ tone: "positive", title: photos.spaceRemoved, dedupeKey: `space-icon:${spaceId}`, owner: "space-settings" });
           return { ok: true };
         },
       });
@@ -129,14 +127,13 @@ export function ScopedSpaceAvatarEditor({
   const changedMeanwhile = cropOpen && (avatar?.operationId ?? null) !== openedOver.current;
   const waiting = avatar !== null && image.url === null;
   const message =
-    saved ??
-    (waiting && image.status === "failed"
+    waiting && image.status === "failed"
       ? photos.spaceFailed
       : waiting && image.status === "loading"
         ? photos.spaceLoading
         : offline
           ? `${photos.spaceHint} ${photos.spaceOffline}`
-          : photos.spaceHint);
+          : photos.spaceHint;
 
   return (
     <div data-scope="space-avatar-editor" data-part="root" aria-busy={removing || undefined}

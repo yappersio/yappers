@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
+import { toast } from "../../shared/ui/overlay/toast";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
@@ -24,7 +25,6 @@ export function ScopedSpaceNameField({ spaceId, spaceName }: { spaceId: string; 
   const [value, setValue] = useState(spaceName);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
   const shown = useRef(spaceName);
   const mounted = useRef(true);
 
@@ -53,7 +53,6 @@ export function ScopedSpaceNameField({ spaceId, spaceName }: { spaceId: string; 
     const name = value.trim();
     setSaving(true);
     setError(null);
-    setSaved(false);
     const result = await renameScopedSpaceAction(scopedSpaceQueryStore, spaceId, name);
     if (!mounted.current) return;
     setSaving(false);
@@ -62,7 +61,8 @@ export function ScopedSpaceNameField({ spaceId, spaceName }: { spaceId: string; 
       return;
     }
     setValue(name);
-    setSaved(true);
+    // A success is a toast, never a line beside the field (#23).
+    toast.show({ tone: "positive", title: manage.spaceNameSaved, dedupeKey: `space-name:${spaceId}`, owner: "space-settings" });
   }
 
   return (
@@ -77,7 +77,6 @@ export function ScopedSpaceNameField({ spaceId, spaceName }: { spaceId: string; 
           onChange={(event) => {
             setValue(event.target.value);
             setError(null);
-            setSaved(false);
           }}
         />
       </HubField>
@@ -87,11 +86,6 @@ export function ScopedSpaceNameField({ spaceId, spaceName }: { spaceId: string; 
         <HubButton type="submit" variant="secondary" size="sm" busy={saving} disabled={!changed}>
           {manage.spaceNameSave}
         </HubButton>
-        <span data-scope="space-name" data-part="message" role="status"
-          className="hub-has-scope hub-scope-space-name hub-has-part hub-part-message"
-        >
-          {saved && !changed ? manage.spaceNameSaved : null}
-        </span>
       </span>
     </form>
   );

@@ -115,12 +115,6 @@
   gap: var(--hub-space-3);
 }
 
-.hub-scope-space-name.hub-part-message {
-  min-block-size: 16px;
-  color: var(--hub-positive-ink);
-  font: var(--hub-type-caption);
-}
-
 .hub-scope-space-settings.hub-part-danger-zone {
   margin-block-start: var(--hub-space-6);
   padding-block-start: var(--hub-space-4);

@@ -15,7 +15,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useSingleFlight } from "../../shared/hooks/singleFlight";
 import { HubButton, type HubButtonState } from "../../shared/ui/primitive/HubButton";
-import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
+import { toast } from "../../shared/ui/overlay/toast";
 import { recoveryClipboard } from "./recoveryClipboard";
 import { runSaveWords, saveWordsStatus, type WordsStatus } from "./recoveryWordsSave";
 
@@ -60,8 +60,8 @@ export function useRecoveryWordsActions(words: string): RecoveryWordsActions {
       const outcome = await recoveryClipboard.copy(phraseOf(words));
       if (outcome === "copied") {
         setCopyState("done");
-        setStatus({ tone: "success", text: text.wordsCopiedNote });
-        announceMessage(text.wordsCopied);
+        // A success is a toast (#23); the toast is announced, so no separate announcement.
+        toast.show({ tone: "positive", title: text.wordsCopied, description: text.wordsCopiedNote, dedupeKey: "recovery-words", owner: "recovery" });
       } else {
         setCopyState("failed");
         setStatus({ tone: "error", text: text.wordsCopyFailed });
@@ -75,7 +75,9 @@ export function useRecoveryWordsActions(words: string): RecoveryWordsActions {
       setStatus(null);
       setSaveState("busy");
       try {
-        setStatus(saveWordsStatus(await runSaveWords(phraseOf(words), text.wordsFileHeader), text));
+        const next = saveWordsStatus(await runSaveWords(phraseOf(words), text.wordsFileHeader), text);
+        if (next?.tone === "success") toast.show({ tone: "positive", title: next.text, dedupeKey: "recovery-words", owner: "recovery" });
+        else setStatus(next);
       } finally {
         setSaveState("idle");
       }

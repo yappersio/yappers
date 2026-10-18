@@ -84,6 +84,7 @@ export const settingsMessages = {
   profileDescription: "Your profile as friends see it.",
   profileBanner: "Banner",
   profileSaved: "Profile saved on this device.",
+  profileSavedOffline: "Shared when you're back online.",
   profileRefreshPending:
     "Profile update may have committed. Current account state was refreshed.",
   profileRefreshFailed:

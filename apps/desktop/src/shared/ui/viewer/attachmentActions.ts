@@ -9,10 +9,6 @@ import { PREVIEW_MAX_BYTES, type ViewerSource } from "./previewContent";
 export type AttachmentSaveResult = { ok: true; destination: string | null } | { ok: false; message: string };
 export interface AttachmentActionTarget { key: string; isCurrent(): boolean }
 type SafetyCopy = MessageCatalog["viewer"]["safety"];
-/** Received exports keep the source-trust reminder even when inspected media needs no confirmation. */
-export function attachmentSavedNotice(saved: string, trust: string, received: boolean): string {
-  return received ? `${saved}. ${trust}` : saved;
-}
 
 export function attachmentSaveError(code: string, fallback: string, text: SafetyCopy): string {
   return code === "attachment_protection_failed" ? text.protectionFailed : code === "attachment_save_intent_changed" ? text.targetChanged : fallback;

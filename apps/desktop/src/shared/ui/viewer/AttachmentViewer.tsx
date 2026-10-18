@@ -16,6 +16,7 @@ import { useI18n } from "../../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../../i18n/types";
 import { detectFileKind, type FileKindInfo } from "../../files/fileKind";
 import { attachmentMetadataKey, attachmentPreviewInfo, dangerousAttachmentName, visibleAttachmentName, type AttachmentSafety, type ExpectedAttachmentMetadata } from "../../files/attachmentSafety";
+import { toast } from "../overlay/toast";
 import { useConfirm } from "../overlay/useConfirm";
 import { HubDialog } from "../overlay/HubDialog";
 import { HubButton } from "../primitive/HubButton";
@@ -28,7 +29,7 @@ import { OtherView } from "./OtherView";
 import { TextView } from "./TextView";
 import { TEXT_PREVIEW_MAX_BYTES, type PreviewContent, type ViewerSource } from "./previewContent";
 import { useAttachmentPreview, type PreviewState } from "./useAttachmentPreview";
-import { attachmentSavedNotice, revealAttachmentSafely, saveAttachmentSafely, type AttachmentSaveResult } from "./attachmentActions";
+import { revealAttachmentSafely, saveAttachmentSafely, type AttachmentSaveResult } from "./attachmentActions";
 import { AttachmentSafetyNotice } from "./AttachmentSafetyNotice";
 import { useAppearance } from "../../theme/useAppearance";
 import { isMobileRuntime } from "../../platform/mobileRuntime";
@@ -268,7 +269,9 @@ export function AttachmentViewer({
     busy.current = false;
     if (!result.ok) setNote({ tone: "danger", text: result.message });
     else if (result.destination !== null) {
-      setNote({ tone: "positive", text: attachmentSavedNotice(isMobileRuntime() ? text.mobileSaved : text.saved(result.destination), text.safety.trust, received) });
+      // A success is a toast (#23); the viewer's line keeps the file's own facts.
+      toast.show({ tone: "positive", title: isMobileRuntime() ? text.mobileSaved : text.saved(result.destination),
+        description: received ? text.safety.trust : undefined, dedupeKey: "attachment-saved", owner: "viewer" });
       setSavedDestination(result.destination);
     }
   }
