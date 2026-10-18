@@ -460,10 +460,10 @@ pub use relationship_publication_runtime::{
 };
 pub use retrieve::{ContactRetrieveError, ContactRetrieveReport, ContactRetrieveUseCases};
 pub use route_publication_runtime::{
-    MAX_ROUTE_PUBLICATION_ATTEMPTS, ROUTE_PUBLICATION_DEBOUNCE, ROUTE_PUBLICATION_INTERVAL,
+    MAX_ROUTE_PUBLICATION_ATTEMPTS, ROUTE_PUBLICATION_DEBOUNCE,
     ROUTE_PUBLICATION_REFRESH_HORIZON_MS, ROUTE_PUBLICATION_SHUTDOWN_DEADLINE,
-    RoutePublicationReport, RoutePublicationRuntimeConfig, RoutePublicationRuntimeError,
-    RoutePublicationSnapshot, RoutePublicationTrigger,
+    RoutePublicationReport, RoutePublicationRuntimeError, RoutePublicationSnapshot,
+    RoutePublicationTrigger,
 };
 pub use scoped_attachment_fetch::{
     ScopedAttachmentFetchError, ScopedAttachmentFetchOutcome, ScopedAttachmentTransferError,
@@ -619,6 +619,8 @@ pub struct HubApp {
     /// LOW-5 (TH-32): each inbound protocol's work permits.
     responder_work: responder_work::ResponderWork,
     delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry,
+    /// Wakes inbox processing: a new opaque row waits for it.
+    inbox_processing_wake: Arc<tokio::sync::Notify>,
     network_route_changes: network_route_changes::NetworkRouteChanges,
     action_slots: Arc<action_limits::ActionSlots>,
     account_restore: account_restore::AccountRestoreState,
@@ -798,6 +800,7 @@ impl HubApp {
             friend_resync: Default::default(),
             responder_work: Default::default(),
             delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry::new(),
+            inbox_processing_wake: Arc::new(tokio::sync::Notify::new()),
             network_route_changes: network_route_changes::NetworkRouteChanges::default(),
             action_slots: Arc::new(action_limits::ActionSlots::default()),
             account_restore: account_restore::AccountRestoreState::default(),
@@ -1142,7 +1145,7 @@ impl HubApp {
             )
             .map_err(|_| sync::AuthorizedPeerError::CurrentViewInvalid)?,
         );
-        self.install_cached_authority_snapshot(transport, authority, durable_frontier)
+        self.install_cached_authority_snapshot(transport, authority, durable_frontier, false)
     }
 
     fn install_authority_snapshot(
@@ -1151,8 +1154,8 @@ impl HubApp {
         durable_frontier: &[hub_core::ids::GovernanceOpId],
     ) -> Result<(), SyncAuthorityStateError> {
         let account_id = transport.account_id();
-        let loaded = rebuild::load_governance(self.store(), account_id)
-            .map_err(|_| sync::AuthorizedPeerError::DurableGovernanceChanged)?;
+        let loaded =
+            rebuild::load_governance(self.store(), account_id).map_err(governance_load_error)?;
         if loaded.frontier != durable_frontier {
             return Err(sync::AuthorizedPeerError::DurableGovernanceChanged.into());
         }
@@ -1166,14 +1169,20 @@ impl HubApp {
             )
             .map_err(|_| sync::AuthorizedPeerError::CurrentViewInvalid)?,
         );
-        self.install_cached_authority_snapshot(transport, authority, durable_frontier)
+        // Built from the governance read just compared: it needs no second read.
+        self.install_cached_authority_snapshot(transport, authority, durable_frontier, true)
     }
 
+    /// Installs `authority` as the account's sync authority. The governance log is read at
+    /// most once, before the lock (`verified` says the caller just built `authority` from such
+    /// a read); under the std lock only the persisted frontier token is compared, so sync
+    /// callers never wait out a governance read (code review app-core #1).
     fn install_cached_authority_snapshot(
         &self,
         transport: hub_viewbase::GovernanceAuthoritySnapshot,
         authority: Arc<CurrentManifestAuthority>,
         durable_frontier: &[hub_core::ids::GovernanceOpId],
+        verified: bool,
     ) -> Result<(), SyncAuthorityStateError> {
         let account_id = transport.account_id();
         if transport.governance_heads() != durable_frontier
@@ -1188,7 +1197,9 @@ impl HubApp {
         if authority.manifest() != transport.manifest() {
             return Err(sync::AuthorizedPeerError::CurrentViewInvalid.into());
         }
-        self.verify_cached_authority(&authority, durable_frontier)?;
+        if !verified {
+            self.verify_cached_authority(&authority, durable_frontier)?;
+        }
         let owner = sync::AccountAuthorityOwner::from_governance_authority(
             &transport,
             durable_frontier.to_vec(),
@@ -1206,7 +1217,6 @@ impl HubApp {
             {
                 return Err(sync::AuthorizedPeerError::DurableGovernanceChanged.into());
             }
-            self.verify_cached_authority(&authority, durable_frontier)?;
             owners.insert(account_id, AccountAuthorityState { owner, authority });
         }
         self.ensure_governance_stable(account_id, durable_frontier)
@@ -1232,6 +1242,7 @@ impl HubApp {
             transport,
             Arc::new(authority.clone()),
             &durable_frontier,
+            false,
         )
     }
 
@@ -1244,8 +1255,8 @@ impl HubApp {
         if authority.governance().reduction().governance_heads != durable_frontier {
             return Err(sync::AuthorizedPeerError::DurableGovernanceChanged.into());
         }
-        let loaded = rebuild::load_governance(self.store(), account_id)
-            .map_err(|_| sync::AuthorizedPeerError::DurableGovernanceChanged)?;
+        let loaded =
+            rebuild::load_governance(self.store(), account_id).map_err(governance_load_error)?;
         if loaded.frontier != durable_frontier
             || !canonical_governance_set_matches(authority.operations(), &loaded.operations)
         {
@@ -1574,6 +1585,20 @@ pub enum SyncAuthorityStateError {
     Document(#[from] hub_store::DocumentStoreError),
     #[error(transparent)]
     Authorization(#[from] sync::AuthorizedPeerError),
+    /// The governance log could not be read: a store or corruption error, not a race.
+    #[error("account governance could not be read: {0}")]
+    GovernanceLoad(#[source] Box<AccountRebuildError>),
+}
+
+/// A governance read that met a concurrent append is the benign race
+/// (`DurableGovernanceChanged`); any other failure keeps its cause.
+fn governance_load_error(error: AccountRebuildError) -> SyncAuthorityStateError {
+    match error {
+        AccountRebuildError::ConcurrentMutation(_) => {
+            sync::AuthorizedPeerError::DurableGovernanceChanged.into()
+        }
+        error => SyncAuthorityStateError::GovernanceLoad(Box::new(error)),
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -1676,5 +1701,29 @@ impl HubApp {
                 captured_at_ms,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod authority_install_tests {
+    use super::*;
+
+    /// Code review app-core #1: only a governance read that met a concurrent append reads as
+    /// the benign race; a store or limit failure keeps its cause.
+    #[test]
+    fn a_governance_read_failure_keeps_its_cause() {
+        assert!(matches!(
+            governance_load_error(AccountRebuildError::ConcurrentMutation("frontier moved")),
+            SyncAuthorityStateError::Authorization(
+                sync::AuthorizedPeerError::DurableGovernanceChanged
+            )
+        ));
+        let error = governance_load_error(AccountRebuildError::GovernanceByteLimit { limit: 1 });
+        assert!(matches!(
+            &error,
+            SyncAuthorityStateError::GovernanceLoad(source)
+                if matches!(**source, AccountRebuildError::GovernanceByteLimit { limit: 1 })
+        ));
+        assert!(std::error::Error::source(&error).is_some());
     }
 }

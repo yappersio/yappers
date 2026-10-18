@@ -22,44 +22,12 @@ mod scheduler;
 mod tests;
 
 pub const ROUTE_PUBLICATION_DEBOUNCE: Duration = Duration::from_secs(1);
-pub const ROUTE_PUBLICATION_INTERVAL: Duration = Duration::from_secs(60);
+/// The route is signed again this long before it expires, at that one deadline.
 pub const ROUTE_PUBLICATION_REFRESH_HORIZON_MS: u64 = 360_000;
 pub const ROUTE_PUBLICATION_SHUTDOWN_DEADLINE: Duration = Duration::from_secs(3);
 pub const MAX_ROUTE_PUBLICATION_ATTEMPTS: u8 = 9;
 
 const COMMAND_CAPACITY: usize = 1;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RoutePublicationRuntimeConfig {
-    pub debounce: Duration,
-    pub interval: Duration,
-    pub refresh_horizon_ms: u64,
-    pub shutdown_deadline: Duration,
-}
-
-impl RoutePublicationRuntimeConfig {
-    pub fn validate(self) -> Result<Self, RoutePublicationRuntimeError> {
-        if self.debounce != ROUTE_PUBLICATION_DEBOUNCE
-            || self.interval != ROUTE_PUBLICATION_INTERVAL
-            || self.refresh_horizon_ms != ROUTE_PUBLICATION_REFRESH_HORIZON_MS
-            || self.shutdown_deadline != ROUTE_PUBLICATION_SHUTDOWN_DEADLINE
-        {
-            return Err(RoutePublicationRuntimeError::InvalidConfig);
-        }
-        Ok(self)
-    }
-}
-
-impl Default for RoutePublicationRuntimeConfig {
-    fn default() -> Self {
-        Self {
-            debounce: ROUTE_PUBLICATION_DEBOUNCE,
-            interval: ROUTE_PUBLICATION_INTERVAL,
-            refresh_horizon_ms: ROUTE_PUBLICATION_REFRESH_HORIZON_MS,
-            shutdown_deadline: ROUTE_PUBLICATION_SHUTDOWN_DEADLINE,
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RoutePublicationTrigger {
@@ -101,9 +69,7 @@ impl RoutePublicationRuntime {
         identity: LocalIdentity,
         device: Arc<DeviceKeyBundle>,
         mailbox: DefaultMailboxRoute,
-        config: RoutePublicationRuntimeConfig,
     ) -> Result<Self, RoutePublicationRuntimeError> {
-        let config = config.validate()?;
         let (commands, command_rx) = mpsc::channel(COMMAND_CAPACITY);
         let (snapshot_tx, snapshots) = watch::channel(None);
         let (startup_reply, startup) = oneshot::channel();
@@ -113,7 +79,6 @@ impl RoutePublicationRuntime {
             identity,
             device,
             mailbox,
-            config,
             command_rx,
             snapshot_tx,
             startup_reply,
@@ -123,7 +88,7 @@ impl RoutePublicationRuntime {
             snapshots,
             startup: Some(startup),
             join: Some(join),
-            shutdown_deadline: config.shutdown_deadline,
+            shutdown_deadline: ROUTE_PUBLICATION_SHUTDOWN_DEADLINE,
         })
     }
 

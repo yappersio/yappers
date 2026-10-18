@@ -48,8 +48,7 @@ use crate::{
     ManifestRefreshRetryRoute, ManifestRefreshRetryRuntime, ManifestRefreshRetryRuntimeConfig,
     ManifestRefreshRetryRuntimeError, RelationshipPublicationRuntime,
     RelationshipPublicationRuntimeConfig, RelationshipPublicationRuntimeError,
-    RelationshipPublicationRuntimeSnapshot, RoutePublicationRuntimeConfig,
-    RoutePublicationRuntimeError,
+    RelationshipPublicationRuntimeSnapshot, RoutePublicationRuntimeError,
 };
 
 #[path = "account_network_runtime/route_reconcile.rs"]
@@ -118,7 +117,6 @@ pub struct AccountNetworkRuntimeConfig {
     pub account_sync: AccountSyncRuntimeConfig,
     pub relationship_publication: RelationshipPublicationRuntimeConfig,
     pub inbox_processing: InboxProcessingRuntimeConfig,
-    pub route_publication: RoutePublicationRuntimeConfig,
     /// The relays the account endpoint uses (plan slice N1). A custom choice
     /// on a transport with relays runs the fallback monitor with the
     /// runtime; the local-only transport uses no relay whatever the choice.
@@ -312,7 +310,6 @@ pub struct AccountNetworkRuntime {
     /// backoff ([`Self::degradations`]).
     mailbox_poll: Option<MailboxPollRuntime>,
     mailbox_poll_config: MailboxPollRuntimeConfig,
-    route_publication_config: RoutePublicationRuntimeConfig,
     restore_service: Option<AccountRestoreServiceRuntime>,
     /// R-NET-4: the optional subsystems this runtime runs without.
     degradations: Degradations,
@@ -595,7 +592,6 @@ impl AccountNetworkRuntime {
             delivery_retry: backgrounds.delivery_retry,
             mailbox_poll: backgrounds.mailbox_poll,
             mailbox_poll_config: config.mailbox_poll,
-            route_publication_config: config.route_publication,
             restore_service: backgrounds.restore_service,
             degradations,
             manifest_refresh: backgrounds.manifest_refresh,
@@ -847,7 +843,6 @@ impl AccountNetworkRuntime {
                 identity,
                 Arc::clone(&device),
                 mailbox.clone(),
-                config.route_publication,
             ) {
                 Ok(runtime) => runtime,
                 Err(error) => return Err(backgrounds.fail(error.into()).await),
@@ -1183,7 +1178,6 @@ impl AccountNetworkRuntime {
                 self.identity(),
                 self.server.signing_device(),
                 mailbox,
-                self.route_publication_config,
             );
             let mut publication = match started {
                 Ok(publication) => publication,
@@ -1373,17 +1367,25 @@ impl AccountNetworkRuntime {
         let mailbox_destinations_changed = self
             .replace_mailbox_destinations(identity.account_id())
             .await;
-        for route in routes.delivery {
-            let peer_account = route.peer_account();
-            if self.delivery_retry.upsert_route(route).await? {
-                self.app
-                    .signal_delivery_retry(identity.account_id(), peer_account);
-            }
-        }
+        // Stale routes go first, so the new ones fit under the cap.
         for peer_account in &stale_delivery {
             self.delivery_retry
                 .remove_route(identity.account_id(), *peer_account)
                 .await?;
+        }
+        for route in routes.delivery {
+            let peer_account = route.peer_account();
+            match self.delivery_retry.upsert_route(route).await {
+                Ok(true) => self
+                    .app
+                    .signal_delivery_retry(identity.account_id(), peer_account),
+                Ok(false) => {}
+                Err(error @ DeliveryRetryRuntimeError::RouteCapacityExceeded) => {
+                    tracing::warn!(peer = ?peer_account, ?error, "account network: a delivery route did not fit");
+                    routes.delivery_peers.remove(&peer_account);
+                }
+                Err(error) => return Err(error.into()),
+            }
         }
         let mut account_sync_routes_removed = 0_u16;
         for (account_id, device_id, device_generation) in &stale_manifest {
@@ -2270,14 +2272,28 @@ fn build_routes_selected(
     let mut peer_endpoints = BTreeMap::new();
     let mut peer_reports = BTreeMap::new();
     let mut sibling_endpoints = BTreeSet::new();
-    for peer_account in ordinary_peers.union(&removal_peers).copied() {
+    // Ordinary peers come first: they never exceed the route caps, and removal-only peers past
+    // them are left out (logged) rather than failing the start.
+    let mut skipped_removal_peers = 0_usize;
+    for peer_account in ordinary_peers
+        .iter()
+        .chain(removal_peers.difference(&ordinary_peers))
+        .copied()
+    {
+        if !ordinary_peers.contains(&peer_account)
+            && (delivery.len() >= crate::delivery_retry_runtime::MAX_DELIVERY_RETRY_ROUTES
+                || contact_refresh.len() >= hub_core::limits::MAX_RELATIONSHIP_PEERS)
+        {
+            skipped_removal_peers += 1;
+            continue;
+        }
         let before = (
             delivery.len(),
             direct_only_peers,
             unresolved_delivery_peers,
             contact_refresh.len(),
         );
-        (|| -> Result<(), AccountNetworkRuntimeError> {
+        let peer_result = (|| -> Result<(), AccountNetworkRuntimeError> {
             let removal_only = !ordinary_peers.contains(&peer_account);
             let snapshot = match app.store().hub_cards().current(peer_account) {
                 Ok(snapshot) => snapshot,
@@ -2489,7 +2505,20 @@ fn build_routes_selected(
             delivery.push(route);
             delivery_peers.insert(peer_account);
             Ok(())
-        })()?;
+        })();
+        if let Err(error) = peer_result {
+            // One bad contact or card row never fails the build: the peer stays unresolved
+            // until its next change or reconcile.
+            tracing::warn!(peer = ?peer_account, ?error, "account network: a contact route could not be built");
+            if delivery.len() > before.0 {
+                delivery_peers.remove(&peer_account);
+            }
+            delivery.truncate(before.0);
+            contact_refresh.truncate(before.3);
+            peer_endpoints.remove(&peer_account);
+            direct_only_peers = before.1;
+            unresolved_delivery_peers = before.2.saturating_add(1);
+        }
         peer_reports.insert(
             peer_account,
             AccountNetworkRouteReport {
@@ -2502,6 +2531,12 @@ fn build_routes_selected(
         );
     }
 
+    if skipped_removal_peers > 0 {
+        tracing::warn!(
+            skipped = skipped_removal_peers,
+            "account network: more peers than routes; removal-only peers past the cap wait"
+        );
+    }
     let mut manifest_refresh = BTreeMap::new();
     let mut account_sync = Vec::new();
     let unresolved_manifest_devices = 0_u16;
@@ -2535,9 +2570,18 @@ fn build_routes_selected(
                     | hub_store::DeviceRouteStoreError::RouteExpired { .. }
                     | hub_store::DeviceRouteStoreError::RouteGenerationConflicted { .. },
                 ) => None,
-                Err(error) => return Err(error.into()),
+                Err(error) => {
+                    tracing::warn!(device = ?entry.device_id, ?error, "account network: a sibling route row could not be read");
+                    None
+                }
             };
-            let destination = device_destination(entry.iroh_endpoint_id, route.as_ref())?;
+            let destination = match device_destination(entry.iroh_endpoint_id, route.as_ref()) {
+                Ok(destination) => destination,
+                Err(error) => {
+                    tracing::warn!(device = ?entry.device_id, ?error, "account network: a sibling has no usable route");
+                    continue;
+                }
+            };
             account_sync.push(AccountSyncRoute::new(
                 identity.account_id(),
                 entry.device_id,

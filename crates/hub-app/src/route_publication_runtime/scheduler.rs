@@ -7,15 +7,15 @@ use hub_store::LocalIdentity;
 use tokio::{
     sync::{mpsc, oneshot, watch},
     task::{JoinHandle, JoinSet},
-    time::{Instant, MissedTickBehavior},
+    time::Instant,
 };
 
 use crate::{DefaultMailboxRoute, HubApp, backoff::capped_doubling};
 
 use super::{
-    MAX_ROUTE_PUBLICATION_ATTEMPTS, PreparedPublication, RoutePublicationReport,
-    RoutePublicationRuntimeConfig, RoutePublicationRuntimeError, RoutePublicationSnapshot,
-    RoutePublicationTrigger, RuntimeCommand,
+    MAX_ROUTE_PUBLICATION_ATTEMPTS, PreparedPublication, ROUTE_PUBLICATION_DEBOUNCE,
+    ROUTE_PUBLICATION_REFRESH_HORIZON_MS, RoutePublicationReport, RoutePublicationRuntimeError,
+    RoutePublicationSnapshot, RoutePublicationTrigger, RuntimeCommand,
 };
 
 struct RuntimeInputs {
@@ -24,7 +24,6 @@ struct RuntimeInputs {
     identity: LocalIdentity,
     device: Arc<DeviceKeyBundle>,
     mailbox: DefaultMailboxRoute,
-    config: RoutePublicationRuntimeConfig,
 }
 
 struct PublishCompletion {
@@ -78,7 +77,6 @@ pub(super) fn spawn_runtime(
     identity: LocalIdentity,
     device: Arc<DeviceKeyBundle>,
     mailbox: DefaultMailboxRoute,
-    config: RoutePublicationRuntimeConfig,
     command_rx: mpsc::Receiver<RuntimeCommand>,
     snapshots: watch::Sender<Option<RoutePublicationSnapshot>>,
     startup_reply: oneshot::Sender<Result<RoutePublicationReport, RoutePublicationRuntimeError>>,
@@ -90,7 +88,6 @@ pub(super) fn spawn_runtime(
             identity,
             device,
             mailbox,
-            config,
         },
         command_rx,
         snapshots,
@@ -116,11 +113,9 @@ async fn run(
     // At most one publication is in flight: the latest route's.
     let mut jobs = JoinSet::<PublishCompletion>::new();
     let mut observed_addr = inputs.endpoint.addr();
-    let mut interval = tokio::time::interval_at(
-        Instant::now() + inputs.config.interval,
-        inputs.config.interval,
-    );
-    interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    // Code review P1 #14: the route is signed again once, at its expiry minus the horizon,
+    // not re-prepared on a ticker.
+    let mut horizon_deadline = None;
     let mut debounce_deadline = None;
     let mut prepare_retry_deadline = None;
     let mut publish_retry_deadline = None;
@@ -141,6 +136,8 @@ async fn run(
                 Ok(publication) => {
                     prepare_failures = 0;
                     prepare_retry_deadline = None;
+                    horizon_deadline =
+                        Some(refresh_deadline(publication.route.unsigned.expires_at_ms));
                     let digest = publication.digest;
                     let route_generation = publication.route.unsigned.route_generation;
                     if in_flight.is_some_and(|current| current != digest) {
@@ -212,14 +209,15 @@ async fn run(
             changed = wait_for_endpoint_addr_change(&inputs.endpoint, observed_addr.clone()) => {
                 let Some(changed) = changed else { return; };
                 observed_addr = changed;
-                debounce_deadline = Some(Instant::now() + inputs.config.debounce);
+                debounce_deadline = Some(Instant::now() + ROUTE_PUBLICATION_DEBOUNCE);
             }
             _ = optional_deadline(debounce_deadline) => {
                 debounce_deadline = None;
                 prepare_failures = 0;
                 pending_trigger = Some(RoutePublicationTrigger::EndpointAddressChanged);
             }
-            _ = interval.tick() => {
+            _ = optional_deadline(horizon_deadline) => {
+                horizon_deadline = None;
                 pending_trigger = Some(RoutePublicationTrigger::Horizon);
             }
             _ = optional_deadline(earliest_deadline(
@@ -318,7 +316,7 @@ async fn prepare_publication(
 ) -> Result<PreparedPublication, RoutePublicationRuntimeError> {
     let now_ms = system_now_ms()?;
     let minimum_selection_expires_at_ms = now_ms
-        .checked_add(inputs.config.refresh_horizon_ms)
+        .checked_add(ROUTE_PUBLICATION_REFRESH_HORIZON_MS)
         .ok_or(RoutePublicationRuntimeError::ClockOverflow)?;
     let app = Arc::clone(&inputs.app);
     let endpoint = inputs.endpoint.clone();
@@ -435,8 +433,25 @@ pub(super) fn retry_delay_ms(attempts: u8) -> u64 {
     );
     let nominal_ms = u64::try_from(nominal.as_millis()).unwrap_or(u64::MAX);
     let spread = nominal_ms / 5;
-    let jitter = u64::from(attempts).wrapping_mul(1_103_515_245) % (spread + 1);
+    // OsEntropy, so devices that failed together do not retry in step.
+    let mut bytes = [0_u8; 8];
+    let jitter = if hub_crypto::EntropySource::fill(&mut OsEntropy, &mut bytes).is_ok() {
+        u64::from_le_bytes(bytes) % (spread + 1)
+    } else {
+        spread / 2
+    };
     nominal_ms.saturating_sub(spread).saturating_add(jitter)
+}
+
+/// When a route that expires at `expires_at_ms` is signed again: the horizon before it,
+/// at least a second from now.
+pub(super) fn refresh_deadline(expires_at_ms: u64) -> Instant {
+    let now_ms = hub_core::time::unix_now_ms_saturating();
+    let wait_ms = expires_at_ms
+        .saturating_sub(ROUTE_PUBLICATION_REFRESH_HORIZON_MS)
+        .saturating_sub(now_ms)
+        .max(1_000);
+    Instant::now() + Duration::from_millis(wait_ms)
 }
 
 pub(super) fn record_prepare_failure(attempts: &mut u8) -> bool {
