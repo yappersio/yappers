@@ -262,11 +262,16 @@ fn decoders_for(codec: AudioCodecProfile) -> VideoDecoders {
 /// The stream to watch among those announced: `wanted`'s, by the start of
 /// its sharer's account id, else the first.
 fn pick_stream(state: &ScreenShareState, wanted: Option<&str>) -> Option<AnnouncedStream> {
-    state.streams.iter().copied().find(|stream| {
-        wanted.is_none_or(|wanted| {
-            encode_id(stream.sharer.account_id.as_bytes()).starts_with(&wanted.to_ascii_lowercase())
+    state
+        .streams
+        .iter()
+        .find(|stream| {
+            wanted.is_none_or(|wanted| {
+                encode_id(stream.sharer.account_id.as_bytes())
+                    .starts_with(&wanted.to_ascii_lowercase())
+            })
         })
-    })
+        .cloned()
 }
 
 pub async fn run_watch(args: WatchArgs) -> Result<(), G4Error> {
@@ -742,6 +747,7 @@ mod tests {
                 height: 720,
                 fps: 30,
                 audio: false,
+                ext: Default::default(),
             },
         }
     }
