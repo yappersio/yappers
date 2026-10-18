@@ -15,7 +15,7 @@ use iroh::{
     Endpoint, EndpointId, RelayMode, RelayUrl, SecretKey,
     address_lookup::{
         AddrFilter, AddressLookup, EndpointInfo, Error as AddressLookupError,
-        Item as AddressLookupItem, PkarrPublisher, PkarrResolver,
+        Item as AddressLookupItem, PkarrResolver,
     },
     endpoint::{
         BindError, BindOpts, Builder, PortmapperConfig, QuicTransportConfig, VarInt, presets,
@@ -40,7 +40,7 @@ const TRANSPORT_DATAGRAM_SEND_BUFFER_BYTES: usize = 16 * 1024;
 /// keeps a record for days, and every device behind one IP address shares
 /// that relay's limit on writes
 /// ([`crate::short_code_registry::RELAY_WRITE_REFILL`]). A changed record,
-/// a new home relay, still goes out at once.
+/// a new home relay, still goes out at the relay's next turn.
 pub const ADDRESS_RECORD_REPUBLISH_EVERY: Duration = Duration::from_secs(15 * 60);
 
 /// Discovery and relay policy applied when binding a Hub endpoint. The
@@ -269,12 +269,10 @@ pub struct EndpointNotReachable;
 /// pkarr relay and its DNS lookup of `dns.iroh.link`, is left out.
 struct AddressLookupConfig {
     /// The pkarr relays the endpoint publishes its address record to and
-    /// looks peers' records up on. As iroh's publisher does by default, a
-    /// record names the home relay alone, never an IP address. A publish the
-    /// relay refuses, its rate limit included, is tried again after one
-    /// second, then two, three and so on, and a record is published again
-    /// every [`ADDRESS_RECORD_REPUBLISH_EVERY`] and at once whenever the home
-    /// relay changes.
+    /// looks peers' records up on. A record names the home relay alone, never
+    /// an IP address, and goes out at the relay's turns for this process
+    /// ([`paced_pkarr`]): the latest one when the home relay changes, and
+    /// again every [`ADDRESS_RECORD_REPUBLISH_EVERY`].
     pkarr_relays: Vec<Url>,
     /// The relays the endpoint uses itself, where a peer most likely homes
     /// ([`HomeRelayHint`]).
@@ -285,10 +283,9 @@ impl AddressLookupConfig {
     fn apply(self, mut builder: Builder) -> Builder {
         for relay in self.pkarr_relays {
             builder = builder
-                .address_lookup(
-                    PkarrPublisher::builder(relay.clone())
-                        .republish_interval(ADDRESS_RECORD_REPUBLISH_EVERY),
-                )
+                .address_lookup(paced_pkarr::PacedPkarrPublisherBuilder {
+                    relay: relay.clone(),
+                })
                 .address_lookup(PkarrResolver::builder(relay));
         }
         if !self.home_relays.is_empty() {
@@ -478,6 +475,7 @@ fn hub_transport_config() -> QuicTransportConfig {
 
 #[cfg(test)]
 mod lookup_tests;
+mod paced_pkarr;
 
 #[cfg(test)]
 mod tests {
