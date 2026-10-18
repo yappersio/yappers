@@ -259,11 +259,12 @@ impl HubApp {
 
     /// Plan slice S47: `account_id`'s view as it stands now -- the stored
     /// checkpoint while it matches the current evidence, else one rebuilt and
-    /// published here. Evidence moves without a rebuild whenever a peer's
-    /// governance is stored, as every Space session's handshake does, so a
-    /// reader that presents the account -- its projection, its contacts, its
-    /// own profile -- reads it through this rather than through the stored
-    /// checkpoint alone. Concurrent readers of a stale view share one
+    /// published here. Evidence moves without a rebuild whenever a
+    /// relationship peer's governance is stored (a Space member's or a
+    /// stranger's leaves the view current, R-SYNC-4), so a reader that
+    /// presents the account -- its projection, its contacts, its own profile
+    /// -- reads it through this rather than through the stored checkpoint
+    /// alone. Concurrent readers of a stale view share one
     /// rebuild: each waits behind the account's gate, and every one after the
     /// first finds the view the first published.
     pub(crate) fn current_account_view(
