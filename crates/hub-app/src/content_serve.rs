@@ -859,7 +859,6 @@ async fn admit_content_get(
     let token = ContentLeaseToken::from_bytes(bytes);
     let _operation = app.acquire_physical_blob_operation().await;
     let locked_now_ms = system_now_ms().map_err(|_| AbortReason::Permission)?;
-    // R-DESK-1: the pin scan walks every pin record.
     let current = crate::run_store_work(|| exact_live_pin(app, hash, locked_now_ms))
         .map_err(|_| AbortReason::Permission)?;
     let current_class = serve_class(&current, locked_now_ms);
@@ -1282,12 +1281,25 @@ fn find_exact_live_pin(
     hash: CiphertextBlobHash,
     now_ms: u64,
 ) -> Result<Option<ContentPinRecord>, hub_store::ContentPinStoreError> {
-    let mut matches = app
-        .store()
-        .content_pins()
-        .list()?
-        .into_iter()
-        .filter(|record| record.hash == hash && record.has_live_reference(now_ms));
+    // A pin record with a live reference has a `Content` owner row on its blob, written in the
+    // same transaction, so the blob's owners name every candidate.
+    let owners = app.store().physical_blobs().owners(
+        PhysicalBlobKey::from_bytes(*hash.as_bytes()),
+        MAX_PHYSICAL_BLOB_OWNERS,
+    )?;
+    let mut matches = Vec::new();
+    for owner in owners {
+        let PhysicalBlobOwnerKind::Content(content_id) = owner.kind else {
+            continue;
+        };
+        if let Some(record) = app.store().content_pins().get(content_id)?
+            && record.hash == hash
+            && record.has_live_reference(now_ms)
+        {
+            matches.push(record);
+        }
+    }
+    let mut matches = matches.into_iter();
     let record = matches.next();
     if matches.next().is_some() {
         return Err(hub_store::ContentPinStoreError::BindingConflict);
@@ -2622,6 +2634,44 @@ mod tests {
             second.is_err(),
             "the same permit must not admit a second GET"
         );
+    }
+
+    /// App-content #3: a GET finds its live pin through the blob's owner rows, not a scan of
+    /// every pin: an expired reference is not live, and two live pins on one blob conflict.
+    #[test]
+    fn exact_live_pin_reads_the_blob_owners() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        let hash = CiphertextBlobHash::from_bytes([3; 32]);
+        let pin = |content: u8, expires_at_ms| {
+            app.store()
+                .content_pins()
+                .add_reference(
+                    ContentId::from_bytes([content; 32]),
+                    hash,
+                    64,
+                    hub_store::ContentPinReference {
+                        owner_id: hub_store::ContentPinOwnerId::from_bytes([content; 16]),
+                        reason: hub_store::ContentPinReason::User,
+                        created_at_ms: 1,
+                        expires_at_ms,
+                        retain_until_ms: 1,
+                    },
+                    1,
+                )
+                .unwrap();
+        };
+        assert_eq!(find_exact_live_pin(&app, hash, 10).unwrap(), None);
+        pin(1, Some(5));
+        assert_eq!(find_exact_live_pin(&app, hash, 10).unwrap(), None);
+        pin(2, None);
+        let live = find_exact_live_pin(&app, hash, 10).unwrap().unwrap();
+        assert_eq!(live.content_id, ContentId::from_bytes([2; 32]));
+        pin(4, None);
+        assert!(matches!(
+            find_exact_live_pin(&app, hash, 10),
+            Err(hub_store::ContentPinStoreError::BindingConflict)
+        ));
     }
 
     #[tokio::test]
