@@ -59,7 +59,8 @@ const MAILBOX_EVERY: Duration = Duration::from_secs(30);
 const BAN_SHOW_S: u64 = 180;
 /// How often a replacement's data directory is measured while it catches up.
 const CATCH_UP_SAMPLE: Duration = Duration::from_secs(15);
-/// How long the window's last actions may run on after it.
+/// How long the window's last actions may run on after it, at least (a
+/// ban's record waits for its replacement's catch-up too).
 const DRAIN: Duration = Duration::from_secs(300);
 
 /// What one planned action did.
@@ -172,6 +173,12 @@ pub struct JoinRecord {
     pub error: Option<String>,
     /// `(at, data directory bytes)` while it catches up.
     pub dir_bytes: Vec<(u64, u64)>,
+    /// The owner's message count per channel at the join, and when the
+    /// replacement first showed at least as many in every channel.
+    pub reference_counts: BTreeMap<String, u64>,
+    pub caught_up_at: Option<u64>,
+    /// `(at, messages it showed over all channels)` while it catches up.
+    pub shown_messages: Vec<(u64, u64)>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -230,6 +237,9 @@ pub struct Records {
     pub converged_after_ms: Option<u64>,
     pub reference: Option<String>,
     pub cleanup: Vec<String>,
+    /// The blob store's data file sizes per device (files of 16 KiB and
+    /// more; smaller ones live in its database), read before the cleanup.
+    pub blob_sizes: BTreeMap<String, Vec<u64>>,
 }
 
 pub struct Bloat {
@@ -427,8 +437,10 @@ impl Bloat {
             "window over; {} actions still running",
             tasks.len()
         ));
-        let drained =
-            tokio::time::timeout(DRAIN, async { while tasks.join_next().await.is_some() {} }).await;
+        let drained = tokio::time::timeout(self.drain(), async {
+            while tasks.join_next().await.is_some() {}
+        })
+        .await;
         if drained.is_err() {
             self.progress(&format!("{} actions cut after the drain", tasks.len()));
             tasks.abort_all();
@@ -496,8 +508,10 @@ impl Bloat {
                 .iter()
                 .map(|step| (step.at_ms.unwrap_or(0), Step::Friend(step))),
         );
-        steps.sort_by_key(|(at, _)| *at);
         let duration = self.config.bloat.duration_s * 1_000;
+        // Nothing planned at or past the window's end runs.
+        steps.retain(|(at, _)| *at < duration);
+        steps.sort_by_key(|(at, _)| *at);
         let mut last_report = 0;
         for (at, step) in steps {
             self.at(at).await;
@@ -1267,9 +1281,62 @@ impl Bloat {
             return record;
         }
         self.learn_endpoint(&device).await;
+        // The history to catch up: the owner's counts at the join.
+        let space_id = self.space_id().unwrap_or_default();
+        let counts = |digest: &Value| -> BTreeMap<String, u64> {
+            digest["channels"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|channel| {
+                    (
+                        channel["channelId"].as_str().unwrap_or_default().to_owned(),
+                        channel["messages"].as_u64().unwrap_or(0),
+                    )
+                })
+                .collect()
+        };
+        let timeout = Duration::from_secs(self.config.timeouts.dump_s);
+        if let Some(owner) = self.fleet.slot(&self.plan.admin_device)
+            && let Ok(answer) = self
+                .fleet
+                .call(
+                    &owner,
+                    "space_digest",
+                    json!({ "spaceId": space_id }),
+                    timeout,
+                )
+                .await
+        {
+            record.reference_counts = counts(&answer.result);
+        }
         let deadline = Instant::now() + Duration::from_secs(self.config.bloat.catch_up_deadline_s);
-        while Instant::now() < deadline && !self.window_over.load(Ordering::Acquire) {
+        while Instant::now() < deadline {
             record.dir_bytes.push((now_ms(), dir_size(&slot.data_dir)));
+            if !record.reference_counts.is_empty()
+                && let Ok(answer) = self
+                    .fleet
+                    .call(
+                        &slot,
+                        "space_digest",
+                        json!({ "spaceId": space_id }),
+                        timeout,
+                    )
+                    .await
+            {
+                let shown = counts(&answer.result);
+                record
+                    .shown_messages
+                    .push((answer.finished_ms, shown.values().sum()));
+                let caught_up = record
+                    .reference_counts
+                    .iter()
+                    .all(|(channel, count)| shown.get(channel).is_some_and(|shown| shown >= count));
+                if caught_up {
+                    record.caught_up_at = Some(answer.finished_ms);
+                    break;
+                }
+            }
             tokio::time::sleep(CATCH_UP_SAMPLE).await;
         }
         record.dir_bytes.push((now_ms(), dir_size(&slot.data_dir)));
@@ -1637,11 +1704,30 @@ impl Bloat {
     /// Deletes the generated and exported files every bot left in its work
     /// directory (and the blob stores' data files with `prune_blobs`), after
     /// the data directories were measured.
+    /// How long the window's last actions may run on after it.
+    fn drain(&self) -> Duration {
+        let bloat = &self.config.bloat;
+        DRAIN.max(Duration::from_secs(
+            bloat.ban_linger_s + bloat.catch_up_deadline_s + 120,
+        ))
+    }
+
     fn cleanup(&self) {
         let mut notes = Vec::new();
         let mut final_dirs = BTreeMap::new();
+        let mut blob_sizes = BTreeMap::new();
         for slot in self.fleet.slots() {
             final_dirs.insert(slot.id.clone(), dir_size(&slot.data_dir));
+            let blobs = slot.data_dir.join("content-blobs").join("data");
+            let mut sizes: Vec<u64> = std::fs::read_dir(&blobs)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|entry| entry.file_name().to_string_lossy().ends_with(".data"))
+                .filter_map(|entry| entry.metadata().ok().map(|metadata| metadata.len()))
+                .collect();
+            sizes.sort_unstable();
+            blob_sizes.insert(slot.id.clone(), sizes);
             for part in ["out", "verify"] {
                 let path = slot.work_dir.join(part);
                 if path.exists() {
@@ -1667,5 +1753,6 @@ impl Bloat {
         let mut records = self.records();
         records.final_dirs = final_dirs;
         records.cleanup = notes;
+        records.blob_sizes = blob_sizes;
     }
 }

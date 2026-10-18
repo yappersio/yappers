@@ -21,9 +21,45 @@ use crate::orch::{ledger::Ledger, verify::Finding};
 /// The rows a ban may add to a member's own key tables per rotated channel
 /// and own device (the grant-row fix: own rows only), with headroom.
 const GRANT_ROWS_PER_DEVICE_CHANNEL: u64 = 2;
-/// A device holds more blob bytes than it sent and fetched by this much
-/// before the report says its siblings fetch its files.
-const SIBLING_SLACK_BYTES: u64 = 1_000_000;
+/// A stored blob is a file's ciphertext: the file plus a container prefix
+/// and a tag per MiB chunk; a blob matches a file of `size` within this.
+fn ciphertext_matches(blob: u64, size: u64) -> bool {
+    let chunks = size.div_ceil(1_048_576).max(1);
+    blob >= size + 100 && blob <= size + 800 + 16 * chunks
+}
+
+/// Takes one entry matching `blob` out of `sizes`.
+fn take_match(sizes: &mut Vec<u64>, blob: u64) -> bool {
+    match sizes
+        .iter()
+        .position(|size| ciphertext_matches(blob, *size))
+    {
+        Some(index) => {
+            sizes.swap_remove(index);
+            true
+        }
+        None => false,
+    }
+}
+
+/// One device's blobs by what they are.
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlobCensus {
+    pub device: String,
+    pub blobs: usize,
+    pub bytes: u64,
+    /// Blobs of files this device sent or fetched itself.
+    pub own: usize,
+    /// More blobs of a file it sent than sends of it: a refused send attempt
+    /// that left its ciphertext behind.
+    pub duplicate_own: usize,
+    pub duplicate_bytes: u64,
+    /// Blobs of files the account's other devices sent.
+    pub sibling: usize,
+    pub sibling_bytes: u64,
+    pub other: usize,
+}
 
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -156,8 +192,10 @@ pub struct BloatReport {
     pub catch_up_missing: BTreeMap<String, usize>,
     pub mailbox_peak_count: u64,
     pub mailbox_peak_bytes: u64,
-    pub sibling_fetch: Vec<(String, u64, u64)>,
+    pub blob_census: Vec<BlobCensus>,
     pub sibling_verdict: String,
+    pub duplicate_verdict: String,
+    pub paced_send_retries: usize,
     pub action_failures: BTreeMap<String, u64>,
     pub action_total: u64,
     pub disk_peak_run_dir: u64,
@@ -796,14 +834,15 @@ pub fn analyze(bloat: &Bloat, ledger: &Ledger) -> BloatReport {
                 .collect();
             row.history_expected = if history { before.len() } else { 0 };
             row.history_seen = seen.len();
-            if history && !before.is_empty() && seen.len() == before.len() {
-                let last = seen.iter().copied().max().unwrap_or(joined);
-                let catch = last.saturating_sub(joined);
-                row.catch_up_ms = Some(catch);
+            // Caught up: the first digest showing at least the owner's count
+            // in every channel as of the join (the watcher's first reads
+            // miss history it pages past, so they only count what it read).
+            if history && let Some(caught) = join.caught_up_at {
+                row.catch_up_ms = Some(caught.saturating_sub(joined));
                 row.bytes_at_catch_up = join
                     .dir_bytes
                     .iter()
-                    .find(|(at, _)| *at >= last)
+                    .find(|(at, _)| *at >= caught)
                     .or_else(|| join.dir_bytes.last())
                     .map(|(_, bytes)| *bytes);
             }
@@ -826,12 +865,14 @@ pub fn analyze(bloat: &Bloat, ledger: &Ledger) -> BloatReport {
                     account: Some(ban.replacement.clone()),
                     item: None,
                     detail: format!(
-                        "showed {} of the {} messages sent before its join{}",
+                        "{} the owner's channel counts as of its join within {} s ({} of its {} earlier messages read)",
+                        row.catch_up_ms.map_or_else(
+                            || "never showed".to_owned(),
+                            |ms| format!("took {:.0} s to show", ms as f64 / 1_000.0)
+                        ),
+                        config.catch_up_deadline_s,
                         row.history_seen,
                         row.history_expected,
-                        row.catch_up_ms
-                            .map(|ms| format!(", the last {:.0} s after it", ms as f64 / 1_000.0))
-                            .unwrap_or_default()
                     ),
                 });
             }
@@ -853,9 +894,10 @@ pub fn analyze(bloat: &Bloat, ledger: &Ledger) -> BloatReport {
         .max()
         .unwrap_or(0);
 
-    // Do a person's other devices fetch the files that person sent? A
-    // device's blob bytes against the files it sent and fetched itself.
-    let mut expected: BTreeMap<String, u64> = BTreeMap::new();
+    // Do a person's other devices fetch the files that person sent? Every
+    // stored blob matched by size against the files the device sent and
+    // fetched, then against its siblings' sends.
+    let mut sent_by: BTreeMap<String, Vec<u64>> = BTreeMap::new();
     for send in records
         .sends
         .values()
@@ -863,37 +905,113 @@ pub fn analyze(bloat: &Bloat, ledger: &Ledger) -> BloatReport {
         .filter(|send| send.ok)
     {
         if let Some(device) = &send.device {
-            *expected.entry(device.clone()).or_default() +=
-                send.files.iter().map(|file| file.size).sum::<u64>();
+            sent_by
+                .entry(device.clone())
+                .or_default()
+                .extend(send.files.iter().map(|file| file.size));
         }
     }
+    let mut fetched_by: BTreeMap<String, Vec<u64>> = BTreeMap::new();
     for download in records.downloads.iter().filter(|download| download.ok) {
-        *expected.entry(download.device.clone()).or_default() += download.size;
+        fetched_by
+            .entry(download.device.clone())
+            .or_default()
+            .push(download.size);
     }
-    let mut excess_devices = 0;
-    for (device, sample) in &records.finals {
-        let account = BloatPlan::account_of(device);
-        if !plan.multi_device.iter().any(|multi| multi == account) {
+    for (device, blobs) in &records.blob_sizes {
+        if blobs.is_empty() {
             continue;
         }
-        let held = sample.part("blobs.data");
-        let own = expected.get(device).copied().unwrap_or(0);
-        if held > own + own / 20 + SIBLING_SLACK_BYTES {
-            excess_devices += 1;
+        let account = BloatPlan::account_of(device);
+        let sent = sent_by.get(device).cloned().unwrap_or_default();
+        let mut own: Vec<u64> = sent.clone();
+        own.extend(fetched_by.get(device).cloned().unwrap_or_default());
+        let siblings: Vec<u64> = sent_by
+            .iter()
+            .filter(|(other, _)| *other != device && BloatPlan::account_of(other) == account)
+            .flat_map(|(_, sizes)| sizes.iter().copied())
+            .collect();
+        let mut census = BlobCensus {
+            device: device.clone(),
+            blobs: blobs.len(),
+            bytes: blobs.iter().sum(),
+            ..BlobCensus::default()
+        };
+        for blob in blobs {
+            if take_match(&mut own, *blob) {
+                census.own += 1;
+            } else if sent.iter().any(|size| ciphertext_matches(*blob, *size)) {
+                census.duplicate_own += 1;
+                census.duplicate_bytes += blob;
+            } else if siblings.iter().any(|size| ciphertext_matches(*blob, *size)) {
+                census.sibling += 1;
+                census.sibling_bytes += blob;
+            } else {
+                census.other += 1;
+            }
         }
-        report.sibling_fetch.push((device.clone(), held, own));
+        report.blob_census.push(census);
     }
-    report.sibling_verdict = if report.sibling_fetch.is_empty() {
-        "not measured (no multi-device member had a final sample)".to_owned()
-    } else if excess_devices == 0 {
-        "no: every multi-device member's device holds only the files it sent or fetched itself"
-            .to_owned()
+    let multi: Vec<&BlobCensus> = report
+        .blob_census
+        .iter()
+        .filter(|census| {
+            plan.multi_device
+                .iter()
+                .any(|account| account == BloatPlan::account_of(&census.device))
+        })
+        .collect();
+    let sibling_blobs: usize = multi.iter().map(|census| census.sibling).sum();
+    report.sibling_verdict = if multi.is_empty() {
+        "not measured (no multi-device member's blobs were read)".to_owned()
+    } else if sibling_blobs == 0 {
+        format!(
+            "no: the {} devices of multi-device members hold no blob of a file their siblings sent",
+            multi.len()
+        )
     } else {
         format!(
-            "yes: {excess_devices} of {} multi-device members' devices hold more file bytes than they sent or fetched (their siblings' files)",
-            report.sibling_fetch.len()
+            "yes: {sibling_blobs} blobs ({}) of files a sibling sent, on {} of {} devices of multi-device members",
+            gb(multi.iter().map(|census| census.sibling_bytes).sum()),
+            multi.iter().filter(|census| census.sibling > 0).count(),
+            multi.len()
         )
     };
+    report.paced_send_retries = ledger
+        .actions
+        .iter()
+        .filter(|action| {
+            action.kind == "bloat_send"
+                && action
+                    .retried
+                    .iter()
+                    .any(|code| code == "scoped_send_paced")
+        })
+        .count();
+    let duplicates: usize = report
+        .blob_census
+        .iter()
+        .map(|census| census.duplicate_own)
+        .sum();
+    report.duplicate_verdict = format!(
+        "{duplicates} blobs ({}) are extra copies of a file their own device sent; {} sends were retried after `scoped_send_paced`",
+        gb(report
+            .blob_census
+            .iter()
+            .map(|census| census.duplicate_bytes)
+            .sum()),
+        report.paced_send_retries
+    );
+    if duplicates > 0 {
+        report.findings.push(Finding {
+            category: "bloat_orphan_send_blobs".to_owned(),
+            hard: false,
+            device: None,
+            account: None,
+            item: None,
+            detail: report.duplicate_verdict.clone(),
+        });
+    }
 
     // Disk over the run.
     report.disk_peak_run_dir = records
@@ -981,7 +1099,21 @@ impl BloatReport {
         }
         let _ = writeln!(
             md,
-            "\n### Space state\n\n{} of {} live devices show the owner's Space{}.\n",
+            "{}\n### Space state\n\n{} of {} live devices show the owner's Space{}.\n",
+            self.findings
+                .iter()
+                .map(|finding| format!(
+                    "- {} `{}`{}: {}\n",
+                    if finding.hard { "HARD" } else { "soft" },
+                    finding.category,
+                    finding
+                        .device
+                        .as_ref()
+                        .map(|device| format!(" on `{device}`"))
+                        .unwrap_or_default(),
+                    finding.detail
+                ))
+                .collect::<String>(),
             self.equal_devices,
             self.live_devices,
             self.converged_after_ms
@@ -1136,7 +1268,7 @@ impl BloatReport {
 
         let _ = writeln!(
             md,
-            "\n### Replacements\n\nHistory: every message sent before the join and not deleted, as first reads on the replacement (`all_retained` with `all` history; none expected under `from_grant`).\n\n| account | via | join | history seen | caught up after | first new message after join | data dir at catch-up | at end | error |\n|---|---|---|---|---|---|---|---|---|"
+            "\n### Replacements\n\nCaught up: the first time the replacement showed at least the owner's message count in every channel as of the join (`all_retained` with `all` history; nothing expected under `from_grant`). Earlier messages read: the watcher's first reads of messages sent before the join and not deleted (it pages back only while a page is all new, so this is a lower bound).\n\n| account | via | join | earlier messages read | caught up after | first new message after join | data dir at catch-up | at end | error |\n|---|---|---|---|---|---|---|---|---|"
         );
         for row in &self.replacements {
             let _ = writeln!(
@@ -1211,12 +1343,28 @@ impl BloatReport {
             "\n### Open questions\n\n- Do a person's other devices fetch the files that person sent? {}",
             self.sibling_verdict
         );
-        for (device, held, own) in &self.sibling_fetch {
+        let _ = writeln!(
+            md,
+            "- Extra copies of sent files: {}",
+            self.duplicate_verdict
+        );
+        let _ = writeln!(
+            md,
+            "\n| device | blobs | bytes | own | extra own copies | siblings' | other |\n|---|---|---|---|---|---|---|"
+        );
+        for census in &self.blob_census {
             let _ = writeln!(
                 md,
-                "  - `{device}`: holds {}, sent or fetched {}",
-                gb(*held),
-                gb(*own)
+                "| {} | {} | {} | {} | {} ({}) | {} ({}) | {} |",
+                census.device,
+                census.blobs,
+                gb(census.bytes),
+                census.own,
+                census.duplicate_own,
+                gb(census.duplicate_bytes),
+                census.sibling,
+                gb(census.sibling_bytes),
+                census.other
             );
         }
         let _ = writeln!(
@@ -1259,6 +1407,16 @@ pub fn attach(
         *markdown = markdown.replacen("# Yappers bot swarm: PASS", "# Yappers bot swarm: FAIL", 1);
     }
     json_report["summary"]["bloatVerdict"] = json!(if report.pass { "PASS" } else { "FAIL" });
+    let hard = report
+        .findings
+        .iter()
+        .filter(|finding| finding.hard)
+        .count() as u64;
+    let soft = report.findings.len() as u64 - hard;
+    for (key, add) in [("hardFindings", hard), ("softFindings", soft)] {
+        let before = json_report["summary"][key].as_u64().unwrap_or(0);
+        json_report["summary"][key] = json!(before + add);
+    }
     json_report["bloat"] = serde_json::to_value(report).unwrap_or(Value::Null);
     let section = {
         let records = bloat.records();

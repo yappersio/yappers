@@ -236,6 +236,7 @@ impl BloatPlan {
         device.split('-').next().unwrap_or(device)
     }
 
+    #[cfg(test)]
     #[must_use]
     pub fn message(&self, nonce: &str) -> Option<&BloatMessage> {
         self.messages.iter().find(|message| message.nonce == nonce)
@@ -349,7 +350,7 @@ struct People {
 
 fn people(config: &Config, bans: usize, plan: &mut Plan) -> People {
     let bloat = &config.bloat;
-    let mut add = |plan: &mut Plan, id: String, devices: u32, kind: &str| {
+    let add = |plan: &mut Plan, id: String, devices: u32, kind: &str| {
         let ids: Vec<String> = (1..=devices)
             .map(|index| format!("{id}-d{index}"))
             .collect();
@@ -626,6 +627,9 @@ pub fn generate(config: &Config) -> (Plan, BloatPlan) {
         others.retain(|other| *other != ban.replacement);
         rng.shuffle(&mut others);
         for other in others.into_iter().take(bloat.replacement_friends as usize) {
+            if at + 30_000 >= duration {
+                break;
+            }
             late_friendships.push(PlanFriendship {
                 id: format!("lf{:03}", late_friendships.len()),
                 requester: ban.replacement.clone(),
