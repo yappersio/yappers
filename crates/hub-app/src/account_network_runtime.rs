@@ -758,6 +758,8 @@ impl AccountNetworkRuntime {
             Err(error) => return Err(backgrounds.fail(error.into()).await),
         };
         backgrounds.account_sync = Some(account_sync);
+        // Test round #32: answer accepted friends' new requests (`crate::friend_resync`).
+        app.start_friend_resync(Arc::clone(&device), identity.account_id());
         // ADR 0055 plan slice S11c: the scoped room session scheduler.
         // `AccountProtocolServer::start_inner` already registered the
         // scoped ALPN on the shared production router and is the only

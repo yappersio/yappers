@@ -663,6 +663,12 @@ impl FriendRequestIngress {
                 [crate::StateInvalidationScope::AccountProjection],
             );
         }
+        if payload_kind == PayloadKind::Request {
+            // Test round #32: an accepted friend asking again is answered off this path, once
+            // the request is published.
+            self.app
+                .schedule_friend_resync(envelope.to_account, envelope.from_account);
+        }
         // The receipt's commit wrote the packet's activity row (P-ACCOUNT-LOG AL2).
         let _ = self.app.publish_state_invalidation(
             envelope.to_account,
@@ -805,7 +811,11 @@ impl FriendRequestService for FriendRequestIngress {
             .await
             .ok_or(FriendRequestServiceError::Rejected("responder is closing"))?;
         self.receive_with_finalized_authority(peer, body, &authority)
-            .map_err(|_| FriendRequestServiceError::Rejected("invalid friend control packet"))
+            .map_err(|error| {
+                // A peer can cause it at will, so it stays at debug.
+                tracing::debug!(?error, "friend control packet refused");
+                FriendRequestServiceError::Rejected("invalid friend control packet")
+            })
     }
 }
 
