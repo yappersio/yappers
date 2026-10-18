@@ -10,6 +10,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 
+import { androidAttachmentRuntime, saveViaAndroidPicker } from "../mobile/androidAttachmentActions";
 import { assertNonEmptyString, exactKeys, record } from "./scopedValidation";
 
 /** A file the desktop wrote. */
@@ -42,5 +43,11 @@ export async function saveLogs(diagnostics: string): Promise<SavedFile | null> {
  */
 export async function saveRecoveryWords(words: string, header: string): Promise<SavedFile | null> {
   assertNonEmptyString(words, "words");
-  return invoke<unknown>("save_recovery_words", { words, header }).then(parseSavedFile);
+  const stage = () => invoke<unknown>("save_recovery_words", { words, header }).then(parseSavedFile);
+  // Android: the system picker chooses the document; the result names it (#pickers).
+  if (androidAttachmentRuntime()) {
+    const saved = await saveViaAndroidPicker("yappers-recovery-words.txt", "text/plain", stage);
+    return saved === null ? null : { destination: saved.name };
+  }
+  return stage();
 }
