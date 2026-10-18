@@ -135,6 +135,14 @@ pub struct AppLockStatusResponse {
     seq: u64,
 }
 
+impl AppLockStatusResponse {
+    /// The UI is locked (the background notifier hides the content then).
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub(crate) const fn locked(&self) -> bool {
+        self.locked
+    }
+}
+
 /// What a password entry at an unlock did.
 #[derive(Debug)]
 pub(crate) enum AppUnlock {
@@ -275,6 +283,7 @@ impl DesktopState {
         }
         self.app.close_app_password_root();
         self.app_lock.set_locked(true);
+        self.deadhand_wake();
         self.app_lock_status()
     }
 
@@ -295,6 +304,7 @@ impl DesktopState {
             return Ok(AppUnlock::Duress);
         }
         self.app_lock.set_locked(false);
+        self.deadhand_wake();
         if keys_sealed {
             // The embedded mailbox waited for the keys with the network,
             // which it configures (see `ensure_embedded_mailbox_for_generation`).
@@ -372,6 +382,7 @@ impl DesktopState {
     /// the lock statuses moves on, and the app stays unlocked.
     pub(super) fn app_password_created(&self) {
         self.app_lock.set_locked(false);
+        self.deadhand_wake();
     }
 
     /// Whether the app is locked now: the startup prompt or the lock screen;
@@ -386,6 +397,7 @@ impl DesktopState {
     /// Locks the UI for a wipe: nothing stays on screen behind it.
     pub(super) fn lock_for_wipe(&self) {
         self.app_lock.set_locked(true);
+        self.deadhand_wake();
     }
 
     fn require_app_password(&self) -> Result<hub_app::AppPasswordStatus, DesktopStateError> {

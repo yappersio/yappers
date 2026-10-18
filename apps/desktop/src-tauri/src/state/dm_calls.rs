@@ -157,6 +157,22 @@ struct CallMedia {
     devices: Option<KeptDevices>,
 }
 
+impl DesktopState {
+    /// A DM call's kept devices try a missing one again now (code review P5 #7).
+    pub(super) async fn dm_call_devices_changed(&self) {
+        if let Some(kept) = self
+            .dm_calls
+            .media
+            .lock()
+            .await
+            .as_ref()
+            .and_then(|media| media.devices.as_ref())
+        {
+            kept.devices_changed();
+        }
+    }
+}
+
 impl DesktopDmCalls {
     /// This desktop's DM calls over `app`, the call log read back from the
     /// data directory; every call that ends from now on is logged.

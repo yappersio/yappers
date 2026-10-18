@@ -550,6 +550,7 @@ pub fn run() {
             scoped_channel_permission_commands::scoped_channel_permissions,
             scoped_channel_permission_commands::scoped_set_channel_permission_override,
             scoped_voice_commands::scoped_voice_devices,
+            scoped_voice_commands::voice_devices_changed,
             scoped_voice_commands::scoped_voice_select_devices,
             scoped_voice_commands::scoped_voice_join,
             scoped_voice_commands::scoped_voice_leave,

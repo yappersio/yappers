@@ -798,6 +798,15 @@ impl DesktopState {
         }
         true
     }
+    /// The system added or removed an audio device (code review P5 #7): the voice channel's
+    /// and a DM call's kept devices try a missing one again now instead of on their backoff.
+    pub async fn voice_devices_changed(&self) {
+        if let Some(attached) = self.voice.media.lock().await.attached.as_ref() {
+            attached.devices.devices_changed();
+        }
+        self.dm_call_devices_changed().await;
+    }
+
     /// Every capture and playback device, and the selected ones (plan slice
     /// V8). Needs no account: devices belong to the machine.
     pub async fn scoped_voice_devices(

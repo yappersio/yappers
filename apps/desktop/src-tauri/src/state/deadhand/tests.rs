@@ -497,3 +497,33 @@ fn every_deadhand_refusal_has_its_own_code() {
         assert!(!codes[..index].contains(code), "{code} twice");
     }
 }
+
+/// Code review P5 #7: the inactivity timer sleeps to its next deadline, at most an hour and at
+/// least a minute, and only waits for a change while it is off or there is no account.
+#[test]
+fn the_inactivity_timer_sleeps_until_its_next_deadline() {
+    use super::{MAX_DEADHAND_WAIT, MIN_DEADHAND_WAIT, PRESENCE_INTERVAL_MS, next_deadhand_wait};
+    use std::time::Duration;
+    let now = 10 * PRESENCE_INTERVAL_MS;
+    assert_eq!(next_deadhand_wait(now, Some(true), false, None, 0), None);
+    assert_eq!(next_deadhand_wait(now, None, true, None, 0), None);
+    assert_eq!(
+        next_deadhand_wait(now, Some(false), true, None, now - 30 * 60 * 1_000),
+        Some(Duration::from_secs(30 * 60))
+    );
+    assert_eq!(
+        next_deadhand_wait(
+            now,
+            Some(true),
+            true,
+            Some(now + 5 * 24 * PRESENCE_INTERVAL_MS),
+            0
+        ),
+        Some(MAX_DEADHAND_WAIT)
+    );
+    assert_eq!(
+        next_deadhand_wait(now, Some(false), true, None, 0),
+        Some(MIN_DEADHAND_WAIT),
+        "a presence long due is looked at again after a minute, not in a busy loop"
+    );
+}

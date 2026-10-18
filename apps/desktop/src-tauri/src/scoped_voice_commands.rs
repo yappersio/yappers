@@ -53,6 +53,13 @@ pub(crate) const VOICE_MIC_TEST_EVENT: &str = "scoped-voice-mic-test";
 /// events: ten a second at most.
 pub(crate) const VOICE_EVENT_INTERVAL: Duration = Duration::from_millis(100);
 
+/// The webview saw the system's audio devices change (code review P5 #7).
+#[tauri::command]
+pub async fn voice_devices_changed(state: State<'_, DesktopState>) -> Result<(), CommandError> {
+    state.voice_devices_changed().await;
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn scoped_voice_devices(
     state: State<'_, DesktopState>,

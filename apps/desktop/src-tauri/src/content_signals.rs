@@ -13,10 +13,15 @@
 //! - **Linux and mobile**: nothing yet; both conditions stay unknown, which
 //!   the default settings allow.
 //!
-//! The conditions are read every [`POLL_INTERVAL`] off the async runtime, and
-//! only a change reaches the content server.
+//! The conditions are read off the async runtime, and only a change reaches the
+//! content server. They are read again when the platform tells of a change: on
+//! Windows the network status and power source notifications (code review P5 #7).
+//! macOS reads every [`POLL_INTERVAL`] for now (its battery notification is for the
+//! Mac build). Linux and mobile read once: nothing there ever changes them.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
+
+use tokio::sync::Notify;
 
 #[cfg(any(windows, target_os = "macos", test))]
 use hub_app::ContentResourceCondition;
@@ -25,18 +30,37 @@ use tauri::{AppHandle, Manager};
 
 use crate::state::DesktopState;
 
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 const POLL_INTERVAL: Duration = Duration::from_secs(30);
+
+/// When the conditions are read again.
+#[allow(
+    dead_code,
+    reason = "each platform builds the variants it watches with"
+)]
+enum Watch {
+    /// When the platform tells of a change.
+    Events(Arc<Notify>),
+    /// Every so often.
+    Every(Duration),
+    /// Never: they cannot change.
+    Once,
+}
 
 /// Keeps the content server's conditions current for the app's lifetime.
 pub(crate) fn spawn(app: AppHandle) {
+    let watch = platform::watch();
     tauri::async_runtime::spawn(async move {
-        let mut interval = tokio::time::interval(POLL_INTERVAL);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            interval.tick().await;
             if let Ok(signals) = tokio::task::spawn_blocking(read).await {
                 app.state::<DesktopState>()
                     .set_content_resource_signals(signals);
+            }
+            match &watch {
+                // A change while the read ran left a permit: it is never missed.
+                Watch::Events(changed) => changed.notified().await,
+                Watch::Every(interval) => tokio::time::sleep(*interval).await,
+                Watch::Once => return,
             }
         }
     });
@@ -114,11 +138,87 @@ fn macos_path_condition(
 
 #[cfg(windows)]
 mod platform {
+    use std::{ffi::c_void, sync::Arc};
+
     use hub_app::ContentResourceCondition;
+    use tokio::sync::Notify;
     use windows::{
-        Networking::Connectivity::NetworkInformation,
-        Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
+        Networking::Connectivity::{NetworkInformation, NetworkStatusChangedEventHandler},
+        Win32::{
+            Foundation::HANDLE,
+            System::{
+                Power::{
+                    DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, GetSystemPowerStatus, SYSTEM_POWER_STATUS,
+                },
+                SystemServices::GUID_ACDC_POWER_SOURCE,
+            },
+        },
+        core::GUID,
     };
+
+    /// `DEVICE_NOTIFY_CALLBACK`: the recipient is a `DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS`.
+    const DEVICE_NOTIFY_CALLBACK: u32 = 2;
+
+    #[link(name = "powrprof")]
+    unsafe extern "system" {
+        fn PowerSettingRegisterNotification(
+            setting: *const GUID,
+            flags: u32,
+            recipient: HANDLE,
+            registration: *mut *mut c_void,
+        ) -> u32;
+    }
+
+    /// Reads again on every network status change and power source change, for the app's
+    /// lifetime; every so often instead when either cannot be followed.
+    pub(super) fn watch() -> super::Watch {
+        let changed = Arc::new(Notify::new());
+        let network = {
+            let changed = Arc::clone(&changed);
+            NetworkInformation::NetworkStatusChanged(&NetworkStatusChangedEventHandler::new(
+                move |_| {
+                    changed.notify_one();
+                    Ok(())
+                },
+            ))
+        };
+        if network.is_ok() && follow_power_source(&changed) {
+            super::Watch::Events(changed)
+        } else {
+            super::Watch::Every(super::POLL_INTERVAL)
+        }
+    }
+
+    unsafe extern "system" fn power_source_changed(
+        context: *const c_void,
+        _kind: u32,
+        _setting: *const c_void,
+    ) -> u32 {
+        // SAFETY: `context` is the `Notify` `follow_power_source` leaked for the process.
+        unsafe { &*context.cast::<Notify>() }.notify_one();
+        0
+    }
+
+    /// Registers for power source (AC/DC) changes; the registration, its parameters and its
+    /// `Notify` live as long as the process.
+    fn follow_power_source(changed: &Arc<Notify>) -> bool {
+        let parameters = Box::leak(Box::new(DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
+            Callback: Some(power_source_changed),
+            Context: Arc::into_raw(Arc::clone(changed)).cast_mut().cast(),
+        }));
+        let mut registration = std::ptr::null_mut();
+        // SAFETY: the GUID and the leaked parameters outlive the registration, which is never
+        // unregistered; `registration` is a writable out pointer.
+        let status = unsafe {
+            PowerSettingRegisterNotification(
+                &GUID_ACDC_POWER_SOURCE,
+                DEVICE_NOTIFY_CALLBACK,
+                HANDLE(std::ptr::from_mut(parameters).cast()),
+                &mut registration,
+            )
+        };
+        status == 0
+    }
 
     pub(super) fn battery() -> ContentResourceCondition {
         let mut status = SYSTEM_POWER_STATUS::default();
@@ -236,6 +336,11 @@ mod platform {
     static PATH_CONDITION: AtomicU8 = AtomicU8::new(0);
     static START_PATH_MONITOR: Once = Once::new();
 
+    /// macOS reads every [`super::POLL_INTERVAL`] for now (see the module doc).
+    pub(super) fn watch() -> super::Watch {
+        super::Watch::Every(super::POLL_INTERVAL)
+    }
+
     pub(super) fn battery() -> ContentResourceCondition {
         // SAFETY: the snapshot is a CoreFoundation object this call owns and
         // releases; the source type it returns is owned by the snapshot and
@@ -321,6 +426,11 @@ mod platform {
 #[cfg(not(any(windows, target_os = "macos")))]
 mod platform {
     use hub_app::ContentResourceCondition;
+
+    /// Read once: nothing here ever changes them.
+    pub(super) fn watch() -> super::Watch {
+        super::Watch::Once
+    }
 
     pub(super) fn battery() -> ContentResourceCondition {
         ContentResourceCondition::Unknown

@@ -6,6 +6,7 @@ import "./styles/layers.css";
 // The script path skips the package's looser typings, so lib.dom's IdleDeadline types stay.
 import "requestidlecallback-polyfill/index.js";
 import { mountDesktopApp } from "./app/mountDesktopApp";
+import { installVoiceDeviceChangeWake } from "./bridge/scopedVoiceBridge";
 import { installMobileViewportMetrics, isMobileRuntime } from "./shared/platform/mobileRuntime";
 import "./styles/index.css";
 import "./mobile/MobileSurfaces.css";
@@ -38,5 +39,6 @@ if (import.meta.env.VITE_HUB_PREVIEW === "1") {
     }
   });
 } else {
+  installVoiceDeviceChangeWake();
   mountDesktopApp(document.getElementById("root")!);
 }
