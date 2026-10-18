@@ -25,7 +25,7 @@ import {
   resolveEffective,
   type AppearanceEnv,
 } from "./applyAppearance";
-import { OS_FLIP_INPUT_EVENTS, decideOsFlip } from "./experiencePickerModel";
+import { OS_SCHEME_DEBOUNCE_MS } from "./experiencePickerModel";
 import {
   getAppearanceEnv,
   reapplyAppearance,
@@ -34,10 +34,7 @@ import {
   setAppearanceEnv,
   setSwitchAnnouncer,
   setSwitchLoadFailure,
-  subscribeSwitchGates,
-  switchBlocked,
   switchForEnvironment,
-  switchStatusStore,
 } from "./experienceSwitch";
 import { LOOKS, type LookId } from "./experiences";
 import { browserSafetyHost, startGraphicsCheck } from "./featureSupport";
@@ -207,84 +204,18 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     watchResolution();
     cleanups.push(() => resolution?.removeEventListener("change", onResolution));
 
-    // Windows light and dark (design-system 10.12.3.1 rule 6).
-    let lastInputAt = performance.now();
-    const onInput = () => {
-      lastInputAt = performance.now();
-    };
-    for (const type of OS_FLIP_INPUT_EVENTS) {
-      window.addEventListener(type, onInput, { capture: true, passive: true });
-      cleanups.push(() => window.removeEventListener(type, onInput, { capture: true }));
-    }
-    let pendingDark: boolean | null = null;
-    // When Windows reported `pendingDark`, and the last automatic flip (the mode it left).
-    let reportedAt = 0;
-    let lastFlip: { at: number; fromDark: boolean } | null = null;
-    let waitCleanup: (() => void) | null = null;
-    const clearWait = () => {
-      waitCleanup?.();
-      waitCleanup = null;
-    };
-    const handleFlip = () => {
-      clearWait();
-      if (pendingDark === null) return;
-      const env: AppearanceEnv = { ...getAppearanceEnv(), prefersDark: pendingDark };
-      const applied = appliedAppearanceStore.getState().effective;
-      const target = resolveEffective(currentDocument(appearanceStore.getState()), env);
-      if (target.look === applied.look) {
-        pendingDark = null;
-        setAppearanceEnv(env);
-        return;
-      }
-      const decision = decideOsFlip({
-        hidden: document.visibilityState === "hidden",
-        modalOpen: switchBlocked(),
-        transitionRunning: switchStatusStore.getState().phase !== "idle",
-        changesExperience: target.experience !== applied.experience,
-        now: performance.now(),
-        lastInputAt,
-        reportedAt,
-        lastFlip: lastFlip === null ? null : { at: lastFlip.at, reverts: pendingDark === lastFlip.fromDark },
-      });
-      switch (decision.kind) {
-        case "instant":
-        case "switch":
-          // Hidden: the switch applies without a transition by itself.
-          lastFlip = { at: performance.now(), fromDark: getAppearanceEnv().prefersDark };
-          pendingDark = null;
-          void switchForEnvironment(env);
-          return;
-        case "waitForGates": {
-          const offGates = subscribeSwitchGates(handleFlip);
-          const offStatus = switchStatusStore.subscribe(handleFlip);
-          const onVisibility = () => handleFlip();
-          document.addEventListener("visibilitychange", onVisibility);
-          waitCleanup = () => {
-            offGates();
-            offStatus();
-            document.removeEventListener("visibilitychange", onVisibility);
-          };
-          return;
-        }
-        case "waitForIdle":
-        case "hold": {
-          const timer = window.setTimeout(handleFlip, decision.ms);
-          const onVisibility = () => handleFlip();
-          document.addEventListener("visibilitychange", onVisibility);
-          waitCleanup = () => {
-            window.clearTimeout(timer);
-            document.removeEventListener("visibilitychange", onVisibility);
-          };
-          return;
-        }
-      }
-    };
+    // The system's light and dark (#29d): applied a second after its last change, so a flapping
+    // mode never flickers. The switch itself waits for open modals and running transitions.
+    let schemeTimer: number | null = null;
     media(MEDIA_QUERIES.dark, () => {
-      pendingDark = window.matchMedia(MEDIA_QUERIES.dark).matches;
-      reportedAt = performance.now();
-      handleFlip();
+      if (schemeTimer !== null) window.clearTimeout(schemeTimer);
+      schemeTimer = window.setTimeout(() => {
+        schemeTimer = null;
+        const env: AppearanceEnv = { ...getAppearanceEnv(), prefersDark: window.matchMedia(MEDIA_QUERIES.dark).matches };
+        void switchForEnvironment(env);
+      }, OS_SCHEME_DEBOUNCE_MS);
     });
-    cleanups.push(clearWait);
+    cleanups.push(() => { if (schemeTimer !== null) window.clearTimeout(schemeTimer); });
 
     // The active pack's kits load right after first paint, at idle priority.
     const idle = window.requestIdleCallback(() => {
