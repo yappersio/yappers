@@ -459,17 +459,7 @@ async fn run(
                 &mut listened,
             ) => result,
         };
-        let active = router.lock().unwrap_or_else(PoisonError::into_inner).take();
-        if let Some(active) = active {
-            let _ = active.shutdown().await;
-        }
-        let endpoint = transport
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some(endpoint) = endpoint {
-            endpoint.close().await;
-        }
+        close_attempt(&router, &transport).await;
         match attempt {
             Ok(()) => break,
             Err(reason) => {
@@ -480,18 +470,14 @@ async fn run(
                     LOCATOR_RENEW_DELAY
                 } else {
                     failures = failures.saturating_add(1);
-                    Duration::from_secs(
-                        2_u64
-                            .saturating_mul(1_u64 << failures.saturating_sub(1).min(8))
-                            .min(300),
-                    )
+                    super::restore_retry_delay(failures)
                 };
                 let at = unix_now_ms_saturating()
                     .saturating_add(u64::try_from(delay.as_millis()).unwrap_or(u64::MAX));
                 if !owned(&app, owner, &cancel) {
                     break;
                 }
-                let permanent = super::AccountRestoreReason::from(reason).is_permanent();
+                let permanent = super::permanent_reason(reason);
                 match with_owned(&app, owner, &cancel, || {
                     app.store().update_account_restore(
                         status.attempt_generation,
@@ -517,17 +503,7 @@ async fn run(
             }
         }
     }
-    let active = router.lock().unwrap_or_else(PoisonError::into_inner).take();
-    if let Some(active) = active {
-        let _ = active.shutdown().await;
-    }
-    let endpoint = transport
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take();
-    if let Some(endpoint) = endpoint {
-        endpoint.close().await;
-    }
+    close_attempt(&router, &transport).await;
     if status.phase != Phase::Ready {
         let mut stopped: AccountRestoreStatus = status.clone().into();
         stopped.retrying = false;
@@ -614,6 +590,41 @@ pub(super) async fn publish_locator(
     Some(tokio::time::Instant::now() + Duration::from_millis(lifetime_ms))
 }
 
+/// Moves the owned restore to `phase`, still retrying, and publishes it.
+fn set_phase(
+    app: &crate::HubApp,
+    owner: u64,
+    cancel: &CancellationToken,
+    sender: &watch::Sender<AccountRestoreStatus>,
+    status: &mut hub_store::AccountRestoreJournalStatus,
+    phase: Phase,
+) -> Result<(), Reason> {
+    *status = with_owned(app, owner, cancel, || {
+        app.store()
+            .update_account_restore(status.attempt_generation, phase, None, None, true)
+    })?;
+    publish(app, sender, status.clone(), owner, cancel);
+    Ok(())
+}
+
+/// Ends an attempt's own listener and endpoint, when it left them open.
+async fn close_attempt(
+    router: &Mutex<Option<hub_net::HubRouter>>,
+    transport: &Mutex<Option<IrohEndpoint>>,
+) {
+    let active = router.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if let Some(active) = active {
+        let _ = active.shutdown().await;
+    }
+    let endpoint = transport
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    if let Some(endpoint) = endpoint {
+        endpoint.close().await;
+    }
+}
+
 fn with_owned<R>(
     app: &crate::HubApp,
     owner: u64,
@@ -650,16 +661,7 @@ async fn attempt(
         .map_err(|_| Reason::ActivationFailed)?
         .is_none()
     {
-        *status = with_owned(app, owner, cancel, || {
-            app.store().update_account_restore(
-                status.attempt_generation,
-                Phase::FetchingHistory,
-                None,
-                None,
-                true,
-            )
-        })?;
-        publish(app, sender, status.clone(), owner, cancel);
+        set_phase(app, owner, cancel, sender, status, Phase::FetchingHistory)?;
         let endpoint = hub_net::EndpointConfig::new(
             crate::local_device::iroh_secret(keys.device.iroh_endpoint_secret()),
             mode,
@@ -962,16 +964,7 @@ async fn attempt(
             &fetched.snapshot().commitment,
         )
         .map_err(|_| Reason::InvalidHistory)?;
-        *status = with_owned(app, owner, cancel, || {
-            app.store().update_account_restore(
-                status.attempt_generation,
-                Phase::AuthorizingDevice,
-                None,
-                None,
-                true,
-            )
-        })?;
-        publish(app, sender, status.clone(), owner, cancel);
+        set_phase(app, owner, cancel, sender, status, Phase::AuthorizingDevice)?;
         if !owned(app, owner, cancel) {
             return Err(Reason::ActivationFailed);
         }
@@ -990,16 +983,7 @@ async fn attempt(
         if !owned(app, owner, cancel) {
             return Err(Reason::ActivationFailed);
         }
-        *status = with_owned(app, owner, cancel, || {
-            app.store().update_account_restore(
-                status.attempt_generation,
-                Phase::Activating,
-                None,
-                None,
-                true,
-            )
-        })?;
-        publish(app, sender, status.clone(), owner, cancel);
+        set_phase(app, owner, cancel, sender, status, Phase::Activating)?;
     }
     if !owned(app, owner, cancel) {
         return Err(Reason::ActivationFailed);
@@ -1009,16 +993,7 @@ async fn attempt(
         .map_err(|_| Reason::ActivationFailed)?
         .ok_or(Reason::ActivationFailed)?;
     if status.phase != Phase::Activating || !status.retrying {
-        *status = with_owned(app, owner, cancel, || {
-            app.store().update_account_restore(
-                status.attempt_generation,
-                Phase::Activating,
-                None,
-                None,
-                true,
-            )
-        })?;
-        publish(app, sender, status.clone(), owner, cancel);
+        set_phase(app, owner, cancel, sender, status, Phase::Activating)?;
     }
     if identity.account_id() != status.account_id
         || identity.device_id() != status.device_id
@@ -1061,16 +1036,7 @@ async fn attempt(
                     owner,
                     cancel,
                 )
-                .await
-                .map_err(|reason| match reason {
-                    AccountRestoreReason::InvalidHistory => Reason::InvalidHistory,
-                    AccountRestoreReason::HistoryNotFound => Reason::HistoryNotFound,
-                    AccountRestoreReason::Unsupported => Reason::Unsupported,
-                    AccountRestoreReason::DiscoveryUnavailable => Reason::DiscoveryUnavailable,
-                    AccountRestoreReason::ActivationFailed => Reason::ActivationFailed,
-                    AccountRestoreReason::DeviceLimit => Reason::DeviceLimit,
-                    AccountRestoreReason::MailboxUnavailable => Reason::MailboxUnavailable,
-                })?;
+                .await?;
             }
             return Err(Reason::MailboxUnavailable);
         }

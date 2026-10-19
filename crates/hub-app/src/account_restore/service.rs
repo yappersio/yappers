@@ -5,7 +5,6 @@ use hub_core::time::unix_now_ms_saturating;
 use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
 use hub_net::IrohEndpoint;
 use hub_store::{AccountRestoreJournalPhase as Phase, AccountRestoreJournalReason as Reason};
-use std::time::Duration;
 use tokio::{sync::watch, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
@@ -228,14 +227,10 @@ async fn run(
             Ok(()) => break,
             Err(reason) => {
                 failures = failures.saturating_add(1);
-                let delay = Duration::from_secs(
-                    2_u64
-                        .saturating_mul(1_u64 << failures.saturating_sub(1).min(8))
-                        .min(300),
-                );
+                let delay = super::restore_retry_delay(failures);
                 let retry_at = unix_now_ms_saturating()
                     .saturating_add(u64::try_from(delay.as_millis()).unwrap_or(u64::MAX));
-                let permanent = super::AccountRestoreReason::from(reason).is_permanent();
+                let permanent = super::permanent_reason(reason);
                 match with_current(&app, owner, identity, keys.nonce, &cancel, || {
                     app.store().update_account_restore(
                         status.attempt_generation,
@@ -369,16 +364,7 @@ async fn attempt(
             super::root_reconcile::refresh_initialized_history(
                 app, keys, identity, endpoint, mailbox, owner, cancel,
             )
-            .await
-            .map_err(|reason| match reason {
-                AccountRestoreReason::InvalidHistory => Reason::InvalidHistory,
-                AccountRestoreReason::HistoryNotFound => Reason::HistoryNotFound,
-                AccountRestoreReason::Unsupported => Reason::Unsupported,
-                AccountRestoreReason::DiscoveryUnavailable => Reason::DiscoveryUnavailable,
-                AccountRestoreReason::ActivationFailed => Reason::ActivationFailed,
-                AccountRestoreReason::DeviceLimit => Reason::DeviceLimit,
-                AccountRestoreReason::MailboxUnavailable => Reason::MailboxUnavailable,
-            })?;
+            .await?;
         }
         return Err(Reason::MailboxUnavailable);
     }

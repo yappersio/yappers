@@ -1,6 +1,6 @@
 //! Root-device pairing approval and catch-up service lifetime.
 
-use std::{fmt, sync::Arc, time::Duration};
+use std::{fmt, sync::Arc};
 
 use hub_core::pairing::PairingQrPayload;
 use hub_crypto::{CryptoError, OsEntropy};
@@ -15,9 +15,6 @@ use crate::{
     PairingBootstrapReport, PairingRuntimeError, PeerGovernanceError, PeerGovernanceIngress,
     sync::{DeviceSyncHandler, DeviceSyncRuntimeConfig},
 };
-
-const MAX_BOOTSTRAP_ATTEMPTS: usize = 3;
-const BOOTSTRAP_RETRY_DELAY: Duration = Duration::from_millis(200);
 
 pub struct PairingApproverServer {
     router: HubRouter,
@@ -164,34 +161,23 @@ impl PairingApproverServer {
                 return Err(error);
             }
         };
-        let approval = app.pairing_approval();
-        let mut attempt = 1;
-        let report_result = loop {
-            match approval
-                .send_bootstrap(
-                    router.endpoint(),
-                    destination.clone(),
-                    &qr.session_secret,
-                    &prepared_bootstrap,
-                    &mut entropy,
-                )
-                .await
-            {
-                Ok(report) => break Ok(report),
-                Err(error)
-                    if attempt < MAX_BOOTSTRAP_ATTEMPTS && retryable_bootstrap_error(&error) =>
-                {
-                    attempt += 1;
-                    tokio::time::sleep(BOOTSTRAP_RETRY_DELAY).await;
+        let report_result = app
+            .pairing_approval()
+            .send_bootstrap_retrying(
+                router.endpoint(),
+                destination.clone(),
+                &qr.session_secret,
+                &prepared_bootstrap,
+                &mut entropy,
+            )
+            .await
+            .map_err(|error| {
+                if crate::pairing_approval::retryable_bootstrap_error(&error) {
+                    PairingApproverError::BootstrapRetriesExhausted(Box::new(error))
+                } else {
+                    error.into()
                 }
-                Err(error) if retryable_bootstrap_error(&error) => {
-                    break Err(PairingApproverError::BootstrapRetriesExhausted(Box::new(
-                        error,
-                    )));
-                }
-                Err(error) => break Err(error.into()),
-            }
-        };
+            });
         let report = match report_result {
             Ok(report) => report,
             Err(error) => {
@@ -231,26 +217,10 @@ impl fmt::Debug for PairingApproverServer {
 }
 
 fn wall_time_ms() -> Result<u64, PairingApproverError> {
-    use hub_core::time::{ClockError, unix_now_ms};
-    unix_now_ms().map_err(|error| match error {
-        ClockError::BeforeEpoch => PairingApproverError::ClockUnavailable,
-        ClockError::Overflow => PairingApproverError::ClockOverflow,
-    })
-}
-
-fn retryable_bootstrap_error(error: &PairingApprovalError) -> bool {
-    match error {
-        // D7: a confirmed refusal is answered the same until its block ends.
-        PairingApprovalError::Network(PairingClientError::Connect(error)) => error
-            .peer_lacks_protocol()
-            .is_none_or(|refusal| refusal.retry_after().is_none()),
-        PairingApprovalError::Network(
-            PairingClientError::Stream(_)
-            | PairingClientError::Frame(_)
-            | PairingClientError::Timeout,
-        ) => true,
-        _ => false,
-    }
+    crate::pairing_approval::wall_time_ms_or(
+        PairingApproverError::ClockUnavailable,
+        PairingApproverError::ClockOverflow,
+    )
 }
 
 #[derive(Debug, thiserror::Error)]

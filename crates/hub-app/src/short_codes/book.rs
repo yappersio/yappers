@@ -1,0 +1,215 @@
+//! The kept codes' book file: its encoding, decoding and atomic replacement.
+
+use super::*;
+
+pub(super) fn read_book(path: &std::path::Path) -> Result<ShortCodeBook, ShortCodeUseError> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => Zeroizing::new(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ShortCodeBook::default());
+        }
+        Err(_) => return Err(ShortCodeUseError::Storage),
+    };
+    decode_book(&bytes).ok_or(ShortCodeUseError::Storage)
+}
+
+pub(super) fn write_book(
+    path: &std::path::Path,
+    book: &ShortCodeBook,
+) -> Result<(), ShortCodeUseError> {
+    let directory = path.parent().ok_or(ShortCodeUseError::Storage)?;
+    let mut file =
+        tempfile::NamedTempFile::new_in(directory).map_err(|_| ShortCodeUseError::Storage)?;
+    file.write_all(&encode_book(book))
+        .and_then(|()| file.as_file().sync_all())
+        .map_err(|_| ShortCodeUseError::Storage)?;
+    file.persist(path).map_err(|_| ShortCodeUseError::Storage)?;
+    Ok(())
+}
+
+pub(super) const fn kind_code(kind: ShortTicketKind) -> u8 {
+    match kind {
+        ShortTicketKind::FriendInvite => 1,
+        ShortTicketKind::SpaceInvite => 2,
+        ShortTicketKind::SpaceJoin => 3,
+    }
+}
+
+pub(super) fn encode_short(bytes: &mut Vec<u8>, short: &KeptShort) {
+    bytes.extend_from_slice(short.code.as_str().as_bytes());
+    bytes.extend_from_slice(&short.secret);
+    bytes.extend_from_slice(&short.expires_at_ms.to_be_bytes());
+}
+
+pub(super) fn encode_ticket(bytes: &mut Vec<u8>, ticket: &[u8]) {
+    bytes.extend_from_slice(&u16::try_from(ticket.len()).unwrap_or(0).to_be_bytes());
+    bytes.extend_from_slice(ticket);
+}
+
+/// The kept-codes file: the magic; the publisher's seed, if any; the friend
+/// entry, if any -- its ticket, label, permanent secret and short code; and
+/// the Space entries, each its kind, short code, Space, invite and ticket.
+pub(super) fn encode_book(book: &ShortCodeBook) -> Zeroizing<Vec<u8>> {
+    let mut bytes = Zeroizing::new(BOOK_MAGIC.to_vec());
+    match &book.publisher {
+        Some(publisher) => {
+            bytes.push(1);
+            bytes.extend_from_slice(&publisher.seed()[..]);
+        }
+        None => bytes.push(0),
+    }
+    match &book.friend {
+        Some(friend) => {
+            bytes.push(1);
+            encode_ticket(&mut bytes, &friend.ticket);
+            let label = friend.label.as_deref().unwrap_or_default();
+            bytes.push(u8::try_from(label.len()).unwrap_or(0));
+            bytes.extend_from_slice(label.as_bytes());
+            match &friend.permanent {
+                Some(secret) => {
+                    bytes.push(1);
+                    bytes.extend_from_slice(secret);
+                }
+                None => bytes.push(0),
+            }
+            match &friend.short {
+                Some(short) => {
+                    bytes.push(1);
+                    encode_short(&mut bytes, short);
+                }
+                None => bytes.push(0),
+            }
+        }
+        None => bytes.push(0),
+    }
+    bytes.push(u8::try_from(book.space.len()).unwrap_or(u8::MAX));
+    for kept in &book.space {
+        bytes.push(kind_code(kept.kind));
+        encode_short(&mut bytes, &kept.short);
+        bytes.extend_from_slice(kept.room_id.as_bytes());
+        match kept.invite_operation_id {
+            Some(operation_id) => {
+                bytes.push(1);
+                bytes.extend_from_slice(operation_id.as_bytes());
+            }
+            None => bytes.push(0),
+        }
+        encode_ticket(&mut bytes, &kept.ticket);
+    }
+    bytes
+}
+
+pub(super) fn decode_book(bytes: &[u8]) -> Option<ShortCodeBook> {
+    if bytes.len() > MAX_BOOK_BYTES {
+        return None;
+    }
+    let mut reader = Reader(bytes.strip_prefix(BOOK_MAGIC.as_slice())?);
+    let mut book = ShortCodeBook::default();
+    if reader.flag()? {
+        let seed = Zeroizing::new(reader.array::<32>()?);
+        book.publisher = Some(ShortCodePublisher::from_seed(seed));
+    }
+    if reader.flag()? {
+        let ticket = reader.ticket()?;
+        let label_len = usize::from(reader.byte()?);
+        if label_len > SHORT_CODE_LABEL_BYTES {
+            return None;
+        }
+        let label = std::str::from_utf8(reader.take(label_len)?).ok()?;
+        let permanent = if reader.flag()? {
+            Some(reader.array::<SHORT_CODE_SECRET_BYTES>()?)
+        } else {
+            None
+        };
+        let short = if reader.flag()? {
+            Some(reader.short()?)
+        } else {
+            None
+        };
+        book.friend = Some(FriendCodes {
+            ticket,
+            label: Some(label.to_owned()).filter(|label| !label.is_empty()),
+            permanent,
+            short,
+        });
+    }
+    let count = usize::from(reader.byte()?);
+    if count > MAX_SPACE_CODES {
+        return None;
+    }
+    for _ in 0..count {
+        let kind = match reader.byte()? {
+            2 => ShortTicketKind::SpaceInvite,
+            3 => ShortTicketKind::SpaceJoin,
+            _ => return None,
+        };
+        let short = reader.short()?;
+        let room_id = RoomId::from_bytes(reader.array::<32>()?);
+        let invite_operation_id = if reader.flag()? {
+            Some(RoomOperationId::from_bytes(reader.array::<32>()?))
+        } else {
+            None
+        };
+        let ticket = reader.ticket()?;
+        book.space.push(KeptSpaceCode {
+            short,
+            kind,
+            ticket,
+            room_id,
+            invite_operation_id,
+        });
+    }
+    let has_codes = book.friend.is_some() || !book.space.is_empty();
+    (reader.0.is_empty() && (book.publisher.is_some() || !has_codes)).then_some(book)
+}
+
+/// A cursor over a kept-codes file.
+pub(super) struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, len: usize) -> Option<&'a [u8]> {
+        if self.0.len() < len {
+            return None;
+        }
+        let (taken, rest) = self.0.split_at(len);
+        self.0 = rest;
+        Some(taken)
+    }
+
+    fn byte(&mut self) -> Option<u8> {
+        self.take(1).map(|taken| taken[0])
+    }
+
+    fn array<const N: usize>(&mut self) -> Option<[u8; N]> {
+        self.take(N)?.try_into().ok()
+    }
+
+    /// A presence flag: `0` or `1`.
+    fn flag(&mut self) -> Option<bool> {
+        match self.byte()? {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
+    }
+
+    fn short(&mut self) -> Option<KeptShort> {
+        let code =
+            ShortCode::parse(std::str::from_utf8(self.take(SHORT_CODE_CHARS)?).ok()?).ok()?;
+        let secret = self.array::<SHORT_CODE_SECRET_BYTES>()?;
+        let expires_at_ms = u64::from_be_bytes(self.array::<8>()?);
+        Some(KeptShort {
+            code,
+            secret,
+            expires_at_ms,
+        })
+    }
+
+    fn ticket(&mut self) -> Option<Vec<u8>> {
+        let len = usize::from(u16::from_be_bytes(self.array::<2>()?));
+        if len == 0 || len > SHORT_CODE_MAX_TICKET_BYTES {
+            return None;
+        }
+        Some(self.take(len)?.to_vec())
+    }
+}

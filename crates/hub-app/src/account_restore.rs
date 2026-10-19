@@ -366,53 +366,32 @@ impl crate::HubApp {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AccountRestorePhase {
-    Pending,
-    FetchingHistory,
-    AuthorizingDevice,
-    Activating,
-    Ready,
-    Incomplete,
+/// The restore's phase and reason are the durable journal's own.
+pub use hub_store::{
+    AccountRestoreJournalPhase as AccountRestorePhase,
+    AccountRestoreJournalReason as AccountRestoreReason,
+};
+
+/// #3: a reason another attempt of the same restore cannot change: its driver stops, and the
+/// next network start or unlock begins a new one.
+#[must_use]
+pub const fn permanent_reason(reason: AccountRestoreReason) -> bool {
+    matches!(
+        reason,
+        AccountRestoreReason::DeviceLimit
+            | AccountRestoreReason::Unsupported
+            | AccountRestoreReason::InvalidHistory
+    )
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AccountRestoreReason {
-    MailboxUnavailable,
-    HistoryNotFound,
-    Unsupported,
-    InvalidHistory,
-    DiscoveryUnavailable,
-    ActivationFailed,
-    /// The account already has the most active devices: remove one from another device first.
-    DeviceLimit,
-}
-
-impl AccountRestoreReason {
-    /// #3: a reason another attempt of the same restore cannot change: its driver stops, and
-    /// the next network start or unlock begins a new one.
-    #[must_use]
-    pub const fn is_permanent(self) -> bool {
-        matches!(
-            self,
-            Self::DeviceLimit | Self::Unsupported | Self::InvalidHistory
-        )
-    }
-}
-
-impl From<hub_store::AccountRestoreJournalReason> for AccountRestoreReason {
-    fn from(reason: hub_store::AccountRestoreJournalReason) -> Self {
-        use hub_store::AccountRestoreJournalReason as Reason;
-        match reason {
-            Reason::MailboxUnavailable => Self::MailboxUnavailable,
-            Reason::HistoryNotFound => Self::HistoryNotFound,
-            Reason::Unsupported => Self::Unsupported,
-            Reason::InvalidHistory => Self::InvalidHistory,
-            Reason::DiscoveryUnavailable => Self::DiscoveryUnavailable,
-            Reason::ActivationFailed => Self::ActivationFailed,
-            Reason::DeviceLimit => Self::DeviceLimit,
-        }
-    }
+/// How long a restore driver waits after its `failures`-th failure in a row: 2 s, doubling,
+/// at most 300 s.
+pub(crate) fn restore_retry_delay(failures: u32) -> std::time::Duration {
+    std::time::Duration::from_secs(
+        2_u64
+            .saturating_mul(1_u64 << failures.saturating_sub(1).min(8))
+            .min(300),
+    )
 }
 
 /// Safe native projection of the durable restore journal and its owned retry attempt.
@@ -465,22 +444,14 @@ impl AccountRestoreOutcome {
 
 impl From<hub_store::AccountRestoreJournalStatus> for AccountRestoreStatus {
     fn from(status: hub_store::AccountRestoreJournalStatus) -> Self {
-        use hub_store::AccountRestoreJournalPhase as Phase;
         Self {
             account_id: status.account_id,
             device_id: status.device_id,
             device_generation: status.device_generation,
             endpoint_id: status.endpoint_id,
             attempt_generation: status.attempt_generation,
-            phase: match status.phase {
-                Phase::Pending => AccountRestorePhase::Pending,
-                Phase::FetchingHistory => AccountRestorePhase::FetchingHistory,
-                Phase::AuthorizingDevice => AccountRestorePhase::AuthorizingDevice,
-                Phase::Activating => AccountRestorePhase::Activating,
-                Phase::Ready => AccountRestorePhase::Ready,
-                Phase::Incomplete => AccountRestorePhase::Incomplete,
-            },
-            reason: status.reason.map(Into::into),
+            phase: status.phase,
+            reason: status.reason,
             retry_at_ms: status.retry_at_ms,
             retrying: status.retrying,
         }
@@ -573,7 +544,7 @@ impl crate::HubApp {
 
 #[cfg(test)]
 mod reason_tests {
-    use super::AccountRestoreReason as Reason;
+    use super::{AccountRestoreReason as Reason, permanent_reason};
 
     /// #3: only a reason no retry of the same restore can change stops its driver.
     #[test]
@@ -583,7 +554,7 @@ mod reason_tests {
             Reason::Unsupported,
             Reason::InvalidHistory,
         ] {
-            assert!(reason.is_permanent(), "{reason:?}");
+            assert!(permanent_reason(reason), "{reason:?}");
         }
         for reason in [
             Reason::MailboxUnavailable,
@@ -591,7 +562,7 @@ mod reason_tests {
             Reason::DiscoveryUnavailable,
             Reason::ActivationFailed,
         ] {
-            assert!(!reason.is_permanent(), "{reason:?}");
+            assert!(!permanent_reason(reason), "{reason:?}");
         }
     }
 }

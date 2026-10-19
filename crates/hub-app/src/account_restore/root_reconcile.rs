@@ -169,7 +169,7 @@ async fn start_inner(
                 break;
             }
             if let Err(reason) = outcome
-                && reason.is_permanent()
+                && super::permanent_reason(reason)
             {
                 status.phase = AccountRestorePhase::Incomplete;
                 status.reason = Some(reason);

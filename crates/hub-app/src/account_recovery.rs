@@ -209,13 +209,27 @@ async fn run_responder(
     connection: HubConnection,
 ) -> Result<(), AccountRecoveryError> {
     let limits = ProtocolLimits::for_protocol(HubProtocol::AccountRecoveryPaged);
-    let remote_endpoint = IrohEndpointId::from_bytes(*connection.remote_id().as_bytes());
     let mut budget = paging::ExchangeBudget::new(&connection)?;
     let accept_deadline = (tokio::time::Instant::now() + limits.post_alpn_accept_timeout)
         .min(budget.io.hard_deadline());
     let mut stream = tokio::time::timeout_at(accept_deadline, connection.accept_bi())
         .await
         .map_err(|_| AccountRecoveryError::InvalidClaim)??;
+    let responded = respond(app, context, &connection, &mut stream, &mut budget).await;
+    reset_on_refusal(&mut stream, responded)
+}
+
+async fn respond(
+    app: &Arc<HubApp>,
+    context: &AccountRecoveryContext,
+    connection: &HubConnection,
+    stream: &mut hub_net::HubBiStream,
+    budget: &mut paging::ExchangeBudget,
+) -> Result<(), AccountRecoveryError> {
+    let limits = ProtocolLimits::for_protocol(HubProtocol::AccountRecoveryPaged);
+    let remote_endpoint = IrohEndpointId::from_bytes(*connection.remote_id().as_bytes());
+    let mut stream = stream;
+    let mut budget = budget;
     let probe: RecoveryProbe = budget.io.read(stream.recv_mut()).await?;
     validate_probe(context, &probe, remote_endpoint)?;
     let context = crate::run_store_work(|| AccountRecoveryContext::load(app, context.material))?;
@@ -264,6 +278,19 @@ async fn run_responder(
     crate::run_store_work(|| merge_fragment(app, &context, &request))?;
     stream.finish_response(limits.frame_write_timeout).await?;
     Ok(())
+}
+
+/// A refused exchange resets its stream: dropped, the stream would be finished, and a peer
+/// that read that end before the connection's close would take the refusal for a completed
+/// exchange (seen under load in the responder's negative tests).
+fn reset_on_refusal(
+    stream: &mut hub_net::HubBiStream,
+    result: Result<(), AccountRecoveryError>,
+) -> Result<(), AccountRecoveryError> {
+    if result.is_err() {
+        let _ = stream.send_mut().reset(1_u8.into());
+    }
+    result
 }
 
 fn validate_probe(

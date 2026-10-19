@@ -26,6 +26,33 @@ use crate::{
 };
 
 const ROOT_AUTHORIZATION_STAGE_TTL_MS: u64 = 60_000;
+const MAX_BOOTSTRAP_ATTEMPTS: usize = 3;
+const BOOTSTRAP_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// The wall clock in ms, its two failures named by the caller's error.
+pub(crate) fn wall_time_ms_or<E>(unavailable: E, overflow: E) -> Result<u64, E> {
+    use hub_core::time::{ClockError, unix_now_ms};
+    unix_now_ms().map_err(|error| match error {
+        ClockError::BeforeEpoch => unavailable,
+        ClockError::Overflow => overflow,
+    })
+}
+
+/// Whether a failed bootstrap delivery is worth another attempt.
+pub(crate) fn retryable_bootstrap_error(error: &PairingApprovalError) -> bool {
+    match error {
+        // D7: a confirmed refusal is answered the same until its block ends.
+        PairingApprovalError::Network(PairingClientError::Connect(error)) => error
+            .peer_lacks_protocol()
+            .is_none_or(|refusal| refusal.retry_after().is_none()),
+        PairingApprovalError::Network(
+            PairingClientError::Stream(_)
+            | PairingClientError::Frame(_)
+            | PairingClientError::Timeout,
+        ) => true,
+        _ => false,
+    }
+}
 
 /// Network-verified proposal. Durable governance has not been snapshotted yet.
 pub struct ReceivedPairingAuthorization {
@@ -256,6 +283,39 @@ impl<'app> PairingApprovalUseCases<'app> {
                 PAIRING_SESSION_CONTROL_TTL_MS,
             )?,
         })
+    }
+
+    /// [`Self::send_bootstrap`], attempted up to three times while it fails retryably; a
+    /// retryable error back means the attempts ran out.
+    pub(crate) async fn send_bootstrap_retrying<E: EntropySource>(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+        session_secret: &PairingSessionSecret,
+        prepared: &PreparedPairingBootstrapDelivery,
+        entropy: &mut E,
+    ) -> Result<PairingBootstrapReport, PairingApprovalError> {
+        let mut attempt = 1;
+        loop {
+            match self
+                .send_bootstrap(
+                    endpoint,
+                    destination.clone(),
+                    session_secret,
+                    prepared,
+                    entropy,
+                )
+                .await
+            {
+                Err(error)
+                    if attempt < MAX_BOOTSTRAP_ATTEMPTS && retryable_bootstrap_error(&error) =>
+                {
+                    attempt += 1;
+                    tokio::time::sleep(BOOTSTRAP_RETRY_DELAY).await;
+                }
+                sent => return sent,
+            }
+        }
     }
 
     /// Retries the exact prepared bundle without rebuilding it or unlocking root.

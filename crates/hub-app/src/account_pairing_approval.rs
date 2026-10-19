@@ -1,6 +1,6 @@
 //! Pairing approval through the account network's existing endpoint.
 
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use hub_core::pairing::{PairingQrPayload, PairingSessionSecret};
 use hub_crypto::{CryptoError, OsEntropy};
@@ -12,9 +12,6 @@ use crate::{
     PairingBootstrapReport, PairingRootAuthorizationError, PairingRuntimeError,
     pairing_authorization::approved_offer,
 };
-
-const MAX_BOOTSTRAP_ATTEMPTS: usize = 3;
-const BOOTSTRAP_RETRY_DELAY: Duration = Duration::from_millis(200);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AccountPairingApprovalReport {
@@ -234,28 +231,15 @@ impl AccountNetworkSupervisor {
             reconciled: false,
         })??;
         let local_device = (identity.device_id(), identity.device_generation());
-        let mut attempt = 1;
-        let bootstrap = loop {
-            match approval
-                .send_bootstrap(
-                    &endpoint,
-                    destination.clone(),
-                    &session_secret,
-                    &prepared_bootstrap,
-                    &mut entropy,
-                )
-                .await
-            {
-                Ok(report) => break report,
-                Err(error)
-                    if attempt < MAX_BOOTSTRAP_ATTEMPTS && retryable_bootstrap_error(&error) =>
-                {
-                    attempt += 1;
-                    tokio::time::sleep(BOOTSTRAP_RETRY_DELAY).await;
-                }
-                Err(error) => return Err(error.into()),
-            }
-        };
+        let bootstrap = approval
+            .send_bootstrap_retrying(
+                &endpoint,
+                destination.clone(),
+                &session_secret,
+                &prepared_bootstrap,
+                &mut entropy,
+            )
+            .await?;
         // SW-17: the joiner acknowledged its installed bootstrap: it holds its credentials.
         app.note_sibling_contact(
             bootstrap.account_id,
@@ -384,27 +368,11 @@ enum PairingAuthorizationStageError {
     AccountNotInitialized,
 }
 
-fn retryable_bootstrap_error(error: &PairingApprovalError) -> bool {
-    match error {
-        // D7: a confirmed refusal is answered the same until its block ends.
-        PairingApprovalError::Network(PairingClientError::Connect(error)) => error
-            .peer_lacks_protocol()
-            .is_none_or(|refusal| refusal.retry_after().is_none()),
-        PairingApprovalError::Network(
-            PairingClientError::Stream(_)
-            | PairingClientError::Frame(_)
-            | PairingClientError::Timeout,
-        ) => true,
-        _ => false,
-    }
-}
-
 fn wall_time_ms() -> Result<u64, AccountPairingApprovalError> {
-    use hub_core::time::{ClockError, unix_now_ms};
-    unix_now_ms().map_err(|error| match error {
-        ClockError::BeforeEpoch => AccountPairingApprovalError::ClockUnavailable,
-        ClockError::Overflow => AccountPairingApprovalError::ClockOverflow,
-    })
+    crate::pairing_approval::wall_time_ms_or(
+        AccountPairingApprovalError::ClockUnavailable,
+        AccountPairingApprovalError::ClockOverflow,
+    )
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -624,6 +592,7 @@ mod tests {
 
     #[test]
     fn bootstrap_retries_only_transport_failures() {
+        use crate::pairing_approval::retryable_bootstrap_error;
         assert!(retryable_bootstrap_error(&PairingApprovalError::Network(
             PairingClientError::Timeout
         )));
