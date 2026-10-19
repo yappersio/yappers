@@ -1349,13 +1349,15 @@ async fn run_link_issuer_join(
     }
 
     let use_cases = app.scoped_rooms();
-    let recorded = use_cases.record_signed_join_request(
-        room_id,
-        &request,
-        &join_link,
-        now_ms,
-        ext.pending_since_ms,
-    );
+    let recorded = crate::run_store_work(|| {
+        use_cases.record_signed_join_request(
+            room_id,
+            &request,
+            &join_link,
+            now_ms,
+            ext.pending_since_ms,
+        )
+    });
     let ticket = match recorded {
         Ok(ScopedJoinRequestRecorded::Stored) => {
             reply_join_link(send, RoomScopedJoinLinkResult::RequestStored).await?;
@@ -1591,13 +1593,17 @@ pub(super) async fn establish_and_redeem_join_link(
 
     let (mut send, mut recv) = sync::establish_sync_stream(&link, &session).await?;
 
-    let asked_again = ask.pending_since_ms.is_some();
+    let pending_request = ask
+        .pending_since_ms
+        .map(|since| (ask.link_operation_id, since));
     let outcome = run_link_requester_join(&mut send, &mut recv, ask, proof, request).await?;
     match outcome {
         // #35: a request its owner cancelled while this ask was on its way
         // is not joined through.
         LinkRequesterOutcome::InviteIssued(_)
-            if asked_again && !super::outgoing_join::waiting(&app, room_id) =>
+            if pending_request.is_some_and(|(link, since)| {
+                !super::outgoing_join::waiting_for(&app, room_id, link, since)
+            }) =>
         {
             tracing::info!(
                 room = ?room_id,

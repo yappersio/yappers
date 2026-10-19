@@ -42,7 +42,8 @@ use hub_store::RoomScopedJoinRequest;
 use crate::{HubApp, StateInvalidationScope};
 
 use super::{
-    ScopedRoomError, authoring, governance, sync::WriterQueue, voice_presence::presence_now_ms,
+    ScopedRoomError, authoring, governance, join_request, sync::WriterQueue,
+    voice_presence::presence_now_ms,
 };
 
 /// `request`, as a relay carries it: its requester's signed request
@@ -97,8 +98,12 @@ pub(super) fn session_started(app: &HubApp, room_id: RoomId, peer: AccountId, qu
     let Ok(requests) = app.store().room_scoped_join_requests(room_id) else {
         return;
     };
+    let Some(now) = presence_now_ms() else {
+        return;
+    };
     let entries = requests
         .iter()
+        .filter(|request| join_request::pending_current(&state, request, now))
         .map(|request| relayed(request, false))
         .collect();
     let Ok(frames) = relay_frames(room_id, entries) else {
@@ -124,6 +129,22 @@ pub(super) fn received(
     topic: RoomScopeId,
     entries: Vec<RoomScopedRelayedJoinRequest>,
 ) {
+    crate::run_store_work(|| receive_stored(app, room_id, peer, topic, entries));
+}
+
+fn receive_stored(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    peer: AccountId,
+    topic: RoomScopeId,
+    entries: Vec<RoomScopedRelayedJoinRequest>,
+) {
+    let Ok(owner) = app.scoped_rooms().room_owner(room_id) else {
+        return;
+    };
+    let _guard = owner
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if space_topic(room_id).ok() != Some(topic) {
         return;
     }
@@ -145,7 +166,16 @@ pub(super) fn received(
         let request = &entry.request;
         let requester = request.statement.requester_account_id;
         let requested_at_ms = request.statement.requested_at_ms;
-        if request.statement.room_id != room_id {
+        if request.statement.room_id != room_id
+            || (!entry.denied
+                && (!join_request::request_fresh(requested_at_ms, now_ms)
+                    || !join_request::link_current(
+                        &state,
+                        request.statement.link_operation_id,
+                        now_ms,
+                    )))
+            || requested_at_ms > now_ms.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS)
+        {
             continue;
         }
         let link = Some(request.statement.link_operation_id);
@@ -159,12 +189,23 @@ pub(super) fn received(
                 continue;
             }
         };
-        let covered = denial.is_some_and(|denial| denial.covers(link, requested_at_ms));
+        let covered = denial.is_some_and(|denial| join_request::denied_link(&denial, link));
+        if entry.denied
+            && held
+                .as_ref()
+                .is_some_and(|held| held.link_operation_id != link)
+        {
+            continue;
+        }
         let changes = if entry.denied {
-            held.is_some_and(|held| held.requested_at_ms <= requested_at_ms) || !covered
+            held.as_ref()
+                .is_some_and(|held| held.link_operation_id == link)
+                || !covered
         } else {
             !resolved(&state, requester, now_ms)
-                && held.is_none_or(|held| held.requested_at_ms < requested_at_ms)
+                && held
+                    .as_ref()
+                    .is_none_or(|held| held.requested_at_ms < requested_at_ms)
                 && !covered
         };
         if !changes {
@@ -178,7 +219,15 @@ pub(super) fn received(
             continue;
         }
         let outcome = if entry.denied {
-            store.deny_room_scoped_join_request(room_id, requester, link, requested_at_ms)
+            // The peer denied this link, not just one client-selected timestamp. Extend
+            // the local high-water mark over a newer same-link row atomically in the store.
+            let through = held
+                .as_ref()
+                .filter(|held| held.link_operation_id == link)
+                .map_or(requested_at_ms, |held| {
+                    held.requested_at_ms.max(requested_at_ms)
+                });
+            store.deny_room_scoped_join_request(room_id, requester, link, through)
         } else {
             store.merge_room_scoped_join_request(room_id, request)
         };

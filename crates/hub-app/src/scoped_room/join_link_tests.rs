@@ -447,12 +447,10 @@ async fn invite_only_policy_refuses_at_the_handshake_and_stores_nothing() {
     let _ = requester_runtime.shutdown().await;
 }
 
-/// Requirement 4: after a pending request, the owner denying it empties the
-/// list, and a fresh redemption of the same link is pending again (a denial
-/// is not remembered as a standing refusal -- the requester may simply ask
-/// again).
+/// A retained denial covers the same link even when a new redemption omits
+/// pending_since and signs a fresh request time.
 #[tokio::test(start_paused = true)]
-async fn owner_denies_a_pending_request_and_a_new_redemption_is_pending_again() {
+async fn owner_denies_a_pending_request_and_a_new_redemption_stays_denied() {
     let base = test_now_ms();
     let owner = TestAccount::create("s25b2-owner-4").await;
     let requester = TestAccount::create("s25b2-requester-4").await;
@@ -486,9 +484,9 @@ async fn owner_denies_a_pending_request_and_a_new_redemption_is_pending_again() 
     let second = requester_runtime
         .redeem_join_link(link, None, None)
         .await
-        .expect("the second redemption succeeds");
-    assert_eq!(second, ScopedJoinLinkRedemption::RequestPending(room_id));
-    wait_for(|| has_pending(&owner, room_id)).await;
+        .expect_err("a retained same-link denial refuses a new redemption");
+    assert!(refused(&second, RoomScopedJoinLinkRefusal::POLICY_CLOSED));
+    assert!(!has_pending(&owner, room_id));
 
     let _ = owner_runtime.shutdown().await;
     let _ = requester_runtime.shutdown().await;
@@ -1041,9 +1039,8 @@ async fn a_relayed_request_its_requester_never_signed_is_refused() {
 
 /// TH-36: a request denied once stays denied however often a member relays
 /// it again, at a gatekeeper and at the link's own device alike: the
-/// denial is held for the account and link, and a signed request no later
-/// than it is refused, by the request's signed time alone. A fresh request
-/// the requester signs after the denial is taken.
+/// denial is held for the account and link, regardless of a new signed
+/// time. A different link remains independent of that retained denial.
 #[tokio::test(start_paused = true)]
 async fn a_denied_request_relayed_again_stays_denied() {
     use hub_core::{
@@ -1090,27 +1087,56 @@ async fn a_denied_request_relayed_again_stays_denied() {
     relay(asked.clone(), false);
     assert!(!has_pending(&owner, room_id), "a denied request came back");
 
-    // This device denies a request itself, and the same request relayed
-    // again stays denied too.
-    let again = sign(base + 2_000);
-    relay(again.clone(), false);
+    relay(sign(base + 2_000), false);
+    assert!(
+        !has_pending(&owner, room_id),
+        "new signed time bypassed denial"
+    );
+
+    // A different link may be requested. Replaying the old link's denial
+    // must not erase it; a local denial of this new link also stays binding.
+    let next_link = owner
+        .app
+        .scoped_rooms()
+        .create_join_link(
+            &owner.device,
+            room_id,
+            PLAIN_LINK,
+            loopback_endpoint_hint(owner.endpoint_id()),
+            base + 3_000,
+        )
+        .unwrap();
+    let sign_next = |at| {
+        super::join::sign_link_request(
+            &requester.app,
+            &requester.device,
+            room_id,
+            next_link.link_operation_id(),
+            Some("Ada"),
+            None,
+            at,
+        )
+        .unwrap()
+    };
+    relay(sign_next(base + 4_000), false);
     assert!(has_pending(&owner, room_id));
+    relay(asked, true);
+    assert!(
+        has_pending(&owner, room_id),
+        "another link's denial erased the request"
+    );
     assert!(
         owner
             .app
             .scoped_rooms()
             .deny_join_request(room_id, requester.account_id())
-            .expect("the owner denies")
+            .unwrap()
     );
-    relay(again, false);
+    relay(sign_next(base + 5_000), false);
     assert!(
         !has_pending(&owner, room_id),
         "a request denied here came back"
     );
-
-    // A fresh request, signed after the denial, is taken.
-    relay(sign(base + 3_000), false);
-    assert!(has_pending(&owner, room_id));
 }
 
 #[tokio::test(start_paused = true)]
@@ -1887,4 +1913,107 @@ async fn a_member_redeeming_its_link_again_is_joined() {
     }
 
     let _ = requester_runtime.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn p8_expired_relay_entries_do_not_resurrect_or_block_a_fresh_request() {
+    use hub_core::room_scoped_session::RoomScopedRelayedJoinRequest;
+    let owner = TestAccount::create("p8-relay-owner").await;
+    let old = TestAccount::create("p8-relay-old").await;
+    let fresh = TestAccount::create("p8-relay-fresh").await;
+    let now = super::voice_presence::presence_now_ms().unwrap();
+    let (room, _, link) = owner_creates_space_with_history_and_join_link(
+        &owner,
+        RoomScopedJoinPolicy::APPROVAL,
+        now - hub_store::OUTGOING_JOIN_LIFETIME_MS - 20_000,
+    );
+    let topic = hub_core::room_scope::derive_room_scope_id(&authoring::space_scope(room)).unwrap();
+    let sign = |who: &TestAccount, at| {
+        super::join::sign_link_request(
+            &who.app,
+            &who.device,
+            room,
+            link.link_operation_id(),
+            None,
+            None,
+            at,
+        )
+        .unwrap()
+    };
+    let expired = sign(&old, now - hub_store::OUTGOING_JOIN_LIFETIME_MS - 10_000);
+    let request = sign(&fresh, now);
+    super::join_request_relay::received(
+        &owner.app,
+        room,
+        owner.account_id(),
+        topic,
+        vec![
+            RoomScopedRelayedJoinRequest {
+                request: expired.clone(),
+                denied: false,
+            },
+            RoomScopedRelayedJoinRequest {
+                request: request.clone(),
+                denied: false,
+            },
+        ],
+    );
+    assert!(
+        owner
+            .app
+            .store()
+            .room_scoped_join_request(room, old.account_id())
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        owner
+            .app
+            .store()
+            .room_scoped_join_request(room, fresh.account_id())
+            .unwrap()
+            .is_some()
+    );
+    // Simulate P6 expiry/eviction without depending on its branch's API.
+    owner
+        .app
+        .store()
+        .remove_room_scoped_join_request(room, fresh.account_id())
+        .unwrap();
+    super::join_request_relay::received(
+        &owner.app,
+        room,
+        owner.account_id(),
+        topic,
+        vec![RoomScopedRelayedJoinRequest {
+            request: expired,
+            denied: false,
+        }],
+    );
+    assert!(
+        owner
+            .app
+            .scoped_rooms()
+            .pending_join_requests(room, now)
+            .unwrap()
+            .is_empty()
+    );
+    super::join_request_relay::received(
+        &owner.app,
+        room,
+        owner.account_id(),
+        topic,
+        vec![RoomScopedRelayedJoinRequest {
+            request,
+            denied: false,
+        }],
+    );
+    assert!(
+        owner
+            .app
+            .store()
+            .room_scoped_join_request(room, fresh.account_id())
+            .unwrap()
+            .is_some()
+    );
 }
