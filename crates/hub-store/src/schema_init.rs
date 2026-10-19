@@ -181,6 +181,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_DELIVERY_WATERMARKS)?;
     write.open_table(schema::ROOM_SCOPED_AUTHOR_CHAIN_TIPS)?;
     write.open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)?;
+    write.open_table(schema::ROOM_SCOPED_JOIN_DENIALS)?;
     write.open_table(schema::ROOM_SCOPED_REACTION_CACHE)?;
     write.open_table(schema::ROOM_SCOPED_LAST_SEEN)?;
     write.open_table(schema::ROOM_SCOPED_ROOM_ORIGIN)?;
