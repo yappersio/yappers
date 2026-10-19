@@ -73,17 +73,10 @@ impl<'store> PairingCatchUpRepository<'store> {
         &self,
         account_id: AccountId,
     ) -> Result<Option<PairingCatchUpEvidence>, PairingCatchUpStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::PAIRING_CATCH_UP)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::PAIRING_CATCH_UP)?;
         table
-            .get(account_id.as_bytes().as_slice())
-            .map_err(StoreError::from)?
+            .get(account_id.as_bytes().as_slice())?
             .map(|value| decode_value(value.value()))
             .transpose()
     }
@@ -122,13 +115,10 @@ impl<'store> PairingCatchUpRepository<'store> {
         let encoded = encode_value(evidence)?;
 
         let (usage, previous_len) = {
-            let table = write
-                .open_table(schema::PAIRING_CATCH_UP)
-                .map_err(StoreError::from)?;
+            let table = write.open_table(schema::PAIRING_CATCH_UP)?;
             let usage = audit_table(&table)?;
             let previous_len = table
-                .get(account_id.as_bytes().as_slice())
-                .map_err(StoreError::from)?
+                .get(account_id.as_bytes().as_slice())?
                 .map(|value| value.value().len());
             (usage, previous_len)
         };
@@ -143,11 +133,9 @@ impl<'store> PairingCatchUpRepository<'store> {
         }
         reserve_pairing_catalog_in_write(&write, account_id, prepared.catalog.entries.as_slice())?;
         write
-            .open_table(schema::PAIRING_CATCH_UP)
-            .map_err(StoreError::from)?
-            .insert(account_id.as_bytes().as_slice(), encoded.as_slice())
-            .map_err(StoreError::from)?;
-        write.commit().map_err(StoreError::from)?;
+            .open_table(schema::PAIRING_CATCH_UP)?
+            .insert(account_id.as_bytes().as_slice(), encoded.as_slice())?;
+        write.commit()?;
         Ok(())
     }
 }
@@ -650,14 +638,14 @@ fn audit_table<T>(table: &T) -> Result<TableUsage, PairingCatchUpStoreError>
 where
     T: ReadableTable<&'static [u8], &'static [u8]>,
 {
-    let rows = usize::try_from(table.len().map_err(StoreError::from)?)
-        .map_err(|_| PairingCatchUpStoreError::QuotaExceeded)?;
+    let rows =
+        usize::try_from(table.len()?).map_err(|_| PairingCatchUpStoreError::QuotaExceeded)?;
     if rows > MAX_PAIRING_CATCH_UP_ROWS {
         return Err(PairingCatchUpStoreError::QuotaExceeded);
     }
     let mut usage = TableUsage::default();
-    for entry in table.iter().map_err(StoreError::from)? {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in table.iter()? {
+        let (key, value) = entry?;
         let _: [u8; AccountId::BYTE_LEN] = key
             .value()
             .try_into()
@@ -674,14 +662,12 @@ where
 }
 
 pub(crate) fn audit_pairing_catch_up(database: &redb::Database) -> Result<(), StoreError> {
-    let read = database.begin_read().map_err(StoreError::from)?;
-    let table = read
-        .open_table(schema::PAIRING_CATCH_UP)
-        .map_err(StoreError::from)?;
+    let read = database.begin_read()?;
+    let table = read.open_table(schema::PAIRING_CATCH_UP)?;
     let result = (|| {
         audit_table(&table)?;
-        for entry in table.iter().map_err(StoreError::from)? {
-            let (key, value) = entry.map_err(StoreError::from)?;
+        for entry in table.iter()? {
+            let (key, value) = entry?;
             let account_bytes: [u8; AccountId::BYTE_LEN] =
                 key.value().try_into().map_err(|_| {
                     PairingCatchUpStoreError::Corrupt("pairing catch-up key is invalid")
@@ -788,11 +774,9 @@ pub(crate) fn audit_pairing_catch_up(database: &redb::Database) -> Result<(), St
                 }
             }
         }
-        let bootstraps = read
-            .open_table(schema::PAIRING_BOOTSTRAPS)
-            .map_err(StoreError::from)?;
-        for entry in bootstraps.iter().map_err(StoreError::from)? {
-            let (key, _) = entry.map_err(StoreError::from)?;
+        let bootstraps = read.open_table(schema::PAIRING_BOOTSTRAPS)?;
+        for entry in bootstraps.iter()? {
+            let (key, _) = entry?;
             let account_bytes: [u8; AccountId::BYTE_LEN] =
                 key.value().try_into().map_err(|_| {
                     PairingCatchUpStoreError::Corrupt("pairing bootstrap key is invalid")
@@ -803,10 +787,7 @@ pub(crate) fn audit_pairing_catch_up(database: &redb::Database) -> Result<(), St
             if matches!(
                 bootstrap.stage,
                 PairingBootstrapStage::Ready | PairingBootstrapStage::HistoryUnavailable
-            ) && table
-                .get(account_id.as_bytes().as_slice())
-                .map_err(StoreError::from)?
-                .is_none()
+            ) && table.get(account_id.as_bytes().as_slice())?.is_none()
             {
                 return Err(PairingCatchUpStoreError::EvidenceMissing);
             }
@@ -823,12 +804,10 @@ pub(crate) fn relationship_catalog_in_read(
     read: &redb::ReadTransaction,
 ) -> Result<BTreeMap<(AccountId, DocumentId), RelationshipDocumentIdBody>, PairingCatchUpStoreError>
 {
-    let table = read
-        .open_table(schema::PAIRING_CATCH_UP)
-        .map_err(StoreError::from)?;
+    let table = read.open_table(schema::PAIRING_CATCH_UP)?;
     let mut relationships = BTreeMap::new();
-    for entry in table.iter().map_err(StoreError::from)? {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in table.iter()? {
+        let (key, value) = entry?;
         let account_id =
             AccountId::from_bytes(key.value().try_into().map_err(|_| {
                 PairingCatchUpStoreError::Corrupt("pairing catch-up key is invalid")
@@ -886,10 +865,8 @@ fn checkpoint_in_read(
     read: &redb::ReadTransaction,
     account_id: AccountId,
 ) -> Result<Option<AccountViewCheckpoint>, PairingCatchUpStoreError> {
-    read.open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
-        .map_err(StoreError::from)?
-        .get(account_id.as_bytes().as_slice())
-        .map_err(StoreError::from)?
+    read.open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)?
+        .get(account_id.as_bytes().as_slice())?
         .map(|value| {
             decode_canonical_body::<AccountViewCheckpoint>(value.value())
                 .map_err(|_| PairingCatchUpStoreError::CheckpointMismatch)
@@ -987,6 +964,8 @@ pub enum PairingCatchUpStoreError {
     #[error(transparent)]
     Store(#[from] StoreError),
 }
+
+store_error_from_redb!(PairingCatchUpStoreError);
 
 impl From<crate::PeerGovernanceStoreError> for PairingCatchUpStoreError {
     fn from(error: crate::PeerGovernanceStoreError) -> Self {

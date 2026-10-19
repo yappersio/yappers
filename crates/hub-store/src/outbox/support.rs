@@ -14,8 +14,8 @@ where
 {
     let mut actual_usage = Usage::default();
     let mut sender_max_seq = None::<u64>;
-    for entry in outbox.iter().map_err(StoreError::from)? {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in outbox.iter()? {
+        let (key, value) = entry?;
         let delivery_id = DeliveryId::from_bytes(
             key.value()
                 .try_into()
@@ -39,12 +39,12 @@ where
         let mut revision_bytes = 0_u64;
         for revision_number in 0..=meta.active_revision {
             let revision_key = revision_key(delivery_id, revision_number);
-            let revision = revisions
-                .get(revision_key.as_slice())
-                .map_err(StoreError::from)?
-                .ok_or(OutboxStoreError::Corrupt(
-                    "outbox revision history has a gap",
-                ))?;
+            let revision =
+                revisions
+                    .get(revision_key.as_slice())?
+                    .ok_or(OutboxStoreError::Corrupt(
+                        "outbox revision history has a gap",
+                    ))?;
             revision_bytes = revision_bytes
                 .checked_add(
                     u64::try_from(revision.value().len())
@@ -70,10 +70,7 @@ where
                 }));
             }
         }
-        if let Some(source) = revisions
-            .get(payload_source_key(delivery_id).as_slice())
-            .map_err(StoreError::from)?
-        {
+        if let Some(source) = revisions.get(payload_source_key(delivery_id).as_slice())? {
             decode_payload_source(source.value())?;
             revision_bytes = revision_bytes
                 .checked_add(
@@ -114,10 +111,7 @@ pub(super) fn allocate_delivery_id(
         let mut bytes = [0_u8; DeliveryId::BYTE_LEN];
         entropy.fill(&mut bytes)?;
         let id = DeliveryId::from_bytes(bytes);
-        let live = outbox
-            .get(id.as_bytes().as_slice())
-            .map_err(StoreError::from)?
-            .is_some();
+        let live = outbox.get(id.as_bytes().as_slice())?.is_some();
         if !live {
             return Ok(id);
         }
@@ -167,7 +161,7 @@ pub(super) fn prune_terminal_history(
     attempts: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
     revisions: &redb::Table<'_, &'static [u8], &'static [u8]>,
 ) -> Result<(), OutboxStoreError> {
-    let terminal_count = terminal_index.len().map_err(StoreError::from)?;
+    let terminal_count = terminal_index.len()?;
     if terminal_count < MAX_TERMINAL_DELIVERIES as u64 {
         return Ok(());
     }
@@ -176,16 +170,14 @@ pub(super) fn prune_terminal_history(
             "terminal delivery history exceeds quota",
         ));
     }
-    let (terminal_at_ms, delivery_id) =
-        {
-            let (key, value) = terminal_index.first().map_err(StoreError::from)?.ok_or(
-                OutboxStoreError::Corrupt("terminal history count has no oldest row"),
-            )?;
-            decode_terminal_index_row(key.value(), value.value())?
-        };
+    let (terminal_at_ms, delivery_id) = {
+        let (key, value) = terminal_index.first()?.ok_or(OutboxStoreError::Corrupt(
+            "terminal history count has no oldest row",
+        ))?;
+        decode_terminal_index_row(key.value(), value.value())?
+    };
     let meta = outbox
-        .get(delivery_id.as_bytes().as_slice())
-        .map_err(StoreError::from)?
+        .get(delivery_id.as_bytes().as_slice())?
         .ok_or(OutboxStoreError::Corrupt(
             "terminal index row has no delivery",
         ))
@@ -197,11 +189,7 @@ pub(super) fn prune_terminal_history(
     }
     for revision in 0..=meta.active_revision {
         let key = revision_key(delivery_id, revision);
-        if revisions
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
-            .is_some()
-        {
+        if revisions.get(key.as_slice())?.is_some() {
             return Err(OutboxStoreError::Corrupt(
                 "terminal delivery retains payload revision",
             ));
@@ -213,11 +201,8 @@ pub(super) fn prune_terminal_history(
     let mut receipt_end = [0xff_u8; 52];
     receipt_end[..16].copy_from_slice(delivery_id.as_bytes());
     let mut receipt_keys = Vec::new();
-    for entry in receipts
-        .range(receipt_start.as_slice()..=receipt_end.as_slice())
-        .map_err(StoreError::from)?
-    {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in receipts.range(receipt_start.as_slice()..=receipt_end.as_slice())? {
+        let (key, value) = entry?;
         note_history_row_read();
         let key_bytes: [u8; 52] = key
             .value()
@@ -242,7 +227,7 @@ pub(super) fn prune_terminal_history(
         ));
     }
     for key in receipt_keys {
-        receipts.remove(key.as_slice()).map_err(StoreError::from)?;
+        receipts.remove(key.as_slice())?;
     }
     let first_attempt = meta
         .attempt_count
@@ -251,21 +236,18 @@ pub(super) fn prune_terminal_history(
     for attempt_number in first_attempt..=meta.attempt_count {
         let key = attempt_key(delivery_id, attempt_number);
         attempts
-            .remove(key.as_slice())
-            .map_err(StoreError::from)?
+            .remove(key.as_slice())?
             .ok_or(OutboxStoreError::Corrupt(
                 "terminal attempt history has a gap",
             ))?;
     }
     terminal_index
-        .remove(terminal_index_key(terminal_at_ms, delivery_id).as_slice())
-        .map_err(StoreError::from)?
+        .remove(terminal_index_key(terminal_at_ms, delivery_id).as_slice())?
         .ok_or(OutboxStoreError::Corrupt(
             "terminal index row disappeared during pruning",
         ))?;
     outbox
-        .remove(delivery_id.as_bytes().as_slice())
-        .map_err(StoreError::from)?
+        .remove(delivery_id.as_bytes().as_slice())?
         .ok_or(OutboxStoreError::Corrupt(
             "terminal delivery disappeared during pruning",
         ))?;
@@ -282,8 +264,7 @@ pub(super) fn remove_revisions(
     for revision in 0..=active_revision {
         let key = revision_key(delivery_id, revision);
         let removed = revisions
-            .remove(key.as_slice())
-            .map_err(StoreError::from)?
+            .remove(key.as_slice())?
             .ok_or(OutboxStoreError::Corrupt(
                 "outbox revision history has a gap",
             ))?;
@@ -295,10 +276,7 @@ pub(super) fn remove_revisions(
             .ok_or(OutboxStoreError::Corrupt("revision size overflow"))?;
     }
     let source_key = payload_source_key(delivery_id);
-    if let Some(source) = revisions
-        .remove(source_key.as_slice())
-        .map_err(StoreError::from)?
-    {
+    if let Some(source) = revisions.remove(source_key.as_slice())? {
         decode_payload_source(source.value())?;
         removed_bytes = removed_bytes
             .checked_add(

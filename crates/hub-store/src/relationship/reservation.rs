@@ -84,17 +84,12 @@ pub(crate) fn account_snapshot_in_read(
     read: &redb::ReadTransaction,
     local_account: AccountId,
 ) -> Result<Vec<RelationshipReservationReadSnapshot>, RelationshipStoreError> {
-    let table = read
-        .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
-        .map_err(StoreError::from)?;
+    let table = read.open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?;
     let start = keys::reservation_key(local_account, DocumentId::from_bytes([0; 32]));
     let end = keys::reservation_key(local_account, DocumentId::from_bytes([0xff; 32]));
     let mut snapshots = Vec::new();
-    for entry in table
-        .range(start.as_slice()..=end.as_slice())
-        .map_err(StoreError::from)?
-    {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in table.range(start.as_slice()..=end.as_slice())? {
+        let (key, value) = entry?;
         let (key_account, key_document) = keys::decode_reservation_key(key.value())?;
         let reservation = decode(value.value())?;
         if key_account != local_account
@@ -127,9 +122,7 @@ pub(crate) fn account_snapshot_in_write(
     write: &redb::WriteTransaction,
     local_account: AccountId,
 ) -> Result<Vec<RelationshipReservationReadSnapshot>, RelationshipStoreError> {
-    let table = write
-        .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
-        .map_err(StoreError::from)?;
+    let table = write.open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?;
     account_snapshot_from_table(&table, local_account)
 }
 
@@ -174,9 +167,7 @@ pub(crate) fn reserve_pairing_catalog_in_write(
         return Ok(());
     }
 
-    let documents = write
-        .open_table(schema::DOCUMENTS)
-        .map_err(StoreError::from)?;
+    let documents = write.open_table(schema::DOCUMENTS)?;
     if account_document_count(local_account, &documents)? > MAX_ACCOUNT_DOCUMENTS_WITH_RELATIONSHIPS
     {
         return Err(RelationshipStoreError::AccountDocumentReserveUnavailable);
@@ -195,16 +186,12 @@ pub(crate) fn reserve_pairing_catalog_in_write(
         })
         .collect::<Result<Vec<_>, RelationshipStoreError>>()?;
     {
-        let mut reservations = write
-            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
-            .map_err(StoreError::from)?;
+        let mut reservations = write.open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?;
         for (document_id, value) in encoded {
-            reservations
-                .insert(
-                    keys::reservation_key(local_account, document_id).as_slice(),
-                    value.as_slice(),
-                )
-                .map_err(StoreError::from)?;
+            reservations.insert(
+                keys::reservation_key(local_account, document_id).as_slice(),
+                value.as_slice(),
+            )?;
         }
     }
     super::quarantine::ensure_empty_frontier(write, local_account)?;
@@ -244,9 +231,7 @@ pub(crate) fn reserve_sibling_catalog_in_write(
     if additions.is_empty() {
         return Ok(());
     }
-    let documents = write
-        .open_table(schema::DOCUMENTS)
-        .map_err(StoreError::from)?;
+    let documents = write.open_table(schema::DOCUMENTS)?;
     if account_document_count(local_account, &documents)? > MAX_ACCOUNT_DOCUMENTS_WITH_RELATIONSHIPS
     {
         return Err(RelationshipStoreError::AccountDocumentReserveUnavailable);
@@ -261,9 +246,7 @@ pub(crate) fn reserve_sibling_catalog_in_write(
         return Err(RelationshipStoreError::SnapshotSizeQuota);
     }
     {
-        let mut reservations = write
-            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
-            .map_err(StoreError::from)?;
+        let mut reservations = write.open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?;
         for (document_id, descriptor) in additions {
             let (mut account, mut directory) = (account_usage.clone(), directory_usage.clone());
             if apply_usage_delta(write, &mut account, &mut directory, 0, 0, true).is_err() {
@@ -271,12 +254,10 @@ pub(crate) fn reserve_sibling_catalog_in_write(
             }
             let reservation =
                 RelationshipPeerReservation::reserved(local_account, document_id, descriptor);
-            reservations
-                .insert(
-                    keys::reservation_key(local_account, document_id).as_slice(),
-                    encode(&reservation)?.as_slice(),
-                )
-                .map_err(StoreError::from)?;
+            reservations.insert(
+                keys::reservation_key(local_account, document_id).as_slice(),
+                encode(&reservation)?.as_slice(),
+            )?;
             (account_usage, directory_usage) = (account, directory);
         }
     }
@@ -419,11 +400,8 @@ where
     let start = keys::reservation_key(local_account, DocumentId::from_bytes([0; 32]));
     let end = keys::reservation_key(local_account, DocumentId::from_bytes([0xff; 32]));
     let mut snapshots = Vec::new();
-    for entry in table
-        .range(start.as_slice()..=end.as_slice())
-        .map_err(StoreError::from)?
-    {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in table.range(start.as_slice()..=end.as_slice())? {
+        let (key, value) = entry?;
         let (key_account, key_document) = keys::decode_reservation_key(key.value())?;
         let reservation = decode(value.value())?;
         if key_account != local_account

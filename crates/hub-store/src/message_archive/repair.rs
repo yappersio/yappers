@@ -264,11 +264,9 @@ pub(crate) fn repair(store: &Store) -> Result<(), StoreError> {
 }
 
 fn load_state(store: &Store) -> Result<Option<RepairState>, MessageArchiveStoreError> {
-    let read = redb::ReadableDatabase::begin_read(&*store.database()).map_err(StoreError::from)?;
-    let table = read
-        .open_table(schema::MESSAGE_ARCHIVE_USAGE)
-        .map_err(StoreError::from)?;
-    let value = table.get(REPAIR_KEY).map_err(StoreError::from)?;
+    let read = redb::ReadableDatabase::begin_read(&*store.database())?;
+    let table = read.open_table(schema::MESSAGE_ARCHIVE_USAGE)?;
+    let value = table.get(REPAIR_KEY)?;
     Ok(value.and_then(|value| RepairState::decode(value.value())))
 }
 
@@ -320,11 +318,9 @@ fn run_batch(
         None => state.phase = state.phase.next(),
     }
     write
-        .open_table(schema::MESSAGE_ARCHIVE_USAGE)
-        .map_err(StoreError::from)?
-        .insert(REPAIR_KEY, state.encode().as_slice())
-        .map_err(StoreError::from)?;
-    write.commit().map_err(StoreError::from)?;
+        .open_table(schema::MESSAGE_ARCHIVE_USAGE)?
+        .insert(REPAIR_KEY, state.encode().as_slice())?;
+    write.commit()?;
     Ok(state)
 }
 
@@ -337,11 +333,8 @@ fn byte_rows(
 ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, MessageArchiveStoreError> {
     let lower = cursor.map_or(Bound::Included(start), Bound::Excluded);
     let mut rows = Vec::new();
-    for row in table
-        .range::<&[u8]>((lower, Bound::Unbounded))
-        .map_err(StoreError::from)?
-    {
-        let (key, value) = row.map_err(StoreError::from)?;
+    for row in table.range::<&[u8]>((lower, Bound::Unbounded))? {
+        let (key, value) = row?;
         rows.push((key.value().to_vec(), value.value().to_vec()));
         if rows.len() == batch_rows() {
             break;
@@ -356,11 +349,8 @@ fn u64_rows(
 ) -> Result<Vec<(Vec<u8>, u64)>, MessageArchiveStoreError> {
     let lower = cursor.map_or(Bound::Unbounded, Bound::Excluded);
     let mut rows = Vec::new();
-    for row in table
-        .range::<&[u8]>((lower, Bound::Unbounded))
-        .map_err(StoreError::from)?
-    {
-        let (key, value) = row.map_err(StoreError::from)?;
+    for row in table.range::<&[u8]>((lower, Bound::Unbounded))? {
+        let (key, value) = row?;
         rows.push((key.value().to_vec(), value.value()));
         if rows.len() == batch_rows() {
             break;
@@ -382,12 +372,8 @@ fn record_at(
     account_id: AccountId,
     archive_seq: u64,
 ) -> Result<Option<ArchivedMessage>, MessageArchiveStoreError> {
-    let records = write
-        .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
-        .map_err(StoreError::from)?;
-    let value = records
-        .get(record_key(account_id, archive_seq).as_slice())
-        .map_err(StoreError::from)?;
+    let records = write.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?;
+    let value = records.get(record_key(account_id, archive_seq).as_slice())?;
     Ok(value.and_then(|value| decode_record(account_id, archive_seq, value.value()).ok()))
 }
 
@@ -398,12 +384,8 @@ fn record_by_delivery(
     delivery_id: DeliveryId,
 ) -> Result<Option<ArchivedMessage>, MessageArchiveStoreError> {
     let sequence = {
-        let deliveries = write
-            .open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)
-            .map_err(StoreError::from)?;
-        let value = deliveries
-            .get(delivery_index_key(account_id, delivery_id).as_slice())
-            .map_err(StoreError::from)?;
+        let deliveries = write.open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)?;
+        let value = deliveries.get(delivery_index_key(account_id, delivery_id).as_slice())?;
         value.and_then(|value| decode_sequence(value.value()).ok())
     };
     match sequence {
@@ -421,9 +403,7 @@ fn quarantine(
     state: &mut RepairState,
 ) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
     let rows = byte_rows(
-        &write
-            .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
-            .map_err(StoreError::from)?,
+        &write.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?,
         cursor.as_deref(),
         &[],
     )?;
@@ -437,10 +417,8 @@ fn quarantine(
         if !keep {
             checked_quarantine_insert(write, key, value)?;
             write
-                .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
-                .map_err(StoreError::from)?
-                .remove(key.as_slice())
-                .map_err(StoreError::from)?;
+                .open_table(schema::MESSAGE_ARCHIVE_RECORDS)?
+                .remove(key.as_slice())?;
             state.quarantined += 1;
         }
     }
@@ -461,13 +439,11 @@ fn claim_delivery(
         }
     }
     write
-        .open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)
-        .map_err(StoreError::from)?
+        .open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)?
         .insert(
             delivery_index_key(message.account_id, message.delivery_id).as_slice(),
             message.archive_seq.to_be_bytes().as_slice(),
-        )
-        .map_err(StoreError::from)?;
+        )?;
     Ok(true)
 }
 
@@ -478,18 +454,10 @@ fn prune_bytes(
     cursor: Option<Vec<u8>>,
     keep: impl Fn(&[u8], &[u8]) -> Result<bool, MessageArchiveStoreError>,
 ) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
-    let rows = byte_rows(
-        &write.open_table(table).map_err(StoreError::from)?,
-        cursor.as_deref(),
-        &[],
-    )?;
+    let rows = byte_rows(&write.open_table(table)?, cursor.as_deref(), &[])?;
     for (key, value) in &rows {
         if !keep(key, value)? {
-            write
-                .open_table(table)
-                .map_err(StoreError::from)?
-                .remove(key.as_slice())
-                .map_err(StoreError::from)?;
+            write.open_table(table)?.remove(key.as_slice())?;
         }
     }
     Ok(resume_after(&rows))
@@ -501,17 +469,10 @@ fn prune_u64(
     cursor: Option<Vec<u8>>,
     keep: impl Fn(&[u8], u64) -> Result<bool, MessageArchiveStoreError>,
 ) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
-    let rows = u64_rows(
-        &write.open_table(table).map_err(StoreError::from)?,
-        cursor.as_deref(),
-    )?;
+    let rows = u64_rows(&write.open_table(table)?, cursor.as_deref())?;
     for (key, value) in &rows {
         if !keep(key, *value)? {
-            write
-                .open_table(table)
-                .map_err(StoreError::from)?
-                .remove(key.as_slice())
-                .map_err(StoreError::from)?;
+            write.open_table(table)?.remove(key.as_slice())?;
         }
     }
     Ok(resume_after(&rows))
@@ -640,28 +601,20 @@ fn prune_attachments(
     state: &mut RepairState,
 ) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
     let rows = byte_rows(
-        &write
-            .open_table(schema::MESSAGE_ARCHIVE_ATTACHMENTS)
-            .map_err(StoreError::from)?,
+        &write.open_table(schema::MESSAGE_ARCHIVE_ATTACHMENTS)?,
         cursor.as_deref(),
         &[],
     )?;
     for (key, value) in &rows {
         let present = |key: &[u8]| -> Result<bool, MessageArchiveStoreError> {
             Ok(write
-                .open_table(schema::MESSAGE_ARCHIVE_ATTACHMENTS)
-                .map_err(StoreError::from)?
-                .get(key)
-                .map_err(StoreError::from)?
+                .open_table(schema::MESSAGE_ARCHIVE_ATTACHMENTS)?
+                .get(key)?
                 .is_some())
         };
         let keep = if is_backfill_key(key) {
-            let valid = load_backfill(
-                &write
-                    .open_table(schema::MESSAGE_ARCHIVE_ATTACHMENTS)
-                    .map_err(StoreError::from)?,
-            )
-            .is_ok();
+            let valid =
+                load_backfill(&write.open_table(schema::MESSAGE_ARCHIVE_ATTACHMENTS)?).is_ok();
             state.reindex_files |= !valid;
             valid
         } else if let Ok(Some(mirrored)) = reverse_row_audience_key(key) {
@@ -692,14 +645,10 @@ fn prune_attachments(
             }
         };
         if !keep {
-            let mut table = write
-                .open_table(schema::MESSAGE_ARCHIVE_ATTACHMENTS)
-                .map_err(StoreError::from)?;
-            table.remove(key.as_slice()).map_err(StoreError::from)?;
+            let mut table = write.open_table(schema::MESSAGE_ARCHIVE_ATTACHMENTS)?;
+            table.remove(key.as_slice())?;
             if let Some(mirrored) = audience_row_reverse_key(key) {
-                table
-                    .remove(mirrored.as_slice())
-                    .map_err(StoreError::from)?;
+                table.remove(mirrored.as_slice())?;
             }
         }
     }
@@ -712,9 +661,7 @@ fn fill(
     cursor: Option<Vec<u8>>,
 ) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
     let rows = byte_rows(
-        &write
-            .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
-            .map_err(StoreError::from)?,
+        &write.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?,
         cursor.as_deref(),
         &[],
     )?;
@@ -726,8 +673,7 @@ fn fill(
         };
         let delivery = message.delivery_id.as_bytes().as_slice();
         write
-            .open_table(schema::MESSAGE_ARCHIVE_CONVERSATIONS)
-            .map_err(StoreError::from)?
+            .open_table(schema::MESSAGE_ARCHIVE_CONVERSATIONS)?
             .insert(
                 conversation_index_key(
                     message.account_id,
@@ -736,30 +682,23 @@ fn fill(
                 )
                 .as_slice(),
                 delivery,
-            )
-            .map_err(StoreError::from)?;
+            )?;
         write
-            .open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)
-            .map_err(StoreError::from)?
+            .open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)?
             .insert(
                 delivery_index_key(message.account_id, message.delivery_id).as_slice(),
                 message.archive_seq.to_be_bytes().as_slice(),
+            )?;
+        write.open_table(schema::MESSAGE_ARCHIVE_TIMELINE)?.insert(
+            timeline_key(
+                message.account_id,
+                message.peer_account_id,
+                message.created_at_ms,
+                message.archive_seq,
             )
-            .map_err(StoreError::from)?;
-        write
-            .open_table(schema::MESSAGE_ARCHIVE_TIMELINE)
-            .map_err(StoreError::from)?
-            .insert(
-                timeline_key(
-                    message.account_id,
-                    message.peer_account_id,
-                    message.created_at_ms,
-                    message.archive_seq,
-                )
-                .as_slice(),
-                delivery,
-            )
-            .map_err(StoreError::from)?;
+            .as_slice(),
+            delivery,
+        )?;
     }
     Ok(resume_after(&rows))
 }
@@ -772,14 +711,10 @@ fn conversation_exists(
     let Ok((account_id, peer_account_id)) = decode_conversation_key(key) else {
         return Ok(false);
     };
-    let index = write
-        .open_table(schema::MESSAGE_ARCHIVE_CONVERSATIONS)
-        .map_err(StoreError::from)?;
+    let index = write.open_table(schema::MESSAGE_ARCHIVE_CONVERSATIONS)?;
     let start = conversation_index_key(account_id, peer_account_id, 0);
     let end = conversation_index_key(account_id, peer_account_id, u64::MAX);
-    let mut range = index
-        .range(start.as_slice()..=end.as_slice())
-        .map_err(StoreError::from)?;
+    let mut range = index.range(start.as_slice()..=end.as_slice())?;
     Ok(range.next().is_some())
 }
 
@@ -820,16 +755,12 @@ fn count(
         // The first index row past the conversations already counted; the cursor is the
         // highest index key of the last one.
         let next = {
-            let index = write
-                .open_table(schema::MESSAGE_ARCHIVE_CONVERSATIONS)
-                .map_err(StoreError::from)?;
+            let index = write.open_table(schema::MESSAGE_ARCHIVE_CONVERSATIONS)?;
             let lower = after.as_deref().map_or(Bound::Unbounded, Bound::Excluded);
             index
-                .range::<&[u8]>((lower, Bound::Unbounded))
-                .map_err(StoreError::from)?
+                .range::<&[u8]>((lower, Bound::Unbounded))?
                 .next()
-                .transpose()
-                .map_err(StoreError::from)?
+                .transpose()?
                 .map(|(key, _)| key.value().to_vec())
         };
         let Some(key) = next else {
@@ -862,24 +793,14 @@ fn count_conversation(
     let mut floor = None;
     let mut rows = 0;
     {
-        let index = write
-            .open_table(schema::MESSAGE_ARCHIVE_CONVERSATIONS)
-            .map_err(StoreError::from)?;
-        let records = write
-            .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
-            .map_err(StoreError::from)?;
+        let index = write.open_table(schema::MESSAGE_ARCHIVE_CONVERSATIONS)?;
+        let records = write.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?;
         let start = conversation_index_key(account_id, peer_account_id, 0);
         let end = conversation_index_key(account_id, peer_account_id, u64::MAX);
-        for row in index
-            .range(start.as_slice()..=end.as_slice())
-            .map_err(StoreError::from)?
-        {
-            let (key, _) = row.map_err(StoreError::from)?;
+        for row in index.range(start.as_slice()..=end.as_slice())? {
+            let (key, _) = row?;
             let (_, _, archive_seq) = decode_conversation_index_key(key.value())?;
-            let Some(value) = records
-                .get(record_key(account_id, archive_seq).as_slice())
-                .map_err(StoreError::from)?
-            else {
+            let Some(value) = records.get(record_key(account_id, archive_seq).as_slice())? else {
                 continue;
             };
             let message = decode_record(account_id, archive_seq, value.value())?;
@@ -890,32 +811,20 @@ fn count_conversation(
             rows += 1;
         }
     }
-    let mut table = write
-        .open_table(schema::MESSAGE_ARCHIVE_CONVERSATION_USAGE)
-        .map_err(StoreError::from)?;
+    let mut table = write.open_table(schema::MESSAGE_ARCHIVE_CONVERSATION_USAGE)?;
     if usage.records == 0 {
-        table
-            .remove(conversation.as_slice())
-            .map_err(StoreError::from)?;
+        table.remove(conversation.as_slice())?;
     } else {
-        table
-            .insert(
-                conversation.as_slice(),
-                encode_conversation_usage(usage).as_slice(),
-            )
-            .map_err(StoreError::from)?;
+        table.insert(
+            conversation.as_slice(),
+            encode_conversation_usage(usage).as_slice(),
+        )?;
     }
     drop(table);
-    let mut floors = write
-        .open_table(schema::MESSAGE_ARCHIVE_OWN_FLOORS)
-        .map_err(StoreError::from)?;
+    let mut floors = write.open_table(schema::MESSAGE_ARCHIVE_OWN_FLOORS)?;
     match floor {
-        Some(floor) => floors
-            .insert(conversation.as_slice(), floor)
-            .map_err(StoreError::from)?,
-        None => floors
-            .remove(conversation.as_slice())
-            .map_err(StoreError::from)?,
+        Some(floor) => floors.insert(conversation.as_slice(), floor)?,
+        None => floors.remove(conversation.as_slice())?,
     };
     Ok(rows.max(1))
 }
@@ -927,21 +836,17 @@ fn global(
     state: &RepairState,
 ) -> Result<(), MessageArchiveStoreError> {
     let previous = {
-        let table = write
-            .open_table(schema::MESSAGE_ARCHIVE_USAGE)
-            .map_err(StoreError::from)?;
-        let value = table.get(GLOBAL_USAGE_KEY).map_err(StoreError::from)?;
+        let table = write.open_table(schema::MESSAGE_ARCHIVE_USAGE)?;
+        let value = table.get(GLOBAL_USAGE_KEY)?;
         value.and_then(|value| decode_global_usage(value.value()).ok())
     };
     let mut global = previous.unwrap_or_else(GlobalUsage::zero);
     global.records = 0;
     global.bytes = 0;
     {
-        let usage = write
-            .open_table(schema::MESSAGE_ARCHIVE_CONVERSATION_USAGE)
-            .map_err(StoreError::from)?;
-        for row in usage.iter().map_err(StoreError::from)? {
-            let (_, value) = row.map_err(StoreError::from)?;
+        let usage = write.open_table(schema::MESSAGE_ARCHIVE_CONVERSATION_USAGE)?;
+        for row in usage.iter()? {
+            let (_, value) = row?;
             let counted = super::codec::decode_conversation_usage(value.value())?;
             global.records = global
                 .records
@@ -955,24 +860,17 @@ fn global(
     }
     let mut newest = 0;
     {
-        let records = write
-            .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
-            .map_err(StoreError::from)?;
+        let records = write.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?;
         let mut after: Option<Vec<u8>> = None;
         // The newest record of each account: keys sort by account, then sequence.
         loop {
             let first = match &after {
                 Some(after) => records
-                    .range::<&[u8]>((Bound::Excluded(after.as_slice()), Bound::Unbounded))
-                    .map_err(StoreError::from)?
+                    .range::<&[u8]>((Bound::Excluded(after.as_slice()), Bound::Unbounded))?
                     .next()
-                    .transpose()
-                    .map_err(StoreError::from)?
+                    .transpose()?
                     .map(|(key, _)| key.value().to_vec()),
-                None => records
-                    .first()
-                    .map_err(StoreError::from)?
-                    .map(|(key, _)| key.value().to_vec()),
+                None => records.first()?.map(|(key, _)| key.value().to_vec()),
             };
             let Some(first) = first else {
                 break;
@@ -982,11 +880,9 @@ fn global(
             };
             let last = record_key(account_id, u64::MAX);
             if let Some((key, value)) = records
-                .range::<&[u8]>(first.as_slice()..=last.as_slice())
-                .map_err(StoreError::from)?
+                .range::<&[u8]>(first.as_slice()..=last.as_slice())?
                 .next_back()
-                .transpose()
-                .map_err(StoreError::from)?
+                .transpose()?
             {
                 let (_, archive_seq) = decode_record_key(key.value())?;
                 let message = decode_record(account_id, archive_seq, value.value())?;
@@ -1022,21 +918,11 @@ fn log_rows(
     write: &redb::WriteTransaction,
     cursor: Option<Vec<u8>>,
 ) -> Result<LogStep, MessageArchiveStoreError> {
-    let meta = load_log_meta(
-        &write
-            .open_table(schema::MESSAGE_ARCHIVE_LOG_META)
-            .map_err(StoreError::from)?,
-    );
+    let meta = load_log_meta(&write.open_table(schema::MESSAGE_ARCHIVE_LOG_META)?);
     let Ok(mut meta) = meta else {
-        write
-            .delete_table(schema::MESSAGE_ARCHIVE_LOG)
-            .map_err(StoreError::from)?;
-        write
-            .delete_table(schema::MESSAGE_ARCHIVE_LOG_META)
-            .map_err(StoreError::from)?;
-        write
-            .open_table(schema::MESSAGE_ARCHIVE_LOG)
-            .map_err(StoreError::from)?;
+        write.delete_table(schema::MESSAGE_ARCHIVE_LOG)?;
+        write.delete_table(schema::MESSAGE_ARCHIVE_LOG_META)?;
+        write.open_table(schema::MESSAGE_ARCHIVE_LOG)?;
         initialize_log_in_write(write, &mut OsEntropy)?;
         // The new log renumbers every subject, so no carrier intent names a row of it.
         super::carrier::drop_all_in_write(write)?;
@@ -1045,9 +931,7 @@ fn log_rows(
     let first = log_row_key(1);
     let end = log_row_key(u64::MAX);
     let rows = {
-        let log = write
-            .open_table(schema::MESSAGE_ARCHIVE_LOG)
-            .map_err(StoreError::from)?;
+        let log = write.open_table(schema::MESSAGE_ARCHIVE_LOG)?;
         let mut rows = byte_rows(&log, cursor.as_deref(), &first)?;
         rows.retain(|(key, _)| key.as_slice() <= end.as_slice());
         rows
@@ -1065,10 +949,8 @@ fn log_rows(
         let archived = subject_held(write, subject)?;
         let subject_key = log_subject_key(value);
         let indexed = {
-            let log = write
-                .open_table(schema::MESSAGE_ARCHIVE_LOG)
-                .map_err(StoreError::from)?;
-            let value = log.get(subject_key.as_slice()).map_err(StoreError::from)?;
+            let log = write.open_table(schema::MESSAGE_ARCHIVE_LOG)?;
+            let value = log.get(subject_key.as_slice())?;
             value.and_then(|value| decode_sequence(value.value()).ok())
         };
         if !archived {
@@ -1091,10 +973,8 @@ fn log_rows(
                     }
                 }
                 write
-                    .open_table(schema::MESSAGE_ARCHIVE_LOG)
-                    .map_err(StoreError::from)?
-                    .insert(subject_key.as_slice(), history_seq.to_be_bytes().as_slice())
-                    .map_err(StoreError::from)?;
+                    .open_table(schema::MESSAGE_ARCHIVE_LOG)?
+                    .insert(subject_key.as_slice(), history_seq.to_be_bytes().as_slice())?;
             }
         }
     }
@@ -1125,20 +1005,12 @@ fn subject_held(
                 reactor,
                 index,
             );
-            let table = write
-                .open_table(schema::MESSAGE_ARCHIVE_REACTIONS)
-                .map_err(StoreError::from)?;
-            if let Some(value) = table.get(key.as_slice()).map_err(StoreError::from)? {
+            let table = write.open_table(schema::MESSAGE_ARCHIVE_REACTIONS)?;
+            if let Some(value) = table.get(key.as_slice())? {
                 if let Ok(subject) = super::reactions::structural_subject(&key, value.value()) {
-                    let records = write
-                        .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
-                        .map_err(StoreError::from)?;
-                    let deliveries = write
-                        .open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)
-                        .map_err(StoreError::from)?;
-                    let tombstones = write
-                        .open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)
-                        .map_err(StoreError::from)?;
+                    let records = write.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?;
+                    let deliveries = write.open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)?;
+                    let tombstones = write.open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)?;
                     super::reactions::subject_matches_target(
                         subject,
                         &records,
@@ -1188,10 +1060,8 @@ fn subject_held(
                 schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS
             };
             write
-                .open_table(table)
-                .map_err(StoreError::from)?
-                .get(conversation_key(account_id, peer_account_id).as_slice())
-                .map_err(StoreError::from)?
+                .open_table(table)?
+                .get(conversation_key(account_id, peer_account_id).as_slice())?
                 .is_some_and(|value| value.value() > 0)
         }
     })
@@ -1204,12 +1074,8 @@ fn edit_kept(
     target: DeliveryId,
 ) -> Result<Option<ArchivedEdit>, MessageArchiveStoreError> {
     let edit = {
-        let edits = write
-            .open_table(schema::MESSAGE_ARCHIVE_EDITS)
-            .map_err(StoreError::from)?;
-        let value = edits
-            .get(delivery_index_key(account_id, target).as_slice())
-            .map_err(StoreError::from)?;
+        let edits = write.open_table(schema::MESSAGE_ARCHIVE_EDITS)?;
+        let value = edits.get(delivery_index_key(account_id, target).as_slice())?;
         value.and_then(|value| decode_edit(account_id, target, value.value()).ok())
     };
     let Some(edit) = edit else {
@@ -1228,12 +1094,8 @@ fn tombstone_kept(
     target: DeliveryId,
 ) -> Result<Option<Tombstone>, MessageArchiveStoreError> {
     let tombstone = {
-        let tombstones = write
-            .open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)
-            .map_err(StoreError::from)?;
-        let value = tombstones
-            .get(delivery_index_key(account_id, target).as_slice())
-            .map_err(StoreError::from)?;
+        let tombstones = write.open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)?;
+        let value = tombstones.get(delivery_index_key(account_id, target).as_slice())?;
         value.and_then(|value| decode_tombstone(value.value()).ok())
     };
     if record_by_delivery(write, account_id, target)?.is_some() {
@@ -1250,9 +1112,7 @@ fn sibling_subjects(
 ) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
     if kind == 0 {
         let rows = byte_rows(
-            &write
-                .open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)
-                .map_err(StoreError::from)?,
+            &write.open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)?,
             cursor.as_deref(),
             &[],
         )?;
@@ -1275,10 +1135,7 @@ fn sibling_subjects(
     } else {
         schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS
     };
-    let rows = u64_rows(
-        &write.open_table(table).map_err(StoreError::from)?,
-        cursor.as_deref(),
-    )?;
+    let rows = u64_rows(&write.open_table(table)?, cursor.as_deref())?;
     for (key, value) in &rows {
         let (account_id, peer_account_id) = decode_conversation_key(key)?;
         if *value == 0 || account_id == peer_account_id {
@@ -1310,10 +1167,8 @@ fn ensure_log_subject(
     subject: LogSubject,
 ) -> Result<(), MessageArchiveStoreError> {
     let present = write
-        .open_table(schema::MESSAGE_ARCHIVE_LOG)
-        .map_err(StoreError::from)?
-        .get(log_subject_key(&subject.encode()).as_slice())
-        .map_err(StoreError::from)?
+        .open_table(schema::MESSAGE_ARCHIVE_LOG)?
+        .get(log_subject_key(&subject.encode()).as_slice())?
         .is_some();
     if !present {
         append_log_in_write(write, subject)?;
@@ -1390,16 +1245,11 @@ fn prune_pending(
     state: &mut RepairState,
 ) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
     use std::ops::Bound;
-    let table = write
-        .open_table(schema::MESSAGE_ARCHIVE_PENDING)
-        .map_err(StoreError::from)?;
+    let table = write.open_table(schema::MESSAGE_ARCHIVE_PENDING)?;
     let lower = cursor.as_deref().map_or(Bound::Unbounded, Bound::Excluded);
     let mut rows = Vec::new();
-    for item in table
-        .range::<&[u8]>((lower, Bound::Unbounded))
-        .map_err(StoreError::from)?
-    {
-        let (key, value) = item.map_err(StoreError::from)?;
+    for item in table.range::<&[u8]>((lower, Bound::Unbounded))? {
+        let (key, value) = item?;
         if key.value().len() > REACTION_RECOVERY_KEY_BYTES
             || value.value().len() > REACTION_RECOVERY_VALUE_BYTES
         {
@@ -1421,11 +1271,9 @@ fn prune_pending(
         }
     }
     drop(table);
-    let mut table = write
-        .open_table(schema::MESSAGE_ARCHIVE_PENDING)
-        .map_err(StoreError::from)?;
+    let mut table = write.open_table(schema::MESSAGE_ARCHIVE_PENDING)?;
     for key in rejected {
-        table.remove(key).map_err(StoreError::from)?;
+        table.remove(key)?;
     }
     Ok(resume_after(&rows))
 }
@@ -1453,12 +1301,8 @@ fn row_names(
     history_seq: u64,
     subject: &[u8],
 ) -> Result<bool, MessageArchiveStoreError> {
-    let log = write
-        .open_table(schema::MESSAGE_ARCHIVE_LOG)
-        .map_err(StoreError::from)?;
-    let value = log
-        .get(log_row_key(history_seq).as_slice())
-        .map_err(StoreError::from)?;
+    let log = write.open_table(schema::MESSAGE_ARCHIVE_LOG)?;
+    let value = log.get(log_row_key(history_seq).as_slice())?;
     Ok(value.is_some_and(|value| value.value() == subject))
 }
 
@@ -1466,11 +1310,7 @@ fn remove_log_key(
     write: &redb::WriteTransaction,
     key: &[u8],
 ) -> Result<(), MessageArchiveStoreError> {
-    write
-        .open_table(schema::MESSAGE_ARCHIVE_LOG)
-        .map_err(StoreError::from)?
-        .remove(key)
-        .map_err(StoreError::from)?;
+    write.open_table(schema::MESSAGE_ARCHIVE_LOG)?.remove(key)?;
     Ok(())
 }
 
@@ -1481,9 +1321,7 @@ fn log_subjects(
 ) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
     let start = log_subject_key(&[]);
     let rows = byte_rows(
-        &write
-            .open_table(schema::MESSAGE_ARCHIVE_LOG)
-            .map_err(StoreError::from)?,
+        &write.open_table(schema::MESSAGE_ARCHIVE_LOG)?,
         cursor.as_deref(),
         &start,
     )?;
@@ -1505,9 +1343,7 @@ fn log_fill(
     cursor: Option<Vec<u8>>,
 ) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
     let rows = byte_rows(
-        &write
-            .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
-            .map_err(StoreError::from)?,
+        &write.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?,
         cursor.as_deref(),
         &[],
     )?;
@@ -1523,10 +1359,8 @@ fn log_fill(
             delivery_id: message.delivery_id,
         };
         let present = write
-            .open_table(schema::MESSAGE_ARCHIVE_LOG)
-            .map_err(StoreError::from)?
-            .get(log_subject_key(&subject.encode()).as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::MESSAGE_ARCHIVE_LOG)?
+            .get(log_subject_key(&subject.encode()).as_slice())?
             .is_some();
         if !present {
             append_log_in_write(write, subject)?;
@@ -1586,10 +1420,8 @@ fn checked_quarantine_insert(
     key: &[u8],
     value: &[u8],
 ) -> Result<(), MessageArchiveStoreError> {
-    let mut quarantine = write
-        .open_table(schema::MESSAGE_ARCHIVE_QUARANTINE)
-        .map_err(StoreError::from)?;
-    if let Some(existing) = quarantine.get(key).map_err(StoreError::from)? {
+    let mut quarantine = write.open_table(schema::MESSAGE_ARCHIVE_QUARANTINE)?;
+    if let Some(existing) = quarantine.get(key)? {
         if existing.value() != value {
             return Err(MessageArchiveStoreError::Corrupt(
                 "quarantine key conflict; both original sources preserved",
@@ -1597,7 +1429,7 @@ fn checked_quarantine_insert(
         }
         return Ok(());
     }
-    quarantine.insert(key, value).map_err(StoreError::from)?;
+    quarantine.insert(key, value)?;
     Ok(())
 }
 
@@ -1625,27 +1457,16 @@ fn prune_reactions(
 ) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
     use super::reactions::{MAX_REACTION_GROUP, structural_subject, subject_matches_target};
     let (last, mut bad_group) = reaction_cursor(cursor)?;
-    let mut table = write
-        .open_table(schema::MESSAGE_ARCHIVE_REACTIONS)
-        .map_err(StoreError::from)?;
-    let records = write
-        .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
-        .map_err(StoreError::from)?;
-    let deliveries = write
-        .open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)
-        .map_err(StoreError::from)?;
-    let tombstones = write
-        .open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)
-        .map_err(StoreError::from)?;
+    let mut table = write.open_table(schema::MESSAGE_ARCHIVE_REACTIONS)?;
+    let records = write.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?;
+    let deliveries = write.open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)?;
+    let tombstones = write.open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)?;
     let lower = last
         .as_deref()
         .map_or(Bound::Included(&[][..]), Bound::Excluded);
     let mut selected = Vec::new();
-    for item in table
-        .range::<&[u8]>((lower, Bound::Unbounded))
-        .map_err(StoreError::from)?
-    {
-        let (key, value) = item.map_err(StoreError::from)?;
+    for item in table.range::<&[u8]>((lower, Bound::Unbounded))? {
+        let (key, value) = item?;
         if key.value().len() > REACTION_RECOVERY_KEY_BYTES
             || value.value().len() > REACTION_RECOVERY_VALUE_BYTES
         {
@@ -1673,11 +1494,10 @@ fn prune_reactions(
         {
             let mut count = 0;
             for item in table
-                .range(group.as_slice()..)
-                .map_err(StoreError::from)?
+                .range(group.as_slice()..)?
                 .take(MAX_REACTION_GROUP + 1)
             {
-                let (key, _) = item.map_err(StoreError::from)?;
+                let (key, _) = item?;
                 if !key.value().starts_with(&group) {
                     break;
                 }
@@ -1699,7 +1519,7 @@ fn prune_reactions(
             if key.len() == super::reactions::REACTION_KEY_BYTES {
                 super::reactions::remove_log_if_present(write, key)?;
             }
-            table.remove(key.as_slice()).map_err(StoreError::from)?;
+            table.remove(key.as_slice())?;
             state.quarantined = state.quarantined.saturating_add(1);
         }
     }
@@ -1713,16 +1533,11 @@ fn reaction_log_fill(
     write: &redb::WriteTransaction,
     cursor: Option<Vec<u8>>,
 ) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
-    let table = write
-        .open_table(schema::MESSAGE_ARCHIVE_REACTIONS)
-        .map_err(StoreError::from)?;
+    let table = write.open_table(schema::MESSAGE_ARCHIVE_REACTIONS)?;
     let lower = cursor.as_deref().map_or(Bound::Unbounded, Bound::Excluded);
     let mut rows = Vec::new();
-    for item in table
-        .range::<&[u8]>((lower, Bound::Unbounded))
-        .map_err(StoreError::from)?
-    {
-        let (key, value) = item.map_err(StoreError::from)?;
+    for item in table.range::<&[u8]>((lower, Bound::Unbounded))? {
+        let (key, value) = item?;
         if key.value().len() != super::reactions::REACTION_KEY_BYTES
             || value.value().len() > super::reactions::MAX_REACTION_VALUE_BYTES
         {

@@ -7,18 +7,14 @@ impl Store {
         room: RoomId,
         content: ContentId,
     ) -> Result<Option<MirrorInterestObservation>, MirrorBookkeepingError> {
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let rooms = read
-            .open_table(schema::MIRROR_ROOM_INTERESTS)
-            .map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
+        let rooms = read.open_table(schema::MIRROR_ROOM_INTERESTS)?;
         let key = pair(room.as_bytes(), content.as_bytes());
         let Some(row) = get::<InterestRow>(&rooms, &key)? else {
             return Ok(None);
         };
         validate_interest(&row)?;
-        let contents = read
-            .open_table(schema::MIRROR_CONTENT_INTERESTS)
-            .map_err(StoreError::from)?;
+        let contents = read.open_table(schema::MIRROR_CONTENT_INTERESTS)?;
         if get::<InterestRow>(&contents, &pair(content.as_bytes(), room.as_bytes()))?
             != Some(row.clone())
         {
@@ -40,7 +36,7 @@ impl Store {
         let write = crate::durable_write(&self.database())?;
         source.check_in_write(&write)?;
         self.change_mirror_progress_in_write(&write, room, epoch, expected, Some(next), false)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(())
     }
     pub fn mirror_interest_reproof_input(
@@ -48,18 +44,14 @@ impl Store {
         room: RoomId,
         content: ContentId,
     ) -> Result<Option<MirrorInterestReproofInput>, MirrorBookkeepingError> {
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let rooms = read
-            .open_table(schema::MIRROR_ROOM_INTERESTS)
-            .map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
+        let rooms = read.open_table(schema::MIRROR_ROOM_INTERESTS)?;
         let key = pair(room.as_bytes(), content.as_bytes());
         let Some(row) = get::<InterestRow>(&rooms, &key)? else {
             return Ok(None);
         };
         validate_interest(&row)?;
-        let reverse = read
-            .open_table(schema::MIRROR_CONTENT_INTERESTS)
-            .map_err(StoreError::from)?;
+        let reverse = read.open_table(schema::MIRROR_CONTENT_INTERESTS)?;
         if get::<InterestRow>(&reverse, &pair(content.as_bytes(), room.as_bytes()))?
             != Some(row.clone())
         {
@@ -165,21 +157,15 @@ impl Store {
             }
             exact.check_in_write(&write)?;
         }
-        let states = write
-            .open_table(schema::MIRROR_ROOM_PROGRESS)
-            .map_err(StoreError::from)?;
+        let states = write.open_table(schema::MIRROR_ROOM_PROGRESS)?;
         let current = require_epoch(&states, room, epoch)?;
         if current.enabled && !current.complete {
             return Err(MirrorBookkeepingError::Retained);
         }
         let pending_rooms = pending(&states)?;
         drop(states);
-        let mut rooms = write
-            .open_table(schema::MIRROR_ROOM_INTERESTS)
-            .map_err(StoreError::from)?;
-        let mut contents = write
-            .open_table(schema::MIRROR_CONTENT_INTERESTS)
-            .map_err(StoreError::from)?;
+        let mut rooms = write.open_table(schema::MIRROR_ROOM_INTERESTS)?;
+        let mut contents = write.open_table(schema::MIRROR_CONTENT_INTERESTS)?;
         let key = pair(room.as_bytes(), expected.binding.content_id.as_bytes());
         let reverse = pair(expected.binding.content_id.as_bytes(), room.as_bytes());
         let row: InterestRow = get(&rooms, &key)?.ok_or(MirrorBookkeepingError::Conflict)?;
@@ -216,11 +202,10 @@ impl Store {
         let mut other = false;
         // At most two rows are needed: the observed room and another interest.
         for item in contents
-            .range::<&[u8]>((std::ops::Bound::Included(prefix.as_slice()), upper_bound))
-            .map_err(StoreError::from)?
+            .range::<&[u8]>((std::ops::Bound::Included(prefix.as_slice()), upper_bound))?
             .take(2)
         {
-            let (key, value) = item.map_err(StoreError::from)?;
+            let (key, value) = item?;
             if key.value() != reverse.as_slice() {
                 if key.value().len() != 64 {
                     return Err(MirrorBookkeepingError::Corrupt);
@@ -237,10 +222,8 @@ impl Store {
         if !other && pending_rooms != 0 {
             return Err(MirrorBookkeepingError::Retained);
         }
-        rooms.remove(key.as_slice()).map_err(StoreError::from)?;
-        contents
-            .remove(reverse.as_slice())
-            .map_err(StoreError::from)?;
+        rooms.remove(key.as_slice())?;
+        contents.remove(reverse.as_slice())?;
         drop(contents);
         drop(rooms);
         if !other {
@@ -255,7 +238,7 @@ impl Store {
                 self.content_lease_now_ms(),
             )?;
         }
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(())
     }
 }
@@ -297,10 +280,8 @@ impl Store {
         &self,
         after: Option<&MirrorProgressCursor>,
     ) -> Result<MirrorProgressPage, MirrorBookkeepingError> {
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::MIRROR_ROOM_PROGRESS)
-            .map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::MIRROR_ROOM_PROGRESS)?;
         let start = after.map_or(std::ops::Bound::Unbounded, |after| {
             std::ops::Bound::Excluded(after.key.as_slice())
         });
@@ -308,12 +289,11 @@ impl Store {
         let mut cursor = after.cloned();
         let mut has_more = false;
         for (index, item) in table
-            .range::<&[u8]>((start, std::ops::Bound::Unbounded))
-            .map_err(StoreError::from)?
+            .range::<&[u8]>((start, std::ops::Bound::Unbounded))?
             .take(PAGE + 1)
             .enumerate()
         {
-            let (key, value) = item.map_err(StoreError::from)?;
+            let (key, value) = item?;
             if key.value().len() > 96 || value.value().len() > MAX_ROW_BYTES {
                 return Err(MirrorBookkeepingError::Corrupt);
             }
@@ -347,28 +327,23 @@ impl Store {
         expected_revision: u64,
     ) -> Result<bool, MirrorBookkeepingError> {
         let write = crate::durable_write(&self.database())?;
-        let revisions = write
-            .open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)
-            .map_err(StoreError::from)?;
+        let revisions = write.open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)?;
         let actual = revisions
-            .get(room.as_bytes().as_slice())
-            .map_err(StoreError::from)?
+            .get(room.as_bytes().as_slice())?
             .map(|r| r.value())
             .unwrap_or(0);
         if actual != expected_revision {
             return Err(MirrorBookkeepingError::Conflict);
         }
         drop(revisions);
-        let mut states = write
-            .open_table(schema::MIRROR_ROOM_PROGRESS)
-            .map_err(StoreError::from)?;
+        let mut states = write.open_table(schema::MIRROR_ROOM_PROGRESS)?;
         if expected.epoch == 0 || state(&states, room)? != *expected {
             return Err(MirrorBookkeepingError::Conflict);
         }
         let initialized = custody_guard::bootstrap_room_fence(&mut states, room)?
             | governance_fence::bootstrap_in_table(&mut states, room)?;
         drop(states);
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(initialized)
     }
 }

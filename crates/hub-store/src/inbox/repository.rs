@@ -174,8 +174,7 @@ fn load_processing_candidate(
     let index_value = decode_processing_index_value(index_value)?;
     let packet_key = packet_key(packet_id);
     let bytes = inbox
-        .get(packet_key.as_slice())
-        .map_err(StoreError::from)?
+        .get(packet_key.as_slice())?
         .ok_or(InboxStoreError::Corrupt(
             "inbox processing index packet is missing",
         ))?
@@ -325,12 +324,9 @@ fn require_accepted_contact_only(
     local_account: AccountId,
     peer_account: AccountId,
 ) -> Result<(), InboxStoreError> {
-    let checkpoints = write
-        .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
-        .map_err(StoreError::from)?;
+    let checkpoints = write.open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)?;
     let checkpoint = checkpoints
-        .get(local_account.as_bytes().as_slice())
-        .map_err(StoreError::from)?
+        .get(local_account.as_bytes().as_slice())?
         .ok_or(InboxStoreError::AccountViewUnavailable)?;
     let checkpoint = decode_canonical_body::<AccountViewCheckpoint>(checkpoint.value())
         .map_err(|_| InboxStoreError::InvalidAccountView)?;
@@ -412,18 +408,16 @@ pub(crate) fn forget_refused_delivery_in_write(
     let packet_key = packet_key(envelope.packet_id);
     let delivery_key = delivery_key(envelope.delivery_id);
     let (record, removed_bytes) = {
-        let mut inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
+        let mut inbox = write.open_table(schema::INBOX)?;
         let (record, packet_bytes) = inbox
-            .remove(packet_key.as_slice())
-            .map_err(StoreError::from)?
+            .remove(packet_key.as_slice())?
             .map(|value| {
                 decode_inbox_record(value.value()).map(|record| (record, value.value().len()))
             })
             .transpose()?
             .ok_or(InboxStoreError::Corrupt("refused inbox packet is missing"))?;
         let delivery = inbox
-            .remove(delivery_key.as_slice())
-            .map_err(StoreError::from)?
+            .remove(delivery_key.as_slice())?
             .map_or(0, |value| value.value().len());
         let _ = delivery;
         (record, packet_bytes)
@@ -434,18 +428,14 @@ pub(crate) fn forget_refused_delivery_in_write(
     match record.processing {
         ProcessingState::Pending => {
             write
-                .open_table(schema::INBOX_PROCESSING)
-                .map_err(StoreError::from)?
-                .remove(processing_index_key(0, envelope.packet_id).as_slice())
-                .map_err(StoreError::from)?;
+                .open_table(schema::INBOX_PROCESSING)?
+                .remove(processing_index_key(0, envelope.packet_id).as_slice())?;
         }
         ProcessingState::Processed => {
             let received_at_ms = record.receipt.unsigned.received_at_ms;
             write
-                .open_table(schema::INBOX_COMPACTION)
-                .map_err(StoreError::from)?
-                .remove(compaction_index_key(received_at_ms, envelope.packet_id).as_slice())
-                .map_err(StoreError::from)?;
+                .open_table(schema::INBOX_COMPACTION)?
+                .remove(compaction_index_key(received_at_ms, envelope.packet_id).as_slice())?;
         }
         ProcessingState::Claimed { .. } => {
             return Err(InboxStoreError::Corrupt("refused inbox packet is claimed"));
@@ -540,7 +530,7 @@ impl<'store> InboxRepository<'store> {
             InboxReceiveDisposition::Pending,
             |_, _| Ok(()),
         )?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(outcome)
     }
 
@@ -591,7 +581,7 @@ impl<'store> InboxRepository<'store> {
             )?;
             outcomes.push(outcome);
         }
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(outcomes)
     }
 
@@ -680,7 +670,7 @@ impl<'store> InboxRepository<'store> {
         if expected_receipt.is_some_and(|expected_receipt| &outcome.receipt != expected_receipt) {
             return Err(InboxStoreError::ReceiptMismatch);
         }
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(outcome)
     }
 
@@ -1425,7 +1415,7 @@ impl<'store> InboxRepository<'store> {
         )?;
         let outcome =
             self.receive_with_kind_hook_in_write(&write, verified, build_receipt, hook)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(outcome)
     }
 
@@ -1448,10 +1438,9 @@ impl<'store> InboxRepository<'store> {
         let write = durable_write(&self.store.database())?;
         precondition(&write)?;
         let existing = {
-            let inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
+            let inbox = write.open_table(schema::INBOX)?;
             inbox
-                .get(packet_key.as_slice())
-                .map_err(StoreError::from)?
+                .get(packet_key.as_slice())?
                 .map(|value| decode_inbox_record(value.value()))
                 .transpose()?
         };
@@ -1463,7 +1452,7 @@ impl<'store> InboxRepository<'store> {
         }
         validate_receipt(envelope, receiver, None, &record.receipt)?;
         repair_receipt_index(&write, envelope, &record.receipt, InboxCapacityClass::Typed)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(Some(InboxReceiveOutcome {
             receipt: record.receipt,
             kind: InboxReceiveKind::DuplicateDelivery,
@@ -1478,18 +1467,11 @@ impl<'store> InboxRepository<'store> {
         };
         let envelope = verified.envelope();
         validate_receiver(envelope, receiver)?;
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let allocators = read
-            .open_table(schema::RECEIPT_ALLOCATORS)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let allocators = read.open_table(schema::RECEIPT_ALLOCATORS)?;
         let key = receiver_key(receiver);
         let allocated = allocators
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
+            .get(key.as_slice())?
             .map(|value| decode_allocator(value.value()))
             .transpose()?
             .unwrap_or(0);
@@ -1514,7 +1496,7 @@ impl<'store> InboxRepository<'store> {
         precondition(&write)?;
         let outcome =
             self.receive_with_kind_hook_in_write(&write, verified, build_receipt, hook)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(outcome)
     }
 
@@ -1606,10 +1588,9 @@ impl<'store> InboxRepository<'store> {
         let canonical_envelope = encode_canonical_body(envelope)?;
         let packet_key = packet_key(envelope.packet_id);
         let existing = {
-            let inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
+            let inbox = write.open_table(schema::INBOX)?;
             inbox
-                .get(packet_key.as_slice())
-                .map_err(StoreError::from)?
+                .get(packet_key.as_slice())?
                 .map(|value| decode_inbox_record(value.value()))
                 .transpose()?
         };
@@ -1629,12 +1610,9 @@ impl<'store> InboxRepository<'store> {
         let sender = sender_selector(envelope);
         let sequence_key = replay_binding_key(sender, envelope.packet_seq);
         let existing_sequence = {
-            let bindings = write
-                .open_table(schema::REPLAY_BINDINGS)
-                .map_err(StoreError::from)?;
+            let bindings = write.open_table(schema::REPLAY_BINDINGS)?;
             bindings
-                .get(sequence_key.as_slice())
-                .map_err(StoreError::from)?
+                .get(sequence_key.as_slice())?
                 .map(|value| decode_packet_binding(value.value()))
                 .transpose()?
         };
@@ -1678,10 +1656,9 @@ impl<'store> InboxRepository<'store> {
 
         let delivery_key = delivery_key(envelope.delivery_id);
         let prior_delivery = {
-            let inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
+            let inbox = write.open_table(schema::INBOX)?;
             inbox
-                .get(delivery_key.as_slice())
-                .map_err(StoreError::from)?
+                .get(delivery_key.as_slice())?
                 .map(|value| decode_delivery_binding(value.value()))
                 .transpose()?
         };
@@ -1753,32 +1730,20 @@ impl<'store> InboxRepository<'store> {
             reserve_inbox_usage_for_new_rows(write, 1, added_bytes, disposition.capacity_class())?;
 
         {
-            let mut inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
-            inbox
-                .insert(packet_key.as_slice(), complete.as_slice())
-                .map_err(StoreError::from)?;
+            let mut inbox = write.open_table(schema::INBOX)?;
+            inbox.insert(packet_key.as_slice(), complete.as_slice())?;
             if let Some(encoded) = encoded_delivery.as_ref() {
-                inbox
-                    .insert(delivery_key.as_slice(), encoded.as_slice())
-                    .map_err(StoreError::from)?;
+                inbox.insert(delivery_key.as_slice(), encoded.as_slice())?;
             }
         }
         if let Some((key, value)) = processing_index {
             write
-                .open_table(schema::INBOX_PROCESSING)
-                .map_err(StoreError::from)?
-                .insert(key.as_slice(), value.as_slice())
-                .map_err(StoreError::from)?;
+                .open_table(schema::INBOX_PROCESSING)?
+                .insert(key.as_slice(), value.as_slice())?;
         }
         if let Some((key, value)) = compaction_index {
-            let mut index = write
-                .open_table(schema::INBOX_COMPACTION)
-                .map_err(StoreError::from)?;
-            if index
-                .insert(key.as_slice(), value.as_slice())
-                .map_err(StoreError::from)?
-                .is_some()
-            {
+            let mut index = write.open_table(schema::INBOX_COMPACTION)?;
+            if index.insert(key.as_slice(), value.as_slice())?.is_some() {
                 return Err(InboxStoreError::Corrupt(
                     "inbox compaction index row already exists",
                 ));
@@ -1797,17 +1762,10 @@ impl<'store> InboxRepository<'store> {
     }
 
     pub fn lookup_receipt(&self, packet_id: PacketId) -> Result<Option<Receipt>, InboxStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let receipts = read
-            .open_table(schema::INBOX_RECEIPTS)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let receipts = read.open_table(schema::INBOX_RECEIPTS)?;
         receipts
-            .get(packet_id.as_bytes().as_slice())
-            .map_err(StoreError::from)?
+            .get(packet_id.as_bytes().as_slice())?
             .map(|value| decode_receipt(value.value()))
             .transpose()
     }
@@ -1818,16 +1776,10 @@ impl<'store> InboxRepository<'store> {
         &self,
         packet_id: PacketId,
     ) -> Result<Option<Receipt>, InboxStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         let receipt = read
-            .open_table(schema::INBOX_RECEIPTS)
-            .map_err(StoreError::from)?
-            .get(packet_id.as_bytes().as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::INBOX_RECEIPTS)?
+            .get(packet_id.as_bytes().as_slice())?
             .map(|value| decode_receipt(value.value()))
             .transpose()?;
         if let Some(receipt) = receipt
@@ -1880,16 +1832,11 @@ impl<'store> InboxRepository<'store> {
         receiver: InboxReceiverSelector,
     ) -> Result<Option<Receipt>, InboxStoreError> {
         validate_receiver(envelope, receiver)?;
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let inbox = read.open_table(schema::INBOX).map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let inbox = read.open_table(schema::INBOX)?;
         let key = packet_key(envelope.packet_id);
         let record = inbox
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
+            .get(key.as_slice())?
             .map(|value| decode_inbox_record(value.value()))
             .transpose()?;
         if let Some(record) = record {
@@ -1901,24 +1848,18 @@ impl<'store> InboxRepository<'store> {
         }
         drop(inbox);
         if !super::retention::pinned_in_read(&read, envelope.packet_id)? {
-            let bindings = read
-                .open_table(schema::REPLAY_BINDINGS)
-                .map_err(StoreError::from)?;
+            let bindings = read.open_table(schema::REPLAY_BINDINGS)?;
             let binding = bindings
-                .get(replay_binding_key(sender_selector(envelope), envelope.packet_seq).as_slice())
-                .map_err(StoreError::from)?
+                .get(replay_binding_key(sender_selector(envelope), envelope.packet_seq).as_slice())?
                 .map(|value| decode_packet_binding(value.value()))
                 .transpose()?;
             if binding != Some(packet_binding(envelope)) {
                 return Ok(None);
             }
         }
-        let receipts = read
-            .open_table(schema::INBOX_RECEIPTS)
-            .map_err(StoreError::from)?;
+        let receipts = read.open_table(schema::INBOX_RECEIPTS)?;
         let Some(indexed) = receipts
-            .get(envelope.packet_id.as_bytes().as_slice())
-            .map_err(StoreError::from)?
+            .get(envelope.packet_id.as_bytes().as_slice())?
             .map(|value| super::codec::decode_indexed_receipt(value.value()))
             .transpose()?
         else {
@@ -1935,16 +1876,11 @@ impl<'store> InboxRepository<'store> {
         &self,
         packet_id: PacketId,
     ) -> Result<Option<PacketEnvelope>, InboxStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let inbox = read.open_table(schema::INBOX).map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let inbox = read.open_table(schema::INBOX)?;
         let key = packet_key(packet_id);
         inbox
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
+            .get(key.as_slice())?
             .map(|value| decode_inbox_record(value.value()).map(|record| record.envelope))
             .transpose()
     }
@@ -1955,20 +1891,15 @@ impl<'store> InboxRepository<'store> {
         device_id: DeviceId,
         device_generation: u32,
     ) -> Result<Option<ReplaySnapshot>, InboxStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let replay = read.open_table(schema::REPLAY).map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let replay = read.open_table(schema::REPLAY)?;
         let key = replay_key(SenderSelector {
             account_id,
             device_id,
             device_generation,
         });
         replay
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
+            .get(key.as_slice())?
             .map(|value| {
                 let state = decode_replay(value.value())?;
                 Ok(ReplaySnapshot {
@@ -1998,10 +1929,8 @@ impl<'store> InboxRepository<'store> {
         let write = durable_write(&self.store.database())?;
         let cursor = load_processing_cursor_in_write(&write)?;
         let (pending_candidates, expired_candidates) = {
-            let index = write
-                .open_table(schema::INBOX_PROCESSING)
-                .map_err(StoreError::from)?;
-            let inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
+            let index = write.open_table(schema::INBOX_PROCESSING)?;
+            let inbox = write.open_table(schema::INBOX)?;
             let pending_upper = processing_index_through_key(0);
             let upper = processing_index_through_key(now_ms);
             let mut pending = Vec::with_capacity(limit);
@@ -2011,8 +1940,8 @@ impl<'store> InboxRepository<'store> {
                     std::ops::Bound::Excluded(last_key.as_slice()),
                     std::ops::Bound::Included(pending_upper.as_slice()),
                 );
-                for entry in index.range::<&[u8]>(after_last).map_err(StoreError::from)? {
-                    let (key, value) = entry.map_err(StoreError::from)?;
+                for entry in index.range::<&[u8]>(after_last)? {
+                    let (key, value) = entry?;
                     if is_processing_cursor_key(key.value()) {
                         continue;
                     }
@@ -2032,11 +1961,8 @@ impl<'store> InboxRepository<'store> {
                         std::ops::Bound::Unbounded,
                         std::ops::Bound::Excluded(last_key.as_slice()),
                     );
-                    for entry in index
-                        .range::<&[u8]>(before_last)
-                        .map_err(StoreError::from)?
-                    {
-                        let (key, value) = entry.map_err(StoreError::from)?;
+                    for entry in index.range::<&[u8]>(before_last)? {
+                        let (key, value) = entry?;
                         if is_processing_cursor_key(key.value()) {
                             continue;
                         }
@@ -2057,11 +1983,8 @@ impl<'store> InboxRepository<'store> {
                     std::ops::Bound::Unbounded,
                     std::ops::Bound::Included(pending_upper.as_slice()),
                 );
-                for entry in index
-                    .range::<&[u8]>(initial_pending)
-                    .map_err(StoreError::from)?
-                {
-                    let (key, value) = entry.map_err(StoreError::from)?;
+                for entry in index.range::<&[u8]>(initial_pending)? {
+                    let (key, value) = entry?;
                     if is_processing_cursor_key(key.value()) {
                         continue;
                     }
@@ -2082,11 +2005,8 @@ impl<'store> InboxRepository<'store> {
                 std::ops::Bound::Excluded(pending_upper.as_slice()),
                 std::ops::Bound::Included(upper.as_slice()),
             );
-            for entry in index
-                .range::<&[u8]>(expired_range)
-                .map_err(StoreError::from)?
-            {
-                let (key, value) = entry.map_err(StoreError::from)?;
+            for entry in index.range::<&[u8]>(expired_range)? {
+                let (key, value) = entry?;
                 if is_processing_cursor_key(key.value()) {
                     continue;
                 }
@@ -2174,35 +2094,25 @@ impl<'store> InboxRepository<'store> {
             )?;
             enforce_usage_limits(usage, InboxCapacityClass::Typed)?;
             {
-                let mut index = write
-                    .open_table(schema::INBOX_PROCESSING)
-                    .map_err(StoreError::from)?;
+                let mut index = write.open_table(schema::INBOX_PROCESSING)?;
                 for (_, _, new_key, _, _) in &replacements {
-                    if index
-                        .get(new_key.as_slice())
-                        .map_err(StoreError::from)?
-                        .is_some()
-                    {
+                    if index.get(new_key.as_slice())?.is_some() {
                         return Err(InboxStoreError::Corrupt(
                             "inbox processing index replacement already exists",
                         ));
                     }
                 }
                 for (_, old_key, _, _, _) in &replacements {
-                    index.remove(old_key.as_slice()).map_err(StoreError::from)?;
+                    index.remove(old_key.as_slice())?;
                 }
                 for (_, _, new_key, new_value, _) in &replacements {
-                    index
-                        .insert(new_key.as_slice(), new_value.as_slice())
-                        .map_err(StoreError::from)?;
+                    index.insert(new_key.as_slice(), new_value.as_slice())?;
                 }
             }
             {
-                let mut inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
+                let mut inbox = write.open_table(schema::INBOX)?;
                 for (key, _, _, _, encoded) in replacements {
-                    inbox
-                        .insert(key.as_slice(), encoded.as_slice())
-                        .map_err(StoreError::from)?;
+                    inbox.insert(key.as_slice(), encoded.as_slice())?;
                 }
             }
             store_usage_in_write(&write, usage)?;
@@ -2214,7 +2124,7 @@ impl<'store> InboxRepository<'store> {
                 },
             )?;
         };
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(claims)
     }
 
@@ -2225,7 +2135,7 @@ impl<'store> InboxRepository<'store> {
     ) -> Result<bool, InboxStoreError> {
         let write = durable_write(&self.store.database())?;
         let updated = self.mark_processed_in_write(&write, packet_id, claim_generation)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(updated)
     }
 
@@ -2242,7 +2152,7 @@ impl<'store> InboxRepository<'store> {
         for &(packet_id, claim_generation) in claims {
             updated.push(self.mark_processed_in_write(&write, packet_id, claim_generation)?);
         }
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(updated)
     }
 
@@ -2254,10 +2164,9 @@ impl<'store> InboxRepository<'store> {
     ) -> Result<bool, InboxStoreError> {
         let key = packet_key(packet_id);
         let Some(bytes) = ({
-            let inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
+            let inbox = write.open_table(schema::INBOX)?;
             inbox
-                .get(key.as_slice())
-                .map_err(StoreError::from)?
+                .get(key.as_slice())?
                 .map(|value| value.value().to_vec())
         }) else {
             return Ok(false);
@@ -2274,12 +2183,9 @@ impl<'store> InboxRepository<'store> {
                 } else {
                     let index_key = processing_index_key(lease_until_ms, packet_id);
                     let indexed = {
-                        let index = write
-                            .open_table(schema::INBOX_PROCESSING)
-                            .map_err(StoreError::from)?;
+                        let index = write.open_table(schema::INBOX_PROCESSING)?;
                         index
-                            .get(index_key.as_slice())
-                            .map_err(StoreError::from)?
+                            .get(index_key.as_slice())?
                             .map(|value| value.value().to_vec())
                     }
                     .ok_or(InboxStoreError::Corrupt(
@@ -2311,17 +2217,12 @@ impl<'store> InboxRepository<'store> {
                     )?;
                     {
                         write
-                            .open_table(schema::INBOX_PROCESSING)
-                            .map_err(StoreError::from)?
-                            .remove(index_key.as_slice())
-                            .map_err(StoreError::from)?;
+                            .open_table(schema::INBOX_PROCESSING)?
+                            .remove(index_key.as_slice())?;
                     }
                     {
-                        let mut inbox =
-                            write.open_table(schema::INBOX).map_err(StoreError::from)?;
-                        inbox
-                            .insert(key.as_slice(), encoded.as_slice())
-                            .map_err(StoreError::from)?;
+                        let mut inbox = write.open_table(schema::INBOX)?;
+                        inbox.insert(key.as_slice(), encoded.as_slice())?;
                     }
                     store_usage_in_write(write, usage)?;
                     true
@@ -2337,23 +2238,15 @@ impl<'store> InboxRepository<'store> {
         if !(1..=100).contains(&limit) {
             return Err(InboxStoreError::InvalidQueryLimit);
         }
-        let retention_pending = super::retention::pending_in_read(
-            &self
-                .store
-                .database()
-                .begin_read()
-                .map_err(StoreError::from)?,
-        )?;
+        let retention_pending =
+            super::retention::pending_in_read(&self.store.database().begin_read()?)?;
         // Nothing processed or backfill pending: an idle pass commits nothing (A-4).
         if self
             .store
             .database()
-            .begin_read()
-            .map_err(StoreError::from)?
-            .open_table(schema::INBOX_COMPACTION)
-            .map_err(StoreError::from)?
-            .first()
-            .map_err(StoreError::from)?
+            .begin_read()?
+            .open_table(schema::INBOX_COMPACTION)?
+            .first()?
             .is_none()
             && !retention_pending
         {
@@ -2365,17 +2258,15 @@ impl<'store> InboxRepository<'store> {
         // in this write, the record itself kept, so one bad row never stops compaction.
         let mut unreadable = Vec::new();
         let indexed = {
-            let index = write
-                .open_table(schema::INBOX_COMPACTION)
-                .map_err(StoreError::from)?;
+            let index = write.open_table(schema::INBOX_COMPACTION)?;
             let range: (std::ops::Bound<&[u8]>, std::ops::Bound<&[u8]>) =
                 (std::ops::Bound::Unbounded, std::ops::Bound::Unbounded);
             let mut indexed = Vec::with_capacity(limit);
-            for entry in index.range::<&[u8]>(range).map_err(StoreError::from)? {
+            for entry in index.range::<&[u8]>(range)? {
                 if indexed.len() + unreadable.len() >= limit {
                     break;
                 }
-                let (key, value) = entry.map_err(StoreError::from)?;
+                let (key, value) = entry?;
                 let selector = match (
                     decode_compaction_index_key(key.value()),
                     decode_compaction_index_value(value.value()),
@@ -2391,13 +2282,12 @@ impl<'store> InboxRepository<'store> {
             indexed
         };
         let candidates = {
-            let inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
+            let inbox = write.open_table(schema::INBOX)?;
             let mut candidates = Vec::with_capacity(indexed.len());
             for (index_key, received_at_ms, packet_id) in indexed {
                 let key = packet_key(packet_id);
                 let Some(bytes) = inbox
-                    .get(key.as_slice())
-                    .map_err(StoreError::from)?
+                    .get(key.as_slice())?
                     .map(|value| value.value().to_vec())
                 else {
                     unreadable.push(index_key);
@@ -2433,11 +2323,9 @@ impl<'store> InboxRepository<'store> {
             candidates
         };
         if !unreadable.is_empty() {
-            let mut index = write
-                .open_table(schema::INBOX_COMPACTION)
-                .map_err(StoreError::from)?;
+            let mut index = write.open_table(schema::INBOX_COMPACTION)?;
             for key in &unreadable {
-                index.remove(key.as_slice()).map_err(StoreError::from)?;
+                index.remove(key.as_slice())?;
             }
         }
         for (_, _, _, _, envelope, receipt) in &candidates {
@@ -2458,13 +2346,9 @@ impl<'store> InboxRepository<'store> {
                 })?;
         let usage = apply_usage_delta(load_usage_in_write(&write)?, 0, removed, 0, removed_bytes)?;
         {
-            let mut inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
+            let mut inbox = write.open_table(schema::INBOX)?;
             for (_, packet_key, _, _, _, _) in &candidates {
-                if inbox
-                    .remove(packet_key.as_slice())
-                    .map_err(StoreError::from)?
-                    .is_none()
-                {
+                if inbox.remove(packet_key.as_slice())?.is_none() {
                     return Err(InboxStoreError::Corrupt(
                         "inbox compaction packet disappeared",
                     ));
@@ -2475,15 +2359,9 @@ impl<'store> InboxRepository<'store> {
             prune_compacted_binding_in_write(&write, envelope)?;
         }
         {
-            let mut index = write
-                .open_table(schema::INBOX_COMPACTION)
-                .map_err(StoreError::from)?;
+            let mut index = write.open_table(schema::INBOX_COMPACTION)?;
             for (index_key, _, _, _, _, _) in candidates {
-                if index
-                    .remove(index_key.as_slice())
-                    .map_err(StoreError::from)?
-                    .is_none()
-                {
+                if index.remove(index_key.as_slice())?.is_none() {
                     return Err(InboxStoreError::Corrupt(
                         "inbox compaction index row disappeared",
                     ));
@@ -2491,7 +2369,7 @@ impl<'store> InboxRepository<'store> {
             }
         }
         store_usage_in_write(&write, usage)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(removed)
     }
 }
@@ -2500,17 +2378,15 @@ impl<'store> InboxRepository<'store> {
 /// write transaction, so an idle pass commits nothing (A-4); the processing index orders by
 /// ready time, so the answer is its first row in range.
 fn processing_work_due(database: &redb::Database, now_ms: u64) -> Result<bool, InboxStoreError> {
-    let read = database.begin_read().map_err(StoreError::from)?;
-    let index = read
-        .open_table(schema::INBOX_PROCESSING)
-        .map_err(StoreError::from)?;
+    let read = database.begin_read()?;
+    let index = read.open_table(schema::INBOX_PROCESSING)?;
     let upper = processing_index_through_key(now_ms);
     let due: (std::ops::Bound<&[u8]>, std::ops::Bound<&[u8]>) = (
         std::ops::Bound::Unbounded,
         std::ops::Bound::Included(upper.as_slice()),
     );
-    for entry in index.range::<&[u8]>(due).map_err(StoreError::from)? {
-        let (key, _) = entry.map_err(StoreError::from)?;
+    for entry in index.range::<&[u8]>(due)? {
+        let (key, _) = entry?;
         if !is_processing_cursor_key(key.value()) {
             return Ok(true);
         }
@@ -2610,6 +2486,8 @@ pub enum InboxStoreError {
     #[error("audio control is expired")]
     AudioControlExpired,
 }
+
+store_error_from_redb!(InboxStoreError);
 
 impl From<crate::HubCardStoreError> for InboxStoreError {
     fn from(error: crate::HubCardStoreError) -> Self {

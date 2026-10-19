@@ -131,12 +131,9 @@ pub(crate) fn commit_operation_row_in_transaction(
 ) -> Result<(), RoomScopedDurableStoreError> {
     let key = operation_key(scope_id, operation_id);
     let existing: Option<Vec<u8>> = {
-        let table = write
-            .open_table(schema::ROOM_SCOPED_DURABLE_OPERATIONS)
-            .map_err(StoreError::from)?;
+        let table = write.open_table(schema::ROOM_SCOPED_DURABLE_OPERATIONS)?;
         table
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
+            .get(key.as_slice())?
             .map(|value| value.value().to_vec())
     };
     if let Some(existing_bytes) = existing {
@@ -148,12 +145,8 @@ pub(crate) fn commit_operation_row_in_transaction(
             operation_id,
         });
     }
-    let mut table = write
-        .open_table(schema::ROOM_SCOPED_DURABLE_OPERATIONS)
-        .map_err(StoreError::from)?;
-    table
-        .insert(key.as_slice(), encoded)
-        .map_err(StoreError::from)?;
+    let mut table = write.open_table(schema::ROOM_SCOPED_DURABLE_OPERATIONS)?;
+    table.insert(key.as_slice(), encoded)?;
     Ok(())
 }
 
@@ -167,11 +160,9 @@ impl Store {
         operation_id: RoomOperationId,
     ) -> Result<Option<SignedRoomScopedOperation>, RoomScopedDurableStoreError> {
         let key = operation_key(scope_id, operation_id);
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::ROOM_SCOPED_DURABLE_OPERATIONS)
-            .map_err(StoreError::from)?;
-        let Some(raw) = table.get(key.as_slice()).map_err(StoreError::from)? else {
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::ROOM_SCOPED_DURABLE_OPERATIONS)?;
+        let Some(raw) = table.get(key.as_slice())? else {
             return Ok(None);
         };
         let operation = decode_operation_row(raw.value(), scope_id, operation_id)?;
@@ -197,7 +188,7 @@ impl Store {
         roots.sort_unstable();
         roots.dedup();
 
-        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
         let file = tempfile::tempfile_in(self.data_dir())?;
         let scratch_database = redb::Database::builder()
             .set_cache_size(16 * 1024 * 1024)
@@ -213,11 +204,9 @@ impl Store {
                 if stop.contains(&operation_id) {
                     return Ok(Vec::new());
                 }
-                let table = read
-                    .open_table(schema::ROOM_SCOPED_DURABLE_OPERATIONS)
-                    .map_err(StoreError::from)?;
+                let table = read.open_table(schema::ROOM_SCOPED_DURABLE_OPERATIONS)?;
                 let key = operation_key(scope_id, operation_id);
-                let Some(raw) = table.get(key.as_slice()).map_err(StoreError::from)? else {
+                let Some(raw) = table.get(key.as_slice())? else {
                     if room_scoped_held_from::absent_by_design(&read, scope_id, operation_id)? {
                         return Ok(Vec::new());
                     }
@@ -278,3 +267,5 @@ pub enum RoomScopedDurableStoreError {
     )]
     EmptyLiveHeadsWithUncoveredOperations { scope_id: RoomScopeId },
 }
+
+store_error_from_redb!(RoomScopedDurableStoreError);

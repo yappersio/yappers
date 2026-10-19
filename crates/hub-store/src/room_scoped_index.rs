@@ -1073,9 +1073,7 @@ pub(crate) fn apply_index_delta_in_write(
         .filter_map(|(key, value)| (value.is_some() && key.len() == 64).then(|| &key[32..]))
         .collect();
     for (table, rows) in &delta.tables {
-        let mut open = write
-            .open_table(table.definition())
-            .map_err(StoreError::from)?;
+        let mut open = write.open_table(table.definition())?;
         for (key, value) in rows {
             match value {
                 Some(value) => {
@@ -1085,53 +1083,38 @@ pub(crate) fn apply_index_delta_in_write(
                         {
                             continue;
                         }
-                        let existing = open
-                            .get(key.as_slice())
-                            .map_err(StoreError::from)?
-                            .is_some();
-                        let records = write.open_table(GOV_RECORDS).map_err(StoreError::from)?;
-                        let retained_record = records
-                            .get(key.as_slice())
-                            .map_err(StoreError::from)?
-                            .is_some();
+                        let existing = open.get(key.as_slice())?.is_some();
+                        let records = write.open_table(GOV_RECORDS)?;
+                        let retained_record = records.get(key.as_slice())?.is_some();
                         if !retained_record && !stubbed.contains(&key[32..]) && !existing {
                             continue;
                         }
-                        if !existing
-                            && open.len().map_err(StoreError::from)?
-                                >= GOV_MEMBER_COUNT_CACHE_MAX_ROWS as u64
-                        {
+                        if !existing && open.len()? >= GOV_MEMBER_COUNT_CACHE_MAX_ROWS as u64 {
                             continue;
                         }
                     }
-                    open.insert(key.as_slice(), value.as_slice())
-                        .map_err(StoreError::from)?;
+                    open.insert(key.as_slice(), value.as_slice())?;
                 }
                 None => {
                     let stub_count_key = if *table == RoomScopedIndexTable::GovStubs {
-                        open.get(key.as_slice())
-                            .map_err(StoreError::from)?
+                        open.get(key.as_slice())?
                             .and_then(|old| stub_member_count_key(key, old.value()))
                     } else {
                         None
                     };
-                    open.remove(key.as_slice()).map_err(StoreError::from)?;
+                    open.remove(key.as_slice())?;
                     if *table == RoomScopedIndexTable::GovRecords
                         && key.len() == 64
                         && !stubbed.contains(&key[32..])
                     {
                         write
-                            .open_table(GOV_MEMBER_COUNTS)
-                            .map_err(StoreError::from)?
-                            .remove(key.as_slice())
-                            .map_err(StoreError::from)?;
+                            .open_table(GOV_MEMBER_COUNTS)?
+                            .remove(key.as_slice())?;
                     }
                     if let Some(count_key) = stub_count_key {
                         write
-                            .open_table(GOV_MEMBER_COUNTS)
-                            .map_err(StoreError::from)?
-                            .remove(count_key.as_slice())
-                            .map_err(StoreError::from)?;
+                            .open_table(GOV_MEMBER_COUNTS)?
+                            .remove(count_key.as_slice())?;
                     }
                 }
             }
@@ -1161,10 +1144,8 @@ impl Store {
         if limit == 0 {
             return Ok((Vec::new(), None, 0));
         }
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let rows = read
-            .open_table(GOV_MEMBER_COUNTS)
-            .map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
+        let rows = read.open_table(GOV_MEMBER_COUNTS)?;
         let start = gov_member_counts_key(room_id, RoomOperationId::from_bytes([0; 32]));
         let end = gov_member_counts_key(room_id, RoomOperationId::from_bytes([u8::MAX; 32]));
         let mut candidates = Vec::new();
@@ -1177,11 +1158,10 @@ impl Store {
         let mut scanned = 0;
         let mut cursor = None;
         for entry in rows
-            .range::<&[u8]>((lower, std::ops::Bound::Included(end.as_slice())))
-            .map_err(StoreError::from)?
+            .range::<&[u8]>((lower, std::ops::Bound::Included(end.as_slice())))?
             .take(limit)
         {
-            let (key, value) = entry.map_err(StoreError::from)?;
+            let (key, value) = entry?;
             scanned += 1;
             // A malformed key cannot force an allocation of its untrusted length.
             if let Some(bytes) = key.value().get(32..64) {
@@ -1211,14 +1191,9 @@ impl Store {
         table: RoomScopedIndexTable,
         key: &[u8],
     ) -> Result<Option<Vec<u8>>, RoomScopedAdmissionError> {
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let rows = read
-            .open_table(table.definition())
-            .map_err(StoreError::from)?;
-        Ok(rows
-            .get(key)
-            .map_err(StoreError::from)?
-            .map(|value| value.value().to_vec()))
+        let read = self.database().begin_read()?;
+        let rows = read.open_table(table.definition())?;
+        Ok(rows.get(key)?.map(|value| value.value().to_vec()))
     }
 
     /// A raw prefix page with at most65 rows and a cumulative authority-input
@@ -1238,14 +1213,12 @@ impl Store {
         let limit = limit.min(65);
         let byte_budget = byte_budget
             .min(hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES);
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let rows = read
-            .open_table(table.definition())
-            .map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
+        let rows = read.open_table(table.definition())?;
         let mut found = Vec::new();
         let mut used = 0usize;
-        for entry in rows.range(prefix..).map_err(StoreError::from)?.take(limit) {
-            let (key, value) = entry.map_err(StoreError::from)?;
+        for entry in rows.range(prefix..)?.take(limit) {
+            let (key, value) = entry?;
             if !key.value().starts_with(prefix) {
                 break;
             }
@@ -1269,20 +1242,16 @@ impl Store {
         &self,
         scope: RoomScopeId,
     ) -> Result<bool, RoomScopedAdmissionError> {
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let table = read
-            .open_table(crate::schema::ROOM_SCOPED_DURABLE_OPERATIONS)
-            .map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
+        let table = read.open_table(crate::schema::ROOM_SCOPED_DURABLE_OPERATIONS)?;
         let mut start = scope.as_bytes().to_vec();
         start.extend([0; 32]);
         let mut end = scope.as_bytes().to_vec();
         end.extend([255; 32]);
         Ok(table
-            .range::<&[u8]>(start.as_slice()..=end.as_slice())
-            .map_err(StoreError::from)?
+            .range::<&[u8]>(start.as_slice()..=end.as_slice())?
             .next()
-            .transpose()
-            .map_err(StoreError::from)?
+            .transpose()?
             .is_some())
     }
 
@@ -1298,13 +1267,11 @@ impl Store {
         if limit == 0 || start > end {
             return Ok(Vec::new());
         }
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let rows = read
-            .open_table(table.definition())
-            .map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
+        let rows = read.open_table(table.definition())?;
         let mut found = Vec::new();
-        for entry in rows.range(start..=end).map_err(StoreError::from)? {
-            let (key, value) = entry.map_err(StoreError::from)?;
+        for entry in rows.range(start..=end)? {
+            let (key, value) = entry?;
             found.push((key.value().to_vec(), value.value().to_vec()));
             if found.len() == limit {
                 break;
@@ -1331,18 +1298,12 @@ impl Store {
         let limit = limit.min(65);
         let byte_budget = byte_budget
             .min(hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES);
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let rows = read
-            .open_table(table.definition())
-            .map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
+        let rows = read.open_table(table.definition())?;
         let mut found = Vec::new();
         let mut used = 0usize;
-        for entry in rows
-            .range(start..=end)
-            .map_err(StoreError::from)?
-            .take(limit)
-        {
-            let (key, value) = entry.map_err(StoreError::from)?;
+        for entry in rows.range(start..=end)?.take(limit) {
+            let (key, value) = entry?;
             used = key
                 .value()
                 .len()
@@ -1372,13 +1333,11 @@ impl Store {
         if limit == 0 || start > end {
             return Ok(Vec::new());
         }
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let rows = read
-            .open_table(table.definition())
-            .map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
+        let rows = read.open_table(table.definition())?;
         let mut found = Vec::new();
-        for entry in rows.range(start..=end).map_err(StoreError::from)?.rev() {
-            let (key, value) = entry.map_err(StoreError::from)?;
+        for entry in rows.range(start..=end)?.rev() {
+            let (key, value) = entry?;
             found.push((key.value().to_vec(), value.value().to_vec()));
             if found.len() == limit {
                 break;
@@ -1397,7 +1356,7 @@ impl Store {
         if delta.is_empty() {
             return Ok(());
         }
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
+        let mut write = self.database().begin_write()?;
         configure_durable_write(&mut write)?;
         match apply_index_delta_in_write(&write, delta) {
             Ok(()) => {
@@ -1432,7 +1391,7 @@ impl Store {
                 return Err(StoreError::Corrupt("read hint delta has invalid placement").into());
             }
         }
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
+        let mut write = self.database().begin_write()?;
         configure_durable_write(&mut write)?;
         if !crate::room_scoped_read_marker::read_hint_evidence_matches_in_write(
             &write,
@@ -1465,7 +1424,7 @@ impl Store {
         if delta.is_empty() {
             return Ok(());
         }
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
+        let mut write = self.database().begin_write()?;
         configure_deferred_write(&mut write)?;
         match apply_index_delta_in_write(&write, delta) {
             Ok(()) => {

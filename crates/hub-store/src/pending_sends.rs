@@ -151,24 +151,15 @@ impl Store {
         if sealed.is_empty() || sealed.len() > MAX_PENDING_SEND_SEALED_BYTES {
             return Err(PendingSendError::Invalid("sealed send intent size"));
         }
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
+        let mut write = self.database().begin_write()?;
+        write.set_durability(redb::Durability::Immediate)?;
         let outcome = {
-            let mut rows = write
-                .open_table(schema::PENDING_SENDS)
-                .map_err(StoreError::from)?;
-            let mut requests = write
-                .open_table(schema::PENDING_SEND_REQUESTS)
-                .map_err(StoreError::from)?;
-            let receipts = write
-                .open_table(schema::PENDING_SEND_RECEIPTS)
-                .map_err(StoreError::from)?;
+            let mut rows = write.open_table(schema::PENDING_SENDS)?;
+            let mut requests = write.open_table(schema::PENDING_SEND_REQUESTS)?;
+            let receipts = write.open_table(schema::PENDING_SEND_RECEIPTS)?;
             let request_key = request_key(owner, request_id);
             let existing = requests
-                .get(request_key.as_slice())
-                .map_err(StoreError::from)?
+                .get(request_key.as_slice())?
                 .map(|value| decode_index(value.value()))
                 .transpose()?;
             match existing {
@@ -189,22 +180,19 @@ impl Store {
                         created_at_ms,
                         sealed: sealed.to_vec(),
                     };
-                    rows.insert(seq_key(owner, seq).as_slice(), encode_row(&row).as_slice())
-                        .map_err(StoreError::from)?;
-                    requests
-                        .insert(
-                            request_key.as_slice(),
-                            encode_index(Index::Pending(seq)).as_slice(),
-                        )
-                        .map_err(StoreError::from)?;
+                    rows.insert(seq_key(owner, seq).as_slice(), encode_row(&row).as_slice())?;
+                    requests.insert(
+                        request_key.as_slice(),
+                        encode_index(Index::Pending(seq)).as_slice(),
+                    )?;
                     PendingSendPut::Added
                 }
             }
         };
         if outcome == PendingSendPut::Added {
-            write.commit().map_err(StoreError::from)?;
+            write.commit()?;
         } else {
-            write.abort().map_err(StoreError::from)?;
+            write.abort()?;
         }
         Ok(outcome)
     }
@@ -215,17 +203,12 @@ impl Store {
         owner: PendingSendOwner,
     ) -> Result<Vec<PendingSendRow>, PendingSendError> {
         validate_owner(owner)?;
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let rows = read
-            .open_table(schema::PENDING_SENDS)
-            .map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
+        let rows = read.open_table(schema::PENDING_SENDS)?;
         let (start, end) = seq_range(owner);
         let mut kept = Vec::new();
-        for entry in rows
-            .range(start.as_slice()..=end.as_slice())
-            .map_err(StoreError::from)?
-        {
-            let (_, value) = entry.map_err(StoreError::from)?;
+        for entry in rows.range(start.as_slice()..=end.as_slice())? {
+            let (_, value) = entry?;
             kept.push(decode_row(value.value())?);
         }
         Ok(kept)
@@ -247,41 +230,32 @@ impl Store {
             (PendingSendState::Failed, Some(code)) => Some(validate_error_code(code)?),
             (PendingSendState::Failed, None) => None,
         };
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
+        let mut write = self.database().begin_write()?;
+        write.set_durability(redb::Durability::Immediate)?;
         let marked = {
-            let mut rows = write
-                .open_table(schema::PENDING_SENDS)
-                .map_err(StoreError::from)?;
-            let requests = write
-                .open_table(schema::PENDING_SEND_REQUESTS)
-                .map_err(StoreError::from)?;
+            let mut rows = write.open_table(schema::PENDING_SENDS)?;
+            let requests = write.open_table(schema::PENDING_SEND_REQUESTS)?;
             let index = requests
-                .get(request_key(owner, request_id).as_slice())
-                .map_err(StoreError::from)?
+                .get(request_key(owner, request_id).as_slice())?
                 .map(|value| decode_index(value.value()))
                 .transpose()?;
             match index {
                 Some(Index::Pending(seq)) => {
                     let key = seq_key(owner, seq);
                     let mut row = rows
-                        .get(key.as_slice())
-                        .map_err(StoreError::from)?
+                        .get(key.as_slice())?
                         .map(|value| decode_row(value.value()))
                         .transpose()?
                         .ok_or(PendingSendError::Corrupt("pending send index names no row"))?;
                     row.state = state;
                     row.error_code = error_code;
-                    rows.insert(key.as_slice(), encode_row(&row).as_slice())
-                        .map_err(StoreError::from)?;
+                    rows.insert(key.as_slice(), encode_row(&row).as_slice())?;
                     true
                 }
                 Some(Index::Receipt(_)) | None => false,
             }
         };
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(marked)
     }
 
@@ -294,36 +268,26 @@ impl Store {
     ) -> Result<bool, PendingSendError> {
         validate_owner(owner)?;
         validate_request(request_id)?;
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
+        let mut write = self.database().begin_write()?;
+        write.set_durability(redb::Durability::Immediate)?;
         let removed = {
-            let mut rows = write
-                .open_table(schema::PENDING_SENDS)
-                .map_err(StoreError::from)?;
-            let mut requests = write
-                .open_table(schema::PENDING_SEND_REQUESTS)
-                .map_err(StoreError::from)?;
+            let mut rows = write.open_table(schema::PENDING_SENDS)?;
+            let mut requests = write.open_table(schema::PENDING_SEND_REQUESTS)?;
             let request_key = request_key(owner, request_id);
             let index = requests
-                .get(request_key.as_slice())
-                .map_err(StoreError::from)?
+                .get(request_key.as_slice())?
                 .map(|value| decode_index(value.value()))
                 .transpose()?;
             match index {
                 Some(Index::Pending(seq)) => {
-                    rows.remove(seq_key(owner, seq).as_slice())
-                        .map_err(StoreError::from)?;
-                    requests
-                        .remove(request_key.as_slice())
-                        .map_err(StoreError::from)?;
+                    rows.remove(seq_key(owner, seq).as_slice())?;
+                    requests.remove(request_key.as_slice())?;
                     true
                 }
                 Some(Index::Receipt(_)) | None => false,
             }
         };
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(removed)
     }
 
@@ -335,16 +299,11 @@ impl Store {
     ) -> Result<Option<SendReceipt>, PendingSendError> {
         validate_owner(owner)?;
         validate_request(request_id)?;
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let requests = read
-            .open_table(schema::PENDING_SEND_REQUESTS)
-            .map_err(StoreError::from)?;
-        let receipts = read
-            .open_table(schema::PENDING_SEND_RECEIPTS)
-            .map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
+        let requests = read.open_table(schema::PENDING_SEND_REQUESTS)?;
+        let receipts = read.open_table(schema::PENDING_SEND_RECEIPTS)?;
         let index = requests
-            .get(request_key(owner, request_id).as_slice())
-            .map_err(StoreError::from)?
+            .get(request_key(owner, request_id).as_slice())?
             .map(|value| decode_index(value.value()))
             .transpose()?;
         match index {
@@ -365,23 +324,18 @@ impl Store {
         validate_owner(owner)?;
         let current = owner_prefix(owner);
         let account = owner.account_id.as_bytes();
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
+        let mut write = self.database().begin_write()?;
+        write.set_durability(redb::Durability::Immediate)?;
         let mut dropped = 0_usize;
         for definition in [
             schema::PENDING_SENDS,
             schema::PENDING_SEND_REQUESTS,
             schema::PENDING_SEND_RECEIPTS,
         ] {
-            let mut table = write.open_table(definition).map_err(StoreError::from)?;
+            let mut table = write.open_table(definition)?;
             let mut stale = Vec::new();
-            for entry in table
-                .range(account.as_slice()..)
-                .map_err(StoreError::from)?
-            {
-                let (key, _) = entry.map_err(StoreError::from)?;
+            for entry in table.range(account.as_slice()..)? {
+                let (key, _) = entry?;
                 let key = key.value();
                 if !key.starts_with(account) {
                     break;
@@ -391,12 +345,12 @@ impl Store {
                 }
             }
             for key in &stale {
-                table.remove(key.as_slice()).map_err(StoreError::from)?;
+                table.remove(key.as_slice())?;
             }
             dropped += stale.len();
         }
         if !(dropped == 0) {
-            write.commit().map_err(StoreError::from)?;
+            write.commit()?;
         }
         Ok(dropped)
     }
@@ -414,19 +368,12 @@ pub(crate) fn complete_pending_send_in_write(
     let PendingSendRequest { owner, request_id } = request;
     validate_owner(owner)?;
     validate_request(request_id)?;
-    let mut rows = write
-        .open_table(schema::PENDING_SENDS)
-        .map_err(StoreError::from)?;
-    let mut requests = write
-        .open_table(schema::PENDING_SEND_REQUESTS)
-        .map_err(StoreError::from)?;
-    let mut receipts = write
-        .open_table(schema::PENDING_SEND_RECEIPTS)
-        .map_err(StoreError::from)?;
+    let mut rows = write.open_table(schema::PENDING_SENDS)?;
+    let mut requests = write.open_table(schema::PENDING_SEND_REQUESTS)?;
+    let mut receipts = write.open_table(schema::PENDING_SEND_RECEIPTS)?;
     let request_key = request_key(owner, request_id);
     let index = requests
-        .get(request_key.as_slice())
-        .map_err(StoreError::from)?
+        .get(request_key.as_slice())?
         .map(|value| decode_index(value.value()))
         .transpose()?;
     match index {
@@ -436,44 +383,35 @@ pub(crate) fn complete_pending_send_in_write(
             )?));
         }
         Some(Index::Pending(seq)) => {
-            rows.remove(seq_key(owner, seq).as_slice())
-                .map_err(StoreError::from)?;
+            rows.remove(seq_key(owner, seq).as_slice())?;
         }
         None => {}
     }
     let (count, last) = owner_rows(&receipts, owner)?;
     let seq = next_seq(last)?;
-    receipts
-        .insert(
-            seq_key(owner, seq).as_slice(),
-            encode_receipt(request_id, receipt).as_slice(),
-        )
-        .map_err(StoreError::from)?;
-    requests
-        .insert(
-            request_key.as_slice(),
-            encode_index(Index::Receipt(seq)).as_slice(),
-        )
-        .map_err(StoreError::from)?;
+    receipts.insert(
+        seq_key(owner, seq).as_slice(),
+        encode_receipt(request_id, receipt).as_slice(),
+    )?;
+    requests.insert(
+        request_key.as_slice(),
+        encode_index(Index::Receipt(seq)).as_slice(),
+    )?;
     // The oldest receipts go past the bound, and their requests with them.
     let mut excess = (count + 1).saturating_sub(MAX_SEND_RECEIPTS_PER_OWNER);
     while excess > 0 {
         let (start, end) = seq_range(owner);
         let oldest = receipts
-            .range(start.as_slice()..=end.as_slice())
-            .map_err(StoreError::from)?
+            .range(start.as_slice()..=end.as_slice())?
             .next()
-            .transpose()
-            .map_err(StoreError::from)?
+            .transpose()?
             .map(|(key, value)| (key.value().to_vec(), value.value().to_vec()));
         let Some((key, value)) = oldest else {
             break;
         };
         let (old_request, _) = decode_receipt(&value)?;
-        receipts.remove(key.as_slice()).map_err(StoreError::from)?;
-        requests
-            .remove(self::request_key(owner, old_request).as_slice())
-            .map_err(StoreError::from)?;
+        receipts.remove(key.as_slice())?;
+        requests.remove(self::request_key(owner, old_request).as_slice())?;
         excess -= 1;
     }
     Ok(())
@@ -608,11 +546,8 @@ fn owner_rows(
     let (start, end) = seq_range(owner);
     let mut count = 0_usize;
     let mut last = None;
-    for entry in table
-        .range(start.as_slice()..=end.as_slice())
-        .map_err(StoreError::from)?
-    {
-        let (key, _) = entry.map_err(StoreError::from)?;
+    for entry in table.range(start.as_slice()..=end.as_slice())? {
+        let (key, _) = entry?;
         count += 1;
         last = Some(seq_of(key.value())?);
     }
@@ -772,8 +707,7 @@ fn read_receipt(
     request_id: SendRequestId,
 ) -> Result<SendReceipt, PendingSendError> {
     let value = receipts
-        .get(seq_key(owner, seq).as_slice())
-        .map_err(StoreError::from)?
+        .get(seq_key(owner, seq).as_slice())?
         .ok_or(PendingSendError::Corrupt("send request names no receipt"))?;
     let (stored, receipt) = decode_receipt(value.value())?;
     if stored != request_id {
@@ -814,6 +748,8 @@ pub enum PendingSendError {
     #[error("corrupt {0}")]
     Corrupt(&'static str),
 }
+
+store_error_from_redb!(PendingSendError);
 
 #[cfg(test)]
 mod tests;

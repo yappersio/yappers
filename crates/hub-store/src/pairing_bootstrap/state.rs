@@ -125,12 +125,8 @@ pub(crate) fn check_prepared_in_write<'prepared, 'write>(
             "prepared pairing bootstrap mutation is invalid",
         ));
     }
-    let table = write
-        .open_table(schema::PAIRING_BOOTSTRAPS)
-        .map_err(StoreError::from)?;
-    let current = table
-        .get(prepared.account_id.as_bytes().as_slice())
-        .map_err(StoreError::from)?;
+    let table = write.open_table(schema::PAIRING_BOOTSTRAPS)?;
+    let current = table.get(prepared.account_id.as_bytes().as_slice())?;
     #[cfg(test)]
     crate::peer_governance::record_prepared_writer_point_read();
     if !raw_matches(
@@ -142,15 +138,13 @@ pub(crate) fn check_prepared_in_write<'prepared, 'write>(
     drop(current);
     drop(table);
 
-    let state = write
-        .open_table(schema::PAIRING_BOOTSTRAP_STATE)
-        .map_err(StoreError::from)?;
-    if state.len().map_err(StoreError::from)? != 1 {
+    let state = write.open_table(schema::PAIRING_BOOTSTRAP_STATE)?;
+    if state.len()? != 1 {
         return Err(PairingBootstrapStoreError::Corrupt(
             "pairing bootstrap state row is missing",
         ));
     }
-    let current = state.get(STATE_KEY).map_err(StoreError::from)?;
+    let current = state.get(STATE_KEY)?;
     #[cfg(test)]
     crate::peer_governance::record_prepared_writer_point_read();
     if !raw_matches(
@@ -167,29 +161,20 @@ pub(crate) fn apply_checked_in_write(
 ) -> Result<(), PairingBootstrapStoreError> {
     let prepared = checked.prepared;
     {
-        let mut table = checked
-            .write
-            .open_table(schema::PAIRING_BOOTSTRAPS)
-            .map_err(StoreError::from)?;
+        let mut table = checked.write.open_table(schema::PAIRING_BOOTSTRAPS)?;
         match prepared.proposed_row.as_deref() {
             Some(row) => {
-                table
-                    .insert(prepared.account_id.as_bytes().as_slice(), row)
-                    .map_err(StoreError::from)?;
+                table.insert(prepared.account_id.as_bytes().as_slice(), row)?;
             }
             None => {
-                table
-                    .remove(prepared.account_id.as_bytes().as_slice())
-                    .map_err(StoreError::from)?;
+                table.remove(prepared.account_id.as_bytes().as_slice())?;
             }
         }
     }
     checked
         .write
-        .open_table(schema::PAIRING_BOOTSTRAP_STATE)
-        .map_err(StoreError::from)?
-        .insert(STATE_KEY, prepared.proposed_state.as_slice())
-        .map_err(StoreError::from)?;
+        .open_table(schema::PAIRING_BOOTSTRAP_STATE)?
+        .insert(STATE_KEY, prepared.proposed_state.as_slice())?;
     Ok(())
 }
 
@@ -514,12 +499,8 @@ fn bounded_row_in_read(
     read: &redb::ReadTransaction,
     account_id: AccountId,
 ) -> Result<Option<Vec<u8>>, PairingBootstrapStoreError> {
-    let table = read
-        .open_table(schema::PAIRING_BOOTSTRAPS)
-        .map_err(StoreError::from)?;
-    let value = table
-        .get(account_id.as_bytes().as_slice())
-        .map_err(StoreError::from)?;
+    let table = read.open_table(schema::PAIRING_BOOTSTRAPS)?;
+    let value = table.get(account_id.as_bytes().as_slice())?;
     value
         .map(|value| {
             if value.value().len() > MAX_PAIRING_BOOTSTRAP_VALUE_BYTES {
@@ -535,15 +516,13 @@ fn bounded_row_in_read(
 fn bounded_state_in_read(
     read: &redb::ReadTransaction,
 ) -> Result<Vec<u8>, PairingBootstrapStoreError> {
-    let table = read
-        .open_table(schema::PAIRING_BOOTSTRAP_STATE)
-        .map_err(StoreError::from)?;
-    if table.len().map_err(StoreError::from)? != 1 {
+    let table = read.open_table(schema::PAIRING_BOOTSTRAP_STATE)?;
+    if table.len()? != 1 {
         return Err(PairingBootstrapStoreError::Corrupt(
             "pairing bootstrap state row is missing",
         ));
     }
-    bounded_state_value(table.get(STATE_KEY).map_err(StoreError::from)?)
+    bounded_state_value(table.get(STATE_KEY)?)
 }
 
 fn bounded_state_value(

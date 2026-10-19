@@ -146,18 +146,11 @@ impl<'store> AudioSessionRepository<'store> {
         session_id: AudioSessionId,
     ) -> Result<Option<AudioSessionRecord>, AudioSessionStoreError> {
         validate_key_parts(local_account_id, session_id)?;
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::AUDIO_SESSIONS)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::AUDIO_SESSIONS)?;
         let key = key(local_account_id, session_id);
         table
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
+            .get(key.as_slice())?
             .map(|value| decode_and_validate(key.as_slice(), value.value()))
             .transpose()
     }
@@ -228,17 +221,15 @@ fn drop_if_past_horizon(
     now_ms: u64,
 ) -> Result<(), AudioSessionStoreError> {
     let key = key(local_account_id, session_id);
-    let mut table = write
-        .open_table(schema::AUDIO_SESSIONS)
-        .map_err(StoreError::from)?;
-    let past_horizon = match table.get(key.as_slice()).map_err(StoreError::from)? {
+    let mut table = write.open_table(schema::AUDIO_SESSIONS)?;
+    let past_horizon = match table.get(key.as_slice())? {
         Some(value) => {
             decode_and_validate(key.as_slice(), value.value())?.retention_horizon_ms() <= now_ms
         }
         None => false,
     };
     if past_horizon {
-        table.remove(key.as_slice()).map_err(StoreError::from)?;
+        table.remove(key.as_slice())?;
     }
     Ok(())
 }
@@ -252,16 +243,16 @@ fn make_room(
     record: &AudioSessionRecord,
     now_ms: u64,
 ) -> Result<(), AudioSessionStoreError> {
-    let count = usize::try_from(table.len().map_err(StoreError::from)?)
-        .map_err(|_| AudioSessionStoreError::RecordQuotaExceeded)?;
+    let count =
+        usize::try_from(table.len()?).map_err(|_| AudioSessionStoreError::RecordQuotaExceeded)?;
     if count < MAX_AUDIO_SESSION_RECORDS_PER_PEER {
         return Ok(());
     }
     let peer_account_id = record.peer_account_id();
     let mut past_horizon = Vec::new();
     let mut peer_sessions = 0_usize;
-    for row in table.iter().map_err(StoreError::from)? {
-        let (stored_key, value) = row.map_err(StoreError::from)?;
+    for row in table.iter()? {
+        let (stored_key, value) = row?;
         let existing = decode_and_validate(stored_key.value(), value.value())?;
         if existing.retention_horizon_ms() <= now_ms {
             past_horizon.push(record_key(&existing));
@@ -272,9 +263,7 @@ fn make_room(
         }
     }
     for stored_key in &past_horizon {
-        table
-            .remove(stored_key.as_slice())
-            .map_err(StoreError::from)?;
+        table.remove(stored_key.as_slice())?;
     }
     if peer_sessions >= MAX_AUDIO_SESSION_RECORDS_PER_PEER
         || count - past_horizon.len() >= MAX_AUDIO_SESSION_RECORDS
@@ -312,10 +301,8 @@ fn record_offer(
     };
     validate_record(&record)?;
     let key = record_key(&record);
-    let mut table = write
-        .open_table(schema::AUDIO_SESSIONS)
-        .map_err(StoreError::from)?;
-    if let Some(value) = table.get(key.as_slice()).map_err(StoreError::from)? {
+    let mut table = write.open_table(schema::AUDIO_SESSIONS)?;
+    if let Some(value) = table.get(key.as_slice())? {
         let existing = decode_and_validate(key.as_slice(), value.value())?;
         drop(value);
         if existing == record {
@@ -325,9 +312,7 @@ fn record_offer(
     }
     let encoded = encode(&record)?;
     make_room(&mut table, &record, now_ms)?;
-    table
-        .insert(key.as_slice(), encoded.as_slice())
-        .map_err(StoreError::from)?;
+    table.insert(key.as_slice(), encoded.as_slice())?;
     Ok(AudioSessionWriteOutcome::Inserted)
 }
 
@@ -342,10 +327,8 @@ fn accept(
         .map_err(|_| AudioSessionStoreError::InvalidControl)?;
     validate_control_envelope(envelope, AUDIO_ACCEPT_CONTENT_TYPE, *accept)?;
     let key = key(local_account_id, accept.context.session_id);
-    let mut table = write
-        .open_table(schema::AUDIO_SESSIONS)
-        .map_err(StoreError::from)?;
-    let Some(value) = table.get(key.as_slice()).map_err(StoreError::from)? else {
+    let mut table = write.open_table(schema::AUDIO_SESSIONS)?;
+    let Some(value) = table.get(key.as_slice())? else {
         return Err(AudioSessionStoreError::MissingSession);
     };
     let mut record = decode_and_validate(key.as_slice(), value.value())?;
@@ -394,10 +377,8 @@ fn reject(
         .map_err(|_| AudioSessionStoreError::InvalidControl)?;
     validate_control_envelope(envelope, AUDIO_REJECT_CONTENT_TYPE, *reject)?;
     let key = key(local_account_id, reject.context.session_id);
-    let mut table = write
-        .open_table(schema::AUDIO_SESSIONS)
-        .map_err(StoreError::from)?;
-    let Some(value) = table.get(key.as_slice()).map_err(StoreError::from)? else {
+    let mut table = write.open_table(schema::AUDIO_SESSIONS)?;
+    let Some(value) = table.get(key.as_slice())? else {
         return Err(AudioSessionStoreError::MissingSession);
     };
     let mut record = decode_and_validate(key.as_slice(), value.value())?;
@@ -440,10 +421,8 @@ fn stop(
         .map_err(|_| AudioSessionStoreError::InvalidControl)?;
     validate_control_envelope(envelope, AUDIO_STOP_CONTENT_TYPE, *stop)?;
     let key = key(local_account_id, stop.context.session_id);
-    let mut table = write
-        .open_table(schema::AUDIO_SESSIONS)
-        .map_err(StoreError::from)?;
-    let Some(value) = table.get(key.as_slice()).map_err(StoreError::from)? else {
+    let mut table = write.open_table(schema::AUDIO_SESSIONS)?;
+    let Some(value) = table.get(key.as_slice())? else {
         return Err(AudioSessionStoreError::MissingSession);
     };
     let mut record = decode_and_validate(key.as_slice(), value.value())?;
@@ -630,9 +609,7 @@ fn persist(
 ) -> Result<(), AudioSessionStoreError> {
     validate_record(record)?;
     let encoded = encode(record)?;
-    table
-        .insert(key, encoded.as_slice())
-        .map_err(StoreError::from)?;
+    table.insert(key, encoded.as_slice())?;
     Ok(())
 }
 
@@ -829,17 +806,15 @@ fn is_zero(bytes: &[u8]) -> bool {
 }
 
 pub(crate) fn audit(database: &redb::Database) -> Result<(), AudioSessionStoreError> {
-    let read = database.begin_read().map_err(StoreError::from)?;
-    let table = read
-        .open_table(schema::AUDIO_SESSIONS)
-        .map_err(StoreError::from)?;
-    let count = usize::try_from(table.len().map_err(StoreError::from)?)
-        .map_err(|_| AudioSessionStoreError::RecordQuotaExceeded)?;
+    let read = database.begin_read()?;
+    let table = read.open_table(schema::AUDIO_SESSIONS)?;
+    let count =
+        usize::try_from(table.len()?).map_err(|_| AudioSessionStoreError::RecordQuotaExceeded)?;
     if count > MAX_AUDIO_SESSION_RECORDS {
         return Err(AudioSessionStoreError::RecordQuotaExceeded);
     }
-    for row in table.iter().map_err(StoreError::from)? {
-        let (key, value) = row.map_err(StoreError::from)?;
+    for row in table.iter()? {
+        let (key, value) = row?;
         decode_and_validate(key.value(), value.value())?;
     }
     Ok(())
@@ -872,6 +847,8 @@ pub enum AudioSessionStoreError {
     #[error("audio session record quota exceeded")]
     RecordQuotaExceeded,
 }
+
+store_error_from_redb!(AudioSessionStoreError);
 
 #[cfg(test)]
 mod tests;

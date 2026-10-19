@@ -744,3 +744,5 @@ pub enum MessageArchiveStoreError {
     #[error("message archive index is corrupt: {0}")]
     Corrupt(&'static str),
 }
+
+store_error_from_redb!(MessageArchiveStoreError);

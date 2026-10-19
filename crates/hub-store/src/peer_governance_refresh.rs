@@ -125,10 +125,8 @@ pub(crate) fn prepare_contact_refresh_cleanup_in_read(
 ) -> Result<PreparedContactRefreshCleanup, PeerGovernanceRefreshStoreError> {
     let key = refresh_key(local, peer).to_vec();
     let raw = read
-        .open_table(schema::PEER_GOVERNANCE_REFRESH)
-        .map_err(StoreError::from)?
-        .get(key.as_slice())
-        .map_err(StoreError::from)?
+        .open_table(schema::PEER_GOVERNANCE_REFRESH)?
+        .get(key.as_slice())?
         .map(|value| value.value().to_vec());
     let refresh = raw.as_deref().map(decode_marker).transpose()?;
     if refresh
@@ -373,7 +371,7 @@ impl<'store> PeerGovernanceRefreshRepository<'store> {
         };
         put_marker(&write, &marker)?;
         persist_usage(&write, &account_usage, &directory_usage)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(marker)
     }
 
@@ -393,16 +391,14 @@ impl<'store> PeerGovernanceRefreshRepository<'store> {
         let mut account_usage = account_usage(&write, local)?;
         let mut directory_usage = directory_usage(&write)?;
         let request_id = marker.request.request_id;
-        let mut staged = write
-            .open_table(schema::PEER_GOVERNANCE_STAGING)
-            .map_err(StoreError::from)?;
+        let mut staged = write.open_table(schema::PEER_GOVERNANCE_STAGING)?;
         for envelope in page.unsigned.envelopes.as_slice() {
             verify_governance_operation_crypto(peer, envelope)
                 .map_err(|_| PeerGovernanceRefreshStoreError::InvalidEvidence)?;
             let operation_id = envelope.unsigned.governance_op_id;
             let key = staging_key(local, peer, request_id, operation_id);
             let bytes = encode_exact(envelope)?;
-            match staged.get(key.as_slice()).map_err(StoreError::from)? {
+            match staged.get(key.as_slice())? {
                 Some(existing) if existing.value() == bytes.as_slice() => continue,
                 Some(_) => return Err(PeerGovernanceRefreshStoreError::ConflictingEvidence),
                 None => {}
@@ -413,9 +409,7 @@ impl<'store> PeerGovernanceRefreshRepository<'store> {
                 u64::try_from(bytes.len())
                     .map_err(|_| PeerGovernanceRefreshStoreError::QuotaExceeded)?,
             )?;
-            staged
-                .insert(key.as_slice(), bytes.as_slice())
-                .map_err(StoreError::from)?;
+            staged.insert(key.as_slice(), bytes.as_slice())?;
             marker.staged_record_count = marker
                 .staged_record_count
                 .checked_add(1)
@@ -454,7 +448,7 @@ impl<'store> PeerGovernanceRefreshRepository<'store> {
         marker.validate()?;
         put_marker(&write, &marker)?;
         persist_usage(&write, &account_usage, &directory_usage)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(marker)
     }
 
@@ -468,17 +462,11 @@ impl<'store> PeerGovernanceRefreshRepository<'store> {
         closure
             .validate_shape()
             .map_err(|_| PeerGovernanceRefreshStoreError::InvalidClosure)?;
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         let marker_key = refresh_key(local, peer);
         let marker_bytes = read
-            .open_table(schema::PEER_GOVERNANCE_REFRESH)
-            .map_err(StoreError::from)?
-            .get(marker_key.as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::PEER_GOVERNANCE_REFRESH)?
+            .get(marker_key.as_slice())?
             .map(|value| value.value().to_vec())
             .ok_or(PeerGovernanceRefreshStoreError::RefreshNotFound)?;
         let marker = decode_marker(&marker_bytes)?;
@@ -645,7 +633,7 @@ impl<'store> PeerGovernanceRefreshRepository<'store> {
 
         let write = crate::durable_write(&self.store.database())?;
         apply_refresh_completion_in_write(&write, &prepared)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(manifest_id)
     }
 
@@ -668,9 +656,9 @@ impl<'store> PeerGovernanceRefreshRepository<'store> {
             _ => false,
         };
         if aborted {
-            write.commit().map_err(StoreError::from)?;
+            write.commit()?;
         } else {
-            write.abort().map_err(StoreError::from)?;
+            write.abort()?;
         }
         Ok(aborted)
     }
@@ -711,10 +699,10 @@ impl<'store> PeerGovernanceRefreshRepository<'store> {
     ) -> Result<bool, PeerGovernanceRefreshStoreError> {
         let write = crate::durable_write(&self.store.database())?;
         if abort_marker_in_write(&write, marker)? {
-            write.commit().map_err(StoreError::from)?;
+            write.commit()?;
             Ok(true)
         } else {
-            write.abort().map_err(StoreError::from)?;
+            write.abort()?;
             Ok(false)
         }
     }
@@ -724,15 +712,9 @@ impl<'store> PeerGovernanceRefreshRepository<'store> {
         local: AccountId,
         peer: AccountId,
     ) -> Result<Option<PeerGovernanceRefresh>, PeerGovernanceRefreshStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        read.open_table(schema::PEER_GOVERNANCE_REFRESH)
-            .map_err(StoreError::from)?
-            .get(refresh_key(local, peer).as_slice())
-            .map_err(StoreError::from)?
+        let read = self.store.database().begin_read()?;
+        read.open_table(schema::PEER_GOVERNANCE_REFRESH)?
+            .get(refresh_key(local, peer).as_slice())?
             .map(|value| decode_marker(value.value()))
             .transpose()
     }
@@ -742,16 +724,10 @@ impl<'store> PeerGovernanceRefreshRepository<'store> {
         local: AccountId,
         peer: AccountId,
     ) -> Result<bool, PeerGovernanceRefreshStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         let marker = read
-            .open_table(schema::PEER_GOVERNANCE_REFRESH)
-            .map_err(StoreError::from)?
-            .get(refresh_key(local, peer).as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::PEER_GOVERNANCE_REFRESH)?
+            .get(refresh_key(local, peer).as_slice())?
             .is_some();
         Ok(marker)
     }
@@ -778,10 +754,8 @@ fn abort_marker_in_write(
         .checked_sub(1)
         .ok_or(PeerGovernanceRefreshStoreError::Corrupt)?;
     write
-        .open_table(schema::PEER_GOVERNANCE_REFRESH)
-        .map_err(StoreError::from)?
-        .remove(refresh_key(marker.local_account, marker.peer_account).as_slice())
-        .map_err(StoreError::from)?;
+        .open_table(schema::PEER_GOVERNANCE_REFRESH)?
+        .remove(refresh_key(marker.local_account, marker.peer_account).as_slice())?;
     persist_usage(write, &account, &directory)?;
     Ok(true)
 }
@@ -790,9 +764,7 @@ fn prepare_staging_guards(
     read: &redb::ReadTransaction,
     marker: &PeerGovernanceRefresh,
 ) -> Result<(Vec<GovernanceEnvelope>, Vec<RefreshRawGuard>), PeerGovernanceRefreshStoreError> {
-    let table = read
-        .open_table(schema::PEER_GOVERNANCE_STAGING)
-        .map_err(StoreError::from)?;
+    let table = read.open_table(schema::PEER_GOVERNANCE_STAGING)?;
     let (start, end) = staging_range(
         marker.local_account,
         marker.peer_account,
@@ -801,11 +773,8 @@ fn prepare_staging_guards(
     let mut operations = Vec::new();
     let mut guards = Vec::new();
     let mut bytes = 0_u64;
-    for row in table
-        .range(start.as_slice()..=end.as_slice())
-        .map_err(StoreError::from)?
-    {
-        let (key, value) = row.map_err(StoreError::from)?;
+    for row in table.range(start.as_slice()..=end.as_slice())? {
+        let (key, value) = row?;
         if key.value().len() != STAGING_KEY_BYTES {
             return Err(PeerGovernanceRefreshStoreError::Corrupt);
         }
@@ -849,10 +818,8 @@ fn read_account_usage_for_refresh(
     local: AccountId,
 ) -> Result<repository_usage::PeerGovernanceUsage, PeerGovernanceRefreshStoreError> {
     let usage = read
-        .open_table(schema::PEER_GOVERNANCE_USAGE)
-        .map_err(StoreError::from)?
-        .get(local.as_bytes().as_slice())
-        .map_err(StoreError::from)?
+        .open_table(schema::PEER_GOVERNANCE_USAGE)?
+        .get(local.as_bytes().as_slice())?
         .map(|value| repository_usage::decode_peer_governance_usage(value.value()))
         .transpose()?
         .ok_or(PeerGovernanceRefreshStoreError::Corrupt)?;
@@ -865,10 +832,8 @@ fn read_account_usage_for_refresh(
 fn read_directory_usage_for_refresh(
     read: &redb::ReadTransaction,
 ) -> Result<repository_usage::PeerGovernanceDirectoryUsage, PeerGovernanceRefreshStoreError> {
-    read.open_table(schema::PEER_GOVERNANCE_DIRECTORY_USAGE)
-        .map_err(StoreError::from)?
-        .get(repository_usage::DIRECTORY_USAGE_KEY.as_slice())
-        .map_err(StoreError::from)?
+    read.open_table(schema::PEER_GOVERNANCE_DIRECTORY_USAGE)?
+        .get(repository_usage::DIRECTORY_USAGE_KEY.as_slice())?
         .map(|value| repository_usage::decode_peer_governance_directory_usage(value.value()))
         .transpose()?
         .ok_or(PeerGovernanceRefreshStoreError::Corrupt)
@@ -881,10 +846,8 @@ fn prepare_usage_guard(
     proposed: Vec<u8>,
 ) -> Result<RefreshRawGuard, PeerGovernanceRefreshStoreError> {
     let expected = read
-        .open_table(table)
-        .map_err(StoreError::from)?
-        .get(key.as_slice())
-        .map_err(StoreError::from)?
+        .open_table(table)?
+        .get(key.as_slice())?
         .map(|value| value.value().to_vec())
         .ok_or(PeerGovernanceRefreshStoreError::Corrupt)?;
     Ok(RefreshRawGuard {
@@ -900,10 +863,8 @@ fn read_refresh_guard(
     key: Vec<u8>,
 ) -> Result<RefreshRawGuard, PeerGovernanceRefreshStoreError> {
     let expected = read
-        .open_table(table)
-        .map_err(StoreError::from)?
-        .get(key.as_slice())
-        .map_err(StoreError::from)?
+        .open_table(table)?
+        .get(key.as_slice())?
         .map(|value| value.value().to_vec());
     Ok(RefreshRawGuard {
         key,
@@ -971,8 +932,8 @@ fn check_refresh_guard(
     table: redb::TableDefinition<&'static [u8], &'static [u8]>,
     guard: &RefreshRawGuard,
 ) -> Result<(), PeerGovernanceRefreshStoreError> {
-    let table = write.open_table(table).map_err(StoreError::from)?;
-    let current = table.get(guard.key.as_slice()).map_err(StoreError::from)?;
+    let table = write.open_table(table)?;
+    let current = table.get(guard.key.as_slice())?;
     if current.as_ref().map(|value| value.value()) != guard.expected.as_deref() {
         return Err(PeerGovernanceRefreshStoreError::ConflictingEvidence);
     }
@@ -984,17 +945,13 @@ fn apply_refresh_guard(
     table: redb::TableDefinition<&'static [u8], &'static [u8]>,
     guard: &RefreshRawGuard,
 ) -> Result<(), PeerGovernanceRefreshStoreError> {
-    let mut table = write.open_table(table).map_err(StoreError::from)?;
+    let mut table = write.open_table(table)?;
     match guard.proposed.as_deref() {
         Some(value) => {
-            table
-                .insert(guard.key.as_slice(), value)
-                .map_err(StoreError::from)?;
+            table.insert(guard.key.as_slice(), value)?;
         }
         None => {
-            table
-                .remove(guard.key.as_slice())
-                .map_err(StoreError::from)?;
+            table.remove(guard.key.as_slice())?;
         }
     }
     Ok(())
@@ -1203,3 +1160,5 @@ pub enum PeerGovernanceRefreshStoreError {
     #[error("peer-governance refresh repository is corrupt")]
     Corrupt,
 }
+
+store_error_from_redb!(PeerGovernanceRefreshStoreError);

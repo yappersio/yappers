@@ -129,7 +129,7 @@ impl Store {
         selector: DeviceRouteSelector,
         observed_now_ms: u64,
     ) -> Result<PreparedAcceptedContactRouteAuthority, AcceptedContactRouteAuthorityError> {
-        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
         prepare_current_in_read(
             &read,
             local_account,
@@ -148,7 +148,7 @@ impl Store {
         observed_now_ms: u64,
     ) -> Result<DeviceRouteEnvelope, AcceptedContactRouteAuthorityError> {
         prepared.validate_seal()?;
-        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
         let current = prepare_current_in_read(
             &read,
             prepared.local_account,
@@ -338,3 +338,5 @@ pub enum AcceptedContactRouteAuthorityError {
     #[error("prepared accepted-contact route authority is invalid")]
     InvalidPrepared,
 }
+
+store_error_from_redb!(AcceptedContactRouteAuthorityError);

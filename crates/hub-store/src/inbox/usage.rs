@@ -96,15 +96,12 @@ fn clear_usage_rows_in_write(write: &redb::WriteTransaction) -> StoreResult<()> 
 pub(crate) fn load_usage_in_write(
     write: &redb::WriteTransaction,
 ) -> Result<InboxUsage, InboxStoreError> {
-    let table = write
-        .open_table(schema::INBOX_USAGE)
-        .map_err(StoreError::from)?;
-    if table.len().map_err(StoreError::from)? != 1 {
+    let table = write.open_table(schema::INBOX_USAGE)?;
+    if table.len()? != 1 {
         return Err(InboxStoreError::Corrupt("inbox usage row count is invalid"));
     }
     let value = table
-        .get(USAGE_KEY)
-        .map_err(StoreError::from)?
+        .get(USAGE_KEY)?
         .ok_or(InboxStoreError::Corrupt("inbox usage row is missing"))?;
     decode_usage(value.value())
 }
@@ -126,10 +123,8 @@ pub(crate) fn store_usage_in_write(
 ) -> Result<(), InboxStoreError> {
     let encoded = encode_usage(usage);
     write
-        .open_table(schema::INBOX_USAGE)
-        .map_err(StoreError::from)?
-        .insert(USAGE_KEY, encoded.as_slice())
-        .map_err(StoreError::from)?;
+        .open_table(schema::INBOX_USAGE)?
+        .insert(USAGE_KEY, encoded.as_slice())?;
     Ok(())
 }
 

@@ -1,7 +1,5 @@
 use redb::ReadableTable;
 
-use crate::StoreError;
-
 use super::ManifestStoreError;
 
 const VALUE_VERSION: u16 = 1;
@@ -92,7 +90,7 @@ where
     T: ReadableTable<&'static [u8], &'static [u8]>,
 {
     validate_table_shape(table)?;
-    let expected = table.get(GLOBAL_KEY).map_err(StoreError::from)?;
+    let expected = table.get(GLOBAL_KEY)?;
     if expected
         .as_ref()
         .is_some_and(|value| value.value().len() != VALUE_BYTES)
@@ -120,7 +118,7 @@ pub(super) fn validate_table_shape<T>(table: &T) -> Result<(), ManifestStoreErro
 where
     T: ReadableTable<&'static [u8], &'static [u8]>,
 {
-    if table.len().map_err(StoreError::from)? > 1 {
+    if table.len()? > 1 {
         return Err(ManifestStoreError::Corrupt(
             "manifest candidate state row quota exceeded",
         ));

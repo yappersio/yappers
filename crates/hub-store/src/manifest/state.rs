@@ -1,8 +1,6 @@
 use hub_core::ids::AccountId;
 use redb::ReadableTable;
 
-use crate::StoreError;
-
 use super::{ManifestStoreError, StorageClass};
 
 const VALUE_VERSION: u16 = 1;
@@ -74,7 +72,7 @@ pub(super) fn read_guard<T>(
 where
     T: ReadableTable<&'static [u8], &'static [u8]>,
 {
-    let expected = table.get(key).map_err(StoreError::from)?;
+    let expected = table.get(key)?;
     if expected
         .as_ref()
         .is_some_and(|value| value.value().len() != VALUE_BYTES)
@@ -103,7 +101,7 @@ pub(super) fn validate_table_shape<T>(table: &T) -> Result<(), ManifestStoreErro
 where
     T: ReadableTable<&'static [u8], &'static [u8]>,
 {
-    if table.len().map_err(StoreError::from)? > MAX_TRUSTED_MANIFESTS_TOTAL + 1 {
+    if table.len()? > MAX_TRUSTED_MANIFESTS_TOTAL + 1 {
         return Err(ManifestStoreError::Corrupt(
             "trusted manifest state row quota exceeded",
         ));

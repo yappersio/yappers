@@ -69,18 +69,11 @@ impl<'store> GovernanceRepository<'store> {
         account_id: AccountId,
         operation_id: GovernanceOpId,
     ) -> Result<Option<GovernanceEnvelope>, GovernanceStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::GOVERNANCE)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::GOVERNANCE)?;
         let key = operation_key(account_id, operation_id);
         let encoded = table
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
+            .get(key.as_slice())?
             .map(|value| value.value().to_vec());
         encoded
             .as_deref()
@@ -96,20 +89,10 @@ impl<'store> GovernanceRepository<'store> {
     ) -> Result<GovernancePage, GovernanceStoreError> {
         validate_page_request(max_records)?;
 
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let operations = read
-            .open_table(schema::GOVERNANCE)
-            .map_err(StoreError::from)?;
-        let frontiers = read
-            .open_table(schema::GOVERNANCE_FRONTIER)
-            .map_err(StoreError::from)?;
-        let referenced = read
-            .open_table(schema::GOVERNANCE_REFERENCED)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let operations = read.open_table(schema::GOVERNANCE)?;
+        let frontiers = read.open_table(schema::GOVERNANCE_FRONTIER)?;
+        let referenced = read.open_table(schema::GOVERNANCE_REFERENCED)?;
         let frontier = read_validated_frontier(account_id, &frontiers, &operations, &referenced)?;
         load_operation_page(
             account_id,
@@ -133,17 +116,9 @@ impl<'store> GovernanceRepository<'store> {
             "expected governance continuation frontier is not sorted and unique",
         )?;
 
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let operations = read
-            .open_table(schema::GOVERNANCE)
-            .map_err(StoreError::from)?;
-        let frontiers = read
-            .open_table(schema::GOVERNANCE_FRONTIER)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let operations = read.open_table(schema::GOVERNANCE)?;
+        let frontiers = read.open_table(schema::GOVERNANCE_FRONTIER)?;
         let actual_frontier = read_persisted_frontier(account_id, &frontiers)?;
         if actual_frontier != expected_frontier {
             return Err(GovernanceStoreError::FrontierConflict {
@@ -154,8 +129,7 @@ impl<'store> GovernanceRepository<'store> {
 
         let cursor_key = operation_key(account_id, after_operation_id);
         let cursor = operations
-            .get(cursor_key.as_slice())
-            .map_err(StoreError::from)?
+            .get(cursor_key.as_slice())?
             .ok_or(GovernanceStoreError::InvalidContinuationCursor)?;
         decode_operation(cursor.value(), account_id, after_operation_id)?;
 
@@ -172,20 +146,10 @@ impl<'store> GovernanceRepository<'store> {
         &self,
         account_id: AccountId,
     ) -> Result<Vec<GovernanceOpId>, GovernanceStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let frontiers = read
-            .open_table(schema::GOVERNANCE_FRONTIER)
-            .map_err(StoreError::from)?;
-        let operations = read
-            .open_table(schema::GOVERNANCE)
-            .map_err(StoreError::from)?;
-        let referenced = read
-            .open_table(schema::GOVERNANCE_REFERENCED)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let frontiers = read.open_table(schema::GOVERNANCE_FRONTIER)?;
+        let operations = read.open_table(schema::GOVERNANCE)?;
+        let referenced = read.open_table(schema::GOVERNANCE_REFERENCED)?;
         read_validated_frontier(account_id, &frontiers, &operations, &referenced)
     }
 
@@ -196,14 +160,8 @@ impl<'store> GovernanceRepository<'store> {
         &self,
         account_id: AccountId,
     ) -> Result<Vec<GovernanceOpId>, GovernanceStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let frontiers = read
-            .open_table(schema::GOVERNANCE_FRONTIER)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let frontiers = read.open_table(schema::GOVERNANCE_FRONTIER)?;
         read_persisted_frontier(account_id, &frontiers)
     }
 
@@ -214,7 +172,7 @@ impl<'store> GovernanceRepository<'store> {
     ) -> Result<Vec<GovernanceOpId>, GovernanceStoreError> {
         let write = crate::durable_write(&self.store.database())?;
         let resulting_frontier = append_in_write(&write, envelope, expected_frontier)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(resulting_frontier)
     }
 
@@ -225,7 +183,7 @@ impl<'store> GovernanceRepository<'store> {
     ) -> Result<(), GovernanceStoreError> {
         let write = crate::durable_write(&self.store.database())?;
         merge_closure_in_write(&write, operations, expected_final_frontier)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(())
     }
 }
@@ -239,12 +197,9 @@ pub(crate) fn assert_frontier_in_write(
         expected_frontier,
         "expected governance frontier is not sorted and unique",
     )?;
-    let frontiers = write
-        .open_table(schema::GOVERNANCE_FRONTIER)
-        .map_err(StoreError::from)?;
+    let frontiers = write.open_table(schema::GOVERNANCE_FRONTIER)?;
     let current = frontiers
-        .get(account_id.as_bytes().as_slice())
-        .map_err(StoreError::from)?
+        .get(account_id.as_bytes().as_slice())?
         .map(|value| decode_frontier(value.value()))
         .transpose()?
         .unwrap_or_default();
@@ -298,18 +253,11 @@ pub(crate) fn append_in_write(
     let encoded_operation = encode_operation(&canonical)?;
     let operation_storage_key = operation_key(account_id, operation_id);
 
-    let mut operations = write
-        .open_table(schema::GOVERNANCE)
-        .map_err(StoreError::from)?;
-    let mut frontiers = write
-        .open_table(schema::GOVERNANCE_FRONTIER)
-        .map_err(StoreError::from)?;
-    let mut referenced = write
-        .open_table(schema::GOVERNANCE_REFERENCED)
-        .map_err(StoreError::from)?;
+    let mut operations = write.open_table(schema::GOVERNANCE)?;
+    let mut frontiers = write.open_table(schema::GOVERNANCE_FRONTIER)?;
+    let mut referenced = write.open_table(schema::GOVERNANCE_REFERENCED)?;
     let current_bytes = frontiers
-        .get(account_id.as_bytes().as_slice())
-        .map_err(StoreError::from)?
+        .get(account_id.as_bytes().as_slice())?
         .map(|value| value.value().to_vec());
     let current = current_bytes
         .as_deref()
@@ -335,11 +283,7 @@ pub(crate) fn append_in_write(
             actual: current,
         });
     }
-    if operations
-        .get(operation_storage_key.as_slice())
-        .map_err(StoreError::from)?
-        .is_some()
-    {
+    if operations.get(operation_storage_key.as_slice())?.is_some() {
         return Err(GovernanceStoreError::DuplicateOperation);
     }
 
@@ -356,8 +300,7 @@ pub(crate) fn append_in_write(
         for parent_id in parents {
             let parent_key = operation_key(account_id, *parent_id);
             let parent = operations
-                .get(parent_key.as_slice())
-                .map_err(StoreError::from)?
+                .get(parent_key.as_slice())?
                 .ok_or(GovernanceStoreError::MissingParent(*parent_id))?;
             let parent = decode_operation(parent.value(), account_id, *parent_id)?;
             max_parent_height = max_parent_height.max(parent.unsigned.id_body.logical_height);
@@ -377,22 +320,16 @@ pub(crate) fn append_in_write(
     let encoded_frontier = encode_frontier(&resulting_frontier)?;
     for parent_id in parents {
         let parent_key = operation_key(account_id, *parent_id);
-        referenced
-            .insert(parent_key.as_slice(), REFERENCED_VALUE)
-            .map_err(StoreError::from)?;
+        referenced.insert(parent_key.as_slice(), REFERENCED_VALUE)?;
     }
-    operations
-        .insert(
-            operation_storage_key.as_slice(),
-            encoded_operation.as_slice(),
-        )
-        .map_err(StoreError::from)?;
-    frontiers
-        .insert(
-            account_id.as_bytes().as_slice(),
-            encoded_frontier.as_slice(),
-        )
-        .map_err(StoreError::from)?;
+    operations.insert(
+        operation_storage_key.as_slice(),
+        encoded_operation.as_slice(),
+    )?;
+    frontiers.insert(
+        account_id.as_bytes().as_slice(),
+        encoded_frontier.as_slice(),
+    )?;
     drop((operations, frontiers, referenced));
     crate::account_evidence::touch_in_write(write, account_id)?;
     Ok(resulting_frontier)
@@ -522,26 +459,17 @@ pub(crate) fn merge_closure_in_write(
     }
     let encoded_frontier = encode_frontier(expected_final_frontier)?;
 
-    let mut operation_table = write
-        .open_table(schema::GOVERNANCE)
-        .map_err(StoreError::from)?;
-    let mut frontier_table = write
-        .open_table(schema::GOVERNANCE_FRONTIER)
-        .map_err(StoreError::from)?;
-    let mut referenced = write
-        .open_table(schema::GOVERNANCE_REFERENCED)
-        .map_err(StoreError::from)?;
+    let mut operation_table = write.open_table(schema::GOVERNANCE)?;
+    let mut frontier_table = write.open_table(schema::GOVERNANCE_FRONTIER)?;
+    let mut referenced = write.open_table(schema::GOVERNANCE_REFERENCED)?;
     let current_frontier = read_persisted_frontier(account_id, &frontier_table)?;
     validate_frontier_graph(account_id, &current_frontier, &operation_table, &referenced)?;
     let mut changed = current_frontier != expected_final_frontier;
 
     let range_start = operation_key(account_id, GovernanceOpId::from_bytes([0; 32]));
     let range_end = operation_key(account_id, GovernanceOpId::from_bytes([0xff; 32]));
-    for entry in operation_table
-        .range(range_start.as_slice()..=range_end.as_slice())
-        .map_err(StoreError::from)?
-    {
-        let (key, durable) = entry.map_err(StoreError::from)?;
+    for entry in operation_table.range(range_start.as_slice()..=range_end.as_slice())? {
+        let (key, durable) = entry?;
         let operation_id = operation_id_from_key(key.value(), account_id)?;
         let (_, incoming_encoded) =
             prepared
@@ -561,29 +489,19 @@ pub(crate) fn merge_closure_in_write(
         for parent in operation.unsigned.id_body.parents.as_slice() {
             let key = operation_key(account_id, *parent);
             if !is_referenced(&referenced, key.as_slice())? {
-                referenced
-                    .insert(key.as_slice(), REFERENCED_VALUE)
-                    .map_err(StoreError::from)?;
+                referenced.insert(key.as_slice(), REFERENCED_VALUE)?;
             }
         }
         let key = operation_key(account_id, operation_id);
-        if operation_table
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
-            .is_none()
-        {
-            operation_table
-                .insert(key.as_slice(), encoded.as_slice())
-                .map_err(StoreError::from)?;
+        if operation_table.get(key.as_slice())?.is_none() {
+            operation_table.insert(key.as_slice(), encoded.as_slice())?;
             changed = true;
         }
     }
-    frontier_table
-        .insert(
-            account_id.as_bytes().as_slice(),
-            encoded_frontier.as_slice(),
-        )
-        .map_err(StoreError::from)?;
+    frontier_table.insert(
+        account_id.as_bytes().as_slice(),
+        encoded_frontier.as_slice(),
+    )?;
     drop((operation_table, frontier_table, referenced));
     if changed {
         crate::account_evidence::touch_in_write(write, account_id)?;
@@ -596,13 +514,10 @@ pub(crate) fn get_operation_in_read(
     account_id: AccountId,
     operation_id: GovernanceOpId,
 ) -> Result<Option<GovernanceEnvelope>, GovernanceStoreError> {
-    let table = read
-        .open_table(schema::GOVERNANCE)
-        .map_err(StoreError::from)?;
+    let table = read.open_table(schema::GOVERNANCE)?;
     let key = operation_key(account_id, operation_id);
     table
-        .get(key.as_slice())
-        .map_err(StoreError::from)?
+        .get(key.as_slice())?
         .map(|value| decode_operation(value.value(), account_id, operation_id))
         .transpose()
 }
@@ -645,15 +560,9 @@ pub(crate) fn snapshot_in_read(
     read: &redb::ReadTransaction,
     account_id: AccountId,
 ) -> Result<GovernanceReadSnapshot, GovernanceStoreError> {
-    let operations = read
-        .open_table(schema::GOVERNANCE)
-        .map_err(StoreError::from)?;
-    let frontiers = read
-        .open_table(schema::GOVERNANCE_FRONTIER)
-        .map_err(StoreError::from)?;
-    let referenced = read
-        .open_table(schema::GOVERNANCE_REFERENCED)
-        .map_err(StoreError::from)?;
+    let operations = read.open_table(schema::GOVERNANCE)?;
+    let frontiers = read.open_table(schema::GOVERNANCE_FRONTIER)?;
+    let referenced = read.open_table(schema::GOVERNANCE_REFERENCED)?;
     snapshot_from_tables(account_id, &operations, &frontiers, &referenced)
 }
 
@@ -661,15 +570,9 @@ pub(crate) fn snapshot_in_write(
     write: &redb::WriteTransaction,
     account_id: AccountId,
 ) -> Result<GovernanceReadSnapshot, GovernanceStoreError> {
-    let operations = write
-        .open_table(schema::GOVERNANCE)
-        .map_err(StoreError::from)?;
-    let frontiers = write
-        .open_table(schema::GOVERNANCE_FRONTIER)
-        .map_err(StoreError::from)?;
-    let referenced = write
-        .open_table(schema::GOVERNANCE_REFERENCED)
-        .map_err(StoreError::from)?;
+    let operations = write.open_table(schema::GOVERNANCE)?;
+    let frontiers = write.open_table(schema::GOVERNANCE_FRONTIER)?;
+    let referenced = write.open_table(schema::GOVERNANCE_REFERENCED)?;
     snapshot_from_tables(account_id, &operations, &frontiers, &referenced)
 }
 
@@ -689,11 +592,8 @@ where
     let end = operation_key(account_id, GovernanceOpId::from_bytes([0xff; 32]));
     let mut result = Vec::new();
     let mut bytes = 0_usize;
-    for entry in operations
-        .range(start.as_slice()..=end.as_slice())
-        .map_err(StoreError::from)?
-    {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in operations.range(start.as_slice()..=end.as_slice())? {
+        let (key, value) = entry?;
         let operation_id = operation_id_from_key(key.value(), account_id)?;
         bytes = bytes
             .checked_add(value.value().len())
@@ -734,8 +634,7 @@ where
     F: ReadableTable<&'static [u8], &'static [u8]>,
 {
     let frontier = frontiers
-        .get(account_id.as_bytes().as_slice())
-        .map_err(StoreError::from)?
+        .get(account_id.as_bytes().as_slice())?
         .map(|value| decode_frontier(value.value()))
         .transpose()?
         .unwrap_or_default();
@@ -746,9 +645,7 @@ pub(crate) fn persisted_frontier_in_write(
     write: &redb::WriteTransaction,
     account_id: AccountId,
 ) -> Result<Vec<GovernanceOpId>, GovernanceStoreError> {
-    let frontiers = write
-        .open_table(schema::GOVERNANCE_FRONTIER)
-        .map_err(StoreError::from)?;
+    let frontiers = write.open_table(schema::GOVERNANCE_FRONTIER)?;
     read_persisted_frontier(account_id, &frontiers)
 }
 
@@ -767,15 +664,13 @@ where
         after_operation_id.unwrap_or_else(|| GovernanceOpId::from_bytes([0; 32])),
     );
     let range_end = operation_key(account_id, GovernanceOpId::from_bytes([0xff; 32]));
-    let range = operations
-        .range(range_start.as_slice()..=range_end.as_slice())
-        .map_err(StoreError::from)?;
+    let range = operations.range(range_start.as_slice()..=range_end.as_slice())?;
     let mut page = Vec::with_capacity(max_records);
     let mut encoded_bytes = 0_usize;
     let mut has_more = false;
 
     for entry in range {
-        let (key, value) = entry.map_err(StoreError::from)?;
+        let (key, value) = entry?;
         let operation_id = operation_id_from_key(key.value(), account_id)?;
         if after_operation_id == Some(operation_id) {
             continue;
@@ -912,8 +807,7 @@ where
     for operation_id in frontier {
         let key = operation_key(account_id, *operation_id);
         let operation = operations
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
+            .get(key.as_slice())?
             .ok_or(GovernanceStoreError::Corrupt(
                 "governance frontier references a missing operation",
             ))?;
@@ -931,11 +825,8 @@ where
     let mut range_end = Vec::with_capacity(AccountId::BYTE_LEN + GovernanceOpId::BYTE_LEN);
     range_end.extend_from_slice(account_id.as_bytes());
     range_end.extend_from_slice(&[0xff; GovernanceOpId::BYTE_LEN]);
-    for entry in operations
-        .range(range_start.as_slice()..=range_end.as_slice())
-        .map_err(StoreError::from)?
-    {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in operations.range(range_start.as_slice()..=range_end.as_slice())? {
+        let (key, value) = entry?;
         let key = key.value();
         if key.len() != AccountId::BYTE_LEN + GovernanceOpId::BYTE_LEN {
             return Err(GovernanceStoreError::Corrupt(
@@ -963,11 +854,7 @@ where
         let operation = decode_operation(value.value(), account_id, operation_id)?;
         for parent_id in operation.unsigned.id_body.parents.as_slice() {
             let parent_key = operation_key(account_id, *parent_id);
-            if operations
-                .get(parent_key.as_slice())
-                .map_err(StoreError::from)?
-                .is_none()
-            {
+            if operations.get(parent_key.as_slice())?.is_none() {
                 return Err(GovernanceStoreError::Corrupt(
                     "governance operation references a missing parent",
                 ));
@@ -994,11 +881,8 @@ where
 {
     let range_start = operation_key(account_id, GovernanceOpId::from_bytes([0; 32]));
     let range_end = operation_key(account_id, GovernanceOpId::from_bytes([0xff; 32]));
-    for entry in referenced
-        .range(range_start.as_slice()..=range_end.as_slice())
-        .map_err(StoreError::from)?
-    {
-        let (key, marker) = entry.map_err(StoreError::from)?;
+    for entry in referenced.range(range_start.as_slice()..=range_end.as_slice())? {
+        let (key, marker) = entry?;
         let key = key.value();
         operation_id_from_key(key, account_id)?;
         if marker.value() != REFERENCED_VALUE {
@@ -1006,7 +890,7 @@ where
                 "governance referenced marker is invalid",
             ));
         }
-        if operations.get(key).map_err(StoreError::from)?.is_none() {
+        if operations.get(key)?.is_none() {
             return Err(GovernanceStoreError::Corrupt(
                 "governance referenced marker has no operation",
             ));
@@ -1025,7 +909,7 @@ fn is_referenced<R>(referenced: &R, key: &[u8]) -> Result<bool, GovernanceStoreE
 where
     R: ReadableTable<&'static [u8], &'static [u8]>,
 {
-    match referenced.get(key).map_err(StoreError::from)? {
+    match referenced.get(key)? {
         None => Ok(false),
         Some(marker) if marker.value() == REFERENCED_VALUE => Ok(true),
         Some(_) => Err(GovernanceStoreError::Corrupt(
@@ -1164,6 +1048,8 @@ pub enum GovernanceStoreError {
     Corrupt(&'static str),
 }
 
+store_error_from_redb!(GovernanceStoreError);
+
 #[cfg(test)]
 mod tests {
     use hub_core::{
@@ -1177,7 +1063,7 @@ mod tests {
         GovernanceStoreError, MAX_GOVERNANCE_BYTES_PER_ACCOUNT, MAX_GOVERNANCE_PAGE_BYTES,
         checked_bounded_add, merge_closure_in_write,
     };
-    use crate::{Store, StoreError};
+    use crate::Store;
 
     const PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
     const OTHER_PHRASE: &str =
@@ -1216,9 +1102,9 @@ mod tests {
         operations: &[GovernanceEnvelope],
         expected_frontier: &[GovernanceOpId],
     ) -> Result<(), GovernanceStoreError> {
-        let write = store.database().begin_write().map_err(StoreError::from)?;
+        let write = store.database().begin_write()?;
         merge_closure_in_write(&write, operations, expected_frontier)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(())
     }
 

@@ -527,12 +527,9 @@ impl<'store> LocalDiagnosticRepository<'store> {
         let previous_sequence;
         let sequence;
         {
-            let mut allocators = write
-                .open_table(schema::LOCAL_DIAGNOSTIC_ALLOCATORS)
-                .map_err(StoreError::from)?;
+            let mut allocators = write.open_table(schema::LOCAL_DIAGNOSTIC_ALLOCATORS)?;
             previous_sequence = allocators
-                .get(account_id.as_bytes().as_slice())
-                .map_err(StoreError::from)?
+                .get(account_id.as_bytes().as_slice())?
                 .map(|value| decode_allocator(value.value()))
                 .transpose()?
                 .unwrap_or(0);
@@ -540,19 +537,14 @@ impl<'store> LocalDiagnosticRepository<'store> {
                 .checked_add(1)
                 .ok_or(LocalDiagnosticStoreError::SequenceExhausted)?;
             let encoded = encode_allocator(sequence);
-            allocators
-                .insert(account_id.as_bytes().as_slice(), encoded.as_slice())
-                .map_err(StoreError::from)?;
+            allocators.insert(account_id.as_bytes().as_slice(), encoded.as_slice())?;
         }
         {
-            let mut diagnostics = write
-                .open_table(schema::LOCAL_DIAGNOSTICS)
-                .map_err(StoreError::from)?;
+            let mut diagnostics = write.open_table(schema::LOCAL_DIAGNOSTICS)?;
             if previous_sequence > 0 {
                 let latest_key = diagnostic_key(account_id, previous_sequence);
                 let latest = diagnostics
-                    .get(latest_key.as_slice())
-                    .map_err(StoreError::from)?
+                    .get(latest_key.as_slice())?
                     .map(|value| value.value().to_vec())
                     .ok_or(LocalDiagnosticStoreError::Corrupt(
                         "diagnostic allocator has no latest record",
@@ -563,32 +555,22 @@ impl<'store> LocalDiagnosticRepository<'store> {
                 let oldest_sequence =
                     previous_sequence - MAX_LOCAL_DIAGNOSTIC_RECORDS_PER_ACCOUNT as u64 + 1;
                 let oldest_key = diagnostic_key(account_id, oldest_sequence);
-                if diagnostics
-                    .remove(oldest_key.as_slice())
-                    .map_err(StoreError::from)?
-                    .is_none()
-                {
+                if diagnostics.remove(oldest_key.as_slice())?.is_none() {
                     return Err(LocalDiagnosticStoreError::Corrupt(
                         "diagnostic retained suffix is incomplete",
                     ));
                 }
             }
             let key = diagnostic_key(account_id, sequence);
-            if diagnostics
-                .get(key.as_slice())
-                .map_err(StoreError::from)?
-                .is_some()
-            {
+            if diagnostics.get(key.as_slice())?.is_some() {
                 return Err(LocalDiagnosticStoreError::Corrupt(
                     "diagnostic allocator reused a sequence",
                 ));
             }
             let encoded = encode_record(occurred_at_ms, observation, friend_packet_failure);
-            diagnostics
-                .insert(key.as_slice(), encoded.as_slice())
-                .map_err(StoreError::from)?;
+            diagnostics.insert(key.as_slice(), encoded.as_slice())?;
         }
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(LocalDiagnosticRecord {
             sequence,
             occurred_at_ms,
@@ -608,21 +590,12 @@ impl<'store> LocalDiagnosticRepository<'store> {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let diagnostics = read
-            .open_table(schema::LOCAL_DIAGNOSTICS)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let diagnostics = read.open_table(schema::LOCAL_DIAGNOSTICS)?;
         let (start, end) = account_range(account_id);
         let mut records = Vec::new();
-        for entry in diagnostics
-            .range(start.as_slice()..=end.as_slice())
-            .map_err(StoreError::from)?
-        {
-            let (key, value) = entry.map_err(StoreError::from)?;
+        for entry in diagnostics.range(start.as_slice()..=end.as_slice())? {
+            let (key, value) = entry?;
             records.push(decode_record(account_id, key.value(), value.value())?);
             if records.len() > MAX_LOCAL_DIAGNOSTIC_RECORDS_PER_ACCOUNT {
                 return Err(LocalDiagnosticStoreError::Corrupt(
@@ -647,22 +620,13 @@ impl<'store> LocalDiagnosticRepository<'store> {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let diagnostics = read
-            .open_table(schema::LOCAL_DIAGNOSTICS)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let diagnostics = read.open_table(schema::LOCAL_DIAGNOSTICS)?;
         let (start, end) = account_range(account_id);
         let mut records = Vec::new();
         let mut scanned = 0_usize;
-        for entry in diagnostics
-            .range(start.as_slice()..=end.as_slice())
-            .map_err(StoreError::from)?
-        {
-            let (key, value) = entry.map_err(StoreError::from)?;
+        for entry in diagnostics.range(start.as_slice()..=end.as_slice())? {
+            let (key, value) = entry?;
             scanned = scanned
                 .checked_add(1)
                 .ok_or(LocalDiagnosticStoreError::Corrupt(
@@ -694,22 +658,13 @@ impl<'store> LocalDiagnosticRepository<'store> {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let diagnostics = read
-            .open_table(schema::LOCAL_DIAGNOSTICS)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let diagnostics = read.open_table(schema::LOCAL_DIAGNOSTICS)?;
         let (start, end) = account_range(account_id);
         let mut records = Vec::new();
         let mut scanned = 0_usize;
-        for entry in diagnostics
-            .range(start.as_slice()..=end.as_slice())
-            .map_err(StoreError::from)?
-        {
-            let (key, value) = entry.map_err(StoreError::from)?;
+        for entry in diagnostics.range(start.as_slice()..=end.as_slice())? {
+            let (key, value) = entry?;
             scanned = scanned
                 .checked_add(1)
                 .ok_or(LocalDiagnosticStoreError::Corrupt(
@@ -738,21 +693,12 @@ impl<'store> LocalDiagnosticRepository<'store> {
         &self,
         account_id: AccountId,
     ) -> Result<usize, LocalDiagnosticStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let diagnostics = read
-            .open_table(schema::LOCAL_DIAGNOSTICS)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let diagnostics = read.open_table(schema::LOCAL_DIAGNOSTICS)?;
         let (start, end) = account_range(account_id);
         let mut count = 0_usize;
-        for entry in diagnostics
-            .range(start.as_slice()..=end.as_slice())
-            .map_err(StoreError::from)?
-        {
-            let (key, value) = entry.map_err(StoreError::from)?;
+        for entry in diagnostics.range(start.as_slice()..=end.as_slice())? {
+            let (key, value) = entry?;
             decode_record(account_id, key.value(), value.value())?;
             count = count
                 .checked_add(1)
@@ -770,13 +716,11 @@ impl<'store> LocalDiagnosticRepository<'store> {
 }
 
 pub(crate) fn audit(database: &redb::Database) -> Result<(), LocalDiagnosticStoreError> {
-    let read = database.begin_read().map_err(StoreError::from)?;
-    let allocators = read
-        .open_table(schema::LOCAL_DIAGNOSTIC_ALLOCATORS)
-        .map_err(StoreError::from)?;
+    let read = database.begin_read()?;
+    let allocators = read.open_table(schema::LOCAL_DIAGNOSTIC_ALLOCATORS)?;
     let mut allocated = BTreeMap::new();
-    for entry in allocators.iter().map_err(StoreError::from)? {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in allocators.iter()? {
+        let (key, value) = entry?;
         if key.value().len() != AccountId::BYTE_LEN {
             return Err(LocalDiagnosticStoreError::Corrupt(
                 "diagnostic allocator key is invalid",
@@ -786,9 +730,7 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), LocalDiagnosticStor
         allocated.insert(account_id, decode_allocator(value.value())?);
     }
 
-    let diagnostics = read
-        .open_table(schema::LOCAL_DIAGNOSTICS)
-        .map_err(StoreError::from)?;
+    let diagnostics = read.open_table(schema::LOCAL_DIAGNOSTICS)?;
     #[derive(Clone, Copy, Default)]
     struct Suffix {
         first: u64,
@@ -797,8 +739,8 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), LocalDiagnosticStor
     }
 
     let mut suffixes = BTreeMap::<AccountId, Suffix>::new();
-    for entry in diagnostics.iter().map_err(StoreError::from)? {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in diagnostics.iter()? {
+        let (key, value) = entry?;
         let (account_id, sequence) = decode_key(key.value())?;
         let record = decode_record(account_id, key.value(), value.value())?;
         if record.sequence != sequence
@@ -1322,6 +1264,8 @@ pub enum LocalDiagnosticStoreError {
     #[error("local diagnostic repository is corrupt: {0}")]
     Corrupt(&'static str),
 }
+
+store_error_from_redb!(LocalDiagnosticStoreError);
 
 #[cfg(test)]
 mod tests {

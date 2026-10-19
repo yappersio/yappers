@@ -165,18 +165,11 @@ impl<'store> LocalSourceRepository<'store> {
     }
 
     pub fn head(&self, selector: SourceSelector) -> Result<Option<SourceHead>, SourceStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::LOCAL_SOURCE_HEADS)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::LOCAL_SOURCE_HEADS)?;
         let key = selector_key(selector);
         let encoded = table
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
+            .get(key.as_slice())?
             .map(|value| value.value().to_vec());
         encoded.as_deref().map(decode_head).transpose()
     }
@@ -185,23 +178,12 @@ impl<'store> LocalSourceRepository<'store> {
         &self,
         account_id: AccountId,
     ) -> Result<SourceUsageSnapshot, SourceStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let usage = read
-            .open_table(schema::LOCAL_SOURCE_USAGE)
-            .map_err(StoreError::from)?;
-        let heads = read
-            .open_table(schema::LOCAL_SOURCE_HEADS)
-            .map_err(StoreError::from)?;
-        let log = read
-            .open_table(schema::LOCAL_SOURCE_LOG)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let usage = read.open_table(schema::LOCAL_SOURCE_USAGE)?;
+        let heads = read.open_table(schema::LOCAL_SOURCE_HEADS)?;
+        let log = read.open_table(schema::LOCAL_SOURCE_LOG)?;
         let encoded = usage
-            .get(account_id.as_bytes().as_slice())
-            .map_err(StoreError::from)?
+            .get(account_id.as_bytes().as_slice())?
             .map(|value| value.value().to_vec());
         let snapshot = encoded.as_deref().map(decode_usage).transpose()?;
         match snapshot {
@@ -241,25 +223,17 @@ impl<'store> LocalSourceRepository<'store> {
             return Err(SourceStoreError::InvalidPageRequest);
         }
 
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let heads = read
-            .open_table(schema::LOCAL_SOURCE_HEADS)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let heads = read.open_table(schema::LOCAL_SOURCE_HEADS)?;
         let range_start = after_selector
             .map_or_else(|| selector_prefix_key(account_id, [0; 32], 0), selector_key);
         let range_end = selector_prefix_key(account_id, [0xff; 32], u32::MAX);
-        let range = heads
-            .range(range_start.as_slice()..=range_end.as_slice())
-            .map_err(StoreError::from)?;
+        let range = heads.range(range_start.as_slice()..=range_end.as_slice())?;
         let mut entries = Vec::with_capacity(max_records);
         let mut has_more = false;
 
         for entry in range {
-            let (key, value) = entry.map_err(StoreError::from)?;
+            let (key, value) = entry?;
             let selector = decode_selector_key(key.value(), account_id)?;
             if after_selector == Some(selector) {
                 continue;
@@ -511,23 +485,15 @@ impl<'store> LocalSourceRepository<'store> {
             }
         }
         let outcome = {
-            let mut heads = write
-                .open_table(schema::LOCAL_SOURCE_HEADS)
-                .map_err(StoreError::from)?;
-            let mut log = write
-                .open_table(schema::LOCAL_SOURCE_LOG)
-                .map_err(StoreError::from)?;
-            let mut usage_table = write
-                .open_table(schema::LOCAL_SOURCE_USAGE)
-                .map_err(StoreError::from)?;
+            let mut heads = write.open_table(schema::LOCAL_SOURCE_HEADS)?;
+            let mut log = write.open_table(schema::LOCAL_SOURCE_LOG)?;
+            let mut usage_table = write.open_table(schema::LOCAL_SOURCE_USAGE)?;
             let current_bytes = heads
-                .get(selector_key.as_slice())
-                .map_err(StoreError::from)?
+                .get(selector_key.as_slice())?
                 .map(|value| value.value().to_vec());
             let current = current_bytes.as_deref().map(decode_head).transpose()?;
             let existing = log
-                .get(operation_key.as_slice())
-                .map_err(StoreError::from)?
+                .get(operation_key.as_slice())?
                 .map(|value| value.value().to_vec());
             if !idempotent && current != expected_head {
                 return Err(SourceStoreError::HeadConflict {
@@ -561,8 +527,7 @@ impl<'store> LocalSourceRepository<'store> {
                 }
                 let account_key = body.account_id.as_bytes();
                 let usage_bytes = usage_table
-                    .get(account_key.as_slice())
-                    .map_err(StoreError::from)?
+                    .get(account_key.as_slice())?
                     .map(|value| value.value().to_vec());
                 let usage = match usage_bytes.as_deref().map(decode_usage).transpose()? {
                     Some(usage) => usage,
@@ -579,15 +544,10 @@ impl<'store> LocalSourceRepository<'store> {
                     operation_id: operation.unsigned.operation_id,
                 };
                 let encoded_head = encode_head(next);
-                log.insert(operation_key.as_slice(), encoded_value.as_slice())
-                    .map_err(StoreError::from)?;
-                heads
-                    .insert(selector_key.as_slice(), encoded_head.as_slice())
-                    .map_err(StoreError::from)?;
+                log.insert(operation_key.as_slice(), encoded_value.as_slice())?;
+                heads.insert(selector_key.as_slice(), encoded_head.as_slice())?;
                 let encoded_usage = encode_usage(next_usage);
-                usage_table
-                    .insert(account_key.as_slice(), encoded_usage.as_slice())
-                    .map_err(StoreError::from)?;
+                usage_table.insert(account_key.as_slice(), encoded_usage.as_slice())?;
                 SourceAppendOutcome::Inserted(next)
             }
         };
@@ -613,26 +573,17 @@ impl<'store> LocalSourceRepository<'store> {
         if matches!(outcome, SourceAppendOutcome::Inserted(_)) {
             crate::account_evidence::touch_in_write(&write, body.account_id)?;
         }
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok((outcome, document))
     }
 
     pub fn load_chain(&self, selector: SourceSelector) -> Result<Vec<SignedOp>, SourceStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let heads = read
-            .open_table(schema::LOCAL_SOURCE_HEADS)
-            .map_err(StoreError::from)?;
-        let log = read
-            .open_table(schema::LOCAL_SOURCE_LOG)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let heads = read.open_table(schema::LOCAL_SOURCE_HEADS)?;
+        let log = read.open_table(schema::LOCAL_SOURCE_LOG)?;
         let selector_key = selector_key(selector);
         let head_bytes = heads
-            .get(selector_key.as_slice())
-            .map_err(StoreError::from)?
+            .get(selector_key.as_slice())?
             .map(|value| value.value().to_vec());
         let Some(head) = head_bytes.as_deref().map(decode_head).transpose()? else {
             return Ok(Vec::new());
@@ -649,9 +600,9 @@ impl<'store> LocalSourceRepository<'store> {
         let mut last_operation_id = None;
         for source_seq in 1..=head.source_seq {
             let key = operation_key(selector, source_seq);
-            let value = log.get(key.as_slice()).map_err(StoreError::from)?.ok_or(
-                SourceStoreError::Corrupt("source log has a missing sequence"),
-            )?;
+            let value = log.get(key.as_slice())?.ok_or(SourceStoreError::Corrupt(
+                "source log has a missing sequence",
+            ))?;
             loaded_bytes = loaded_bytes
                 .checked_add(value.value().len())
                 .ok_or(SourceStoreError::ReadQuotaExceeded)?;
@@ -682,21 +633,12 @@ impl<'store> LocalSourceRepository<'store> {
         if from_source_seq == 0 || max_records == 0 || max_records > MAX_PAGE_RECORDS {
             return Err(SourceStoreError::InvalidPageRequest);
         }
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let heads = read
-            .open_table(schema::LOCAL_SOURCE_HEADS)
-            .map_err(StoreError::from)?;
-        let log = read
-            .open_table(schema::LOCAL_SOURCE_LOG)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let heads = read.open_table(schema::LOCAL_SOURCE_HEADS)?;
+        let log = read.open_table(schema::LOCAL_SOURCE_LOG)?;
         let selector_key = selector_key(selector);
         let head_bytes = heads
-            .get(selector_key.as_slice())
-            .map_err(StoreError::from)?
+            .get(selector_key.as_slice())?
             .map(|value| value.value().to_vec());
         let chain_head = head_bytes.as_deref().map(decode_head).transpose()?;
         let Some(head) = chain_head else {
@@ -722,8 +664,7 @@ impl<'store> LocalSourceRepository<'store> {
             let previous_seq = from_source_seq - 1;
             let previous_key = operation_key(selector, previous_seq);
             let previous = log
-                .get(previous_key.as_slice())
-                .map_err(StoreError::from)?
+                .get(previous_key.as_slice())?
                 .ok_or(SourceStoreError::Corrupt(
                     "source page predecessor is missing",
                 ))?;
@@ -742,9 +683,9 @@ impl<'store> LocalSourceRepository<'store> {
         let mut last_operation_id = None;
         for source_seq in from_source_seq..=requested_end {
             let key = operation_key(selector, source_seq);
-            let value = log.get(key.as_slice()).map_err(StoreError::from)?.ok_or(
-                SourceStoreError::Corrupt("source page has a missing sequence"),
-            )?;
+            let value = log.get(key.as_slice())?.ok_or(SourceStoreError::Corrupt(
+                "source page has a missing sequence",
+            ))?;
             let next_bytes = match next_page_bytes(loaded_bytes, value.value().len()) {
                 Ok(Some(next_bytes)) => next_bytes,
                 Ok(None) | Err(SourceStoreError::SingleRecordOversize { .. })
@@ -807,12 +748,9 @@ impl<'store> LocalSourceRepository<'store> {
         let selector_key = selector_key(selector);
         let write = crate::durable_write(&self.store.database())?;
         let progress = {
-            let heads = write
-                .open_table(schema::LOCAL_SOURCE_HEADS)
-                .map_err(StoreError::from)?;
+            let heads = write.open_table(schema::LOCAL_SOURCE_HEADS)?;
             let Some(head) = heads
-                .get(selector_key.as_slice())
-                .map_err(StoreError::from)?
+                .get(selector_key.as_slice())?
                 .map(|value| decode_head(value.value()))
                 .transpose()?
             else {
@@ -822,12 +760,9 @@ impl<'store> LocalSourceRepository<'store> {
                 });
             };
             drop(heads);
-            let mut cursors = write
-                .open_table(schema::LOCAL_SOURCE_PRUNE_CURSORS)
-                .map_err(StoreError::from)?;
+            let mut cursors = write.open_table(schema::LOCAL_SOURCE_PRUNE_CURSORS)?;
             let from_source_seq = cursors
-                .get(selector_key.as_slice())
-                .map_err(StoreError::from)?
+                .get(selector_key.as_slice())?
                 .map(|value| decode_prune_cursor(value.value()))
                 .transpose()?
                 .filter(|(cursor_checkpoint, _)| *cursor_checkpoint == checkpoint_id)
@@ -839,16 +774,13 @@ impl<'store> LocalSourceRepository<'store> {
             let end = from_source_seq
                 .saturating_add(max_rows - 1)
                 .min(last_prunable);
-            let mut log = write
-                .open_table(schema::LOCAL_SOURCE_LOG)
-                .map_err(StoreError::from)?;
+            let mut log = write.open_table(schema::LOCAL_SOURCE_LOG)?;
             let mut pruned = 0_u64;
             let mut released_bytes = 0_u64;
             for source_seq in from_source_seq..=end {
                 let key = operation_key(selector, source_seq);
                 let value = log
-                    .get(key.as_slice())
-                    .map_err(StoreError::from)?
+                    .get(key.as_slice())?
                     .map(|value| value.value().to_vec())
                     .ok_or(SourceStoreError::Corrupt(
                         "source log has a missing sequence",
@@ -863,8 +795,7 @@ impl<'store> LocalSourceRepository<'store> {
                     operation.unsigned.operation_id,
                     operation.unsigned.id_body.previous_operation_id,
                 );
-                log.insert(key.as_slice(), link.as_slice())
-                    .map_err(StoreError::from)?;
+                log.insert(key.as_slice(), link.as_slice())?;
                 let released =
                     value
                         .len()
@@ -878,21 +809,16 @@ impl<'store> LocalSourceRepository<'store> {
             }
             let next_source_seq = end.saturating_add(1).max(from_source_seq);
             let complete = next_source_seq > last_prunable;
-            cursors
-                .insert(
-                    selector_key.as_slice(),
-                    encode_prune_cursor(checkpoint_id, next_source_seq).as_slice(),
-                )
-                .map_err(StoreError::from)?;
+            cursors.insert(
+                selector_key.as_slice(),
+                encode_prune_cursor(checkpoint_id, next_source_seq).as_slice(),
+            )?;
             drop((log, cursors));
             if pruned > 0 {
-                let mut usage_table = write
-                    .open_table(schema::LOCAL_SOURCE_USAGE)
-                    .map_err(StoreError::from)?;
+                let mut usage_table = write.open_table(schema::LOCAL_SOURCE_USAGE)?;
                 let account_key = selector.account_id.as_bytes();
                 let mut usage = usage_table
-                    .get(account_key.as_slice())
-                    .map_err(StoreError::from)?
+                    .get(account_key.as_slice())?
                     .map(|value| decode_usage(value.value()))
                     .transpose()?
                     .ok_or(SourceStoreError::Corrupt(
@@ -901,16 +827,14 @@ impl<'store> LocalSourceRepository<'store> {
                 usage.encoded_bytes = usage.encoded_bytes.checked_sub(released_bytes).ok_or(
                     SourceStoreError::Corrupt("source usage is below its pruned rows"),
                 )?;
-                usage_table
-                    .insert(account_key.as_slice(), encode_usage(usage).as_slice())
-                    .map_err(StoreError::from)?;
+                usage_table.insert(account_key.as_slice(), encode_usage(usage).as_slice())?;
             }
             SourcePruneProgress { pruned, complete }
         };
         if progress.pruned > 0 {
             crate::account_evidence::touch_in_write(&write, selector.account_id)?;
         }
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(progress)
     }
 }
@@ -919,12 +843,8 @@ pub(crate) fn account_snapshot_in_read(
     read: &redb::ReadTransaction,
     account_id: AccountId,
 ) -> Result<Vec<SourceChainReadSnapshot>, SourceStoreError> {
-    let heads = read
-        .open_table(schema::LOCAL_SOURCE_HEADS)
-        .map_err(StoreError::from)?;
-    let log = read
-        .open_table(schema::LOCAL_SOURCE_LOG)
-        .map_err(StoreError::from)?;
+    let heads = read.open_table(schema::LOCAL_SOURCE_HEADS)?;
+    let log = read.open_table(schema::LOCAL_SOURCE_LOG)?;
     account_snapshot_from_tables(account_id, &heads, &log)
 }
 
@@ -942,11 +862,8 @@ where
     let mut snapshots = Vec::new();
     let mut total_operations = 0_u64;
     let mut total_bytes = 0_u64;
-    for entry in heads
-        .range(start.as_slice()..=end.as_slice())
-        .map_err(StoreError::from)?
-    {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in heads.range(start.as_slice()..=end.as_slice())? {
+        let (key, value) = entry?;
         let selector = decode_selector_key(key.value(), account_id)?;
         let head = decode_head(value.value())?;
         let mut operations = Vec::new();
@@ -954,8 +871,7 @@ where
         for source_seq in 1..=head.source_seq {
             let operation_key = operation_key(selector, source_seq);
             let stored = log
-                .get(operation_key.as_slice())
-                .map_err(StoreError::from)?
+                .get(operation_key.as_slice())?
                 .ok_or(SourceStoreError::Corrupt(
                     "source snapshot has a missing sequence",
                 ))?;
@@ -1012,11 +928,8 @@ where
         u64::MAX,
     );
     let mut observed_rows = 0_u64;
-    for entry in log
-        .range(range_start.as_slice()..=range_end.as_slice())
-        .map_err(StoreError::from)?
-    {
-        let (key, _) = entry.map_err(StoreError::from)?;
+    for entry in log.range(range_start.as_slice()..=range_end.as_slice())? {
+        let (key, _) = entry?;
         let (selector, source_seq) = decode_operation_key(key.value())?;
         if expected_heads
             .get(&selector)
@@ -1085,28 +998,19 @@ impl SourceUsageSnapshot {
 /// Checks the local source usage rows against the log and heads they count, in a read
 /// transaction: the deferred audit after the open, which never holds the writer (R-STORE-3).
 pub(crate) fn audit_local_usage(database: &redb::Database) -> Result<(), SourceStoreError> {
-    let read = database.begin_read().map_err(StoreError::from)?;
-    let heads = read
-        .open_table(schema::LOCAL_SOURCE_HEADS)
-        .map_err(StoreError::from)?;
-    let log = read
-        .open_table(schema::LOCAL_SOURCE_LOG)
-        .map_err(StoreError::from)?;
-    let usage_table = read
-        .open_table(schema::LOCAL_SOURCE_USAGE)
-        .map_err(StoreError::from)?;
+    let read = database.begin_read()?;
+    let heads = read.open_table(schema::LOCAL_SOURCE_HEADS)?;
+    let log = read.open_table(schema::LOCAL_SOURCE_LOG)?;
+    let usage_table = read.open_table(schema::LOCAL_SOURCE_USAGE)?;
     let derived = derive_usage(&heads, &log)?;
-    if usage_table.len().map_err(StoreError::from)?
-        != u64::try_from(derived.len()).unwrap_or(u64::MAX)
-    {
+    if usage_table.len()? != u64::try_from(derived.len()).unwrap_or(u64::MAX) {
         return Err(SourceStoreError::Corrupt(
             "source usage contains an orphan account",
         ));
     }
     for (account_id, usage) in derived {
         let stored = usage_table
-            .get(account_id.as_bytes().as_slice())
-            .map_err(StoreError::from)?
+            .get(account_id.as_bytes().as_slice())?
             .ok_or(SourceStoreError::Corrupt("source usage row is missing"))?;
         if decode_usage(stored.value())? != usage {
             return Err(SourceStoreError::Corrupt(
@@ -1120,34 +1024,24 @@ pub(crate) fn audit_local_usage(database: &redb::Database) -> Result<(), SourceS
 /// Rewrites the local source usage rows from the log and heads; a chain that does not check
 /// out fails the rebuild and leaves the rows as they were.
 pub(crate) fn rebuild_local_usage(database: &redb::Database) -> Result<(), SourceStoreError> {
-    let mut write = database.begin_write().map_err(StoreError::from)?;
-    write
-        .set_durability(redb::Durability::Immediate)
-        .map_err(StoreError::from)?;
+    let mut write = database.begin_write()?;
+    write.set_durability(redb::Durability::Immediate)?;
     let derived = {
-        let heads = write
-            .open_table(schema::LOCAL_SOURCE_HEADS)
-            .map_err(StoreError::from)?;
-        let log = write
-            .open_table(schema::LOCAL_SOURCE_LOG)
-            .map_err(StoreError::from)?;
+        let heads = write.open_table(schema::LOCAL_SOURCE_HEADS)?;
+        let log = write.open_table(schema::LOCAL_SOURCE_LOG)?;
         derive_usage(&heads, &log)?
     };
     {
-        let mut usage_table = write
-            .open_table(schema::LOCAL_SOURCE_USAGE)
-            .map_err(StoreError::from)?;
-        usage_table.retain(|_, _| false).map_err(StoreError::from)?;
+        let mut usage_table = write.open_table(schema::LOCAL_SOURCE_USAGE)?;
+        usage_table.retain(|_, _| false)?;
         for (account_id, usage) in derived {
-            usage_table
-                .insert(
-                    account_id.as_bytes().as_slice(),
-                    encode_usage(usage).as_slice(),
-                )
-                .map_err(StoreError::from)?;
+            usage_table.insert(
+                account_id.as_bytes().as_slice(),
+                encode_usage(usage).as_slice(),
+            )?;
         }
     }
-    write.commit().map_err(StoreError::from)?;
+    write.commit()?;
     Ok(())
 }
 
@@ -1172,8 +1066,7 @@ where
      -> Result<(), SourceStoreError> {
         let key = selector_key(selector);
         let stored = heads
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
+            .get(key.as_slice())?
             .ok_or(SourceStoreError::Corrupt("source log selector has no head"))?;
         let head = decode_head(stored.value())?;
         if head.source_seq != source_seq || Some(head.operation_id) != operation_id {
@@ -1184,8 +1077,8 @@ where
         Ok(())
     };
 
-    for entry in log.iter().map_err(StoreError::from)? {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in log.iter()? {
+        let (key, value) = entry?;
         let (selector, source_seq) = decode_operation_key(key.value())?;
         let starts_selector = current_selector != Some(selector);
         if starts_selector {
@@ -1221,7 +1114,7 @@ where
     if let Some(selector) = current_selector {
         finish_selector(selector, expected_seq - 1, previous_operation_id)?;
     }
-    if heads.len().map_err(StoreError::from)? != total_selectors {
+    if heads.len()? != total_selectors {
         return Err(SourceStoreError::Corrupt(
             "source heads contain an orphan selector",
         ));
@@ -1317,11 +1210,9 @@ where
     let head_start = selector_prefix_key(account_id, [0; DeviceId::BYTE_LEN], 0);
     let head_end = selector_prefix_key(account_id, [0xff; DeviceId::BYTE_LEN], u32::MAX);
     if heads
-        .range(head_start.as_slice()..=head_end.as_slice())
-        .map_err(StoreError::from)?
+        .range(head_start.as_slice()..=head_end.as_slice())?
         .next()
-        .transpose()
-        .map_err(StoreError::from)?
+        .transpose()?
         .is_some()
     {
         return Ok(true);
@@ -1331,11 +1222,9 @@ where
     let mut log_end = head_end;
     log_end.extend_from_slice(&u64::MAX.to_be_bytes());
     Ok(log
-        .range(log_start.as_slice()..=log_end.as_slice())
-        .map_err(StoreError::from)?
+        .range(log_start.as_slice()..=log_end.as_slice())?
         .next()
-        .transpose()
-        .map_err(StoreError::from)?
+        .transpose()?
         .is_some())
 }
 
@@ -1628,6 +1517,8 @@ pub enum SourceStoreError {
     #[error("source canonical value is invalid: {0}")]
     Canonical(#[from] CanonicalWireError),
 }
+
+store_error_from_redb!(SourceStoreError);
 
 #[cfg(test)]
 mod tests {

@@ -6,7 +6,7 @@
 //! until that build ends, a uniqueness check also scans the owner rows it has
 //! not reached.
 use super::{OWNERS, PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobStoreError, codec::*};
-use crate::{Store, StoreError, StoreResult, StoreTableState, schema};
+use crate::{Store, StoreResult, StoreTableState, schema};
 use redb::{ReadableTable, ReadableTableMetadata};
 use std::{
     ops::Bound,
@@ -90,9 +90,7 @@ pub(crate) fn require_unique_in_write(
     owner: &PhysicalBlobOwner,
 ) -> Result<(), PhysicalBlobStoreError> {
     let locator = owner_locator(owner)?;
-    let mut index = write
-        .open_table(schema::PHYSICAL_BLOB_OWNER_LOCATORS)
-        .map_err(StoreError::from)?;
+    let mut index = write.open_table(schema::PHYSICAL_BLOB_OWNER_LOCATORS)?;
     let mut state = load_state(&index)?;
     if state.phase == OwnerLocatorIndexPhase::Ready && !counts_match(&index, owners)? {
         // An index row was lost or added outside this module: build again,
@@ -111,13 +109,10 @@ pub(crate) fn require_unique_in_write(
         .after
         .as_deref()
         .map_or(Bound::Unbounded, Bound::Excluded);
-    for row in owners
-        .range::<&[u8]>((start, Bound::Unbounded))
-        .map_err(StoreError::from)?
-    {
+    for row in owners.range::<&[u8]>((start, Bound::Unbounded))? {
         #[cfg(test)]
         FALLBACK_VISITED_ROWS.with(|rows| rows.set(rows.get().saturating_add(1)));
-        let (existing_key, value) = row.map_err(StoreError::from)?;
+        let (existing_key, value) = row?;
         let (existing_blob, existing_locator) = decode_owner_key(existing_key.value())?;
         let existing = decode_owner(existing_blob, value.value())?;
         if owner_key(existing_blob, &existing)? != existing_key.value() {
@@ -138,10 +133,8 @@ pub(crate) fn inserted_in_write(
 ) -> Result<(), PhysicalBlobStoreError> {
     let key = index_key(&owner_locator(owner)?, blob);
     write
-        .open_table(schema::PHYSICAL_BLOB_OWNER_LOCATORS)
-        .map_err(StoreError::from)?
-        .insert(key.as_slice(), PRESENT)
-        .map_err(StoreError::from)?;
+        .open_table(schema::PHYSICAL_BLOB_OWNER_LOCATORS)?
+        .insert(key.as_slice(), PRESENT)?;
     Ok(())
 }
 
@@ -154,10 +147,8 @@ pub(crate) fn removed_in_write(
 ) -> Result<(), PhysicalBlobStoreError> {
     let key = index_key(&owner_locator(owner)?, blob);
     write
-        .open_table(schema::PHYSICAL_BLOB_OWNER_LOCATORS)
-        .map_err(StoreError::from)?
-        .remove(key.as_slice())
-        .map_err(StoreError::from)?;
+        .open_table(schema::PHYSICAL_BLOB_OWNER_LOCATORS)?
+        .remove(key.as_slice())?;
     Ok(())
 }
 
@@ -172,10 +163,8 @@ impl Store {
         let limit = limit.clamp(1, CHUNK);
         let write = crate::durable_write(&self.database())?;
         let progress = {
-            let owners = write.open_table(OWNERS).map_err(StoreError::from)?;
-            let mut index = write
-                .open_table(schema::PHYSICAL_BLOB_OWNER_LOCATORS)
-                .map_err(StoreError::from)?;
+            let owners = write.open_table(OWNERS)?;
+            let mut index = write.open_table(schema::PHYSICAL_BLOB_OWNER_LOCATORS)?;
             let mut state = load_state(&index)?;
             let visited_rows = match state.phase {
                 OwnerLocatorIndexPhase::Ready => {
@@ -201,7 +190,7 @@ impl Store {
                 visited_rows,
             }
         };
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(progress)
     }
 
@@ -261,11 +250,8 @@ fn build_chunk(
         .map_or(Bound::Unbounded, Bound::Excluded);
     let mut rows = Vec::new();
     let mut more = false;
-    for row in owners
-        .range::<&[u8]>((start, Bound::Unbounded))
-        .map_err(StoreError::from)?
-    {
-        let (key, value) = row.map_err(StoreError::from)?;
+    for row in owners.range::<&[u8]>((start, Bound::Unbounded))? {
+        let (key, value) = row?;
         if rows.len() == limit {
             more = true;
             break;
@@ -278,9 +264,7 @@ fn build_chunk(
         rows.push((key.value().to_vec(), index_key(&locator, blob)));
     }
     for (_, key) in &rows {
-        index
-            .insert(key.as_slice(), PRESENT)
-            .map_err(StoreError::from)?;
+        index.insert(key.as_slice(), PRESENT)?;
     }
     let visited = rows.len();
     *state = if more {
@@ -309,11 +293,8 @@ fn sweep_chunk(
         .map_or(Bound::Unbounded, Bound::Excluded);
     let mut keys = Vec::new();
     let mut more = false;
-    for row in index
-        .range::<&[u8]>((start, Bound::Unbounded))
-        .map_err(StoreError::from)?
-    {
-        let (key, _) = row.map_err(StoreError::from)?;
+    for row in index.range::<&[u8]>((start, Bound::Unbounded))? {
+        let (key, _) = row?;
         if key.value() == CONTROL {
             continue;
         }
@@ -325,7 +306,7 @@ fn sweep_chunk(
     }
     for key in &keys {
         if !names_owner_row(owners, key)? {
-            index.remove(key.as_slice()).map_err(StoreError::from)?;
+            index.remove(key.as_slice())?;
         }
     }
     let visited = keys.len();
@@ -356,17 +337,14 @@ fn held_elsewhere(
     let start = [locator, [0_u8; 32].as_slice()].concat();
     let end = [locator, [u8::MAX; 32].as_slice()].concat();
     let keys = index
-        .range(start.as_slice()..=end.as_slice())
-        .map_err(StoreError::from)?
+        .range(start.as_slice()..=end.as_slice())?
         .map(|row| row.map(|(key, _)| key.value().to_vec()))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(StoreError::from)?;
+        .collect::<Result<Vec<_>, _>>()?;
     let mut held = false;
     for key in keys {
         let source = match decode_record_key(&key[LOCATOR_BYTES..]) {
             Ok(blob) => owners
-                .get(owner_key(blob, owner)?.as_slice())
-                .map_err(StoreError::from)?
+                .get(owner_key(blob, owner)?.as_slice())?
                 .map(|value| decode_owner(blob, value.value()))
                 .transpose()?,
             Err(_) => None,
@@ -374,7 +352,7 @@ fn held_elsewhere(
         if source.as_ref() == Some(owner) {
             held = true;
         } else {
-            index.remove(key.as_slice()).map_err(StoreError::from)?;
+            index.remove(key.as_slice())?;
         }
     }
     Ok(held)
@@ -389,18 +367,14 @@ fn names_owner_row(
     }
     let (locator, blob) = key.split_at(LOCATOR_BYTES);
     let source = [blob, locator].concat();
-    Ok(owners
-        .get(source.as_slice())
-        .map_err(StoreError::from)?
-        .is_some())
+    Ok(owners.get(source.as_slice())?.is_some())
 }
 
 fn counts_match(
     index: &impl ReadableTableMetadata,
     owners: &impl ReadableTableMetadata,
 ) -> Result<bool, PhysicalBlobStoreError> {
-    Ok(index.len().map_err(StoreError::from)?
-        == owners.len().map_err(StoreError::from)?.saturating_add(1))
+    Ok(index.len()? == owners.len()?.saturating_add(1))
 }
 
 fn index_key(locator: &[u8], blob: PhysicalBlobKey) -> Vec<u8> {
@@ -411,15 +385,12 @@ fn index_key(locator: &[u8], blob: PhysicalBlobKey) -> Vec<u8> {
 /// every owner row meanwhile, so nothing is lost.
 fn load_state(index: &IndexTable<'_>) -> Result<State, PhysicalBlobStoreError> {
     Ok(index
-        .get(CONTROL)
-        .map_err(StoreError::from)?
+        .get(CONTROL)?
         .and_then(|row| decode_state(row.value()))
         .unwrap_or_else(State::restart))
 }
 fn store_state(index: &mut IndexTable<'_>, state: &State) -> Result<(), PhysicalBlobStoreError> {
-    index
-        .insert(CONTROL, encode_state(state).as_slice())
-        .map_err(StoreError::from)?;
+    index.insert(CONTROL, encode_state(state).as_slice())?;
     Ok(())
 }
 fn encode_state(state: &State) -> Vec<u8> {

@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use redb::ReadableDatabase;
 
 use super::*;
-use crate::{Store, StoreError, schema};
+use crate::{Store, schema};
 
 const MNEMONIC: &str =
     "legal winner thank year wave sausage worth useful legal winner thank yellow";
@@ -160,7 +160,7 @@ fn apply_full_closure_with_injected_abort(
     store: &Store,
     prepared: &PreparedFullClosure,
 ) -> Result<(), GovernanceDeltaApplyError> {
-    let write = store.database().begin_write().map_err(StoreError::from)?;
+    let write = store.database().begin_write()?;
     apply_prepared_full_closure_in_write(&write, prepared)?;
     Err(GovernanceDeltaApplyError::InjectedWriteFault)
 }

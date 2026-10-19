@@ -45,6 +45,8 @@ pub enum RoomScopedOutgoingJoinError {
     Encode,
 }
 
+store_error_from_redb!(RoomScopedOutgoingJoinError);
+
 impl Store {
     /// Keeps `join` for `room_id`, in place of a row of the same room.
     pub fn put_outgoing_join(
@@ -54,26 +56,17 @@ impl Store {
     ) -> Result<(), RoomScopedOutgoingJoinError> {
         let mut value = VALUE_VERSION.to_be_bytes().to_vec();
         value.extend(postcard::to_allocvec(join).map_err(|_| RoomScopedOutgoingJoinError::Encode)?);
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
+        let mut write = self.database().begin_write()?;
+        write.set_durability(redb::Durability::Immediate)?;
         {
-            let mut table = write
-                .open_table(schema::ROOM_SCOPED_OUTGOING_JOINS)
-                .map_err(StoreError::from)?;
-            let existing = table
-                .get(room_id.as_bytes().as_slice())
-                .map_err(StoreError::from)?
-                .is_some();
-            if !existing && table.len().map_err(StoreError::from)? >= MAX_OUTGOING_JOINS as u64 {
+            let mut table = write.open_table(schema::ROOM_SCOPED_OUTGOING_JOINS)?;
+            let existing = table.get(room_id.as_bytes().as_slice())?.is_some();
+            if !existing && table.len()? >= MAX_OUTGOING_JOINS as u64 {
                 return Err(RoomScopedOutgoingJoinError::Full);
             }
-            table
-                .insert(room_id.as_bytes().as_slice(), value.as_slice())
-                .map_err(StoreError::from)?;
+            table.insert(room_id.as_bytes().as_slice(), value.as_slice())?;
         }
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(())
     }
 

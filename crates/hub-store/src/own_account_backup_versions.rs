@@ -55,6 +55,8 @@ pub enum OwnAccountBackupVersionError {
     Conflict,
 }
 
+store_error_from_redb!(OwnAccountBackupVersionError);
+
 /// Private Store capture of exact installed identity, verified active authority and
 /// evidence revision. Never reconstructed from webview metadata or a backup payload.
 #[derive(Clone, Debug)]
@@ -94,14 +96,8 @@ impl OwnAccountBackupVersionRepository<'_> {
         &self,
         owner: AccountId,
     ) -> Result<OwnAccountBackupVersionState, OwnAccountBackupVersionError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::OWN_ACCOUNT_BACKUP_VERSIONS)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::OWN_ACCOUNT_BACKUP_VERSIONS)?;
         read_state(&table, owner)
     }
 
@@ -121,11 +117,7 @@ impl OwnAccountBackupVersionRepository<'_> {
             if crate::identity_init::current_identity_marker(self.store)? != Some(expected) {
                 return Err(OwnAccountBackupVersionError::StaleSnapshot);
             }
-            let read = self
-                .store
-                .database()
-                .begin_read()
-                .map_err(StoreError::from)?;
+            let read = self.store.database().begin_read()?;
             let revision = crate::account_evidence::revision_in_read(&read, expected.account_id())?;
             let governance = crate::governance::snapshot_in_read(&read, expected.account_id())
                 .map_err(|_| OwnAccountBackupVersionError::StaleSnapshot)?;
@@ -175,7 +167,7 @@ impl OwnAccountBackupVersionRepository<'_> {
             binding.identity.account_id(),
             binding.identity.device_id(),
         )?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(version)
     }
 
@@ -188,7 +180,7 @@ impl OwnAccountBackupVersionRepository<'_> {
     ) -> Result<AccountBackupVersion, OwnAccountBackupVersionError> {
         let write = crate::durable_write(&self.store.database())?;
         let version = reserve_in_write(&write, owner, author_device_id)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(version)
     }
 
@@ -263,15 +255,9 @@ impl OwnAccountBackupVersionRepository<'_> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         {
-            let write = self
-                .store
-                .database()
-                .begin_write()
-                .map_err(StoreError::from)?;
+            let write = self.store.database().begin_write()?;
             require_export_binding(self.store, &write, binding)?;
-            let table = write
-                .open_table(schema::OWN_ACCOUNT_BACKUP_VERSIONS)
-                .map_err(StoreError::from)?;
+            let table = write.open_table(schema::OWN_ACCOUNT_BACKUP_VERSIONS)?;
             if read_state(&table, owner)?.signed_floor != Some(prepared.floor) {
                 return Err(OwnAccountBackupVersionError::StaleSnapshot);
             }
@@ -303,9 +289,7 @@ impl OwnAccountBackupVersionRepository<'_> {
             require_export_binding(self.store, &write, binding)?;
         }
         let outcome = {
-            let mut table = write
-                .open_table(schema::OWN_ACCOUNT_BACKUP_VERSIONS)
-                .map_err(StoreError::from)?;
+            let mut table = write.open_table(schema::OWN_ACCOUNT_BACKUP_VERSIONS)?;
             let mut state = read_state(&table, owner)?;
             if let Some(previous) = state.signed_floor {
                 if incoming.version < previous.version {
@@ -320,12 +304,10 @@ impl OwnAccountBackupVersionRepository<'_> {
             }
             state.reserved_counter = state.reserved_counter.max(incoming.version.counter);
             state.signed_floor = Some(incoming);
-            table
-                .insert(owner.as_bytes().as_slice(), encode_state(state).as_slice())
-                .map_err(StoreError::from)?;
+            table.insert(owner.as_bytes().as_slice(), encode_state(state).as_slice())?;
             OwnAccountBackupObserveOutcome::Advanced
         };
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(outcome)
     }
 }
@@ -352,18 +334,14 @@ fn reserve_in_write(
     owner: AccountId,
     author_device_id: DeviceId,
 ) -> Result<AccountBackupVersion, OwnAccountBackupVersionError> {
-    let mut table = write
-        .open_table(schema::OWN_ACCOUNT_BACKUP_VERSIONS)
-        .map_err(StoreError::from)?;
+    let mut table = write.open_table(schema::OWN_ACCOUNT_BACKUP_VERSIONS)?;
     let mut state = read_state(&table, owner)?;
     let counter = state
         .reserved_counter
         .checked_add(1)
         .ok_or(OwnAccountBackupVersionError::Exhausted)?;
     state.reserved_counter = counter;
-    table
-        .insert(owner.as_bytes().as_slice(), encode_state(state).as_slice())
-        .map_err(StoreError::from)?;
+    table.insert(owner.as_bytes().as_slice(), encode_state(state).as_slice())?;
     Ok(AccountBackupVersion {
         counter,
         author_device_id,
@@ -375,8 +353,7 @@ fn read_state(
     owner: AccountId,
 ) -> Result<OwnAccountBackupVersionState, OwnAccountBackupVersionError> {
     table
-        .get(owner.as_bytes().as_slice())
-        .map_err(StoreError::from)?
+        .get(owner.as_bytes().as_slice())?
         .map(|row| decode_state(row.value()))
         .transpose()
         .map(|value| value.unwrap_or_default())

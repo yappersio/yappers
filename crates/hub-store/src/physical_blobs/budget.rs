@@ -25,7 +25,7 @@ use super::{
     model::{PhysicalBlobKey, PhysicalBlobOwnerKind, PhysicalBlobRecord, PhysicalBlobStoreError},
     transaction::{next_revision, put_record_row, validate_record, validate_time},
 };
-use crate::{StorageBudgetStatus, StoreError, store_health::CONTENT_STORAGE_FREE_RESERVE_BYTES};
+use crate::{StorageBudgetStatus, store_health::CONTENT_STORAGE_FREE_RESERVE_BYTES};
 
 /// Where the byte budget comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,8 +102,8 @@ fn scan(
     lease_now_ms: u64,
 ) -> Result<(StorageUsage, Vec<EvictableCopy>), PhysicalBlobStoreError> {
     let mut holders = BTreeMap::<PhysicalBlobKey, Holders>::new();
-    for row in owners.iter().map_err(StoreError::from)? {
-        let (key, value) = row.map_err(StoreError::from)?;
+    for row in owners.iter()? {
+        let (key, value) = row?;
         let (blob, _) = decode_owner_key(key.value())?;
         let entry = holders.entry(blob).or_default();
         match decode_owner(blob, value.value())?.kind {
@@ -118,8 +118,8 @@ fn scan(
         }
     }
     let mut leased = BTreeSet::new();
-    for row in leases.iter().map_err(StoreError::from)? {
-        let (key, value) = row.map_err(StoreError::from)?;
+    for row in leases.iter()? {
+        let (key, value) = row?;
         let lease = decode_lease(decode_lease_key(key.value())?, value.value())?;
         if lease.expires_at_ms > lease_now_ms {
             leased.insert(lease.key);
@@ -127,8 +127,8 @@ fn scan(
     }
     let mut usage = StorageUsage::default();
     let mut evictable = Vec::new();
-    for row in records.iter().map_err(StoreError::from)? {
-        let (key, value) = row.map_err(StoreError::from)?;
+    for row in records.iter()? {
+        let (key, value) = row?;
         let record = decode_record(decode_record_key(key.value())?, value.value())?;
         let bytes = record.exact_bytes;
         let total = if let Some(eligible_after_ms) = record.eligible_after_ms {
@@ -163,9 +163,9 @@ pub(crate) fn status_in_read(
     lease_now_ms: u64,
 ) -> Result<StorageBudgetStatus, PhysicalBlobStoreError> {
     let (usage, _) = scan(
-        &read.open_table(RECORDS).map_err(StoreError::from)?,
-        &read.open_table(OWNERS).map_err(StoreError::from)?,
-        &read.open_table(LEASES).map_err(StoreError::from)?,
+        &read.open_table(RECORDS)?,
+        &read.open_table(OWNERS)?,
+        &read.open_table(LEASES)?,
         now_ms,
         lease_now_ms,
     )?;
@@ -185,9 +185,9 @@ pub(crate) fn enforce_in_write(
 ) -> Result<StorageBudgetStatus, PhysicalBlobStoreError> {
     validate_time(now_ms)?;
     let (mut usage, mut evictable) = scan(
-        &write.open_table(RECORDS).map_err(StoreError::from)?,
-        &write.open_table(OWNERS).map_err(StoreError::from)?,
-        &write.open_table(LEASES).map_err(StoreError::from)?,
+        &write.open_table(RECORDS)?,
+        &write.open_table(OWNERS)?,
+        &write.open_table(LEASES)?,
         now_ms,
         lease_now_ms,
     )?;
@@ -196,7 +196,7 @@ pub(crate) fn enforce_in_write(
         return Ok(usage.status(budget_bytes));
     }
     evictable.sort_by_key(|copy| (copy.record.last_used_at_ms, copy.record.key));
-    let mut owners = write.open_table(OWNERS).map_err(StoreError::from)?;
+    let mut owners = write.open_table(OWNERS)?;
     for copy in evictable {
         if usage.held_bytes() <= budget_bytes {
             break;
@@ -206,15 +206,12 @@ pub(crate) fn enforce_in_write(
         }
         for owner_key in &copy.owner_keys {
             let raw = owners
-                .get(owner_key.as_slice())
-                .map_err(StoreError::from)?
+                .get(owner_key.as_slice())?
                 .ok_or(super::PhysicalBlobStoreError::InvalidRecord)?;
             let (blob, _) = super::codec::decode_owner_key(owner_key)?;
             let owner = super::codec::decode_owner(blob, raw.value())?;
             drop(raw);
-            owners
-                .remove(owner_key.as_slice())
-                .map_err(StoreError::from)?;
+            owners.remove(owner_key.as_slice())?;
             super::owner_locator_index::removed_in_write(write, blob, &owner)?;
         }
         let mut record = copy.record;
@@ -261,14 +258,10 @@ pub(crate) fn seed_held_in_write(
     };
     validate_record(&record)?;
     put_record_row(write, key, None, &encode_record(&record)?)?;
-    write
-        .open_table(OWNERS)
-        .map_err(StoreError::from)?
-        .insert(
-            super::codec::owner_key(key, owner)?.as_slice(),
-            super::codec::encode_owner(key, owner)?.as_slice(),
-        )
-        .map_err(StoreError::from)?;
+    write.open_table(OWNERS)?.insert(
+        super::codec::owner_key(key, owner)?.as_slice(),
+        super::codec::encode_owner(key, owner)?.as_slice(),
+    )?;
     super::owner_locator_index::inserted_in_write(write, key, owner)?;
     Ok(())
 }

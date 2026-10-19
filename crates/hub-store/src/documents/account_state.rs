@@ -45,14 +45,9 @@ pub(super) fn upsert_in_write(
 ) -> Result<(), DocumentStoreError> {
     validate_record_shape(account_id, key, next)?;
     let previous = {
-        let mut documents = write
-            .open_table(schema::DOCUMENTS)
-            .map_err(StoreError::from)?;
-        let previous = documents
-            .get(key)
-            .map_err(StoreError::from)?
-            .map(|value| value.value().to_vec());
-        documents.insert(key, next).map_err(StoreError::from)?;
+        let mut documents = write.open_table(schema::DOCUMENTS)?;
+        let previous = documents.get(key)?.map(|value| value.value().to_vec());
+        documents.insert(key, next)?;
         previous
     };
     apply_change(write, account_id, key, previous.as_deref(), Some(next))?;
@@ -67,15 +62,10 @@ pub(super) fn remove_in_write(
     key: &[u8],
 ) -> Result<bool, DocumentStoreError> {
     let previous = {
-        let mut documents = write
-            .open_table(schema::DOCUMENTS)
-            .map_err(StoreError::from)?;
-        let previous = documents
-            .get(key)
-            .map_err(StoreError::from)?
-            .map(|value| value.value().to_vec());
+        let mut documents = write.open_table(schema::DOCUMENTS)?;
+        let previous = documents.get(key)?.map(|value| value.value().to_vec());
         if previous.is_some() {
-            documents.remove(key).map_err(StoreError::from)?;
+            documents.remove(key)?;
         }
         previous
     };
@@ -93,10 +83,8 @@ pub(crate) fn raw_in_read(
     read: &redb::ReadTransaction,
     account_id: AccountId,
 ) -> Result<Option<Vec<u8>>, DocumentStoreError> {
-    read.open_table(schema::DOCUMENT_ACCOUNT_STATE)
-        .map_err(StoreError::from)?
-        .get(account_id.as_bytes().as_slice())
-        .map_err(StoreError::from)?
+    read.open_table(schema::DOCUMENT_ACCOUNT_STATE)?
+        .get(account_id.as_bytes().as_slice())?
         .map(|value| {
             if value.value().len() != STATE_BYTES {
                 return Err(DocumentStoreError::Corrupt(
@@ -225,12 +213,9 @@ fn apply_change(
     previous: Option<&[u8]>,
     next: Option<&[u8]>,
 ) -> Result<(), DocumentStoreError> {
-    let mut states = write
-        .open_table(schema::DOCUMENT_ACCOUNT_STATE)
-        .map_err(StoreError::from)?;
+    let mut states = write.open_table(schema::DOCUMENT_ACCOUNT_STATE)?;
     let current = states
-        .get(account_id.as_bytes().as_slice())
-        .map_err(StoreError::from)?
+        .get(account_id.as_bytes().as_slice())?
         .map(|value| decode_state(account_id, value.value()))
         .transpose()?
         .unwrap_or_else(|| DocumentAccountState::empty(account_id));
@@ -239,7 +224,7 @@ fn apply_change(
             "document row exists without account state",
         ));
     }
-    if current.revision == 0 && states.len().map_err(StoreError::from)? >= MAX_STATE_ROWS as u64 {
+    if current.revision == 0 && states.len()? >= MAX_STATE_ROWS as u64 {
         return Err(DocumentStoreError::TotalDocumentQuotaExceeded);
     }
 
@@ -275,12 +260,10 @@ fn apply_change(
         )?;
         xor_commitment(&mut proposed.commitment, record_commitment(key, next));
     }
-    states
-        .insert(
-            account_id.as_bytes().as_slice(),
-            encode_state(proposed).as_slice(),
-        )
-        .map_err(StoreError::from)?;
+    states.insert(
+        account_id.as_bytes().as_slice(),
+        encode_state(proposed).as_slice(),
+    )?;
     Ok(())
 }
 

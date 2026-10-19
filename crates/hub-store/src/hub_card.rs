@@ -307,11 +307,7 @@ impl<'store> HubCardRepository<'store> {
         {
             return Err(HubCardStoreError::AuthorityMismatch);
         }
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         let prepared_route = local_route::prepare_refresh_route_in_read(
             &read,
             validated_manifest,
@@ -323,7 +319,7 @@ impl<'store> HubCardRepository<'store> {
         let write = crate::durable_write(&self.store.database())?;
         let checked = local_route::check_prepared_refresh_route_in_write(&write, &prepared_route)?;
         let outcome = local_route::apply_checked_refresh_route_in_write(checked)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(outcome)
     }
 
@@ -398,11 +394,7 @@ impl<'store> HubCardRepository<'store> {
         let peer_account = verified_card.card().unsigned.account_id;
         let inline_authority =
             validate_bootstrap_contact_validated(local_account, governance, verified_card)?;
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         let refresh_cleanup =
             crate::peer_governance_refresh::prepare_contact_refresh_cleanup_in_read(
                 &read,
@@ -449,7 +441,7 @@ impl<'store> HubCardRepository<'store> {
         )
         .map_err(map_contact_refresh_cleanup_error)?;
         let outcome = apply_checked_hub_card_in_write(checked_card)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(outcome)
     }
 
@@ -485,11 +477,7 @@ impl<'store> HubCardRepository<'store> {
         let peer_account = verified_card.card().unsigned.account_id;
         let inline_authority =
             validate_bootstrap_contact_validated(local_account, governance, verified_card)?;
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         let mutation = prepare_bootstrap_contact_validated_in_read(
             &read,
             local_account,
@@ -539,17 +527,11 @@ impl<'store> HubCardRepository<'store> {
         let encoded = encode_value(&canonical)?;
         let key = card_key(card, &canonical);
         let account_id = card.unsigned.account_id;
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         let prepared_manifest =
             crate::manifest::prepare_trusted_in_read(&read, validated_manifest)?;
         let audit = {
-            let table = read
-                .open_table(schema::HUB_CARDS)
-                .map_err(StoreError::from)?;
+            let table = read.open_table(schema::HUB_CARDS)?;
             audit_table(&table, &[account_id])?
         };
         let existing = audit.accounts.get(&account_id).cloned().unwrap_or_default();
@@ -596,7 +578,7 @@ impl<'store> HubCardRepository<'store> {
         let checked_card = check_prepared_hub_card_in_write(&write, &prepared_card)?;
         crate::manifest::apply_prepared_trusted_in_write(&write, &prepared_manifest)?;
         let outcome = apply_checked_hub_card_in_write(checked_card)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         if let Some(error) = committed_error {
             return Err(error);
         }
@@ -608,11 +590,7 @@ impl<'store> HubCardRepository<'store> {
         account_id: AccountId,
         now_ms: u64,
     ) -> Result<Option<MailboxPollRoutesSnapshot>, HubCardStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         if let Some(current_card) = local_route::current_in_read(&read, account_id)? {
             let grace = local_route::grace_in_read(&read, &current_card, now_ms)?;
             return Ok(Some(MailboxPollRoutesSnapshot {
@@ -663,15 +641,9 @@ impl<'store> HubCardRepository<'store> {
     ) -> Result<Option<ValidatedGovernanceClosure>, HubCardStoreError> {
         let canonical = encode_canonical_body(card)?;
         let key = card_key(card, &canonical);
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let cards = read
-            .open_table(schema::HUB_CARDS)
-            .map_err(StoreError::from)?;
-        let Some(encoded) = cards.get(key.as_slice()).map_err(StoreError::from)? else {
+        let read = self.store.database().begin_read()?;
+        let cards = read.open_table(schema::HUB_CARDS)?;
+        let Some(encoded) = cards.get(key.as_slice())? else {
             return Ok(None);
         };
         let (stored, authority) = decode_entry(&key, encoded.value())?;
@@ -725,11 +697,7 @@ impl<'store> HubCardRepository<'store> {
         &self,
         account_id: AccountId,
     ) -> Result<(Option<HubCardSnapshot>, HubCardCurrentDescriptorGuard), HubCardStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         current_with_descriptor_in_read(&read, account_id)
     }
 
@@ -737,11 +705,7 @@ impl<'store> HubCardRepository<'store> {
         &self,
         account_id: AccountId,
     ) -> Result<Option<HubCard>, HubCardStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         local_route::current_in_read(&read, account_id)
     }
 
@@ -755,24 +719,14 @@ impl<'store> HubCardRepository<'store> {
         &self,
         account_id: AccountId,
     ) -> Result<Option<HubCard>, HubCardStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         local_route::historical_current_in_read(&read, account_id)
     }
 
     pub fn remove_account(&self, account_id: AccountId) -> Result<usize, HubCardStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         let audit = {
-            let table = read
-                .open_table(schema::HUB_CARDS)
-                .map_err(StoreError::from)?;
+            let table = read.open_table(schema::HUB_CARDS)?;
             audit_table(&table, &[account_id])?
         };
         let removed = audit.accounts.get(&account_id).map_or(0, Vec::len);
@@ -790,7 +744,7 @@ impl<'store> HubCardRepository<'store> {
         let checked_route = local_route::check_prepared_removal_in_write(&write, &prepared_route)?;
         apply_checked_hub_card_in_write(checked)?;
         local_route::apply_checked_removal_in_write(checked_route)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(removed)
     }
 }
@@ -861,7 +815,7 @@ fn prepare_local_transport_route_install(
     {
         return Err(HubCardStoreError::AuthorityMismatch);
     }
-    let read = store.database().begin_read().map_err(StoreError::from)?;
+    let read = store.database().begin_read()?;
     let governance = crate::governance::snapshot_in_read(&read, card.unsigned.account_id)?;
     let complete = validate_complete_governance(card.unsigned.account_id, &governance.operations)
         .map_err(|_| HubCardStoreError::AuthorityMismatch)?;
@@ -953,7 +907,7 @@ fn apply_local_transport_route_install(
     if inject_fault {
         return Err(HubCardStoreError::InjectedWriteFault);
     }
-    write.commit().map_err(StoreError::from)?;
+    write.commit()?;
     Ok(LocalTransportRouteInstallReport {
         device_route,
         route,
@@ -1086,8 +1040,8 @@ where
     T: ReadableTable<&'static [u8], &'static [u8]>,
 {
     let mut audit = TableAudit::default();
-    for entry in table.iter().map_err(StoreError::from)? {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in table.iter()? {
+        let (key, value) = entry?;
         if key.value().len() != KEY_BYTES {
             audit.malformed.push(key.value().to_vec());
         }
@@ -1124,8 +1078,8 @@ where
     let start = account_id.as_bytes().as_slice();
     let mut cards = Vec::new();
     let mut unreadable = Vec::new();
-    for entry in table.range::<&[u8]>(start..).map_err(StoreError::from)? {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in table.range::<&[u8]>(start..)? {
+        let (key, value) = entry?;
         if !key.value().starts_with(start) {
             break;
         }
@@ -1156,8 +1110,8 @@ where
     T: ReadableTable<&'static [u8], &'static [u8]>,
 {
     let mut accounts = BTreeSet::new();
-    for entry in table.iter().map_err(StoreError::from)? {
-        let (key, _) = entry.map_err(StoreError::from)?;
+    for entry in table.iter()? {
+        let (key, _) = entry?;
         if let Some(account) = key.value().get(..AccountId::BYTE_LEN) {
             accounts.insert(AccountId::from_bytes(
                 account.try_into().expect("account id length"),
@@ -1251,12 +1205,8 @@ fn prepare_hub_card_rows(
         return Err(HubCardStoreError::GlobalByteQuotaExceeded);
     }
 
-    let descriptors = read
-        .open_table(schema::HUB_CARD_CURRENT)
-        .map_err(StoreError::from)?;
-    if descriptors.len().map_err(StoreError::from)?
-        > u64::try_from(MAX_HUB_CARDS_TOTAL + 1).unwrap_or(u64::MAX)
-    {
+    let descriptors = read.open_table(schema::HUB_CARD_CURRENT)?;
+    if descriptors.len()? > u64::try_from(MAX_HUB_CARDS_TOTAL + 1).unwrap_or(u64::MAX) {
         return Err(HubCardStoreError::GlobalCardQuotaExceeded);
     }
     let expected_descriptor =
@@ -1357,12 +1307,8 @@ fn prepare_hub_card_batch_rows(
         return Err(HubCardStoreError::AuthorityMismatch);
     }
 
-    let descriptors = read
-        .open_table(schema::HUB_CARD_CURRENT)
-        .map_err(StoreError::from)?;
-    if descriptors.len().map_err(StoreError::from)?
-        > u64::try_from(MAX_HUB_CARDS_TOTAL + 1).unwrap_or(u64::MAX)
-    {
+    let descriptors = read.open_table(schema::HUB_CARD_CURRENT)?;
+    if descriptors.len()? > u64::try_from(MAX_HUB_CARDS_TOTAL + 1).unwrap_or(u64::MAX) {
         return Err(HubCardStoreError::GlobalCardQuotaExceeded);
     }
     let expected_revision =
@@ -1673,7 +1619,7 @@ fn bounded_descriptor_value<T>(table: &T, key: &[u8]) -> Result<Option<Vec<u8>>,
 where
     T: ReadableTable<&'static [u8], &'static [u8]>,
 {
-    let value = table.get(key).map_err(StoreError::from)?;
+    let value = table.get(key)?;
     let Some(value) = value else {
         return Ok(None);
     };
@@ -1931,10 +1877,8 @@ fn check_hub_card_guard(
     maximum_value_bytes: usize,
 ) -> Result<(), HubCardStoreError> {
     let current = write
-        .open_table(table)
-        .map_err(StoreError::from)?
-        .get(guard.key.as_slice())
-        .map_err(StoreError::from)?
+        .open_table(table)?
+        .get(guard.key.as_slice())?
         .map(|value| {
             if value.value().len() > maximum_value_bytes {
                 return Err(HubCardStoreError::Corrupt(
@@ -1957,17 +1901,13 @@ fn apply_hub_card_guard(
     table: redb::TableDefinition<&'static [u8], &'static [u8]>,
     guard: &HubCardRawGuard,
 ) -> Result<(), HubCardStoreError> {
-    let mut table = write.open_table(table).map_err(StoreError::from)?;
+    let mut table = write.open_table(table)?;
     match &guard.proposed {
         Some(value) => {
-            table
-                .insert(guard.key.as_slice(), value.as_slice())
-                .map_err(StoreError::from)?;
+            table.insert(guard.key.as_slice(), value.as_slice())?;
         }
         None => {
-            table
-                .remove(guard.key.as_slice())
-                .map_err(StoreError::from)?;
+            table.remove(guard.key.as_slice())?;
         }
     }
     Ok(())
@@ -2213,9 +2153,7 @@ pub(crate) fn prepare_pairing_contacts_batch_in_read(
     contacts: &[PairingContactBatchInput<'_>],
 ) -> Result<PreparedHubCardBatch, HubCardStoreError> {
     let audit = {
-        let table = read
-            .open_table(schema::HUB_CARDS)
-            .map_err(StoreError::from)?;
+        let table = read.open_table(schema::HUB_CARDS)?;
         let accounts = contacts
             .iter()
             .map(|contact| contact.verified_card.card().unsigned.account_id)
@@ -2264,9 +2202,7 @@ pub(crate) fn prepare_accepted_contacts_batch_in_read(
     contacts: &[AcceptedContactBatchInput<'_>],
 ) -> Result<PreparedHubCardBatch, HubCardStoreError> {
     let audit = {
-        let table = read
-            .open_table(schema::HUB_CARDS)
-            .map_err(StoreError::from)?;
+        let table = read.open_table(schema::HUB_CARDS)?;
         let accounts = contacts
             .iter()
             .map(|contact| contact.verified_card.card().unsigned.account_id)
@@ -2316,9 +2252,7 @@ fn prepare_cross_account(
     encoded: &[u8],
 ) -> Result<PreparedHubCardMutation, HubCardStoreError> {
     let audit = {
-        let table = read
-            .open_table(schema::HUB_CARDS)
-            .map_err(StoreError::from)?;
+        let table = read.open_table(schema::HUB_CARDS)?;
         audit_table(&table, &[card.unsigned.account_id])?
     };
     let proposal = propose_cross_account(&audit, card, authority, canonical, encoded)?;
@@ -2649,15 +2583,11 @@ pub(crate) fn current_with_descriptor_in_read(
     read: &redb::ReadTransaction,
     account_id: AccountId,
 ) -> Result<(Option<HubCardSnapshot>, HubCardCurrentDescriptorGuard), HubCardStoreError> {
-    let cards = read
-        .open_table(schema::HUB_CARDS)
-        .map_err(StoreError::from)?;
+    let cards = read.open_table(schema::HUB_CARDS)?;
     let (stored, unreadable) = account_cards(&cards, account_id)?;
     let stored = stored.as_slice();
     let raw = {
-        let descriptors = read
-            .open_table(schema::HUB_CARD_CURRENT)
-            .map_err(StoreError::from)?;
+        let descriptors = read.open_table(schema::HUB_CARD_CURRENT)?;
         bounded_descriptor_value(&descriptors, account_id.as_bytes().as_slice())?
     };
     stored_account_revision(raw.as_deref(), account_id, stored, &unreadable)?;
@@ -2673,9 +2603,7 @@ pub(crate) fn assert_current_descriptor_in_write(
     write: &redb::WriteTransaction,
     guard: &HubCardCurrentDescriptorGuard,
 ) -> Result<(), HubCardStoreError> {
-    let descriptors = write
-        .open_table(schema::HUB_CARD_CURRENT)
-        .map_err(StoreError::from)?;
+    let descriptors = write.open_table(schema::HUB_CARD_CURRENT)?;
     let current = bounded_descriptor_value(&descriptors, guard.account_id.as_bytes().as_slice())?;
     if current.as_deref() != guard.raw() {
         return Err(HubCardStoreError::PreparedStateChanged);
@@ -2902,10 +2830,8 @@ pub(crate) fn repair_hub_cards(store: &Store) -> Result<(), StoreError> {
 }
 
 pub(crate) fn audit_hub_cards(database: &redb::Database) -> Result<(), StoreError> {
-    let read = database.begin_read().map_err(StoreError::from)?;
-    let table = read
-        .open_table(schema::HUB_CARDS)
-        .map_err(StoreError::from)?;
+    let read = database.begin_read()?;
+    let table = read.open_table(schema::HUB_CARDS)?;
     let audit = card_accounts(&table)
         .and_then(|accounts| audit_table(&table, &accounts))
         .and_then(
@@ -2918,12 +2844,8 @@ pub(crate) fn audit_hub_cards(database: &redb::Database) -> Result<(), StoreErro
             HubCardStoreError::Store(error) => error,
             _ => StoreError::Corrupt("HubCard startup audit failed"),
         })?;
-    let descriptors = read
-        .open_table(schema::HUB_CARD_CURRENT)
-        .map_err(StoreError::from)?;
-    if descriptors.len().map_err(StoreError::from)?
-        > u64::try_from(MAX_HUB_CARDS_TOTAL + 1).unwrap_or(u64::MAX)
-    {
+    let descriptors = read.open_table(schema::HUB_CARD_CURRENT)?;
+    if descriptors.len()? > u64::try_from(MAX_HUB_CARDS_TOTAL + 1).unwrap_or(u64::MAX) {
         return Err(StoreError::Corrupt(
             "current HubCard descriptor quota exceeded",
         ));
@@ -2931,8 +2853,8 @@ pub(crate) fn audit_hub_cards(database: &redb::Database) -> Result<(), StoreErro
     let mut descriptor_accounts = BTreeSet::new();
     let mut global_revision = None;
     let mut maximum_descriptor_revision = 0_u64;
-    for entry in descriptors.iter().map_err(StoreError::from)? {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in descriptors.iter()? {
+        let (key, value) = entry?;
         if key.value() == CURRENT_DESCRIPTOR_REVISION_KEY {
             global_revision = Some(
                 decode_current_revision(value.value())
@@ -3154,6 +3076,8 @@ pub enum HubCardStoreError {
     #[error("HubCard storage is corrupt: {0}")]
     Corrupt(&'static str),
 }
+
+store_error_from_redb!(HubCardStoreError);
 
 impl HubCardStoreError {
     /// Whether another writer's commit invalidated a prepared install after

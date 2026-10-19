@@ -264,13 +264,10 @@ impl Store {
         requester_account_id: AccountId,
     ) -> Result<Option<StoredRow>, RoomScopedJoinRequestError> {
         let key = encode_key(room_id, requester_account_id);
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)
-            .map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)?;
         table
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
+            .get(key.as_slice())?
             .map(|value| decode_row(requester_account_id, value.value()))
             .transpose()
     }
@@ -287,10 +284,8 @@ impl Store {
     ) -> Result<Option<RoomScopedJoinRequestPut>, RoomScopedJoinRequestError> {
         let write = self.begin_durable_write()?;
         let outcome = {
-            let mut table = write
-                .open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)
-                .map_err(StoreError::from)?;
-            let existing = match table.get(key.as_slice()).map_err(StoreError::from)? {
+            let mut table = write.open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)?;
+            let existing = match table.get(key.as_slice())? {
                 Some(stored) if !replace(stored.value()) => return Ok(None),
                 Some(_) => true,
                 None => false,
@@ -309,11 +304,8 @@ impl Store {
             let mut oldest_pending: Option<(u64, Vec<u8>)> = None;
             if !existing || matches!(value, RowValue::Denial(_)) {
                 let (start, end) = room_prefix_range(room_id);
-                for entry in table
-                    .range(start.as_slice()..=end.as_slice())
-                    .map_err(StoreError::from)?
-                {
-                    let (stored_key, stored) = entry.map_err(StoreError::from)?;
+                for entry in table.range(start.as_slice()..=end.as_slice())? {
+                    let (stored_key, stored) = entry?;
                     per_room += 1;
                     let row = account_id_from_key(stored_key.value())
                         .and_then(|account| decode_row(account, stored.value()));
@@ -347,7 +339,7 @@ impl Store {
                 }
             }
             if !existing {
-                let total = table.len().map_err(StoreError::from)?;
+                let total = table.len()?;
                 let room_full = per_room >= MAX_ROOM_SCOPED_JOIN_REQUESTS_PER_ROOM as u64;
                 let store_full = total >= MAX_ROOM_SCOPED_JOIN_REQUESTS as u64;
                 if room_full || store_full {
@@ -361,7 +353,7 @@ impl Store {
                             RoomScopedJoinRequestError::QuotaExceeded
                         });
                     };
-                    table.remove(evicted.as_slice()).map_err(StoreError::from)?;
+                    table.remove(evicted.as_slice())?;
                 }
             }
             let denial_row;
@@ -375,9 +367,7 @@ impl Store {
                     denial_row.as_slice()
                 }
             };
-            table
-                .insert(key.as_slice(), row)
-                .map_err(StoreError::from)?;
+            table.insert(key.as_slice(), row)?;
             if existing {
                 RoomScopedJoinRequestPut::Refreshed
             } else {
@@ -395,17 +385,12 @@ impl Store {
         &self,
         room_id: RoomId,
     ) -> Result<Vec<RoomScopedJoinRequest>, RoomScopedJoinRequestError> {
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)
-            .map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)?;
         let (start, end) = room_prefix_range(room_id);
         let mut requests = Vec::new();
-        for entry in table
-            .range(start.as_slice()..=end.as_slice())
-            .map_err(StoreError::from)?
-        {
-            let (key, value) = entry.map_err(StoreError::from)?;
+        for entry in table.range(start.as_slice()..=end.as_slice())? {
+            let (key, value) = entry?;
             // A row that does not decode is left out of the listing (and goes first when the
             // book is full): it never hides the room's other requests.
             if let Ok(StoredRow::Request(request)) = account_id_from_key(key.value())
@@ -452,18 +437,13 @@ impl Store {
         let key = encode_key(room_id, requester_account_id);
         let write = self.begin_durable_write()?;
         let removed = {
-            let mut table = write
-                .open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)
-                .map_err(StoreError::from)?;
-            table
-                .remove(key.as_slice())
-                .map_err(StoreError::from)?
-                .is_some_and(|stored| {
-                    !matches!(
-                        decode_row(requester_account_id, stored.value()),
-                        Ok(StoredRow::Denied(..))
-                    )
-                })
+            let mut table = write.open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)?;
+            table.remove(key.as_slice())?.is_some_and(|stored| {
+                !matches!(
+                    decode_row(requester_account_id, stored.value()),
+                    Ok(StoredRow::Denied(..))
+                )
+            })
         };
         self.commit_durable(write)?;
         Ok(removed)
@@ -660,6 +640,8 @@ pub enum RoomScopedJoinRequestError {
     #[error(transparent)]
     Store(#[from] StoreError),
 }
+
+store_error_from_redb!(RoomScopedJoinRequestError);
 
 #[cfg(test)]
 mod tests {

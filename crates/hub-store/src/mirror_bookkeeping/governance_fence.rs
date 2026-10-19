@@ -27,15 +27,10 @@ impl MirrorGovernanceStamp {
         &self,
         write: &redb::WriteTransaction,
     ) -> Result<(), MirrorBookkeepingError> {
-        let states = write
-            .open_table(schema::MIRROR_ROOM_PROGRESS)
-            .map_err(StoreError::from)?;
-        let revisions = write
-            .open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)
-            .map_err(StoreError::from)?;
+        let states = write.open_table(schema::MIRROR_ROOM_PROGRESS)?;
+        let revisions = write.open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)?;
         let revision = revisions
-            .get(self.room.as_bytes().as_slice())
-            .map_err(StoreError::from)?
+            .get(self.room.as_bytes().as_slice())?
             .map(|row| row.value())
             .unwrap_or(0);
         if stamp(&states, self.room, revision)? != *self {
@@ -71,15 +66,10 @@ pub(crate) fn capture_in_write(
     write: &redb::WriteTransaction,
     room: RoomId,
 ) -> Result<MirrorGovernanceStamp, MirrorBookkeepingError> {
-    let states = write
-        .open_table(schema::MIRROR_ROOM_PROGRESS)
-        .map_err(StoreError::from)?;
-    let revisions = write
-        .open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)
-        .map_err(StoreError::from)?;
+    let states = write.open_table(schema::MIRROR_ROOM_PROGRESS)?;
+    let revisions = write.open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)?;
     let revision = revisions
-        .get(room.as_bytes().as_slice())
-        .map_err(StoreError::from)?
+        .get(room.as_bytes().as_slice())?
         .map(|row| row.value())
         .unwrap_or(0);
     stamp(&states, room, revision)
@@ -115,15 +105,10 @@ pub(super) fn capture_in_read(
     read: &ReadTransaction,
     room: RoomId,
 ) -> Result<MirrorGovernanceStamp, MirrorBookkeepingError> {
-    let states = read
-        .open_table(schema::MIRROR_ROOM_PROGRESS)
-        .map_err(StoreError::from)?;
-    let revisions = read
-        .open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)
-        .map_err(StoreError::from)?;
+    let states = read.open_table(schema::MIRROR_ROOM_PROGRESS)?;
+    let revisions = read.open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)?;
     let revision = revisions
-        .get(room.as_bytes().as_slice())
-        .map_err(StoreError::from)?
+        .get(room.as_bytes().as_slice())?
         .map(|row| row.value())
         .unwrap_or(0);
     stamp(&states, room, revision)
@@ -171,9 +156,7 @@ pub(super) fn bootstrap_in_table(
     if missing {
         bump(table, UNKNOWN)?;
         let zero = encode(&key, &0u64)?;
-        table
-            .insert(key.as_slice(), zero.as_slice())
-            .map_err(StoreError::from)?;
+        table.insert(key.as_slice(), zero.as_slice())?;
     }
     Ok(missing)
 }
@@ -215,7 +198,7 @@ impl Store {
         &self,
         room: RoomId,
     ) -> Result<MirrorGovernanceStamp, MirrorBookkeepingError> {
-        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
         capture_in_read(&read, room)
     }
 
@@ -229,27 +212,22 @@ impl Store {
     ) -> Result<(), MirrorBookkeepingError> {
         let write = crate::durable_write(&self.database())?;
         {
-            let revisions = write
-                .open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)
-                .map_err(StoreError::from)?;
+            let revisions = write.open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)?;
             let actual = revisions
-                .get(room.as_bytes().as_slice())
-                .map_err(StoreError::from)?
+                .get(room.as_bytes().as_slice())?
                 .map(|row| row.value())
                 .unwrap_or(0);
             if actual != expected_revision {
                 return Err(MirrorBookkeepingError::Conflict);
             }
             drop(revisions);
-            let mut states = write
-                .open_table(schema::MIRROR_ROOM_PROGRESS)
-                .map_err(StoreError::from)?;
+            let mut states = write.open_table(schema::MIRROR_ROOM_PROGRESS)?;
             if expected.epoch == 0 || state(&states, room)? != *expected {
                 return Err(MirrorBookkeepingError::Conflict);
             }
             bootstrap_in_table(&mut states, room)?;
         }
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(())
     }
 }

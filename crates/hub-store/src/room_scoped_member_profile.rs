@@ -113,18 +113,12 @@ impl Store {
         Vec<Result<RoomScopedMemberProfilePut, RoomScopedMemberProfileError>>,
         RoomScopedMemberProfileError,
     > {
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::None)
-            .map_err(StoreError::from)?;
+        let mut write = self.database().begin_write()?;
+        write.set_durability(redb::Durability::None)?;
         let mut outcomes = Vec::with_capacity(cards.len());
         {
-            let mut table = write
-                .open_table(schema::ROOM_SCOPED_MEMBER_PROFILES)
-                .map_err(StoreError::from)?;
-            let mut names = write
-                .open_table(schema::ROOM_SCOPED_MEMBER_NAMES)
-                .map_err(StoreError::from)?;
+            let mut table = write.open_table(schema::ROOM_SCOPED_MEMBER_PROFILES)?;
+            let mut names = write.open_table(schema::ROOM_SCOPED_MEMBER_NAMES)?;
             for card in cards {
                 let unsigned = &card.unsigned;
                 let key = encode_key(unsigned.room_id, unsigned.account_id);
@@ -138,8 +132,7 @@ impl Store {
                 let name = encode_name(&RoomScopedMemberName::of(unsigned));
                 // A row that does not decode is replaced like a missing one.
                 let held = table
-                    .get(key.as_slice())
-                    .map_err(StoreError::from)?
+                    .get(key.as_slice())?
                     .map(|row| decode_row(key.as_slice(), row.value()).ok());
                 let put = match held {
                     Some(Some(held)) if !supersedes(unsigned, &held.unsigned) => {
@@ -147,17 +140,12 @@ impl Store {
                     }
                     held => {
                         if held.is_none()
-                            && table.len().map_err(StoreError::from)?
-                                >= ROOM_SCOPED_MEMBER_PROFILE_CACHE_ROWS as u64
+                            && table.len()? >= ROOM_SCOPED_MEMBER_PROFILE_CACHE_ROWS as u64
                         {
                             evict_oldest(&mut table, &mut names)?;
                         }
-                        table
-                            .insert(key.as_slice(), value.as_slice())
-                            .map_err(StoreError::from)?;
-                        names
-                            .insert(key.as_slice(), name.as_slice())
-                            .map_err(StoreError::from)?;
+                        table.insert(key.as_slice(), value.as_slice())?;
+                        names.insert(key.as_slice(), name.as_slice())?;
                         RoomScopedMemberProfilePut::Stored
                     }
                 };
@@ -168,7 +156,7 @@ impl Store {
             .iter()
             .any(|outcome| matches!(outcome, Ok(RoomScopedMemberProfilePut::Stored)))
         {
-            write.commit().map_err(StoreError::from)?;
+            write.commit()?;
         }
         Ok(outcomes)
     }
@@ -180,17 +168,12 @@ impl Store {
         &self,
         room_id: RoomId,
     ) -> Result<Vec<RoomScopedMemberName>, RoomScopedMemberProfileError> {
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::ROOM_SCOPED_MEMBER_NAMES)
-            .map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::ROOM_SCOPED_MEMBER_NAMES)?;
         let (start, end) = room_range(room_id);
         let mut names = Vec::new();
-        for row in table
-            .range(start.as_slice()..=end.as_slice())
-            .map_err(StoreError::from)?
-        {
-            let (key, value) = row.map_err(StoreError::from)?;
+        for row in table.range(start.as_slice()..=end.as_slice())? {
+            let (key, value) = row?;
             names.extend(decode_name(key.value(), value.value()).ok());
         }
         Ok(names)
@@ -204,14 +187,12 @@ impl Store {
         room_id: RoomId,
         accounts: &[AccountId],
     ) -> Result<Vec<RoomMemberProfileCard>, RoomScopedMemberProfileError> {
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::ROOM_SCOPED_MEMBER_PROFILES)
-            .map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::ROOM_SCOPED_MEMBER_PROFILES)?;
         let mut cards = Vec::with_capacity(accounts.len());
         for account_id in accounts {
             let key = encode_key(room_id, *account_id);
-            if let Some(row) = table.get(key.as_slice()).map_err(StoreError::from)? {
+            if let Some(row) = table.get(key.as_slice())? {
                 cards.extend(decode_row(key.as_slice(), row.value()).ok());
             }
         }
@@ -241,17 +222,12 @@ impl Store {
         room_id: RoomId,
     ) -> Result<usize, RoomScopedMemberProfileError> {
         let keys: Vec<Vec<u8>> = {
-            let read = self.database().begin_read().map_err(StoreError::from)?;
-            let table = read
-                .open_table(schema::ROOM_SCOPED_MEMBER_NAMES)
-                .map_err(StoreError::from)?;
+            let read = self.database().begin_read()?;
+            let table = read.open_table(schema::ROOM_SCOPED_MEMBER_NAMES)?;
             let (start, end) = room_range(room_id);
             let mut keys = Vec::new();
-            for row in table
-                .range(start.as_slice()..=end.as_slice())
-                .map_err(StoreError::from)?
-            {
-                let (key, _) = row.map_err(StoreError::from)?;
+            for row in table.range(start.as_slice()..=end.as_slice())? {
+                let (key, _) = row?;
                 keys.push(key.value().to_vec());
             }
             keys
@@ -262,32 +238,22 @@ impl Store {
     /// Deletes the card and names rows under `keys`, waiting for the disk;
     /// returns how many cards went.
     fn delete_member_rows(&self, keys: &[Vec<u8>]) -> Result<usize, RoomScopedMemberProfileError> {
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
+        let mut write = self.database().begin_write()?;
+        write.set_durability(redb::Durability::Immediate)?;
         let deleted = {
-            let mut cards = write
-                .open_table(schema::ROOM_SCOPED_MEMBER_PROFILES)
-                .map_err(StoreError::from)?;
-            let mut names = write
-                .open_table(schema::ROOM_SCOPED_MEMBER_NAMES)
-                .map_err(StoreError::from)?;
+            let mut cards = write.open_table(schema::ROOM_SCOPED_MEMBER_PROFILES)?;
+            let mut names = write.open_table(schema::ROOM_SCOPED_MEMBER_NAMES)?;
             let mut deleted = 0;
             for key in keys {
-                names.remove(key.as_slice()).map_err(StoreError::from)?;
-                if cards
-                    .remove(key.as_slice())
-                    .map_err(StoreError::from)?
-                    .is_some()
-                {
+                names.remove(key.as_slice())?;
+                if cards.remove(key.as_slice())?.is_some() {
                     deleted += 1;
                 }
             }
             deleted
         };
         if !(deleted == 0) {
-            write.commit().map_err(StoreError::from)?;
+            write.commit()?;
         }
         Ok(deleted)
     }
@@ -300,16 +266,16 @@ fn evict_oldest(
     names: &mut redb::Table<&[u8], &[u8]>,
 ) -> Result<(), RoomScopedMemberProfileError> {
     let mut ages: Vec<(u64, Vec<u8>)> = Vec::new();
-    for row in cards.iter().map_err(StoreError::from)? {
-        let (key, value) = row.map_err(StoreError::from)?;
+    for row in cards.iter()? {
+        let (key, value) = row?;
         let issued_at_ms =
             decode_row(key.value(), value.value()).map_or(0, |card| card.unsigned.issued_at_ms);
         ages.push((issued_at_ms, key.value().to_vec()));
     }
     ages.sort_unstable();
     for (_, key) in ages.into_iter().take(EVICTION_BATCH) {
-        cards.remove(key.as_slice()).map_err(StoreError::from)?;
-        names.remove(key.as_slice()).map_err(StoreError::from)?;
+        cards.remove(key.as_slice())?;
+        names.remove(key.as_slice())?;
     }
     Ok(())
 }
@@ -460,6 +426,8 @@ pub enum RoomScopedMemberProfileError {
     #[error(transparent)]
     Store(#[from] StoreError),
 }
+
+store_error_from_redb!(RoomScopedMemberProfileError);
 
 #[cfg(test)]
 mod tests {

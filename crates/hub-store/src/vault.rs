@@ -84,6 +84,8 @@ pub enum VaultAccessError {
     Vault(#[from] VaultError),
 }
 
+store_error_from_redb!(VaultAccessError);
+
 pub struct VaultRepository<'store> {
     store: &'store Store,
 }

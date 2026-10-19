@@ -33,14 +33,12 @@ pub(crate) fn rebuild_derived(store: &Store) -> Result<(), StoreError> {
 /// rows, which the audit holds equal to the document's events. A freeze opening lived only in
 /// the lost bytes; the next sibling sync brings it back, as it merges by union.
 fn rebuild_unloadable_documents(database: &redb::Database) -> Result<bool, RelationshipStoreError> {
-    let read = database.begin_read().map_err(StoreError::from)?;
+    let read = database.begin_read()?;
     let inventory = crate::documents::relationship_document_inventory(&read)?;
     // Per account: the documents' change counts and bytes, rebuilt ones as rebuilt.
     let mut totals = BTreeMap::<AccountId, (u64, u64)>::new();
     let mut rebuilt = Vec::new();
-    let events = read
-        .open_table(schema::RELATIONSHIP_EVENTS)
-        .map_err(StoreError::from)?;
+    let events = read.open_table(schema::RELATIONSHIP_EVENTS)?;
     for ((account, document_id), summary) in &inventory {
         let body = summary.descriptor.id_body.clone();
         let loaded = RelationshipDocument::load(body.clone(), &summary.bytes)
@@ -55,11 +53,8 @@ fn rebuild_unloadable_documents(database: &redb::Database) -> Result<bool, Relat
                 let mut records = Vec::new();
                 // Event keys share the reservation keys' account-prefixed layout.
                 let (start, end) = keys::reservation_account_range(*account);
-                for entry in events
-                    .range(start.as_slice()..=end.as_slice())
-                    .map_err(StoreError::from)?
-                {
-                    let (key, value) = entry.map_err(StoreError::from)?;
+                for entry in events.range(start.as_slice()..=end.as_slice())? {
+                    let (key, value) = entry?;
                     let (_, event_id) = keys::decode_event_key(key.value())?;
                     let event = decode_event(*account, event_id, value.value())?;
                     let body = &event.unsigned.id_body;
@@ -131,7 +126,7 @@ fn rebuild_unloadable_documents(database: &redb::Database) -> Result<bool, Relat
         usage.saved_document_bytes = bytes;
         persist_usage(&write, &usage, &directory)?;
     }
-    write.commit().map_err(StoreError::from)?;
+    write.commit()?;
     Ok(true)
 }
 
@@ -142,14 +137,12 @@ fn rebuild_inner(database: &redb::Database) -> Result<bool, RelationshipStoreErr
         BTreeMap<RelationshipEventId, SignedRelationshipEvent>,
     >::new();
     {
-        let events = write
-            .open_table(schema::RELATIONSHIP_EVENTS)
-            .map_err(StoreError::from)?;
-        if events.len().map_err(StoreError::from)? > MAX_RELATIONSHIP_EVENTS_PER_DIRECTORY {
+        let events = write.open_table(schema::RELATIONSHIP_EVENTS)?;
+        if events.len()? > MAX_RELATIONSHIP_EVENTS_PER_DIRECTORY {
             return Err(RelationshipStoreError::EventCountQuotaExceeded);
         }
-        for entry in events.iter().map_err(StoreError::from)? {
-            let (key, value) = entry.map_err(StoreError::from)?;
+        for entry in events.iter()? {
+            let (key, value) = entry?;
             let (account, event_id) = keys::decode_event_key(key.value())?;
             let event = decode_event(account, event_id, value.value())?;
             let body = &event.unsigned.id_body;
@@ -196,21 +189,18 @@ fn rebuild_inner(database: &redb::Database) -> Result<bool, RelationshipStoreErr
     let mut changed = false;
     let mut affected_accounts = BTreeSet::new();
     {
-        let index = write
-            .open_table(schema::RELATIONSHIP_LANE_INDEX)
-            .map_err(StoreError::from)?;
+        let index = write.open_table(schema::RELATIONSHIP_LANE_INDEX)?;
         for (key, account) in &expected_index {
             if index
-                .get(key.as_slice())
-                .map_err(StoreError::from)?
+                .get(key.as_slice())?
                 .is_none_or(|value| !value.value().is_empty())
             {
                 changed = true;
                 affected_accounts.insert(*account);
             }
         }
-        for entry in index.iter().map_err(StoreError::from)? {
-            let (key, _) = entry.map_err(StoreError::from)?;
+        for entry in index.iter()? {
+            let (key, _) = entry?;
             if !expected_index.contains_key(key.value()) {
                 changed = true;
                 // An orphan selector only identifies which unsigned projection to
@@ -220,21 +210,18 @@ fn rebuild_inner(database: &redb::Database) -> Result<bool, RelationshipStoreErr
                 }
             }
         }
-        let reductions = write
-            .open_table(schema::RELATIONSHIP_LANE_REDUCTION)
-            .map_err(StoreError::from)?;
+        let reductions = write.open_table(schema::RELATIONSHIP_LANE_REDUCTION)?;
         for (key, (account, expected)) in &expected_reductions {
             if reductions
-                .get(key.as_slice())
-                .map_err(StoreError::from)?
+                .get(key.as_slice())?
                 .is_none_or(|value| value.value() != expected.as_slice())
             {
                 changed = true;
                 affected_accounts.insert(*account);
             }
         }
-        for entry in reductions.iter().map_err(StoreError::from)? {
-            let (key, _) = entry.map_err(StoreError::from)?;
+        for entry in reductions.iter()? {
+            let (key, _) = entry?;
             if !expected_reductions.contains_key(key.value()) {
                 changed = true;
                 if let Ok((account, _)) = keys::decode_lane_selector_key(key.value()) {
@@ -248,33 +235,21 @@ fn rebuild_inner(database: &redb::Database) -> Result<bool, RelationshipStoreErr
         // these caches. Do not churn current receipts or wake identical retries.
         return Ok(false);
     }
-    write
-        .delete_table(schema::RELATIONSHIP_LANE_INDEX)
-        .map_err(StoreError::from)?;
-    write
-        .delete_table(schema::RELATIONSHIP_LANE_REDUCTION)
-        .map_err(StoreError::from)?;
+    write.delete_table(schema::RELATIONSHIP_LANE_INDEX)?;
+    write.delete_table(schema::RELATIONSHIP_LANE_REDUCTION)?;
     {
-        let mut index = write
-            .open_table(schema::RELATIONSHIP_LANE_INDEX)
-            .map_err(StoreError::from)?;
-        let mut reductions = write
-            .open_table(schema::RELATIONSHIP_LANE_REDUCTION)
-            .map_err(StoreError::from)?;
+        let mut index = write.open_table(schema::RELATIONSHIP_LANE_INDEX)?;
+        let mut reductions = write.open_table(schema::RELATIONSHIP_LANE_REDUCTION)?;
         for key in expected_index.keys() {
-            index
-                .insert(key.as_slice(), [].as_slice())
-                .map_err(StoreError::from)?;
+            index.insert(key.as_slice(), [].as_slice())?;
         }
         for (key, (_, value)) in &expected_reductions {
-            reductions
-                .insert(key.as_slice(), value.as_slice())
-                .map_err(StoreError::from)?;
+            reductions.insert(key.as_slice(), value.as_slice())?;
         }
     }
     for account in affected_accounts {
         crate::account_evidence::touch_in_write(&write, account)?;
     }
-    write.commit().map_err(StoreError::from)?;
+    write.commit()?;
     Ok(true)
 }

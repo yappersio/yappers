@@ -124,14 +124,8 @@ impl<'store> ContentResourcePolicyRepository<'store> {
     }
 
     pub fn get(&self) -> Result<ContentResourcePolicyRecord, ContentResourcePolicyStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::CONTENT_RESOURCE_POLICY)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::CONTENT_RESOURCE_POLICY)?;
         Ok(read_record(&table)?.unwrap_or_default())
     }
 
@@ -141,17 +135,9 @@ impl<'store> ContentResourcePolicyRepository<'store> {
         policy: ContentResourcePolicy,
     ) -> Result<ContentResourcePolicyRecord, ContentResourcePolicyStoreError> {
         policy.validate()?;
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
-        let mut table = write
-            .open_table(schema::CONTENT_RESOURCE_POLICY)
-            .map_err(StoreError::from)?;
+        let mut write = self.store.database().begin_write()?;
+        write.set_durability(redb::Durability::Immediate)?;
+        let mut table = write.open_table(schema::CONTENT_RESOURCE_POLICY)?;
         let current = read_record(&table)?;
         let actual_revision = current.map_or(0, |record| record.revision);
         if actual_revision != expected_revision {
@@ -165,11 +151,9 @@ impl<'store> ContentResourcePolicyRepository<'store> {
             .ok_or(ContentResourcePolicyStoreError::RevisionOverflow)?;
         let record = ContentResourcePolicyRecord { revision, policy };
         let encoded = encode(record);
-        table
-            .insert(POLICY_KEY, encoded.as_slice())
-            .map_err(StoreError::from)?;
+        table.insert(POLICY_KEY, encoded.as_slice())?;
         drop(table);
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(record)
     }
 }
@@ -184,13 +168,12 @@ impl Store {
 fn read_record(
     table: &impl ReadableTable<&'static str, &'static [u8]>,
 ) -> Result<Option<ContentResourcePolicyRecord>, ContentResourcePolicyStoreError> {
-    let rows = table.len().map_err(StoreError::from)?;
+    let rows = table.len()?;
     if rows > 1 {
         return Err(ContentResourcePolicyStoreError::InvalidRecord);
     }
     let record = table
-        .get(POLICY_KEY)
-        .map_err(StoreError::from)?
+        .get(POLICY_KEY)?
         .map(|value| decode(value.value()))
         .transpose()?;
     if rows == u64::from(record.is_some()) {
@@ -201,10 +184,8 @@ fn read_record(
 }
 
 pub(crate) fn audit(database: &redb::Database) -> Result<(), ContentResourcePolicyStoreError> {
-    let read = database.begin_read().map_err(StoreError::from)?;
-    let table = read
-        .open_table(schema::CONTENT_RESOURCE_POLICY)
-        .map_err(StoreError::from)?;
+    let read = database.begin_read()?;
+    let table = read.open_table(schema::CONTENT_RESOURCE_POLICY)?;
     read_record(&table).map(|_| ())
 }
 
@@ -283,3 +264,5 @@ pub enum ContentResourcePolicyStoreError {
     #[error("content resource policy revision overflow")]
     RevisionOverflow,
 }
+
+store_error_from_redb!(ContentResourcePolicyStoreError);

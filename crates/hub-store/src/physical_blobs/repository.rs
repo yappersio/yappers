@@ -9,7 +9,7 @@ use super::{
     },
     transaction,
 };
-use crate::{Store, StoreError};
+use crate::Store;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PhysicalBlobLeaseInput {
@@ -44,11 +44,7 @@ impl<'store> PhysicalBlobRepository<'store> {
         &self,
         key: PhysicalBlobKey,
     ) -> Result<Option<PhysicalBlobRecord>, PhysicalBlobStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         transaction::get_in_read(&read, key)
     }
     pub fn owners(
@@ -56,11 +52,7 @@ impl<'store> PhysicalBlobRepository<'store> {
         key: PhysicalBlobKey,
         limit: usize,
     ) -> Result<Vec<PhysicalBlobOwner>, PhysicalBlobStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         transaction::owners_in_read(&read, key, limit)
     }
     /// One MVCC snapshot corroborates exact physical size and the requested
@@ -71,11 +63,7 @@ impl<'store> PhysicalBlobRepository<'store> {
         exact_bytes: u64,
         owner: &PhysicalBlobOwner,
     ) -> Result<bool, PhysicalBlobStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         let record =
             transaction::get_in_read(&read, key)?.ok_or(PhysicalBlobStoreError::RecordMissing)?;
         if record.exact_bytes != exact_bytes {
@@ -91,11 +79,7 @@ impl<'store> PhysicalBlobRepository<'store> {
     /// kinds (test round 1, T38): what the contribution settings count and
     /// evict.
     pub fn custody(&self) -> Result<Vec<PhysicalBlobCustody>, PhysicalBlobStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         transaction::custody_in_read(&read)
     }
     /// Whether this device holds `key` for an owner or a live operation (test
@@ -109,13 +93,9 @@ impl<'store> PhysicalBlobRepository<'store> {
     /// Marks a held blob used at `now_ms`, the recency eviction orders by (test
     /// round 1, T38); `false` when it changed nothing.
     pub fn touch(&self, key: PhysicalBlobKey, now_ms: u64) -> Result<bool, PhysicalBlobStoreError> {
-        let write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
+        let write = self.store.database().begin_write()?;
         let touched = transaction::touch_in_write(&write, key, now_ms)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(touched)
     }
     pub fn candidates(
@@ -130,26 +110,14 @@ impl<'store> PhysicalBlobRepository<'store> {
             return Err(PhysicalBlobStoreError::InvalidLimit);
         }
         let lease_now = self.store.content_lease_now_ms();
-        let write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
+        let write = self.store.database().begin_write()?;
         super::gc::prune_expired_leases_in_write(&write, now, lease_now)?;
-        write.commit().map_err(StoreError::from)?;
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        write.commit()?;
+        let read = self.store.database().begin_read()?;
         transaction::candidates_in_read(&read, now, lease_now, limit)
     }
     pub fn claims(&self, limit: usize) -> Result<Vec<PhysicalBlobGcClaim>, PhysicalBlobStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         transaction::claims_in_read(&read, limit)
     }
     /// Adds `owner` to the blob, then releases copies of other people's files
@@ -162,11 +130,7 @@ impl<'store> PhysicalBlobRepository<'store> {
         owner: PhysicalBlobOwner,
         now: u64,
     ) -> Result<(PhysicalBlobRecord, PhysicalBlobApply), PhysicalBlobStoreError> {
-        let write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
+        let write = self.store.database().begin_write()?;
         let cache = matches!(owner.kind, PhysicalBlobOwnerKind::ScopedAttachmentCopy(_));
         let result = transaction::add_owner_in_write(&write, key, bytes, owner, now)?;
         if result.1 != PhysicalBlobApply::Duplicate {
@@ -178,7 +142,7 @@ impl<'store> PhysicalBlobRepository<'store> {
                 cache,
             )?;
         }
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(result)
     }
     pub fn remove_owner(
@@ -188,11 +152,7 @@ impl<'store> PhysicalBlobRepository<'store> {
         owner: &PhysicalBlobOwner,
         now: u64,
     ) -> Result<(PhysicalBlobRecord, PhysicalBlobApply), PhysicalBlobStoreError> {
-        let write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
+        let write = self.store.database().begin_write()?;
         let result = transaction::remove_owner_in_write(
             &write,
             key,
@@ -201,7 +161,7 @@ impl<'store> PhysicalBlobRepository<'store> {
             now,
             self.store.content_lease_now_ms(),
         )?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(result)
     }
 
@@ -243,10 +203,10 @@ impl<'store> PhysicalBlobRepository<'store> {
             )?;
         }
         let record = {
-            let table = write.open_table(super::RECORDS).map_err(StoreError::from)?;
+            let table = write.open_table(super::RECORDS)?;
             transaction::read_record(&table, key)?.ok_or(PhysicalBlobStoreError::RecordMissing)?
         };
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(record)
     }
     pub fn admit_unowned(
@@ -255,24 +215,16 @@ impl<'store> PhysicalBlobRepository<'store> {
         exact_bytes: u64,
         now: u64,
     ) -> Result<(PhysicalBlobRecord, PhysicalBlobApply), PhysicalBlobStoreError> {
-        let write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
+        let write = self.store.database().begin_write()?;
         let result = transaction::admit_unowned_in_write(&write, key, exact_bytes, now)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(result)
     }
     pub fn acquire_lease(
         &self,
         input: PhysicalBlobLeaseInput,
     ) -> Result<(PhysicalBlobLease, PhysicalBlobApply), PhysicalBlobStoreError> {
-        let write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
+        let write = self.store.database().begin_write()?;
         let now_ms = input.now_ms;
         // Downloading another account's Space attachment is how a copy reaches the disk.
         let cache = input.kind == PhysicalBlobLeaseKind::Download
@@ -288,7 +240,7 @@ impl<'store> PhysicalBlobRepository<'store> {
                 cache,
             )?;
         }
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(result)
     }
     pub fn release_lease(
@@ -296,18 +248,14 @@ impl<'store> PhysicalBlobRepository<'store> {
         token: PhysicalBlobLeaseToken,
         now: u64,
     ) -> Result<(PhysicalBlobLease, PhysicalBlobApply), PhysicalBlobStoreError> {
-        let write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
+        let write = self.store.database().begin_write()?;
         let result = transaction::release_lease_in_write(
             &write,
             token,
             now,
             self.store.content_lease_now_ms(),
         )?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(result)
     }
     pub fn renew_lease(
@@ -316,11 +264,7 @@ impl<'store> PhysicalBlobRepository<'store> {
         now: u64,
         ttl: u64,
     ) -> Result<(PhysicalBlobLease, PhysicalBlobApply), PhysicalBlobStoreError> {
-        let write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
+        let write = self.store.database().begin_write()?;
         let result = transaction::renew_lease_in_write(
             &write,
             token,
@@ -328,7 +272,7 @@ impl<'store> PhysicalBlobRepository<'store> {
             self.store.content_lease_now_ms(),
             ttl,
         )?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(result)
     }
     pub fn claim(
@@ -340,11 +284,7 @@ impl<'store> PhysicalBlobRepository<'store> {
         expected_tags: Vec<PhysicalBlobTag>,
         now_ms: u64,
     ) -> Result<(PhysicalBlobGcClaim, PhysicalBlobApply), PhysicalBlobStoreError> {
-        let write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
+        let write = self.store.database().begin_write()?;
         let result = transaction::claim_in_write(
             &write,
             PhysicalBlobClaimInput {
@@ -357,7 +297,7 @@ impl<'store> PhysicalBlobRepository<'store> {
             },
             self.store.content_lease_now_ms(),
         )?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(result)
     }
     pub fn release_claim(
@@ -365,13 +305,9 @@ impl<'store> PhysicalBlobRepository<'store> {
         key: PhysicalBlobKey,
         token: PhysicalBlobGcClaimToken,
     ) -> Result<PhysicalBlobApply, PhysicalBlobStoreError> {
-        let write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
+        let write = self.store.database().begin_write()?;
         let result = transaction::release_claim_in_write(&write, key, token)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(result)
     }
 }

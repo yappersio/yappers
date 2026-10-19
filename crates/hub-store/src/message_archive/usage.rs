@@ -45,8 +45,7 @@ pub(super) fn load_global_usage(
 ) -> Result<GlobalUsage, MessageArchiveStoreError> {
     // The table also holds the archive repair's progress row (`super::rebuild`).
     let value = table
-        .get(GLOBAL_USAGE_KEY)
-        .map_err(StoreError::from)?
+        .get(GLOBAL_USAGE_KEY)?
         .ok_or(MessageArchiveStoreError::Corrupt(
             "archive global usage row is missing",
         ))?;
@@ -56,21 +55,13 @@ pub(super) fn load_global_usage(
 pub(super) fn load_global_usage_in_read(
     read: &redb::ReadTransaction,
 ) -> Result<GlobalUsage, MessageArchiveStoreError> {
-    load_global_usage(
-        &read
-            .open_table(schema::MESSAGE_ARCHIVE_USAGE)
-            .map_err(StoreError::from)?,
-    )
+    load_global_usage(&read.open_table(schema::MESSAGE_ARCHIVE_USAGE)?)
 }
 
 pub(super) fn load_global_usage_in_write(
     write: &redb::WriteTransaction,
 ) -> Result<GlobalUsage, MessageArchiveStoreError> {
-    load_global_usage(
-        &write
-            .open_table(schema::MESSAGE_ARCHIVE_USAGE)
-            .map_err(StoreError::from)?,
-    )
+    load_global_usage(&write.open_table(schema::MESSAGE_ARCHIVE_USAGE)?)
 }
 
 pub(super) fn persist_global_usage(
@@ -79,10 +70,8 @@ pub(super) fn persist_global_usage(
 ) -> Result<(), MessageArchiveStoreError> {
     let encoded = encode_global_usage(usage);
     write
-        .open_table(schema::MESSAGE_ARCHIVE_USAGE)
-        .map_err(StoreError::from)?
-        .insert(GLOBAL_USAGE_KEY, encoded.as_slice())
-        .map_err(StoreError::from)?;
+        .open_table(schema::MESSAGE_ARCHIVE_USAGE)?
+        .insert(GLOBAL_USAGE_KEY, encoded.as_slice())?;
     Ok(())
 }
 
@@ -90,12 +79,9 @@ pub(super) fn load_conversation_usage_in_read(
     read: &redb::ReadTransaction,
     key: [u8; CONVERSATION_KEY_BYTES],
 ) -> Result<Option<ConversationUsage>, MessageArchiveStoreError> {
-    let table = read
-        .open_table(schema::MESSAGE_ARCHIVE_CONVERSATION_USAGE)
-        .map_err(StoreError::from)?;
+    let table = read.open_table(schema::MESSAGE_ARCHIVE_CONVERSATION_USAGE)?;
     table
-        .get(key.as_slice())
-        .map_err(StoreError::from)?
+        .get(key.as_slice())?
         .map(|value| decode_conversation_usage(value.value()))
         .transpose()
 }
@@ -104,10 +90,8 @@ pub(super) fn load_conversation_usage_in_write(
     write: &redb::WriteTransaction,
     key: [u8; CONVERSATION_KEY_BYTES],
 ) -> Result<ConversationUsage, MessageArchiveStoreError> {
-    let table = write
-        .open_table(schema::MESSAGE_ARCHIVE_CONVERSATION_USAGE)
-        .map_err(StoreError::from)?;
-    let value = table.get(key.as_slice()).map_err(StoreError::from)?;
+    let table = write.open_table(schema::MESSAGE_ARCHIVE_CONVERSATION_USAGE)?;
+    let value = table.get(key.as_slice())?;
     Ok(value
         .map(|value| decode_conversation_usage(value.value()))
         .transpose()?
@@ -119,16 +103,12 @@ pub(super) fn persist_conversation_usage(
     key: [u8; CONVERSATION_KEY_BYTES],
     usage: ConversationUsage,
 ) -> Result<(), MessageArchiveStoreError> {
-    let mut table = write
-        .open_table(schema::MESSAGE_ARCHIVE_CONVERSATION_USAGE)
-        .map_err(StoreError::from)?;
+    let mut table = write.open_table(schema::MESSAGE_ARCHIVE_CONVERSATION_USAGE)?;
     if usage.records == 0 {
-        table.remove(key.as_slice()).map_err(StoreError::from)?;
+        table.remove(key.as_slice())?;
     } else {
         let encoded = encode_conversation_usage(usage);
-        table
-            .insert(key.as_slice(), encoded.as_slice())
-            .map_err(StoreError::from)?;
+        table.insert(key.as_slice(), encoded.as_slice())?;
     }
     Ok(())
 }
@@ -138,29 +118,22 @@ pub(super) fn conversation_records_in_write(
     account_id: AccountId,
     peer_account_id: AccountId,
 ) -> Result<Vec<RecordMetadata>, MessageArchiveStoreError> {
-    let index = write
-        .open_table(schema::MESSAGE_ARCHIVE_CONVERSATIONS)
-        .map_err(StoreError::from)?;
-    let records = write
-        .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
-        .map_err(StoreError::from)?;
+    let index = write.open_table(schema::MESSAGE_ARCHIVE_CONVERSATIONS)?;
+    let records = write.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?;
     let (start, end) = conversation_index_range(account_id, peer_account_id);
     let mut found = Vec::new();
-    for row in index
-        .range(start.as_slice()..=end.as_slice())
-        .map_err(StoreError::from)?
-    {
-        let (key, delivery) = row.map_err(StoreError::from)?;
+    for row in index.range(start.as_slice()..=end.as_slice())? {
+        let (key, delivery) = row?;
         let (stored_account, stored_peer, archive_seq) =
             decode_conversation_index_key(key.value())?;
         let delivery_id = decode_delivery_marker(delivery.value())?;
         let record_key = record_key(stored_account, archive_seq);
-        let value = records
-            .get(record_key.as_slice())
-            .map_err(StoreError::from)?
-            .ok_or(MessageArchiveStoreError::Corrupt(
-                "conversation index record is missing",
-            ))?;
+        let value =
+            records
+                .get(record_key.as_slice())?
+                .ok_or(MessageArchiveStoreError::Corrupt(
+                    "conversation index record is missing",
+                ))?;
         let message = decode_record(stored_account, archive_seq, value.value())?;
         if stored_account != account_id
             || stored_peer != peer_account_id
@@ -194,12 +167,9 @@ pub(super) fn remove_record_in_write(
         )?;
     }
     let key = record_key(record.account_id, record.archive_seq);
-    let mut records = write
-        .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
-        .map_err(StoreError::from)?;
+    let mut records = write.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?;
     let removed = records
-        .remove(key.as_slice())
-        .map_err(StoreError::from)?
+        .remove(key.as_slice())?
         .ok_or(MessageArchiveStoreError::Corrupt(
             "archive record selected for removal is missing",
         ))?;
@@ -210,9 +180,7 @@ pub(super) fn remove_record_in_write(
     }
     drop(removed);
     drop(records);
-    let mut conversations = write
-        .open_table(schema::MESSAGE_ARCHIVE_CONVERSATIONS)
-        .map_err(StoreError::from)?;
+    let mut conversations = write.open_table(schema::MESSAGE_ARCHIVE_CONVERSATIONS)?;
     let conversation_removed = conversations
         .remove(
             conversation_index_key(
@@ -221,8 +189,7 @@ pub(super) fn remove_record_in_write(
                 record.archive_seq,
             )
             .as_slice(),
-        )
-        .map_err(StoreError::from)?
+        )?
         .is_some();
     drop(conversations);
     if !conversation_removed {
@@ -230,12 +197,9 @@ pub(super) fn remove_record_in_write(
             "archive conversation index is missing",
         ));
     }
-    let mut deliveries = write
-        .open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)
-        .map_err(StoreError::from)?;
+    let mut deliveries = write.open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)?;
     let delivery_removed = deliveries
-        .remove(delivery_index_key(record.account_id, record.delivery_id).as_slice())
-        .map_err(StoreError::from)?
+        .remove(delivery_index_key(record.account_id, record.delivery_id).as_slice())?
         .is_some();
     drop(deliveries);
     if !delivery_removed {
@@ -243,19 +207,14 @@ pub(super) fn remove_record_in_write(
             "archive delivery index is missing",
         ));
     }
-    let mut timeline = write
-        .open_table(schema::MESSAGE_ARCHIVE_TIMELINE)
-        .map_err(StoreError::from)?;
+    let mut timeline = write.open_table(schema::MESSAGE_ARCHIVE_TIMELINE)?;
     let timeline_row = timeline_key(
         record.account_id,
         record.peer_account_id,
         record.created_at_ms,
         record.archive_seq,
     );
-    let timeline_removed = timeline
-        .remove(timeline_row.as_slice())
-        .map_err(StoreError::from)?
-        .is_some();
+    let timeline_removed = timeline.remove(timeline_row.as_slice())?.is_some();
     drop(timeline);
     if !timeline_removed {
         return Err(MessageArchiveStoreError::Corrupt(
@@ -277,10 +236,8 @@ pub(super) fn remove_record_in_write(
         record.delivery_id,
     )?;
     let edited = write
-        .open_table(schema::MESSAGE_ARCHIVE_EDITS)
-        .map_err(StoreError::from)?
-        .remove(delivery_index_key(record.account_id, record.delivery_id).as_slice())
-        .map_err(StoreError::from)?
+        .open_table(schema::MESSAGE_ARCHIVE_EDITS)?
+        .remove(delivery_index_key(record.account_id, record.delivery_id).as_slice())?
         .is_some();
     if edited {
         remove_log_subject_in_write(
@@ -294,32 +251,22 @@ pub(super) fn remove_record_in_write(
     }
     remove_attachment_rows_in_write(write, record.account_id, record.delivery_id)?;
     let conversation = conversation_key(record.account_id, record.peer_account_id);
-    let mut cursors = write
-        .open_table(schema::MESSAGE_ARCHIVE_READ_CURSORS)
-        .map_err(StoreError::from)?;
+    let mut cursors = write.open_table(schema::MESSAGE_ARCHIVE_READ_CURSORS)?;
     let cursor = cursors
-        .get(conversation.as_slice())
-        .map_err(StoreError::from)?
+        .get(conversation.as_slice())?
         .map(|value| value.value());
     // A surviving cursor still names the incoming record the audit verifies.
     // Only removing that exact record makes the cursor invalid.
     if cursor == Some(record.archive_seq) {
-        cursors
-            .remove(conversation.as_slice())
-            .map_err(StoreError::from)?;
+        cursors.remove(conversation.as_slice())?;
     }
     drop(cursors);
-    let mut floors = write
-        .open_table(schema::MESSAGE_ARCHIVE_OWN_FLOORS)
-        .map_err(StoreError::from)?;
+    let mut floors = write.open_table(schema::MESSAGE_ARCHIVE_OWN_FLOORS)?;
     let floor = floors
-        .get(conversation.as_slice())
-        .map_err(StoreError::from)?
+        .get(conversation.as_slice())?
         .map(|value| value.value());
     if floor == Some(record.archive_seq) {
-        floors
-            .remove(conversation.as_slice())
-            .map_err(StoreError::from)?;
+        floors.remove(conversation.as_slice())?;
         drop(floors);
         if let Some(previous) = newest_outgoing_below(
             write,
@@ -328,10 +275,8 @@ pub(super) fn remove_record_in_write(
             record.archive_seq,
         )? {
             write
-                .open_table(schema::MESSAGE_ARCHIVE_OWN_FLOORS)
-                .map_err(StoreError::from)?
-                .insert(conversation.as_slice(), previous)
-                .map_err(StoreError::from)?;
+                .open_table(schema::MESSAGE_ARCHIVE_OWN_FLOORS)?
+                .insert(conversation.as_slice(), previous)?;
         }
     }
     Ok(())
@@ -345,24 +290,15 @@ fn newest_outgoing_below(
     peer_account_id: AccountId,
     archive_seq: u64,
 ) -> Result<Option<u64>, MessageArchiveStoreError> {
-    let index = write
-        .open_table(schema::MESSAGE_ARCHIVE_CONVERSATIONS)
-        .map_err(StoreError::from)?;
-    let records = write
-        .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
-        .map_err(StoreError::from)?;
+    let index = write.open_table(schema::MESSAGE_ARCHIVE_CONVERSATIONS)?;
+    let records = write.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?;
     let (start, _) = conversation_index_range(account_id, peer_account_id);
     let end = conversation_index_key(account_id, peer_account_id, archive_seq);
-    for row in index
-        .range(start.as_slice()..end.as_slice())
-        .map_err(StoreError::from)?
-        .rev()
-    {
-        let (key, _) = row.map_err(StoreError::from)?;
+    for row in index.range(start.as_slice()..end.as_slice())?.rev() {
+        let (key, _) = row?;
         let (stored_account, _, seq) = decode_conversation_index_key(key.value())?;
         let record = records
-            .get(record_key(stored_account, seq).as_slice())
-            .map_err(StoreError::from)?
+            .get(record_key(stored_account, seq).as_slice())?
             .ok_or(MessageArchiveStoreError::Corrupt(
                 "conversation index record is missing",
             ))?;

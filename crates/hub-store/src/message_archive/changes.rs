@@ -28,7 +28,7 @@ use hub_crypto::{
 };
 use redb::{ReadableDatabase, ReadableTable};
 
-use crate::{StoreError, schema};
+use crate::schema;
 
 use super::{
     codec::{
@@ -270,22 +270,17 @@ pub(super) fn copied_edit_is_replay_in_write(
     direction: LocalMessageDirection,
     body: &hub_core::dm_history::DmHistoryEdit,
 ) -> Result<bool, MessageArchiveStoreError> {
-    let pending = write
-        .open_table(schema::MESSAGE_ARCHIVE_PENDING)
-        .map_err(StoreError::from)?;
+    let pending = write.open_table(schema::MESSAGE_ARCHIVE_PENDING)?;
     let existing = pending
-        .get(pending_target_key(account, body.target, body.edit_delivery_id).as_slice())
-        .map_err(StoreError::from)?
+        .get(pending_target_key(account, body.target, body.edit_delivery_id).as_slice())?
         .map(|value| decode_pending(account, body.target, value.value()))
         .transpose()?;
     let edit = match existing {
         Some(PendingChange::Edit(prepared)) => Some(prepared.edit),
         Some(_) => return Err(MessageArchiveStoreError::DeliveryConflict),
         None => write
-            .open_table(schema::MESSAGE_ARCHIVE_EDITS)
-            .map_err(StoreError::from)?
-            .get(delivery_index_key(account, body.target).as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::MESSAGE_ARCHIVE_EDITS)?
+            .get(delivery_index_key(account, body.target).as_slice())?
             .map(|value| decode_edit(account, body.target, value.value()))
             .transpose()?
             .filter(|edit| edit.edit_delivery_id() == body.edit_delivery_id),
@@ -513,20 +508,15 @@ pub(super) fn write_overlay_in_write(
     edit: &ArchivedEdit,
 ) -> Result<ChangeOutcome, MessageArchiveStoreError> {
     let key = delivery_index_key(edit.account_id, edit.target);
-    let mut edits = write
-        .open_table(schema::MESSAGE_ARCHIVE_EDITS)
-        .map_err(StoreError::from)?;
+    let mut edits = write.open_table(schema::MESSAGE_ARCHIVE_EDITS)?;
     let current = edits
-        .get(key.as_slice())
-        .map_err(StoreError::from)?
+        .get(key.as_slice())?
         .map(|value| decode_edit(edit.account_id, edit.target, value.value()))
         .transpose()?;
     if current.is_some_and(|current| !edit.supersedes(&current)) {
         return Ok(ChangeOutcome::Dropped);
     }
-    edits
-        .insert(key.as_slice(), encode_edit(edit)?.as_slice())
-        .map_err(StoreError::from)?;
+    edits.insert(key.as_slice(), encode_edit(edit)?.as_slice())?;
     drop(edits);
     append_log_in_write(
         write,
@@ -547,13 +537,11 @@ pub(super) fn write_tombstone_in_write(
     tombstone: Tombstone,
 ) -> Result<(), MessageArchiveStoreError> {
     write
-        .open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)
-        .map_err(StoreError::from)?
+        .open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)?
         .insert(
             delivery_index_key(account_id, target).as_slice(),
             encode_tombstone(tombstone).as_slice(),
-        )
-        .map_err(StoreError::from)?;
+        )?;
     append_log_in_write(
         write,
         LogSubject::Delete {
@@ -572,10 +560,8 @@ pub(super) fn tombstone_in_write(
     target: DeliveryId,
 ) -> Result<Option<Tombstone>, MessageArchiveStoreError> {
     write
-        .open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)
-        .map_err(StoreError::from)?
-        .get(delivery_index_key(account_id, target).as_slice())
-        .map_err(StoreError::from)?
+        .open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)?
+        .get(delivery_index_key(account_id, target).as_slice())?
         .map(|value| decode_tombstone(value.value()))
         .transpose()
 }
@@ -587,21 +573,16 @@ pub(super) fn record_in_write(
     delivery_id: DeliveryId,
 ) -> Result<Option<(ArchivedMessage, u64)>, MessageArchiveStoreError> {
     let sequence = write
-        .open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)
-        .map_err(StoreError::from)?
-        .get(delivery_index_key(account_id, delivery_id).as_slice())
-        .map_err(StoreError::from)?
+        .open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)?
+        .get(delivery_index_key(account_id, delivery_id).as_slice())?
         .map(|value| decode_sequence(value.value()))
         .transpose()?;
     let Some(archive_seq) = sequence else {
         return Ok(None);
     };
-    let records = write
-        .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
-        .map_err(StoreError::from)?;
+    let records = write.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?;
     let value = records
-        .get(record_key(account_id, archive_seq).as_slice())
-        .map_err(StoreError::from)?
+        .get(record_key(account_id, archive_seq).as_slice())?
         .ok_or(MessageArchiveStoreError::Corrupt(
             "delivery index record is missing",
         ))?;
@@ -654,36 +635,29 @@ fn insert_pending_in_write(
     pending: &PendingChange,
 ) -> Result<(), MessageArchiveStoreError> {
     let peer_account_id = pending.peer_account_id();
-    let mut table = write
-        .open_table(schema::MESSAGE_ARCHIVE_PENDING)
-        .map_err(StoreError::from)?;
+    let mut table = write.open_table(schema::MESSAGE_ARCHIVE_PENDING)?;
     // A replay must retain its original arrival/order row, rather than leave an orphan order
     // key while replacing a freshly sealed duplicate under the same source delivery.
     if table
-        .get(pending_target_key(account_id, target, pending.source()).as_slice())
-        .map_err(StoreError::from)?
+        .get(pending_target_key(account_id, target, pending.source()).as_slice())?
         .is_some()
     {
         return Ok(());
     }
-    table
-        .insert(
-            pending_target_key(account_id, target, pending.source()).as_slice(),
-            encode_pending(pending)?.as_slice(),
+    table.insert(
+        pending_target_key(account_id, target, pending.source()).as_slice(),
+        encode_pending(pending)?.as_slice(),
+    )?;
+    table.insert(
+        pending_order_key(
+            account_id,
+            peer_account_id,
+            pending.admitted_at_ms(),
+            pending.source(),
         )
-        .map_err(StoreError::from)?;
-    table
-        .insert(
-            pending_order_key(
-                account_id,
-                peer_account_id,
-                pending.admitted_at_ms(),
-                pending.source(),
-            )
-            .as_slice(),
-            target.as_bytes().as_slice(),
-        )
-        .map_err(StoreError::from)?;
+        .as_slice(),
+        target.as_bytes().as_slice(),
+    )?;
     let start = pending_order_key(
         account_id,
         peer_account_id,
@@ -698,11 +672,8 @@ fn insert_pending_in_write(
     );
     let mut rows = Vec::new();
     let mut rejected = Vec::new();
-    for row in table
-        .range(start.as_slice()..=end.as_slice())
-        .map_err(StoreError::from)?
-    {
-        let (key, value) = row.map_err(StoreError::from)?;
+    for row in table.range(start.as_slice()..=end.as_slice())? {
+        let (key, value) = row?;
         let row = (key.value().to_vec(), value.value().to_vec());
         // A malformed order row is quarantined, not counted, and never refuses the insert.
         if row.0.len() != PENDING_ORDER_KEY_BYTES || row.1.len() != DELIVERY_BYTES {
@@ -713,29 +684,27 @@ fn insert_pending_in_write(
     }
     for (key, value) in &rejected {
         super::repair::quarantine_pending(write, key, value)?;
-        table.remove(key.as_slice()).map_err(StoreError::from)?;
+        table.remove(key.as_slice())?;
     }
     let excess = rows
         .len()
         .saturating_sub(MAX_PENDING_CHANGES_PER_CONVERSATION);
     for (key, value) in rows.into_iter().take(excess) {
-        table.remove(key.as_slice()).map_err(StoreError::from)?;
+        table.remove(key.as_slice())?;
         let (Ok(evicted), Ok(source)) = (
             <[u8; DELIVERY_BYTES]>::try_from(value.as_slice()),
             <[u8; DELIVERY_BYTES]>::try_from(&key[key.len() - DELIVERY_BYTES..]),
         ) else {
             continue;
         };
-        table
-            .remove(
-                pending_target_key(
-                    account_id,
-                    DeliveryId::from_bytes(evicted),
-                    DeliveryId::from_bytes(source),
-                )
-                .as_slice(),
+        table.remove(
+            pending_target_key(
+                account_id,
+                DeliveryId::from_bytes(evicted),
+                DeliveryId::from_bytes(source),
             )
-            .map_err(StoreError::from)?;
+            .as_slice(),
+        )?;
     }
     Ok(())
 }
@@ -778,12 +747,8 @@ fn conversation_rows_for_target(
     let start = pending_target_key(account, target, DeliveryId::from_bytes([0; 16]));
     let end = pending_target_key(account, target, DeliveryId::from_bytes([255; 16]));
     let mut found = TargetPendingRows::default();
-    for (count, item) in table
-        .range(start.as_slice()..=end.as_slice())
-        .map_err(StoreError::from)?
-        .enumerate()
-    {
-        let (key, value) = item.map_err(StoreError::from)?;
+    for (count, item) in table.range(start.as_slice()..=end.as_slice())?.enumerate() {
+        let (key, value) = item?;
         let pending = (value.value().len() <= pending_recovery_value_bound())
             .then(|| decode_pending(account, target, value.value()).ok())
             .flatten()
@@ -820,11 +785,8 @@ fn conversation_rows_by_order(
     let start = pending_order_key(account, peer, 0, DeliveryId::from_bytes([0; 16]));
     let end = pending_order_key(account, peer, u64::MAX, DeliveryId::from_bytes([255; 16]));
     let mut found = TargetPendingRows::default();
-    for item in table
-        .range(start.as_slice()..=end.as_slice())
-        .map_err(StoreError::from)?
-    {
-        let (order, marker) = item.map_err(StoreError::from)?;
+    for item in table.range(start.as_slice()..=end.as_slice())? {
+        let (order, marker) = item?;
         let (order, marker) = (order.value().to_vec(), marker.value().to_vec());
         if marker.len() == DELIVERY_BYTES && marker != target.as_bytes() {
             continue;
@@ -840,8 +802,7 @@ fn conversation_rows_by_order(
         );
         let key = pending_target_key(account, target, source).to_vec();
         let value = table
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
+            .get(key.as_slice())?
             .map(|value| value.value().to_vec());
         let Some(value) = value else {
             found.reject(order, marker, false);
@@ -888,28 +849,22 @@ fn take_pending_in_conversation_in_write(
     target: DeliveryId,
     retain_reactions: bool,
 ) -> Result<Vec<PendingChange>, MessageArchiveStoreError> {
-    let mut table = write
-        .open_table(schema::MESSAGE_ARCHIVE_PENDING)
-        .map_err(StoreError::from)?;
+    let mut table = write.open_table(schema::MESSAGE_ARCHIVE_PENDING)?;
     let found = conversation_rows_for_target(&table, account, peer, target)?;
     for (key, value, reaction) in &found.malformed {
         if retain_reactions && *reaction {
             continue;
         }
         super::repair::quarantine_pending(write, key, value)?;
-        table.remove(key.as_slice()).map_err(StoreError::from)?;
+        table.remove(key.as_slice())?;
     }
     let mut taken = Vec::with_capacity(found.rows.len());
     for row in found.rows {
         if retain_reactions && matches!(row.pending, PendingChange::Reaction(_)) {
             continue;
         }
-        table
-            .remove(row.target_key.as_slice())
-            .map_err(StoreError::from)?;
-        table
-            .remove(row.order_key.as_slice())
-            .map_err(StoreError::from)?;
+        table.remove(row.target_key.as_slice())?;
+        table.remove(row.order_key.as_slice())?;
         taken.push(row.pending);
     }
     Ok(taken)
@@ -946,13 +901,8 @@ pub(super) fn cleanup_pending_pair_in_write(
     if &key[PENDING_TARGET_PREFIX_BYTES..] != pending.source().as_bytes() {
         return Err(MessageArchiveStoreError::InvalidRecord);
     }
-    let mut table = write
-        .open_table(schema::MESSAGE_ARCHIVE_PENDING)
-        .map_err(StoreError::from)?;
-    if table
-        .get(key)
-        .map_err(StoreError::from)?
-        .is_none_or(|stored| stored.value() != value)
+    let mut table = write.open_table(schema::MESSAGE_ARCHIVE_PENDING)?;
+    if table.get(key)?.is_none_or(|stored| stored.value() != value)
         || !pending_row_is_paired(&table, key, value)?
     {
         return Err(MessageArchiveStoreError::InvalidRecord);
@@ -966,8 +916,8 @@ pub(super) fn cleanup_pending_pair_in_write(
         pending.admitted_at_ms(),
         pending.source(),
     );
-    table.remove(key).map_err(StoreError::from)?;
-    table.remove(order.as_slice()).map_err(StoreError::from)?;
+    table.remove(key)?;
+    table.remove(order.as_slice())?;
     Ok(true)
 }
 
@@ -1213,10 +1163,7 @@ pub(super) fn pending_row_is_paired(
         let account = AccountId::from_bytes(account);
         let target = DeliveryId::from_bytes(target);
         let source = DeliveryId::from_bytes(source);
-        let Some(twin) = table
-            .get(pending_target_key(account, target, source).as_slice())
-            .map_err(StoreError::from)?
-        else {
+        let Some(twin) = table.get(pending_target_key(account, target, source).as_slice())? else {
             return Ok(false);
         };
         let Ok(pending) = decode_pending(account, target, twin.value()) else {
@@ -1275,13 +1222,10 @@ pub(super) fn pending_row_is_paired(
         }
         _ => return Ok(false),
     };
-    Ok(table
-        .get(twin.as_slice())
-        .map_err(StoreError::from)?
-        .is_some_and(|twin| {
-            key.first() != Some(&PENDING_TARGET_TAG)
-                || twin.value() == &key[1 + ACCOUNT_BYTES..1 + ACCOUNT_BYTES + DELIVERY_BYTES]
-        }))
+    Ok(table.get(twin.as_slice())?.is_some_and(|twin| {
+        key.first() != Some(&PENDING_TARGET_TAG)
+            || twin.value() == &key[1 + ACCOUNT_BYTES..1 + ACCOUNT_BYTES + DELIVERY_BYTES]
+    }))
 }
 
 impl MessageArchiveRepository<'_> {
@@ -1292,17 +1236,10 @@ impl MessageArchiveRepository<'_> {
         account_id: AccountId,
         delivery_id: DeliveryId,
     ) -> Result<Option<ArchivedEdit>, MessageArchiveStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let edits = read
-            .open_table(schema::MESSAGE_ARCHIVE_EDITS)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let edits = read.open_table(schema::MESSAGE_ARCHIVE_EDITS)?;
         edits
-            .get(delivery_index_key(account_id, delivery_id).as_slice())
-            .map_err(StoreError::from)?
+            .get(delivery_index_key(account_id, delivery_id).as_slice())?
             .map(|value| decode_edit(account_id, delivery_id, value.value()))
             .transpose()
     }
@@ -1366,29 +1303,21 @@ pub(super) fn consume_pending_reaction_snapshots(
     write: &redb::WriteTransaction,
     rows: &[PendingReactionSnapshot],
 ) -> Result<(), MessageArchiveStoreError> {
-    let mut table = write
-        .open_table(schema::MESSAGE_ARCHIVE_PENDING)
-        .map_err(StoreError::from)?;
+    let mut table = write.open_table(schema::MESSAGE_ARCHIVE_PENDING)?;
     for row in rows {
         if table
-            .get(row.target_key.as_slice())
-            .map_err(StoreError::from)?
+            .get(row.target_key.as_slice())?
             .is_none_or(|value| value.value() != row.target_value.as_slice())
             || table
-                .get(row.order_key.as_slice())
-                .map_err(StoreError::from)?
+                .get(row.order_key.as_slice())?
                 .is_none_or(|value| value.value() != row.reaction.target.as_bytes())
         {
             return Err(MessageArchiveStoreError::PreparedStateChanged);
         }
     }
     for row in rows {
-        table
-            .remove(row.target_key.as_slice())
-            .map_err(StoreError::from)?;
-        table
-            .remove(row.order_key.as_slice())
-            .map_err(StoreError::from)?;
+        table.remove(row.target_key.as_slice())?;
+        table.remove(row.order_key.as_slice())?;
     }
     Ok(())
 }
@@ -1400,10 +1329,8 @@ pub(super) fn pending_source_in_write(
     source: DeliveryId,
 ) -> Result<bool, MessageArchiveStoreError> {
     Ok(write
-        .open_table(schema::MESSAGE_ARCHIVE_PENDING)
-        .map_err(StoreError::from)?
-        .get(pending_target_key(account, target, source).as_slice())
-        .map_err(StoreError::from)?
+        .open_table(schema::MESSAGE_ARCHIVE_PENDING)?
+        .get(pending_target_key(account, target, source).as_slice())?
         .is_some())
 }
 

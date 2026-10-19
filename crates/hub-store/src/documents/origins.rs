@@ -3,7 +3,7 @@
 use super::{
     DocumentStoreError, decode_document_key, decode_stored_document_metadata, document_key,
 };
-use crate::{StoreError, schema};
+use crate::schema;
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     governance::DocumentIdBody,
@@ -62,21 +62,17 @@ pub(super) fn retain_from_encoded_in_write(
     }
     let bytes = encode_canonical_body(&body).map_err(|_| DocumentStoreError::InvalidDescriptor)?;
     decode_origin(account, id, &bytes)?;
-    let mut origins = write
-        .open_table(schema::DOCUMENT_ORIGIN_DESCRIPTORS)
-        .map_err(StoreError::from)?;
-    if let Some(previous) = origins.get(key).map_err(StoreError::from)? {
+    let mut origins = write.open_table(schema::DOCUMENT_ORIGIN_DESCRIPTORS)?;
+    if let Some(previous) = origins.get(key)? {
         if decode_origin(account, id, previous.value())? != body {
             return Err(DocumentStoreError::InvalidDescriptor);
         }
         return Ok(());
     }
-    if origins.len().map_err(StoreError::from)? >= MAX_ORIGIN_ROWS as u64 {
+    if origins.len()? >= MAX_ORIGIN_ROWS as u64 {
         return Err(DocumentStoreError::OriginDescriptorQuotaExceeded);
     }
-    origins
-        .insert(key, bytes.as_slice())
-        .map_err(StoreError::from)?;
+    origins.insert(key, bytes.as_slice())?;
     drop(origins);
     crate::account_evidence::touch_in_write(write, account)?;
     Ok(())
@@ -86,20 +82,15 @@ pub(crate) fn snapshot_in_read(
     read: &redb::ReadTransaction,
     account: AccountId,
 ) -> Result<Vec<DocumentIdBody>, DocumentStoreError> {
-    let table = read
-        .open_table(schema::DOCUMENT_ORIGIN_DESCRIPTORS)
-        .map_err(StoreError::from)?;
-    if table.len().map_err(StoreError::from)? > MAX_ORIGIN_ROWS as u64 {
+    let table = read.open_table(schema::DOCUMENT_ORIGIN_DESCRIPTORS)?;
+    if table.len()? > MAX_ORIGIN_ROWS as u64 {
         return Err(DocumentStoreError::OriginDescriptorQuotaExceeded);
     }
     let start = document_key(account, DocumentId::from_bytes([0; 32]));
     let end = document_key(account, DocumentId::from_bytes([255; 32]));
     let mut bodies = Vec::new();
-    for row in table
-        .range(start.as_slice()..=end.as_slice())
-        .map_err(StoreError::from)?
-    {
-        let (key, value) = row.map_err(StoreError::from)?;
+    for row in table.range(start.as_slice()..=end.as_slice())? {
+        let (key, value) = row?;
         let (held_account, id) = decode_document_key(key.value())?;
         if held_account != account {
             return Err(DocumentStoreError::InvalidDescriptor);
@@ -110,14 +101,12 @@ pub(crate) fn snapshot_in_read(
 }
 
 pub(super) fn audit(read: &redb::ReadTransaction) -> Result<(), DocumentStoreError> {
-    let table = read
-        .open_table(schema::DOCUMENT_ORIGIN_DESCRIPTORS)
-        .map_err(StoreError::from)?;
-    if table.len().map_err(StoreError::from)? > MAX_ORIGIN_ROWS as u64 {
+    let table = read.open_table(schema::DOCUMENT_ORIGIN_DESCRIPTORS)?;
+    if table.len()? > MAX_ORIGIN_ROWS as u64 {
         return Err(DocumentStoreError::OriginDescriptorQuotaExceeded);
     }
-    for row in table.iter().map_err(StoreError::from)? {
-        let (key, value) = row.map_err(StoreError::from)?;
+    for row in table.iter()? {
+        let (key, value) = row?;
         let (account, id) = decode_document_key(key.value())?;
         decode_origin(account, id, value.value())?;
     }

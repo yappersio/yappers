@@ -200,11 +200,7 @@ impl GovernanceRepository<'_> {
         expected_frontier: &[GovernanceOpId],
     ) -> Result<PreparedGovernanceDelta, GovernanceDeltaPrepareError> {
         let account_id = envelope.unsigned.id_body.account_id;
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         let snapshot = snapshot_in_read(&read, account_id).map_err(map_prepare_store_error)?;
         if snapshot.frontier != expected_frontier {
             return Err(GovernanceDeltaPrepareError::CurrentConflict);
@@ -225,11 +221,7 @@ impl GovernanceRepository<'_> {
         operations: &[GovernanceEnvelope],
         expected_final_frontier: &[GovernanceOpId],
     ) -> Result<PreparedGovernanceDelta, GovernanceDeltaPrepareError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         let prepared = prepare_full_closure_in_read(&read, operations, expected_final_frontier)?;
         Ok(prepared.delta)
     }
@@ -240,11 +232,7 @@ impl GovernanceRepository<'_> {
         expected_final_frontier: &[GovernanceOpId],
     ) -> Result<PreparedGovernanceDelta, GovernanceDeltaPrepareError> {
         let account_id = closure_account_id(operations)?;
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         let snapshot = snapshot_in_read(&read, account_id).map_err(map_prepare_store_error)?;
         if !snapshot.frontier.is_empty() || !snapshot.operations.is_empty() {
             return Err(GovernanceDeltaPrepareError::CurrentConflict);
@@ -269,7 +257,7 @@ impl GovernanceRepository<'_> {
         #[cfg(test)]
         let _writer_activity = crate::peer_governance::begin_prepared_writer_activity();
         let outcome = apply_prepared_in_write(&write, prepared)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(outcome)
     }
 }
@@ -397,19 +385,12 @@ fn prepare_in_read(
         return Err(GovernanceDeltaPrepareError::CurrentConflict);
     }
 
-    let operations_table = read
-        .open_table(schema::GOVERNANCE)
-        .map_err(StoreError::from)?;
-    let referenced_table = read
-        .open_table(schema::GOVERNANCE_REFERENCED)
-        .map_err(StoreError::from)?;
-    let frontiers_table = read
-        .open_table(schema::GOVERNANCE_FRONTIER)
-        .map_err(StoreError::from)?;
+    let operations_table = read.open_table(schema::GOVERNANCE)?;
+    let referenced_table = read.open_table(schema::GOVERNANCE_REFERENCED)?;
+    let frontiers_table = read.open_table(schema::GOVERNANCE_FRONTIER)?;
     let frontier_key = account_id.as_bytes().to_vec();
     let expected_frontier = frontiers_table
-        .get(frontier_key.as_slice())
-        .map_err(StoreError::from)?
+        .get(frontier_key.as_slice())?
         .map(|value| value.value().to_vec());
     let decoded_expected = expected_frontier
         .as_deref()
@@ -441,8 +422,7 @@ fn prepare_in_read(
             .ok_or(GovernanceDeltaPrepareError::QuotaExceeded)?;
         let key = operation_key(account_id, operation_id);
         let expected = operations_table
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
+            .get(key.as_slice())?
             .map(|value| value.value().to_vec());
         if let Some(existing) = &expected
             && existing != &encoded
@@ -467,8 +447,7 @@ fn prepare_in_read(
         for parent in operation.unsigned.id_body.parents.as_slice() {
             let parent_key = operation_key(account_id, *parent);
             let expected = referenced_table
-                .get(parent_key.as_slice())
-                .map_err(StoreError::from)?
+                .get(parent_key.as_slice())?
                 .map(|value| value.value().to_vec());
             if expected
                 .as_deref()
@@ -669,12 +648,11 @@ fn check_raw_guard(
     table: redb::TableDefinition<&'static [u8], &'static [u8]>,
     guard: &RawGuard,
 ) -> Result<(), GovernanceDeltaApplyError> {
-    let table = write.open_table(table).map_err(StoreError::from)?;
+    let table = write.open_table(table)?;
     #[cfg(test)]
     crate::peer_governance::record_prepared_writer_point_read();
     let current = table
-        .get(guard.key.as_slice())
-        .map_err(StoreError::from)?
+        .get(guard.key.as_slice())?
         .map(|value| value.value().to_vec());
     if current != guard.expected {
         return Err(GovernanceDeltaApplyError::CasChanged);
@@ -705,10 +683,8 @@ fn apply_raw_guard(
         .as_deref()
         .ok_or(GovernanceDeltaApplyError::InvalidPrepared)?;
     write
-        .open_table(table)
-        .map_err(StoreError::from)?
-        .insert(guard.key.as_slice(), value)
-        .map_err(StoreError::from)?;
+        .open_table(table)?
+        .insert(guard.key.as_slice(), value)?;
     Ok(())
 }
 
@@ -878,6 +854,8 @@ pub enum GovernanceDeltaPrepareError {
     Corrupt,
 }
 
+store_error_from_redb!(GovernanceDeltaPrepareError);
+
 #[derive(Debug, thiserror::Error)]
 pub enum GovernanceDeltaApplyError {
     #[error(transparent)]
@@ -890,6 +868,8 @@ pub enum GovernanceDeltaApplyError {
     #[error("injected governance write fault")]
     InjectedWriteFault,
 }
+
+store_error_from_redb!(GovernanceDeltaApplyError);
 
 #[cfg(test)]
 mod tests;

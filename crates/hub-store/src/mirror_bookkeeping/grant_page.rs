@@ -59,9 +59,7 @@ pub(crate) fn check(
     setting_epoch: u64,
 ) -> Result<(), MirrorBookkeepingError> {
     source.check_in_read(read)?;
-    let table = read
-        .open_table(schema::MIRROR_ROOM_PROGRESS)
-        .map_err(StoreError::from)?;
+    let table = read.open_table(schema::MIRROR_ROOM_PROGRESS)?;
     let progress = state(&table, source.target().room_id)?;
     if progress.epoch != setting_epoch || !progress.enabled {
         return Err(MirrorBookkeepingError::SourceChanged);
@@ -78,12 +76,10 @@ impl Store {
         key: &[u8],
         budget: usize,
     ) -> Result<Option<Vec<u8>>, MirrorBookkeepingError> {
-        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
         check(&read, source, setting)?;
-        let rows = read
-            .open_table(table.definition())
-            .map_err(StoreError::from)?;
-        let Some(raw) = rows.get(key).map_err(StoreError::from)? else {
+        let rows = read.open_table(table.definition())?;
+        let Some(raw) = rows.get(key)? else {
             return Ok(None);
         };
         if key.len().saturating_add(raw.value().len()) > budget.min(CAP) {
@@ -104,19 +100,13 @@ impl Store {
         if limit == 0 || start > end {
             return Ok(Vec::new());
         }
-        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
         check(&read, source, setting)?;
-        let rows = read
-            .open_table(table.definition())
-            .map_err(StoreError::from)?;
+        let rows = read.open_table(table.definition())?;
         let mut result = Vec::new();
         let mut used = 0usize;
-        for item in rows
-            .range::<&[u8]>(start..=end)
-            .map_err(StoreError::from)?
-            .take(limit)
-        {
-            let (key, value) = item.map_err(StoreError::from)?;
+        for item in rows.range::<&[u8]>(start..=end)?.take(limit) {
+            let (key, value) = item?;
             used = used
                 .checked_add(key.value().len())
                 .and_then(|n| n.checked_add(value.value().len()))
@@ -155,20 +145,14 @@ impl Store {
         let upper_bound = upper
             .as_ref()
             .map_or(Bound::Unbounded, |next| Bound::Excluded(next.as_slice()));
-        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
         check(&read, source, setting_epoch)?;
-        let table = read
-            .open_table(schema::ROOM_SCOPED_KEY_GRANTS)
-            .map_err(StoreError::from)?;
+        let table = read.open_table(schema::ROOM_SCOPED_KEY_GRANTS)?;
         let mut rows = Vec::new();
         let mut has_more = false;
         let cap = byte_budget.min(CAP);
-        for item in table
-            .range::<&[u8]>((lower, upper_bound))
-            .map_err(StoreError::from)?
-            .take(PAGE + 1)
-        {
-            let (key, value) = item.map_err(StoreError::from)?;
+        for item in table.range::<&[u8]>((lower, upper_bound))?.take(PAGE + 1) {
+            let (key, value) = item?;
             #[cfg(test)]
             VISITS.with(|visits| visits.set(visits.get() + 1));
             if key.value().len() != KEY_BYTES
@@ -224,12 +208,10 @@ impl Store {
         let mut key = [0; 64];
         key[..32].copy_from_slice(scope.as_bytes());
         key[32..].copy_from_slice(operation.as_bytes());
-        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
         check(&read, source, setting_epoch)?;
-        let table = read
-            .open_table(schema::ROOM_SCOPED_DURABLE_OPERATIONS)
-            .map_err(StoreError::from)?;
-        let Some(raw) = table.get(key.as_slice()).map_err(StoreError::from)? else {
+        let table = read.open_table(schema::ROOM_SCOPED_DURABLE_OPERATIONS)?;
+        let Some(raw) = table.get(key.as_slice())? else {
             return Ok(None);
         };
         let bytes = raw.value().len();
@@ -248,7 +230,7 @@ impl Store {
         source: &MirrorCustodySourceSnapshot,
         setting_epoch: u64,
     ) -> Result<(), MirrorBookkeepingError> {
-        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
         check(&read, source, setting_epoch)
     }
 }

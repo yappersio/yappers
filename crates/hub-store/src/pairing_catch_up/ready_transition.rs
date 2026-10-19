@@ -1,4 +1,4 @@
-﻿use std::collections::BTreeMap;
+use std::collections::BTreeMap;
 
 use hub_core::{
     account_view::AccountViewCheckpoint,
@@ -13,7 +13,7 @@ use hub_viewbase::{
 use redb::ReadableTable;
 
 use crate::{
-    AccountViewCheckpointStoreError, StoreError,
+    AccountViewCheckpointStoreError,
     account_view::{
         PreparedAccountEvidenceCas, UntrustedAccountViewEvidence,
         check_prepared_account_evidence_in_read, check_prepared_account_evidence_in_write,
@@ -316,12 +316,9 @@ fn read_evidence_and_guard(
     read: &redb::ReadTransaction,
     account_id: AccountId,
 ) -> Result<(super::PairingCatchUpEvidence, RawValueGuard), PairingCatchUpStoreError> {
-    let table = read
-        .open_table(schema::PAIRING_CATCH_UP)
-        .map_err(StoreError::from)?;
+    let table = read.open_table(schema::PAIRING_CATCH_UP)?;
     let value = table
-        .get(account_id.as_bytes().as_slice())
-        .map_err(StoreError::from)?
+        .get(account_id.as_bytes().as_slice())?
         .ok_or(PairingCatchUpStoreError::EvidenceMissing)?;
     if value.value().len() > MAX_EVIDENCE_GUARD_BYTES {
         return Err(PairingCatchUpStoreError::QuotaExceeded);
@@ -344,10 +341,9 @@ fn prepare_raw_mutation(
     {
         return Err(PairingCatchUpStoreError::CheckpointMismatch);
     }
-    let table = read.open_table(definition).map_err(StoreError::from)?;
+    let table = read.open_table(definition)?;
     let expected = table
-        .get(key.as_slice())
-        .map_err(StoreError::from)?
+        .get(key.as_slice())?
         .map(|value| {
             if value.value().len() > maximum_bytes {
                 return Err(PairingCatchUpStoreError::CheckpointMismatch);
@@ -375,10 +371,8 @@ fn check_raw_mutation(
     {
         return Err(PairingCatchUpStoreError::CheckpointMismatch);
     }
-    let table = write.open_table(definition).map_err(StoreError::from)?;
-    let current = table
-        .get(mutation.key.as_slice())
-        .map_err(StoreError::from)?;
+    let table = write.open_table(definition)?;
+    let current = table.get(mutation.key.as_slice())?;
     #[cfg(test)]
     crate::peer_governance::record_prepared_writer_point_read();
     let matches = match (current.as_ref(), mutation.expected.as_deref()) {
@@ -401,8 +395,8 @@ fn check_exact_guard(
     expected: Option<RawValueGuard>,
     maximum_bytes: usize,
 ) -> Result<(), PairingCatchUpStoreError> {
-    let table = write.open_table(definition).map_err(StoreError::from)?;
-    let current = table.get(key).map_err(StoreError::from)?;
+    let table = write.open_table(definition)?;
+    let current = table.get(key)?;
     #[cfg(test)]
     crate::peer_governance::record_prepared_writer_point_read();
     let matches = match (current.as_ref(), expected) {
@@ -423,17 +417,13 @@ fn apply_raw_mutation(
     definition: redb::TableDefinition<'static, &'static [u8], &'static [u8]>,
     mutation: &RawMutation,
 ) -> Result<(), PairingCatchUpStoreError> {
-    let mut table = write.open_table(definition).map_err(StoreError::from)?;
+    let mut table = write.open_table(definition)?;
     match mutation.proposed.as_deref() {
         Some(value) => {
-            table
-                .insert(mutation.key.as_slice(), value)
-                .map_err(StoreError::from)?;
+            table.insert(mutation.key.as_slice(), value)?;
         }
         None => {
-            table
-                .remove(mutation.key.as_slice())
-                .map_err(StoreError::from)?;
+            table.remove(mutation.key.as_slice())?;
         }
     }
     Ok(())

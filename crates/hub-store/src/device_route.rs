@@ -102,7 +102,7 @@ impl<'store> DeviceRouteRepository<'store> {
         let write = crate::durable_write(&self.store.database())?;
         ensure_current_authority_in_write(&write, authority)?;
         let outcome = admit_in_write(&write, authority, route, observed_now_ms)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(outcome)
     }
 
@@ -113,14 +113,12 @@ impl<'store> DeviceRouteRepository<'store> {
     pub fn commit_foreign_change_for_test(&self) -> Result<(), DeviceRouteStoreError> {
         let write = crate::durable_write(&self.store.database())?;
         {
-            let mut table = write
-                .open_table(schema::DEVICE_ROUTES)
-                .map_err(StoreError::from)?;
+            let mut table = write.open_table(schema::DEVICE_ROUTES)?;
             let (current, _) = state::audit_table(&table)?;
             let next = state::state_after_foreign_commit(&current)?;
             state::write_state(&mut table, &current, &next)?;
         }
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(())
     }
 
@@ -130,17 +128,10 @@ impl<'store> DeviceRouteRepository<'store> {
         selector: DeviceRouteSelector,
     ) -> Result<Option<DeviceRouteState>, DeviceRouteStoreError> {
         selector.validate()?;
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::DEVICE_ROUTES)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::DEVICE_ROUTES)?;
         table
-            .get(selector_key(selector).as_slice())
-            .map_err(StoreError::from)?
+            .get(selector_key(selector).as_slice())?
             .map(|value| decode_record(value.value(), selector))
             .transpose()
     }
@@ -176,18 +167,11 @@ impl<'store> DeviceRouteRepository<'store> {
             return Err(DeviceRouteStoreError::AuthenticatedEndpointMismatch);
         }
 
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         ensure_current_authority_in_read(&read, authority)?;
-        let table = read
-            .open_table(schema::DEVICE_ROUTES)
-            .map_err(StoreError::from)?;
+        let table = read.open_table(schema::DEVICE_ROUTES)?;
         let expected = table
-            .get(selector_key(selector).as_slice())
-            .map_err(StoreError::from)?
+            .get(selector_key(selector).as_slice())?
             .map(|value| value.value().to_vec())
             .ok_or(DeviceRouteStoreError::RouteUnavailable)?;
         drop(table);
@@ -215,15 +199,9 @@ impl<'store> DeviceRouteRepository<'store> {
     ) -> Result<DeviceRouteEnvelope, DeviceRouteStoreError> {
         validate_token_authority(authority, token.selector, authenticated_endpoint_id)?;
         {
-            let read = self
-                .store
-                .database()
-                .begin_read()
-                .map_err(StoreError::from)?;
+            let read = self.store.database().begin_read()?;
             ensure_current_authority_in_read(&read, authority)?;
-            let table = read
-                .open_table(schema::DEVICE_ROUTES)
-                .map_err(StoreError::from)?;
+            let table = read.open_table(schema::DEVICE_ROUTES)?;
             enforce_token_in_table(&table, token)?;
         }
         match checked_token_route(authority, token, observed_now_ms)? {
@@ -243,7 +221,7 @@ impl<'store> DeviceRouteRepository<'store> {
         let written = (|| {
             let write = crate::durable_write(&self.store.database())?;
             let outcome = recheck_token_in_write(&write, authority, token, observed_now_ms);
-            write.commit().map_err(StoreError::from)?;
+            write.commit()?;
             outcome.map(drop)
         })();
         match written {
@@ -277,7 +255,7 @@ impl<'store> DeviceRouteRepository<'store> {
         // A dial that changes no route commits nothing: dropping the write aborts it, with no
         // fsync and no wait behind it for the next writer.
         if changed {
-            write.commit().map_err(StoreError::from)?;
+            write.commit()?;
         }
         Ok(selected)
     }
@@ -306,7 +284,7 @@ impl<'store> DeviceRouteRepository<'store> {
         // A dial that changes no route commits nothing: dropping the write aborts it, with no
         // fsync and no wait behind it for the next writer.
         if changed {
-            write.commit().map_err(StoreError::from)?;
+            write.commit()?;
         }
         Ok(selected)
     }
@@ -337,7 +315,7 @@ impl<'store> DeviceRouteRepository<'store> {
         )?;
         let rejection = failover_route_rejection_in_write(&write, authority.selector())?;
         if changed {
-            write.commit().map_err(StoreError::from)?;
+            write.commit()?;
         }
         if let Some(rejection) = rejection {
             return Err(rejection.into());
@@ -357,14 +335,11 @@ pub(crate) fn admit_in_write(
 ) -> Result<DeviceRouteInstallOutcome, DeviceRouteStoreError> {
     let selector = validate_route_candidate(authority, route, observed_now_ms)?;
     let digest = derive_device_route_envelope_digest(route)?;
-    let mut table = write
-        .open_table(schema::DEVICE_ROUTES)
-        .map_err(StoreError::from)?;
+    let mut table = write.open_table(schema::DEVICE_ROUTES)?;
     let (expected_table_state, usage) = state::state_and_usage(&table)?;
     let key = selector_key(selector);
     let expected = table
-        .get(key.as_slice())
-        .map_err(StoreError::from)?
+        .get(key.as_slice())?
         .map(|value| value.value().to_vec());
     let current = expected
         .as_deref()
@@ -387,9 +362,7 @@ pub(crate) fn admit_in_write(
         key.as_slice(),
         Some(proposed.as_slice()),
     )?;
-    table
-        .insert(key.as_slice(), proposed.as_slice())
-        .map_err(StoreError::from)?;
+    table.insert(key.as_slice(), proposed.as_slice())?;
     state::write_state(&mut table, &expected_table_state, &proposed_table_state)?;
     Ok(classified)
 }
@@ -402,9 +375,7 @@ fn recheck_token_in_write(
     observed_now_ms: u64,
 ) -> Result<DeviceRouteEnvelope, DeviceRouteStoreError> {
     ensure_current_authority_in_write(write, authority)?;
-    let mut table = write
-        .open_table(schema::DEVICE_ROUTES)
-        .map_err(StoreError::from)?;
+    let mut table = write.open_table(schema::DEVICE_ROUTES)?;
     enforce_token_in_table(&table, token)?;
     match checked_token_route(authority, token, observed_now_ms)? {
         TokenRoute::Fresh(route) => Ok(route),
@@ -468,8 +439,7 @@ where
     T: ReadableTable<&'static [u8], &'static [u8]>,
 {
     let Some(actual) = table
-        .get(selector_key(token.selector).as_slice())
-        .map_err(StoreError::from)?
+        .get(selector_key(token.selector).as_slice())?
         .map(|value| value.value().to_vec())
     else {
         return Ok(None);
@@ -499,14 +469,11 @@ fn resolve_peer_route_in_write(
         })
         .transpose()?;
 
-    let mut table = write
-        .open_table(schema::DEVICE_ROUTES)
-        .map_err(StoreError::from)?;
+    let mut table = write.open_table(schema::DEVICE_ROUTES)?;
     let (expected_table_state, usage) = state::state_and_usage(&table)?;
     let key = selector_key(selector);
     let expected = table
-        .get(key.as_slice())
-        .map_err(StoreError::from)?
+        .get(key.as_slice())?
         .map(|value| value.value().to_vec());
     let current = expected
         .as_deref()
@@ -581,9 +548,7 @@ fn resolve_peer_route_in_write(
         key.as_slice(),
         Some(proposed_record.as_slice()),
     )?;
-    table
-        .insert(key.as_slice(), proposed_record.as_slice())
-        .map_err(StoreError::from)?;
+    table.insert(key.as_slice(), proposed_record.as_slice())?;
     state::write_state(&mut table, &expected_table_state, &proposed_table_state)?;
     Ok((selection, true))
 }
@@ -592,12 +557,9 @@ fn failover_route_rejection_in_write(
     write: &WriteTransaction,
     selector: DeviceRouteSelector,
 ) -> Result<Option<DeviceRouteStoreError>, DeviceRouteStoreError> {
-    let table = write
-        .open_table(schema::DEVICE_ROUTES)
-        .map_err(StoreError::from)?;
+    let table = write.open_table(schema::DEVICE_ROUTES)?;
     let Some(current) = table
-        .get(selector_key(selector).as_slice())
-        .map_err(StoreError::from)?
+        .get(selector_key(selector).as_slice())?
         .map(|value| decode_record(value.value(), selector))
         .transpose()?
     else {
@@ -633,9 +595,7 @@ fn persist_expired_route(
         key.as_slice(),
         Some(proposed.as_slice()),
     )?;
-    table
-        .insert(key.as_slice(), proposed.as_slice())
-        .map_err(StoreError::from)?;
+    table.insert(key.as_slice(), proposed.as_slice())?;
     state::write_state(table, expected_table_state, &proposed_table_state)
 }
 
@@ -647,8 +607,7 @@ where
     T: ReadableTable<&'static [u8], &'static [u8]>,
 {
     let actual = table
-        .get(selector_key(token.selector).as_slice())
-        .map_err(StoreError::from)?
+        .get(selector_key(token.selector).as_slice())?
         .map(|value| value.value().to_vec());
     if actual.as_deref() != Some(token.expected_record.as_slice()) {
         if let Some(generation) = changed_token_conflict_generation(table, token)? {
@@ -1148,10 +1107,8 @@ fn validate_resulting_bytes(
 }
 
 pub(crate) fn audit_device_routes(database: &redb::Database) -> Result<(), StoreError> {
-    let read = database.begin_read().map_err(StoreError::from)?;
-    let table = read
-        .open_table(schema::DEVICE_ROUTES)
-        .map_err(StoreError::from)?;
+    let read = database.begin_read()?;
+    let table = read.open_table(schema::DEVICE_ROUTES)?;
     state::audit_table(&table)
         .map(|_| ())
         .map_err(|error| match error {
@@ -1258,6 +1215,8 @@ pub enum DeviceRouteStoreError {
     #[error("device route storage is corrupt: {0}")]
     Corrupt(&'static str),
 }
+
+store_error_from_redb!(DeviceRouteStoreError);
 
 impl DeviceRouteStoreError {
     /// Whether another writer's commit invalidated a prepared or token-checked

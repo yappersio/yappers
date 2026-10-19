@@ -1,8 +1,6 @@
 //! CF2-lite: flags and local arrival order, without removing any signed evidence.
 use super::{RelationshipRepository, RelationshipStoreError, keys, repository, reservation};
-use crate::{
-    StoreError, UntrustedAccountViewEvidence, account_view::PreparedAccountEvidenceCas, schema,
-};
+use crate::{UntrustedAccountViewEvidence, account_view::PreparedAccountEvidenceCas, schema};
 use hub_core::{
     ids::{AccountId, DocumentId, OperationId},
     wire::WireVersion,
@@ -69,10 +67,8 @@ pub(super) fn retired_count_in_read(
     read: &redb::ReadTransaction,
     account: AccountId,
 ) -> Result<u64, RelationshipStoreError> {
-    read.open_table(schema::RELATIONSHIP_RETIREMENT_USAGE)
-        .map_err(StoreError::from)?
-        .get(account.as_bytes().as_slice())
-        .map_err(StoreError::from)?
+    read.open_table(schema::RELATIONSHIP_RETIREMENT_USAGE)?
+        .get(account.as_bytes().as_slice())?
         .map(|row| decode_count(row.value()))
         .transpose()
         .map(|v| v.unwrap_or(0))
@@ -81,18 +77,14 @@ pub(super) fn retired_counts_in_write(
     write: &redb::WriteTransaction,
     account: AccountId,
 ) -> Result<(u64, u64), RelationshipStoreError> {
-    let table = write
-        .open_table(schema::RELATIONSHIP_RETIREMENT_USAGE)
-        .map_err(StoreError::from)?;
+    let table = write.open_table(schema::RELATIONSHIP_RETIREMENT_USAGE)?;
     let local = table
-        .get(account.as_bytes().as_slice())
-        .map_err(StoreError::from)?
+        .get(account.as_bytes().as_slice())?
         .map(|row| decode_count(row.value()))
         .transpose()?
         .unwrap_or(0);
     let directory = table
-        .get(DIRECTORY_KEY)
-        .map_err(StoreError::from)?
+        .get(DIRECTORY_KEY)?
         .map(|row| decode_count(row.value()))
         .transpose()?
         .unwrap_or(0);
@@ -114,16 +106,10 @@ impl RelationshipRepository<'_> {
             },
         )
         .map_err(|_| RelationshipStoreError::InvalidVerifiedEvent)?;
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         Ok(read
-            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
-            .map_err(StoreError::from)?
-            .get(keys::reservation_key(local, document).as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
+            .get(keys::reservation_key(local, document).as_slice())?
             .map(|row| reservation::decode(row.value()))
             .transpose()?
             .is_some_and(|row| row.is_retired()))
@@ -221,7 +207,7 @@ impl RelationshipRepository<'_> {
                     .map(|outcome| (proof.peer_account, outcome))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(outcomes)
     }
     /// The live reservations with no inbound arrival row, in reservation
@@ -239,19 +225,10 @@ impl RelationshipRepository<'_> {
         if limit == 0 || limit > MAX_INBOUND_PAGE {
             return Err(RelationshipStoreError::InvalidPageRequest);
         }
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let revision =
-            crate::account_evidence::revision_in_read(&read, account).map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
-            .map_err(StoreError::from)?;
-        let order = read
-            .open_table(schema::RELATIONSHIP_INBOUND_ORDER_PEERS)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let revision = crate::account_evidence::revision_in_read(&read, account)?;
+        let table = read.open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?;
+        let order = read.open_table(schema::RELATIONSHIP_INBOUND_ORDER_PEERS)?;
         let (mut start, end) = keys::reservation_account_range(account);
         if let Some(after) = after {
             start = keys::reservation_key(account, after);
@@ -260,11 +237,8 @@ impl RelationshipRepository<'_> {
         let mut examined = 0;
         let mut last = None;
         let mut more = false;
-        for entry in table
-            .range(start.as_slice()..=end.as_slice())
-            .map_err(StoreError::from)?
-        {
-            let (key, value) = entry.map_err(StoreError::from)?;
+        for entry in table.range(start.as_slice()..=end.as_slice())? {
+            let (key, value) = entry?;
             let (owner, document) = keys::decode_reservation_key(key.value())?;
             if owner != account {
                 return Err(RelationshipStoreError::Corrupt(
@@ -286,10 +260,7 @@ impl RelationshipRepository<'_> {
             if !row.is_retired()
                 && row.publication_gate_count == 0
                 && row.hold.is_none()
-                && order
-                    .get(peer_key.as_slice())
-                    .map_err(StoreError::from)?
-                    .is_none()
+                && order.get(peer_key.as_slice())?.is_none()
             {
                 peers.push(row.descriptor.peer_account);
             }
@@ -458,7 +429,7 @@ impl RelationshipRepository<'_> {
         crate::account_view::prepared_cas::check_in_write(&write, &prepared.evidence)
             .map_err(|_| RelationshipStoreError::RetirementCasConflict)?;
         let outcome = apply_retirement_in_write(&write, prepared)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(outcome)
     }
     pub fn oldest_pending_inbound(
@@ -470,16 +441,9 @@ impl RelationshipRepository<'_> {
         if limit == 0 || limit > MAX_INBOUND_PAGE {
             return Err(RelationshipStoreError::InvalidPageRequest);
         }
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let revision =
-            crate::account_evidence::revision_in_read(&read, account).map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::RELATIONSHIP_INBOUND_ORDER)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let revision = crate::account_evidence::revision_in_read(&read, account)?;
+        let table = read.open_table(schema::RELATIONSHIP_INBOUND_ORDER)?;
         if after == Some(u64::MAX) {
             return Ok(RelationshipInboundOrderPage {
                 evidence_revision: revision,
@@ -493,11 +457,8 @@ impl RelationshipRepository<'_> {
         end.extend(u64::MAX.to_be_bytes());
         let mut entries = Vec::new();
         let mut more = false;
-        for entry in table
-            .range(start.as_slice()..=end.as_slice())
-            .map_err(StoreError::from)?
-        {
-            let (key, value) = entry.map_err(StoreError::from)?;
+        for entry in table.range(start.as_slice()..=end.as_slice())? {
+            let (key, value) = entry?;
             if entries.len() == limit {
                 more = true;
                 break;
@@ -551,12 +512,9 @@ pub(super) fn audit_metadata(
     >,
     expected_directory: u64,
 ) -> Result<(), RelationshipStoreError> {
-    let counts = read
-        .open_table(schema::RELATIONSHIP_RETIREMENT_USAGE)
-        .map_err(StoreError::from)?;
+    let counts = read.open_table(schema::RELATIONSHIP_RETIREMENT_USAGE)?;
     let actual = counts
-        .get(DIRECTORY_KEY)
-        .map_err(StoreError::from)?
+        .get(DIRECTORY_KEY)?
         .map(|r| decode_count(r.value()))
         .transpose()?
         .unwrap_or(0);
@@ -565,8 +523,8 @@ pub(super) fn audit_metadata(
             "retirement directory count mismatches",
         ));
     }
-    for row in counts.iter().map_err(StoreError::from)? {
-        let (key, value) = row.map_err(StoreError::from)?;
+    for row in counts.iter()? {
+        let (key, value) = row?;
         decode_count(value.value())?;
         if !key.value().is_empty()
             && key.value().len() != 32
@@ -577,11 +535,9 @@ pub(super) fn audit_metadata(
             ));
         }
     }
-    let applied = read
-        .open_table(schema::RELATIONSHIP_RETIREMENTS)
-        .map_err(StoreError::from)?;
-    for row in applied.iter().map_err(StoreError::from)? {
-        let (key, value) = row.map_err(StoreError::from)?;
+    let applied = read.open_table(schema::RELATIONSHIP_RETIREMENTS)?;
+    for row in applied.iter()? {
+        let (key, value) = row?;
         let selector = keys::decode_reservation_key(key.value())?;
         let record: (WireVersion, AccountId, OperationId, u64) =
             postcard::from_bytes(value.value())
@@ -603,8 +559,7 @@ pub(super) fn audit_metadata(
     for (key, row) in reservations {
         if row.is_retired()
             && applied
-                .get(keys::reservation_key(key.0, key.1).as_slice())
-                .map_err(StoreError::from)?
+                .get(keys::reservation_key(key.0, key.1).as_slice())?
                 .is_none()
         {
             return Err(RelationshipStoreError::Corrupt(
@@ -612,15 +567,11 @@ pub(super) fn audit_metadata(
             ));
         }
     }
-    let order = read
-        .open_table(schema::RELATIONSHIP_INBOUND_ORDER)
-        .map_err(StoreError::from)?;
-    let peers = read
-        .open_table(schema::RELATIONSHIP_INBOUND_ORDER_PEERS)
-        .map_err(StoreError::from)?;
+    let order = read.open_table(schema::RELATIONSHIP_INBOUND_ORDER)?;
+    let peers = read.open_table(schema::RELATIONSHIP_INBOUND_ORDER_PEERS)?;
     let mut seen = 0u64;
-    for row in order.iter().map_err(StoreError::from)? {
-        let (key, value) = row.map_err(StoreError::from)?;
+    for row in order.iter()? {
+        let (key, value) = row?;
         if key.value().len() != 40
             || value.value().len() != 80
             || decode_count(&key.value()[32..])? == 0
@@ -629,15 +580,11 @@ pub(super) fn audit_metadata(
         }
         let mut peer_key = key.value()[..32].to_vec();
         peer_key.extend(&value.value()[..32]);
-        if peers
-            .get(peer_key.as_slice())
-            .map_err(StoreError::from)?
-            .is_none_or(|r| {
-                let mut expected = key.value()[32..].to_vec();
-                expected.extend(&value.value()[32..]);
-                r.value() != expected.as_slice()
-            })
-        {
+        if peers.get(peer_key.as_slice())?.is_none_or(|r| {
+            let mut expected = key.value()[32..].to_vec();
+            expected.extend(&value.value()[32..]);
+            r.value() != expected.as_slice()
+        }) {
             return Err(RelationshipStoreError::Corrupt(
                 "inbound order lookup mismatches",
             ));
@@ -645,7 +592,7 @@ pub(super) fn audit_metadata(
         seen += 1;
     }
     use redb::ReadableTableMetadata;
-    if peers.len().map_err(StoreError::from)? != seen {
+    if peers.len()? != seen {
         return Err(RelationshipStoreError::Corrupt(
             "inbound order count mismatches",
         ));
@@ -665,10 +612,8 @@ pub(super) fn record_inbound_in_write(
     let mut peer_key = local.as_bytes().to_vec();
     peer_key.extend(peer.as_bytes());
     let previous = write
-        .open_table(schema::RELATIONSHIP_INBOUND_ORDER_PEERS)
-        .map_err(StoreError::from)?
-        .get(peer_key.as_slice())
-        .map_err(StoreError::from)?
+        .open_table(schema::RELATIONSHIP_INBOUND_ORDER_PEERS)?
+        .get(peer_key.as_slice())?
         .map(|row| row.value().to_vec());
     if let Some(old) = &previous {
         if old.len() != 56 {
@@ -683,10 +628,8 @@ pub(super) fn record_inbound_in_write(
     }
     let allocator_key = order_allocator_key(local);
     let last = write
-        .open_table(schema::RELATIONSHIP_RETIREMENT_USAGE)
-        .map_err(StoreError::from)?
-        .get(allocator_key.as_slice())
-        .map_err(StoreError::from)?
+        .open_table(schema::RELATIONSHIP_RETIREMENT_USAGE)?
+        .get(allocator_key.as_slice())?
         .map(|row| decode_count(row.value()))
         .transpose()?
         .unwrap_or(0);
@@ -694,10 +637,8 @@ pub(super) fn record_inbound_in_write(
         .checked_add(1)
         .ok_or(RelationshipStoreError::RetiredStorageQuota)?;
     write
-        .open_table(schema::RELATIONSHIP_RETIREMENT_USAGE)
-        .map_err(StoreError::from)?
-        .insert(allocator_key.as_slice(), sequence.to_be_bytes().as_slice())
-        .map_err(StoreError::from)?;
+        .open_table(schema::RELATIONSHIP_RETIREMENT_USAGE)?
+        .insert(allocator_key.as_slice(), sequence.to_be_bytes().as_slice())?;
     let mut key = local.as_bytes().to_vec();
     key.extend(sequence.to_be_bytes());
     let mut value = peer.as_bytes().to_vec();
@@ -710,22 +651,16 @@ pub(super) fn record_inbound_in_write(
         let mut old_key = local.as_bytes().to_vec();
         old_key.extend(&old[..8]);
         write
-            .open_table(schema::RELATIONSHIP_INBOUND_ORDER)
-            .map_err(StoreError::from)?
-            .remove(old_key.as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::RELATIONSHIP_INBOUND_ORDER)?
+            .remove(old_key.as_slice())?
             .ok_or(RelationshipStoreError::Corrupt("inbound order row missing"))?;
     }
     write
-        .open_table(schema::RELATIONSHIP_INBOUND_ORDER)
-        .map_err(StoreError::from)?
-        .insert(key.as_slice(), value.as_slice())
-        .map_err(StoreError::from)?;
+        .open_table(schema::RELATIONSHIP_INBOUND_ORDER)?
+        .insert(key.as_slice(), value.as_slice())?;
     write
-        .open_table(schema::RELATIONSHIP_INBOUND_ORDER_PEERS)
-        .map_err(StoreError::from)?
-        .insert(peer_key.as_slice(), binding.as_slice())
-        .map_err(StoreError::from)?;
+        .open_table(schema::RELATIONSHIP_INBOUND_ORDER_PEERS)?
+        .insert(peer_key.as_slice(), binding.as_slice())?;
     Ok(())
 }
 fn remove_inbound_order_in_write(
@@ -736,10 +671,8 @@ fn remove_inbound_order_in_write(
     let mut peer_key = local.as_bytes().to_vec();
     peer_key.extend(peer.as_bytes());
     let old = write
-        .open_table(schema::RELATIONSHIP_INBOUND_ORDER_PEERS)
-        .map_err(StoreError::from)?
-        .get(peer_key.as_slice())
-        .map_err(StoreError::from)?
+        .open_table(schema::RELATIONSHIP_INBOUND_ORDER_PEERS)?
+        .get(peer_key.as_slice())?
         .map(|row| row.value().to_vec());
     let Some(old) = old else {
         return Ok(false);
@@ -752,12 +685,9 @@ fn remove_inbound_order_in_write(
     let mut key = local.as_bytes().to_vec();
     key.extend(&old[..8]);
     {
-        let mut table = write
-            .open_table(schema::RELATIONSHIP_INBOUND_ORDER)
-            .map_err(StoreError::from)?;
+        let mut table = write.open_table(schema::RELATIONSHIP_INBOUND_ORDER)?;
         let row = table
-            .remove(key.as_slice())
-            .map_err(StoreError::from)?
+            .remove(key.as_slice())?
             .ok_or(RelationshipStoreError::Corrupt("inbound order row missing"))?;
         let mut expected = peer.as_bytes().to_vec();
         expected.extend(&old[8..]);
@@ -768,10 +698,8 @@ fn remove_inbound_order_in_write(
         }
     }
     write
-        .open_table(schema::RELATIONSHIP_INBOUND_ORDER_PEERS)
-        .map_err(StoreError::from)?
-        .remove(peer_key.as_slice())
-        .map_err(StoreError::from)?;
+        .open_table(schema::RELATIONSHIP_INBOUND_ORDER_PEERS)?
+        .remove(peer_key.as_slice())?;
     Ok(true)
 }
 fn write_application_in_write(
@@ -790,10 +718,8 @@ fn write_application_in_write(
     ))
     .map_err(|_| RelationshipStoreError::RetirementCasConflict)?;
     write
-        .open_table(schema::RELATIONSHIP_RETIREMENTS)
-        .map_err(StoreError::from)?
-        .insert(key, bytes.as_slice())
-        .map_err(StoreError::from)?;
+        .open_table(schema::RELATIONSHIP_RETIREMENTS)?
+        .insert(key, bytes.as_slice())?;
     Ok(())
 }
 
@@ -803,10 +729,8 @@ pub(crate) fn apply_retirement_in_write(
 ) -> Result<RelationshipRetirementOutcome, RelationshipStoreError> {
     let key = keys::reservation_key(prepared.local_account, prepared.document_id);
     let row = write
-        .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
-        .map_err(StoreError::from)?
-        .get(key.as_slice())
-        .map_err(StoreError::from)?
+        .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
+        .get(key.as_slice())?
         .map(|r| reservation::decode(r.value()))
         .transpose()?;
     let Some(mut row) = row else {
@@ -843,10 +767,8 @@ pub(crate) fn apply_retirement_in_write(
                 prepared.peer_account,
             )?;
             let old = write
-                .open_table(schema::RELATIONSHIP_RETIREMENTS)
-                .map_err(StoreError::from)?
-                .get(key.as_slice())
-                .map_err(StoreError::from)?
+                .open_table(schema::RELATIONSHIP_RETIREMENTS)?
+                .get(key.as_slice())?
                 .map(|row| {
                     postcard::from_bytes::<(WireVersion, AccountId, OperationId, u64)>(row.value())
                 })
@@ -857,8 +779,7 @@ pub(crate) fn apply_retirement_in_write(
                 write_application_in_write(write, prepared, key.as_slice())?;
             }
             if changed || removed {
-                crate::account_evidence::touch_in_write(write, prepared.local_account)
-                    .map_err(StoreError::from)?;
+                crate::account_evidence::touch_in_write(write, prepared.local_account)?;
                 return Ok(RelationshipRetirementOutcome::Applied);
             }
         }
@@ -905,10 +826,8 @@ pub(crate) fn apply_retirement_in_write(
     );
     row.set_retired(retiring);
     write
-        .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
-        .map_err(StoreError::from)?
-        .insert(key.as_slice(), reservation::encode(&row)?.as_slice())
-        .map_err(StoreError::from)?;
+        .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
+        .insert(key.as_slice(), reservation::encode(&row)?.as_slice())?;
     // The application record is metadata, not a substitute for retained
     // signed source or lane records. Reactivation keeps the last RETIRE.
     if let Some(operation) = prepared.retire_operation {
@@ -920,32 +839,23 @@ pub(crate) fn apply_retirement_in_write(
         ))
         .map_err(|_| RelationshipStoreError::RetirementCasConflict)?;
         write
-            .open_table(schema::RELATIONSHIP_RETIREMENTS)
-            .map_err(StoreError::from)?
-            .insert(key.as_slice(), bytes.as_slice())
-            .map_err(StoreError::from)?;
+            .open_table(schema::RELATIONSHIP_RETIREMENTS)?
+            .insert(key.as_slice(), bytes.as_slice())?;
     }
     if retiring {
         remove_inbound_order_in_write(write, prepared.local_account, prepared.peer_account)?;
     }
     {
-        let mut counts = write
-            .open_table(schema::RELATIONSHIP_RETIREMENT_USAGE)
-            .map_err(StoreError::from)?;
-        counts
-            .insert(
-                prepared.local_account.as_bytes().as_slice(),
-                next_local.to_be_bytes().as_slice(),
-            )
-            .map_err(StoreError::from)?;
-        counts
-            .insert(DIRECTORY_KEY, next_directory.to_be_bytes().as_slice())
-            .map_err(StoreError::from)?;
+        let mut counts = write.open_table(schema::RELATIONSHIP_RETIREMENT_USAGE)?;
+        counts.insert(
+            prepared.local_account.as_bytes().as_slice(),
+            next_local.to_be_bytes().as_slice(),
+        )?;
+        counts.insert(DIRECTORY_KEY, next_directory.to_be_bytes().as_slice())?;
     }
     // Bulk usage and anti-replay pins stay unchanged. This touch invalidates
     // any cached projection or action proof prepared before this flag.
-    crate::account_evidence::touch_in_write(&write, prepared.local_account)
-        .map_err(StoreError::from)?;
+    crate::account_evidence::touch_in_write(&write, prepared.local_account)?;
 
     Ok(if retiring {
         RelationshipRetirementOutcome::Applied

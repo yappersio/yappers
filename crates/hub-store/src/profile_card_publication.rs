@@ -34,13 +34,11 @@ impl Store {
     pub fn profile_card_publications(
         &self,
     ) -> Result<BTreeMap<AccountId, ProfileCardPublication>, ProfileCardPublicationError> {
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::PROFILE_CARD_PUBLICATIONS)
-            .map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::PROFILE_CARD_PUBLICATIONS)?;
         let mut rows = BTreeMap::new();
-        for row in table.iter().map_err(StoreError::from)? {
-            let (key, value) = row.map_err(StoreError::from)?;
+        for row in table.iter()? {
+            let (key, value) = row?;
             let (account_id, publication) = decode_row(key.value(), value.value())?;
             rows.insert(account_id, publication);
         }
@@ -58,31 +56,20 @@ impl Store {
         if publication.profile_revision == 0 {
             return Err(ProfileCardPublicationError::InvalidPublication);
         }
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
+        let mut write = self.database().begin_write()?;
+        write.set_durability(redb::Durability::Immediate)?;
         {
-            let mut table = write
-                .open_table(schema::PROFILE_CARD_PUBLICATIONS)
-                .map_err(StoreError::from)?;
-            let exists = table
-                .get(peer.as_bytes().as_slice())
-                .map_err(StoreError::from)?
-                .is_some();
-            if !exists
-                && table.len().map_err(StoreError::from)? >= MAX_PROFILE_CARD_PUBLICATIONS as u64
-            {
+            let mut table = write.open_table(schema::PROFILE_CARD_PUBLICATIONS)?;
+            let exists = table.get(peer.as_bytes().as_slice())?.is_some();
+            if !exists && table.len()? >= MAX_PROFILE_CARD_PUBLICATIONS as u64 {
                 return Err(ProfileCardPublicationError::QuotaExceeded);
             }
-            table
-                .insert(
-                    peer.as_bytes().as_slice(),
-                    encode_value(publication).as_slice(),
-                )
-                .map_err(StoreError::from)?;
+            table.insert(
+                peer.as_bytes().as_slice(),
+                encode_value(publication).as_slice(),
+            )?;
         }
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(())
     }
 
@@ -92,28 +79,20 @@ impl Store {
         &self,
         peers: &[AccountId],
     ) -> Result<usize, ProfileCardPublicationError> {
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
+        let mut write = self.database().begin_write()?;
+        write.set_durability(redb::Durability::Immediate)?;
         let forgotten = {
-            let mut table = write
-                .open_table(schema::PROFILE_CARD_PUBLICATIONS)
-                .map_err(StoreError::from)?;
+            let mut table = write.open_table(schema::PROFILE_CARD_PUBLICATIONS)?;
             let mut forgotten = 0;
             for peer in peers {
-                if table
-                    .remove(peer.as_bytes().as_slice())
-                    .map_err(StoreError::from)?
-                    .is_some()
-                {
+                if table.remove(peer.as_bytes().as_slice())?.is_some() {
                     forgotten += 1;
                 }
             }
             forgotten
         };
         if !(forgotten == 0) {
-            write.commit().map_err(StoreError::from)?;
+            write.commit()?;
         }
         Ok(forgotten)
     }
@@ -183,6 +162,8 @@ pub enum ProfileCardPublicationError {
     #[error(transparent)]
     Store(#[from] StoreError),
 }
+
+store_error_from_redb!(ProfileCardPublicationError);
 
 #[cfg(test)]
 mod tests {

@@ -16,12 +16,10 @@ pub struct DocumentRecoveryRepository<'store> {
 }
 
 pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
-    let read = database.begin_read().map_err(StoreError::from)?;
-    let table = read
-        .open_table(schema::DOCUMENT_RECOVERY)
-        .map_err(StoreError::from)?;
-    for entry in table.iter().map_err(StoreError::from)? {
-        let (key, watermark) = entry.map_err(StoreError::from)?;
+    let read = database.begin_read()?;
+    let table = read.open_table(schema::DOCUMENT_RECOVERY)?;
+    for entry in table.iter()? {
+        let (key, watermark) = entry?;
         let key = key.value();
         if key.len() != KEY_BYTES {
             return Err(StoreError::Corrupt(
@@ -59,18 +57,9 @@ impl<'store> DocumentRecoveryRepository<'store> {
     ) -> Result<Option<u64>, DocumentRecoveryStoreError> {
         validate_cursor(cursor)?;
         let key = cursor_key(cursor);
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::DOCUMENT_RECOVERY)
-            .map_err(StoreError::from)?;
-        Ok(table
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
-            .map(|value| value.value()))
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::DOCUMENT_RECOVERY)?;
+        Ok(table.get(key.as_slice())?.map(|value| value.value()))
     }
 
     pub fn advance(
@@ -83,32 +72,21 @@ impl<'store> DocumentRecoveryRepository<'store> {
             return Err(DocumentRecoveryStoreError::InvalidWatermark);
         }
         let key = cursor_key(cursor);
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
+        let mut write = self.store.database().begin_write()?;
+        write.set_durability(redb::Durability::Immediate)?;
         let selected = {
-            let mut table = write
-                .open_table(schema::DOCUMENT_RECOVERY)
-                .map_err(StoreError::from)?;
+            let mut table = write.open_table(schema::DOCUMENT_RECOVERY)?;
             let current = table
-                .get(key.as_slice())
-                .map_err(StoreError::from)?
+                .get(key.as_slice())?
                 .map(|value| value.value())
                 .unwrap_or(0);
             let selected = current.max(through_source_seq);
             if selected != current {
-                table
-                    .insert(key.as_slice(), selected)
-                    .map_err(StoreError::from)?;
+                table.insert(key.as_slice(), selected)?;
             }
             selected
         };
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(selected)
     }
 }
@@ -143,6 +121,8 @@ pub enum DocumentRecoveryStoreError {
     #[error(transparent)]
     Store(#[from] StoreError),
 }
+
+store_error_from_redb!(DocumentRecoveryStoreError);
 
 #[cfg(test)]
 mod tests {

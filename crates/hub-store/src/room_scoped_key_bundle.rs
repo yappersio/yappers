@@ -141,22 +141,16 @@ impl Store {
         part: &RoomScopedKeyPart,
     ) -> Result<(), RoomScopedKeyBundleError> {
         let value = encode_part(part)?;
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::None)
-            .map_err(StoreError::from)?;
+        let mut write = self.database().begin_write()?;
+        write.set_durability(redb::Durability::None)?;
         {
-            let mut table = write
-                .open_table(schema::ROOM_SCOPED_KEY_PARTS)
-                .map_err(StoreError::from)?;
-            table
-                .insert(
-                    part_key(room_id, line_id, epoch_id).as_slice(),
-                    value.as_slice(),
-                )
-                .map_err(StoreError::from)?;
+            let mut table = write.open_table(schema::ROOM_SCOPED_KEY_PARTS)?;
+            table.insert(
+                part_key(room_id, line_id, epoch_id).as_slice(),
+                value.as_slice(),
+            )?;
         }
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(())
     }
 
@@ -168,13 +162,10 @@ impl Store {
         line_id: RoomChannelId,
         epoch_id: ChannelKeyEpochId,
     ) -> Result<Option<RoomScopedKeyPart>, RoomScopedKeyBundleError> {
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::ROOM_SCOPED_KEY_PARTS)
-            .map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::ROOM_SCOPED_KEY_PARTS)?;
         table
-            .get(part_key(room_id, line_id, epoch_id).as_slice())
-            .map_err(StoreError::from)?
+            .get(part_key(room_id, line_id, epoch_id).as_slice())?
             .map(|value| decode_part(value.value()))
             .transpose()
     }
@@ -189,12 +180,8 @@ impl Store {
     ) -> Result<(), RoomScopedKeyBundleError> {
         let write = self.begin_durable_write()?;
         {
-            let mut table = write
-                .open_table(schema::ROOM_SCOPED_KEY_PARTS)
-                .map_err(StoreError::from)?;
-            table
-                .remove(part_key(room_id, line_id, epoch_id).as_slice())
-                .map_err(StoreError::from)?;
+            let mut table = write.open_table(schema::ROOM_SCOPED_KEY_PARTS)?;
+            table.remove(part_key(room_id, line_id, epoch_id).as_slice())?;
         }
         self.commit_durable(write)?;
         Ok(())
@@ -212,42 +199,30 @@ impl Store {
         held_at: u64,
     ) -> Result<(), RoomScopedKeyBundleError> {
         let hash = derive_key_bundle_hash(&bundle.header_bytes);
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::None)
-            .map_err(StoreError::from)?;
+        let mut write = self.database().begin_write()?;
+        write.set_durability(redb::Durability::None)?;
         {
-            let mut table = write
-                .open_table(schema::ROOM_SCOPED_KEY_BUNDLES)
-                .map_err(StoreError::from)?;
+            let mut table = write.open_table(schema::ROOM_SCOPED_KEY_BUNDLES)?;
             let parts = std::iter::once(&bundle.header_bytes).chain(&bundle.chunks);
             for (index, part) in parts.enumerate() {
                 let index =
                     u16::try_from(index).map_err(|_| RoomScopedKeyBundleError::InvalidPart)?;
-                table
-                    .insert(bundle_part_key(&hash, index).as_slice(), part.as_slice())
-                    .map_err(StoreError::from)?;
+                table.insert(bundle_part_key(&hash, index).as_slice(), part.as_slice())?;
             }
-            table
-                .insert(
-                    bundle_line_key(room_id, line_id, &hash).as_slice(),
-                    held_at.to_be_bytes().as_slice(),
-                )
-                .map_err(StoreError::from)?;
+            table.insert(
+                bundle_line_key(room_id, line_id, &hash).as_slice(),
+                held_at.to_be_bytes().as_slice(),
+            )?;
             let mut held = line_bundles(&table, room_id, line_id)?;
             held.sort_by_key(|(_, held_at)| std::cmp::Reverse(*held_at));
             for (stale, _) in held.into_iter().skip(HELD_BUNDLES_PER_LINE) {
-                table
-                    .remove(bundle_line_key(room_id, line_id, &stale).as_slice())
-                    .map_err(StoreError::from)?;
+                table.remove(bundle_line_key(room_id, line_id, &stale).as_slice())?;
                 let first = bundle_part_key(&stale, 0);
                 let last = bundle_part_key(&stale, u16::MAX);
-                table
-                    .retain_in(first.as_slice()..=last.as_slice(), |_, _| false)
-                    .map_err(StoreError::from)?;
+                table.retain_in(first.as_slice()..=last.as_slice(), |_, _| false)?;
             }
         }
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(())
     }
 
@@ -261,22 +236,16 @@ impl Store {
         let write = self.begin_durable_write()?;
         let mut cleared = 0;
         {
-            let mut parts = write
-                .open_table(schema::ROOM_SCOPED_KEY_PARTS)
-                .map_err(StoreError::from)?;
+            let mut parts = write.open_table(schema::ROOM_SCOPED_KEY_PARTS)?;
             let mut first = [0_u8; PART_KEY_BYTES];
             first[..32].copy_from_slice(room_id.as_bytes());
             let mut last = [0xff_u8; PART_KEY_BYTES];
             last[..32].copy_from_slice(room_id.as_bytes());
-            parts
-                .retain_in(first.as_slice()..=last.as_slice(), |_, _| {
-                    cleared += 1;
-                    false
-                })
-                .map_err(StoreError::from)?;
-            let mut bundles = write
-                .open_table(schema::ROOM_SCOPED_KEY_BUNDLES)
-                .map_err(StoreError::from)?;
+            parts.retain_in(first.as_slice()..=last.as_slice(), |_, _| {
+                cleared += 1;
+                false
+            })?;
+            let mut bundles = write.open_table(schema::ROOM_SCOPED_KEY_BUNDLES)?;
             let mut first = [0_u8; BUNDLE_LINE_KEY_BYTES];
             first[0] = BUNDLE_LINE_KIND;
             first[1..33].copy_from_slice(room_id.as_bytes());
@@ -284,20 +253,16 @@ impl Store {
             last[0] = BUNDLE_LINE_KIND;
             last[1..33].copy_from_slice(room_id.as_bytes());
             let mut hashes = Vec::new();
-            bundles
-                .retain_in(first.as_slice()..=last.as_slice(), |key, _| {
-                    if let Ok(hash) = <[u8; 32]>::try_from(&key[65..]) {
-                        hashes.push(hash);
-                    }
-                    false
-                })
-                .map_err(StoreError::from)?;
+            bundles.retain_in(first.as_slice()..=last.as_slice(), |key, _| {
+                if let Ok(hash) = <[u8; 32]>::try_from(&key[65..]) {
+                    hashes.push(hash);
+                }
+                false
+            })?;
             for hash in &hashes {
                 let first = bundle_part_key(hash, 0);
                 let last = bundle_part_key(hash, u16::MAX);
-                bundles
-                    .retain_in(first.as_slice()..=last.as_slice(), |_, _| false)
-                    .map_err(StoreError::from)?;
+                bundles.retain_in(first.as_slice()..=last.as_slice(), |_, _| false)?;
             }
             cleared += hashes.len();
         }
@@ -312,13 +277,10 @@ impl Store {
         hash: &[u8; 32],
         index: u16,
     ) -> Result<Option<Vec<u8>>, RoomScopedKeyBundleError> {
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::ROOM_SCOPED_KEY_BUNDLES)
-            .map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::ROOM_SCOPED_KEY_BUNDLES)?;
         Ok(table
-            .get(bundle_part_key(hash, index).as_slice())
-            .map_err(StoreError::from)?
+            .get(bundle_part_key(hash, index).as_slice())?
             .map(|value| value.value().to_vec()))
     }
 
@@ -329,10 +291,8 @@ impl Store {
         room_id: RoomId,
         line_id: RoomChannelId,
     ) -> Result<Vec<[u8; 32]>, RoomScopedKeyBundleError> {
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::ROOM_SCOPED_KEY_BUNDLES)
-            .map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::ROOM_SCOPED_KEY_BUNDLES)?;
         let mut held = line_bundles(&table, room_id, line_id)?;
         held.sort_by_key(|(_, held_at)| std::cmp::Reverse(*held_at));
         Ok(held.into_iter().map(|(hash, _)| hash).collect())
@@ -348,11 +308,8 @@ fn line_bundles(
     let first = bundle_line_key(room_id, line_id, &[0; 32]);
     let last = bundle_line_key(room_id, line_id, &[0xff; 32]);
     let mut held = Vec::new();
-    for row in table
-        .range(first.as_slice()..=last.as_slice())
-        .map_err(StoreError::from)?
-    {
-        let (key, value) = row.map_err(StoreError::from)?;
+    for row in table.range(first.as_slice()..=last.as_slice())? {
+        let (key, value) = row?;
         let hash: [u8; 32] = key.value()[65..]
             .try_into()
             .map_err(|_| RoomScopedKeyBundleError::Corrupt)?;
@@ -374,6 +331,8 @@ pub enum RoomScopedKeyBundleError {
     #[error(transparent)]
     Store(#[from] StoreError),
 }
+
+store_error_from_redb!(RoomScopedKeyBundleError);
 
 #[cfg(test)]
 mod tests {

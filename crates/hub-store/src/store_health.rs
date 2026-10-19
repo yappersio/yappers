@@ -413,7 +413,7 @@ impl Store {
     /// The tables the checks found wrong so far and the content storage
     /// budget, measured now.
     pub fn health(&self) -> Result<StoreHealthReport, PhysicalBlobStoreError> {
-        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
         let storage = budget::status_in_read(
             &read,
             self.storage_budget(),
@@ -482,7 +482,7 @@ impl Store {
         &self,
         now_ms: u64,
     ) -> Result<StorageBudgetStatus, PhysicalBlobStoreError> {
-        let write = self.database().begin_write().map_err(StoreError::from)?;
+        let write = self.database().begin_write()?;
         let status = budget::enforce_in_write(
             &write,
             self.storage_budget(),
@@ -490,7 +490,7 @@ impl Store {
             self.content_lease_now_ms(),
             None,
         )?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(status)
     }
 

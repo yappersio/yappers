@@ -148,6 +148,8 @@ pub enum PreparedAcceptedArtifactIngressError {
     InvalidPrepared,
 }
 
+store_error_from_redb!(PreparedAcceptedArtifactIngressError);
+
 impl PreparedAcceptedArtifactIngress {
     #[must_use]
     pub const fn authority(&self) -> &crate::PreparedArtifactAuthorityIngress {
@@ -592,13 +594,11 @@ pub struct CurrentAccountProjectionSource {
 }
 
 pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
-    let read = database.begin_read().map_err(StoreError::from)?;
-    let table = read
-        .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
-        .map_err(StoreError::from)?;
+    let read = database.begin_read()?;
+    let table = read.open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)?;
     let mut count = 0_usize;
-    for entry in table.iter().map_err(StoreError::from)? {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in table.iter()? {
+        let (key, value) = entry?;
         count = count
             .checked_add(1)
             .filter(|count| *count <= 4_096)
@@ -609,11 +609,9 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
             return Err(StoreError::Corrupt("account-view checkpoint is invalid"));
         }
     }
-    let revisions = read
-        .open_table(schema::ACCOUNT_EVIDENCE_REVISION)
-        .map_err(StoreError::from)?;
-    for entry in revisions.iter().map_err(StoreError::from)? {
-        let (key, _) = entry.map_err(StoreError::from)?;
+    let revisions = read.open_table(schema::ACCOUNT_EVIDENCE_REVISION)?;
+    for entry in revisions.iter()? {
+        let (key, _) = entry?;
         if key.value().len() != AccountId::BYTE_LEN {
             return Err(StoreError::Corrupt(
                 "account evidence revision key is invalid",
@@ -793,19 +791,12 @@ impl<'store> AccountViewRepository<'store> {
         if registry.current.get(&receipt.account_id()) != Some(receipt) {
             return Err(AccountViewCheckpointStoreError::CandidateChanged);
         }
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let proof = prepared_cas::prepare_in_read(&read, receipt.account_id(), None)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let proof = prepared_cas::prepare_in_read(&read, receipt.account_id(), None)?;
         if proof.revision() != receipt.revision()
             || read
-                .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
-                .map_err(StoreError::from)?
-                .get(receipt.account_id().as_bytes().as_slice())
-                .map_err(StoreError::from)?
+                .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)?
+                .get(receipt.account_id().as_bytes().as_slice())?
                 .is_none()
         {
             return Err(AccountViewCheckpointStoreError::CandidateChanged);
@@ -818,17 +809,11 @@ impl<'store> AccountViewRepository<'store> {
         account_id: AccountId,
         packet_id: PacketId,
     ) -> Result<UntrustedAccountViewEvidence, AccountViewEvidenceStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         let publication_key = keys::publication_key(account_id, packet_id);
         let publication = read
-            .open_table(schema::RELATIONSHIP_PUBLICATION)
-            .map_err(StoreError::from)?
-            .get(publication_key.as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::RELATIONSHIP_PUBLICATION)?
+            .get(publication_key.as_slice())?
             .map(|value| decode_canonical_body::<RelationshipPublication>(value.value()))
             .transpose()
             .map_err(|_| AccountViewEvidenceStoreError::InvalidPublication)?
@@ -843,10 +828,8 @@ impl<'store> AccountViewRepository<'store> {
             return Err(AccountViewEvidenceStoreError::InvalidPublication);
         }
         if read
-            .open_table(schema::RELATIONSHIP_STAGING)
-            .map_err(StoreError::from)?
-            .get(publication_key.as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::RELATIONSHIP_STAGING)?
+            .get(publication_key.as_slice())?
             .is_some()
         {
             return Err(AccountViewEvidenceStoreError::InvalidPublication);
@@ -859,11 +842,7 @@ impl<'store> AccountViewRepository<'store> {
         &self,
         account_id: AccountId,
     ) -> Result<UntrustedAccountViewEvidence, AccountViewEvidenceStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         load_evidence_in_read(&read, account_id, None)
     }
 
@@ -875,11 +854,7 @@ impl<'store> AccountViewRepository<'store> {
         account: AccountId,
         sync_peer: Option<AccountId>,
     ) -> Result<UntrustedAccountViewEvidence, AccountViewEvidenceStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         note_evidence_load();
         load_evidence_in_read_inner(&read, account, None, sync_peer, true)
     }
@@ -894,11 +869,7 @@ impl<'store> AccountViewRepository<'store> {
         account_id: AccountId,
         peer_account: AccountId,
     ) -> Result<UntrustedAccountViewEvidence, AccountViewEvidenceStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         note_evidence_load();
         load_evidence_in_read_inner(&read, account_id, None, Some(peer_account), false)
     }
@@ -915,11 +886,7 @@ impl<'store> AccountViewRepository<'store> {
         {
             return Err(PreparedAcceptedArtifactIngressError::InvalidPrepared);
         }
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         let current = prepare_current_accepted_contact_in_read(&read, local_account, peer_account)
             .map_err(map_prepared_current_accepted_contact_error)?;
         prepare_accepted_artifact_ingress(
@@ -1004,16 +971,10 @@ impl<'store> AccountViewRepository<'store> {
         &self,
         account_id: AccountId,
     ) -> Result<CurrentAccountProjectionSource, AccountViewCheckpointStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         let checkpoint = read
-            .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
-            .map_err(StoreError::from)?
-            .get(account_id.as_bytes().as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)?
+            .get(account_id.as_bytes().as_slice())?
             .map(|value| {
                 decode_canonical_body::<hub_core::account_view::AccountViewCheckpoint>(
                     value.value(),
@@ -1101,10 +1062,8 @@ impl<'store> AccountViewRepository<'store> {
 
         let reservation_key = keys::reservation_key(candidate.account_id, publication.document_id);
         let mut target_reservation = write
-            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
-            .map_err(StoreError::from)?
-            .get(reservation_key.as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
+            .get(reservation_key.as_slice())?
             .map(|value| reservation::decode(value.value()))
             .transpose()?
             .ok_or(AccountViewCheckpointStoreError::CandidateChanged)?;
@@ -1116,13 +1075,11 @@ impl<'store> AccountViewRepository<'store> {
         }
         target_reservation.decrement_publication_gate()?;
         write
-            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
-            .map_err(StoreError::from)?
+            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
             .insert(
                 reservation_key.as_slice(),
                 reservation::encode(&target_reservation)?.as_slice(),
-            )
-            .map_err(StoreError::from)?;
+            )?;
 
         let next_quarantine =
             quarantine::advance_frontier(&write, candidate.quarantine_frontier.clone())?;
@@ -1154,28 +1111,18 @@ impl<'store> AccountViewRepository<'store> {
 
         let publication_key = keys::publication_key(candidate.account_id, publication.packet_id);
         {
-            let mut publications = write
-                .open_table(schema::RELATIONSHIP_PUBLICATION)
-                .map_err(StoreError::from)?;
-            if publications
-                .remove(publication_key.as_slice())
-                .map_err(StoreError::from)?
-                .is_none()
-            {
+            let mut publications = write.open_table(schema::RELATIONSHIP_PUBLICATION)?;
+            if publications.remove(publication_key.as_slice())?.is_none() {
                 return Err(AccountViewCheckpointStoreError::CandidateChanged);
             }
         }
         crate::relationship::persist_usage(&write, &account_usage, &directory_usage)?;
         // The publication's own writes above moved the evidence revision, so every other
         // candidate of the account is stale; the checkpoint written after them is current.
-        write
-            .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
-            .map_err(StoreError::from)?
-            .insert(
-                candidate.account_id.as_bytes().as_slice(),
-                checkpoint_bytes.as_slice(),
-            )
-            .map_err(StoreError::from)?;
+        write.open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)?.insert(
+            candidate.account_id.as_bytes().as_slice(),
+            checkpoint_bytes.as_slice(),
+        )?;
         crate::account_blocks::replace_in_write(&write, candidate.account_id, validated.blocks())?;
         crate::account_blocks::record_intervals_in_write(
             &write,
@@ -1189,7 +1136,7 @@ impl<'store> AccountViewRepository<'store> {
         )?;
         let revision = crate::account_evidence::revision_in_write(&write, candidate.account_id)?;
         let receipt = provenance.prepare(revision, validated)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         provenance.committed(receipt.clone());
         drop(provenance);
         #[cfg(test)]
@@ -1243,14 +1190,10 @@ impl<'store> AccountViewRepository<'store> {
                 .prepared_account_cas()
                 .ok_or(AccountViewCheckpointStoreError::CandidateMismatch)?,
         )?;
-        write
-            .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
-            .map_err(StoreError::from)?
-            .insert(
-                candidate.account_id.as_bytes().as_slice(),
-                checkpoint_bytes.as_slice(),
-            )
-            .map_err(StoreError::from)?;
+        write.open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)?.insert(
+            candidate.account_id.as_bytes().as_slice(),
+            checkpoint_bytes.as_slice(),
+        )?;
         crate::account_blocks::replace_in_write(&write, candidate.account_id, validated.blocks())?;
         crate::account_blocks::record_intervals_in_write(
             &write,
@@ -1264,7 +1207,7 @@ impl<'store> AccountViewRepository<'store> {
         )?;
         let revision = crate::account_evidence::revision_in_write(&write, candidate.account_id)?;
         let receipt = provenance.prepare(revision, validated)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         provenance.committed(receipt.clone());
         drop(provenance);
         #[cfg(test)]
@@ -1302,11 +1245,7 @@ impl<'store> AccountViewRepository<'store> {
         validate_checkpoint_candidate_shape(checkpoint, candidate)?;
         let checkpoint_bytes = encode_canonical_body(checkpoint)
             .map_err(|_| AccountViewCheckpointStoreError::InvalidCheckpoint)?;
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         let prepared = crate::pairing_catch_up::prepare_ready_transition_in_read(
             &read,
             candidate,
@@ -1334,7 +1273,7 @@ impl<'store> AccountViewRepository<'store> {
         crate::pairing_catch_up::apply_ready_transition_in_write(&write, &prepared)?;
         let revision = crate::account_evidence::revision_in_write(&write, candidate.account_id)?;
         let receipt = provenance.prepare(revision, validated)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         provenance.committed(receipt.clone());
         drop(provenance);
         #[cfg(test)]
@@ -1645,10 +1584,8 @@ pub(crate) fn prepare_current_accepted_contact_in_read(
         return Err(PreparedCurrentAcceptedContactError::ContactNotAccepted);
     }
     let checkpoint = read
-        .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
-        .map_err(StoreError::from)?
-        .get(local_account.as_bytes().as_slice())
-        .map_err(StoreError::from)?
+        .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)?
+        .get(local_account.as_bytes().as_slice())?
         .ok_or(PreparedCurrentAcceptedContactError::AccountViewUnavailable)?;
     if checkpoint.value().len() > hub_core::limits::ACCOUNT_VIEW_CHECKPOINT_BYTES {
         return Err(PreparedCurrentAcceptedContactError::InvalidAccountView);
@@ -1853,14 +1790,10 @@ pub(crate) fn install_prepared_projected_accepted_contact_in_write(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .invalidate(projected.local_account);
-    write
-        .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
-        .map_err(StoreError::from)?
-        .insert(
-            projected.local_account.as_bytes().as_slice(),
-            checkpoint_bytes.as_slice(),
-        )
-        .map_err(StoreError::from)?;
+    write.open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)?.insert(
+        projected.local_account.as_bytes().as_slice(),
+        checkpoint_bytes.as_slice(),
+    )?;
     crate::account_blocks::replace_in_write(write, projected.local_account, &projected.blocks)?;
     crate::account_blocks::record_intervals_in_write(
         write,
@@ -2117,13 +2050,8 @@ pub(crate) fn require_accepted_contact_in_write(
     if local_account == peer_account {
         return Err(AcceptedContactInWriteError::NotAccepted);
     }
-    let checkpoints = write
-        .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
-        .map_err(StoreError::from)?;
-    let Some(checkpoint) = checkpoints
-        .get(local_account.as_bytes().as_slice())
-        .map_err(StoreError::from)?
-    else {
+    let checkpoints = write.open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)?;
+    let Some(checkpoint) = checkpoints.get(local_account.as_bytes().as_slice())? else {
         return if crate::account_evidence::accepted_since_published_in_write(
             write,
             local_account,
@@ -2167,6 +2095,8 @@ pub(crate) enum AcceptedContactInWriteError {
     NotAccepted,
 }
 
+store_error_from_redb!(AcceptedContactInWriteError);
+
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum PreparedCurrentAcceptedContactError {
     #[error(transparent)]
@@ -2182,6 +2112,8 @@ pub(crate) enum PreparedCurrentAcceptedContactError {
     #[error("accepted-contact prepared transition is invalid")]
     InvalidPrepared,
 }
+
+store_error_from_redb!(PreparedCurrentAcceptedContactError);
 
 pub(crate) fn validate_checkpoint_candidate_shape(
     checkpoint: &hub_core::account_view::AccountViewCheckpoint,
@@ -2385,6 +2317,8 @@ pub enum AccountViewEvidenceStoreError {
     PublicationInFlight,
 }
 
+store_error_from_redb!(AccountViewEvidenceStoreError);
+
 #[derive(Debug, thiserror::Error)]
 pub enum AccountViewCheckpointStoreError {
     #[error(transparent)]
@@ -2414,6 +2348,8 @@ pub enum AccountViewCheckpointStoreError {
     #[error("peer-governance evidence is invalid")]
     PeerGovernance,
 }
+
+store_error_from_redb!(AccountViewCheckpointStoreError);
 
 impl From<crate::PairingCatchUpStoreError> for AccountViewCheckpointStoreError {
     fn from(error: crate::PairingCatchUpStoreError) -> Self {

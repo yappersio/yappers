@@ -148,3 +148,5 @@ pub enum RelationshipStoreError {
     #[error("relationship store is corrupt: {0}")]
     Corrupt(&'static str),
 }
+
+store_error_from_redb!(RelationshipStoreError);

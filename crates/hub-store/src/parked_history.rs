@@ -1,8 +1,7 @@
 //! Category-separated sealed sibling entries and cursor commit. Uses the existing
 //! parked table and its approved 1,000 rows per category/conversation budget.
 use crate::{
-    MessageArchiveStoreError, ParkedUnknown, ParkedUnknownCategory, ParkedUnknownKey, Store,
-    StoreError, schema,
+    MessageArchiveStoreError, ParkedUnknown, ParkedUnknownCategory, ParkedUnknownKey, Store, schema,
 };
 use hub_core::{
     dm_history::{DmHistoryEntry, DmHistoryLogId},
@@ -108,14 +107,12 @@ impl Store {
             // Cursor retries retain the first exact logical original instead of
             // accumulating new random ciphertext for the same local opaque item.
             let existing = {
-                let table = write
-                    .open_table(schema::PARKED_UNKNOWN)
-                    .map_err(StoreError::from)?;
+                let table = write.open_table(schema::PARKED_UNKNOWN)?;
                 let prefix = [vec![2], prepared.scope.peer.as_bytes().to_vec()].concat();
                 let mut found = false;
                 let mut count = 0;
-                for row in table.range(prefix.as_slice()..).map_err(StoreError::from)? {
-                    let (key, value) = row.map_err(StoreError::from)?;
+                for row in table.range(prefix.as_slice()..)? {
+                    let (key, value) = row?;
                     if !key.value().starts_with(&prefix) {
                         break;
                     }
@@ -149,7 +146,7 @@ impl Store {
         let seq = crate::message_archive::record_cursor_in_write(
             &write, account, sibling, generation, log, seq,
         )?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(seq)
     }
 
@@ -162,10 +159,8 @@ impl Store {
         after: Option<&ParkedHistoryCursor>,
     ) -> Result<ParkedHistoryPage, MessageArchiveStoreError> {
         use std::ops::Bound;
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::PARKED_UNKNOWN)
-            .map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::PARKED_UNKNOWN)?;
         let lower = after.map_or(Bound::Included(&[2u8][..]), |c| {
             Bound::Excluded(c.0.as_slice())
         });
@@ -176,11 +171,8 @@ impl Store {
             scanned_rows: 0,
             copied_bytes: 0,
         };
-        for entry in table
-            .range::<&[u8]>((lower, Bound::Unbounded))
-            .map_err(StoreError::from)?
-        {
-            let (key, value) = entry.map_err(StoreError::from)?;
+        for entry in table.range::<&[u8]>((lower, Bound::Unbounded))? {
+            let (key, value) = entry?;
             if key.value().first() != Some(&2) {
                 break;
             }
@@ -263,30 +255,25 @@ impl Store {
             return Err(MessageArchiveStoreError::PreparedStateChanged);
         }
         {
-            let mut table = write
-                .open_table(schema::PARKED_UNKNOWN)
-                .map_err(StoreError::from)?;
+            let mut table = write.open_table(schema::PARKED_UNKNOWN)?;
             let key = row.key.encode();
             let expected = crate::parked_unknown::encode_value(row.format_level, &row.bytes);
             if table
-                .get(key.as_slice())
-                .map_err(StoreError::from)?
+                .get(key.as_slice())?
                 .is_none_or(|v| v.value() != expected.as_slice())
             {
                 return Err(MessageArchiveStoreError::PreparedStateChanged);
             }
             if applied {
-                table.remove(key.as_slice()).map_err(StoreError::from)?;
+                table.remove(key.as_slice())?;
             } else {
-                table
-                    .insert(
-                        key.as_slice(),
-                        crate::parked_unknown::encode_value(level, &row.bytes).as_slice(),
-                    )
-                    .map_err(StoreError::from)?;
+                table.insert(
+                    key.as_slice(),
+                    crate::parked_unknown::encode_value(level, &row.bytes).as_slice(),
+                )?;
             }
         }
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(())
     }
 }

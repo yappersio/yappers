@@ -64,40 +64,28 @@ impl Store {
         key: &OwnRoomLinkKey,
     ) -> Result<(), OwnRoomLinkKeyError> {
         let row_key = encode_key(room_id, link_operation_id);
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
+        let mut write = self.database().begin_write()?;
+        write.set_durability(redb::Durability::Immediate)?;
         {
-            let mut table = write
-                .open_table(schema::OWN_ROOM_LINK_KEYS)
-                .map_err(StoreError::from)?;
-            let existing = table
-                .get(row_key.as_slice())
-                .map_err(StoreError::from)?
-                .is_some();
+            let mut table = write.open_table(schema::OWN_ROOM_LINK_KEYS)?;
+            let existing = table.get(row_key.as_slice())?.is_some();
             if !existing {
-                if table.len().map_err(StoreError::from)? >= MAX_OWN_ROOM_LINK_KEYS as u64 {
+                if table.len()? >= MAX_OWN_ROOM_LINK_KEYS as u64 {
                     return Err(OwnRoomLinkKeyError::QuotaExceeded);
                 }
                 let (start, end) = room_range(room_id);
                 let mut per_room = 0_usize;
-                for entry in table
-                    .range(start.as_slice()..=end.as_slice())
-                    .map_err(StoreError::from)?
-                {
-                    entry.map_err(StoreError::from)?;
+                for entry in table.range(start.as_slice()..=end.as_slice())? {
+                    entry?;
                     per_room += 1;
                 }
                 if per_room >= MAX_OWN_ROOM_LINK_KEYS_PER_ROOM {
                     return Err(OwnRoomLinkKeyError::RoomQuotaExceeded { room_id });
                 }
             }
-            table
-                .insert(row_key.as_slice(), encode_value(key).as_slice())
-                .map_err(StoreError::from)?;
+            table.insert(row_key.as_slice(), encode_value(key).as_slice())?;
         }
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(())
     }
 
@@ -107,13 +95,10 @@ impl Store {
         room_id: RoomId,
         link_operation_id: RoomOperationId,
     ) -> Result<Option<OwnRoomLinkKey>, OwnRoomLinkKeyError> {
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::OWN_ROOM_LINK_KEYS)
-            .map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::OWN_ROOM_LINK_KEYS)?;
         table
-            .get(encode_key(room_id, link_operation_id).as_slice())
-            .map_err(StoreError::from)?
+            .get(encode_key(room_id, link_operation_id).as_slice())?
             .map(|value| decode_value(value.value()))
             .transpose()
     }
@@ -123,17 +108,12 @@ impl Store {
         &self,
         room_id: RoomId,
     ) -> Result<Vec<(RoomOperationId, OwnRoomLinkKey)>, OwnRoomLinkKeyError> {
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::OWN_ROOM_LINK_KEYS)
-            .map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::OWN_ROOM_LINK_KEYS)?;
         let (start, end) = room_range(room_id);
         let mut keys = Vec::new();
-        for entry in table
-            .range(start.as_slice()..=end.as_slice())
-            .map_err(StoreError::from)?
-        {
-            let (row_key, value) = entry.map_err(StoreError::from)?;
+        for entry in table.range(start.as_slice()..=end.as_slice())? {
+            let (row_key, value) = entry?;
             keys.push((
                 link_from_key(row_key.value())?,
                 decode_value(value.value())?,
@@ -149,20 +129,15 @@ impl Store {
         room_id: RoomId,
         link_operation_id: RoomOperationId,
     ) -> Result<bool, OwnRoomLinkKeyError> {
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
+        let mut write = self.database().begin_write()?;
+        write.set_durability(redb::Durability::Immediate)?;
         let removed = {
-            let mut table = write
-                .open_table(schema::OWN_ROOM_LINK_KEYS)
-                .map_err(StoreError::from)?;
+            let mut table = write.open_table(schema::OWN_ROOM_LINK_KEYS)?;
             table
-                .remove(encode_key(room_id, link_operation_id).as_slice())
-                .map_err(StoreError::from)?
+                .remove(encode_key(room_id, link_operation_id).as_slice())?
                 .is_some()
         };
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(removed)
     }
 }
@@ -267,6 +242,8 @@ pub enum OwnRoomLinkKeyError {
     #[error(transparent)]
     Store(#[from] StoreError),
 }
+
+store_error_from_redb!(OwnRoomLinkKeyError);
 
 #[cfg(test)]
 mod tests {

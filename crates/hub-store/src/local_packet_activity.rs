@@ -137,14 +137,8 @@ impl<'store> PacketActivityRepository<'store> {
         if !(1..=MAX_PACKET_ACTIVITY_PAGE).contains(&limit) {
             return Err(PacketActivityStoreError::InvalidLimit);
         }
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::LOCAL_PACKET_ACTIVITY)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::LOCAL_PACKET_ACTIVITY)?;
         let start = match after {
             // No row has direction byte 0xff, so this skips every row of the cursor's delivery.
             Some(cursor) => Bound::Excluded(row_key_with_tag(
@@ -158,18 +152,15 @@ impl<'store> PacketActivityRepository<'store> {
         let end = Bound::Included(account_rows_end(account_id));
         let mut records = Vec::with_capacity(limit);
         let mut has_more = false;
-        for entry in table
-            .range::<&[u8]>((
-                start.as_ref().map(|key| key.as_slice()),
-                end.as_ref().map(|key| key.as_slice()),
-            ))
-            .map_err(StoreError::from)?
-        {
+        for entry in table.range::<&[u8]>((
+            start.as_ref().map(|key| key.as_slice()),
+            end.as_ref().map(|key| key.as_slice()),
+        ))? {
             if records.len() == limit {
                 has_more = true;
                 break;
             }
-            let (key, value) = entry.map_err(StoreError::from)?;
+            let (key, value) = entry?;
             records.push(decode_row(key.value(), value.value())?);
         }
         Ok(PacketActivityPage { records, has_more })
@@ -177,14 +168,8 @@ impl<'store> PacketActivityRepository<'store> {
 
     /// How many rows `account_id` keeps.
     pub fn count(&self, account_id: AccountId) -> Result<u64, PacketActivityStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::LOCAL_PACKET_ACTIVITY)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::LOCAL_PACKET_ACTIVITY)?;
         Ok(read_count(&table, account_id)?)
     }
 }
@@ -297,10 +282,8 @@ fn remove_in_write(
 
 /// The deferred audit: every account's count row matches its rows, and every row decodes.
 pub(crate) fn audit(database: &redb::Database) -> Result<(), PacketActivityStoreError> {
-    let read = database.begin_read().map_err(StoreError::from)?;
-    let table = read
-        .open_table(schema::LOCAL_PACKET_ACTIVITY)
-        .map_err(StoreError::from)?;
+    let read = database.begin_read()?;
+    let table = read.open_table(schema::LOCAL_PACKET_ACTIVITY)?;
     let (counts, rows) = derive_counts(&table)?;
     if counts != rows {
         return Err(PacketActivityStoreError::Corrupt(
@@ -345,8 +328,8 @@ fn derive_counts(
 ) -> Result<(AccountCounts, AccountCounts), PacketActivityStoreError> {
     let mut counts = AccountCounts::new();
     let mut rows = AccountCounts::new();
-    for entry in table.iter().map_err(StoreError::from)? {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in table.iter()? {
+        let (key, value) = entry?;
         if key.value().len() == COUNT_KEY_BYTES {
             let account_id =
                 AccountId::from_bytes(key.value().try_into().expect("count key is one account id"));
@@ -519,6 +502,8 @@ pub enum PacketActivityStoreError {
     #[error("packet activity storage is corrupt: {0}")]
     Corrupt(&'static str),
 }
+
+store_error_from_redb!(PacketActivityStoreError);
 
 #[cfg(test)]
 #[path = "local_packet_activity_tests.rs"]

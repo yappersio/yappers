@@ -1,4 +1,4 @@
-﻿use redb::ReadableTable;
+use redb::ReadableTable;
 
 use super::{
     DeviceRouteStoreError, MAX_DEVICE_ROUTE_BYTES_PER_ACCOUNT, MAX_DEVICE_ROUTE_BYTES_TOTAL,
@@ -133,7 +133,7 @@ pub(crate) fn initialize_in_database(
 ) -> Result<(), DeviceRouteStoreError> {
     let write = crate::durable_write(&database)?;
     initialize_in_write(&write)?;
-    write.commit().map_err(crate::StoreError::from)?;
+    write.commit()?;
     Ok(())
 }
 
@@ -142,13 +142,11 @@ pub(crate) fn initialize_in_database(
 pub(crate) fn repair_in_database(database: &redb::Database) -> Result<(), DeviceRouteStoreError> {
     let write = crate::durable_write(database)?;
     {
-        let mut table = write
-            .open_table(crate::schema::DEVICE_ROUTES)
-            .map_err(crate::StoreError::from)?;
+        let mut table = write.open_table(crate::schema::DEVICE_ROUTES)?;
         let revision = read_state(&table).map_or(0, |state| state.revision());
         let mut unreadable = Vec::new();
-        for entry in table.iter().map_err(crate::StoreError::from)? {
-            let (key, value) = entry.map_err(crate::StoreError::from)?;
+        for entry in table.iter()? {
+            let (key, value) = entry?;
             if key.value() == CONTROL_KEY {
                 continue;
             }
@@ -161,31 +159,22 @@ pub(crate) fn repair_in_database(database: &redb::Database) -> Result<(), Device
             }
         }
         for key in unreadable {
-            table
-                .remove(key.as_slice())
-                .map_err(crate::StoreError::from)?;
+            table.remove(key.as_slice())?;
         }
         let revision = revision
             .checked_add(1)
             .ok_or(DeviceRouteStoreError::GlobalRowQuotaExceeded)?;
         let derived = derive_state(&table, revision)?;
         let encoded = encode_state(&derived)?;
-        table
-            .insert(CONTROL_KEY, encoded.as_slice())
-            .map_err(crate::StoreError::from)?;
+        table.insert(CONTROL_KEY, encoded.as_slice())?;
     }
-    write.commit().map_err(crate::StoreError::from)?;
+    write.commit()?;
     Ok(())
 }
 
 fn initialize_in_write(write: &redb::WriteTransaction) -> Result<(), DeviceRouteStoreError> {
-    let mut table = write
-        .open_table(crate::schema::DEVICE_ROUTES)
-        .map_err(crate::StoreError::from)?;
-    let stored = table
-        .get(CONTROL_KEY)
-        .map_err(crate::StoreError::from)?
-        .map(|value| value.value().to_vec());
+    let mut table = write.open_table(crate::schema::DEVICE_ROUTES)?;
+    let stored = table.get(CONTROL_KEY)?.map(|value| value.value().to_vec());
     match stored {
         Some(raw) => {
             let stored = decode_state(&raw)?;
@@ -199,11 +188,8 @@ fn initialize_in_write(write: &redb::WriteTransaction) -> Result<(), DeviceRoute
         }
         None => {
             let has_data_rows = {
-                let mut rows = table.iter().map_err(crate::StoreError::from)?;
-                rows.next()
-                    .transpose()
-                    .map_err(crate::StoreError::from)?
-                    .is_some()
+                let mut rows = table.iter()?;
+                rows.next().transpose()?.is_some()
             };
             if has_data_rows {
                 return Err(DeviceRouteStoreError::Corrupt(
@@ -212,9 +198,7 @@ fn initialize_in_write(write: &redb::WriteTransaction) -> Result<(), DeviceRoute
             }
             let derived = derive_state(&table, 1)?;
             let encoded = encode_state(&derived)?;
-            table
-                .insert(CONTROL_KEY, encoded.as_slice())
-                .map_err(crate::StoreError::from)?;
+            table.insert(CONTROL_KEY, encoded.as_slice())?;
             Ok(())
         }
     }
@@ -227,8 +211,7 @@ where
     T: ReadableTable<&'static [u8], &'static [u8]>,
 {
     let raw = table
-        .get(CONTROL_KEY)
-        .map_err(crate::StoreError::from)?
+        .get(CONTROL_KEY)?
         .ok_or(DeviceRouteStoreError::Corrupt(
             "device route table control row is missing",
         ))?;
@@ -279,17 +262,12 @@ pub(super) fn write_state(
     expected: &DeviceRouteTableState,
     proposed: &DeviceRouteTableState,
 ) -> Result<(), DeviceRouteStoreError> {
-    let actual = table
-        .get(CONTROL_KEY)
-        .map_err(crate::StoreError::from)?
-        .map(|value| value.value().to_vec());
+    let actual = table.get(CONTROL_KEY)?.map(|value| value.value().to_vec());
     if actual.as_deref() != Some(encode_state(expected)?.as_slice()) {
         return Err(DeviceRouteStoreError::RouteChanged);
     }
     let encoded = encode_state(proposed)?;
-    table
-        .insert(CONTROL_KEY, encoded.as_slice())
-        .map_err(crate::StoreError::from)?;
+    table.insert(CONTROL_KEY, encoded.as_slice())?;
     Ok(())
 }
 
@@ -300,10 +278,7 @@ pub(super) fn enforce_state<T>(
 where
     T: ReadableTable<&'static [u8], &'static [u8]>,
 {
-    let actual = table
-        .get(CONTROL_KEY)
-        .map_err(crate::StoreError::from)?
-        .map(|value| value.value().to_vec());
+    let actual = table.get(CONTROL_KEY)?.map(|value| value.value().to_vec());
     if actual.as_deref() != Some(encode_state(expected)?.as_slice()) {
         return Err(DeviceRouteStoreError::RouteChanged);
     }
@@ -315,8 +290,7 @@ where
     T: ReadableTable<&'static [u8], &'static [u8]>,
 {
     let raw = table
-        .get(CONTROL_KEY)
-        .map_err(crate::StoreError::from)?
+        .get(CONTROL_KEY)?
         .ok_or(DeviceRouteStoreError::Corrupt(
             "device route table control row is missing",
         ))?;
@@ -350,8 +324,8 @@ where
 {
     let mut rows = Vec::new();
     let mut bytes = 0_u64;
-    for entry in table.iter().map_err(crate::StoreError::from)? {
-        let (key, value) = entry.map_err(crate::StoreError::from)?;
+    for entry in table.iter()? {
+        let (key, value) = entry?;
         if key.value() == CONTROL_KEY {
             continue;
         }
@@ -389,8 +363,8 @@ where
     T: ReadableTable<&'static [u8], &'static [u8]>,
 {
     let mut usage = TableUsage::default();
-    for entry in table.iter().map_err(crate::StoreError::from)? {
-        let (key, value) = entry.map_err(crate::StoreError::from)?;
+    for entry in table.iter()? {
+        let (key, value) = entry?;
         if key.value() == CONTROL_KEY {
             continue;
         }

@@ -3,6 +3,38 @@
 #[cfg(test)]
 extern crate self as hub_store;
 
+/// `?` on a redb error in a function returning a module error converts through
+/// [`StoreError`], as `?` on the [`StoreError`] itself does.
+macro_rules! store_error_from_redb {
+    ($error:ty) => {
+        impl From<redb::TransactionError> for $error {
+            fn from(error: redb::TransactionError) -> Self {
+                crate::StoreError::from(error).into()
+            }
+        }
+        impl From<redb::SetDurabilityError> for $error {
+            fn from(error: redb::SetDurabilityError) -> Self {
+                crate::StoreError::from(error).into()
+            }
+        }
+        impl From<redb::TableError> for $error {
+            fn from(error: redb::TableError) -> Self {
+                crate::StoreError::from(error).into()
+            }
+        }
+        impl From<redb::StorageError> for $error {
+            fn from(error: redb::StorageError) -> Self {
+                crate::StoreError::from(error).into()
+            }
+        }
+        impl From<redb::CommitError> for $error {
+            fn from(error: redb::CommitError) -> Self {
+                crate::StoreError::from(error).into()
+            }
+        }
+    };
+}
+
 mod accepted_contact_manifest_adoption;
 mod accepted_contact_route;
 mod account_backup;

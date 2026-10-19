@@ -32,6 +32,8 @@ pub enum AccountBackupAdoptionError {
     Unverified,
 }
 
+store_error_from_redb!(AccountBackupAdoptionError);
+
 /// One unfinished adoption: the verified file it started from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingAccountBackupAdoption {
@@ -97,18 +99,9 @@ impl AccountBackupAdoptionRepository<'_> {
         &self,
         owner: AccountId,
     ) -> Result<Option<PendingAccountBackupAdoption>, AccountBackupAdoptionError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)
-            .map_err(StoreError::from)?;
-        let Some(row) = table
-            .get(owner.as_bytes().as_slice())
-            .map_err(StoreError::from)?
-        else {
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)?;
+        let Some(row) = table.get(owner.as_bytes().as_slice())? else {
             return Ok(None);
         };
         Ok(decode(owner, row.value()))
@@ -125,11 +118,9 @@ impl AccountBackupAdoptionRepository<'_> {
         let (pending, value) = prepare(owner, blob, NEWEST_ROW_FORMAT)?;
         let write = crate::durable_write(&self.store.database())?;
         write
-            .open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)
-            .map_err(StoreError::from)?
-            .insert(owner.as_bytes().as_slice(), value.as_slice())
-            .map_err(StoreError::from)?;
-        write.commit().map_err(StoreError::from)?;
+            .open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)?
+            .insert(owner.as_bytes().as_slice(), value.as_slice())?;
+        write.commit()?;
         Ok(pending)
     }
 
@@ -147,29 +138,24 @@ impl AccountBackupAdoptionRepository<'_> {
         let (selected, value) = prepare(owner, blob, CHOSEN_ROW_FORMAT)?;
         let write = crate::durable_write(&self.store.database())?;
         let replaced = {
-            let mut table = write
-                .open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)
-                .map_err(StoreError::from)?;
+            let mut table = write.open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)?;
             let held = table
-                .get(owner.as_bytes().as_slice())
-                .map_err(StoreError::from)?
+                .get(owner.as_bytes().as_slice())?
                 .and_then(|row| decode(owner, row.value()));
             let matches = held.is_some_and(|held| {
                 held.ciphertext_hash == expected_ciphertext_hash
                     && selected.backup_version < held.backup_version
             });
             if matches {
-                table
-                    .insert(owner.as_bytes().as_slice(), value.as_slice())
-                    .map_err(StoreError::from)?;
+                table.insert(owner.as_bytes().as_slice(), value.as_slice())?;
             }
             matches
         };
         if replaced {
-            write.commit().map_err(StoreError::from)?;
+            write.commit()?;
             Ok(Some(selected))
         } else {
-            write.abort().map_err(StoreError::from)?;
+            write.abort()?;
             Ok(None)
         }
     }
@@ -209,12 +195,9 @@ impl AccountBackupAdoptionRepository<'_> {
         let (offered, value) = prepare(owner, blob, NEWEST_ROW_FORMAT)?;
         let write = crate::durable_write(&self.store.database())?;
         let outcome = {
-            let mut table = write
-                .open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)
-                .map_err(StoreError::from)?;
+            let mut table = write.open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)?;
             let held = table
-                .get(owner.as_bytes().as_slice())
-                .map_err(StoreError::from)?
+                .get(owner.as_bytes().as_slice())?
                 .and_then(|row| decode(owner, row.value()));
             let outcome = match held {
                 None => AccountBackupOffer::Started,
@@ -237,16 +220,14 @@ impl AccountBackupAdoptionRepository<'_> {
                 Some(_) => AccountBackupOffer::HeldConflicting,
             };
             if outcome.journaled() {
-                table
-                    .insert(owner.as_bytes().as_slice(), value.as_slice())
-                    .map_err(StoreError::from)?;
+                table.insert(owner.as_bytes().as_slice(), value.as_slice())?;
             }
             outcome
         };
         if outcome.journaled() {
-            write.commit().map_err(StoreError::from)?;
+            write.commit()?;
         } else {
-            write.abort().map_err(StoreError::from)?;
+            write.abort()?;
         }
         Ok(outcome)
     }
@@ -260,26 +241,19 @@ impl AccountBackupAdoptionRepository<'_> {
     ) -> Result<bool, AccountBackupAdoptionError> {
         let write = crate::durable_write(&self.store.database())?;
         let removed = {
-            let mut table = write
-                .open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)
-                .map_err(StoreError::from)?;
-            let matches = match table
-                .get(owner.as_bytes().as_slice())
-                .map_err(StoreError::from)?
-            {
+            let mut table = write.open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)?;
+            let matches = match table.get(owner.as_bytes().as_slice())? {
                 // An unreadable row is dropped too: it can never resume.
                 Some(row) => decode(owner, row.value())
                     .is_none_or(|pending| pending.ciphertext_hash == ciphertext_hash),
                 None => false,
             };
             if matches {
-                table
-                    .remove(owner.as_bytes().as_slice())
-                    .map_err(StoreError::from)?;
+                table.remove(owner.as_bytes().as_slice())?;
             }
             matches
         };
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(removed)
     }
 }

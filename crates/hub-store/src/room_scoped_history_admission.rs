@@ -3,7 +3,7 @@
 //! from that operation's own body.
 use crate::{
     RoomScopedAdmissionBatch, RoomScopedAdmissionError, RoomScopedAdmissionOutcome,
-    RoomScopedAuthorChain, RoomScopedBackfillCursor, RoomScopedHistoryWindow, Store, StoreError,
+    RoomScopedAuthorChain, RoomScopedBackfillCursor, RoomScopedHistoryWindow, Store,
     room_scoped_admission::{self, author_chain_tip_key},
     room_scoped_lane_floor::{self, RoomScopedLaneFloor},
     schema,
@@ -79,10 +79,8 @@ impl Store {
         }
         let write = self.begin_durable_write()?;
         let revision = write
-            .open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)
-            .map_err(StoreError::from)?
-            .get(context.room.as_bytes().as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)?
+            .get(context.room.as_bytes().as_slice())?
             .map_or(0, |value| value.value());
         if revision != context.expected_room_revision {
             return Err(RoomScopedAdmissionError::StaleHistoryContext);
@@ -170,8 +168,7 @@ impl Store {
             let (scope, device, generation) = *chain;
             let body = &lowest.operation().unsigned.id_body;
             let has_tip = write
-                .open_table(schema::ROOM_SCOPED_AUTHOR_CHAIN_TIPS)
-                .map_err(StoreError::from)?
+                .open_table(schema::ROOM_SCOPED_AUTHOR_CHAIN_TIPS)?
                 .get(
                     author_chain_tip_key(&RoomScopedAuthorChain {
                         room_id: context.room,
@@ -181,14 +178,11 @@ impl Store {
                         author_device_generation: generation,
                     })
                     .as_slice(),
-                )
-                .map_err(StoreError::from)?
+                )?
                 .is_some();
             let floor = write
-                .open_table(schema::ROOM_SCOPED_LANE_FLOORS)
-                .map_err(StoreError::from)?
-                .get(crate::lane_chain_key(scope, device, generation).as_slice())
-                .map_err(StoreError::from)?
+                .open_table(schema::ROOM_SCOPED_LANE_FLOORS)?
+                .get(crate::lane_chain_key(scope, device, generation).as_slice())?
                 .and_then(|value| RoomScopedLaneFloor::decode(value.value()));
             let cold = !has_tip && floor.is_none();
             let downward = floor.is_some_and(|floor| body.author_seq < floor.seq);
@@ -219,10 +213,8 @@ impl Store {
             key[..32].copy_from_slice(scope.as_bytes());
             key[32..].copy_from_slice(id.as_bytes());
             let encoded = write
-                .open_table(schema::ROOM_SCOPED_DURABLE_OPERATIONS)
-                .map_err(StoreError::from)?
-                .get(key.as_slice())
-                .map_err(StoreError::from)?
+                .open_table(schema::ROOM_SCOPED_DURABLE_OPERATIONS)?
+                .get(key.as_slice())?
                 .map(|value| value.value().to_vec())
                 .ok_or(RoomScopedAdmissionError::InvalidHistoryContext)?;
             let operation = crate::room_scoped_durable::decode_operation_row(&encoded, scope, *id)?;
@@ -241,10 +233,8 @@ impl Store {
             key[..32].copy_from_slice(scope.as_bytes());
             key[32..].copy_from_slice(operation.unsigned.operation_id.as_bytes());
             let actual_bytes = write
-                .open_table(schema::ROOM_SCOPED_DURABLE_OPERATIONS)
-                .map_err(StoreError::from)?
-                .get(key.as_slice())
-                .map_err(StoreError::from)?
+                .open_table(schema::ROOM_SCOPED_DURABLE_OPERATIONS)?
+                .get(key.as_slice())?
                 .map(|value| value.value().to_vec());
             let expected = hub_core::codec::encode_canonical_body(operation)?;
             if actual_bytes.as_deref() != Some(expected.as_slice()) {
@@ -253,10 +243,8 @@ impl Store {
         }
         for ((scope, device, generation), expected) in &seeded {
             let floor = write
-                .open_table(schema::ROOM_SCOPED_LANE_FLOORS)
-                .map_err(StoreError::from)?
-                .get(crate::lane_chain_key(*scope, *device, *generation).as_slice())
-                .map_err(StoreError::from)?
+                .open_table(schema::ROOM_SCOPED_LANE_FLOORS)?
+                .get(crate::lane_chain_key(*scope, *device, *generation).as_slice())?
                 .and_then(|value| RoomScopedLaneFloor::decode(value.value()));
             if floor != *expected {
                 return Err(RoomScopedAdmissionError::InvalidHistoryContext);

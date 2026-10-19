@@ -7,7 +7,7 @@ use hub_core::{
 };
 use hub_viewbase::validate_complete_governance;
 
-use crate::{StoreError, schema};
+use crate::schema;
 
 use super::{
     PairingBootstrapSnapshot, PairingBootstrapStage, PairingBootstrapStoreError, state,
@@ -408,12 +408,8 @@ fn raw_row_in_read(
     read: &redb::ReadTransaction,
     account_id: AccountId,
 ) -> Result<Option<Vec<u8>>, PairingBootstrapStoreError> {
-    let table = read
-        .open_table(schema::PAIRING_BOOTSTRAPS)
-        .map_err(StoreError::from)?;
-    let value = table
-        .get(account_id.as_bytes().as_slice())
-        .map_err(StoreError::from)?;
+    let table = read.open_table(schema::PAIRING_BOOTSTRAPS)?;
+    let value = table.get(account_id.as_bytes().as_slice())?;
     Ok(value.map(|value| value.value().to_vec()))
 }
 

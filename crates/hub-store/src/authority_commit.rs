@@ -61,7 +61,7 @@ impl Store {
         expected_frontier: &[GovernanceOpId],
         manifest: &ValidatedManifest,
     ) -> Result<GovernanceManifestCommit, GovernanceManifestCommitError> {
-        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
         let prepared_manifest = prepare_trusted_in_read(&read, manifest)?;
         let prepared_writer =
             prepare_governance_writer_manifest_transition_in_read(&read, manifest.manifest())?;
@@ -73,7 +73,7 @@ impl Store {
         validate_manifest_frontier(operation, &frontier, manifest)?;
         let manifest_outcome = apply_prepared_trusted_in_write(&write, &prepared_manifest)?;
         apply_checked_writer_manifest_transition_in_write(checked_writer)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(GovernanceManifestCommit {
             frontier,
             manifest: manifest_outcome,
@@ -93,7 +93,7 @@ impl Store {
             return Err(GovernanceManifestCommitError::AuthorityMismatch);
         }
         let frontier = value.id_body.governance_heads.as_slice();
-        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
         let prepared_manifest = prepare_trusted_in_read(&read, manifest)?;
         let prepared_writer = prepare_governance_writer_manifest_transition_in_read(&read, value)?;
         drop(read);
@@ -103,7 +103,7 @@ impl Store {
         merge_closure_in_write(&write, operations, frontier)?;
         let manifest_outcome = apply_prepared_trusted_in_write(&write, &prepared_manifest)?;
         apply_checked_writer_manifest_transition_in_write(checked_writer)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(GovernanceManifestCommit {
             frontier: frontier.to_vec(),
             manifest: manifest_outcome,
@@ -118,7 +118,7 @@ impl Store {
             validate_freeze_publications(input.operation, input.relationship_publications)?;
         let account_id = input.operation.unsigned.id_body.account_id;
         validate_revoke_account_evidence(account_id, &payload, input.account_evidence)?;
-        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
         let prepared_manifest = prepare_trusted_in_read(&read, input.manifest)?;
         let prepared_writer = prepare_governance_writer_manifest_transition_in_read(
             &read,
@@ -161,7 +161,7 @@ impl Store {
             quarantine::advance_frontier(&write, quarantine_frontier)?;
         }
         crate::account_evidence::touch_in_write(&write, account_id)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(GovernanceManifestCommit {
             frontier,
             manifest: manifest_outcome,
@@ -177,13 +177,13 @@ impl Store {
         if manifest.manifest().id_body.governance_heads.as_slice() != expected_frontier {
             return Err(GovernanceManifestCommitError::AuthorityMismatch);
         }
-        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
         let prepared_manifest = prepare_trusted_in_read(&read, manifest)?;
         drop(read);
         let write = crate::durable_write(&self.database())?;
         assert_frontier_in_write(&write, account_id, expected_frontier)?;
         let manifest_outcome = apply_prepared_trusted_in_write(&write, &prepared_manifest)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(GovernanceManifestCommit {
             frontier: expected_frontier.to_vec(),
             manifest: manifest_outcome,
@@ -262,10 +262,8 @@ fn commit_freeze_publication(
     let descriptor = &publication.descriptor;
     let reservation_key = keys::reservation_key(descriptor.account_id(), descriptor.document_id);
     let stored_reservation = write
-        .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
-        .map_err(StoreError::from)?
-        .get(reservation_key.as_slice())
-        .map_err(StoreError::from)?
+        .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
+        .get(reservation_key.as_slice())?
         .map(|value| reservation::decode(value.value()))
         .transpose()?
         .ok_or(RelationshipStoreError::MissingPeerReservation)?;
@@ -375,6 +373,8 @@ pub enum GovernanceManifestCommitError {
     #[error(transparent)]
     Store(#[from] StoreError),
 }
+
+store_error_from_redb!(GovernanceManifestCommitError);
 
 impl From<RelationshipStoreError> for GovernanceManifestCommitError {
     fn from(error: RelationshipStoreError) -> Self {

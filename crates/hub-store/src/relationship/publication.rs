@@ -130,6 +130,8 @@ pub enum RelationshipHubCardReceiveError {
     PreparedHubCardAuthorityMismatch,
 }
 
+store_error_from_redb!(RelationshipHubCardReceiveError);
+
 /// What staging a received relationship packet did with it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RelationshipStagingDisposition {
@@ -184,7 +186,7 @@ impl RelationshipRepository<'_> {
             records,
             None,
         )?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(published)
     }
 
@@ -210,10 +212,8 @@ impl RelationshipRepository<'_> {
         let write = crate::durable_write(&self.store.database())?;
         let key = keys::publication_key(expected.local_account, expected.packet_id);
         let current = write
-            .open_table(schema::RELATIONSHIP_PUBLICATION)
-            .map_err(StoreError::from)?
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::RELATIONSHIP_PUBLICATION)?
+            .get(key.as_slice())?
             .map(|value| {
                 let bytes = value.value();
                 decode_canonical_body::<RelationshipPublication>(bytes)
@@ -231,10 +231,8 @@ impl RelationshipRepository<'_> {
             .validate_shape()
             .map_err(|_| RelationshipStoreError::Corrupt("relationship publication is invalid"))?;
         let staging = write
-            .open_table(schema::RELATIONSHIP_STAGING)
-            .map_err(StoreError::from)?
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::RELATIONSHIP_STAGING)?
+            .get(key.as_slice())?
             .map(|value| {
                 let bytes = value.value();
                 decode_canonical_body::<RelationshipStaging>(bytes)
@@ -272,10 +270,8 @@ impl RelationshipRepository<'_> {
         let frontier = quarantine::validate_frontier_in_write(&write, expected.local_account)?;
         let reservation_key = keys::reservation_key(expected.local_account, expected.document_id);
         let mut reservation = write
-            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
-            .map_err(StoreError::from)?
-            .get(reservation_key.as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
+            .get(reservation_key.as_slice())?
             .map(|value| reservation::decode(value.value()))
             .transpose()?
             .ok_or(RelationshipStoreError::MissingPeerReservation)?;
@@ -289,13 +285,11 @@ impl RelationshipRepository<'_> {
         reservation.install_hold(reason)?;
         reservation.decrement_publication_gate()?;
         write
-            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
-            .map_err(StoreError::from)?
+            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
             .insert(
                 reservation_key.as_slice(),
                 reservation::encode(&reservation)?.as_slice(),
-            )
-            .map_err(StoreError::from)?;
+            )?;
         quarantine::advance_frontier(&write, frontier)?;
 
         let marker_bytes = u64::try_from(marker_bytes)
@@ -338,25 +332,17 @@ impl RelationshipRepository<'_> {
                 .checked_sub(staging_bytes)
                 .ok_or(RelationshipStoreError::StagingQuotaExceeded)?;
             write
-                .open_table(schema::RELATIONSHIP_STAGING)
-                .map_err(StoreError::from)?
-                .remove(key.as_slice())
-                .map_err(StoreError::from)?;
+                .open_table(schema::RELATIONSHIP_STAGING)?
+                .remove(key.as_slice())?;
         }
         {
-            let mut publications = write
-                .open_table(schema::RELATIONSHIP_PUBLICATION)
-                .map_err(StoreError::from)?;
-            if publications
-                .remove(key.as_slice())
-                .map_err(StoreError::from)?
-                .is_none()
-            {
+            let mut publications = write.open_table(schema::RELATIONSHIP_PUBLICATION)?;
+            if publications.remove(key.as_slice())?.is_none() {
                 return Err(RelationshipStoreError::PublicationCasConflict);
             }
         }
         persist_usage(&write, &account_usage, &directory_usage)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(true)
     }
 
@@ -369,14 +355,8 @@ impl RelationshipRepository<'_> {
         if !(1..=MAX_RELATIONSHIP_PUBLICATION_PAGE_RECORDS).contains(&limit) {
             return Err(RelationshipStoreError::InvalidPageRequest);
         }
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::RELATIONSHIP_PUBLICATION)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::RELATIONSHIP_PUBLICATION)?;
         let (start, end) = publication_account_range(local_account);
         let after_key = after.map(|packet_id| keys::publication_key(local_account, packet_id));
         let mut records = Vec::with_capacity(limit);
@@ -387,10 +367,9 @@ impl RelationshipRepository<'_> {
                 Bound::<&[u8]>::Included(end.as_slice()),
             )),
             None => table.range(start.as_slice()..=end.as_slice()),
-        }
-        .map_err(StoreError::from)?;
+        }?;
         for entry in range {
-            let (key, value) = entry.map_err(StoreError::from)?;
+            let (key, value) = entry?;
             if records.len() == limit {
                 has_more = true;
                 break;
@@ -430,25 +409,17 @@ impl RelationshipRepository<'_> {
         local_account: AccountId,
         packet_id: PacketId,
     ) -> Result<Option<StagedRelationshipPublication>, RelationshipStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         let key = keys::publication_key(local_account, packet_id);
         let marker = read
-            .open_table(schema::RELATIONSHIP_PUBLICATION)
-            .map_err(StoreError::from)?
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::RELATIONSHIP_PUBLICATION)?
+            .get(key.as_slice())?
             .map(|value| decode_canonical_body::<RelationshipPublication>(value.value()))
             .transpose()
             .map_err(|_| RelationshipStoreError::Corrupt("relationship publication is invalid"))?;
         let staging = read
-            .open_table(schema::RELATIONSHIP_STAGING)
-            .map_err(StoreError::from)?
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::RELATIONSHIP_STAGING)?
+            .get(key.as_slice())?
             .map(|value| decode_canonical_body::<RelationshipStaging>(value.value()))
             .transpose()
             .map_err(|_| RelationshipStoreError::Corrupt("relationship staging is invalid"))?;
@@ -488,17 +459,11 @@ impl RelationshipRepository<'_> {
         local_account: AccountId,
         packet_id: PacketId,
     ) -> Result<Option<PublishedRelationshipRecovery>, RelationshipStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         let key = keys::publication_key(local_account, packet_id);
         let marker = read
-            .open_table(schema::RELATIONSHIP_PUBLICATION)
-            .map_err(StoreError::from)?
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::RELATIONSHIP_PUBLICATION)?
+            .get(key.as_slice())?
             .map(|value| decode_canonical_body::<RelationshipPublication>(value.value()))
             .transpose()
             .map_err(|_| RelationshipStoreError::Corrupt("relationship publication is invalid"))?;
@@ -515,10 +480,8 @@ impl RelationshipRepository<'_> {
             return Err(RelationshipStoreError::PublicationCasConflict);
         }
         if read
-            .open_table(schema::RELATIONSHIP_STAGING)
-            .map_err(StoreError::from)?
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::RELATIONSHIP_STAGING)?
+            .get(key.as_slice())?
             .is_some()
         {
             return Err(RelationshipStoreError::Corrupt(
@@ -527,10 +490,8 @@ impl RelationshipRepository<'_> {
         }
         let reservation_key = keys::reservation_key(local_account, marker.document_id);
         let reservation = read
-            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
-            .map_err(StoreError::from)?
-            .get(reservation_key.as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
+            .get(reservation_key.as_slice())?
             .map(|value| reservation::decode(value.value()))
             .transpose()?
             .ok_or(RelationshipStoreError::MissingPeerReservation)?;
@@ -742,18 +703,14 @@ impl RelationshipRepository<'_> {
         }
         let key = keys::publication_key(candidate.marker.local_account, candidate.marker.packet_id);
         let current_marker = write
-            .open_table(schema::RELATIONSHIP_PUBLICATION)
-            .map_err(StoreError::from)?
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::RELATIONSHIP_PUBLICATION)?
+            .get(key.as_slice())?
             .map(|value| decode_canonical_body::<RelationshipPublication>(value.value()))
             .transpose()
             .map_err(|_| RelationshipStoreError::Corrupt("relationship publication is invalid"))?;
         let current_staging = write
-            .open_table(schema::RELATIONSHIP_STAGING)
-            .map_err(StoreError::from)?
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::RELATIONSHIP_STAGING)?
+            .get(key.as_slice())?
             .map(|value| decode_canonical_body::<RelationshipStaging>(value.value()))
             .transpose()
             .map_err(|_| RelationshipStoreError::Corrupt("relationship staging is invalid"))?;
@@ -777,12 +734,8 @@ impl RelationshipRepository<'_> {
         }
 
         let (previous_event_count, previous_event_bytes) = {
-            let index = write
-                .open_table(schema::RELATIONSHIP_LANE_INDEX)
-                .map_err(StoreError::from)?;
-            let events = write
-                .open_table(schema::RELATIONSHIP_EVENTS)
-                .map_err(StoreError::from)?;
+            let index = write.open_table(schema::RELATIONSHIP_LANE_INDEX)?;
+            let events = write.open_table(schema::RELATIONSHIP_EVENTS)?;
             document_usage(
                 candidate.marker.local_account,
                 descriptor.id_body.peer_account,
@@ -819,12 +772,8 @@ impl RelationshipRepository<'_> {
             }
         };
         let (next_event_count, next_event_bytes) = {
-            let index = write
-                .open_table(schema::RELATIONSHIP_LANE_INDEX)
-                .map_err(StoreError::from)?;
-            let events = write
-                .open_table(schema::RELATIONSHIP_EVENTS)
-                .map_err(StoreError::from)?;
+            let index = write.open_table(schema::RELATIONSHIP_LANE_INDEX)?;
+            let events = write.open_table(schema::RELATIONSHIP_EVENTS)?;
             document_usage(
                 candidate.marker.local_account,
                 descriptor.id_body.peer_account,
@@ -848,10 +797,8 @@ impl RelationshipRepository<'_> {
         let reservation_key =
             keys::reservation_key(candidate.marker.local_account, candidate.marker.document_id);
         let mut reservation = write
-            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
-            .map_err(StoreError::from)?
-            .get(reservation_key.as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
+            .get(reservation_key.as_slice())?
             .map(|value| reservation::decode(value.value()))
             .transpose()?
             .ok_or(RelationshipStoreError::MissingPeerReservation)?;
@@ -892,25 +839,19 @@ impl RelationshipRepository<'_> {
             staging_bytes.len(),
         )?;
         write
-            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
-            .map_err(StoreError::from)?
+            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
             .insert(
                 reservation_key.as_slice(),
                 reservation::encode(&reservation)?.as_slice(),
-            )
-            .map_err(StoreError::from)?;
+            )?;
         write
-            .open_table(schema::RELATIONSHIP_STAGING)
-            .map_err(StoreError::from)?
-            .remove(key.as_slice())
-            .map_err(StoreError::from)?;
+            .open_table(schema::RELATIONSHIP_STAGING)?
+            .remove(key.as_slice())?;
         write
-            .open_table(schema::RELATIONSHIP_PUBLICATION)
-            .map_err(StoreError::from)?
-            .insert(key.as_slice(), marker_bytes.as_slice())
-            .map_err(StoreError::from)?;
+            .open_table(schema::RELATIONSHIP_PUBLICATION)?
+            .insert(key.as_slice(), marker_bytes.as_slice())?;
         persist_usage(&write, &account_usage, &directory_usage)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(PublishedRelationshipPublication { marker, document })
     }
 
@@ -1200,7 +1141,7 @@ impl RelationshipRepository<'_> {
                 Ok(())
             },
         )?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(RelationshipHubCardReceiveOutcome {
             inbox: inbox_outcome,
             hub_card: hub_card_outcome,
@@ -1720,10 +1661,8 @@ pub(crate) fn publish_authored_relationship_in_write(
     }
     let reservation_key = keys::reservation_key(local_account, document_id);
     let existing_reservation = write
-        .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
-        .map_err(StoreError::from)?
-        .get(reservation_key.as_slice())
-        .map_err(StoreError::from)?
+        .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
+        .get(reservation_key.as_slice())?
         .map(|value| reservation::decode(value.value()))
         .transpose()?;
     if existing_reservation.as_ref().is_some_and(|reservation| {
@@ -1736,12 +1675,8 @@ pub(crate) fn publish_authored_relationship_in_write(
         return Err(RelationshipStoreError::PublicationCasConflict);
     }
     let (previous_event_count, previous_event_bytes) = {
-        let index = write
-            .open_table(schema::RELATIONSHIP_LANE_INDEX)
-            .map_err(StoreError::from)?;
-        let events = write
-            .open_table(schema::RELATIONSHIP_EVENTS)
-            .map_err(StoreError::from)?;
+        let index = write.open_table(schema::RELATIONSHIP_LANE_INDEX)?;
+        let events = write.open_table(schema::RELATIONSHIP_EVENTS)?;
         document_usage(
             local_account,
             descriptor.id_body.peer_account,
@@ -1761,12 +1696,8 @@ pub(crate) fn publish_authored_relationship_in_write(
         checked_admission.as_ref(),
     )?;
     let (next_event_count, next_event_bytes) = {
-        let index = write
-            .open_table(schema::RELATIONSHIP_LANE_INDEX)
-            .map_err(StoreError::from)?;
-        let events = write
-            .open_table(schema::RELATIONSHIP_EVENTS)
-            .map_err(StoreError::from)?;
+        let index = write.open_table(schema::RELATIONSHIP_LANE_INDEX)?;
+        let events = write.open_table(schema::RELATIONSHIP_EVENTS)?;
         document_usage(
             local_account,
             descriptor.id_body.peer_account,
@@ -1786,10 +1717,8 @@ pub(crate) fn publish_authored_relationship_in_write(
         publication.bytes(),
     )?;
     let mut reservation = write
-        .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
-        .map_err(StoreError::from)?
-        .get(reservation_key.as_slice())
-        .map_err(StoreError::from)?
+        .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
+        .get(reservation_key.as_slice())?
         .map(|value| reservation::decode(value.value()))
         .transpose()?
         .ok_or(RelationshipStoreError::MissingPeerReservation)?;
@@ -1806,13 +1735,11 @@ pub(crate) fn publish_authored_relationship_in_write(
         materialized,
     )?;
     write
-        .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
-        .map_err(StoreError::from)?
+        .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
         .insert(
             reservation_key.as_slice(),
             reservation::encode(&reservation)?.as_slice(),
-        )
-        .map_err(StoreError::from)?;
+        )?;
     persist_usage(write, &account_usage, &directory_usage)?;
     if quarantine::validate_frontier_in_write(write, local_account)? != frontier {
         return Err(RelationshipStoreError::PublicationCasConflict);
@@ -1869,7 +1796,7 @@ fn validate_staged_governance(
     event_account: AccountId,
 ) -> Result<hub_core::manifest::DeviceManifest, RelationshipStoreError> {
     if staging.governance.is_empty() {
-        let read = store.database().begin_read().map_err(StoreError::from)?;
+        let read = store.database().begin_read()?;
         let peer = crate::peer_governance::pair_snapshot_in_read(
             &read,
             staging.local_account,
@@ -1970,13 +1897,8 @@ fn stage_in_write(
     let mut account_usage = read_account_usage(write, staging.local_account)?;
     let mut directory_usage = read_directory_usage(write)?;
     let (mut reservation, created_peer_reservation) = {
-        let table = write
-            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
-            .map_err(StoreError::from)?;
-        match table
-            .get(reservation_key.as_slice())
-            .map_err(StoreError::from)?
-        {
+        let table = write.open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?;
+        match table.get(reservation_key.as_slice())? {
             Some(value) => {
                 let value = reservation::decode(value.value())?;
                 if value.local_account != staging.local_account
@@ -1998,9 +1920,7 @@ fn stage_in_write(
         }
     };
     if created_peer_reservation {
-        let documents = write
-            .open_table(schema::DOCUMENTS)
-            .map_err(StoreError::from)?;
+        let documents = write.open_table(schema::DOCUMENTS)?;
         if account_document_count(staging.local_account, &documents)?
             > MAX_ACCOUNT_DOCUMENTS_WITH_RELATIONSHIPS
         {
@@ -2052,10 +1972,8 @@ fn stage_in_write(
     let event_bytes = encode_canonical_body(&event_publication)
         .map_err(|_| RelationshipStoreError::InvalidStagingAuthority)?;
     let created_event_publication = {
-        let table = write
-            .open_table(schema::RELATIONSHIP_EVENT_PUBLICATION)
-            .map_err(StoreError::from)?;
-        match table.get(event_key.as_slice()).map_err(StoreError::from)? {
+        let table = write.open_table(schema::RELATIONSHIP_EVENT_PUBLICATION)?;
+        match table.get(event_key.as_slice())? {
             Some(value) => {
                 decode_event_publication(
                     event_key.as_slice(),
@@ -2114,29 +2032,21 @@ fn stage_in_write(
         )?;
     }
     write
-        .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
-        .map_err(StoreError::from)?
+        .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
         .insert(
             reservation_key.as_slice(),
             reservation::encode(&reservation)?.as_slice(),
-        )
-        .map_err(StoreError::from)?;
+        )?;
     write
-        .open_table(schema::RELATIONSHIP_PUBLICATION)
-        .map_err(StoreError::from)?
-        .insert(packet_key.as_slice(), marker_bytes.as_slice())
-        .map_err(StoreError::from)?;
+        .open_table(schema::RELATIONSHIP_PUBLICATION)?
+        .insert(packet_key.as_slice(), marker_bytes.as_slice())?;
     write
-        .open_table(schema::RELATIONSHIP_STAGING)
-        .map_err(StoreError::from)?
-        .insert(packet_key.as_slice(), staging_bytes.as_slice())
-        .map_err(StoreError::from)?;
+        .open_table(schema::RELATIONSHIP_STAGING)?
+        .insert(packet_key.as_slice(), staging_bytes.as_slice())?;
     if created_event_publication {
         write
-            .open_table(schema::RELATIONSHIP_EVENT_PUBLICATION)
-            .map_err(StoreError::from)?
-            .insert(event_key.as_slice(), event_bytes.as_slice())
-            .map_err(StoreError::from)?;
+            .open_table(schema::RELATIONSHIP_EVENT_PUBLICATION)?
+            .insert(event_key.as_slice(), event_bytes.as_slice())?;
     }
     let mut receipt_witness = vec![if created_event_publication { 0 } else { 1 }];
     receipt_witness.extend_from_slice(if created_event_publication {
@@ -2166,13 +2076,11 @@ fn capacity_disposition(
     let frontier = quarantine::validate_frontier_in_write(write, local_account)?;
     let key = keys::reservation_key(local_account, reservation.document_id);
     write
-        .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
-        .map_err(StoreError::from)?
+        .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
         .insert(
             key.as_slice(),
             reservation::encode(&reservation)?.as_slice(),
-        )
-        .map_err(StoreError::from)?;
+        )?;
     quarantine::advance_frontier(write, frontier)?;
     Ok(RelationshipStagingDisposition::Held)
 }
@@ -2183,21 +2091,15 @@ fn reject_existing_packet_rows(
     marker: &RelationshipPublication,
     staging: &RelationshipStaging,
 ) -> Result<(), RelationshipStoreError> {
-    let markers = write
-        .open_table(schema::RELATIONSHIP_PUBLICATION)
-        .map_err(StoreError::from)?;
-    let stages = write
-        .open_table(schema::RELATIONSHIP_STAGING)
-        .map_err(StoreError::from)?;
+    let markers = write.open_table(schema::RELATIONSHIP_PUBLICATION)?;
+    let stages = write.open_table(schema::RELATIONSHIP_STAGING)?;
     let existing_marker = markers
-        .get(key)
-        .map_err(StoreError::from)?
+        .get(key)?
         .map(|value| decode_canonical_body::<RelationshipPublication>(value.value()))
         .transpose()
         .map_err(|_| RelationshipStoreError::Corrupt("relationship publication is invalid"))?;
     let existing_staging = stages
-        .get(key)
-        .map_err(StoreError::from)?
+        .get(key)?
         .map(|value| decode_canonical_body::<RelationshipStaging>(value.value()))
         .transpose()
         .map_err(|_| RelationshipStoreError::Corrupt("relationship staging is invalid"))?;
@@ -2485,21 +2387,12 @@ pub(super) fn audit_publications(
     account_usage: &mut BTreeMap<AccountId, crate::repository_usage::RelationshipUsage>,
     directory_usage: &mut crate::repository_usage::RelationshipDirectoryUsage,
 ) -> Result<BTreeSet<(AccountId, DocumentId)>, RelationshipStoreError> {
-    let marker_table = read
-        .open_table(schema::RELATIONSHIP_PUBLICATION)
-        .map_err(StoreError::from)?;
-    let staging_table = read
-        .open_table(schema::RELATIONSHIP_STAGING)
-        .map_err(StoreError::from)?;
-    let event_table = read
-        .open_table(schema::RELATIONSHIP_EVENT_PUBLICATION)
-        .map_err(StoreError::from)?;
-    if marker_table.len().map_err(StoreError::from)?
-        > u64::from(MAX_ACTIVE_PUBLICATIONS_PER_DIRECTORY)
-        || staging_table.len().map_err(StoreError::from)?
-            > u64::from(MAX_STAGING_ROWS_PER_DIRECTORY)
-        || event_table.len().map_err(StoreError::from)?
-            > super::repository::MAX_RELATIONSHIP_EVENTS_PER_DIRECTORY
+    let marker_table = read.open_table(schema::RELATIONSHIP_PUBLICATION)?;
+    let staging_table = read.open_table(schema::RELATIONSHIP_STAGING)?;
+    let event_table = read.open_table(schema::RELATIONSHIP_EVENT_PUBLICATION)?;
+    if marker_table.len()? > u64::from(MAX_ACTIVE_PUBLICATIONS_PER_DIRECTORY)
+        || staging_table.len()? > u64::from(MAX_STAGING_ROWS_PER_DIRECTORY)
+        || event_table.len()? > super::repository::MAX_RELATIONSHIP_EVENTS_PER_DIRECTORY
     {
         return Err(RelationshipStoreError::Corrupt(
             "relationship publication directory row quota exceeded",
@@ -2507,8 +2400,8 @@ pub(super) fn audit_publications(
     }
 
     let mut stages = BTreeMap::new();
-    for entry in staging_table.iter().map_err(StoreError::from)? {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in staging_table.iter()? {
+        let (key, value) = entry?;
         let decoded_key = keys::decode_publication_key(key.value())?;
         let stage = decode_canonical_body::<RelationshipStaging>(value.value())
             .map_err(|_| RelationshipStoreError::Corrupt("relationship staging is invalid"))?;
@@ -2524,8 +2417,8 @@ pub(super) fn audit_publications(
     }
 
     let mut event_publications = BTreeSet::new();
-    for entry in event_table.iter().map_err(StoreError::from)? {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in event_table.iter()? {
+        let (key, value) = entry?;
         let (local_account, event_id) = keys::decode_event_key(key.value())?;
         let publication =
             decode_event_publication(key.value(), value.value(), local_account, event_id)?;
@@ -2543,8 +2436,8 @@ pub(super) fn audit_publications(
 
     let mut documents = BTreeSet::new();
     let mut gate_counts = BTreeMap::<(AccountId, DocumentId), u32>::new();
-    for entry in marker_table.iter().map_err(StoreError::from)? {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in marker_table.iter()? {
+        let (key, value) = entry?;
         let (local_account, packet_id) = keys::decode_publication_key(key.value())?;
         let marker =
             decode_canonical_body::<RelationshipPublication>(value.value()).map_err(|_| {

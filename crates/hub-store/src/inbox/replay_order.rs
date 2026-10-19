@@ -74,38 +74,27 @@ pub(super) fn append(
     write: &redb::WriteTransaction,
     binding: &[u8],
 ) -> Result<(), InboxStoreError> {
-    let mut table = write
-        .open_table(schema::REPLAY_ORDER)
-        .map_err(StoreError::from)?;
+    let mut table = write.open_table(schema::REPLAY_ORDER)?;
     let previous = table
-        .remove(binding_row_key(binding).as_slice())
-        .map_err(StoreError::from)?
+        .remove(binding_row_key(binding).as_slice())?
         .and_then(|value| decode_order(value.value()));
     if let Some(previous) = previous {
-        table
-            .remove(order_key(previous).as_slice())
-            .map_err(StoreError::from)?;
+        table.remove(order_key(previous).as_slice())?;
     }
     let newest = table
-        .range::<&[u8]>(order_key(0).as_slice()..=order_key(u64::MAX).as_slice())
-        .map_err(StoreError::from)?
+        .range::<&[u8]>(order_key(0).as_slice()..=order_key(u64::MAX).as_slice())?
         .next_back()
-        .transpose()
-        .map_err(StoreError::from)?
+        .transpose()?
         .map(|(key, _)| u64::from_be_bytes(key.value()[1..].try_into().expect("order key")))
         .unwrap_or(0);
     let order = newest
         .checked_add(1)
         .ok_or(InboxStoreError::Corrupt("replay order overflow"))?;
-    table
-        .insert(order_key(order).as_slice(), binding)
-        .map_err(StoreError::from)?;
-    table
-        .insert(
-            binding_row_key(binding).as_slice(),
-            order.to_be_bytes().as_slice(),
-        )
-        .map_err(StoreError::from)?;
+    table.insert(order_key(order).as_slice(), binding)?;
+    table.insert(
+        binding_row_key(binding).as_slice(),
+        order.to_be_bytes().as_slice(),
+    )?;
     Ok(())
 }
 
@@ -114,32 +103,23 @@ pub(super) fn remove(
     write: &redb::WriteTransaction,
     binding: &[u8],
 ) -> Result<(), InboxStoreError> {
-    let mut table = write
-        .open_table(schema::REPLAY_ORDER)
-        .map_err(StoreError::from)?;
+    let mut table = write.open_table(schema::REPLAY_ORDER)?;
     let order = table
-        .remove(binding_row_key(binding).as_slice())
-        .map_err(StoreError::from)?
+        .remove(binding_row_key(binding).as_slice())?
         .and_then(|value| decode_order(value.value()));
     if let Some(order) = order {
-        table
-            .remove(order_key(order).as_slice())
-            .map_err(StoreError::from)?;
+        table.remove(order_key(order).as_slice())?;
     }
     Ok(())
 }
 
 /// The binding key with the oldest order, if any binding has one.
 pub(super) fn oldest(write: &redb::WriteTransaction) -> Result<Option<Vec<u8>>, InboxStoreError> {
-    let table = write
-        .open_table(schema::REPLAY_ORDER)
-        .map_err(StoreError::from)?;
+    let table = write.open_table(schema::REPLAY_ORDER)?;
     let oldest = table
-        .range::<&[u8]>(order_key(0).as_slice()..=order_key(u64::MAX).as_slice())
-        .map_err(StoreError::from)?
+        .range::<&[u8]>(order_key(0).as_slice()..=order_key(u64::MAX).as_slice())?
         .next()
-        .transpose()
-        .map_err(StoreError::from)?
+        .transpose()?
         .map(|(_, value)| value.value().to_vec());
     if oldest
         .as_ref()

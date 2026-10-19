@@ -73,13 +73,10 @@ impl Store {
         &self,
         room_id: RoomId,
     ) -> Result<Option<RoomScopedRoomOriginRecord>, RoomScopedRoomOriginError> {
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::ROOM_SCOPED_ROOM_ORIGIN)
-            .map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::ROOM_SCOPED_ROOM_ORIGIN)?;
         table
-            .get(room_id.as_bytes().as_slice())
-            .map_err(StoreError::from)?
+            .get(room_id.as_bytes().as_slice())?
             .map(|value| decode_value(value.value()))
             .transpose()
     }
@@ -95,32 +92,25 @@ impl Store {
         if record.first_admitted_ms == 0 {
             return Err(RoomScopedRoomOriginError::InvalidRecord);
         }
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
+        let mut write = self.database().begin_write()?;
+        write.set_durability(redb::Durability::Immediate)?;
         let current = {
-            let mut table = write
-                .open_table(schema::ROOM_SCOPED_ROOM_ORIGIN)
-                .map_err(StoreError::from)?;
+            let mut table = write.open_table(schema::ROOM_SCOPED_ROOM_ORIGIN)?;
             let existing = table
-                .get(room_id.as_bytes().as_slice())
-                .map_err(StoreError::from)?
+                .get(room_id.as_bytes().as_slice())?
                 .map(|value| decode_value(value.value()))
                 .transpose()?;
             match existing {
                 Some(existing) => existing,
                 None => {
-                    ensure_capacity(table.len().map_err(StoreError::from)?)?;
+                    ensure_capacity(table.len()?)?;
                     let value = encode_value(record);
-                    table
-                        .insert(room_id.as_bytes().as_slice(), value.as_slice())
-                        .map_err(StoreError::from)?;
+                    table.insert(room_id.as_bytes().as_slice(), value.as_slice())?;
                     record
                 }
             }
         };
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(current)
     }
 }
@@ -199,6 +189,8 @@ pub enum RoomScopedRoomOriginError {
     #[error(transparent)]
     Store(#[from] StoreError),
 }
+
+store_error_from_redb!(RoomScopedRoomOriginError);
 
 #[cfg(test)]
 mod tests {

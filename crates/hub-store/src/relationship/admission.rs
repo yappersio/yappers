@@ -1,7 +1,6 @@
 //! Local growth admission is checked against a trusted current projection,
 //! then consumed under that same evidence revision in the publication write.
 use super::{RelationshipRepository, RelationshipStoreError};
-use crate::StoreError;
 use crate::{UntrustedAccountViewEvidence, account_view::PreparedAccountEvidenceCas};
 use hub_core::{codec::encode_canonical_body, ids::AccountId, limits};
 use hub_viewbase::ValidatedAccountViewCheckpoint;
@@ -281,20 +280,16 @@ pub(super) fn require_growth_in_write(
     )
     .map_err(|_| RelationshipStoreError::InvalidVerifiedEvent)?;
     let pair = write
-        .open_table(crate::schema::RELATIONSHIP_PEER_RESERVATIONS)
-        .map_err(StoreError::from)?
-        .get(super::keys::reservation_key(local, document).as_slice())
-        .map_err(StoreError::from)?
+        .open_table(crate::schema::RELATIONSHIP_PEER_RESERVATIONS)?
+        .get(super::keys::reservation_key(local, document).as_slice())?
         .map(|row| super::reservation::decode(row.value()))
         .transpose()?;
     let pair_exists = pair.is_some();
     let retired = pair.as_ref().is_some_and(|row| row.is_retired());
     let selector_exists = if let Some(selector) = selector {
         write
-            .open_table(crate::schema::RELATIONSHIP_LANE_REDUCTION)
-            .map_err(StoreError::from)?
-            .get(super::keys::lane_selector_key(local, selector).as_slice())
-            .map_err(StoreError::from)?
+            .open_table(crate::schema::RELATIONSHIP_LANE_REDUCTION)?
+            .get(super::keys::lane_selector_key(local, selector).as_slice())?
             .is_some()
     } else {
         true

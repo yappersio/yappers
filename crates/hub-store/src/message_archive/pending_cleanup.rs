@@ -7,7 +7,7 @@ use super::{
     keys::{conversation_key, delivery_index_key},
     model::{MessageArchiveRepository, MessageArchiveStoreError},
 };
-use crate::{StoreError, schema};
+use crate::schema;
 use hub_core::ids::{AccountId, DeliveryId};
 use redb::{ReadableDatabase, ReadableTable};
 use std::ops::Bound;
@@ -154,10 +154,8 @@ fn authority(
     target: DeliveryId,
 ) -> Result<Option<Authority>, MessageArchiveStoreError> {
     let key = delivery_index_key(account, target);
-    let native = write
-        .open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)
-        .map_err(StoreError::from)?;
-    if let Some(value) = native.get(key.as_slice()).map_err(StoreError::from)? {
+    let native = write.open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)?;
+    if let Some(value) = native.get(key.as_slice())? {
         let proof = changes::decode_tombstone(value.value())?;
         if proof.peer_account_id == account
             || proof.peer_account_id.as_bytes() == &[0; 32]
@@ -174,10 +172,8 @@ fn authority(
             fingerprint: *hash.finalize().as_bytes(),
         }));
     }
-    let copied = write
-        .open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)
-        .map_err(StoreError::from)?;
-    if let Some(value) = copied.get(key.as_slice()).map_err(StoreError::from)? {
+    let copied = write.open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)?;
+    if let Some(value) = copied.get(key.as_slice())? {
         let proof = super::sibling_changes::decode_copied_tombstone(value.value())?;
         if proof.peer_account_id == account || proof.peer_account_id.as_bytes() == &[0; 32] {
             return Err(MessageArchiveStoreError::InvalidRecord);
@@ -213,30 +209,22 @@ pub(super) fn enqueue_in_write(
         return Ok(());
     };
     let prefix = changes::pending_target_prefix(account, target);
-    let pending = write
-        .open_table(schema::MESSAGE_ARCHIVE_PENDING)
-        .map_err(StoreError::from)?;
+    let pending = write.open_table(schema::MESSAGE_ARCHIVE_PENDING)?;
     let present = pending
-        .range(prefix.as_slice()..)
-        .map_err(StoreError::from)?
+        .range(prefix.as_slice()..)?
         .next()
-        .transpose()
-        .map_err(StoreError::from)?
+        .transpose()?
         .is_some_and(|(key, _)| key.value().starts_with(&prefix));
     drop(pending);
     let key = job_key(READY, account, target);
-    let mut jobs = write
-        .open_table(schema::MESSAGE_ARCHIVE_PENDING_CLEANUP)
-        .map_err(StoreError::from)?;
+    let mut jobs = write.open_table(schema::MESSAGE_ARCHIVE_PENDING_CLEANUP)?;
     if !present {
-        jobs.remove(key.as_slice()).map_err(StoreError::from)?;
-        jobs.remove(job_key(DEGRADED, account, target).as_slice())
-            .map_err(StoreError::from)?;
+        jobs.remove(key.as_slice())?;
+        jobs.remove(job_key(DEGRADED, account, target).as_slice())?;
         return Ok(());
     }
     let keep = jobs
-        .get(key.as_slice())
-        .map_err(StoreError::from)?
+        .get(key.as_slice())?
         .and_then(|value| Job::decode(value.value(), &prefix).ok())
         .is_some_and(|job| job.authority == current.fingerprint);
     if !keep {
@@ -248,10 +236,8 @@ pub(super) fn enqueue_in_write(
             }
             .encode()
             .as_slice(),
-        )
-        .map_err(StoreError::from)?;
-        jobs.remove(job_key(DEGRADED, account, target).as_slice())
-            .map_err(StoreError::from)?;
+        )?;
+        jobs.remove(job_key(DEGRADED, account, target).as_slice())?;
     }
     Ok(())
 }
@@ -261,9 +247,7 @@ fn next_job(
     after: Option<DeliveryId>,
 ) -> Result<Option<DeliveryId>, MessageArchiveStoreError> {
     let prefix = [vec![READY], account.as_bytes().to_vec()].concat();
-    let table = write
-        .open_table(schema::MESSAGE_ARCHIVE_PENDING_CLEANUP)
-        .map_err(StoreError::from)?;
+    let table = write.open_table(schema::MESSAGE_ARCHIVE_PENDING_CLEANUP)?;
     for round in 0..2 {
         let cursor = after.map(|target| job_key(READY, account, target));
         let lower = if round == 0 {
@@ -273,12 +257,8 @@ fn next_job(
         } else {
             Bound::Included(prefix.as_slice())
         };
-        if let Some(item) = table
-            .range::<&[u8]>((lower, Bound::Unbounded))
-            .map_err(StoreError::from)?
-            .next()
-        {
-            let (key, _) = item.map_err(StoreError::from)?;
+        if let Some(item) = table.range::<&[u8]>((lower, Bound::Unbounded))?.next() {
+            let (key, _) = item?;
             if key.value().starts_with(&prefix) {
                 if key.value().len() != 49 {
                     return Err(MessageArchiveStoreError::InvalidRecord);
@@ -299,9 +279,7 @@ fn discover(
     manager: &mut Manager,
 ) -> Result<usize, MessageArchiveStoreError> {
     let prefix = [vec![1], account.as_bytes().to_vec()].concat();
-    let table = write
-        .open_table(schema::MESSAGE_ARCHIVE_PENDING)
-        .map_err(StoreError::from)?;
+    let table = write.open_table(schema::MESSAGE_ARCHIVE_PENDING)?;
     let lower = if manager.scan.is_empty() {
         Bound::Included(prefix.as_slice())
     } else {
@@ -309,11 +287,8 @@ fn discover(
     };
     let mut keys = Vec::new();
     let mut more = false;
-    for item in table
-        .range::<&[u8]>((lower, Bound::Unbounded))
-        .map_err(StoreError::from)?
-    {
-        let (key, _) = item.map_err(StoreError::from)?;
+    for item in table.range::<&[u8]>((lower, Bound::Unbounded))? {
+        let (key, _) = item?;
         if !key.value().starts_with(&prefix) {
             break;
         }
@@ -335,16 +310,12 @@ fn discover(
                     .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
             );
             let exists = write
-                .open_table(schema::MESSAGE_ARCHIVE_PENDING_CLEANUP)
-                .map_err(StoreError::from)?
-                .get(job_key(READY, account, target).as_slice())
-                .map_err(StoreError::from)?
+                .open_table(schema::MESSAGE_ARCHIVE_PENDING_CLEANUP)?
+                .get(job_key(READY, account, target).as_slice())?
                 .is_some();
             let degraded = write
-                .open_table(schema::MESSAGE_ARCHIVE_PENDING_CLEANUP)
-                .map_err(StoreError::from)?
-                .get(job_key(DEGRADED, account, target).as_slice())
-                .map_err(StoreError::from)?
+                .open_table(schema::MESSAGE_ARCHIVE_PENDING_CLEANUP)?
+                .get(job_key(DEGRADED, account, target).as_slice())?
                 .is_some();
             if !exists && !degraded {
                 enqueue_in_write(write, account, target)?;
@@ -365,20 +336,16 @@ fn sweep(
     let key = job_key(READY, account, target);
     let prefix = changes::pending_target_prefix(account, target);
     let stored = write
-        .open_table(schema::MESSAGE_ARCHIVE_PENDING_CLEANUP)
-        .map_err(StoreError::from)?
-        .get(key.as_slice())
-        .map_err(StoreError::from)?
+        .open_table(schema::MESSAGE_ARCHIVE_PENDING_CLEANUP)?
+        .get(key.as_slice())?
         .map(|value| Job::decode(value.value(), &prefix))
         .ok_or(MessageArchiveStoreError::PreparedStateChanged)?;
     let current = match authority(write, account, target) {
         Ok(Some(current)) => current,
         Ok(None) => {
             write
-                .open_table(schema::MESSAGE_ARCHIVE_PENDING_CLEANUP)
-                .map_err(StoreError::from)?
-                .remove(key.as_slice())
-                .map_err(StoreError::from)?;
+                .open_table(schema::MESSAGE_ARCHIVE_PENDING_CLEANUP)?
+                .remove(key.as_slice())?;
             return Ok((0, false));
         }
         Err(MessageArchiveStoreError::InvalidRecord | MessageArchiveStoreError::Corrupt(_)) => {
@@ -386,15 +353,12 @@ fn sweep(
                 authority: [0; 32],
                 cursor: Vec::new(),
             });
-            let mut jobs = write
-                .open_table(schema::MESSAGE_ARCHIVE_PENDING_CLEANUP)
-                .map_err(StoreError::from)?;
+            let mut jobs = write.open_table(schema::MESSAGE_ARCHIVE_PENDING_CLEANUP)?;
             jobs.insert(
                 job_key(DEGRADED, account, target).as_slice(),
                 diagnostic.encode().as_slice(),
-            )
-            .map_err(StoreError::from)?;
-            jobs.remove(key.as_slice()).map_err(StoreError::from)?;
+            )?;
+            jobs.remove(key.as_slice())?;
             return Ok((0, true));
         }
         Err(error) => return Err(error),
@@ -409,9 +373,7 @@ fn sweep(
         job.authority = current.fingerprint;
         job.cursor.clear();
     }
-    let table = write
-        .open_table(schema::MESSAGE_ARCHIVE_PENDING)
-        .map_err(StoreError::from)?;
+    let table = write.open_table(schema::MESSAGE_ARCHIVE_PENDING)?;
     let lower = if job.cursor.is_empty() {
         Bound::Included(prefix.as_slice())
     } else {
@@ -420,11 +382,8 @@ fn sweep(
     let mut rows = Vec::new();
     let mut more = false;
     let mut degraded = false;
-    for item in table
-        .range::<&[u8]>((lower, Bound::Unbounded))
-        .map_err(StoreError::from)?
-    {
-        let (source, value) = item.map_err(StoreError::from)?;
+    for item in table.range::<&[u8]>((lower, Bound::Unbounded))? {
+        let (source, value) = item?;
         if !source.value().starts_with(&prefix) {
             break;
         }
@@ -462,21 +421,17 @@ fn sweep(
             Err(error) => return Err(error),
         }
     }
-    let mut jobs = write
-        .open_table(schema::MESSAGE_ARCHIVE_PENDING_CLEANUP)
-        .map_err(StoreError::from)?;
+    let mut jobs = write.open_table(schema::MESSAGE_ARCHIVE_PENDING_CLEANUP)?;
     if degraded {
         jobs.insert(
             job_key(DEGRADED, account, target).as_slice(),
             job.encode().as_slice(),
-        )
-        .map_err(StoreError::from)?;
-        jobs.remove(key.as_slice()).map_err(StoreError::from)?;
+        )?;
+        jobs.remove(key.as_slice())?;
     } else if more {
-        jobs.insert(key.as_slice(), job.encode().as_slice())
-            .map_err(StoreError::from)?;
+        jobs.insert(key.as_slice(), job.encode().as_slice())?;
     } else {
-        jobs.remove(key.as_slice()).map_err(StoreError::from)?;
+        jobs.remove(key.as_slice())?;
     }
     Ok((removed, degraded))
 }
@@ -488,12 +443,9 @@ fn idle(
     account: AccountId,
 ) -> Result<bool, MessageArchiveStoreError> {
     let prefix = [vec![1], account.as_bytes().to_vec()].concat();
-    let table = read
-        .open_table(schema::MESSAGE_ARCHIVE_PENDING_CLEANUP)
-        .map_err(StoreError::from)?;
+    let table = read.open_table(schema::MESSAGE_ARCHIVE_PENDING_CLEANUP)?;
     let done = table
-        .get(manager_key(account).as_slice())
-        .map_err(StoreError::from)?
+        .get(manager_key(account).as_slice())?
         .is_some_and(|value| {
             Manager::decode(value.value(), &prefix).is_ok_and(|manager| manager.done)
         });
@@ -502,11 +454,9 @@ fn idle(
     }
     let ready = [vec![READY], account.as_bytes().to_vec()].concat();
     let waiting = table
-        .range::<&[u8]>(ready.as_slice()..)
-        .map_err(StoreError::from)?
+        .range::<&[u8]>(ready.as_slice()..)?
         .next()
-        .transpose()
-        .map_err(StoreError::from)?
+        .transpose()?
         .is_some_and(|(key, _)| key.value().starts_with(&ready));
     Ok(!waiting)
 }
@@ -520,12 +470,9 @@ impl MessageArchiveRepository<'_> {
         let write = crate::durable_write(&self.store.database())?;
         let prefix = [vec![1], account.as_bytes().to_vec()].concat();
         let key = manager_key(account);
-        let mut table = write
-            .open_table(schema::MESSAGE_ARCHIVE_PENDING_CLEANUP)
-            .map_err(StoreError::from)?;
+        let mut table = write.open_table(schema::MESSAGE_ARCHIVE_PENDING_CLEANUP)?;
         let mut manager = table
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
+            .get(key.as_slice())?
             .map(|value| Manager::decode(value.value(), &prefix))
             .transpose()?
             .unwrap_or_default();
@@ -533,11 +480,9 @@ impl MessageArchiveRepository<'_> {
             manager.scan.clear();
             manager.done = false;
         }
-        table
-            .insert(key.as_slice(), manager.encode().as_slice())
-            .map_err(StoreError::from)?;
+        table.insert(key.as_slice(), manager.encode().as_slice())?;
         drop(table);
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(())
     }
     /// Exactly one discovery page or target page (<=64 sources), then releases
@@ -548,11 +493,7 @@ impl MessageArchiveRepository<'_> {
         &self,
         account: AccountId,
     ) -> Result<PendingArchiveCleanupProgress, MessageArchiveStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         if idle(&read, account)? {
             return Ok(PendingArchiveCleanupProgress {
                 removed_sources: 0,
@@ -566,10 +507,8 @@ impl MessageArchiveRepository<'_> {
         let prefix = [vec![1], account.as_bytes().to_vec()].concat();
         let key = manager_key(account);
         let mut manager = write
-            .open_table(schema::MESSAGE_ARCHIVE_PENDING_CLEANUP)
-            .map_err(StoreError::from)?
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::MESSAGE_ARCHIVE_PENDING_CLEANUP)?
+            .get(key.as_slice())?
             .map(|value| Manager::decode(value.value(), &prefix))
             .transpose()?
             .unwrap_or_default();
@@ -588,11 +527,9 @@ impl MessageArchiveRepository<'_> {
         };
         let more = !manager.done || next_job(&write, account, manager.last_target)?.is_some();
         write
-            .open_table(schema::MESSAGE_ARCHIVE_PENDING_CLEANUP)
-            .map_err(StoreError::from)?
-            .insert(key.as_slice(), manager.encode().as_slice())
-            .map_err(StoreError::from)?;
-        write.commit().map_err(StoreError::from)?;
+            .open_table(schema::MESSAGE_ARCHIVE_PENDING_CLEANUP)?
+            .insert(key.as_slice(), manager.encode().as_slice())?;
+        write.commit()?;
         Ok(PendingArchiveCleanupProgress {
             removed_sources,
             scanned_sources,

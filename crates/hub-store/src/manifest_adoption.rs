@@ -141,7 +141,7 @@ fn prepare_same_account_manifest_adoption(
     refresh: &AssembledManifestRefreshClosure,
     now_ms: u64,
 ) -> Result<PreparedSameAccountManifestAdoption, SameAccountManifestAdoptionError> {
-    let read = store.database().begin_read().map_err(StoreError::from)?;
+    let read = store.database().begin_read()?;
     let requester_authority = validate_requester_authority_in_read(&read, request)?;
     let governance = prepare_full_closure_in_read(
         &read,
@@ -313,7 +313,7 @@ fn apply_prepared_same_account_manifest_adoption(
     if inject_fault {
         return Err(SameAccountManifestAdoptionError::InjectedWriteFault);
     }
-    write.commit().map_err(StoreError::from)?;
+    write.commit()?;
 
     Ok(SameAccountManifestAdoption {
         account_id: prepared.account_id,
@@ -496,6 +496,8 @@ pub enum SameAccountManifestAdoptionError {
     #[error(transparent)]
     Store(#[from] StoreError),
 }
+
+store_error_from_redb!(SameAccountManifestAdoptionError);
 
 #[cfg(test)]
 #[path = "manifest_adoption/tests.rs"]

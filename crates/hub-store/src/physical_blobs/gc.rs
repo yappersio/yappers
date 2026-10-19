@@ -32,10 +32,10 @@ pub(crate) fn claims_in_read(
     if limit == 0 || limit > MAX_PHYSICAL_BLOB_CLAIMS_PAGE {
         return Err(PhysicalBlobStoreError::InvalidLimit);
     };
-    let table = read.open_table(GC_CLAIMS).map_err(StoreError::from)?;
+    let table = read.open_table(GC_CLAIMS)?;
     let mut rows = Vec::new();
-    for row in table.iter().map_err(StoreError::from)? {
-        let (k, v) = row.map_err(StoreError::from)?;
+    for row in table.iter()? {
+        let (k, v) = row?;
         rows.push(decode_claim(decode_record_key(k.value())?, v.value())?);
         if rows.len() == limit {
             break;
@@ -49,10 +49,8 @@ pub(crate) fn read_claim_in_write(
     key: PhysicalBlobKey,
 ) -> Result<Option<PhysicalBlobGcClaim>, PhysicalBlobStoreError> {
     write
-        .open_table(GC_CLAIMS)
-        .map_err(StoreError::from)?
-        .get(claim_key(key).as_slice())
-        .map_err(StoreError::from)?
+        .open_table(GC_CLAIMS)?
+        .get(claim_key(key).as_slice())?
         .map(|value| decode_claim(key, value.value()))
         .transpose()
 }
@@ -74,14 +72,14 @@ pub(crate) fn candidates_in_read(
     if limit == 0 || limit > MAX_PHYSICAL_BLOB_GC_CANDIDATES {
         return Err(PhysicalBlobStoreError::InvalidLimit);
     };
-    let records = read.open_table(RECORDS).map_err(StoreError::from)?;
-    let owners = read.open_table(OWNERS).map_err(StoreError::from)?;
-    let leases = read.open_table(LEASES).map_err(StoreError::from)?;
-    let claims = read.open_table(GC_CLAIMS).map_err(StoreError::from)?;
-    let eligible = read.open_table(ELIGIBLE).map_err(StoreError::from)?;
+    let records = read.open_table(RECORDS)?;
+    let owners = read.open_table(OWNERS)?;
+    let leases = read.open_table(LEASES)?;
+    let claims = read.open_table(GC_CLAIMS)?;
+    let eligible = read.open_table(ELIGIBLE)?;
     let mut active = BTreeSet::new();
-    for row in leases.iter().map_err(StoreError::from)? {
-        let (key, value) = row.map_err(StoreError::from)?;
+    for row in leases.iter()? {
+        let (key, value) = row?;
         let lease = decode_lease(decode_lease_key(key.value())?, value.value())?;
         if lease.expires_at_ms > lease_now {
             active.insert(lease.key);
@@ -89,17 +87,11 @@ pub(crate) fn candidates_in_read(
     }
     let end = eligible_key(now, PhysicalBlobKey::from_bytes([0xff; 32]));
     let mut out = Vec::new();
-    for row in eligible
-        .range::<&[u8]>(..=end.as_slice())
-        .map_err(StoreError::from)?
-    {
-        let (index_key, _) = row.map_err(StoreError::from)?;
+    for row in eligible.range::<&[u8]>(..=end.as_slice())? {
+        let (index_key, _) = row?;
         let (eligible_after_ms, blob) = decode_eligible_key(index_key.value())?;
         if active.contains(&blob)
-            || claims
-                .get(claim_key(blob).as_slice())
-                .map_err(StoreError::from)?
-                .is_some()
+            || claims.get(claim_key(blob).as_slice())?.is_some()
             || owner_count(&owners, blob)? != 0
         {
             continue;
@@ -151,12 +143,12 @@ pub(crate) fn rebuild_eligible_rows(store: &crate::Store) -> Result<(), StoreErr
 /// Checks that the eligibility index holds exactly the row of every record
 /// with a collection time that decodes.
 pub(crate) fn audit_eligible_rows(database: &redb::Database) -> Result<(), PhysicalBlobStoreError> {
-    let read = database.begin_read().map_err(StoreError::from)?;
-    let records = read.open_table(RECORDS).map_err(StoreError::from)?;
-    let eligible = read.open_table(ELIGIBLE).map_err(StoreError::from)?;
+    let read = database.begin_read()?;
+    let records = read.open_table(RECORDS)?;
+    let eligible = read.open_table(ELIGIBLE)?;
     let mut indexed = 0_u64;
-    for row in records.iter().map_err(StoreError::from)? {
-        let (key, value) = row.map_err(StoreError::from)?;
+    for row in records.iter()? {
+        let (key, value) = row?;
         let Some(record) = decode_record_key(key.value())
             .and_then(|blob| decode_record(blob, value.value()))
             .ok()
@@ -166,15 +158,14 @@ pub(crate) fn audit_eligible_rows(database: &redb::Database) -> Result<(), Physi
         if let Some(at) = record.eligible_after_ms {
             indexed += 1;
             if eligible
-                .get(eligible_key(at, record.key).as_slice())
-                .map_err(StoreError::from)?
+                .get(eligible_key(at, record.key).as_slice())?
                 .is_none()
             {
                 return Err(PhysicalBlobStoreError::InvalidRecord);
             }
         }
     }
-    if eligible.len().map_err(StoreError::from)? != indexed {
+    if eligible.len()? != indexed {
         return Err(PhysicalBlobStoreError::InvalidRecord);
     }
     Ok(())
@@ -207,20 +198,19 @@ pub(crate) fn plan_expired_leases_in_write(
 ) -> Result<ExpiredLeasePrunePlan, PhysicalBlobStoreError> {
     validate_time(now)?;
     // BE-02: a lease's claim and owners are read per blob, never every claim or owner row.
-    let claims = write.open_table(GC_CLAIMS).map_err(StoreError::from)?;
-    let leases = write.open_table(LEASES).map_err(StoreError::from)?;
+    let claims = write.open_table(GC_CLAIMS)?;
+    let leases = write.open_table(LEASES)?;
     let mut expired_tokens = Vec::new();
     let mut expired_keys = BTreeSet::new();
     let mut active_keys = BTreeSet::new();
-    for row in leases.iter().map_err(StoreError::from)? {
-        let (key, value) = row.map_err(StoreError::from)?;
+    for row in leases.iter()? {
+        let (key, value) = row?;
         let token = decode_lease_key(key.value())?;
         let lease = decode_lease(token, value.value())?;
         if lease.expires_at_ms > lease_now {
             active_keys.insert(lease.key);
         } else if claims
-            .get(claim_key(lease.key).as_slice())
-            .map_err(StoreError::from)?
+            .get(claim_key(lease.key).as_slice())?
             .map(|claim| decode_claim(lease.key, claim.value()))
             .transpose()?
             .is_none()
@@ -238,8 +228,8 @@ pub(crate) fn plan_expired_leases_in_write(
         });
     }
 
-    let owners = write.open_table(OWNERS).map_err(StoreError::from)?;
-    let records = write.open_table(RECORDS).map_err(StoreError::from)?;
+    let owners = write.open_table(OWNERS)?;
+    let records = write.open_table(RECORDS)?;
     let mut updates = Vec::new();
     for key in expired_keys {
         if Some(key) == skip_settle || active_keys.contains(&key) || owner_count(&owners, key)? != 0
@@ -274,11 +264,9 @@ pub(crate) fn apply_expired_lease_prune_in_write(
     write: &redb::WriteTransaction,
     plan: ExpiredLeasePrunePlan,
 ) -> Result<(), PhysicalBlobStoreError> {
-    let mut leases = write.open_table(LEASES).map_err(StoreError::from)?;
+    let mut leases = write.open_table(LEASES)?;
     for token in plan.tokens {
-        leases
-            .remove(lease_key(token).as_slice())
-            .map_err(StoreError::from)?;
+        leases.remove(lease_key(token).as_slice())?;
     }
     drop(leases);
     for (key, eligible_after_ms, value) in plan.records {
@@ -305,7 +293,7 @@ pub(crate) fn claim_in_write(
         return Err(PhysicalBlobStoreError::InvalidToken);
     };
     let expected_tags = canonicalize_expected_tags(expected_tags)?;
-    let records = write.open_table(RECORDS).map_err(StoreError::from)?;
+    let records = write.open_table(RECORDS)?;
     let record = read_record(&records, key)?.ok_or(PhysicalBlobStoreError::RecordMissing)?;
     if record.exact_bytes != bytes
         || record.revision != revision
@@ -313,11 +301,8 @@ pub(crate) fn claim_in_write(
     {
         return Err(PhysicalBlobStoreError::GcNotEligible);
     };
-    let claims = write.open_table(GC_CLAIMS).map_err(StoreError::from)?;
-    if let Some(v) = claims
-        .get(claim_key(key).as_slice())
-        .map_err(StoreError::from)?
-    {
+    let claims = write.open_table(GC_CLAIMS)?;
+    if let Some(v) = claims.get(claim_key(key).as_slice())? {
         let old = decode_claim(key, v.value())?;
         if now < old.claimed_at_ms {
             return Err(PhysicalBlobStoreError::InvalidTime);
@@ -334,8 +319,8 @@ pub(crate) fn claim_in_write(
     }
     let mut claimed_tags = BTreeSet::new();
     let mut total_tags = expected_tags.len();
-    for row in claims.iter().map_err(StoreError::from)? {
-        let (claim_key_bytes, claim_value) = row.map_err(StoreError::from)?;
+    for row in claims.iter()? {
+        let (claim_key_bytes, claim_value) = row?;
         let claimed_key = decode_record_key(claim_key_bytes.value())?;
         let claim = decode_claim(claimed_key, claim_value.value())?;
         total_tags = total_tags
@@ -353,8 +338,8 @@ pub(crate) fn claim_in_write(
     if expected_tags.iter().any(|tag| claimed_tags.contains(tag)) {
         return Err(PhysicalBlobStoreError::TagConflict);
     }
-    let owners = write.open_table(OWNERS).map_err(StoreError::from)?;
-    let leases = write.open_table(LEASES).map_err(StoreError::from)?;
+    let owners = write.open_table(OWNERS)?;
+    let leases = write.open_table(LEASES)?;
     if owner_count(&owners, key)? != 0 || active_lease_count(&leases, key, lease_now)? != 0 {
         return Err(PhysicalBlobStoreError::GcNotEligible);
     };
@@ -371,10 +356,8 @@ pub(crate) fn claim_in_write(
     };
     let value = encode_claim(&claim)?;
     write
-        .open_table(GC_CLAIMS)
-        .map_err(StoreError::from)?
-        .insert(claim_key(key).as_slice(), value.as_slice())
-        .map_err(StoreError::from)?;
+        .open_table(GC_CLAIMS)?
+        .insert(claim_key(key).as_slice(), value.as_slice())?;
     Ok((claim, PhysicalBlobApply::Inserted))
 }
 
@@ -402,10 +385,9 @@ pub(crate) fn release_claim_in_write(
     key: PhysicalBlobKey,
     token: PhysicalBlobGcClaimToken,
 ) -> Result<PhysicalBlobApply, PhysicalBlobStoreError> {
-    let table = write.open_table(GC_CLAIMS).map_err(StoreError::from)?;
+    let table = write.open_table(GC_CLAIMS)?;
     let existing = table
-        .get(claim_key(key).as_slice())
-        .map_err(StoreError::from)?
+        .get(claim_key(key).as_slice())?
         .map(|value| decode_claim(key, value.value()))
         .transpose()?;
     let Some(existing) = existing else {
@@ -416,10 +398,8 @@ pub(crate) fn release_claim_in_write(
     };
     drop(table);
     write
-        .open_table(GC_CLAIMS)
-        .map_err(StoreError::from)?
-        .remove(claim_key(key).as_slice())
-        .map_err(StoreError::from)?;
+        .open_table(GC_CLAIMS)?
+        .remove(claim_key(key).as_slice())?;
     Ok(PhysicalBlobApply::Deleted)
 }
 pub(crate) fn complete_claim_in_write(
@@ -430,20 +410,18 @@ pub(crate) fn complete_claim_in_write(
     lease_now: u64,
 ) -> Result<PhysicalBlobGcClaim, PhysicalBlobStoreError> {
     let claim = write
-        .open_table(GC_CLAIMS)
-        .map_err(StoreError::from)?
-        .get(claim_key(key).as_slice())
-        .map_err(StoreError::from)?
+        .open_table(GC_CLAIMS)?
+        .get(claim_key(key).as_slice())?
         .map(|v| decode_claim(key, v.value()))
         .transpose()?
         .ok_or(PhysicalBlobStoreError::ClaimMismatch)?;
     if claim.token != token {
         return Err(PhysicalBlobStoreError::ClaimMismatch);
     };
-    let records = write.open_table(RECORDS).map_err(StoreError::from)?;
+    let records = write.open_table(RECORDS)?;
     let record = read_record(&records, key)?.ok_or(PhysicalBlobStoreError::ClaimMismatch)?;
-    let owners = write.open_table(OWNERS).map_err(StoreError::from)?;
-    let leases = write.open_table(LEASES).map_err(StoreError::from)?;
+    let owners = write.open_table(OWNERS)?;
+    let leases = write.open_table(LEASES)?;
     if record.revision != claim.record_revision
         || record.exact_bytes != claim.exact_bytes
         || record.eligible_after_ms.is_none_or(|at| at > now)
@@ -458,17 +436,13 @@ pub(crate) fn complete_claim_in_write(
     drop(records);
     for token in tokens {
         write
-            .open_table(LEASES)
-            .map_err(StoreError::from)?
-            .remove(lease_key(token).as_slice())
-            .map_err(StoreError::from)?;
+            .open_table(LEASES)?
+            .remove(lease_key(token).as_slice())?;
     }
     remove_record_row(write, key)?;
     write
-        .open_table(GC_CLAIMS)
-        .map_err(StoreError::from)?
-        .remove(claim_key(key).as_slice())
-        .map_err(StoreError::from)?;
+        .open_table(GC_CLAIMS)?
+        .remove(claim_key(key).as_slice())?;
     Ok(claim)
 }
 /// Drops every lease the previous process left and arms the records only
@@ -479,12 +453,12 @@ pub(crate) fn recover_process_leases_in_write(
     write: &redb::WriteTransaction,
     now: u64,
 ) -> Result<usize, PhysicalBlobStoreError> {
-    let table = write.open_table(LEASES).map_err(StoreError::from)?;
+    let table = write.open_table(LEASES)?;
     let mut keys = BTreeSet::new();
     let mut rows = Vec::new();
     let mut undecodable = 0_usize;
-    for row in table.iter().map_err(StoreError::from)? {
-        let (k, v) = row.map_err(StoreError::from)?;
+    for row in table.iter()? {
+        let (k, v) = row?;
         match decode_lease_key(k.value()).and_then(|token| decode_lease(token, v.value())) {
             Ok(lease) => {
                 keys.insert(lease.key);
@@ -495,34 +469,34 @@ pub(crate) fn recover_process_leases_in_write(
     }
     drop(table);
     if undecodable != 0 {
-        let records = write.open_table(RECORDS).map_err(StoreError::from)?;
-        for row in records.iter().map_err(StoreError::from)? {
-            let (k, v) = row.map_err(StoreError::from)?;
+        let records = write.open_table(RECORDS)?;
+        for row in records.iter()? {
+            let (k, v) = row?;
             let record = decode_record(decode_record_key(k.value())?, v.value())?;
             if record.eligible_after_ms.is_none() {
                 keys.insert(record.key);
             }
         }
     }
-    let owners = write.open_table(OWNERS).map_err(StoreError::from)?;
+    let owners = write.open_table(OWNERS)?;
     let mut owned = BTreeSet::new();
-    for row in owners.iter().map_err(StoreError::from)? {
-        let (key, value) = row.map_err(StoreError::from)?;
+    for row in owners.iter()? {
+        let (key, value) = row?;
         let (blob, _) = decode_owner_key(key.value())?;
         decode_owner(blob, value.value())?;
         owned.insert(blob);
     }
     drop(owners);
-    let claims = write.open_table(GC_CLAIMS).map_err(StoreError::from)?;
+    let claims = write.open_table(GC_CLAIMS)?;
     let mut claimed = BTreeSet::new();
-    for row in claims.iter().map_err(StoreError::from)? {
-        let (key, value) = row.map_err(StoreError::from)?;
+    for row in claims.iter()? {
+        let (key, value) = row?;
         let blob = decode_record_key(key.value())?;
         decode_claim(blob, value.value())?;
         claimed.insert(blob);
     }
     drop(claims);
-    let records = write.open_table(RECORDS).map_err(StoreError::from)?;
+    let records = write.open_table(RECORDS)?;
     let mut updates = Vec::new();
     for key in keys {
         if owned.contains(&key) || claimed.contains(&key) {
@@ -542,9 +516,9 @@ pub(crate) fn recover_process_leases_in_write(
         updates.push(record);
     }
     drop(records);
-    let mut leases = write.open_table(LEASES).map_err(StoreError::from)?;
+    let mut leases = write.open_table(LEASES)?;
     for row in rows {
-        leases.remove(row.as_slice()).map_err(StoreError::from)?;
+        leases.remove(row.as_slice())?;
     }
     drop(leases);
     for record in updates {
@@ -558,9 +532,9 @@ pub(crate) fn recover_process_leases(
     database: &redb::Database,
     now: u64,
 ) -> Result<usize, PhysicalBlobStoreError> {
-    let write = database.begin_write().map_err(StoreError::from)?;
+    let write = database.begin_write()?;
     let undecodable = recover_process_leases_in_write(&write, now)?;
-    write.commit().map_err(StoreError::from)?;
+    write.commit()?;
     Ok(undecodable)
 }
 
@@ -568,21 +542,21 @@ pub(crate) fn recover_process_leases(
 /// the bytes they hold are capped: the content storage budget bounds them
 /// without failing a check (R-STORE-2).
 pub(crate) fn audit(database: &redb::Database) -> Result<(), PhysicalBlobStoreError> {
-    let read = database.begin_read().map_err(StoreError::from)?;
-    let records = read.open_table(RECORDS).map_err(StoreError::from)?;
+    let read = database.begin_read()?;
+    let records = read.open_table(RECORDS)?;
     let mut known = BTreeMap::new();
-    for row in records.iter().map_err(StoreError::from)? {
-        let (k, v) = row.map_err(StoreError::from)?;
+    for row in records.iter()? {
+        let (k, v) = row?;
         let r = decode_record(decode_record_key(k.value())?, v.value())?;
         validate_record(&r)?;
         known.insert(r.key, r);
     }
-    let owners = read.open_table(OWNERS).map_err(StoreError::from)?;
+    let owners = read.open_table(OWNERS)?;
     let mut ids = BTreeSet::new();
     let mut owner_counts = BTreeMap::<PhysicalBlobKey, usize>::new();
     let mut serve_classes = BTreeMap::new();
-    for row in owners.iter().map_err(StoreError::from)? {
-        let (k, v) = row.map_err(StoreError::from)?;
+    for row in owners.iter()? {
+        let (k, v) = row?;
         let (blob, locator) = decode_owner_key(k.value())?;
         let owner = decode_owner(blob, v.value())?;
         validate_owner(&owner)?;
@@ -607,16 +581,14 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), PhysicalBlobStoreEr
     {
         return Err(PhysicalBlobStoreError::InvalidRecord);
     }
-    let leases = read.open_table(LEASES).map_err(StoreError::from)?;
-    if leases.len().map_err(StoreError::from)?
-        > u64::try_from(MAX_PHYSICAL_BLOB_LEASES).unwrap_or(u64::MAX)
-    {
+    let leases = read.open_table(LEASES)?;
+    if leases.len()? > u64::try_from(MAX_PHYSICAL_BLOB_LEASES).unwrap_or(u64::MAX) {
         return Err(PhysicalBlobStoreError::LeaseQuota);
     }
     let mut lease_counts = BTreeMap::<PhysicalBlobKey, usize>::new();
     let mut lease_sets = BTreeMap::<PhysicalBlobKey, Vec<PhysicalBlobLease>>::new();
-    for row in leases.iter().map_err(StoreError::from)? {
-        let (k, v) = row.map_err(StoreError::from)?;
+    for row in leases.iter()? {
+        let (k, v) = row?;
         let lease = decode_lease(decode_lease_key(k.value())?, v.value())?;
         validate_lease(&lease)?;
         let record = known
@@ -640,12 +612,12 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), PhysicalBlobStoreEr
     {
         return Err(PhysicalBlobStoreError::InvalidRecord);
     }
-    let claims = read.open_table(GC_CLAIMS).map_err(StoreError::from)?;
+    let claims = read.open_table(GC_CLAIMS)?;
     let mut claimed = BTreeSet::new();
     let mut claimed_tags = BTreeSet::new();
     let mut total_tags = 0_usize;
-    for row in claims.iter().map_err(StoreError::from)? {
-        let (k, v) = row.map_err(StoreError::from)?;
+    for row in claims.iter()? {
+        let (k, v) = row?;
         let key = decode_record_key(k.value())?;
         let claim = decode_claim(key, v.value())?;
         total_tags = total_tags

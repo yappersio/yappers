@@ -774,29 +774,7 @@ pub enum ContentPinStoreError {
     Store(#[from] StoreError),
 }
 
-impl From<redb::TransactionError> for ContentPinStoreError {
-    fn from(error: redb::TransactionError) -> Self {
-        Self::Store(StoreError::from(error))
-    }
-}
-
-impl From<redb::TableError> for ContentPinStoreError {
-    fn from(error: redb::TableError) -> Self {
-        Self::Store(StoreError::from(error))
-    }
-}
-
-impl From<redb::StorageError> for ContentPinStoreError {
-    fn from(error: redb::StorageError) -> Self {
-        Self::Store(StoreError::from(error))
-    }
-}
-
-impl From<redb::CommitError> for ContentPinStoreError {
-    fn from(error: redb::CommitError) -> Self {
-        Self::Store(StoreError::from(error))
-    }
-}
+store_error_from_redb!(ContentPinStoreError);
 
 #[cfg(test)]
 mod tests;

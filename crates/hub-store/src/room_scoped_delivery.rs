@@ -182,13 +182,11 @@ impl Store {
         if chains.len() > MAX_ROOM_SCOPED_DELIVERY_CHAINS_PER_CALL {
             return Err(RoomScopedDeliveryError::TooManyChains);
         }
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::ROOM_SCOPED_DELIVERY_WATERMARKS)
-            .map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::ROOM_SCOPED_DELIVERY_WATERMARKS)?;
         for chain in chains {
             let key = encode_key(chain);
-            if let Some(value) = table.get(key.as_slice()).map_err(StoreError::from)? {
+            if let Some(value) = table.get(key.as_slice())? {
                 watermarks.insert(*chain, decode_value(value.value())?);
             }
         }
@@ -218,21 +216,16 @@ impl Store {
         if highest.len() > MAX_ROOM_SCOPED_DELIVERY_CHAINS_PER_CALL {
             return Err(RoomScopedDeliveryError::TooManyChains);
         }
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::None)
-            .map_err(StoreError::from)?;
+        let mut write = self.database().begin_write()?;
+        write.set_durability(redb::Durability::None)?;
         let mut rose = Vec::new();
         {
-            let mut table = write
-                .open_table(schema::ROOM_SCOPED_DELIVERY_WATERMARKS)
-                .map_err(StoreError::from)?;
-            let mut count = table.len().map_err(StoreError::from)?;
+            let mut table = write.open_table(schema::ROOM_SCOPED_DELIVERY_WATERMARKS)?;
+            let mut count = table.len()?;
             for (chain, seq) in highest {
                 let key = encode_key(&chain);
                 let current = table
-                    .get(key.as_slice())
-                    .map_err(StoreError::from)?
+                    .get(key.as_slice())?
                     .map(|value| decode_value(value.value()))
                     .transpose()?;
                 if current.is_some_and(|current| current >= seq) {
@@ -242,14 +235,12 @@ impl Store {
                     ensure_capacity(count)?;
                     count += 1;
                 }
-                table
-                    .insert(key.as_slice(), encode_value(seq).as_slice())
-                    .map_err(StoreError::from)?;
+                table.insert(key.as_slice(), encode_value(seq).as_slice())?;
                 rose.push(chain);
             }
         }
         if !(rose.is_empty()) {
-            write.commit().map_err(StoreError::from)?;
+            write.commit()?;
         }
         Ok(rose)
     }
@@ -347,6 +338,8 @@ pub enum RoomScopedDeliveryError {
     #[error(transparent)]
     Store(#[from] StoreError),
 }
+
+store_error_from_redb!(RoomScopedDeliveryError);
 
 #[cfg(test)]
 mod tests {

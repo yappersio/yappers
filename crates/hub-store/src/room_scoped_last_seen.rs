@@ -124,21 +124,16 @@ impl Store {
                 encode_value(entry)?,
             ));
         }
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::None)
-            .map_err(StoreError::from)?;
+        let mut write = self.database().begin_write()?;
+        write.set_durability(redb::Durability::None)?;
         let mut changed = false;
         {
-            let mut table = write
-                .open_table(schema::ROOM_SCOPED_LAST_SEEN)
-                .map_err(StoreError::from)?;
-            let mut count = table.len().map_err(StoreError::from)?;
+            let mut table = write.open_table(schema::ROOM_SCOPED_LAST_SEEN)?;
+            let mut count = table.len()?;
             for (key, entry, value) in encoded {
                 // A row that does not decode is replaced like a missing one.
                 let held = table
-                    .get(key.as_slice())
-                    .map_err(StoreError::from)?
+                    .get(key.as_slice())?
                     .map(|row| decode_row(key.as_slice(), row.value()).ok());
                 match held {
                     Some(Some(held))
@@ -150,22 +145,20 @@ impl Store {
                     None => {
                         if count >= ROOM_SCOPED_LAST_SEEN_CACHE_ROWS as u64 {
                             evict_oldest(&mut table)?;
-                            count = table.len().map_err(StoreError::from)?;
+                            count = table.len()?;
                         }
                         count += 1;
                     }
                 }
-                table
-                    .insert(key.as_slice(), value.as_slice())
-                    .map_err(StoreError::from)?;
+                table.insert(key.as_slice(), value.as_slice())?;
                 changed = true;
                 self.note_last_seen_expiry(entry.last_seen_ms);
             }
         }
         if changed {
-            write.commit().map_err(StoreError::from)?;
+            write.commit()?;
         } else {
-            write.abort().map_err(StoreError::from)?;
+            write.abort()?;
         }
         Ok(())
     }
@@ -176,18 +169,13 @@ impl Store {
         &self,
         room_id: RoomId,
     ) -> Result<Vec<RoomScopedLastSeen>, RoomScopedLastSeenError> {
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::ROOM_SCOPED_LAST_SEEN)
-            .map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::ROOM_SCOPED_LAST_SEEN)?;
         let start = encode_key(room_id, AccountId::from_bytes([0; 32]));
         let end = encode_key(room_id, AccountId::from_bytes([u8::MAX; 32]));
         let mut rows = Vec::new();
-        for row in table
-            .range(start.as_slice()..=end.as_slice())
-            .map_err(StoreError::from)?
-        {
-            let (key, value) = row.map_err(StoreError::from)?;
+        for row in table.range(start.as_slice()..=end.as_slice())? {
+            let (key, value) = row?;
             rows.extend(decode_row(key.value(), value.value()).ok());
         }
         Ok(rows)
@@ -204,15 +192,13 @@ impl Store {
         let key = encode_key(room_id, account_id);
         let write = self.begin_durable_write()?;
         let existed = write
-            .open_table(schema::ROOM_SCOPED_LAST_SEEN)
-            .map_err(StoreError::from)?
-            .remove(key.as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::ROOM_SCOPED_LAST_SEEN)?
+            .remove(key.as_slice())?
             .is_some();
         if existed {
             self.commit_durable(write)?;
         } else {
-            write.abort().map_err(StoreError::from)?;
+            write.abort()?;
         }
         Ok(existed)
     }
@@ -228,24 +214,19 @@ impl Store {
         let end = encode_key(room_id, AccountId::from_bytes([u8::MAX; 32]));
         let write = self.begin_durable_write()?;
         let cleared = {
-            let mut table = write
-                .open_table(schema::ROOM_SCOPED_LAST_SEEN)
-                .map_err(StoreError::from)?;
+            let mut table = write.open_table(schema::ROOM_SCOPED_LAST_SEEN)?;
             let mut keys = Vec::new();
-            for row in table
-                .range(start.as_slice()..=end.as_slice())
-                .map_err(StoreError::from)?
-            {
-                let (key, _) = row.map_err(StoreError::from)?;
+            for row in table.range(start.as_slice()..=end.as_slice())? {
+                let (key, _) = row?;
                 keys.push(key.value().to_vec());
             }
             for key in &keys {
-                table.remove(key.as_slice()).map_err(StoreError::from)?;
+                table.remove(key.as_slice())?;
             }
             keys.len()
         };
         if cleared == 0 {
-            write.abort().map_err(StoreError::from)?;
+            write.abort()?;
         } else {
             self.commit_durable(write)?;
         }
@@ -256,9 +237,7 @@ impl Store {
     /// doc): one immediately durable commit, which carries the earlier ones.
     pub fn sync_room_scoped_last_seen(&self) -> Result<(), RoomScopedLastSeenError> {
         let write = self.begin_durable_write()?;
-        write
-            .open_table(schema::ROOM_SCOPED_LAST_SEEN)
-            .map_err(StoreError::from)?;
+        write.open_table(schema::ROOM_SCOPED_LAST_SEEN)?;
         self.commit_durable(write)?;
         Ok(())
     }
@@ -280,17 +259,13 @@ impl Store {
             return Ok(0);
         }
         let mut next_expiry = u64::MAX;
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::None)
-            .map_err(StoreError::from)?;
+        let mut write = self.database().begin_write()?;
+        write.set_durability(redb::Durability::None)?;
         let pruned = {
-            let mut table = write
-                .open_table(schema::ROOM_SCOPED_LAST_SEEN)
-                .map_err(StoreError::from)?;
+            let mut table = write.open_table(schema::ROOM_SCOPED_LAST_SEEN)?;
             let mut expired = Vec::new();
-            for row in table.iter().map_err(StoreError::from)? {
-                let (key, value) = row.map_err(StoreError::from)?;
+            for row in table.iter()? {
+                let (key, value) = row?;
                 // A row that does not decode goes too.
                 let kept = decode_row(key.value(), value.value()).ok().filter(|row| {
                     now_ms.saturating_sub(row.last_seen_ms) <= LAST_SEEN_RETENTION_MS
@@ -301,7 +276,7 @@ impl Store {
                 }
             }
             for key in &expired {
-                table.remove(key.as_slice()).map_err(StoreError::from)?;
+                table.remove(key.as_slice())?;
             }
             expired.len()
         };
@@ -310,7 +285,7 @@ impl Store {
         self.room_scoped_last_seen_expiry
             .store(next_expiry, std::sync::atomic::Ordering::Release);
         if pruned == 0 {
-            write.abort().map_err(StoreError::from)?;
+            write.abort()?;
         } else if let Err(error) = write.commit() {
             // Nothing was deleted: the next call scans again.
             self.room_scoped_last_seen_expiry
@@ -348,8 +323,8 @@ fn validate_entry(entry: &RoomScopedLastSeen) -> Result<(), RoomScopedLastSeenEr
 /// do not decode first, then evidence by last seen, then tombstones.
 fn evict_oldest(table: &mut redb::Table<&[u8], &[u8]>) -> Result<(), RoomScopedLastSeenError> {
     let mut ages: Vec<(bool, u64, Vec<u8>)> = Vec::new();
-    for row in table.iter().map_err(StoreError::from)? {
-        let (key, value) = row.map_err(StoreError::from)?;
+    for row in table.iter()? {
+        let (key, value) = row?;
         let (tombstone, last_seen_ms) =
             decode_row(key.value(), value.value()).map_or((false, 0), |row| {
                 let hidden = row.state.unsigned.flags.contains(PresenceFlags::HIDDEN);
@@ -359,7 +334,7 @@ fn evict_oldest(table: &mut redb::Table<&[u8], &[u8]>) -> Result<(), RoomScopedL
     }
     ages.sort_unstable();
     for (_, _, key) in ages.into_iter().take(EVICTION_BATCH) {
-        table.remove(key.as_slice()).map_err(StoreError::from)?;
+        table.remove(key.as_slice())?;
     }
     Ok(())
 }
@@ -430,6 +405,8 @@ pub enum RoomScopedLastSeenError {
     #[error(transparent)]
     Store(#[from] StoreError),
 }
+
+store_error_from_redb!(RoomScopedLastSeenError);
 
 #[cfg(test)]
 mod tests {

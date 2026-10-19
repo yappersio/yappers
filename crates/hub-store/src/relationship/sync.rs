@@ -11,7 +11,7 @@ use redb::{ReadableDatabase, ReadableTable};
 use crate::{
     AccountViewRelationshipReservation, DocumentStoreError, PeerCommitAuthority,
     PeerSyncStateSnapshot, PeerSyncStateUpdate, RelationshipDocumentDescriptor,
-    RelationshipDocumentSnapshot, StoreError,
+    RelationshipDocumentSnapshot,
     documents::{
         load_relationship_document_in_write, persist_prepared_peer_states_in_transaction,
         prepare_relationship_peer_merge_in_transaction,
@@ -46,7 +46,7 @@ impl RelationshipRepository<'_> {
     ) -> Result<(), RelationshipStoreError> {
         let write = crate::durable_write(&self.store.database())?;
         reservation::reserve_sibling_catalog_in_write(&write, account_id, entries, None)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(())
     }
 
@@ -54,26 +54,18 @@ impl RelationshipRepository<'_> {
         &self,
         account_id: hub_core::ids::AccountId,
     ) -> Result<(Vec<u8>, Vec<u8>), RelationshipStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         let account = read
-            .open_table(schema::RELATIONSHIP_USAGE)
-            .map_err(StoreError::from)?
-            .get(account_id.as_bytes().as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::RELATIONSHIP_USAGE)?
+            .get(account_id.as_bytes().as_slice())?
             .map(|value| value.value().to_vec())
             .unwrap_or(crate::repository_usage::encode_relationship_usage(
                 &crate::repository_usage::RelationshipUsage::zero(account_id),
             )?);
         crate::repository_usage::decode_relationship_usage(&account)?;
         let directory = read
-            .open_table(schema::RELATIONSHIP_DIRECTORY_USAGE)
-            .map_err(StoreError::from)?
-            .get(crate::repository_usage::DIRECTORY_USAGE_KEY.as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::RELATIONSHIP_DIRECTORY_USAGE)?
+            .get(crate::repository_usage::DIRECTORY_USAGE_KEY.as_slice())?
             .map(|value| value.value().to_vec())
             .ok_or(RelationshipStoreError::Corrupt(
                 "relationship directory usage is missing",
@@ -90,7 +82,7 @@ impl RelationshipRepository<'_> {
     ) -> Result<(), RelationshipStoreError> {
         let write = crate::durable_write(&self.store.database())?;
         reservation::reserve_sibling_catalog_in_write(&write, account, entries, Some(admission))?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(())
     }
 
@@ -288,10 +280,8 @@ impl RelationshipRepository<'_> {
             let reservation_key =
                 keys::reservation_key(descriptor.account_id(), descriptor.document_id);
             let reservation = write
-                .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
-                .map_err(StoreError::from)?
-                .get(reservation_key.as_slice())
-                .map_err(StoreError::from)?
+                .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
+                .get(reservation_key.as_slice())?
                 .map(|value| reservation::decode(value.value()))
                 .transpose()?
                 .ok_or(RelationshipStoreError::MissingPeerReservation)?;
@@ -346,7 +336,7 @@ impl RelationshipRepository<'_> {
                 descriptor.document_id,
                 &peer_states,
             )?;
-            write.commit().map_err(StoreError::from)?;
+            write.commit()?;
             let peer_state = peer_update
                 .map(|update| committed_peer_state(peer_states, update))
                 .transpose()?;
@@ -372,10 +362,8 @@ impl RelationshipRepository<'_> {
         let reservation_key =
             keys::reservation_key(descriptor.account_id(), descriptor.document_id);
         let mut reservation = write
-            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
-            .map_err(StoreError::from)?
-            .get(reservation_key.as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
+            .get(reservation_key.as_slice())?
             .map(|value| reservation::decode(value.value()))
             .transpose()?
             .ok_or(RelationshipStoreError::MissingPeerReservation)?;
@@ -395,13 +383,11 @@ impl RelationshipRepository<'_> {
             materialized,
         )?;
         write
-            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
-            .map_err(StoreError::from)?
+            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
             .insert(
                 reservation_key.as_slice(),
                 reservation::encode(&reservation)?.as_slice(),
-            )
-            .map_err(StoreError::from)?;
+            )?;
         quarantine::advance_frontier(&write, frontier)?;
         persist_usage(&write, &account_usage, &directory_usage)?;
         persist_prepared_peer_states_in_transaction(
@@ -410,7 +396,7 @@ impl RelationshipRepository<'_> {
             descriptor.document_id,
             &peer_states,
         )?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         let peer_state = peer_update
             .map(|update| committed_peer_state(peer_states, update))
             .transpose()?;

@@ -284,6 +284,8 @@ pub enum OutboxStoreError {
     Corrupt(&'static str),
 }
 
+store_error_from_redb!(OutboxStoreError);
+
 #[cfg(test)]
 mod tests {
     use super::*;
