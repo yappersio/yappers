@@ -166,6 +166,7 @@ pub use presence_settings::{
 };
 mod profile;
 pub use profile::{ProfileAvatarInput, ProfileBannerInput};
+mod last_resort_rebind;
 mod relay_settings;
 use relay_settings::DesktopRelaySettings;
 pub(crate) use relay_settings::RelayStatusDto;
@@ -2064,6 +2065,12 @@ impl DesktopState {
         &self,
     ) -> tokio::sync::broadcast::Receiver<StateInvalidation> {
         self.app.subscribe_state_invalidations()
+    }
+
+    /// What the account endpoint's relays do now.
+    #[must_use]
+    pub(crate) fn relay_status_now(&self) -> RelayStatusUpdate {
+        self.relay_status.current()
     }
 
     /// Every change of what the account endpoint's relays do (plan slice N1).

@@ -11,7 +11,9 @@
 //! what the account endpoint's relays do, fed by a subscription and never by
 //! polling. `notice` is `fell_back` when the custom relays stopped answering
 //! and Hub switched to the default ones, `recovered` when a custom relay is
-//! used again after that, and null otherwise (see `relay_notice`).
+//! used again after that, `last_resort` and `last_resort_ended` when public
+//! relays stand in for ours and leave again, `reconnected` when the account
+//! endpoint bound again on them, and null otherwise (see `relay_notice`).
 
 use hub_net::{RelayChoice, RelayRouteStatus};
 use serde::Serialize;
@@ -61,6 +63,9 @@ enum RelayNotice {
     LastResort,
     /// They left again: one of ours is back.
     LastResortEnded,
+    /// The account endpoint bound again to leave our dead relays behind
+    /// (`state/last_resort_rebind.rs`).
+    Reconnected,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -133,6 +138,27 @@ pub(crate) fn spawn_events(app: AppHandle) {
                 },
             );
         }
+    });
+}
+
+/// Starts the task that rebinds the account endpoint once the last resort
+/// comes in (`state/last_resort_rebind.rs`), with a `reconnected` notice and
+/// a revision after each rebind.
+pub(crate) fn spawn_last_resort_rebind(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<DesktopState>();
+        state
+            .run_last_resort_rebind(|revision| {
+                emit_revision(&app, revision);
+                let _ = app.emit(
+                    RELAY_STATUS_EVENT,
+                    RelayStatusEvent {
+                        status: RelayStatusDto::from(&state.relay_status_now()),
+                        notice: Some(RelayNotice::Reconnected),
+                    },
+                );
+            })
+            .await;
     });
 }
 

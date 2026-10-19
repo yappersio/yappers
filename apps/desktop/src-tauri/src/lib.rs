@@ -750,6 +750,7 @@ fn start_services(app: &AppHandle) {
     #[cfg(target_os = "android")]
     background_notify::spawn(app.clone());
     relay_commands::spawn_events(app.clone());
+    relay_commands::spawn_last_resort_rebind(app.clone());
     typing_events::spawn_events(app.clone());
     screen_share_commands::spawn_events(app.clone());
     #[cfg(not(any(target_os = "android", target_os = "ios")))]

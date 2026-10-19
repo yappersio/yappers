@@ -156,6 +156,9 @@ pub struct DesktopNetwork {
     lifecycle_generation: u64,
     full_owner_generation: u64,
     dm_history_lifecycle: tokio::sync::watch::Sender<()>,
+    /// Wave R3: the next full start begins with the relays of last resort in (the rebind
+    /// after they came in, `state::last_resort_rebind`); the next start attempt takes it.
+    start_on_last_resort: bool,
 }
 
 enum DesktopNetworkOwner {
@@ -431,6 +434,7 @@ impl DesktopNetwork {
             lifecycle_generation: 0,
             full_owner_generation: 0,
             dm_history_lifecycle: tokio::sync::watch::channel(()).0,
+            start_on_last_resort: false,
         }
     }
 
@@ -462,6 +466,12 @@ impl DesktopNetwork {
         if let Some(config) = self.config.as_mut() {
             config.relays = relays;
         }
+    }
+
+    /// Wave R3: the next full start begins with the relays of last resort in, and the
+    /// starts after it as usual. Nothing for an unconfigured network.
+    pub(crate) fn start_next_on_last_resort(&mut self) {
+        self.start_on_last_resort = true;
     }
 
     /// How the running network's latest start settled the account's HubCard
@@ -774,6 +784,9 @@ impl DesktopNetwork {
         if let Some(session) = session {
             self.lifecycle_generation = session;
         }
+        // Taken by this attempt: only the start right after the rebind begins on the last
+        // resort.
+        let start_on_last_resort = std::mem::take(&mut self.start_on_last_resort);
         let Some(config) = self.config.as_ref() else {
             return Ok(false);
         };
@@ -864,6 +877,7 @@ impl DesktopNetwork {
                                 mailbox_poll,
                                 relays: config.relays.clone(),
                                 relay_status: config.relay_status.clone(),
+                                start_on_last_resort,
                                 ..AccountNetworkRuntimeConfig::default()
                             },
                             content,
@@ -875,6 +889,7 @@ impl DesktopNetwork {
                             mailbox_poll,
                             relays: config.relays.clone(),
                             relay_status: config.relay_status.clone(),
+                            start_on_last_resort,
                             ..AccountNetworkRuntimeConfig::default()
                         };
                         match content {
