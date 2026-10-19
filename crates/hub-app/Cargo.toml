@@ -33,6 +33,7 @@ image.workspace = true
 iroh.workspace = true
 iroh-blobs.workspace = true
 postcard.workspace = true
+serde.workspace = true
 redb.workspace = true
 thiserror.workspace = true
 time.workspace = true

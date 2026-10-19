@@ -227,6 +227,7 @@ impl HubApp {
                 self.replace_app_password_open(Some(device));
                 self.replace_app_password_open_root(None);
                 self.record_deadhand_unlock(now_ms);
+                self.biometric_password_entered();
                 Ok(AppPasswordEntry::Unlocked)
             }
             PasswordCheck::Duress { .. } => Ok(AppPasswordEntry::Duress),
@@ -318,6 +319,8 @@ impl HubApp {
                 )
                 .await;
         }
+        // A new sealing: a biometric wrap of the old data key opens nothing any more.
+        self.disable_biometric_unlock();
         self.record_deadhand_unlock(now_ms);
         Ok(())
     }
@@ -376,6 +379,7 @@ impl HubApp {
             }
         }
         reseal_fault(account_id, ResealStage::Replaced)?;
+        self.disable_biometric_unlock();
         self.replace_app_password_open(None);
         unlocked.lock();
         Ok(())

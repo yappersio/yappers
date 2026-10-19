@@ -1156,3 +1156,64 @@ async fn a_record_no_keystore_protects_has_no_credential_to_discard() {
         .unwrap()
         .lock();
 }
+
+#[test]
+fn a_device_vault_opens_with_its_data_key_and_never_with_another() {
+    let mnemonic = AccountMnemonic::import(MNEMONIC).unwrap();
+    let account_id = mnemonic.derive_root_signing_key().unwrap().account_id();
+    let password = VaultPassword::new("biometric password");
+    let mut entropy = PatternEntropy(21);
+    let device = DeviceKeyBundle::generate(2, &mut entropy).unwrap();
+    let endpoint_secret = crate::IrohEndpointSecret::from_bytes([4; 32]);
+    let record = VaultRecord::seal_device_password(
+        account_id,
+        &device,
+        &endpoint_secret,
+        &password,
+        &mut entropy,
+    )
+    .unwrap();
+
+    // A wrong password records a failure and gives no key.
+    let mut throttle = UnlockThrottle::default();
+    assert_eq!(
+        record
+            .device_dek_with_password(&VaultPassword::new("wrong"), &mut throttle, 1_000)
+            .unwrap_err(),
+        VaultError::UnlockFailed
+    );
+    assert!(throttle.retry_not_before_ms() > 0);
+
+    let mut throttle = UnlockThrottle::default();
+    let dek = record
+        .device_dek_with_password(&password, &mut throttle, 2_000)
+        .unwrap();
+    let session = record.unlock_device_with_dek(&dek).unwrap();
+    assert_eq!(session.device().device_id(), device.device_id());
+    session.lock();
+
+    let mut other = *dek;
+    other[0] ^= 1;
+    assert_eq!(
+        record.unlock_device_with_dek(&other).unwrap_err(),
+        VaultError::UnlockFailed
+    );
+
+    // A re-seal (a new password) changes the binding a biometric wrap is tied to.
+    let resealed = VaultRecord::seal_device_password(
+        account_id,
+        &device,
+        &endpoint_secret,
+        &VaultPassword::new("new password"),
+        &mut entropy,
+    )
+    .unwrap();
+    assert_ne!(
+        record.biometric_binding().unwrap(),
+        resealed.biometric_binding().unwrap()
+    );
+    assert_eq!(
+        resealed.unlock_device_with_dek(&dek).unwrap_err(),
+        VaultError::UnlockFailed
+    );
+}

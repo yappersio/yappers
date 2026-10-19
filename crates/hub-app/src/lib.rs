@@ -47,6 +47,7 @@ mod attachment_thumbnail;
 mod audio_control_authoring;
 mod audio_runtime;
 mod backoff;
+mod biometric_unlock;
 mod content_blocking;
 mod content_contact;
 mod content_gc;
@@ -68,6 +69,7 @@ mod dm_attachments;
 mod dm_call;
 mod dm_history;
 mod dm_typing;
+mod lock_settings;
 mod own_devices;
 mod runtime_actor;
 pub use dm_typing::{DmTypingError, DmTypingEvent, DmTypingSendOutcome, DmTypingSender};
@@ -259,6 +261,9 @@ pub use audio_runtime::{
     VoiceLinkKind, VoiceMediaSettings, VoiceReceiveTotals, VoiceSession, VoiceSessionLinks,
     VoiceSessionReport, VoiceTuning, incoming_audio_responder, live_audio_media_channel,
     prepare_audio_session, run_live_audio_session, start_voice_session,
+};
+pub use biometric_unlock::{
+    BiometricMaterial, BiometricOffer, BiometricWrap, MAX_BIOMETRIC_FAILURES,
 };
 pub use content_contact::ContentContactError;
 pub use content_gc::{
