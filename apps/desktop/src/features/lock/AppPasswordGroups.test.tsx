@@ -39,17 +39,11 @@ const WITHOUT_PASSWORD = { ...WITH_PASSWORD, passwordSet: false };
 describe("Settings > Privacy > App password, without a password", () => {
   it("sets one, twice, with a strength hint and a plain warning that there is no reset", () => {
     const html = render({ status: WITHOUT_PASSWORD });
-    expect(html).toContain("App password");
-    expect(html).toContain("Ask for a password when Yappers starts");
-    expect(html).toContain("New password");
-    expect(html).toContain("Repeat the password");
-    expect(byRole(html, "meter", "Password strength")).not.toBeNull();
-    expect(byRole(html, "button", "Set password")).not.toBeNull();
+    // The Lock group's first switch opens the set form in a dialog.
+    expect(html).toContain("Ask for password when opening");
     // The warning: a forgotten password means restoring from the recovery words.
     expect(html).toContain("There is no reset");
     expect(html).toContain("restore your account from its recovery words");
-    // One device's password, never the account's.
-    expect(html).toContain("This password protects this device only. Your other devices keep their own.");
   });
 
   it("offers no lock button, change, remove or timeout until there is a password", () => {
@@ -95,10 +89,9 @@ describe("Settings > Privacy > App password, with a password", () => {
     expect(html).toContain("New password");
     expect(html).toContain("Repeat the password");
     expect(byRole(html, "button", "Change password")).not.toBeNull();
-    expect(html).toContain("Yappers stops asking for a password.");
-    expect(byRole(html, "button", "Remove password")?.attrs["data-variant"]).toBe("danger");
-    // The current password is asked for by both forms.
-    expect(html.match(/Current password/gu)).toHaveLength(2);
+    // Removing is the Lock group's first switch turned off (its form opens in a dialog).
+    expect(html).toContain("Ask for password when opening");
+    expect(html.match(/Current password/gu)).toHaveLength(1);
     // The set form is gone: there is a password.
     expect(byRole(html, "button", "Set password")).toBeNull();
     expect(html).not.toContain("There is no reset");
@@ -115,14 +108,12 @@ describe("Settings > Privacy > App password, with a password", () => {
 describe("in Turkish", () => {
   it("speaks Turkish, with none of the English left", () => {
     const off = render({ status: WITHOUT_PASSWORD }, "tr");
-    expect(off).toContain("Uygulama parolas\u0131");
-    expect(off).toContain("Parola belirle");
+    expect(off).toContain("A\u00e7\u0131l\u0131\u015fta \u015fifre sor");
     expect(off).toContain("S\u0131f\u0131rlama yok");
     expect(off).not.toContain("Set password");
     const on = render({}, "tr");
     expect(on).toContain("\u015eimdi kilitle");
     expect(on).toContain("15 dakika sonra");
-    expect(on).toContain("Parolay\u0131 kald\u0131r");
     expect(on).not.toContain("Lock now");
   });
 });
