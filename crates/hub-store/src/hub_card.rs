@@ -320,16 +320,7 @@ impl<'store> HubCardRepository<'store> {
             now_ms,
         )?;
         drop(read);
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
-        write.set_two_phase_commit(true);
-        write.set_quick_repair(true);
+        let write = crate::durable_write(&self.store.database())?;
         let checked = local_route::check_prepared_refresh_route_in_write(&write, &prepared_route)?;
         let outcome = local_route::apply_checked_refresh_route_in_write(checked)?;
         write.commit().map_err(StoreError::from)?;
@@ -440,16 +431,7 @@ impl<'store> HubCardRepository<'store> {
             inline_authority,
         )?;
         drop(read);
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
-        write.set_two_phase_commit(true);
-        write.set_quick_repair(true);
+        let write = crate::durable_write(&self.store.database())?;
         let checked_card = check_prepared_hub_card_in_write(&write, &prepared_card)?;
         crate::peer_governance_refresh::check_contact_refresh_cleanup_in_write(
             &write,
@@ -610,16 +592,7 @@ impl<'store> HubCardRepository<'store> {
         let prepared_card = prepare_hub_card_rows(&read, &audit, account_id, proposed, outcome)?;
         drop(read);
 
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
-        write.set_two_phase_commit(true);
-        write.set_quick_repair(true);
+        let write = crate::durable_write(&self.store.database())?;
         let checked_card = check_prepared_hub_card_in_write(&write, &prepared_card)?;
         crate::manifest::apply_prepared_trusted_in_write(&write, &prepared_manifest)?;
         let outcome = apply_checked_hub_card_in_write(checked_card)?;
@@ -812,16 +785,7 @@ impl<'store> HubCardRepository<'store> {
         )?;
         let prepared_route = local_route::prepare_removal_in_read(&read, account_id)?;
         drop(read);
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
-        write.set_two_phase_commit(true);
-        write.set_quick_repair(true);
+        let write = crate::durable_write(&self.store.database())?;
         let checked = check_prepared_hub_card_in_write(&write, &prepared)?;
         let checked_route = local_route::check_prepared_removal_in_write(&write, &prepared_route)?;
         apply_checked_hub_card_in_write(checked)?;
@@ -955,12 +919,7 @@ fn apply_local_transport_route_install(
             "prepared local transport-route digest is invalid",
         ));
     }
-    let mut write = store.database().begin_write().map_err(StoreError::from)?;
-    write
-        .set_durability(redb::Durability::Immediate)
-        .map_err(StoreError::from)?;
-    write.set_two_phase_commit(true);
-    write.set_quick_repair(true);
+    let write = crate::durable_write(&store.database())?;
     let checked_device_route = prepared
         .device_route
         .as_ref()
@@ -2899,9 +2858,7 @@ pub(crate) fn repair_hub_cards(store: &Store) -> Result<(), StoreError> {
         HubCardStoreError::Store(error) => error,
         _ => StoreError::Corrupt("HubCard repair failed"),
     };
-    let mut write = store.database().begin_write()?;
-    write.set_durability(redb::Durability::Immediate)?;
-    write.set_two_phase_commit(true);
+    let write = crate::durable_write(&store.database())?;
     {
         let mut cards = write.open_table(schema::HUB_CARDS)?;
         let audit = card_accounts(&cards)

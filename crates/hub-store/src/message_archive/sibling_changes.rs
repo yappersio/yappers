@@ -24,7 +24,7 @@ use super::{
     },
     model::{MessageArchiveRepository, MessageArchiveStoreError},
     usage::{
-        conversation_records_in_write, durable_write, load_conversation_usage_in_write,
+        conversation_records_in_write, load_conversation_usage_in_write,
         load_global_usage_in_write, metadata_from_record, persist_conversation_usage,
         persist_global_usage, remove_record_in_write,
     },
@@ -577,12 +577,7 @@ impl MessageArchiveRepository<'_> {
         body.validate_shape()
             .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?;
         validate_conversation(account, peer)?;
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         if let Some(tombstone) = copied_tombstone_in_write(&write, account, body.target)? {
             if tombstone.peer_account_id != peer {
                 return Err(MessageArchiveStoreError::DeliveryConflict);
@@ -674,12 +669,7 @@ impl MessageArchiveRepository<'_> {
         if admitted_at_ms == 0 {
             return Err(MessageArchiveStoreError::InvalidEnvelope);
         }
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         let changed = self.copied_delete_in_write(&write, account, peer, body)?;
         write.commit().map_err(StoreError::from)?;
         Ok(changed)
@@ -700,12 +690,7 @@ impl MessageArchiveRepository<'_> {
         if admitted_at_ms == 0 {
             return Err(MessageArchiveStoreError::InvalidEnvelope);
         }
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         let incoming = record_in_write(&write, account, body.target)?
             .is_some_and(|(message, _)| message.direction() == LocalMessageDirection::Incoming)
             || tombstone_in_write(&write, account, body.target)?
@@ -851,12 +836,7 @@ impl MessageArchiveRepository<'_> {
         through: u64,
         now_ms: u64,
     ) -> Result<bool, MessageArchiveStoreError> {
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         let max_allowed = now_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS);
         let changed =
             read_through_in_write(&write, account, peer, through.min(max_allowed), max_allowed)?;
@@ -880,12 +860,7 @@ impl MessageArchiveRepository<'_> {
         through: u64,
         now_ms: u64,
     ) -> Result<bool, MessageArchiveStoreError> {
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         let max_allowed = now_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS);
         let (_, changed) =
             clear_through_in_write(&write, account, peer, through.min(max_allowed), max_allowed)?;

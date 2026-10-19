@@ -371,8 +371,7 @@ impl Store {
             return Err(MirrorBookkeepingError::SourceChanged);
         }
         let binding = source.binding;
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        durable(&mut write)?;
+        let write = crate::durable_write(&self.database())?;
         source.check_in_write(&write)?;
         self.put_mirror_interest_with_provenance_in_write(
             &write,
@@ -452,8 +451,7 @@ impl Store {
         if room != source.target.room_id {
             return Err(MirrorBookkeepingError::SourceChanged);
         }
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        durable(&mut write)?;
+        let write = crate::durable_write(&self.database())?;
         source.check_in_write(&write)?;
         self.finish_mirror_reconcile_in_write(&write, room, epoch, expected)?;
         write.commit().map_err(StoreError::from)?;
@@ -474,8 +472,7 @@ impl Store {
             return Err(MirrorBookkeepingError::SourceChanged);
         }
         let binding = source.binding;
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        durable(&mut write)?;
+        let write = crate::durable_write(&self.database())?;
         source.check_in_write(&write)?;
         let states = write
             .open_table(schema::MIRROR_ROOM_PROGRESS)

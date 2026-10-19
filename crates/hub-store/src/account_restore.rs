@@ -588,9 +588,7 @@ impl Store {
                 "root reconciliation credential mismatch",
             ));
         }
-        let mut write = self.database().begin_write()?;
-        write.set_durability(redb::Durability::Immediate)?;
-        write.set_two_phase_commit(true);
+        let write = crate::durable_write(&self.database())?;
         let local = crate::governance::snapshot_in_write(&write, account)
             .map_err(|_| StoreError::IdentityInitCorrupt("root reconciliation local history"))?;
         let mut union = std::collections::BTreeMap::new();
@@ -888,9 +886,7 @@ impl Store {
         let trusted = catalog
             .validated_manifest(manifest.manifest_id)
             .ok_or(StoreError::IdentityInitCorrupt("restored trusted manifest"))?;
-        let mut write = self.database().begin_write()?;
-        write.set_durability(redb::Durability::Immediate)?;
-        write.set_two_phase_commit(true);
+        let write = crate::durable_write(&self.database())?;
         crate::governance::merge_closure_in_write(
             &write,
             &operations,
@@ -1143,11 +1139,7 @@ impl Store {
             if self.vault().has_any_records()? || crate::identity_init::has_pending_install(self)? {
                 return Err(StoreError::IdentityInitConflict);
             }
-            let mut write = self.database().begin_write()?;
-            crate::relationship::durable_write(&mut write).map_err(|error| match error {
-                crate::RelationshipStoreError::Store(error) => error,
-                _ => StoreError::IdentityInitCorrupt("restore durability"),
-            })?;
+            let write = crate::durable_write(&self.database())?;
             write
                 .open_table(schema::PENDING_ACCOUNT_RESTORE)?
                 .insert(KEY, bytes.as_slice())?;
@@ -1174,11 +1166,7 @@ impl Store {
             .account_backup_guard
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut write = self.database().begin_write()?;
-        crate::relationship::durable_write(&mut write).map_err(|error| match error {
-            crate::RelationshipStoreError::Store(error) => error,
-            _ => StoreError::IdentityInitCorrupt("restore durability"),
-        })?;
+        let write = crate::durable_write(&self.database())?;
         let mut table = write.open_table(schema::PENDING_ACCOUNT_RESTORE)?;
         let mut pending = table
             .get(KEY)?
@@ -1246,11 +1234,7 @@ impl Store {
                 "injected failure after abandoned restore vault removal",
             ));
         }
-        let mut write = self.database().begin_write()?;
-        crate::relationship::durable_write(&mut write).map_err(|error| match error {
-            crate::RelationshipStoreError::Store(error) => error,
-            _ => StoreError::IdentityInitCorrupt("restore durability"),
-        })?;
+        let write = crate::durable_write(&self.database())?;
         let mut table = write.open_table(schema::PENDING_ACCOUNT_RESTORE)?;
         table.remove(KEY)?;
         drop(table);

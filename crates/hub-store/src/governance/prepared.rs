@@ -265,16 +265,7 @@ impl GovernanceRepository<'_> {
         prepared: &PreparedGovernanceDelta,
     ) -> Result<GovernanceDeltaApplyOutcome, GovernanceDeltaApplyError> {
         verify_prepared(prepared)?;
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
-        write.set_two_phase_commit(true);
-        write.set_quick_repair(true);
+        let write = crate::durable_write(&self.store.database())?;
         #[cfg(test)]
         let _writer_activity = crate::peer_governance::begin_prepared_writer_activity();
         let outcome = apply_prepared_in_write(&write, prepared)?;

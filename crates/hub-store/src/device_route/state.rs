@@ -131,12 +131,7 @@ impl DeviceRouteTableState {
 pub(crate) fn initialize_in_database(
     database: &redb::Database,
 ) -> Result<(), DeviceRouteStoreError> {
-    let mut write = database.begin_write().map_err(crate::StoreError::from)?;
-    write
-        .set_durability(redb::Durability::Immediate)
-        .map_err(crate::StoreError::from)?;
-    write.set_two_phase_commit(true);
-    write.set_quick_repair(true);
+    let write = crate::durable_write(&database)?;
     initialize_in_write(&write)?;
     write.commit().map_err(crate::StoreError::from)?;
     Ok(())
@@ -145,11 +140,7 @@ pub(crate) fn initialize_in_database(
 /// Repair of the open and deferred checks: drops the route rows that do not decode and writes
 /// the control row again from the rows left. A dropped route is fetched again from its peer.
 pub(crate) fn repair_in_database(database: &redb::Database) -> Result<(), DeviceRouteStoreError> {
-    let mut write = database.begin_write().map_err(crate::StoreError::from)?;
-    write
-        .set_durability(redb::Durability::Immediate)
-        .map_err(crate::StoreError::from)?;
-    write.set_two_phase_commit(true);
+    let write = crate::durable_write(database)?;
     {
         let mut table = write
             .open_table(crate::schema::DEVICE_ROUTES)

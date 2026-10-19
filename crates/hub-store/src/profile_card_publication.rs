@@ -112,9 +112,7 @@ impl Store {
             }
             forgotten
         };
-        if forgotten == 0 {
-            write.abort().map_err(StoreError::from)?;
-        } else {
+        if !(forgotten == 0) {
             write.commit().map_err(StoreError::from)?;
         }
         Ok(forgotten)

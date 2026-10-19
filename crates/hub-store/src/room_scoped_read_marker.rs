@@ -194,7 +194,6 @@ impl Store {
         if let Some(expected) = evidence_revision
             && !read_hint_evidence_matches_in_write(&write, local_account_id, expected)?
         {
-            write.abort().map_err(StoreError::from)?;
             return Ok(None);
         }
         let (selected, changed) = {

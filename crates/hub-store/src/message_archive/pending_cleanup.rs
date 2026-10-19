@@ -6,7 +6,6 @@ use super::{
     codec::checksum,
     keys::{conversation_key, delivery_index_key},
     model::{MessageArchiveRepository, MessageArchiveStoreError},
-    usage::durable_write,
 };
 use crate::{StoreError, schema};
 use hub_core::ids::{AccountId, DeliveryId};
@@ -518,12 +517,7 @@ impl MessageArchiveRepository<'_> {
         &self,
         account: AccountId,
     ) -> Result<(), MessageArchiveStoreError> {
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         let prefix = [vec![1], account.as_bytes().to_vec()].concat();
         let key = manager_key(account);
         let mut table = write
@@ -568,12 +562,7 @@ impl MessageArchiveRepository<'_> {
             });
         }
         drop(read);
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         let prefix = [vec![1], account.as_bytes().to_vec()].concat();
         let key = manager_key(account);
         let mut manager = write

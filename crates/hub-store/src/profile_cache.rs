@@ -88,16 +88,7 @@ impl<'store> ProfileCacheRepository<'store> {
         let prepared_manifest = crate::manifest::prepare_trusted_in_read(&read, manifest)?;
         drop(read);
 
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
-        write.set_two_phase_commit(true);
-        write.set_quick_repair(true);
+        let write = crate::durable_write(&self.store.database())?;
         require_visible_contact(&write, local_account, profile_account)?;
         crate::manifest::apply_prepared_trusted_in_write(&write, &prepared_manifest)?;
 

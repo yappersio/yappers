@@ -482,16 +482,7 @@ impl<'store> LocalSourceRepository<'store> {
         let selector_key = selector_key(selector);
         let operation_key = operation_key(selector, body.source_seq);
 
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
-        write.set_two_phase_commit(true);
-        write.set_quick_repair(true);
+        let write = crate::durable_write(&self.store.database())?;
         crate::pairing_bootstrap::enforce_writer_in_write(
             &write,
             crate::pairing_bootstrap::PairingWriterSelector {
@@ -814,16 +805,7 @@ impl<'store> LocalSourceRepository<'store> {
             return Err(SourceStoreError::InvalidPageRequest);
         }
         let selector_key = selector_key(selector);
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
-        write.set_two_phase_commit(true);
-        write.set_quick_repair(true);
+        let write = crate::durable_write(&self.store.database())?;
         let progress = {
             let heads = write
                 .open_table(schema::LOCAL_SOURCE_HEADS)

@@ -227,8 +227,7 @@ impl Store {
         expected: &MirrorRoomProgress,
         expected_revision: u64,
     ) -> Result<(), MirrorBookkeepingError> {
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        durable(&mut write)?;
+        let write = crate::durable_write(&self.database())?;
         {
             let revisions = write
                 .open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)

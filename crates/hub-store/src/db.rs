@@ -471,3 +471,13 @@ impl Store {
         u64::try_from(self.content_lease_clock.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 }
+
+/// A write transaction on disk before its commit returns, with every commit before it
+/// (two-phase, quick repair): the one setup every durable store write uses.
+pub(crate) fn durable_write(database: &redb::Database) -> StoreResult<redb::WriteTransaction> {
+    let mut write = database.begin_write()?;
+    write.set_durability(redb::Durability::Immediate)?;
+    write.set_two_phase_commit(true);
+    write.set_quick_repair(true);
+    Ok(write)
+}

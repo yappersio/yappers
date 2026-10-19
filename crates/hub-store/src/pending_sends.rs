@@ -395,9 +395,7 @@ impl Store {
             }
             dropped += stale.len();
         }
-        if dropped == 0 {
-            write.abort().map_err(StoreError::from)?;
-        } else {
+        if !(dropped == 0) {
             write.commit().map_err(StoreError::from)?;
         }
         Ok(dropped)

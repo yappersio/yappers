@@ -122,12 +122,7 @@ impl BackupBuddyRepository<'_> {
         };
         let encoded =
             encode_canonical_body(trust).map_err(|_| BackupBuddyStoreError::Unverified)?;
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         let outcome = {
             let mut table = write
                 .open_table(schema::BACKUP_TRUST_RECORDS)
@@ -240,12 +235,7 @@ impl BackupBuddyRepository<'_> {
             received_at_ms: now_ms,
             challenged_at_ms: 0,
         };
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         if owner != local {
             let trust = write
                 .open_table(schema::BACKUP_TRUST_RECORDS)
@@ -381,12 +371,7 @@ impl BackupBuddyRepository<'_> {
 
     /// Stops holding `owner`'s backup. Returns whether a copy was dropped.
     pub fn drop_held(&self, owner: AccountId) -> Result<bool, BackupBuddyStoreError> {
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         let dropped = write
             .open_table(schema::BACKUP_HELD_META)
             .map_err(StoreError::from)?
@@ -459,15 +444,6 @@ impl BackupBuddyRepository<'_> {
         }
         Ok(checks)
     }
-}
-
-fn durable(write: &mut redb::WriteTransaction) -> Result<(), BackupBuddyStoreError> {
-    write
-        .set_durability(redb::Durability::Immediate)
-        .map_err(StoreError::from)?;
-    write.set_two_phase_commit(true);
-    write.set_quick_repair(true);
-    Ok(())
 }
 
 fn trust_key(grantor: AccountId, grantee: AccountId) -> [u8; 64] {

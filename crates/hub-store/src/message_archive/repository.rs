@@ -19,8 +19,7 @@ use super::{
         MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
     },
     usage::{
-        conversation_records_in_write, durable_write, load_conversation_usage_in_read,
-        load_global_usage_in_read,
+        conversation_records_in_write, load_conversation_usage_in_read, load_global_usage_in_read,
     },
 };
 
@@ -445,12 +444,7 @@ impl MessageArchiveRepository<'_> {
         if archive_seq == 0 {
             return Err(MessageArchiveStoreError::InvalidCursor);
         }
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         let record_key = record_key(account_id, archive_seq);
         let records = write
             .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
@@ -580,12 +574,7 @@ impl MessageArchiveRepository<'_> {
         carry_to_siblings: bool,
     ) -> Result<(u64, bool), MessageArchiveStoreError> {
         validate_conversation(account_id, peer_account_id)?;
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         let carrier = carry_to_siblings
             .then(|| super::carrier::carrier_mark_in_write(&write))
             .transpose()?;

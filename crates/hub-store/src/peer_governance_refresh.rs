@@ -336,12 +336,7 @@ impl<'store> PeerGovernanceRefreshRepository<'store> {
             .map_err(|_| PeerGovernanceRefreshStoreError::InvalidRequest)?;
         let local = request.unsigned.local_account;
         let peer = request.unsigned.peer_account;
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
 
         let stale = marker_in_write(&write, local, peer)?;
         let mut account_usage = account_usage(&write, local)?;
@@ -390,12 +385,7 @@ impl<'store> PeerGovernanceRefreshRepository<'store> {
             .map_err(|_| PeerGovernanceRefreshStoreError::InvalidPage)?;
         let local = page.unsigned.local_account;
         let peer = page.unsigned.peer_account;
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         let mut marker = marker_in_write(&write, local, peer)?
             .ok_or(PeerGovernanceRefreshStoreError::RefreshNotFound)?;
         validate_page_continuity(&marker, page)?;
@@ -653,12 +643,7 @@ impl<'store> PeerGovernanceRefreshRepository<'store> {
         prepared.digest = refresh_completion_digest(&prepared)?;
         drop(read);
 
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         apply_refresh_completion_in_write(&write, &prepared)?;
         write.commit().map_err(StoreError::from)?;
         Ok(manifest_id)
@@ -675,12 +660,7 @@ impl<'store> PeerGovernanceRefreshRepository<'store> {
         peer: AccountId,
         request_id: PeerGovernanceRequestId,
     ) -> Result<bool, PeerGovernanceRefreshStoreError> {
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         let aborted = match marker_in_write(&write, local, peer)? {
             Some(marker) if marker.request.request_id == request_id => {
                 abort_marker_in_write(&write, &marker)?
@@ -729,12 +709,7 @@ impl<'store> PeerGovernanceRefreshRepository<'store> {
         &self,
         marker: &PeerGovernanceRefresh,
     ) -> Result<bool, PeerGovernanceRefreshStoreError> {
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         if abort_marker_in_write(&write, marker)? {
             write.commit().map_err(StoreError::from)?;
             Ok(true)

@@ -22,10 +22,7 @@ pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
         }
     }
 
-    let mut write = database.begin_write()?;
-    write.set_durability(redb::Durability::Immediate)?;
-    write.set_two_phase_commit(true);
-    write.set_quick_repair(true);
+    let write = crate::durable_write(&database)?;
     open_current_tables(&write)?;
 
     // R-STORE-3 phase 2: an existing store's derived inbox and source rows are checked, and

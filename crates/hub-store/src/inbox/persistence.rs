@@ -42,12 +42,7 @@ pub(super) fn durable_write(
 ) -> Result<redb::WriteTransaction, InboxStoreError> {
     #[cfg(test)]
     DURABLE_WRITES.set(DURABLE_WRITES.get() + 1);
-    let mut write = database.begin_write().map_err(StoreError::from)?;
-    write
-        .set_durability(redb::Durability::Immediate)
-        .map_err(StoreError::from)?;
-    write.set_two_phase_commit(true);
-    write.set_quick_repair(true);
+    let write = crate::durable_write(&database)?;
     Ok(write)
 }
 

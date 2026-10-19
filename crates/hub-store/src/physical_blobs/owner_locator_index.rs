@@ -170,12 +170,7 @@ impl Store {
         limit: usize,
     ) -> Result<OwnerLocatorIndexProgress, PhysicalBlobStoreError> {
         let limit = limit.clamp(1, CHUNK);
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
-        write.set_two_phase_commit(true);
-        write.set_quick_repair(true);
+        let write = crate::durable_write(&self.database())?;
         let progress = {
             let owners = write.open_table(OWNERS).map_err(StoreError::from)?;
             let mut index = write

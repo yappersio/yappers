@@ -66,8 +66,7 @@ impl Store {
         let prepared_writer =
             prepare_governance_writer_manifest_transition_in_read(&read, manifest.manifest())?;
         drop(read);
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        configure_write(&mut write)?;
+        let write = crate::durable_write(&self.database())?;
         let checked_writer =
             check_prepared_writer_manifest_transition_in_write(&write, &prepared_writer)?;
         let frontier = append_in_write(&write, operation, expected_frontier)?;
@@ -98,8 +97,7 @@ impl Store {
         let prepared_manifest = prepare_trusted_in_read(&read, manifest)?;
         let prepared_writer = prepare_governance_writer_manifest_transition_in_read(&read, value)?;
         drop(read);
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        configure_write(&mut write)?;
+        let write = crate::durable_write(&self.database())?;
         let checked_writer =
             check_prepared_writer_manifest_transition_in_write(&write, &prepared_writer)?;
         merge_closure_in_write(&write, operations, frontier)?;
@@ -127,8 +125,7 @@ impl Store {
             input.manifest.manifest(),
         )?;
         drop(read);
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        configure_write(&mut write)?;
+        let write = crate::durable_write(&self.database())?;
         let checked_writer =
             check_prepared_writer_manifest_transition_in_write(&write, &prepared_writer)?;
         check_prepared_revoke_account_evidence_in_write(&write, input.account_evidence).map_err(
@@ -183,8 +180,7 @@ impl Store {
         let read = self.database().begin_read().map_err(StoreError::from)?;
         let prepared_manifest = prepare_trusted_in_read(&read, manifest)?;
         drop(read);
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        configure_write(&mut write)?;
+        let write = crate::durable_write(&self.database())?;
         assert_frontier_in_write(&write, account_id, expected_frontier)?;
         let manifest_outcome = apply_prepared_trusted_in_write(&write, &prepared_manifest)?;
         write.commit().map_err(StoreError::from)?;
@@ -339,15 +335,6 @@ fn commit_freeze_publication(
         document.bytes.len(),
         false,
     )?;
-    Ok(())
-}
-
-fn configure_write(write: &mut redb::WriteTransaction) -> Result<(), StoreError> {
-    write
-        .set_durability(redb::Durability::Immediate)
-        .map_err(StoreError::from)?;
-    write.set_two_phase_commit(true);
-    write.set_quick_repair(true);
     Ok(())
 }
 

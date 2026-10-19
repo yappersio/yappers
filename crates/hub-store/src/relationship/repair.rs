@@ -6,7 +6,7 @@ use super::{
     codec::{decode_event, encode_reduction},
     keys, reduction,
     repository::{
-        MAX_RELATIONSHIP_EVENTS_PER_DIRECTORY, durable_write, persist_usage, read_account_usage,
+        MAX_RELATIONSHIP_EVENTS_PER_DIRECTORY, persist_usage, read_account_usage,
         read_directory_usage, relationship_document,
     },
 };
@@ -98,8 +98,7 @@ fn rebuild_unloadable_documents(database: &redb::Database) -> Result<bool, Relat
     if rebuilt.is_empty() {
         return Ok(false);
     }
-    let mut write = database.begin_write().map_err(StoreError::from)?;
-    durable_write(&mut write)?;
+    let write = crate::durable_write(&database)?;
     let accounts = rebuilt
         .iter()
         .map(|(descriptor, _, _)| descriptor.account_id())
@@ -137,8 +136,7 @@ fn rebuild_unloadable_documents(database: &redb::Database) -> Result<bool, Relat
 }
 
 fn rebuild_inner(database: &redb::Database) -> Result<bool, RelationshipStoreError> {
-    let mut write = database.begin_write().map_err(StoreError::from)?;
-    durable_write(&mut write)?;
+    let write = crate::durable_write(&database)?;
     let mut lanes = BTreeMap::<
         (AccountId, RelationshipLaneSelector),
         BTreeMap<RelationshipEventId, SignedRelationshipEvent>,

@@ -130,8 +130,7 @@ impl Store {
         expected_epoch: u64,
         enabled: bool,
     ) -> Result<MirrorRoomProgress, MirrorBookkeepingError> {
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        durable(&mut write)?;
+        let write = crate::durable_write(&self.database())?;
         let next = {
             let mut states = write
                 .open_table(schema::MIRROR_ROOM_PROGRESS)
@@ -190,8 +189,7 @@ impl Store {
         next: Option<ScopedAttachmentReferenceCursor>,
         finish: bool,
     ) -> Result<(), MirrorBookkeepingError> {
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        durable(&mut write)?;
+        let write = crate::durable_write(&self.database())?;
         self.change_mirror_progress_in_write(&write, room, epoch, expected, next, finish)?;
         write.commit().map_err(StoreError::from)?;
         Ok(())
@@ -324,8 +322,7 @@ impl Store {
         epoch: u64,
         expected: MirrorInterestObservation,
     ) -> Result<(), MirrorBookkeepingError> {
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        durable(&mut write)?;
+        let write = crate::durable_write(&self.database())?;
         {
             let states = write
                 .open_table(schema::MIRROR_ROOM_PROGRESS)
@@ -374,8 +371,7 @@ impl Store {
         physical_revision: u64,
         now_ms: u64,
     ) -> Result<(), MirrorBookkeepingError> {
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        durable(&mut write)?;
+        let write = crate::durable_write(&self.database())?;
         {
             let states = write
                 .open_table(schema::MIRROR_ROOM_PROGRESS)
@@ -643,14 +639,6 @@ fn decode<T: serde::de::DeserializeOwned + Serialize>(
     }
     Ok(row)
 }
-fn durable(write: &mut redb::WriteTransaction) -> Result<(), MirrorBookkeepingError> {
-    write
-        .set_durability(redb::Durability::Immediate)
-        .map_err(StoreError::from)?;
-    write.set_two_phase_commit(true);
-    write.set_quick_repair(true);
-    Ok(())
-}
 mod cached_worker;
 pub(crate) mod custody_guard;
 pub(crate) mod governance_fence;
@@ -671,8 +659,7 @@ impl Store {
         expected: Option<MirrorInterestObservation>,
         binding: MirrorContentBinding,
     ) -> Result<(), MirrorBookkeepingError> {
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        durable(&mut write)?;
+        let write = crate::durable_write(&self.database())?;
         self.put_mirror_interest_with_provenance_in_write(
             &write,
             room,

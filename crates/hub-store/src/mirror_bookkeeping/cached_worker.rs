@@ -37,8 +37,7 @@ impl Store {
         if source.target().room_id != room {
             return Err(MirrorBookkeepingError::Conflict);
         }
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        durable(&mut write)?;
+        let write = crate::durable_write(&self.database())?;
         source.check_in_write(&write)?;
         self.change_mirror_progress_in_write(&write, room, epoch, expected, Some(next), false)?;
         write.commit().map_err(StoreError::from)?;
@@ -140,8 +139,7 @@ impl Store {
         {
             return Err(MirrorBookkeepingError::Conflict);
         }
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        durable(&mut write)?;
+        let write = crate::durable_write(&self.database())?;
         source.check_in_write(&write)?;
         let total = sources
             .iter()
@@ -348,8 +346,7 @@ impl Store {
         expected: &MirrorRoomProgress,
         expected_revision: u64,
     ) -> Result<bool, MirrorBookkeepingError> {
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        durable(&mut write)?;
+        let write = crate::durable_write(&self.database())?;
         let revisions = write
             .open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)
             .map_err(StoreError::from)?;

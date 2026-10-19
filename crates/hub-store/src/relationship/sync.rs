@@ -23,8 +23,7 @@ use crate::{
 use super::{
     RelationshipRepository, RelationshipStoreError, keys, quarantine,
     repository::{
-        append_verified_lane_in_write, durable_write, persist_usage, read_account_usage,
-        read_directory_usage,
+        append_verified_lane_in_write, persist_usage, read_account_usage, read_directory_usage,
     },
     reservation,
 };
@@ -45,12 +44,7 @@ impl RelationshipRepository<'_> {
         account_id: hub_core::ids::AccountId,
         entries: &[hub_core::device_catalog::CatalogEntry],
     ) -> Result<(), RelationshipStoreError> {
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         reservation::reserve_sibling_catalog_in_write(&write, account_id, entries, None)?;
         write.commit().map_err(StoreError::from)?;
         Ok(())
@@ -94,12 +88,7 @@ impl RelationshipRepository<'_> {
         entries: &[hub_core::device_catalog::CatalogEntry],
         admission: &super::PreparedRelationshipCatalogGrowthAdmission,
     ) -> Result<(), RelationshipStoreError> {
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         reservation::reserve_sibling_catalog_in_write(&write, account, entries, Some(admission))?;
         write.commit().map_err(StoreError::from)?;
         Ok(())
@@ -233,12 +222,7 @@ impl RelationshipRepository<'_> {
         let candidate_metrics = candidate.metrics();
         let candidate_snapshot = candidate.save()?;
 
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         let checked_admission = admission
             .map(|proof| {
                 super::admission::check_in_write(

@@ -600,16 +600,7 @@ impl PeerGovernanceRepository<'_> {
         &self,
         prepared: &PreparedPeerGovernanceDelta,
     ) -> Result<PeerGovernanceDeltaApplyOutcome, PeerGovernanceDeltaApplyError> {
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
-        write.set_two_phase_commit(true);
-        write.set_quick_repair(true);
+        let write = crate::durable_write(&self.store.database())?;
         apply_prepared_in_write(&write, prepared)?;
         Err(PeerGovernanceDeltaApplyError::InjectedWriteFault)
     }

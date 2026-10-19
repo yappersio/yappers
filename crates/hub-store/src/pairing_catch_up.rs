@@ -100,12 +100,7 @@ impl<'store> PairingCatchUpRepository<'store> {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         crate::identity_init::pairing_attempt::require_active(self.store, session_id)?;
         let account_id = evidence.request.unsigned.account_id;
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        configure_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
 
         let bootstrap = bootstrap_snapshot_in_write(&write, account_id)?
             .ok_or(PairingCatchUpStoreError::BootstrapMissing)?;
@@ -943,15 +938,6 @@ fn decode_value(encoded: &[u8]) -> Result<PairingCatchUpEvidence, PairingCatchUp
         ));
     }
     Ok(evidence)
-}
-
-fn configure_write(write: &mut redb::WriteTransaction) -> Result<(), StoreError> {
-    write
-        .set_durability(redb::Durability::Immediate)
-        .map_err(StoreError::from)?;
-    write.set_two_phase_commit(true);
-    write.set_quick_repair(true);
-    Ok(())
 }
 
 #[derive(Debug, thiserror::Error)]

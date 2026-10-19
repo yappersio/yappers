@@ -195,15 +195,6 @@ pub(super) fn persist_usage(
     Ok(())
 }
 
-pub(super) fn durable(write: &mut WriteTransaction) -> Result<(), PeerGovernanceRefreshStoreError> {
-    write
-        .set_durability(redb::Durability::Immediate)
-        .map_err(StoreError::from)?;
-    write.set_two_phase_commit(true);
-    write.set_quick_repair(true);
-    Ok(())
-}
-
 pub(super) fn encode_exact<T: Serialize>(
     value: &T,
 ) -> Result<Vec<u8>, PeerGovernanceRefreshStoreError> {

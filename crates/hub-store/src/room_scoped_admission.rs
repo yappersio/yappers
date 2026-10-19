@@ -561,11 +561,7 @@ impl Store {
     /// A write transaction on disk before its commit returns, with every commit before it
     /// (two-phase, quick repair).
     pub(crate) fn begin_durable_write(&self) -> Result<redb::WriteTransaction, StoreError> {
-        let mut write = self.database().begin_write()?;
-        write.set_durability(redb::Durability::Immediate)?;
-        write.set_two_phase_commit(true);
-        write.set_quick_repair(true);
-        Ok(write)
+        crate::durable_write(&self.database())
     }
 
     /// Commits a [`Self::begin_durable_write`] write and records that it put every relayed
@@ -1098,10 +1094,7 @@ impl Store {
                 }
                 Ok(outcome)
             }
-            Err(error) => {
-                write.abort().map_err(StoreError::from)?;
-                Err(error)
-            }
+            Err(error) => Err(error),
         }
     }
 
@@ -1231,10 +1224,7 @@ impl Store {
                 }
                 Ok(outcome)
             }
-            Err(error) => {
-                write.abort().map_err(StoreError::from)?;
-                Err(error)
-            }
+            Err(error) => Err(error),
         }
     }
 
@@ -1528,7 +1518,6 @@ impl Store {
         match prune_in_write(&write, scope_id, operation_ids, index) {
             Ok(()) => commit_durable_write(self, write)?,
             Err(error) => {
-                write.abort().map_err(StoreError::from)?;
                 return Err(error);
             }
         }
@@ -1833,10 +1822,7 @@ fn commit_room_scoped_admission_inner(
             }
             Ok(outcome)
         }
-        Err(error) => {
-            write.abort().map_err(StoreError::from)?;
-            Err(error)
-        }
+        Err(error) => Err(error),
     }
 }
 

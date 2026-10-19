@@ -390,14 +390,3 @@ pub(super) fn metadata_from_record(
         encoded_bytes,
     }
 }
-
-pub(super) fn durable_write(
-    write: &mut redb::WriteTransaction,
-) -> Result<(), MessageArchiveStoreError> {
-    write
-        .set_durability(redb::Durability::Immediate)
-        .map_err(StoreError::from)?;
-    write.set_two_phase_commit(true);
-    write.set_quick_repair(true);
-    Ok(())
-}

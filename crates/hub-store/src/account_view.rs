@@ -715,7 +715,6 @@ pub(crate) fn drop_invalid_checkpoints(database: &redb::Database) -> Result<(), 
         && stale_accepted.is_empty()
         && stale_pairs.is_empty()
     {
-        write.abort()?;
         return Ok(());
     }
     {
@@ -1085,12 +1084,7 @@ impl<'store> AccountViewRepository<'store> {
         let marker_bytes = encode_canonical_body(publication)
             .map_err(|_| AccountViewCheckpointStoreError::InvalidPublication)?;
 
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        crate::relationship::durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         // Writers acquire Redb first, then provenance; hold through commit and
         // registration. Readers hold provenance while opening an MVCC read.
         let mut provenance = self
@@ -1235,12 +1229,7 @@ impl<'store> AccountViewRepository<'store> {
         validate_checkpoint_candidate_shape(checkpoint, candidate)?;
         let checkpoint_bytes = encode_canonical_body(checkpoint)
             .map_err(|_| AccountViewCheckpointStoreError::InvalidCheckpoint)?;
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        crate::relationship::durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         // Writers acquire Redb first, then provenance; hold through commit and
         // registration. Readers hold provenance while opening an MVCC read.
         let mut provenance = self
@@ -1334,12 +1323,7 @@ impl<'store> AccountViewRepository<'store> {
         }
         drop(read);
         crate::pairing_catch_up::verify_prepared_ready_transition(&prepared)?;
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        crate::relationship::durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         // Writers acquire Redb first, then provenance; hold through commit and
         // registration. Readers hold provenance while opening an MVCC read.
         let mut provenance = self

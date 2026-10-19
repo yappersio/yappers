@@ -75,7 +75,6 @@ impl Store {
         let mut write = self.database().begin_write()?;
         write.set_durability(redb::Durability::Immediate)?;
         if crate::account_evidence::revision_in_write(&write, account)? != evidence_revision {
-            write.abort()?;
             return Ok(false);
         }
         let mut removed =
@@ -127,9 +126,7 @@ impl Store {
                 }
             }
         }
-        if removed == 0 {
-            write.abort()?;
-        } else {
+        if !(removed == 0) {
             write.commit()?;
         }
         Ok(true)
@@ -251,9 +248,7 @@ impl Store {
                 rose.push(chain);
             }
         }
-        if rose.is_empty() {
-            write.abort().map_err(StoreError::from)?;
-        } else {
+        if !(rose.is_empty()) {
             write.commit().map_err(StoreError::from)?;
         }
         Ok(rose)

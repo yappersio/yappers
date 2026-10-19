@@ -123,12 +123,7 @@ impl AccountBackupAdoptionRepository<'_> {
         blob: &[u8],
     ) -> Result<PendingAccountBackupAdoption, AccountBackupAdoptionError> {
         let (pending, value) = prepare(owner, blob, NEWEST_ROW_FORMAT)?;
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         write
             .open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)
             .map_err(StoreError::from)?
@@ -150,12 +145,7 @@ impl AccountBackupAdoptionRepository<'_> {
         blob: &[u8],
     ) -> Result<Option<PendingAccountBackupAdoption>, AccountBackupAdoptionError> {
         let (selected, value) = prepare(owner, blob, CHOSEN_ROW_FORMAT)?;
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         let replaced = {
             let mut table = write
                 .open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)
@@ -217,12 +207,7 @@ impl AccountBackupAdoptionRepository<'_> {
         keep_chosen: bool,
     ) -> Result<AccountBackupOffer, AccountBackupAdoptionError> {
         let (offered, value) = prepare(owner, blob, NEWEST_ROW_FORMAT)?;
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         let outcome = {
             let mut table = write
                 .open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)
@@ -273,12 +258,7 @@ impl AccountBackupAdoptionRepository<'_> {
         owner: AccountId,
         ciphertext_hash: [u8; 32],
     ) -> Result<bool, AccountBackupAdoptionError> {
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         let removed = {
             let mut table = write
                 .open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)
@@ -327,15 +307,6 @@ fn prepare(
     value.extend_from_slice(&pending.ciphertext_hash);
     value.extend_from_slice(blob);
     Ok((pending, value))
-}
-
-fn durable(write: &mut redb::WriteTransaction) -> Result<(), AccountBackupAdoptionError> {
-    write
-        .set_durability(redb::Durability::Immediate)
-        .map_err(StoreError::from)?;
-    write.set_two_phase_commit(true);
-    write.set_quick_repair(true);
-    Ok(())
 }
 
 fn decode(owner: AccountId, bytes: &[u8]) -> Option<PendingAccountBackupAdoption> {

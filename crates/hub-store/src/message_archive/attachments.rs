@@ -21,7 +21,7 @@ use super::{
         ArchivedAttachmentAudience, ArchivedAttachmentRef, ArchivedMessageBody,
         AttachmentIndexBackfill, MessageArchiveRepository, MessageArchiveStoreError,
     },
-    usage::{GLOBAL_USAGE_KEY, durable_write},
+    usage::GLOBAL_USAGE_KEY,
 };
 
 const AUDIENCE_TAG: u8 = 1;
@@ -372,12 +372,7 @@ impl MessageArchiveRepository<'_> {
         if scanned_through <= from.after_seq {
             return Err(MessageArchiveStoreError::InvalidCursor);
         }
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         let current = load_backfill(
             &write
                 .open_table(schema::MESSAGE_ARCHIVE_ATTACHMENTS)

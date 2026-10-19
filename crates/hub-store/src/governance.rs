@@ -212,16 +212,7 @@ impl<'store> GovernanceRepository<'store> {
         envelope: &GovernanceEnvelope,
         expected_frontier: &[GovernanceOpId],
     ) -> Result<Vec<GovernanceOpId>, GovernanceStoreError> {
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
-        write.set_two_phase_commit(true);
-        write.set_quick_repair(true);
+        let write = crate::durable_write(&self.store.database())?;
         let resulting_frontier = append_in_write(&write, envelope, expected_frontier)?;
         write.commit().map_err(StoreError::from)?;
         Ok(resulting_frontier)
@@ -232,16 +223,7 @@ impl<'store> GovernanceRepository<'store> {
         operations: &[GovernanceEnvelope],
         expected_final_frontier: &[GovernanceOpId],
     ) -> Result<(), GovernanceStoreError> {
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
-        write.set_two_phase_commit(true);
-        write.set_quick_repair(true);
+        let write = crate::durable_write(&self.store.database())?;
         merge_closure_in_write(&write, operations, expected_final_frontier)?;
         write.commit().map_err(StoreError::from)?;
         Ok(())

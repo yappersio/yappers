@@ -211,12 +211,7 @@ impl RelationshipRepository<'_> {
         }) {
             return Err(RelationshipStoreError::RetirementCasConflict);
         }
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        repository::durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         crate::account_view::prepared_cas::check_in_write(&write, &first.evidence)
             .map_err(|_| RelationshipStoreError::RetirementCasConflict)?;
         let outcomes = prepared
@@ -459,12 +454,7 @@ impl RelationshipRepository<'_> {
         if prepared.authored {
             return Err(RelationshipStoreError::RetirementCasConflict);
         }
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        repository::durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         crate::account_view::prepared_cas::check_in_write(&write, &prepared.evidence)
             .map_err(|_| RelationshipStoreError::RetirementCasConflict)?;
         let outcome = apply_retirement_in_write(&write, prepared)?;

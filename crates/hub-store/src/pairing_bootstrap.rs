@@ -206,12 +206,7 @@ impl<'store> PairingBootstrapRepository<'store> {
         let encoded = encode_value(&snapshot)?;
         let prepared = state::prepare_mutation_in_read(&read, account_id, Some(encoded))?;
         drop(read);
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        configure_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         let checked = state::check_prepared_in_write(&write, &prepared)?;
         if stage == PairingBootstrapStage::HistoryUnavailable
             && write
@@ -386,12 +381,7 @@ impl<'store> PairingBootstrapRepository<'store> {
         let prepared_bootstrap =
             state::prepare_mutation_in_read(&read, account_id, Some(encode_value(&proposed)?))?;
         drop(read);
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        configure_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
 
         let checked_bootstrap = state::check_prepared_in_write(&write, &prepared_bootstrap)?;
         if existing.is_some() {
@@ -433,10 +423,7 @@ impl<'store> PairingBootstrapRepository<'store> {
         let prepared = state::prepare_mutation_in_read(&read, account_id, None)
             .map_err(|_| StoreError::IdentityInitCorrupt("invalid bootstrap disposal"))?;
         drop(read);
-        let mut write = self.store.database().begin_write()?;
-        write.set_durability(redb::Durability::Immediate)?;
-        write.set_two_phase_commit(true);
-        write.set_quick_repair(true);
+        let write = crate::durable_write(&self.store.database())?;
         let checked = state::check_prepared_in_write(&write, &prepared)
             .map_err(|_| StoreError::IdentityInitConflict)?;
         crate::pairing_catch_up::discard_pending_in_write(&write, paired)?;
@@ -944,15 +931,6 @@ fn verify_durable_install(
             "pairing bootstrap trusted manifest is missing",
         ));
     }
-    Ok(())
-}
-
-fn configure_write(write: &mut redb::WriteTransaction) -> Result<(), StoreError> {
-    write
-        .set_durability(redb::Durability::Immediate)
-        .map_err(StoreError::from)?;
-    write.set_two_phase_commit(true);
-    write.set_quick_repair(true);
     Ok(())
 }
 

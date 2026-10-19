@@ -511,7 +511,7 @@ mod tests {
     fn terminal_history_prunes_oldest_at_exact_bound() {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(Some(temp.path())).unwrap();
-        let write = durable_write(&store.database()).unwrap();
+        let write = crate::durable_write(&store.database()).unwrap();
         let delivered_id = DeliveryId::from_bytes(1_u128.to_be_bytes());
         let sender = SenderSelector {
             account_id: AccountId::from_bytes([1; 32]),
@@ -633,7 +633,7 @@ mod tests {
         terminal_rows: u64,
         evidence_rows: u64,
     ) {
-        let write = durable_write(&store.database()).unwrap();
+        let write = crate::durable_write(&store.database()).unwrap();
         {
             let mut outbox = write.open_table(schema::OUTBOX).unwrap();
             let mut terminal_index = write.open_table(schema::OUTBOX_TERMINAL_INDEX).unwrap();
@@ -849,7 +849,7 @@ mod tests {
             } else {
                 (1, MAX_PENDING_BYTES)
             };
-            let write = durable_write(&store.database()).unwrap();
+            let write = crate::durable_write(&store.database()).unwrap();
             {
                 let mut usage = write.open_table(schema::OUTBOX_USAGE).unwrap();
                 usage
@@ -1085,7 +1085,7 @@ mod tests {
             0,
         );
         let other_account = AccountId::from_bytes([7; 32]);
-        let write = durable_write(&store.database()).unwrap();
+        let write = crate::durable_write(&store.database()).unwrap();
         {
             let mut outbox = write.open_table(schema::OUTBOX).unwrap();
             for row in 0..1_000_u128 {
@@ -1119,7 +1119,7 @@ mod tests {
             device_id: DeviceId::from_bytes([2; 32]),
             device_generation: 1,
         };
-        let write = durable_write(&store.database()).unwrap();
+        let write = crate::durable_write(&store.database()).unwrap();
         {
             let mut outbox = write.open_table(schema::OUTBOX).unwrap();
             for &(id, terminal_at_ms) in rows {

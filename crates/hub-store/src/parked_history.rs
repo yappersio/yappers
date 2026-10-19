@@ -93,8 +93,7 @@ impl Store {
             .account_backup_guard
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        crate::message_archive::durable_archive_write(&mut write)?;
+        let write = crate::durable_write(&self.database())?;
         if expected_identity.account_id() != account
             || crate::identity_init::current_identity_marker(self)? != Some(*expected_identity)
             || !expected_authority.matches_in_write(&write, account)?
@@ -257,8 +256,7 @@ impl Store {
             .account_backup_guard
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        crate::message_archive::durable_archive_write(&mut write)?;
+        let write = crate::durable_write(&self.database())?;
         if crate::identity_init::current_identity_marker(self)? != Some(*expected_identity)
             || !expected_authority.matches_in_write(&write, expected_identity.account_id())?
         {

@@ -175,12 +175,7 @@ impl RelationshipRepository<'_> {
         verified_lane: &RelationshipLaneReduction,
         records: &[RelationshipDocumentRecord],
     ) -> Result<AuthoredRelationshipPublication, RelationshipStoreError> {
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        super::repository::durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         let published = publish_authored_relationship_in_write(
             &write,
             local_account,
@@ -212,12 +207,7 @@ impl RelationshipRepository<'_> {
         expected
             .validate_shape()
             .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        super::repository::durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         let key = keys::publication_key(expected.local_account, expected.packet_id);
         let current = write
             .open_table(schema::RELATIONSHIP_PUBLICATION)
@@ -734,12 +724,7 @@ impl RelationshipRepository<'_> {
             _ => None,
         };
 
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        super::repository::durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         let checked_admission = admission
             .map(|proof| {
                 super::admission::check_in_write(
@@ -1132,12 +1117,7 @@ impl RelationshipRepository<'_> {
         )
         .map_err(map_prepared_hub_card_contact_binding_error)?;
         let inbox = InboxRepository::new(self.store);
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        super::repository::durable_write(&mut write).map_err(InboxStoreError::from)?;
+        let write = crate::durable_write(&self.store.database())?;
         let checked_admission = admission
             .map(|proof| {
                 super::admission::check_in_write(

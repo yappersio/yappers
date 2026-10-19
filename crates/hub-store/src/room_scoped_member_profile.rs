@@ -286,9 +286,7 @@ impl Store {
             }
             deleted
         };
-        if deleted == 0 {
-            write.abort().map_err(StoreError::from)?;
-        } else {
+        if !(deleted == 0) {
             write.commit().map_err(StoreError::from)?;
         }
         Ok(deleted)

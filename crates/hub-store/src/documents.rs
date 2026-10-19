@@ -516,12 +516,7 @@ impl<'store> DocumentRepository<'store> {
             .filter(|len| *len <= MAX_DOCUMENT_BYTES)
             .ok_or(DocumentStoreError::DocumentTooLarge)?;
         let key = document_key(descriptor.account_id, descriptor.document_id);
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         enforce_governance_frontier(
             &write,
             descriptor.account_id,
@@ -613,12 +608,7 @@ impl<'store> DocumentRepository<'store> {
             std::slice::from_ref(peer_update),
         )?;
         let key = document_key(descriptor.account_id, descriptor.document_id);
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         enforce_governance_frontier(
             &write,
             descriptor.account_id,
@@ -674,12 +664,7 @@ impl<'store> DocumentRepository<'store> {
             descriptor.document_id,
             std::slice::from_ref(peer_update),
         )?;
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         enforce_governance_frontier(
             &write,
             descriptor.account_id,
@@ -767,12 +752,7 @@ impl<'store> DocumentRepository<'store> {
             MAX_DOCUMENT_BYTES,
             DocumentStoreError::DocumentTooLarge,
         )?;
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         if let Some(authority) = peer_write.expected_authority() {
             enforce_governance_frontier(&write, account_id, &authority.governance_frontier)?;
         }
@@ -837,12 +817,7 @@ impl<'store> DocumentRepository<'store> {
             DocumentStoreError::DocumentTooLarge,
         )?;
         let key = document_key(descriptor.account_id, descriptor.document_id);
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         if let Some(authority) = peer_write.expected_authority() {
             enforce_governance_frontier(
                 &write,
@@ -1025,12 +1000,7 @@ impl<'store> DocumentRepository<'store> {
         &self,
         expected: &DocumentSnapshot,
     ) -> Result<(), DocumentStoreError> {
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         retain_origin_descriptor_in_transaction(&write, expected)?;
         write.commit().map_err(StoreError::from)?;
         Ok(())
@@ -1190,12 +1160,7 @@ impl<'store> DocumentRepository<'store> {
             DocumentStoreError::CheckpointTooLarge,
         )?;
         let key = document_key(account_id, document_id);
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         let next_checkpoint_revision;
         {
             let documents = write
@@ -1272,12 +1237,7 @@ impl<'store> DocumentRepository<'store> {
         expected_revision: u64,
     ) -> Result<DocumentSnapshot, DocumentStoreError> {
         let key = document_key(account_id, document_id);
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         let snapshot = {
             let documents = write
                 .open_table(schema::DOCUMENTS)
@@ -2010,13 +1970,6 @@ pub(crate) fn persist_prepared_peer_states_in_transaction(
 ) -> Result<(), DocumentStoreError> {
     remove_peer_states(write, account_id, document_id)?;
     persist_peer_states(write, states)
-}
-
-fn durable_write(write: &mut redb::WriteTransaction) -> Result<(), StoreError> {
-    write.set_durability(redb::Durability::Immediate)?;
-    write.set_two_phase_commit(true);
-    write.set_quick_repair(true);
-    Ok(())
 }
 
 fn validate_descriptor(descriptor: &DocumentDescriptor) -> Result<(), DocumentStoreError> {
@@ -3018,8 +2971,7 @@ mod tests {
                 .compare_and_replace(account, None, &[], b"account")
                 .unwrap();
         }
-        let mut write = store.database().begin_write().unwrap();
-        durable_write(&mut write).unwrap();
+        let write = crate::durable_write(&store.database()).unwrap();
         let expected = replace_relationship_document_in_transaction(
             &write,
             &descriptor,
@@ -3122,8 +3074,7 @@ mod tests {
             .unwrap();
 
         let relationship_first = {
-            let mut write = store.database().begin_write().unwrap();
-            durable_write(&mut write).unwrap();
+            let write = crate::durable_write(&store.database()).unwrap();
             let snapshot = replace_relationship_document_in_transaction(
                 &write,
                 &relationship,
@@ -3136,8 +3087,7 @@ mod tests {
             snapshot
         };
         let relationship_second = {
-            let mut write = store.database().begin_write().unwrap();
-            durable_write(&mut write).unwrap();
+            let write = crate::durable_write(&store.database()).unwrap();
             let snapshot = replace_relationship_document_in_transaction(
                 &write,
                 &relationship,

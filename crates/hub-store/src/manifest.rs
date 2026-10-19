@@ -149,16 +149,7 @@ impl<'store> ManifestRepository<'store> {
         if prepared.changes_nothing() {
             return Ok(ManifestPutOutcome::AlreadyPresent);
         }
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
-        write.set_two_phase_commit(true);
-        write.set_quick_repair(true);
+        let write = crate::durable_write(&self.store.database())?;
         let outcome = apply_prepared_trusted_in_write(&write, &prepared)?;
         write.commit().map_err(StoreError::from)?;
         Ok(outcome)
@@ -175,16 +166,7 @@ impl<'store> ManifestRepository<'store> {
             .map_err(StoreError::from)?;
         let prepared = prepare_candidate_insert_in_read(&read, manifest)?;
         drop(read);
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
-        write.set_two_phase_commit(true);
-        write.set_quick_repair(true);
+        let write = crate::durable_write(&self.store.database())?;
         let outcome = apply_prepared_candidate_in_write(&write, &prepared)?;
         write.commit().map_err(StoreError::from)?;
         Ok(outcome)
@@ -202,16 +184,7 @@ impl<'store> ManifestRepository<'store> {
         let prepared = prepare_candidate_promotion_in_read(&read, validated)?;
         drop(read);
 
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
-        write.set_two_phase_commit(true);
-        write.set_quick_repair(true);
+        let write = crate::durable_write(&self.store.database())?;
 
         let outcome = apply_prepared_trusted_in_write(&write, &prepared)?;
         write.commit().map_err(StoreError::from)?;
@@ -293,31 +266,13 @@ impl<'store> ManifestRepository<'store> {
                 false,
             )?;
             drop(read);
-            let mut write = self
-                .store
-                .database()
-                .begin_write()
-                .map_err(StoreError::from)?;
-            write
-                .set_durability(redb::Durability::Immediate)
-                .map_err(StoreError::from)?;
-            write.set_two_phase_commit(true);
-            write.set_quick_repair(true);
+            let write = crate::durable_write(&self.store.database())?;
             let outcome = apply_prepared_trusted_in_write(&write, &prepared)?;
             write.commit().map_err(StoreError::from)?;
             return Ok(outcome);
         }
 
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
-        write.set_two_phase_commit(true);
-        write.set_quick_repair(true);
+        let write = crate::durable_write(&self.store.database())?;
 
         {
             let mut table = write.open_table(definition).map_err(StoreError::from)?;
@@ -399,16 +354,7 @@ impl<'store> ManifestRepository<'store> {
             return Ok(false);
         };
         drop(read);
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
-        write.set_two_phase_commit(true);
-        write.set_quick_repair(true);
+        let write = crate::durable_write(&self.store.database())?;
         apply_prepared_candidate_in_write(&write, &prepared)?;
         write.commit().map_err(StoreError::from)?;
         Ok(true)

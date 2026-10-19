@@ -1215,12 +1215,7 @@ impl super::model::MessageArchiveRepository<'_> {
                 admitted_at_ms,
                 entropy,
             )?;
-            let mut write = self
-                .store
-                .database()
-                .begin_write()
-                .map_err(StoreError::from)?;
-            super::usage::durable_write(&mut write)?;
+            let write = crate::durable_write(&self.store.database())?;
             let outcome = apply_reaction_in_write(&write, &row)?;
             let changed = match outcome {
                 ReactionOutcome::Applied => true,

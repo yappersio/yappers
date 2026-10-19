@@ -31,7 +31,6 @@ use super::{
         LogMeta, MessageArchiveHistoryEntry, MessageArchiveHistoryPage, MessageArchiveRepository,
         MessageArchiveStoreError,
     },
-    usage::durable_write,
 };
 
 const LOG_META_KEY: &[u8] = b"log";
@@ -730,12 +729,7 @@ impl MessageArchiveRepository<'_> {
         seq: u64,
     ) -> Result<u64, MessageArchiveStoreError> {
         validate_history_cursor(device_generation, log_id)?;
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         let seq = record_cursor_in_write(
             &write,
             account_id,

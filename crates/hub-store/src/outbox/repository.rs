@@ -487,16 +487,7 @@ impl<'store> OutboxRepository<'store> {
                 )
             })
             .transpose()?;
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
-        write.set_two_phase_commit(true);
-        write.set_quick_repair(true);
+        let write = crate::durable_write(&self.store.database())?;
         crate::pairing_bootstrap::enforce_writer_selector_in_write(
             &write,
             crate::pairing_bootstrap::PairingWriterSelector {
@@ -868,7 +859,7 @@ impl<'store> OutboxRepository<'store> {
             &mut E,
         ) -> Result<(PacketEnvelope, Option<Vec<u8>>), OutboxStoreError>,
     {
-        let write = durable_write(&self.store.database())?;
+        let write = crate::durable_write(&self.store.database())?;
         let delivery;
         let replaced;
         {
@@ -1255,7 +1246,7 @@ impl<'store> OutboxRepository<'store> {
         if next_retry_at_ms < attempted_at_ms {
             return Err(OutboxStoreError::InvalidRetrySchedule);
         }
-        let write = durable_write(&self.store.database())?;
+        let write = crate::durable_write(&self.store.database())?;
         let status;
         {
             let mut outbox = write.open_table(schema::OUTBOX).map_err(StoreError::from)?;
@@ -1318,7 +1309,7 @@ impl<'store> OutboxRepository<'store> {
         if copy.requested_copy_expires_at_ms <= copy.acknowledged_at_ms {
             return Err(OutboxStoreError::InvalidMailboxCopy);
         }
-        let write = durable_write(&self.store.database())?;
+        let write = crate::durable_write(&self.store.database())?;
         let selected;
         {
             let mut outbox = write.open_table(schema::OUTBOX).map_err(StoreError::from)?;
@@ -1368,7 +1359,7 @@ impl<'store> OutboxRepository<'store> {
         expected_packet_id: PacketId,
         expected_copy: OutboxMailboxCopyState,
     ) -> Result<(), OutboxStoreError> {
-        let write = durable_write(&self.store.database())?;
+        let write = crate::durable_write(&self.store.database())?;
         {
             let mut outbox = write.open_table(schema::OUTBOX).map_err(StoreError::from)?;
             let revisions = write
@@ -1478,7 +1469,7 @@ impl<'store> OutboxRepository<'store> {
         delivery_id: DeliveryId,
         cancelled_at_ms: u64,
     ) -> Result<bool, OutboxStoreError> {
-        let write = durable_write(&self.store.database())?;
+        let write = crate::durable_write(&self.store.database())?;
         let cancelled = self.cancel_pending_for_route_in_write(
             &write,
             local_account,
@@ -1743,7 +1734,7 @@ impl<'store> OutboxRepository<'store> {
     ) -> Result<OutboxReceiptApplyOutcome, OutboxStoreError> {
         let receipt = verified.receipt();
         let canonical_receipt = encode_canonical_body(receipt)?;
-        let write = durable_write(&self.store.database())?;
+        let write = crate::durable_write(&self.store.database())?;
         let outcome = apply_receipt_in_write(
             &write,
             receipt,
@@ -1763,7 +1754,7 @@ impl<'store> OutboxRepository<'store> {
         now_ms: u64,
         require_expiry: bool,
     ) -> Result<OutboxStatus, OutboxStoreError> {
-        let write = durable_write(&self.store.database())?;
+        let write = crate::durable_write(&self.store.database())?;
         let status =
             self.transition_terminal_in_write(&write, delivery_id, target, now_ms, require_expiry)?;
         write.commit().map_err(StoreError::from)?;

@@ -168,13 +168,8 @@ impl OwnAccountBackupVersionRepository<'_> {
             .account_backup_guard
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
+        let write = crate::durable_write(&self.store.database())?;
         require_export_binding(self.store, &write, binding)?;
-        durable(&mut write)?;
         let version = reserve_in_write(
             &write,
             binding.identity.account_id(),
@@ -191,12 +186,7 @@ impl OwnAccountBackupVersionRepository<'_> {
         owner: AccountId,
         author_device_id: DeviceId,
     ) -> Result<AccountBackupVersion, OwnAccountBackupVersionError> {
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         let version = reserve_in_write(&write, owner, author_device_id)?;
         write.commit().map_err(StoreError::from)?;
         Ok(version)
@@ -308,12 +298,7 @@ impl OwnAccountBackupVersionRepository<'_> {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         });
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         if let Some(binding) = expected_binding {
             require_export_binding(self.store, &write, binding)?;
         }
@@ -359,15 +344,6 @@ fn require_export_binding(
     {
         return Err(OwnAccountBackupVersionError::StaleSnapshot);
     }
-    Ok(())
-}
-
-fn durable(write: &mut redb::WriteTransaction) -> Result<(), OwnAccountBackupVersionError> {
-    write
-        .set_durability(redb::Durability::Immediate)
-        .map_err(StoreError::from)?;
-    write.set_two_phase_commit(true);
-    write.set_quick_repair(true);
     Ok(())
 }
 

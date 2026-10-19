@@ -49,7 +49,6 @@ use super::{
     history::{HistoryEntryTables, LogSubject, load_log_meta},
     keys::{decode_sequence, log_subject_key},
     model::{MessageArchiveHistoryEntry, MessageArchiveRepository, MessageArchiveStoreError},
-    usage::durable_write,
 };
 
 /// The most carrier intents one device keeps; the next one drops the one with the lowest
@@ -474,12 +473,7 @@ impl MessageArchiveRepository<'_> {
         revision: u32,
     ) -> Result<bool, MessageArchiveStoreError> {
         let encoded = subject.encode();
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         {
             let mut intents = write
                 .open_table(schema::DM_SIBLING_CARRIER)

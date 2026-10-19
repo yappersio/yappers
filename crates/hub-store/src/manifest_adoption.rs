@@ -264,8 +264,7 @@ fn apply_prepared_same_account_manifest_adoption(
     inject_fault: bool,
 ) -> Result<SameAccountManifestAdoption, SameAccountManifestAdoptionError> {
     verify_prepared_same_account_manifest_adoption(prepared)?;
-    let mut write = store.database().begin_write().map_err(StoreError::from)?;
-    configure_write(&mut write)?;
+    let write = crate::durable_write(&store.database())?;
 
     ensure_current_authority_in_write(&write, &prepared.requester_authority)?;
     let checked_manifest = check_prepared_trusted_in_write(&write, &prepared.manifest)?;
@@ -458,15 +457,6 @@ fn writer_changed(outcome: PairingWriterManifestOutcome) -> bool {
         outcome,
         PairingWriterManifestOutcome::Advanced | PairingWriterManifestOutcome::Disabled
     )
-}
-
-fn configure_write(write: &mut redb::WriteTransaction) -> Result<(), StoreError> {
-    write
-        .set_durability(redb::Durability::Immediate)
-        .map_err(StoreError::from)?;
-    write.set_two_phase_commit(true);
-    write.set_quick_repair(true);
-    Ok(())
 }
 
 #[derive(Debug, thiserror::Error)]

@@ -47,10 +47,3 @@ pub(crate) use usage::initialize_in_write;
 
 #[cfg(test)]
 mod tests;
-
-/// Same durable archive writer settings for category parking + cursor commits.
-pub(crate) fn durable_archive_write(
-    write: &mut redb::WriteTransaction,
-) -> Result<(), MessageArchiveStoreError> {
-    usage::durable_write(write)
-}

@@ -1405,10 +1405,7 @@ impl Store {
                 self.note_mirror_source_change(delta.room_context());
                 Ok(())
             }
-            Err(error) => {
-                write.abort().map_err(StoreError::from)?;
-                Err(error)
-            }
+            Err(error) => Err(error),
         }
     }
 
@@ -1442,11 +1439,9 @@ impl Store {
             account,
             evidence_revision,
         )? {
-            write.abort().map_err(StoreError::from)?;
             return Ok(false);
         }
         if delta.is_empty() {
-            write.abort().map_err(StoreError::from)?;
             return Ok(true);
         }
         apply_index_delta_in_write(&write, delta)?;
@@ -1478,10 +1473,7 @@ impl Store {
                 self.note_mirror_source_change(delta.room_context());
                 Ok(())
             }
-            Err(error) => {
-                write.abort().map_err(StoreError::from)?;
-                Err(error)
-            }
+            Err(error) => Err(error),
         }
     }
 }

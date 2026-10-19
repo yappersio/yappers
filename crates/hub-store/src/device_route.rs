@@ -99,12 +99,7 @@ impl<'store> DeviceRouteRepository<'store> {
         route: &DeviceRouteEnvelope,
         observed_now_ms: u64,
     ) -> Result<DeviceRouteInstallOutcome, DeviceRouteStoreError> {
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        configure_durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         ensure_current_authority_in_write(&write, authority)?;
         let outcome = admit_in_write(&write, authority, route, observed_now_ms)?;
         write.commit().map_err(StoreError::from)?;
@@ -116,12 +111,7 @@ impl<'store> DeviceRouteRepository<'store> {
     /// tombstone) leaves it for any prepared or token-checked decision.
     #[cfg(any(test, feature = "test-support"))]
     pub fn commit_foreign_change_for_test(&self) -> Result<(), DeviceRouteStoreError> {
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        configure_durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         {
             let mut table = write
                 .open_table(schema::DEVICE_ROUTES)
@@ -251,12 +241,7 @@ impl<'store> DeviceRouteRepository<'store> {
         observed_now_ms: u64,
     ) -> DeviceRouteStoreError {
         let written = (|| {
-            let mut write = self
-                .store
-                .database()
-                .begin_write()
-                .map_err(StoreError::from)?;
-            configure_durable_write(&mut write)?;
+            let write = crate::durable_write(&self.store.database())?;
             let outcome = recheck_token_in_write(&write, authority, token, observed_now_ms);
             write.commit().map_err(StoreError::from)?;
             outcome.map(drop)
@@ -279,12 +264,7 @@ impl<'store> DeviceRouteRepository<'store> {
         if observed_now_ms == 0 {
             return Err(DeviceRouteStoreError::InvalidObservedTime.into());
         }
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        configure_durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         authority.assert_in_write(&write)?;
         let (selected, changed) = resolve_peer_route_in_write(
             &write,
@@ -313,12 +293,7 @@ impl<'store> DeviceRouteRepository<'store> {
         if observed_now_ms == 0 {
             return Err(DeviceRouteStoreError::InvalidObservedTime.into());
         }
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        configure_durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         authority.assert_in_write(&write)?;
         let (selected, changed) = resolve_peer_route_in_write(
             &write,
@@ -350,12 +325,7 @@ impl<'store> DeviceRouteRepository<'store> {
         if observed_now_ms == 0 {
             return Err(DeviceRouteStoreError::InvalidObservedTime.into());
         }
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        configure_durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         authority.assert_in_write(&write)?;
         let (selected, changed) = resolve_peer_route_in_write(
             &write,
@@ -1231,17 +1201,6 @@ fn ensure_current_authority(
     if &current != authority {
         return Err(DeviceRouteStoreError::GovernanceChanged);
     }
-    Ok(())
-}
-
-fn configure_durable_write(
-    write: &mut redb::WriteTransaction,
-) -> Result<(), DeviceRouteStoreError> {
-    write
-        .set_durability(redb::Durability::Immediate)
-        .map_err(StoreError::from)?;
-    write.set_two_phase_commit(true);
-    write.set_quick_repair(true);
     Ok(())
 }
 

@@ -38,7 +38,7 @@ use super::{
         ArchivedEdit, ArchivedMessage, ArchivedMessageBody, AttachmentIndexBackfill,
         ConversationUsage, GlobalUsage, MessageArchiveStoreError,
     },
-    usage::{GLOBAL_USAGE_KEY, durable_write, persist_global_usage},
+    usage::{GLOBAL_USAGE_KEY, persist_global_usage},
 };
 
 /// The repair's progress row, in the usage table beside the global counters.
@@ -277,8 +277,7 @@ fn run_batch(
     store: &Store,
     mut state: RepairState,
 ) -> Result<RepairState, MessageArchiveStoreError> {
-    let mut write = store.database().begin_write().map_err(StoreError::from)?;
-    durable_write(&mut write)?;
+    let write = crate::durable_write(&store.database())?;
     let cursor = state.cursor.take();
     let next = match state.phase {
         Phase::Quarantine => quarantine(&write, cursor, &mut state)?,

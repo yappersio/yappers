@@ -44,8 +44,8 @@ use super::{
         PreparedRecord,
     },
     usage::{
-        durable_write, load_conversation_usage_in_write, load_global_usage_in_read,
-        load_global_usage_in_write, persist_conversation_usage, persist_global_usage,
+        load_conversation_usage_in_write, load_global_usage_in_read, load_global_usage_in_write,
+        persist_conversation_usage, persist_global_usage,
     },
 };
 
@@ -120,12 +120,7 @@ impl MessageArchiveRepository<'_> {
                 true,
                 entropy,
             )?;
-            let mut write = self
-                .store
-                .database()
-                .begin_write()
-                .map_err(StoreError::from)?;
-            durable_write(&mut write)?;
+            let write = crate::durable_write(&self.store.database())?;
             let outcome = match apply_prepared_in_write(&write, &prepared, true) {
                 Err(MessageArchiveStoreError::PreparedStateChanged)
                     if attempt + 1 < MAX_COPIED_PREPARED_ATTEMPTS =>

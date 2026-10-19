@@ -81,12 +81,7 @@ impl<'store> RelationshipRepository<'store> {
         local_account: AccountId,
         verified: &RelationshipLaneReduction,
     ) -> Result<RelationshipAppendOutcome, RelationshipStoreError> {
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         let outcome = append_verified_lane_in_write(&write, local_account, verified, None)?;
         write.commit().map_err(StoreError::from)?;
         Ok(outcome)
@@ -773,16 +768,5 @@ pub(crate) fn persist_usage(
             repository_usage::encode_relationship_directory_usage(directory)?.as_slice(),
         )
         .map_err(StoreError::from)?;
-    Ok(())
-}
-
-pub(crate) fn durable_write(
-    write: &mut redb::WriteTransaction,
-) -> Result<(), RelationshipStoreError> {
-    write
-        .set_durability(redb::Durability::Immediate)
-        .map_err(StoreError::from)?;
-    write.set_two_phase_commit(true);
-    write.set_quick_repair(true);
     Ok(())
 }

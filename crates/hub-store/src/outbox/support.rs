@@ -156,18 +156,6 @@ pub(super) fn validate_envelope(
     Ok(())
 }
 
-pub(super) fn durable_write(
-    database: &redb::Database,
-) -> Result<redb::WriteTransaction, OutboxStoreError> {
-    let mut write = database.begin_write().map_err(StoreError::from)?;
-    write
-        .set_durability(redb::Durability::Immediate)
-        .map_err(StoreError::from)?;
-    write.set_two_phase_commit(true);
-    write.set_quick_repair(true);
-    Ok(write)
-}
-
 /// Makes room for one more terminal delivery: at the bound, removes the oldest terminal delivery
 /// by (terminal time, delivery id) with its receipt and attempt history. The terminal index gives
 /// the count (its length) and the oldest row (its first), so this reads O(1) rows whatever the

@@ -198,6 +198,7 @@ pub use content_resource_policy::{
 pub use content_staging::{ContentSourceFile, ContentStagingError};
 pub use data_dir::{DataDir, HUB_DATA_DIR_ENV};
 pub use db::Store;
+pub(crate) use db::durable_write;
 pub use device_route::{
     DeviceRouteCommitToken, DeviceRouteInstallOutcome, DeviceRouteRepository, DeviceRouteSelector,
     DeviceRouteState, DeviceRouteStoreError, MAX_DEVICE_ROUTE_BYTES_PER_ACCOUNT,
