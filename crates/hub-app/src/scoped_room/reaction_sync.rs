@@ -9,9 +9,13 @@
 //!   for it.
 //! - **Pages**: a history page this device serves is followed by the states
 //!   of the messages it carries.
-//! - **Wants**: a page this device reads asks up to [`WANT_PEERS`] peers for
-//!   the states of its messages (`ReactionStatesWant`), each message at most
-//!   once per [`WANT_INTERVAL`].
+//! - **Wants**: a want (`ReactionStatesWant`) names messages, each with a
+//!   summary of the states this device holds of it; the peer answers only
+//!   those whose summary differs from its own. A session asks its peer about
+//!   the newest messages of the channels both read as it starts
+//!   ([`session_started`]), so a state missed live arrives as sessions
+//!   rotate; a page this device reads asks up to [`WANT_PEERS`] peers, each
+//!   message at most once per [`WANT_INTERVAL`].
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -21,10 +25,11 @@ use std::{
 
 use hub_core::{
     ids::{AccountId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
+    room_scoped_control::RoomChannelType,
     room_scoped_reaction::RoomScopedReactionState,
     room_scoped_session::{
         ROOM_SCOPED_SESSION_REACTION_STATES, RoomScopedFrame, RoomScopedFrameKind,
-        RoomScopedReactionStates, RoomScopedReactionTargets,
+        RoomScopedReactionStates, RoomScopedReactionSummary, RoomScopedReactionTargets,
     },
     wire::WireVersion,
 };
@@ -39,8 +44,27 @@ const FORWARDS_PER_WINDOW: usize = 10;
 const FORWARD_WINDOW: Duration = Duration::from_secs(5);
 /// A message's states are asked for at most once per this.
 const WANT_INTERVAL: Duration = Duration::from_secs(60);
-/// The peers one want goes to.
-const WANT_PEERS: usize = 2;
+/// The peers a read's want goes to: a few, so one of them likely holds what
+/// the device missed, while a read stays a handful of small frames.
+const WANT_PEERS: usize = 4;
+/// The text channels a session start asks about, the most recently written
+/// first: what a device opens next, bounded however many channels a Space
+/// has.
+const SESSION_WANT_CHANNELS: usize = 16;
+/// The newest messages of each such channel a session start asks about: a
+/// screen of a channel, half a want frame. With [`SESSION_WANT_CHANNELS`]
+/// at most 512 summaries of 52 bytes, about 27 KB, per session start.
+const SESSION_WANT_TARGETS: usize = 32;
+/// The most states one want is answered with: two full state frames, about
+/// 40 KB of states of about 300 bytes each.
+const ANSWER_STATES_PER_WANT: usize = 128;
+/// The states a session may be answered at once: a session start's wants
+/// (at most [`SESSION_WANT_CHANNELS`]) take at most this, about 150 KB, so
+/// a message with thousands of reactors never costs a rotation megabytes;
+/// the rest comes with later sessions or reads.
+const ANSWER_BURST: u64 = 512;
+/// The states per second a session's [`AnswerBudget`] refills with.
+const ANSWER_RATE: u64 = 32;
 /// The messages remembered as asked for; past it the oldest go.
 const WANTS_KEPT: usize = 4_096;
 
@@ -257,18 +281,40 @@ pub(super) fn forward(
     }
 }
 
-/// Answers `peer`'s want, or follows a page this device served it: the
-/// states it holds of `targets` in `topic` whose messages the peer's history
-/// shows, on `queue`.
-pub(super) fn serve(
-    app: &Arc<HubApp>,
-    room_id: RoomId,
-    peer: AccountId,
-    queue: &WriterQueue,
-    topic: RoomScopeId,
-    targets: &[RoomOperationId],
-) {
-    let channel = super::governance::state(app, room_id)
+/// What one session may still be answered, in states: [`ANSWER_BURST`] at
+/// once, refilled at [`ANSWER_RATE`] per second, read lazily when asked --
+/// no timer runs for it.
+pub(super) struct AnswerBudget {
+    tokens: u64,
+    at: Option<tokio::time::Instant>,
+}
+
+impl Default for AnswerBudget {
+    fn default() -> Self {
+        Self {
+            tokens: ANSWER_BURST,
+            at: None,
+        }
+    }
+}
+
+impl AnswerBudget {
+    /// Takes at most `wanted` states from the budget; returns how many.
+    pub(super) fn take(&mut self, wanted: usize, now: tokio::time::Instant) -> usize {
+        if let Some(at) = self.at {
+            let refill = now.saturating_duration_since(at).as_secs() * ANSWER_RATE;
+            self.tokens = self.tokens.saturating_add(refill).min(ANSWER_BURST);
+        }
+        self.at = Some(now);
+        let taken = self.tokens.min(u64::try_from(wanted).unwrap_or(u64::MAX));
+        self.tokens -= taken;
+        usize::try_from(taken).unwrap_or(0)
+    }
+}
+
+/// The channel of `room_id` whose topic is `topic`, if this device knows it.
+fn channel_of(app: &HubApp, room_id: RoomId, topic: RoomScopeId) -> Option<RoomChannelId> {
+    super::governance::state(app, room_id)
         .ok()
         .and_then(|state| {
             state
@@ -277,22 +323,140 @@ pub(super) fn serve(
                 .find(|channel_id| {
                     index::channel_topic(room_id, *channel_id).is_ok_and(|t| t == topic)
                 })
-        });
-    let Some(channel_id) = channel else {
+        })
+}
+
+/// Answers `peer` with the states this device holds of `targets` in
+/// `topic` whose messages the peer's history shows: of each target whose
+/// summary differs from the one the peer sent, or of each without one (a
+/// history page served), at most [`ANSWER_STATES_PER_WANT`] and what
+/// `budget` allows. Equal summaries answer nothing.
+pub(super) fn serve(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    peer: AccountId,
+    queue: &WriterQueue,
+    topic: RoomScopeId,
+    targets: &[(RoomOperationId, Option<reaction_states::Summary>)],
+    budget: &mut AnswerBudget,
+) {
+    let store = app.store();
+    let differing: Vec<RoomOperationId> = targets
+        .iter()
+        .filter(|(target, theirs)| {
+            reaction_states::summary(store, topic, *target)
+                .is_ok_and(|ours| ours.0 > 0 && theirs.is_none_or(|theirs| theirs != ours))
+        })
+        .map(|(target, _)| *target)
+        .collect();
+    let Some(channel_id) = (!differing.is_empty())
+        .then(|| channel_of(app, room_id, topic))
+        .flatten()
+    else {
         return;
     };
     match app
         .scoped_rooms()
-        .reaction_states_for(room_id, channel_id, peer, targets)
+        .reaction_states_for(room_id, channel_id, peer, &differing)
     {
-        Ok(records) => send(queue, &state_frames(topic, records)),
+        Ok(mut records) => {
+            let allowed = budget.take(
+                records.len().min(ANSWER_STATES_PER_WANT),
+                tokio::time::Instant::now(),
+            );
+            records.truncate(allowed);
+            send(queue, &state_frames(topic, records));
+        }
         Err(error) => tracing::debug!(?error, "scoped reactions: states were not read"),
     }
 }
 
-/// A page of `channel_id` this device reads shows `targets`: asks up to
-/// [`WANT_PEERS`] session peers reading it for their states, of each message
-/// not asked for within [`WANT_INTERVAL`].
+/// `targets` of `topic` as want frames, each carrying this device's summary.
+fn want_frames(
+    app: &HubApp,
+    topic: RoomScopeId,
+    mut targets: Vec<RoomOperationId>,
+) -> Vec<RoomScopedFrame> {
+    targets.sort_unstable();
+    targets.dedup();
+    let store = app.store();
+    let summaries: Vec<RoomScopedReactionSummary> = targets
+        .into_iter()
+        .filter_map(|target| {
+            let (count, digest) = reaction_states::summary(store, topic, target).ok()?;
+            Some(RoomScopedReactionSummary {
+                target,
+                count,
+                digest,
+            })
+        })
+        .collect();
+    summaries
+        .chunks(ROOM_SCOPED_SESSION_REACTION_STATES)
+        .filter_map(|chunk| RoomScopedReactionTargets::new(chunk.to_vec()).ok())
+        .map(|targets| {
+            frame(RoomScopedFrameKind::ReactionStatesWant {
+                topic,
+                targets,
+                ext: Default::default(),
+            })
+        })
+        .collect()
+}
+
+/// A session with `peer` started, or the peer came to read `gained`
+/// topics: asks it, by summary, about the newest
+/// [`SESSION_WANT_TARGETS`] messages of each of at most
+/// [`SESSION_WANT_CHANNELS`] text channels both read -- the most recently
+/// written first. A peer holding the same states answers nothing, so a
+/// steady state costs these small frames alone; one holding others answers
+/// within its [`AnswerBudget`]. This is how a state a device missed live --
+/// offline, without a session to its holders, or sent while the author had
+/// none -- reaches it, as sessions rotate.
+pub(super) fn session_started(
+    app: &HubApp,
+    room_id: RoomId,
+    peer: AccountId,
+    queue: &WriterQueue,
+    gained: Option<&BTreeSet<RoomScopeId>>,
+) {
+    let Ok(state) = super::governance::state(app, room_id) else {
+        return;
+    };
+    let Ok(local) = app.scoped_room_runtime.local_account_id(app.store()) else {
+        return;
+    };
+    let mut channels: Vec<((u64, RoomOperationId), RoomChannelId, RoomScopeId)> = state
+        .channels()
+        .filter(|(channel_id, channel)| {
+            channel.channel_type == RoomChannelType::TEXT
+                && state.channel_history(local, *channel_id).is_some()
+                && state.channel_history(peer, *channel_id).is_some()
+        })
+        .filter_map(|(channel_id, _)| {
+            let topic = index::channel_topic(room_id, channel_id).ok()?;
+            if gained.is_some_and(|gained| !gained.contains(&topic)) {
+                return None;
+            }
+            let newest = index::newest_listed(app.store(), room_id, channel_id).ok()??;
+            Some((newest, channel_id, topic))
+        })
+        .collect();
+    channels.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+    for (_, channel_id, topic) in channels.into_iter().take(SESSION_WANT_CHANNELS) {
+        let Ok(targets) =
+            index::newest_creates(app.store(), room_id, channel_id, SESSION_WANT_TARGETS)
+        else {
+            continue;
+        };
+        send(queue, &want_frames(app, topic, targets));
+    }
+}
+
+/// A page of `channel_id` this device reads shows `targets`: asks, by
+/// summary, up to [`WANT_PEERS`] session peers reading it -- other accounts
+/// before its own other devices, which tend to miss what it missed -- of
+/// each message not asked for within [`WANT_INTERVAL`].
 pub(super) fn want(
     app: &HubApp,
     room_id: RoomId,
@@ -302,15 +466,18 @@ pub(super) fn want(
     let Ok(topic) = index::channel_topic(room_id, channel_id) else {
         return;
     };
-    let queues = app
+    let mut queues = app
         .scoped_room_runtime
         .voice_presence()
         .session_queues(room_id, &topic, None);
     if queues.is_empty() {
         return;
     }
+    if let Ok(local) = app.scoped_room_runtime.local_account_id(app.store()) {
+        others_first(&mut queues, local);
+    }
     let now = Instant::now();
-    let mut asked: Vec<RoomOperationId> = {
+    let asked: Vec<RoomOperationId> = {
         let mut inner = app.scoped_room_runtime.reaction_outbox().inner();
         let asked = targets
             .iter()
@@ -340,14 +507,28 @@ pub(super) fn want(
     if asked.is_empty() {
         return;
     }
-    asked.sort_unstable();
-    asked.dedup();
-    let frames: Vec<RoomScopedFrame> = asked
-        .chunks(ROOM_SCOPED_SESSION_REACTION_STATES)
-        .filter_map(|chunk| RoomScopedReactionTargets::new(chunk.to_vec()).ok())
-        .map(|targets| frame(RoomScopedFrameKind::ReactionStatesWant { topic, targets }))
-        .collect();
+    let frames = want_frames(app, topic, asked);
     for (_, queue) in queues.into_iter().take(WANT_PEERS) {
         send(&queue, &frames);
+    }
+}
+
+/// Orders a read's sessions so peers of other accounts come before the
+/// local account's own other devices, newest first within each.
+fn others_first<T>(queues: &mut [(AccountId, T)], local: AccountId) {
+    queues.sort_by_key(|(peer, _)| *peer == local);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reads_want_asks_other_accounts_before_its_own_devices() {
+        let local = AccountId::from_bytes([1; 32]);
+        let other = AccountId::from_bytes([2; 32]);
+        let mut queues = vec![(local, 0), (other, 1), (local, 2), (other, 3)];
+        others_first(&mut queues, local);
+        assert_eq!(queues, vec![(other, 1), (other, 3), (local, 0), (local, 2)]);
     }
 }

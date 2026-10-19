@@ -41,7 +41,9 @@ use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     ids::{AccountId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
     room_permissions::RoomPermissions,
-    room_scoped_reaction::{ReactedEmoji, ReactionSetPayload, RoomScopedReactionState},
+    room_scoped_reaction::{
+        ReactedEmoji, ReactionSetPayload, RoomScopedReactionState, RoomScopedReactionStateUnsigned,
+    },
 };
 use hub_room::GovernanceState;
 use hub_store::{
@@ -264,6 +266,89 @@ pub(super) fn get(
     .transpose()
 }
 
+/// The index meta prefix of a message's summary row:
+/// `SUMMARY ++ topic ++ target` -> `count(4) ++ digest(16)`.
+const SUMMARY: &[u8] = b"hub.reaction-summary.v1";
+
+/// What a peer compares to learn whether it holds the same states of one
+/// message: how many, and the XOR of each state's 16-byte BLAKE3 of
+/// (reactor, revision, device). XOR keeps it O(1) to move as one state
+/// replaces another, and to read: one point read, no state decoded.
+pub(super) type Summary = (u32, [u8; 16]);
+
+fn summary_key(topic: RoomScopeId, target: RoomOperationId) -> Vec<u8> {
+    let mut key = SUMMARY.to_vec();
+    key.extend_from_slice(topic.as_bytes());
+    key.extend_from_slice(target.as_bytes());
+    key
+}
+
+fn state_digest(unsigned: &RoomScopedReactionStateUnsigned) -> [u8; 16] {
+    let mut hasher = blake3::Hasher::new_derive_key("hub.room-scoped-reaction-summary.v1");
+    hasher.update(unsigned.reactor_account_id.as_bytes());
+    hasher.update(&unsigned.revision.to_be_bytes());
+    hasher.update(unsigned.device_id.as_bytes());
+    let mut digest = [0_u8; 16];
+    digest.copy_from_slice(&hasher.finalize().as_bytes()[..16]);
+    digest
+}
+
+fn decode_summary(raw: Option<Vec<u8>>) -> Summary {
+    raw.filter(|raw| raw.len() == 20)
+        .map_or((0, [0; 16]), |raw| {
+            let mut digest = [0_u8; 16];
+            digest.copy_from_slice(&raw[4..]);
+            (u32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]), digest)
+        })
+}
+
+/// The summary of the states `store` holds of `target`.
+pub(super) fn summary(
+    store: &Store,
+    topic: RoomScopeId,
+    target: RoomOperationId,
+) -> Result<Summary, ScopedRoomError> {
+    Ok(decode_summary(store.room_scoped_index_get(
+        Table::IndexMeta,
+        &summary_key(topic, target),
+    )?))
+}
+
+/// Moves `target`'s summary from holding `old` to holding `new`.
+fn move_summary(
+    rows: &mut Rows<'_>,
+    topic: RoomScopeId,
+    target: RoomOperationId,
+    old: Option<&RoomScopedReactionStateUnsigned>,
+    new: Option<&RoomScopedReactionStateUnsigned>,
+) -> Result<(), ScopedRoomError> {
+    if old.map(|old| old.order()) == new.map(|new| new.order()) {
+        return Ok(());
+    }
+    let key = summary_key(topic, target);
+    let (mut count, mut digest) = decode_summary(rows.get(Table::IndexMeta, &key)?);
+    for (state, add) in [(old, false), (new, true)] {
+        if let Some(state) = state {
+            count = if add {
+                count.saturating_add(1)
+            } else {
+                count.saturating_sub(1)
+            };
+            for (byte, part) in digest.iter_mut().zip(state_digest(state)) {
+                *byte ^= part;
+            }
+        }
+    }
+    if count == 0 {
+        rows.delete(Table::IndexMeta, &key);
+    } else {
+        let mut value = count.to_be_bytes().to_vec();
+        value.extend_from_slice(&digest);
+        rows.put(Table::IndexMeta, &key, value);
+    }
+    Ok(())
+}
+
 pub(super) fn put(
     rows: &mut Rows<'_>,
     topic: RoomScopeId,
@@ -274,6 +359,14 @@ pub(super) fn put(
         unsigned.target_create_operation_id,
         unsigned.reactor_account_id,
     );
+    let old = get(rows, topic, target, reactor)?;
+    move_summary(
+        rows,
+        topic,
+        target,
+        old.as_ref().map(|old| &old.record.unsigned),
+        Some(unsigned),
+    )?;
     rows.put(
         Table::ReactionStates,
         &reaction_states_key(topic, target, reactor),
@@ -287,7 +380,15 @@ pub(super) fn put(
     Ok(())
 }
 
-fn delete(rows: &mut Rows<'_>, topic: RoomScopeId, target: RoomOperationId, reactor: AccountId) {
+fn delete(
+    rows: &mut Rows<'_>,
+    topic: RoomScopeId,
+    target: RoomOperationId,
+    reactor: AccountId,
+) -> Result<(), ScopedRoomError> {
+    if let Some(old) = get(rows, topic, target, reactor)? {
+        move_summary(rows, topic, target, Some(&old.record.unsigned), None)?;
+    }
     rows.delete(
         Table::ReactionStates,
         &reaction_states_key(topic, target, reactor),
@@ -296,6 +397,7 @@ fn delete(rows: &mut Rows<'_>, topic: RoomScopeId, target: RoomOperationId, reac
         Table::ReactionReactors,
         &reaction_reactors_key(topic, reactor, target),
     );
+    Ok(())
 }
 
 /// Queues the state of `reactor` on `target` for the worker.
@@ -594,7 +696,7 @@ pub(super) fn forget_target(
     for (key, value) in rows.range(Table::ReactionStates, &start, &end, usize::MAX)? {
         let reactor = AccountId::from_bytes(id_at(&key, 64)?);
         if deleted {
-            delete(rows, topic, target, reactor);
+            delete(rows, topic, target, reactor)?;
             continue;
         }
         let mut stored = StoredState::decode(&value)?;
@@ -629,7 +731,7 @@ pub(super) fn forget_reactor(
                 &[],
             )?;
         }
-        delete(rows, topic, target, reactor);
+        delete(rows, topic, target, reactor)?;
     }
     Ok(())
 }

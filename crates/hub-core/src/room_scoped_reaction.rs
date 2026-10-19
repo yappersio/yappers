@@ -417,7 +417,7 @@ mod tests {
     fn reaction_frames_round_trip_and_check_their_order_and_topic() {
         use crate::room_scoped_session::{
             RoomScopedFrame, RoomScopedFrameKind, RoomScopedReactionStates,
-            RoomScopedReactionTargets,
+            RoomScopedReactionSummary, RoomScopedReactionTargets,
         };
         let first = state();
         let mut second = state();
@@ -448,16 +448,19 @@ mod tests {
         foreign.unsigned.channel_id = RoomChannelId::from_bytes([7; 32]);
         assert!(states(vec![foreign]).validate_shape().is_err());
 
-        let targets = |targets: Vec<RoomOperationId>| {
+        let summary = |byte: u8| RoomScopedReactionSummary {
+            target: RoomOperationId::from_bytes([byte; 32]),
+            count: u32::from(byte),
+            digest: [byte; 16],
+        };
+        let targets = |targets: Vec<RoomScopedReactionSummary>| {
             frame(RoomScopedFrameKind::ReactionStatesWant {
                 topic,
                 targets: RoomScopedReactionTargets::new(targets).unwrap(),
+                ext: Default::default(),
             })
         };
-        let wanted = targets(vec![
-            RoomOperationId::from_bytes([1; 32]),
-            RoomOperationId::from_bytes([2; 32]),
-        ]);
+        let wanted = targets(vec![summary(1), summary(2)]);
         let bytes = encode_canonical_body(&wanted).unwrap();
         assert_eq!(
             decode_canonical_body::<RoomScopedFrame>(&bytes).unwrap(),
@@ -465,12 +468,9 @@ mod tests {
         );
         assert!(targets(Vec::new()).validate_shape().is_err());
         assert!(
-            targets(vec![
-                RoomOperationId::from_bytes([2; 32]),
-                RoomOperationId::from_bytes([1; 32]),
-            ])
-            .validate_shape()
-            .is_err()
+            targets(vec![summary(2), summary(1)])
+                .validate_shape()
+                .is_err()
         );
     }
 

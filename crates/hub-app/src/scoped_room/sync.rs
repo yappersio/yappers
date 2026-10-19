@@ -2098,6 +2098,8 @@ async fn run_scoped_sync_loop_body(
     presence.start(queue);
     // Plan slice S47b: this device's member profile card.
     profiles.start(queue);
+    // #51: the reaction states of the newest messages, by summary.
+    super::reaction_sync::session_started(app, room_id, peer_account_id, queue, None);
     // P-PRESENCE-SCALE D2 and D4: the channel this device views, and the
     // mention notices waiting for this peer.
     viewing.tell(queue);
@@ -2447,6 +2449,13 @@ async fn run_scoped_sync_loop_body(
                 voice.topics_gained(&gained, queue)?;
                 presence.topics_gained(&gained, queue);
                 profiles.topics_gained(&gained, queue);
+                super::reaction_sync::session_started(
+                    app,
+                    room_id,
+                    peer_account_id,
+                    queue,
+                    Some(&gained),
+                );
                 viewing.tell(queue);
                 // ADR 0055 plan slice S46g: the peer's newly readable topics
                 // are compared by digest, or pulled whole while this device
@@ -2680,15 +2689,21 @@ async fn handle_inbound_frame(
             }
             Ok(LoopControl::Continue)
         }
-        RoomScopedFrameKind::ReactionStatesWant { topic, targets } => {
+        RoomScopedFrameKind::ReactionStatesWant { topic, targets, .. } => {
             if gossip.peer_may_read(&topic) {
+                let targets: Vec<_> = targets
+                    .as_slice()
+                    .iter()
+                    .map(|summary| (summary.target, Some((summary.count, summary.digest))))
+                    .collect();
                 super::reaction_sync::serve(
                     app,
                     room_id,
                     peer_account_id,
                     queue,
                     topic,
-                    targets.as_slice(),
+                    &targets,
+                    &mut peer.reaction_answers,
                 );
             }
             Ok(LoopControl::Continue)
@@ -7484,6 +7499,8 @@ struct PeerKnowledge {
     serving: ServingWindow,
     /// RH: the history pages served to this session beyond its rate.
     history_budget: HistoryBudget,
+    /// #51: the reaction states this session may still be answered.
+    reaction_answers: super::reaction_sync::AnswerBudget,
     history_session: Option<HistorySession>,
     bundle_headers: super::key_bundle::Headers,
     bundle_due: BTreeSet<(tokio::time::Instant, [u8; 32])>,
@@ -9096,7 +9113,16 @@ fn serve_history_pull(
         kind: RoomScopedFrameKind::HistoryPage(page),
     })? {
         peer.history_budget.spend(cost);
-        super::reaction_sync::serve(app, room_id, peer_account, queue, pull.topic, &targets);
+        let targets: Vec<_> = targets.into_iter().map(|target| (target, None)).collect();
+        super::reaction_sync::serve(
+            app,
+            room_id,
+            peer_account,
+            queue,
+            pull.topic,
+            &targets,
+            &mut peer.reaction_answers,
+        );
     }
     Ok(())
 }

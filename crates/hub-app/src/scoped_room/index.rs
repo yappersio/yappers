@@ -8658,6 +8658,29 @@ pub(super) fn newest_listed(
         .transpose()
 }
 
+/// #51: `channel_id`'s newest `limit` listed creates in `room_id`, newest first. One bounded
+/// reverse range read.
+pub(super) fn newest_creates(
+    store: &Store,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    limit: usize,
+) -> Result<Vec<RoomOperationId>, ScopedRoomError> {
+    if permission_scope_dirty(store, room_id, channel_id)? {
+        return Err(ScopedRoomError::Pending { missing: 0 });
+    }
+    let topic = channel_topic(room_id, channel_id)?;
+    let (start, end) = (
+        timeline_key(topic, 0, RoomOperationId::from_bytes(ZERO_ID)),
+        timeline_key(topic, u64::MAX, RoomOperationId::from_bytes(MAX_ID)),
+    );
+    store
+        .room_scoped_index_range_reverse(Table::Timeline, &start, &end, limit)?
+        .iter()
+        .map(|(key, _)| timeline_position(key).map(|(_, operation_id)| operation_id))
+        .collect()
+}
+
 /// #37: the time a new message in `channel_id` is signed with, written at the local time
 /// `now_ms`: after the channel's newest listed message ([`crate::MessageClock::stamp`]), its
 /// replies included. A channel whose newest row cannot be read is stamped by the clock alone.

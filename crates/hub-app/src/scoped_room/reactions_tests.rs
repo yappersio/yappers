@@ -36,7 +36,7 @@ use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
 use super::{
     MAX_SCOPED_PINNED_MESSAGES, ScopedImportReport, ScopedMessageContent, ScopedMessagePageRequest,
     ScopedMessageView, ScopedOutgoingAttachment, ScopedReactionSummary, ScopedRoomError, authoring,
-    derived, epoch_rotation, governance, index, reaction_states,
+    derived, epoch_rotation, governance, index, reaction_states, reaction_sync,
 };
 
 const THUMBS_UP: &str = "\u{1f44d}";
@@ -1751,4 +1751,115 @@ fn twenty_emoji_per_state_and_twenty_chips_per_message() {
     assert_eq!(chips.len(), 20);
     assert!(chips.iter().all(|chip| chip.emoji != emoji[20]));
     assert_eq!(chips[0], chip(&emoji[0], 2, true));
+}
+
+// ---------------------------------------------------------------------------
+// #51 catch-up: reaction states asked for by summary
+// (`super::reaction_sync`).
+// ---------------------------------------------------------------------------
+
+/// Every frame kind `frames` holds now.
+fn drained(
+    frames: &mut tokio::sync::mpsc::UnboundedReceiver<super::sync::QueuedFrame>,
+) -> Vec<hub_core::room_scoped_session::RoomScopedFrameKind> {
+    let mut kinds = Vec::new();
+    while let Ok(queued) = frames.try_recv() {
+        kinds.push(queued.frame.kind);
+    }
+    kinds
+}
+
+/// `asker`'s session-start wants to `holder`, `holder`'s answer to them and
+/// `asker` taking it: what a session's frames carry, run by hand. Returns
+/// how many states the answer carried.
+fn session_catch_up(asker: &TestAccount, holder: &TestAccount, room_id: RoomId) -> usize {
+    use hub_core::room_scoped_session::RoomScopedFrameKind;
+    let (queue, mut frames) = super::sync::WriterQueue::new_for_test();
+    reaction_sync::session_started(&asker.app, room_id, holder.account_id(), &queue, None);
+    let (answer_queue, mut answers) = super::sync::WriterQueue::new_for_test();
+    let mut budget = reaction_sync::AnswerBudget::default();
+    for kind in drained(&mut frames) {
+        let RoomScopedFrameKind::ReactionStatesWant { topic, targets, .. } = kind else {
+            panic!("a session start sends wants only");
+        };
+        let targets: Vec<_> = targets
+            .as_slice()
+            .iter()
+            .map(|summary| (summary.target, Some((summary.count, summary.digest))))
+            .collect();
+        reaction_sync::serve(
+            &holder.app,
+            room_id,
+            asker.account_id(),
+            &answer_queue,
+            topic,
+            &targets,
+            &mut budget,
+        );
+    }
+    let mut carried = 0;
+    for kind in drained(&mut answers) {
+        let RoomScopedFrameKind::ReactionStates { states, .. } = kind else {
+            panic!("an answer carries states only");
+        };
+        carried += states.len();
+        asker
+            .app
+            .scoped_rooms()
+            .receive_reaction_states(room_id, states.into_inner())
+            .expect("take the answer");
+    }
+    carried
+}
+
+/// A member that missed a reaction live -- no session reached it -- gets it
+/// once a session with a holder starts: its want names the message with an
+/// empty summary, and the holder answers with its state. Asked again with
+/// equal summaries, the holder answers nothing, so a steady state sends no
+/// states.
+#[test]
+fn a_session_start_brings_a_missed_state_and_then_sends_none() {
+    let owner = TestAccount::create("r51-catch-up-owner");
+    let member = TestAccount::create("r51-catch-up-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, 1_000);
+    let message = send(&owner, room_id, channel_id, "react later", 1_100);
+    catch_up(&owner, &member, room_id, channel_id);
+    // The reaction comes after the catch-up: the member never hears of it.
+    react(&owner, message, THUMBS_UP, true, 1_200);
+    react(&owner, message, HEART, true, 1_210);
+    assert!(view_of(&member, message).reactions.is_empty());
+    let topic = index::channel_topic(room_id, channel_id).expect("the channel's topic");
+    let summary = |account: &TestAccount| {
+        reaction_states::summary(account.app.store(), topic, message.create_operation_id)
+            .expect("read the summary")
+    };
+    assert_eq!(summary(&owner).0, 1, "one state, whatever its revisions");
+    assert_eq!(summary(&member).0, 0);
+
+    assert_eq!(session_catch_up(&member, &owner, room_id), 1);
+    assert_eq!(summary(&member), summary(&owner));
+    assert_eq!(
+        view_of(&member, message).reactions,
+        vec![chip(THUMBS_UP, 1, false), chip(HEART, 1, false)]
+    );
+    assert_eq!(
+        session_catch_up(&member, &owner, room_id),
+        0,
+        "equal summaries answer nothing"
+    );
+}
+
+/// A session's answers stop at its budget: a burst, then what the rate
+/// refilled, never more.
+#[test]
+fn a_sessions_answers_stop_at_its_budget() {
+    let mut budget = reaction_sync::AnswerBudget::default();
+    let start = tokio::time::Instant::now();
+    assert_eq!(budget.take(400, start), 400);
+    assert_eq!(budget.take(400, start), 112, "the rest of the burst of 512");
+    assert_eq!(budget.take(400, start), 0);
+    let later = start + std::time::Duration::from_secs(2);
+    assert_eq!(budget.take(400, later), 64, "two seconds at 32 a second");
+    let much_later = later + std::time::Duration::from_secs(3_600);
+    assert_eq!(budget.take(10_000, much_later), 512, "never past the burst");
 }

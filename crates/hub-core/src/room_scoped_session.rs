@@ -1199,9 +1199,19 @@ const _: () = assert!(
 /// #51: the reaction states one [`RoomScopedFrameKind::ReactionStates`] carries.
 pub type RoomScopedReactionStates =
     BoundedVec<RoomScopedReactionState, ROOM_SCOPED_SESSION_REACTION_STATES>;
-/// #51: the targets one [`RoomScopedFrameKind::ReactionStatesWant`] names.
+/// #51: one message a [`RoomScopedFrameKind::ReactionStatesWant`] names,
+/// with a summary of the reaction states its sender holds of it: how many,
+/// and a 16-byte digest of their (reactor, revision, device). A peer whose
+/// own summary differs answers with its states of the message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomScopedReactionSummary {
+    pub target: RoomOperationId,
+    pub count: u32,
+    pub digest: [u8; 16],
+}
+/// #51: the messages one [`RoomScopedFrameKind::ReactionStatesWant`] names.
 pub type RoomScopedReactionTargets =
-    BoundedVec<RoomOperationId, ROOM_SCOPED_SESSION_REACTION_STATES>;
+    BoundedVec<RoomScopedReactionSummary, ROOM_SCOPED_SESSION_REACTION_STATES>;
 
 /// P-PRESENCE-SCALE D1: one eagerly pushed presence state and the delivery
 /// round its sender pushes it at, one entry of a
@@ -1866,10 +1876,13 @@ pub enum RoomScopedFrameKind {
         states: RoomScopedReactionStates,
     },
     /// #51: asks for the reaction states the peer holds of `targets`,
-    /// strictly ascending message creates of the channel `topic` names.
+    /// strictly ascending message creates of the channel `topic` names,
+    /// whose summary differs from the one each carries. `ext` ends the
+    /// frame.
     ReactionStatesWant {
         topic: RoomScopeId,
         targets: RoomScopedReactionTargets,
+        ext: OpaqueExtensions,
     },
     /// A tag this build does not know. Only decoding produces it, and the
     /// codec reports such a frame as `CanonicalWireError::Unknown` without
@@ -2579,14 +2592,18 @@ impl RoomScopedFrameKind {
                 validate_gossip_topic(topic)?;
                 validate_reaction_states(topic, states.as_slice())
             }
-            Self::ReactionStatesWant { topic, targets } => {
+            Self::ReactionStatesWant { topic, targets, .. } => {
                 validate_gossip_topic(topic)?;
                 let targets = targets.as_slice();
                 if targets.is_empty() {
                     return Err(RoomScopedSessionShapeError::EmptySelector);
                 }
-                if targets.iter().any(|target| target.as_bytes() == &[0; 32])
-                    || targets.windows(2).any(|pair| pair[0] >= pair[1])
+                if targets
+                    .iter()
+                    .any(|summary| summary.target.as_bytes() == &[0; 32])
+                    || targets
+                        .windows(2)
+                        .any(|pair| pair[0].target >= pair[1].target)
                 {
                     return Err(RoomScopedSessionShapeError::InvalidSelector);
                 }
@@ -2606,6 +2623,7 @@ impl RoomScopedFrameKind {
             Self::HistoryPull(pull) => Some(&pull.ext),
             Self::HistoryPage(page) => Some(&page.ext),
             Self::JoinRequestRelay { ext, .. } => Some(ext),
+            Self::ReactionStatesWant { ext, .. } => Some(ext),
             _ => None,
         }
     }
@@ -2772,7 +2790,7 @@ frame_kinds! {
     58 => MemberInviteResponse { nonce, invite },
     59 => KeyWanted { topic, epoch_id, device_id, device_generation },
     60 => ReactionStates { topic, states },
-    61 => ReactionStatesWant { topic, targets },
+    61 => ReactionStatesWant { topic, targets, ext },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
