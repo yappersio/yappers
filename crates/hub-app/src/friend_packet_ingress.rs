@@ -349,16 +349,21 @@ impl FriendPacketIngress {
                 Ok(receipt)
             };
             let dispatch: Result<InboxReceiveOutcome, FriendPacketIngressError> = (|| {
-                if dropped {
-                    return Ok(self
-                        .app
-                        .store()
-                        .inbox()
-                        .receive_dropped_with_prepared_authority(
+                let inbox = self.app.store().inbox();
+                // One store entry point per content kind, each with the packet, its authority and
+                // the receipt; `$arg`s are what that kind needs besides.
+                macro_rules! receive {
+                    ($method:ident $(, $arg:expr)*) => {
+                        inbox.$method(
                             &verified_packet,
                             &prepared_accepted,
+                            $($arg,)*
                             build_receipt,
-                        )?);
+                        )?
+                    };
+                }
+                if dropped {
+                    return Ok(receive!(receive_dropped_with_prepared_authority));
                 }
                 Ok(match content {
                     // P-MULTI-DEVICE-DM, D4: an edit or delete changes the archived DM it names,
@@ -368,153 +373,73 @@ impl FriendPacketIngress {
                     | SupportedFriendPacketContent::DirectMessageAttachments
                     | SupportedFriendPacketContent::DirectMessageEdit
                     | SupportedFriendPacketContent::DirectMessageDelete
-                    | SupportedFriendPacketContent::DirectMessageReaction => self
-                        .app
-                        .store()
-                        .inbox()
-                        .receive_direct_message_with_prepared_authority(
-                            &verified_packet,
-                            &prepared_accepted,
-                            &self.recipient,
-                            &plaintext,
-                            now_ms,
-                            &mut OsEntropy,
-                            build_receipt,
-                        )?,
-                    SupportedFriendPacketContent::ProfileCard => self
-                        .app
-                        .store()
-                        .inbox()
-                        .receive_profile_card_with_prepared_authority(
-                            &verified_packet,
-                            &prepared_accepted,
-                            &plaintext,
-                            build_receipt,
-                        )?,
+                    | SupportedFriendPacketContent::DirectMessageReaction => receive!(
+                        receive_direct_message_with_prepared_authority,
+                        &self.recipient,
+                        &plaintext,
+                        now_ms,
+                        &mut OsEntropy
+                    ),
+                    SupportedFriendPacketContent::ProfileCard => {
+                        receive!(receive_profile_card_with_prepared_authority, &plaintext)
+                    }
                     // P-ACCOUNT-BACKUP restore locators: the friend's grant is kept in the
                     // receipt's own commit.
-                    SupportedFriendPacketContent::RestoreRendezvousGrant => self
-                        .app
-                        .store()
-                        .inbox()
-                        .receive_restore_rendezvous_grant_with_prepared_authority(
-                            &verified_packet,
-                            &prepared_accepted,
-                            &self.recipient,
-                            &plaintext,
-                            &mut OsEntropy,
-                            build_receipt,
-                        )?,
-                    SupportedFriendPacketContent::StreamOffer => self
-                        .app
-                        .store()
-                        .inbox()
-                        .receive_stream_offer_with_prepared_authority(
-                            &verified_packet,
-                            &prepared_accepted,
-                            &plaintext,
-                            now_ms,
-                            build_receipt,
-                        )?,
-                    SupportedFriendPacketContent::StreamAccept => self
-                        .app
-                        .store()
-                        .inbox()
-                        .receive_stream_accept_with_prepared_authority(
-                            &verified_packet,
-                            &prepared_accepted,
-                            &plaintext,
-                            now_ms,
-                            build_receipt,
-                        )?,
-                    SupportedFriendPacketContent::StreamReject => self
-                        .app
-                        .store()
-                        .inbox()
-                        .receive_stream_reject_with_prepared_authority(
-                            &verified_packet,
-                            &prepared_accepted,
-                            &plaintext,
-                            now_ms,
-                            build_receipt,
-                        )?,
-                    SupportedFriendPacketContent::StreamStop => self
-                        .app
-                        .store()
-                        .inbox()
-                        .receive_stream_stop_with_prepared_authority(
-                            &verified_packet,
-                            &prepared_accepted,
-                            &plaintext,
-                            now_ms,
-                            build_receipt,
-                        )?,
-                    SupportedFriendPacketContent::AudioOffer => self
-                        .app
-                        .store()
-                        .inbox()
-                        .receive_audio_offer_with_prepared_authority(
-                            &verified_packet,
-                            &prepared_accepted,
-                            &plaintext,
-                            now_ms,
-                            build_receipt,
-                        )?,
-                    SupportedFriendPacketContent::AudioAccept => self
-                        .app
-                        .store()
-                        .inbox()
-                        .receive_audio_accept_with_prepared_authority(
-                            &verified_packet,
-                            &prepared_accepted,
-                            &plaintext,
-                            now_ms,
-                            build_receipt,
-                        )?,
-                    SupportedFriendPacketContent::AudioReject => self
-                        .app
-                        .store()
-                        .inbox()
-                        .receive_audio_reject_with_prepared_authority(
-                            &verified_packet,
-                            &prepared_accepted,
-                            &plaintext,
-                            now_ms,
-                            build_receipt,
-                        )?,
-                    SupportedFriendPacketContent::AudioStop => self
-                        .app
-                        .store()
-                        .inbox()
-                        .receive_audio_stop_with_prepared_authority(
-                            &verified_packet,
-                            &prepared_accepted,
-                            &plaintext,
-                            now_ms,
-                            build_receipt,
-                        )?,
+                    SupportedFriendPacketContent::RestoreRendezvousGrant => receive!(
+                        receive_restore_rendezvous_grant_with_prepared_authority,
+                        &self.recipient,
+                        &plaintext,
+                        &mut OsEntropy
+                    ),
+                    SupportedFriendPacketContent::StreamOffer => receive!(
+                        receive_stream_offer_with_prepared_authority,
+                        &plaintext,
+                        now_ms
+                    ),
+                    SupportedFriendPacketContent::StreamAccept => receive!(
+                        receive_stream_accept_with_prepared_authority,
+                        &plaintext,
+                        now_ms
+                    ),
+                    SupportedFriendPacketContent::StreamReject => receive!(
+                        receive_stream_reject_with_prepared_authority,
+                        &plaintext,
+                        now_ms
+                    ),
+                    SupportedFriendPacketContent::StreamStop => receive!(
+                        receive_stream_stop_with_prepared_authority,
+                        &plaintext,
+                        now_ms
+                    ),
+                    SupportedFriendPacketContent::AudioOffer => receive!(
+                        receive_audio_offer_with_prepared_authority,
+                        &plaintext,
+                        now_ms
+                    ),
+                    SupportedFriendPacketContent::AudioAccept => receive!(
+                        receive_audio_accept_with_prepared_authority,
+                        &plaintext,
+                        now_ms
+                    ),
+                    SupportedFriendPacketContent::AudioReject => receive!(
+                        receive_audio_reject_with_prepared_authority,
+                        &plaintext,
+                        now_ms
+                    ),
+                    SupportedFriendPacketContent::AudioStop => receive!(
+                        receive_audio_stop_with_prepared_authority,
+                        &plaintext,
+                        now_ms
+                    ),
                     // P-FORWARD-COMPAT D9: receipted, so the sender's outbox completes, and
                     // parked for a build that knows it.
-                    SupportedFriendPacketContent::Unknown => self
-                        .app
-                        .store()
-                        .inbox()
-                        .receive_unknown_content_with_prepared_authority(
-                            &verified_packet,
-                            &prepared_accepted,
-                            now_ms,
-                            build_receipt,
-                        )?,
+                    SupportedFriendPacketContent::Unknown => {
+                        receive!(receive_unknown_content_with_prepared_authority, now_ms)
+                    }
                     SupportedFriendPacketContent::Opaque => {
-                        let outcome = self
-                            .app
-                            .store()
-                            .inbox()
-                            .receive_from_accepted_contact_with_prepared_accepted_artifact_ingress(
-                                &verified_packet,
-                                &prepared_accepted,
-                                build_receipt,
-                            )?;
+                        let outcome = receive!(
+                            receive_from_accepted_contact_with_prepared_accepted_artifact_ingress
+                        );
                         self.app.wake_inbox_processing();
                         outcome
                     }
