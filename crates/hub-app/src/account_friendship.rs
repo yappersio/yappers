@@ -73,14 +73,21 @@ impl AccountNetworkSupervisor {
     ) -> Result<AccountFriendInviteReport, AccountFriendControlError> {
         let (app, mailbox, identity, endpoint, device) = self.friend_operation_parts()?;
         let operation = async {
-            // Wave R4: a mailbox that is gone does not stop the invite. The card it carries
-            // names this device, which a friend reaches directly (address lookup, the DHT);
-            // only offline delivery waits for the mailbox.
             let (prepared, published) =
-                local_card_bounded(&app, identity, &endpoint, &device, &mailbox, now_ms)?;
-            // Within its bound, so the invite's card is on the mailbox before anyone holds it.
-            published.await;
-            friend_invite_of_card(prepared.card(), &device)
+                local_card_publishing(&app, identity, &endpoint, &device, &mailbox, now_ms)?;
+            let invite = friend_invite_of_card(prepared.card(), &device)?;
+            if invite.card().unsigned.inline_manifest_proof.is_some() {
+                // The invite carries the whole card: nobody needs the mailbox's copy, so a
+                // mailbox that is gone costs it no more than the bound (Wave R4).
+                published.within(CARD_PUBLISH_WAIT).await;
+            } else {
+                // A friend takes the full card of a cut-down invite from the mailbox, whose
+                // copy names whichever sibling published last: this device's copy is there
+                // before the invite is handed out, so the request comes to this device. The
+                // publish ends within its own bounded attempts, a dead mailbox included.
+                published.finished().await;
+            }
+            Ok(invite)
         }
         .await;
         let (friend_invite, network_refresh) = self.finish_friend_operation(operation).await?;
@@ -329,23 +336,16 @@ async fn local_card(
 /// a mailbox that is down costs a friend request no more than this.
 const CARD_PUBLISH_WAIT: Duration = Duration::from_secs(3);
 
-/// This device's local HubCard, prepared, and whether publishing it to the mailbox ended
-/// well within [`CARD_PUBLISH_WAIT`]: the publish runs as its own task, so it finishes even
-/// when nobody waits for it, and the answer resolves `false` once the wait is over.
-fn local_card_bounded(
+/// This device's local HubCard, prepared, with its publish to the mailbox running as its
+/// own task, so it finishes even when nobody waits for it.
+fn local_card_publishing(
     app: &std::sync::Arc<crate::HubApp>,
     identity: hub_store::LocalIdentity,
     endpoint: &hub_net::IrohEndpoint,
     device: &std::sync::Arc<DeviceKeyBundle>,
     mailbox: &crate::DefaultMailboxRoute,
     now_ms: u64,
-) -> Result<
-    (
-        crate::PreparedLocalHubCard,
-        impl Future<Output = bool> + use<>,
-    ),
-    LocalHubCardError,
-> {
+) -> Result<(crate::PreparedLocalHubCard, CardPublish), LocalHubCardError> {
     let prepared = app.prepare_local_hub_card_for_active_device(
         identity,
         endpoint,
@@ -372,13 +372,43 @@ fn local_card_bounded(
         }
         published.is_ok()
     });
-    let published = async move {
-        matches!(
-            tokio::time::timeout(CARD_PUBLISH_WAIT, publish).await,
-            Ok(Ok(true))
-        )
-    };
-    Ok((prepared, published))
+    Ok((prepared, CardPublish(publish)))
+}
+
+/// This device's card on its way to the mailbox ([`local_card_publishing`]).
+struct CardPublish(tokio::task::JoinHandle<bool>);
+
+impl CardPublish {
+    /// Whether the publish ended well within `wait`; past it, it goes on in the background.
+    async fn within(self, wait: Duration) -> bool {
+        matches!(tokio::time::timeout(wait, self.0).await, Ok(Ok(true)))
+    }
+
+    /// Whether the publish ended well, once it ended.
+    async fn finished(self) -> bool {
+        matches!(self.0.await, Ok(true))
+    }
+}
+
+/// This device's local HubCard, prepared, and whether publishing it to the mailbox ended
+/// well within [`CARD_PUBLISH_WAIT`]; past it the publish goes on in the background.
+fn local_card_bounded(
+    app: &std::sync::Arc<crate::HubApp>,
+    identity: hub_store::LocalIdentity,
+    endpoint: &hub_net::IrohEndpoint,
+    device: &std::sync::Arc<DeviceKeyBundle>,
+    mailbox: &crate::DefaultMailboxRoute,
+    now_ms: u64,
+) -> Result<
+    (
+        crate::PreparedLocalHubCard,
+        impl Future<Output = bool> + use<>,
+    ),
+    LocalHubCardError,
+> {
+    let (prepared, publish) =
+        local_card_publishing(app, identity, endpoint, device, mailbox, now_ms)?;
+    Ok((prepared, publish.within(CARD_PUBLISH_WAIT)))
 }
 
 pub(crate) fn friend_invite_of_card(
