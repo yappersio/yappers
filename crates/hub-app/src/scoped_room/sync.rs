@@ -1435,6 +1435,7 @@ impl ScopedSyncHandle {
     /// holds, whatever its class, so the close is the next frame the peer
     /// reads after the one being written (`super::writer`'s module doc,
     /// "Authority loss").
+    #[cfg(test)]
     pub(super) async fn stop_revoked(self) -> Result<(), ScopedSyncError> {
         self.writer.cut();
         self.stop().await
