@@ -28,9 +28,8 @@ pub use document::{
     SignedOpDocument,
 };
 pub use network::{
-    AccountViewPublicationErrorDetail, DeviceSyncAppliedDocument, DeviceSyncClient,
-    DeviceSyncErrorDetail, DeviceSyncHandler, DeviceSyncNetworkError, DeviceSyncReport,
-    DeviceSyncRuntimeConfig, DeviceSyncTarget,
+    DeviceSyncAppliedDocument, DeviceSyncClient, DeviceSyncErrorDetail, DeviceSyncHandler,
+    DeviceSyncNetworkError, DeviceSyncReport, DeviceSyncRuntimeConfig, DeviceSyncTarget,
 };
 pub use publication::{
     LocalDocumentUseCases, LocalPublishOutcome, MAX_RECOVERY_BATCH_RECORDS, PublicationError,

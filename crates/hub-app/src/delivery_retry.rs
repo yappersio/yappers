@@ -550,7 +550,11 @@ impl<'app> DeliveryRetry<'app> {
             .ok_or(DeliveryRetryError::CoordinationUnavailable)?;
         let guard = lock.lock().await;
         let delivery = self.app.store().outbox().get(delivery_id)?;
-        let status = self.app.deliveries().cancel(delivery_id, cancelled_at_ms)?;
+        let status = self
+            .app
+            .store()
+            .outbox()
+            .cancel(delivery_id, cancelled_at_ms)?;
         drop(guard);
         let mailbox_delete = match delivery
             .and_then(|delivery| delivery.mailbox_copy.map(|copy| (delivery.envelope, copy)))
@@ -628,7 +632,11 @@ impl<'app> DeliveryRetry<'app> {
         } else {
             MailboxDeleteResult::NotQueued
         };
-        let status = self.app.deliveries().cancel(delivery_id, cancelled_at_ms)?;
+        let status = self
+            .app
+            .store()
+            .outbox()
+            .cancel(delivery_id, cancelled_at_ms)?;
         Ok((
             DeliveryCancelReport {
                 status,
@@ -1246,7 +1254,8 @@ impl<'app> DeliveryRetry<'app> {
                     Ok(MailboxMaintenance::Acknowledged(copy)) => {
                         if !recorded {
                             self.app
-                                .deliveries()
+                                .store()
+                                .outbox()
                                 .record_mailbox_acknowledgement(delivery_id, copy)?;
                         }
                         report.mailbox_acknowledged = report.mailbox_acknowledged.saturating_add(1);
@@ -1429,7 +1438,8 @@ impl<'app> DeliveryRetry<'app> {
             let guard = lock.lock().await;
             if self.current_if_exact(snapshot)?.is_some() {
                 self.app
-                    .deliveries()
+                    .store()
+                    .outbox()
                     .record_mailbox_acknowledgement(snapshot.delivery_id, *copy)?;
                 outcome.latest = self.current_if_exact(snapshot)?;
                 recorded = true;
@@ -1668,7 +1678,8 @@ impl<'app> DeliveryRetry<'app> {
                 .is_some_and(|expires_at_ms| expires_at_ms <= now_ms);
         if due {
             self.app
-                .deliveries()
+                .store()
+                .outbox()
                 .expire(delivery.envelope.delivery_id, now_ms)?;
         }
         Ok(due)
@@ -2066,7 +2077,7 @@ impl<'app> DeliveryRetry<'app> {
         delivery: &hub_store::OutboxDelivery,
         now_ms: u64,
     ) -> Result<(), DeliveryRetryError> {
-        self.app.deliveries().record_retry(
+        self.app.store().outbox().record_attempt(
             delivery.envelope.delivery_id,
             now_ms,
             self.policy.next_retry_at(
@@ -2592,8 +2603,9 @@ mod tests {
             entropy: u8,
         ) -> hub_store::OutboxDelivery {
             self.app
-                .deliveries()
-                .enqueue(
+                .store()
+                .outbox()
+                .enqueue_new(
                     SenderSelector {
                         account_id: self.sender_account,
                         device_id: self.sender.device_id(),
@@ -2632,8 +2644,9 @@ mod tests {
         fn refresh(&self, delivery: &hub_store::OutboxDelivery) -> hub_store::OutboxDelivery {
             let old = delivery.envelope.clone();
             self.app
-                .deliveries()
-                .refresh(
+                .store()
+                .outbox()
+                .refresh_revision(
                     old.delivery_id,
                     &mut PatternEntropy(150),
                     |allocation, entropy| {
@@ -3034,8 +3047,9 @@ mod tests {
         let delivery = fixture.enqueue(PacketKind::FRIEND_REQUEST, PayloadClass::INLINE, None, 110);
         fixture
             .app
-            .deliveries()
-            .record_retry(delivery.envelope.delivery_id, 10, 20_010)
+            .store()
+            .outbox()
+            .record_attempt(delivery.envelope.delivery_id, 10, 20_010)
             .unwrap();
         let endpoint = test_endpoint(73).await;
         let destination = endpoint.addr();

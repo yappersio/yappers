@@ -5,10 +5,7 @@
 //! [`MAX_RETRIES`] waits for the next request.
 use crate::{ContentResourceSignals, HubApp, dm_pin_reconciliation::Reconciled};
 use hub_crypto::DeviceKeyBundle;
-use std::{
-    sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::{sync::Arc, time::Duration};
 use tokio::{
     sync::{mpsc, oneshot, watch},
     time::Instant,
@@ -197,13 +194,8 @@ async fn reconcile(
 ) -> Result<Reconciled, DmAttachmentMaintenanceRuntimeError> {
     tokio::task::spawn_blocking(move || {
         let account = require_current_device(&app, &device)?;
-        let now_ms = u64::try_from(
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(|_| DmAttachmentMaintenanceRuntimeError::Clock)?
-                .as_millis(),
-        )
-        .map_err(|_| DmAttachmentMaintenanceRuntimeError::Clock)?;
+        let now_ms = hub_core::time::unix_now_ms()
+            .map_err(|_| DmAttachmentMaintenanceRuntimeError::Clock)?;
         match crate::dm_pin_reconciliation::maybe_reconcile(&app, &device, account, now_ms, force) {
             Ok(reconciled) => Ok(reconciled),
             Err(()) => {

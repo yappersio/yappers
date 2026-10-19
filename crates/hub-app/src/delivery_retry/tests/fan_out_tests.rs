@@ -212,7 +212,8 @@ impl FanOutFixture {
                 &mut PatternEntropy(131),
             )
             .unwrap();
-        app.deliveries()
+        app.store()
+            .outbox()
             .cancel(accepted.delivery.envelope.delivery_id, 2_501)
             .unwrap();
         let queued = app

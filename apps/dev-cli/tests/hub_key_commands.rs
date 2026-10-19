@@ -131,7 +131,8 @@ async fn publish_then_show_reuses_cli_friend_code() {
     let reopened_sender = HubApp::open(Some(resolver_directory.path())).unwrap();
     assert!(
         reopened_sender
-            .deliveries()
+            .store()
+            .outbox()
             .pending_due(u64::MAX, 10)
             .unwrap()
             .is_empty()
@@ -181,7 +182,8 @@ async fn publish_then_show_reuses_cli_friend_code() {
     let reopened_recipient = HubApp::open(Some(account_directory.path())).unwrap();
     assert!(
         reopened_recipient
-            .deliveries()
+            .store()
+            .outbox()
             .pending_due(u64::MAX, 10)
             .unwrap()
             .is_empty()

@@ -223,7 +223,7 @@ impl<'app> FriendPacketAuthoring<'app> {
             .encode()?;
             Ok((envelope, source))
         };
-        let deliveries = self.app.deliveries();
+        let outbox = self.app.store().outbox();
         #[cfg(test)]
         crate::friend_test_hooks::reached(
             crate::friend_test_hooks::Keyed::BeforeGenericEnqueue,
@@ -231,7 +231,7 @@ impl<'app> FriendPacketAuthoring<'app> {
             self.app,
         );
         let queued = if archive_text {
-            deliveries.enqueue_new_text_message_with_payload_source_at_governance_frontier(
+            outbox.enqueue_new_text_message_completing_send(
                 sender,
                 peer_account,
                 local.manifest.id_body.governance_heads.as_slice(),
@@ -246,7 +246,7 @@ impl<'app> FriendPacketAuthoring<'app> {
         } else if completes.is_some() {
             return Err(FriendPacketAuthoringError::UnsupportedFriendPacketContent);
         } else {
-            deliveries.enqueue_with_payload_source_at_governance_frontier(
+            outbox.enqueue_new_with_payload_source_at_governance_frontier(
                 sender,
                 peer_account,
                 local.manifest.id_body.governance_heads.as_slice(),
@@ -403,33 +403,37 @@ impl<'app> FriendPacketAuthoring<'app> {
         if control {
             validate_friend_control_payload(&old, &plaintext)?;
         }
-        let refreshed = self.app.deliveries().refresh_at_governance_frontier(
-            delivery_id,
-            local.manifest.id_body.governance_heads.as_slice(),
-            entropy,
-            |allocation, entropy| {
-                encrypt_packet_for_devices(
-                    &device,
-                    &local.manifest,
-                    &peer_manifest,
-                    &recipients,
-                    PacketMetadata {
-                        delivery_id: allocation.delivery_id,
-                        delivery_revision: allocation.delivery_revision,
-                        packet_seq: allocation.packet_seq,
-                        created_at_ms: old.created_at_ms,
-                        expires_at_ms: old.expires_at_ms,
-                        kind: old.kind,
-                        content_type: old.content_type.clone(),
-                        schema_version: old.schema_version,
-                        payload_class: old.payload_class,
-                    },
-                    allocation.nonce,
-                    &plaintext,
-                    entropy,
-                )
-            },
-        )?;
+        let refreshed = self
+            .app
+            .store()
+            .outbox()
+            .refresh_revision_at_governance_frontier(
+                delivery_id,
+                local.manifest.id_body.governance_heads.as_slice(),
+                entropy,
+                |allocation, entropy| {
+                    encrypt_packet_for_devices(
+                        &device,
+                        &local.manifest,
+                        &peer_manifest,
+                        &recipients,
+                        PacketMetadata {
+                            delivery_id: allocation.delivery_id,
+                            delivery_revision: allocation.delivery_revision,
+                            packet_seq: allocation.packet_seq,
+                            created_at_ms: old.created_at_ms,
+                            expires_at_ms: old.expires_at_ms,
+                            kind: old.kind,
+                            content_type: old.content_type.clone(),
+                            schema_version: old.schema_version,
+                            payload_class: old.payload_class,
+                        },
+                        allocation.nonce,
+                        &plaintext,
+                        entropy,
+                    )
+                },
+            )?;
         let _ = self.app.publish_state_invalidation(
             refreshed.envelope.from_account,
             [crate::StateInvalidationScope::Activity],

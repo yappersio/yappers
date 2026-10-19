@@ -303,11 +303,7 @@ fn current_routes(
         return Err(());
     }
     let authority = current.governance().authority_snapshot().map_err(|_| ())?;
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|_| ())?
-        .as_millis();
-    let now_ms = u64::try_from(now_ms).map_err(|_| ())?;
+    let now_ms = hub_core::time::unix_now_ms().map_err(|_| ())?;
     manifest
         .id_body
         .active_devices

@@ -43,8 +43,9 @@ fn repository_delivery_and_verified_receipt_survive_restart() {
     // A GENERIC packet needs an accepted contact in the sender's account view; this bare store
     // has none, so the restart path is exercised with a friend request.
     let queued = app
-        .deliveries()
-        .enqueue(
+        .store()
+        .outbox()
+        .enqueue_new(
             selector,
             recipient_account,
             &mut CounterEntropy(80),

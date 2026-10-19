@@ -123,7 +123,8 @@ fn removed_peer_route_is_selected_only_by_its_owned_pending_removal_and_cancel_r
         .unwrap()
     );
     remover_app
-        .deliveries()
+        .store()
+        .outbox()
         .cancel(removal.delivery.envelope.delivery_id, 3001)
         .unwrap();
     assert!(

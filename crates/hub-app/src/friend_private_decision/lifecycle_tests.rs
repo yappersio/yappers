@@ -340,7 +340,8 @@ fn ended_pair_retires_only_after_owned_control_finishes_and_new_public_head_reac
     for removal in &ended {
         fixture
             .app
-            .deliveries()
+            .store()
+            .outbox()
             .cancel(removal.delivery.envelope.delivery_id, 3_010)
             .unwrap();
     }
@@ -501,7 +502,8 @@ impl AcceptedFixture {
                 &mut PatternEntropy(131),
             )
             .unwrap();
-        app.deliveries()
+        app.store()
+            .outbox()
             .cancel(accepted.delivery.envelope.delivery_id, 2_501)
             .unwrap();
         Self {
@@ -572,7 +574,8 @@ impl AcceptedFixture {
                 &mut PatternEntropy(181),
             )
             .unwrap();
-        app.deliveries()
+        app.store()
+            .outbox()
             .cancel(accepted.delivery.envelope.delivery_id, 2_501)
             .unwrap();
         (directory, app)

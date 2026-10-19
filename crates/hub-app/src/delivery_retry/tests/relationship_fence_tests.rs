@@ -198,7 +198,8 @@ impl AcceptedDeliveryFixture {
                 &mut PatternEntropy(131),
             )
             .unwrap();
-        app.deliveries()
+        app.store()
+            .outbox()
             .cancel(accepted.delivery.envelope.delivery_id, 2_501)
             .unwrap();
         Self {
@@ -270,8 +271,9 @@ impl AcceptedDeliveryFixture {
             .manifest()
             .clone();
         self.app
-            .deliveries()
-            .enqueue(
+            .store()
+            .outbox()
+            .enqueue_new(
                 SenderSelector {
                     account_id: self.local_account,
                     device_id: self.local_device.device_id(),
@@ -329,8 +331,9 @@ impl AcceptedDeliveryFixture {
             .manifest()
             .clone();
         self.app
-            .deliveries()
-            .enqueue(
+            .store()
+            .outbox()
+            .enqueue_new(
                 SenderSelector {
                     account_id: self.local_account,
                     device_id: self.local_device.device_id(),
@@ -389,7 +392,8 @@ impl AcceptedDeliveryFixture {
         now_ms: u64,
     ) {
         self.app
-            .deliveries()
+            .store()
+            .outbox()
             .record_mailbox_acknowledgement(
                 delivery.envelope.delivery_id,
                 OutboxMailboxCopyState {

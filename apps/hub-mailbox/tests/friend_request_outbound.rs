@@ -132,7 +132,8 @@ async fn offline_friend_request_through(policy: MailboxAbusePolicy) {
     assert_eq!(stored.envelope.to_account, account_b);
     assert_eq!(
         app_a
-            .deliveries()
+            .store()
+            .outbox()
             .pending_due_for_route(u64::MAX, account_a, account_b, 10)
             .unwrap()
             .len(),

@@ -19,8 +19,9 @@ fn queued_receipt(
         device_generation: sender.device.generation(),
     };
     let delivery = app
-        .deliveries()
-        .enqueue_with_payload_source(
+        .store()
+        .outbox()
+        .enqueue_new_with_payload_source(
             selector,
             receiver.root.account_id(),
             &mut PatternEntropy(marker),
@@ -1311,7 +1312,8 @@ async fn direct_historical_packet_and_delayed_receipt_survive_restart_and_revoke
         .unwrap();
     assert_eq!(
         sender_app
-            .deliveries()
+            .store()
+            .outbox()
             .pending_due(u64::MAX, 10)
             .unwrap()
             .len(),

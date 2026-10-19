@@ -443,8 +443,8 @@ fn r03_valid_history_noop_and_small_delta_measurement_matrix() {
 
 #[cfg(feature = "scale-lab")]
 async fn r03_exchange_on_cpu(
-    left: &mut hub_app::sync::DocumentSyncSession<'_>,
-    right: &mut hub_app::sync::DocumentSyncSession<'_>,
+    left: &mut hub_app::sync::DocumentSyncSession,
+    right: &mut hub_app::sync::DocumentSyncSession,
 ) {
     for _ in 0..16 {
         let a = left.next_message_on_cpu().await.unwrap();
@@ -703,7 +703,7 @@ fn r03_open_measurement_session<'a>(
     peer_endpoint: u8,
     descriptor: &AccountDocumentDescriptor,
     manifest: ManifestId,
-) -> hub_app::sync::DocumentSyncSession<'a> {
+) -> hub_app::sync::DocumentSyncSession {
     let context = app
         .authorize_sync_peer(
             descriptor.account_id,

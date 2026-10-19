@@ -3,7 +3,7 @@ use super::{DocumentActor, DocumentLimits, SignedOpDocument};
 use hub_store::DocumentSummary;
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicBool, Ordering},
 };
 
 const MAX_ENTRIES: usize = 4;
@@ -50,42 +50,20 @@ pub(crate) enum CachedUpdate {
 pub(crate) struct VerifiedDocumentCache {
     state: Mutex<State>,
     enabled: AtomicBool,
-    hits: AtomicU64,
-    loads: AtomicU64,
-    changes: AtomicU64,
-    copied_bytes: AtomicU64,
-    candidate_extractions: AtomicU64,
-    candidate_changes: AtomicU64,
-    serialized_bytes: AtomicU64,
-    full_saves: AtomicU64,
-    validation_delta: AtomicU64,
-    validation_fallbacks: AtomicU64,
-    validation_decoded_changes: AtomicU64,
-    validation_decoded_operations: AtomicU64,
-    validation_touched_values: AtomicU64,
+    /// What the cache saved and cost, for the scale lab only (code review app-sync-dm #19).
+    #[cfg(feature = "scale-lab")]
+    work: Mutex<DocumentSchemaCacheWork>,
 }
 impl Default for VerifiedDocumentCache {
     fn default() -> Self {
         Self {
             state: Mutex::new(State::default()),
             enabled: AtomicBool::new(true),
-            hits: AtomicU64::new(0),
-            loads: AtomicU64::new(0),
-            changes: AtomicU64::new(0),
-            copied_bytes: AtomicU64::new(0),
-            candidate_extractions: AtomicU64::new(0),
-            candidate_changes: AtomicU64::new(0),
-            serialized_bytes: AtomicU64::new(0),
-            full_saves: AtomicU64::new(0),
-            validation_delta: AtomicU64::new(0),
-            validation_fallbacks: AtomicU64::new(0),
-            validation_decoded_changes: AtomicU64::new(0),
-            validation_decoded_operations: AtomicU64::new(0),
-            validation_touched_values: AtomicU64::new(0),
+            #[cfg(feature = "scale-lab")]
+            work: Mutex::new(DocumentSchemaCacheWork::default()),
         }
     }
 }
-#[cfg(feature = "scale-lab")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DocumentSchemaCacheWork {
     pub hits: u64,
@@ -148,7 +126,7 @@ impl VerifiedDocumentCache {
         if guard.summary.as_ref() != Some(summary) {
             return None;
         }
-        self.hits.fetch_add(1, Ordering::Relaxed);
+        self.count(|work| work.hits += 1);
         let (value, update) = run(&mut guard.document);
         match update {
             CachedUpdate::Unchanged => {}
@@ -217,10 +195,20 @@ impl VerifiedDocumentCache {
     pub(crate) fn enabled(&self) -> bool {
         self.enabled.load(Ordering::Relaxed)
     }
+    /// Adds to the scale lab's work counters; nothing without that feature.
+    #[cfg_attr(not(feature = "scale-lab"), allow(unused_variables))]
+    fn count(&self, add: impl FnOnce(&mut DocumentSchemaCacheWork)) {
+        #[cfg(feature = "scale-lab")]
+        if let Ok(mut work) = self.work.lock() {
+            add(&mut work);
+        }
+    }
     pub(crate) fn cold_load(&self, changes: usize, bytes: usize) {
-        self.loads.fetch_add(1, Ordering::Relaxed);
-        self.changes.fetch_add(changes as u64, Ordering::Relaxed);
-        self.copied_bytes.fetch_add(bytes as u64, Ordering::Relaxed);
+        self.count(|work| {
+            work.full_loads += 1;
+            work.load_decoded_changes += changes as u64;
+            work.copied_document_bytes += bytes as u64;
+        });
     }
     pub(crate) fn candidate_work(
         &self,
@@ -228,51 +216,26 @@ impl VerifiedDocumentCache {
         serialized_bytes: usize,
         full_save: bool,
     ) {
-        if let Some(changes) = changes {
-            self.candidate_extractions.fetch_add(1, Ordering::Relaxed);
-            self.candidate_changes
-                .fetch_add(changes as u64, Ordering::Relaxed);
-        }
-        self.serialized_bytes
-            .fetch_add(serialized_bytes as u64, Ordering::Relaxed);
-        if full_save {
-            self.full_saves.fetch_add(1, Ordering::Relaxed);
-        }
+        self.count(|work| {
+            if let Some(changes) = changes {
+                work.successful_candidate_extractions += 1;
+                work.successful_candidate_decoded_changes += changes as u64;
+            }
+            work.successful_candidate_serialized_bytes += serialized_bytes as u64;
+            work.successful_candidate_full_saves += u64::from(full_save);
+        });
     }
     pub(crate) fn candidate_validation_work(
         &self,
-        work: hub_viewbase::account_document::AccountDocumentValidationWork,
+        validation: hub_viewbase::account_document::AccountDocumentValidationWork,
     ) {
-        self.validation_delta
-            .fetch_add(work.delta_validations, Ordering::Relaxed);
-        self.validation_fallbacks
-            .fetch_add(work.full_fallbacks, Ordering::Relaxed);
-        self.validation_decoded_changes
-            .fetch_add(work.decoded_changes, Ordering::Relaxed);
-        self.validation_decoded_operations
-            .fetch_add(work.decoded_operations, Ordering::Relaxed);
-        self.validation_touched_values
-            .fetch_add(work.touched_values, Ordering::Relaxed);
-    }
-    #[cfg(feature = "scale-lab")]
-    fn work(&self) -> DocumentSchemaCacheWork {
-        DocumentSchemaCacheWork {
-            hits: self.hits.load(Ordering::Relaxed),
-            full_loads: self.loads.load(Ordering::Relaxed),
-            load_decoded_changes: self.changes.load(Ordering::Relaxed),
-            copied_document_bytes: self.copied_bytes.load(Ordering::Relaxed),
-            successful_candidate_extractions: self.candidate_extractions.load(Ordering::Relaxed),
-            successful_candidate_decoded_changes: self.candidate_changes.load(Ordering::Relaxed),
-            successful_candidate_serialized_bytes: self.serialized_bytes.load(Ordering::Relaxed),
-            successful_candidate_full_saves: self.full_saves.load(Ordering::Relaxed),
-            candidate_delta_validations: self.validation_delta.load(Ordering::Relaxed),
-            candidate_full_fallbacks: self.validation_fallbacks.load(Ordering::Relaxed),
-            candidate_decoded_changes: self.validation_decoded_changes.load(Ordering::Relaxed),
-            candidate_decoded_operations: self
-                .validation_decoded_operations
-                .load(Ordering::Relaxed),
-            candidate_touched_values: self.validation_touched_values.load(Ordering::Relaxed),
-        }
+        self.count(|work| {
+            work.candidate_delta_validations += validation.delta_validations;
+            work.candidate_full_fallbacks += validation.full_fallbacks;
+            work.candidate_decoded_changes += validation.decoded_changes;
+            work.candidate_decoded_operations += validation.decoded_operations;
+            work.candidate_touched_values += validation.touched_values;
+        });
     }
 
     /// Admits a verified document by moving it in; nothing is forked or copied.
@@ -378,7 +341,11 @@ impl crate::HubApp {
             .store(enabled, Ordering::Relaxed);
     }
     pub fn document_schema_cache_work(&self) -> DocumentSchemaCacheWork {
-        self.document_cache.work()
+        self.document_cache
+            .work
+            .lock()
+            .map(|work| *work)
+            .unwrap_or_default()
     }
 }
 
