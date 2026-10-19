@@ -1417,6 +1417,7 @@ fn pairing_cleanup_disposition(error: &AccountPairingApprovalError) -> CleanupDi
             refresh.cleanup_disposition()
         }
         AccountPairingApprovalError::AccountNotInitialized
+        | AccountPairingApprovalError::NetworkNotReady(_)
         | AccountPairingApprovalError::ClockUnavailable
         | AccountPairingApprovalError::ClockOverflow
         | AccountPairingApprovalError::RootUnlock(_)
