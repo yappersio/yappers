@@ -1,5 +1,5 @@
-//! The relays an endpoint must not send through while the last resort stands in for them
-//! (Wave R3): ours, which a probe found dead.
+//! The relays an endpoint must not send through (Wave R3): ours while the last resort
+//! stands in for them, and the custom ones while their fallback has dropped them.
 //!
 //! iroh 1.3 sends a dial's first packets to every path it knows toward the peer, and its
 //! relay actor forwards relay datagrams one at a time: a datagram for a relay that does not
@@ -17,31 +17,54 @@
 //! dead relay when the last resort comes in, offering no way to drop either. Only a new
 //! bind clears them.
 //!
-//! The set is per local endpoint, set when the last resort comes in and cleared when it
-//! goes, when its monitor stops, and when the endpoint is bound again: at most one entry
-//! per bound endpoint, each at most the endpoint's own relays.
+//! The sets are per local endpoint and per monitor ([`DeadBy`]): the last resort's, set
+//! when it comes in and cleared when it goes or its monitor stops, and the custom relays'
+//! fallback's, set when it drops them and cleared when they come back. A bind starts
+//! afresh. At most two sets per bound endpoint, each at most the endpoint's own relays.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::{Mutex, OnceLock, PoisonError},
 };
 
 use iroh::{EndpointAddr, EndpointId, RelayUrl, TransportAddr};
 
-/// `local` must not send through `relays` from now on.
-pub(crate) fn set_unreachable(local: EndpointId, relays: impl IntoIterator<Item = RelayUrl>) {
+/// Which monitor found the relays dead; each sets and clears its own, and a relay either
+/// names is avoided.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum DeadBy {
+    /// The last resort stands in for ours (`super::last_resort`).
+    LastResort,
+    /// The custom relays' fallback found them down (`super::fallback`).
+    Fallback,
+}
+
+type Table = HashMap<EndpointId, BTreeMap<DeadBy, BTreeSet<RelayUrl>>>;
+
+/// `local` must not send through `relays`, as `by` found them, from now on, in place of
+/// what `by` named before.
+pub(crate) fn set_unreachable(
+    local: EndpointId,
+    by: DeadBy,
+    relays: impl IntoIterator<Item = RelayUrl>,
+) {
     let relays: BTreeSet<RelayUrl> = relays.into_iter().collect();
     with_table(|table| {
         if relays.is_empty() {
-            table.remove(&local);
+            remove(table, local, by);
         } else {
-            table.insert(local, relays);
+            table.entry(local).or_default().insert(by, relays);
         }
     });
 }
 
-/// `local` may send through every relay again.
-pub(crate) fn clear_unreachable(local: EndpointId) {
+/// `local` may send again through what `by` named.
+pub(crate) fn clear_unreachable(local: EndpointId, by: DeadBy) {
+    with_table(|table| remove(table, local, by));
+}
+
+/// `local` was bound again: it avoids nothing until a monitor says so.
+pub(crate) fn forget_endpoint(local: EndpointId) {
     with_table(|table| table.remove(&local));
 }
 
@@ -51,7 +74,7 @@ pub(crate) fn is_unreachable(local: EndpointId, relay: &RelayUrl) -> bool {
     with_table(|table| {
         table
             .get(&local)
-            .is_some_and(|relays| relays.contains(relay))
+            .is_some_and(|sets| sets.values().any(|relays| relays.contains(relay)))
     })
 }
 
@@ -59,17 +82,27 @@ pub(crate) fn is_unreachable(local: EndpointId, relay: &RelayUrl) -> bool {
 #[must_use]
 pub(crate) fn reachable_addr(local: EndpointId, mut addr: EndpointAddr) -> EndpointAddr {
     with_table(|table| {
-        if let Some(relays) = table.get(&local) {
-            addr.addrs.retain(
-                |address| !matches!(address, TransportAddr::Relay(url) if relays.contains(url)),
-            );
+        if let Some(sets) = table.get(&local) {
+            addr.addrs.retain(|address| {
+                !matches!(address, TransportAddr::Relay(url)
+                    if sets.values().any(|relays| relays.contains(url)))
+            });
         }
     });
     addr
 }
 
-fn with_table<T>(operation: impl FnOnce(&mut HashMap<EndpointId, BTreeSet<RelayUrl>>) -> T) -> T {
-    static TABLE: OnceLock<Mutex<HashMap<EndpointId, BTreeSet<RelayUrl>>>> = OnceLock::new();
+fn remove(table: &mut Table, local: EndpointId, by: DeadBy) {
+    if let Some(sets) = table.get_mut(&local) {
+        sets.remove(&by);
+        if sets.is_empty() {
+            table.remove(&local);
+        }
+    }
+}
+
+fn with_table<T>(operation: impl FnOnce(&mut Table) -> T) -> T {
+    static TABLE: OnceLock<Mutex<Table>> = OnceLock::new();
     let table = TABLE.get_or_init(Mutex::default);
     operation(&mut table.lock().unwrap_or_else(PoisonError::into_inner))
 }
@@ -101,7 +134,7 @@ mod tests {
             .with_relay_url(alive.clone())
             .with_ip_addr(direct);
 
-        set_unreachable(local, [dead.clone()]);
+        set_unreachable(local, DeadBy::LastResort, [dead.clone()]);
         assert!(is_unreachable(local, &dead));
         assert!(!is_unreachable(local, &alive));
         let reachable = reachable_addr(local, addr.clone());
@@ -110,8 +143,28 @@ mod tests {
         // Another endpoint of the process keeps every path.
         assert_eq!(reachable_addr(other, addr.clone()), addr);
 
-        clear_unreachable(local);
+        clear_unreachable(local, DeadBy::LastResort);
         assert!(!is_unreachable(local, &dead));
         assert_eq!(reachable_addr(local, addr.clone()), addr);
+    }
+
+    /// Each monitor clears only what it named: a relay the other still names stays out.
+    #[test]
+    fn the_fallback_and_the_last_resort_keep_their_own_dead_relays() {
+        let local = SecretKey::from_bytes(&[0x66; 32]).public();
+        let (custom, ours) = (
+            url("https://custom.example.org"),
+            url("https://ours.example.org"),
+        );
+        set_unreachable(local, DeadBy::Fallback, [custom.clone()]);
+        set_unreachable(local, DeadBy::LastResort, [custom.clone(), ours.clone()]);
+        clear_unreachable(local, DeadBy::LastResort);
+        assert!(is_unreachable(local, &custom));
+        assert!(!is_unreachable(local, &ours));
+        clear_unreachable(local, DeadBy::Fallback);
+        assert!(!is_unreachable(local, &custom));
+        set_unreachable(local, DeadBy::Fallback, [custom.clone()]);
+        forget_endpoint(local);
+        assert!(!is_unreachable(local, &custom));
     }
 }

@@ -106,6 +106,25 @@ fn spawn_with_tls(
     }
 }
 
+/// Keeps the endpoint `local` off the custom relays `dropped` from now on
+/// (`super::unreachable`), as the fallback does once it drops them, except for any that is
+/// also a default relay. An endpoint bound again while they are down calls this before
+/// anything dials.
+pub fn avoid_dead_custom_relays(
+    local: iroh::EndpointId,
+    dropped: &[RelayUrl],
+    defaults: &RelayMap,
+) {
+    super::unreachable::set_unreachable(
+        local,
+        super::unreachable::DeadBy::Fallback,
+        dropped
+            .iter()
+            .filter(|url| !defaults.contains(url))
+            .cloned(),
+    );
+}
+
 /// The running fallback monitor, owned by whoever owns its endpoint.
 #[derive(Debug)]
 pub struct RelayFallbackTask {
@@ -230,6 +249,13 @@ impl Driver {
         for action in actions {
             match action {
                 FallbackAction::InsertRelays(urls) => {
+                    // The custom relays come back: a probe answered.
+                    if urls.iter().any(|url| self.custom.urls().contains(url)) {
+                        super::unreachable::clear_unreachable(
+                            self.endpoint.id(),
+                            super::unreachable::DeadBy::Fallback,
+                        );
+                    }
                     for url in urls {
                         let config = self
                             .defaults
@@ -241,6 +267,17 @@ impl Driver {
                     }
                 }
                 FallbackAction::RemoveRelays(urls) => {
+                    // The custom relays leave because none connected: no dial or lookup
+                    // of this endpoint names them while they are out
+                    // (`super::unreachable`).
+                    let dropped: Vec<_> = urls
+                        .iter()
+                        .filter(|url| self.custom.urls().contains(url))
+                        .cloned()
+                        .collect();
+                    if !dropped.is_empty() {
+                        avoid_dead_custom_relays(self.endpoint.id(), &dropped, &self.defaults);
+                    }
                     for url in urls {
                         self.endpoint.remove_relay(&url).await;
                     }

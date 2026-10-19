@@ -667,12 +667,20 @@ async fn the_monitor_falls_back_when_the_custom_relay_goes_down() {
     assert_in_order(
         &seen,
         &[
-            RelayRouteStatus::Custom { home: custom_url },
+            RelayRouteStatus::Custom {
+                home: custom_url.clone(),
+            },
             RelayRouteStatus::CustomConnecting,
             RelayRouteStatus::FallbackConnecting,
-            RelayRouteStatus::FallenBack { home: default_url },
+            RelayRouteStatus::FallenBack {
+                home: default_url.clone(),
+            },
         ],
     );
+    // The dropped custom relay leaves every dial of the endpoint; the default stays.
+    use crate::relays::unreachable::is_unreachable;
+    assert!(is_unreachable(endpoint.id(), &custom_url));
+    assert!(!is_unreachable(endpoint.id(), &default_url));
 
     monitor.shutdown().await.expect("the monitor stops cleanly");
     endpoint.close().await;

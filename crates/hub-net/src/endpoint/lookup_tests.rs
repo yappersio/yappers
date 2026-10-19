@@ -370,7 +370,11 @@ async fn dials_naming_a_dead_relay_do_not_stall_the_live_one() {
             .await
             .expect("each endpoint reaches the live relay in time");
     }
-    crate::relays::unreachable::set_unreachable(dialer.id(), [dead.clone()]);
+    crate::relays::unreachable::set_unreachable(
+        dialer.id(),
+        crate::relays::unreachable::DeadBy::LastResort,
+        [dead.clone()],
+    );
 
     // An endpoint nobody runs, dialed again and again by a route naming the dead relay.
     let ghost = SecretKey::from_bytes(&[0x7f; 32]).public();
@@ -406,7 +410,7 @@ async fn dials_naming_a_dead_relay_do_not_stall_the_live_one() {
     connection.close(VarInt::from_u32(0), b"done");
     spam.abort();
     accepted.abort();
-    crate::relays::unreachable::clear_unreachable(dialer.id());
+    crate::relays::unreachable::forget_endpoint(dialer.id());
     dialer.close().await;
     listener.close().await;
     live_server.shutdown().await.expect("stop the test relay");

@@ -101,6 +101,7 @@ pub fn spawn_last_resort(
 pub fn avoid_dead_relays(local: iroh::EndpointId, ours: &[RelayUrl], last_resort: &RelayMap) {
     super::unreachable::set_unreachable(
         local,
+        super::unreachable::DeadBy::LastResort,
         ours.iter()
             .filter(|url| !last_resort.contains(url))
             .cloned(),
@@ -178,7 +179,10 @@ impl Driver {
                                 self.endpoint.remove_relay(&url).await;
                             }
                         }
-                        super::unreachable::clear_unreachable(self.endpoint.id());
+                        super::unreachable::clear_unreachable(
+                            self.endpoint.id(),
+                            super::unreachable::DeadBy::LastResort,
+                        );
                         self.status.set_last_resort(false);
                     }
                     Action::Probe => {
@@ -214,7 +218,10 @@ impl Driver {
                 }
             };
         }
-        super::unreachable::clear_unreachable(self.endpoint.id());
+        super::unreachable::clear_unreachable(
+            self.endpoint.id(),
+            super::unreachable::DeadBy::LastResort,
+        );
     }
 }
 

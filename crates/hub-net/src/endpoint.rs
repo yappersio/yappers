@@ -244,7 +244,7 @@ impl EndpointConfig {
         observer.register(endpoint.id());
         // A fresh bind is a restart of this endpoint: it keeps no refusals (D7).
         crate::peer_protocol::forget_local_endpoint(endpoint.id());
-        crate::relays::unreachable::clear_unreachable(endpoint.id());
+        crate::relays::unreachable::forget_endpoint(endpoint.id());
         Ok(endpoint)
     }
 }

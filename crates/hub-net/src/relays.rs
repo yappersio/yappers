@@ -39,7 +39,7 @@ use n0_future::{FuturesUnordered, StreamExt};
 use tokio::{sync::watch, time::Instant};
 use url::Url;
 
-pub use fallback::{RelayFallbackTask, spawn_relay_fallback};
+pub use fallback::{RelayFallbackTask, avoid_dead_custom_relays, spawn_relay_fallback};
 pub use last_resort::{LastResortTask, LastResortTimings, avoid_dead_relays, spawn_last_resort};
 
 /// The most custom relays one device names.
