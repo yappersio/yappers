@@ -32,14 +32,25 @@ use tokio::time::Instant;
 
 use crate::{
     config::{LimitsSection, MailboxRate},
-    limits::{Limiter, Rate, ReplayWindow},
-    providers::Pusher,
+    limits::{Limiter, Rate, Replay, ReplayWindow},
+    providers::{Pusher, push_target},
 };
 
 /// How far a batch's issue time may be from the gateway's clock.
 const MAX_CLOCK_SKEW_MS: u64 = 60_000;
 const REPLAY_WINDOW: Duration = Duration::from_secs(120);
 const REPLAY_CAPACITY: usize = 200_000;
+/// One mailbox's share of the replay window: well above what the fastest
+/// allowlisted rate sends in a window, far below the whole (review F2).
+const REPLAY_PER_MAILBOX: usize = 25_000;
+/// Batches all mailboxes outside the allowlist may send together, a second
+/// and in a burst: fresh endpoint keys each get their own rate, so this bounds
+/// them together, and keeps what they can put in the replay window well under
+/// its capacity (120 s at 500/s is 60,000). Allowlisted mailboxes are outside it.
+const UNKNOWN_INGRESS: Rate = Rate {
+    per_second: 500.0,
+    burst: 1_000.0,
+};
 const MAILBOX_CAPACITY: usize = 100_000;
 const TOKEN_CAPACITY: usize = 1_000_000;
 const CONTENT_TYPE: &str = "application/x-hub-postcard";
@@ -55,8 +66,9 @@ pub struct Gateway {
 }
 
 struct Limits {
-    replay: ReplayWindow,
+    replay: ReplayWindow<IrohEndpointId>,
     mailboxes: Limiter<IrohEndpointId>,
+    unknown_ingress: Limiter<()>,
     tokens: Limiter<[u8; 32]>,
 }
 
@@ -98,8 +110,9 @@ impl Gateway {
                 Rate::per(limits.calls_per_hour, Duration::from_secs(3_600)),
             ],
             state: Mutex::new(Limits {
-                replay: ReplayWindow::new(REPLAY_WINDOW, REPLAY_CAPACITY),
+                replay: ReplayWindow::new(REPLAY_WINDOW, REPLAY_CAPACITY, REPLAY_PER_MAILBOX),
                 mailboxes: Limiter::new(MAILBOX_CAPACITY),
+                unknown_ingress: Limiter::new(1),
                 tokens: Limiter::new(TOKEN_CAPACITY),
             }),
         }
@@ -128,11 +141,10 @@ impl Gateway {
             PushWakeClass::CALL => PushWakeClass::CALL,
             _ => PushWakeClass::MESSAGE,
         };
-        let token_key = *blake3::Hasher::new()
-            .update(&[class.0])
-            .update(registration.token.as_slice())
-            .finalize()
-            .as_bytes();
+        // The token the provider really sends to is the one the rate counts.
+        let target = push_target(&registration, class);
+        let class = target.class;
+        let token_key = target.rate_key();
         let rates = if class == PushWakeClass::CALL {
             &self.call_rates
         } else {
@@ -164,6 +176,17 @@ fn refuse(status: StatusCode, reason: &'static str) -> Response {
     (status, reason).into_response()
 }
 
+/// `429` asking the mailbox to come back after `wait`.
+fn retry_after(wait: Duration, reason: &'static str) -> Response {
+    let seconds = wait.as_secs().saturating_add(1).to_string();
+    (
+        StatusCode::TOO_MANY_REQUESTS,
+        [(header::RETRY_AFTER, seconds)],
+        reason,
+    )
+        .into_response()
+}
+
 async fn wake(State(gateway): State<Arc<Gateway>>, body: Bytes) -> Response {
     let Ok(signed) = decode_canonical_body::<SignedPushWakeBatch>(&body) else {
         return refuse(StatusCode::BAD_REQUEST, "not a signed wake batch");
@@ -179,13 +202,20 @@ async fn wake(State(gateway): State<Arc<Gateway>>, body: Bytes) -> Response {
     }
     let mailbox = batch.mailbox_endpoint_id;
     let wakes = batch.wakes.into_inner();
+    // One lock, in this order (review F2): a replay or a full window refuses
+    // first; then the mailbox's rate, then the ingress of all mailboxes
+    // outside the allowlist; only a batch past all of them is remembered, so
+    // a refused one uses no room in the replay window.
     {
         let now = Instant::now();
         let mut limits = gateway.limits();
-        if !limits.replay.first_use(batch.nonce, now) {
-            return refuse(StatusCode::CONFLICT, "replayed batch");
+        match limits.replay.check(mailbox, batch.nonce, now) {
+            Replay::Fresh => {}
+            Replay::Replayed => return refuse(StatusCode::CONFLICT, "replayed batch"),
+            Replay::Full => return retry_after(Duration::from_secs(10), "replay window full"),
         }
-        let rates: &[Rate] = match gateway.mailbox_rates.get(&mailbox) {
+        let known = gateway.mailbox_rates.get(&mailbox);
+        let rates: &[Rate] = match known {
             Some(rates) => rates,
             None => &gateway.unknown_mailbox_rates,
         };
@@ -193,14 +223,16 @@ async fn wake(State(gateway): State<Arc<Gateway>>, body: Bytes) -> Response {
             .mailboxes
             .take(mailbox, rates, wakes.len() as f64, now)
         {
-            let seconds = wait.as_secs().saturating_add(1).to_string();
-            return (
-                StatusCode::TOO_MANY_REQUESTS,
-                [(header::RETRY_AFTER, seconds)],
-                "mailbox rate",
-            )
-                .into_response();
+            return retry_after(wait, "mailbox rate");
         }
+        if known.is_none()
+            && let Err(wait) = limits
+                .unknown_ingress
+                .take((), &[UNKNOWN_INGRESS], 1.0, now)
+        {
+            return retry_after(wait, "gateway busy");
+        }
+        limits.replay.record(mailbox, batch.nonce, now);
     }
     let mut tasks = tokio::task::JoinSet::new();
     for (index, wake) in wakes.into_iter().enumerate() {
@@ -303,6 +335,39 @@ mod tests {
                 class,
                 registration: seal_push_registration(self.key, sealed_for, &plain, &mut OsEntropy)
                     .unwrap(),
+            }
+        }
+
+        /// An iOS registration: `alert` and `voip` tokens.
+        fn apns_wake(&self, alert: u8, voip: u8, class: PushWakeClass) -> PushWake {
+            let plain = PushRegistrationPlain {
+                version: WireVersion::new(),
+                platform: PushPlatform::APNS,
+                environment: PushEnvironment::PRODUCTION,
+                token: BoundedBytes::new(vec![alert; 32]).unwrap(),
+                voip_token: Some(BoundedBytes::new(vec![voip; 32]).unwrap()),
+                created_at_ms: 0,
+                ext: PushRegistrationPlainExt::default(),
+            };
+            PushWake {
+                class,
+                registration: seal_push_registration(
+                    self.key,
+                    self.mailbox(),
+                    &plain,
+                    &mut OsEntropy,
+                )
+                .unwrap(),
+            }
+        }
+
+        /// Another mailbox on the same gateway.
+        fn other_mailbox(&self, marker: u8) -> Self {
+            Self {
+                gateway: Arc::clone(&self.gateway),
+                pushed: Arc::clone(&self.pushed),
+                signer: ed25519_dalek::SigningKey::from_bytes(&[marker; 32]),
+                key: self.key,
             }
         }
 
@@ -417,5 +482,51 @@ mod tests {
             refused |= status == StatusCode::TOO_MANY_REQUESTS;
         }
         assert!(refused, "past its burst a mailbox is asked to wait");
+    }
+
+    /// review F2: batches refused past their mailbox's rate leave no nonce in
+    /// the replay window, and another mailbox is served all the while.
+    #[tokio::test]
+    async fn refused_batches_use_no_replay_room_and_others_go_on() {
+        let fixture = fixture();
+        let burst = LimitsSection::default().unknown_mailbox_burst as usize;
+        let mut refused = 0;
+        for nonce in 0..100_u8 {
+            let wakes = vec![fixture.wake(nonce, PushWakeClass::MESSAGE, fixture.mailbox())];
+            let (status, _) = post(&fixture.gateway, fixture.batch(wakes, nonce, now_ms())).await;
+            if status == StatusCode::TOO_MANY_REQUESTS {
+                refused += 1;
+            }
+        }
+        assert!(refused >= 100 - burst - 1);
+        assert!(
+            fixture.gateway.limits().replay.len() <= burst + 1,
+            "only admitted batches are remembered"
+        );
+        let other = fixture.other_mailbox(6);
+        let wakes = vec![other.wake(200, PushWakeClass::MESSAGE, other.mailbox())];
+        let (status, results) = post(&other.gateway, other.batch(wakes, 1, now_ms())).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(results, vec![PushWakeResult::SENT]);
+    }
+
+    /// review F3: a call's rate counts the VoIP token it goes to, so the same
+    /// VoIP token under another alert token is still one recipient.
+    #[tokio::test]
+    async fn a_call_rate_counts_the_voip_token_it_goes_to() {
+        let fixture = fixture();
+        let first = vec![fixture.apns_wake(1, 9, PushWakeClass::CALL)];
+        let (_, results) = post(&fixture.gateway, fixture.batch(first, 1, now_ms())).await;
+        assert_eq!(results, vec![PushWakeResult::SENT]);
+        let same_voip = vec![fixture.apns_wake(2, 9, PushWakeClass::CALL)];
+        let (_, results) = post(&fixture.gateway, fixture.batch(same_voip, 2, now_ms())).await;
+        assert_eq!(results, vec![PushWakeResult::RATE_LIMITED]);
+        let other_voip = vec![fixture.apns_wake(2, 8, PushWakeClass::CALL)];
+        let (_, results) = post(&fixture.gateway, fixture.batch(other_voip, 3, now_ms())).await;
+        assert_eq!(results, vec![PushWakeResult::SENT]);
+        assert_eq!(
+            fixture.pushed.0.lock().unwrap().as_slice(),
+            [PushWakeClass::CALL, PushWakeClass::CALL]
+        );
     }
 }
