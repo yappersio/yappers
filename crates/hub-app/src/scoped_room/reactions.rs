@@ -208,7 +208,7 @@ impl ScopedRoomUseCases {
             .as_ref()
             .map(reaction_states::StoredState::counted_entries)
             .unwrap_or_default();
-        let counts = found.marks && reaction_states::reacts(&state, channel_id, account_id);
+        let counts = reaction_states::reacts(&state, channel_id, account_id);
         let new = if counts { set.clone() } else { Vec::new() };
         let counted =
             reaction_states::count(batch.rows(), topic, target_id, account_id, &old, &set, &new)?;

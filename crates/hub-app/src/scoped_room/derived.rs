@@ -694,7 +694,11 @@ impl Worker<'_> {
                 .unwrap_or_default();
             stored.pending = false;
         }
-        let counts = found.marks && reaction_states::reacts(&governance, found.channel_id, reactor);
+        // Counted whether or not the message shows now: a read shows chips
+        // only of a message that does (`index::shows_marks`), and a hold
+        // released later re-judges no state, so counting by it would leave
+        // a state uncounted on a device that held the message for a while.
+        let counts = reaction_states::reacts(&governance, found.channel_id, reactor);
         let new = if counts {
             stored.set.clone()
         } else {
