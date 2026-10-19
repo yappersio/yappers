@@ -40,18 +40,18 @@ describe("onboarding's password step", () => {
   it("sits between the account and the recovery words on the create path", () => {
     const root = CARD_ROOT.exec(render("create"))?.[0] ?? "";
     expect(root).toContain('data-step="password"');
-    // Experience, Account, Password, Backup, Profile, Ready.
-    expect(root).toContain("--onb-steps:6");
-    expect(root).toContain("--onb-step:3");
+    // Experience, Connection privacy, Account, Password, Backup, Profile, Ready.
+    expect(root).toContain("--onb-steps:7");
+    expect(root).toContain("--onb-step:4");
     expect(render("create")).toContain("Password");
   });
 
   it("imports from the same step on the import path, after the words", () => {
     const html = render("import");
     const root = CARD_ROOT.exec(html)?.[0] ?? "";
-    // Experience, Import, Password, Ready.
-    expect(root).toContain("--onb-steps:4");
-    expect(root).toContain("--onb-step:3");
+    // Experience, Connection privacy, Import, Password, Ready.
+    expect(root).toContain("--onb-steps:5");
+    expect(root).toContain("--onb-step:4");
     expect(byRole(html, "button", "Import")?.attrs["data-variant"]).toBe("primary");
     expect(byRole(html, "button", "Continue")).toBeNull();
   });

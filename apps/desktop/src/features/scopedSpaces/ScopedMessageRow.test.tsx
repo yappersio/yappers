@@ -15,6 +15,13 @@ import { SpaceReplyJumpProvider, type SpaceReplyJump } from "../messageBody/repl
 import { pendingMessageRow, ScopedMessageRow, type ScopedMessageRowProps } from "./ScopedMessageRow";
 import { pendingScopedMessage } from "./scopedSendQueue";
 
+// Previews stay off until the device setting is read, and static rendering sees only that first
+// state; these tests render with the Standard default, previews on.
+vi.mock("../messageBody/linkPolicyStore", async (original) => ({
+  ...(await original<typeof import("../messageBody/linkPolicyStore")>()),
+  usePreviewsEnabled: () => true,
+}));
+
 const SPACE_ID = "a".repeat(64);
 const CHANNEL_ID = "b".repeat(64);
 const LOCAL_ACCOUNT_ID = "c".repeat(64);

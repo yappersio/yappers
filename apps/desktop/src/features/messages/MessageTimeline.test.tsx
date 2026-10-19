@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type {
   ConversationMessageSnapshot,
@@ -12,6 +12,13 @@ import { byRole, countRole, hasPart, parseMarkup, textContent, type MarkupNode }
 
 import { cancelOutcome } from "./DeliveryIndicator";
 import { MessageTimeline } from "./MessageTimeline";
+
+// Previews stay off until the device setting is read, and static rendering sees only that first
+// state; these tests render with the Standard default, previews on.
+vi.mock("../messageBody/linkPolicyStore", async (original) => ({
+  ...(await original<typeof import("../messageBody/linkPolicyStore")>()),
+  usePreviewsEnabled: () => true,
+}));
 
 const ACCOUNT_ID = "a".repeat(64);
 const PEER_ACCOUNT_ID = "b".repeat(64);

@@ -26,14 +26,14 @@ describe("the journey frame", () => {
     const root = rootAttrs(render(<OnboardingCard step="backup" path="create" title="Backup" />));
     expect(root).toContain('data-kind="journey"');
     expect(root).toContain('data-motion="forward"');
-    expect(root).toContain("--onb-steps:6");
-    expect(root).toContain("--onb-step:4");
+    expect(root).toContain("--onb-steps:7");
+    expect(root).toContain("--onb-step:5");
   });
 
   it("counts the shorter import and pair paths", () => {
     const root = rootAttrs(render(<OnboardingCard step="ready" path="pair" title="Ready" />));
-    expect(root).toContain("--onb-steps:3");
-    expect(root).toContain("--onb-step:3");
+    expect(root).toContain("--onb-steps:4");
+    expect(root).toContain("--onb-step:4");
   });
 
   it("keeps startup and recovery cards notices that size to their content and never move", () => {
