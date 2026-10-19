@@ -1054,3 +1054,140 @@ async fn a_returning_sibling_lists_a_space_its_account_joined_while_it_was_away(
     .await
     .expect("a returning sibling's Space catch-up must not hang");
 }
+
+async fn accept_on_a_different_sibling(mailbox_down: bool) {
+    let mailbox = Mailbox::start().await;
+    let mut service = Some(mailbox.service);
+    let mut d1 = Device::open("pending-d1");
+    let mut friend = Device::open("pending-friend");
+    for device in [&mut d1, &mut friend] {
+        device
+            .app
+            .create_account(InitialVaultProtector::WindowsUser)
+            .unwrap();
+        device.start(&mailbox.route).await;
+    }
+    let account = d1.account();
+    let peer = friend.account();
+    let mut d2 = Device::open("pending-d2");
+    let mut d3 = Device::open("pending-d3");
+    pair(&mut d1, &mut d2, &mailbox.route).await;
+    pair(&mut d1, &mut d3, &mailbox.route).await;
+    until(
+        &mut [&mut d1, &mut d2, &mut d3, &mut friend],
+        peer,
+        "paired pending-card fixture",
+        SIBLING_BOUND,
+        |devices| {
+            devices[..3]
+                .iter()
+                .all(|device| device.active_devices() == 3)
+        },
+    )
+    .await;
+    d1.stop().await;
+    d3.stop().await;
+    let invite = d2
+        .network()
+        .prepare_friend_invite(now_ms())
+        .await
+        .unwrap()
+        .friend_invite;
+    let requested = friend
+        .network()
+        .request_friend_invite(
+            invite,
+            FriendDisplayName::new("Friend".into()).unwrap(),
+            None,
+            now_ms(),
+        )
+        .await
+        .unwrap();
+    until(
+        &mut [&mut d2, &mut friend],
+        peer,
+        "request reaches d2 only",
+        SIBLING_BOUND,
+        |devices| devices[0].contact(peer) == Some(ContactState::PENDING),
+    )
+    .await;
+    assert_eq!(d1.contact(peer), None);
+    assert_eq!(d3.contact(peer), None);
+    assert!(d1.app.store().hub_cards().current(peer).unwrap().is_none());
+    assert!(d2.app.store().hub_cards().current(peer).unwrap().is_some());
+    if mailbox_down {
+        service.take().unwrap().shutdown().await.unwrap();
+    }
+    // With the mailbox already down, only direct sibling routes can supply this card.
+    d1.start(&mailbox.route).await;
+    d3.start(&mailbox.route).await;
+    until(
+        &mut [&mut d1, &mut d2, &mut d3, &mut friend],
+        peer,
+        "pending card reaches d1",
+        SIBLING_BOUND,
+        |devices| {
+            devices[0].contact(peer) == Some(ContactState::PENDING)
+                && devices[0]
+                    .app
+                    .store()
+                    .hub_cards()
+                    .current(peer)
+                    .unwrap()
+                    .is_some()
+        },
+    )
+    .await;
+    d2.stop().await;
+    let accepted = d1
+        .network()
+        .accept_friend(requested.delivery.request_id, now_ms())
+        .await
+        .unwrap();
+    assert_eq!(
+        accepted.delivery.path,
+        hub_app::FriendDeliveryPath::DirectReceipt
+    );
+    d2.start(&mailbox.route).await;
+    until(
+        &mut [&mut d1, &mut d2, &mut d3, &mut friend],
+        peer,
+        "all devices accept d2's request through d1",
+        SIBLING_BOUND,
+        |devices| {
+            devices[..3]
+                .iter()
+                .all(|device| device.contact(peer) == Some(ContactState::ACCEPTED))
+                && devices[3].contact(account) == Some(ContactState::ACCEPTED)
+        },
+    )
+    .await;
+    for mut device in [d1, d2, d3, friend] {
+        device.stop().await;
+    }
+    if let Some(service) = service {
+        service.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn d2_receives_and_d1_accepts_the_pending_friend_request() {
+    let _serial = SERIAL.lock().await;
+    tokio::time::timeout(
+        Duration::from_secs(300),
+        accept_on_a_different_sibling(false),
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn d2_receives_and_d1_accepts_with_the_mailbox_down() {
+    let _serial = SERIAL.lock().await;
+    tokio::time::timeout(
+        Duration::from_secs(300),
+        accept_on_a_different_sibling(true),
+    )
+    .await
+    .unwrap();
+}

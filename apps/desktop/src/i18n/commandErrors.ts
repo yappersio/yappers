@@ -85,6 +85,7 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["friend_network_unavailable scoped_network_unavailable dm_call_network_unavailable dm_attachment_network_unavailable", "The connection is not ready. Check your connection and try again.", "Bağlantı hazır değil. Bağlantını kontrol edip tekrar dene."],
   ["friend_invite_service_unreachable", "Your personal mailbox cannot be reached. Keep Yappers open and try again.", "Posta kutuna ulaşılamıyor. Yappers'ı açık tutup tekrar dene."],
   ["friend_invite_registration_rejected", "Your personal mailbox refused registration. Check its settings and try again later.", "Posta kutun kaydı reddetti. Ayarlarını kontrol edip sonra tekrar dene."],
+  ["friend_request_not_synced", "This request hasn't reached this device yet. Try again in a moment.", "Bu istek henüz bu cihaza ulaşmadı. Birazdan tekrar dene."],
   ["friend_request_retry_later", "Their request list is full. Keep Yappers open; it will retry later.", "İstek listeleri dolu. Yappers açık kalsın; sonra tekrar denenir."],
   ["profile_required_for_friend_request", "A profile is needed for friend requests. Set your profile first.", "Arkadaşlık isteği için profil gerekiyor. Önce profilini oluştur."],
   ["friend_request_on_probation", "New members must wait before sending friend requests here. Try again after the waiting period.", "Yeni üyeler burada hemen arkadaşlık isteği gönderemez. Bekleme bitince tekrar dene."],

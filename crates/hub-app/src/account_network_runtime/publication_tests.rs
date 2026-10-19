@@ -2705,3 +2705,62 @@ async fn a_friend_packet_waits_for_the_receivers_work_permits() {
     target.shutdown().await.unwrap();
     mailbox.close().await;
 }
+
+#[tokio::test]
+async fn accepting_without_the_pending_peer_card_is_retryable_and_writes_nothing() {
+    let sender = TestAccount::new();
+    let receiver = TestAccount::new();
+    let (mailbox, route) = mailbox(231).await;
+    let source = AccountProtocolServer::start_with_mailbox_route(
+        Arc::clone(&sender.app),
+        EndpointMode::LocalOnly,
+        &route,
+    )
+    .await
+    .unwrap();
+    let target = AccountProtocolServer::start_with_mailbox_route(
+        Arc::clone(&receiver.app),
+        EndpointMode::LocalOnly,
+        &route,
+    )
+    .await
+    .unwrap();
+    let requested = authored_request(&sender.app, &source, &receiver.app, 39);
+    send_request(&source, target.endpoint_addr(), &requested).await;
+    let local = target.identity().account_id();
+    let peer = source.identity().account_id();
+    // Model the sibling's missing card without removing its signed relationship evidence.
+    let store = receiver.app.store();
+    store.hub_cards().remove_account(peer).unwrap();
+    let checkpoint = receiver.app.rebuild_account_view(local).unwrap();
+    let contacts = checkpoint.snapshot.id_body.contacts.as_slice();
+    assert!(contacts.iter().any(|contact| contact.peer_account == peer
+        && contact.state == hub_core::wire::ContactState::PENDING));
+    let before = store.persisted_rows_fingerprint().unwrap();
+    for _ in 0..2 {
+        let result = crate::friend_request_outbound::send_friend_accept_on_endpoint(
+            &receiver.app,
+            target.identity(),
+            target.endpoint(),
+            &target.signing_device(),
+            requested.request_id,
+            2000,
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(crate::FriendControlOutboundError::PendingPeerCardNotSynced)
+        ));
+        assert_eq!(before, store.persisted_rows_fingerprint().unwrap());
+        assert_eq!(
+            store
+                .account_views()
+                .load_current_checkpoint(local)
+                .unwrap(),
+            Some(checkpoint.clone())
+        );
+    }
+    source.shutdown().await.unwrap();
+    target.shutdown().await.unwrap();
+    mailbox.close().await;
+}

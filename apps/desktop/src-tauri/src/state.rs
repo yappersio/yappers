@@ -689,6 +689,7 @@ pub enum DesktopStateError {
     FriendInviteRegistrationRejected,
     FriendInvitePreparation,
     FriendControl,
+    FriendRequestNotSynced,
     FriendLimitReached,
     ContentTypeTooLong,
     InvalidContentType,
