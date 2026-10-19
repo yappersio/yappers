@@ -18,6 +18,7 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { useNetworkPhase } from "../../shared/network/useNetworkPhase";
 import { useDecor } from "../../shared/theme/decorSlots";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
+import { toast } from "../../shared/ui/overlay/toast";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import {
   utilityStore,
@@ -149,7 +150,15 @@ export function PeopleLibrary({
       onSnapshot(snapshot);
       current.reconcileRelationship(accountId, snapshot.account.state === "ready" ? snapshot.account.contacts : []);
     } catch (error) {
-      peopleSessionStore.getState().failRelationship(accountId, contact.accountId, generation, commandErrorCode(error));
+      const code = commandErrorCode(error);
+      const current = peopleSessionStore.getState();
+      if (!current.isRelationshipCurrent(accountId, contact.accountId, generation)) return;
+      if (code === "friend_request_not_synced") {
+        current.completeRelationship(accountId, contact.accountId, generation);
+        toast.show({ tone: "info", title: messages.people.relationshipError(code) });
+      } else {
+        current.failRelationship(accountId, contact.accountId, generation, code);
+      }
     }
   }
 

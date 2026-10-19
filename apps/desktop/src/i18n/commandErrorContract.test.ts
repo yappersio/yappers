@@ -60,3 +60,8 @@ it("covers every current command error serializer in both locales, without chang
     }
   }
 });
+
+it("explains the retryable unsynced friend request in both locales", () => {
+  expect(presentCommandError("en", "friend_request_not_synced").message).toBe("This request hasn't reached this device yet. Try again in a moment.");
+  expect(presentCommandError("tr", "friend_request_not_synced").message).toBe("Bu istek henüz bu cihaza ulaşmadı. Birazdan tekrar dene.");
+});

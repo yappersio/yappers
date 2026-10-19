@@ -165,16 +165,12 @@ pub(crate) async fn send_friend_accept_on_endpoint(
     now_ms: u64,
 ) -> Result<FriendControlDelivery, FriendControlOutboundError> {
     let local_account = identity.account_id();
-    let peer_account = pending_peer_account(app, local_account, request_id)?;
-    let peer_route = app
-        .store()
-        .hub_cards()
-        .current(peer_account)?
-        .ok_or(FriendControlOutboundError::PeerHubCardUnavailable)?;
+    let peer_route = pending_peer_card(app, local_account, request_id)?;
     let peer_card = peer_route
         .cards()
         .first()
-        .ok_or(FriendControlOutboundError::PeerHubCardUnavailable)?;
+        .ok_or(FriendControlOutboundError::PendingPeerCardNotSynced)?;
+    let peer_account = peer_card.unsigned.account_id;
     let routes = FriendControlRoutes::from_card(peer_card)?;
     let requested_copy_expires_at_ms = mailbox_copy_expiry(now_ms)?;
     let local = app
@@ -214,6 +210,19 @@ pub(crate) async fn send_friend_accept_on_endpoint(
     })
 }
 
+pub(crate) fn pending_peer_card(
+    app: &HubApp,
+    local_account: AccountId,
+    request_id: FriendRequestId,
+) -> Result<hub_store::HubCardSnapshot, FriendControlOutboundError> {
+    let peer = pending_peer_account(app, local_account, request_id)?;
+    app.store()
+        .hub_cards()
+        .current(peer)?
+        .filter(|snapshot| !snapshot.cards().is_empty())
+        .ok_or(FriendControlOutboundError::PendingPeerCardNotSynced)
+}
+
 pub(crate) fn pending_peer_account(
     app: &HubApp,
     local_account: hub_core::ids::AccountId,
@@ -230,7 +239,7 @@ pub(crate) fn pending_peer_account(
         .as_slice()
         .iter()
         .filter(|contact| {
-            contact.state == hub_core::wire::ContactState::PENDING
+            crate::device_catalog::is_pending_inbound(contact)
                 && contact.request_id == Some(request_id)
         });
     let peer_account = matches
@@ -461,6 +470,8 @@ pub enum FriendControlOutboundError {
     AmbiguousPendingRequest,
     #[error("current peer HubCard is unavailable")]
     PeerHubCardUnavailable,
+    #[error("the pending request's peer card has not synced to this device yet; retry later")]
+    PendingPeerCardNotSynced,
     #[error("mailbox copy expiry overflow")]
     MailboxExpiryOverflow,
     #[error("the proof of work the peer asks could not be made")]

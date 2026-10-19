@@ -26,12 +26,13 @@ use hub_viewbase::{
 use crate::{HubApp, ImportedHubCard};
 
 impl HubApp {
-    pub(crate) fn adopt_catalog_accepted_contact_hub_card(
+    pub(crate) fn adopt_catalog_contact_hub_card(
         &self,
         local_account: AccountId,
         card: &HubCard,
         summary: &PeerGovernanceSummary,
         observed_now_ms: u64,
+        pending: bool,
     ) -> Result<CatalogContactAdoption, AcceptedContactHubCardAdoptionError> {
         let peer_account = card.unsigned.account_id;
         let snapshot = self
@@ -86,6 +87,34 @@ impl HubApp {
         }
         let verified =
             verify_hub_card(card, manifest).map_err(HubCardBootstrapImportError::crypto)?;
+        if pending {
+            // Cache verified routing material without granting accepted-contact authority.
+            let closure =
+                ValidatedGovernanceClosure::validate(peer_account, snapshot.operations.clone())
+                    .map_err(|_| AcceptedContactHubCardAdoptionError::AuthorityMismatch)?;
+            let put = match self.store().hub_cards().put_bootstrap_contact_validated(
+                local_account,
+                &closure,
+                &verified,
+            ) {
+                Ok(put) => put,
+                Err(error) => {
+                    return superseded_or_adoption_error(
+                        hub_store::AcceptedContactManifestAdoptionError::HubCard(error),
+                    );
+                }
+            };
+            return Ok(CatalogContactAdoption::Adopted(
+                CatalogAcceptedContactAdoption {
+                    governance_changed: false,
+                    hub_card_changed: put != hub_store::HubCardPutOutcome::AlreadyPresent,
+                    route_changed: false,
+                    embedded_selector: None,
+                    route_disposition: CatalogExactRouteDisposition::NoEmbeddedRoute,
+                    exact_selector_current: false,
+                },
+            ));
+        }
         let mut manifests = ManifestCatalog::new();
         manifests
             .validate_and_insert(manifest, &snapshot.operations)
@@ -700,11 +729,12 @@ mod tests {
 
         assert_eq!(
             ahead
-                .adopt_catalog_accepted_contact_hub_card(
+                .adopt_catalog_contact_hub_card(
                     local_account,
                     &card(&first_device, &older),
                     &summary(&older, &behind_frontier),
                     1,
+                    false,
                 )
                 .unwrap(),
             CatalogContactAdoption::LocalSupersedes("catalog_adoption_authority_superseded"),
@@ -712,11 +742,12 @@ mod tests {
         );
         assert_eq!(
             ahead
-                .adopt_catalog_accepted_contact_hub_card(
+                .adopt_catalog_contact_hub_card(
                     local_account,
                     &card(&first_device, &older),
                     &summary(&newer, &ahead_frontier),
                     1,
+                    false,
                 )
                 .unwrap(),
             CatalogContactAdoption::LocalSupersedes(
@@ -724,14 +755,39 @@ mod tests {
             )
         );
         assert!(matches!(
-            behind.adopt_catalog_accepted_contact_hub_card(
+            behind.adopt_catalog_contact_hub_card(
                 local_account,
                 &card(&first_device, &newer),
                 &summary(&newer, &ahead_frontier),
                 1,
+                false,
             ),
             Err(AcceptedContactHubCardAdoptionError::AuthorityMismatch)
         ));
+        let adopt_pending = |app: &HubApp, card: &HubCard| {
+            app.adopt_catalog_contact_hub_card(
+                local_account,
+                card,
+                &summary(&newer, &ahead_frontier),
+                1,
+                true,
+            )
+        };
+        let mut body = card(&first_device, &newer).unsigned;
+        body.iroh_endpoint_id = IrohEndpointId::from_bytes([71; 32]);
+        let current = first_device.sign_hub_card(body).unwrap();
+        assert!(matches!(
+            adopt_pending(&ahead, &current).unwrap(),
+            CatalogContactAdoption::Adopted(_)
+        ));
+        let store = ahead.store();
+        assert!(store.hub_cards().current(peer_account).unwrap().is_some());
+        let before = store.persisted_rows_fingerprint().unwrap();
+        let mut forged = current;
+        forged.unsigned.friend_submission_secret = FriendSubmissionSecret::from_bytes([99; 16]);
+        assert!(adopt_pending(&ahead, &forged).is_err());
+        assert!(adopt_pending(&behind, &forged).is_err());
+        assert_eq!(before, store.persisted_rows_fingerprint().unwrap());
         assert_eq!(
             ahead
                 .store()

@@ -111,6 +111,7 @@ impl From<DesktopStateError> for CommandError {
             }
             DesktopStateError::FriendInvitePreparation => "friend_invite_preparation_failed",
             DesktopStateError::FriendControl => "friend_control_failed",
+            DesktopStateError::FriendRequestNotSynced => "friend_request_not_synced",
             DesktopStateError::FriendLimitReached => "friend_limit_reached",
             DesktopStateError::ContentTypeTooLong => "content_type_too_long",
             DesktopStateError::InvalidContentType => "invalid_content_type",

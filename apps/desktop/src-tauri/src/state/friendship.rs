@@ -490,6 +490,11 @@ impl DesktopState {
     }
 
     fn map_friend_network_error(&self, error: DesktopFriendNetworkError) -> DesktopStateError {
+        if let DesktopFriendNetworkError::Friend(ref error) = error
+            && friend_card_not_synced(error)
+        {
+            return DesktopStateError::FriendRequestNotSynced;
+        }
         self.revision.fetch_add(1, Ordering::AcqRel);
         if let DesktopFriendNetworkError::Friend(ref error) = error
             && friend_limit_reached(error)
@@ -523,6 +528,19 @@ impl DesktopState {
             delivery_state_degraded: delivery.delivery_state_degraded,
             network_refresh_failed,
         })
+    }
+}
+
+fn friend_card_not_synced(error: &AccountFriendControlError) -> bool {
+    match error {
+        AccountFriendControlError::OperationAndRefreshFailed { operation, .. } => {
+            friend_card_not_synced(operation)
+        }
+        AccountFriendControlError::Outbound(error) => matches!(
+            error.as_ref(),
+            hub_app::FriendControlOutboundError::PendingPeerCardNotSynced
+        ),
+        _ => false,
     }
 }
 
@@ -595,6 +613,22 @@ impl From<FriendDeliveryPath> for FriendDeliveryPathSnapshot {
 #[cfg(test)]
 mod publication_error_tests {
     use super::*;
+
+    #[test]
+    fn an_unsynced_friend_request_has_a_distinct_retryable_mapping() {
+        let error = AccountFriendControlError::from(
+            hub_app::FriendControlOutboundError::PendingPeerCardNotSynced,
+        );
+        assert!(friend_card_not_synced(&error));
+        let wrapped = AccountFriendControlError::OperationAndRefreshFailed {
+            operation: Box::new(error),
+            refresh: Box::new(hub_app::AccountNetworkSupervisorError::Stopped),
+        };
+        assert!(friend_card_not_synced(&wrapped));
+        assert!(!friend_card_not_synced(&AccountFriendControlError::from(
+            hub_app::FriendControlOutboundError::PendingRequestUnavailable
+        )));
+    }
 
     #[test]
     fn mailbox_timeout_maps_to_service_unreachable() {

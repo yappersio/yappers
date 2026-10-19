@@ -510,7 +510,7 @@ fn offline_sibling_ahead_side_plans_no_refresh_for_held_targets() {
 }
 
 #[test]
-fn peer_hub_card_catalog_selects_accepted_contacts_only() {
+fn peer_hub_card_catalog_selects_only_accepted_or_pending_inbound_contacts() {
     let root = AccountMnemonic::import(
         "legal winner thank year wave sausage worth useful legal winner thank yellow",
     )
@@ -573,13 +573,28 @@ fn peer_hub_card_catalog_selects_accepted_contacts_only() {
     };
 
     assert!(
-        load_peer_hub_cards(&app, std::slice::from_ref(&summary), &Default::default())
-            .unwrap()
-            .is_empty()
+        load_peer_hub_cards(
+            &app,
+            std::slice::from_ref(&summary),
+            &Default::default(),
+            &Default::default()
+        )
+        .unwrap()
+        .is_empty()
     );
     let accepted = std::collections::BTreeSet::from([root.account_id()]);
     assert_eq!(
-        load_peer_hub_cards(&app, &[summary], &accepted).unwrap(),
+        load_peer_hub_cards(
+            &app,
+            std::slice::from_ref(&summary),
+            &accepted,
+            &Default::default()
+        )
+        .unwrap(),
+        vec![card.clone()]
+    );
+    assert_eq!(
+        load_peer_hub_cards(&app, &[summary], &Default::default(), &accepted).unwrap(),
         vec![card]
     );
 }
@@ -842,4 +857,66 @@ fn manifest_pagination_cursor_follows_own_manifests() {
         ),
         Err(DeviceCatalogError::InvalidPagination)
     ));
+}
+
+#[test]
+fn pending_card_eligibility_requires_an_inbound_current_request() {
+    use hub_core::{
+        view::{ContactView, RelationshipEventProvenance},
+        wire::ContactState,
+    };
+    let peer = AccountId::from_bytes([2; 32]);
+    let mut contact = ContactView {
+        version: WireVersion::new(),
+        peer_account: peer,
+        state: ContactState::PENDING,
+        request_id: Some(hub_core::ids::FriendRequestId::from_bytes([3; 16])),
+        requested: Some(RelationshipEventProvenance {
+            version: WireVersion::new(),
+            event_id: hub_core::ids::RelationshipEventId::from_bytes([4; 32]),
+            event_account: peer,
+            author_manifest_id: ManifestId::from_bytes([5; 32]),
+            governance_heads: BoundedVec::new(Vec::new()).unwrap(),
+            freeze_governance_ids: BoundedVec::new(Vec::new()).unwrap(),
+        }),
+        accepted: None,
+        private_policy_operation_id: None,
+    };
+    assert!(is_pending_inbound(&contact));
+    contact.requested.as_mut().unwrap().event_account = AccountId::from_bytes([1; 32]);
+    assert!(!is_pending_inbound(&contact));
+    contact.requested.as_mut().unwrap().event_account = peer;
+    contact.state = ContactState::ACCEPTED;
+    assert!(!is_pending_inbound(&contact));
+    contact.state = ContactState::PENDING;
+    contact.request_id = None;
+    assert!(!is_pending_inbound(&contact));
+}
+
+#[test]
+fn pending_card_precedes_a_full_accepted_catalog_prefix() {
+    let summaries: Vec<_> = (1_u16..=513)
+        .map(|n| {
+            let mut bytes = [0; 32];
+            bytes[..2].copy_from_slice(&n.to_be_bytes());
+            PeerGovernanceSummary {
+                peer_account: AccountId::from_bytes(bytes),
+                ..summary(7, 8)
+            }
+        })
+        .collect();
+    let pending = BTreeSet::from([summaries[512].peer_account]);
+    let selected: Vec<_> = pending_first(&summaries, &pending)
+        .take(hub_core::device_catalog::MAX_CATALOG_HUB_CARDS)
+        .map(|s| s.peer_account)
+        .collect();
+    assert_eq!(selected.len(), 512);
+    assert_eq!(selected[0], summaries[512].peer_account);
+    assert_eq!(
+        selected[1..],
+        summaries[..511]
+            .iter()
+            .map(|s| s.peer_account)
+            .collect::<Vec<_>>()
+    );
 }

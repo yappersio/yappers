@@ -83,6 +83,29 @@ pub(super) fn accepted_contacts(
         .collect()
 }
 
+pub(crate) fn is_pending_inbound(contact: &hub_core::view::ContactView) -> bool {
+    contact.state == hub_core::wire::ContactState::PENDING
+        && contact.request_id.is_some()
+        && contact
+            .requested
+            .as_ref()
+            .is_some_and(|request| request.event_account == contact.peer_account)
+}
+
+pub(super) fn pending_inbound_contacts(
+    checkpoint: &hub_core::account_view::AccountViewCheckpoint,
+) -> BTreeSet<AccountId> {
+    checkpoint
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .iter()
+        .filter(|contact| is_pending_inbound(contact))
+        .map(|contact| contact.peer_account)
+        .collect()
+}
+
 pub(super) fn peer_governance_summary(
     app: &HubApp,
     frontier: &hub_core::peer_governance::PeerGovernanceFrontier,

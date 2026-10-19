@@ -206,6 +206,8 @@ impl AccountNetworkSupervisor {
         now_ms: u64,
     ) -> Result<AccountFriendControlReport, AccountFriendControlError> {
         let (app, mailbox, identity, endpoint, device) = self.friend_operation_parts()?;
+        // A missing sibling card must fail before publication or any refresh side effects.
+        crate::friend_request_outbound::pending_peer_card(&app, identity.account_id(), request_id)?;
         let operation = async {
             let (_, published) =
                 local_card_bounded(&app, identity, &endpoint, &device, &mailbox, now_ms)?;

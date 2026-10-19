@@ -890,7 +890,7 @@ impl AccountSyncUseCases {
         Ok(outcome)
     }
 
-    /// Adopts the sibling catalog's accepted-contact cards one contact at a time. A contact's
+    /// Adopts eligible accepted/inbound-pending cards one contact at a time. A contact's
     /// problem never aborts the pass: a newer local artifact is kept quietly, anything else
     /// is skipped with one warning and its manifest refresh is re-armed through the route
     /// invalidation. Only local store failures fail the pass.
@@ -913,9 +913,17 @@ impl AccountSyncUseCases {
             .contacts
             .as_slice()
             .iter()
-            .filter(|contact| contact.state == hub_core::wire::ContactState::ACCEPTED)
-            .map(|contact| contact.peer_account)
-            .collect::<BTreeSet<_>>();
+            .filter(|contact| {
+                contact.state == hub_core::wire::ContactState::ACCEPTED
+                    || crate::device_catalog::is_pending_inbound(contact)
+            })
+            .map(|contact| {
+                (
+                    contact.peer_account,
+                    crate::device_catalog::is_pending_inbound(contact),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
         let summaries = fetched
             .peer_governance_summaries()
             .iter()
@@ -925,10 +933,16 @@ impl AccountSyncUseCases {
         let mut outcome = CatalogAdoptionOutcome::default();
         for card in fetched.hub_cards() {
             let peer_account = card.unsigned.account_id;
-            let adopted = if !accepted.contains(&peer_account) {
-                ContactAdoption::Skipped("catalog_adoption_contact_not_accepted")
+            let adopted = if !accepted.contains_key(&peer_account) {
+                ContactAdoption::Skipped("catalog_adoption_contact_not_eligible")
             } else if let Some(summary) = summaries.get(&peer_account).copied() {
-                self.adopt_catalog_contact(local_account, card, summary, observed_now_ms)?
+                self.adopt_catalog_contact(
+                    local_account,
+                    card,
+                    summary,
+                    observed_now_ms,
+                    accepted[&peer_account],
+                )?
             } else {
                 ContactAdoption::Skipped("catalog_adoption_summary_missing")
             };
@@ -980,12 +994,14 @@ impl AccountSyncUseCases {
         card: &hub_core::hub_card::HubCard,
         summary: &hub_core::device_catalog::PeerGovernanceSummary,
         observed_now_ms: u64,
+        pending: bool,
     ) -> Result<ContactAdoption, AccountSyncError> {
-        let adopted = match self.app.adopt_catalog_accepted_contact_hub_card(
+        let adopted = match self.app.adopt_catalog_contact_hub_card(
             local_account,
             card,
             summary,
             observed_now_ms,
+            pending,
         ) {
             Ok(CatalogContactAdoption::Adopted(adopted)) => adopted,
             Ok(CatalogContactAdoption::LocalSupersedes(detail)) => {
@@ -1014,7 +1030,7 @@ impl AccountSyncUseCases {
             // The checkpoint this pass published is now behind; the next pass rebuilds it.
             return Ok(ContactAdoption::GovernanceChanged);
         }
-        if card.unsigned.route.is_none() {
+        if pending || card.unsigned.route.is_none() {
             return Ok(ContactAdoption::Adopted {
                 route_changed: adopted.route_changed || adopted.hub_card_changed,
             });

@@ -46,8 +46,8 @@ use pages::*;
 pub use summaries::PeerGovernanceRefreshRequirement;
 use summaries::*;
 pub(crate) use summaries::{
-    holds_every_target, local_holds_peer_target, manifest_and_summaries_from_checkpoint,
-    manifest_and_summaries_from_prepared,
+    holds_every_target, is_pending_inbound, local_holds_peer_target,
+    manifest_and_summaries_from_checkpoint, manifest_and_summaries_from_prepared,
 };
 
 use summary_targets::SummaryTarget;
@@ -239,7 +239,13 @@ impl DeviceCatalogIngress {
             unsigned.account_id,
             current_manifest.manifest_id,
         )?;
-        let hub_cards = load_peer_hub_cards(&self.app, summaries.as_slice(), &accepted_contacts)?;
+        let pending = pending_inbound_contacts(&checkpoint);
+        let hub_cards = load_peer_hub_cards(
+            &self.app,
+            summaries.as_slice(),
+            &accepted_contacts,
+            &pending,
+        )?;
         let catalog_body = CatalogIdBody {
             version: WireVersion::new(),
             account_id: unsigned.account_id,
@@ -277,15 +283,33 @@ impl DeviceCatalogIngress {
     }
 }
 
+fn pending_first<'a>(
+    summaries: &'a [PeerGovernanceSummary],
+    pending: &'a BTreeSet<AccountId>,
+) -> impl Iterator<Item = &'a PeerGovernanceSummary> {
+    summaries
+        .iter()
+        .filter(move |s| pending.contains(&s.peer_account))
+        .chain(
+            summaries
+                .iter()
+                .filter(move |s| !pending.contains(&s.peer_account)),
+        )
+}
+
 fn load_peer_hub_cards(
     app: &HubApp,
     summaries: &[PeerGovernanceSummary],
     accepted_contacts: &std::collections::BTreeSet<AccountId>,
+    pending: &BTreeSet<AccountId>,
 ) -> Result<Vec<HubCard>, DeviceCatalogError> {
     let mut cards = Vec::new();
     let mut canonical_bytes = 0_usize;
-    for summary in summaries {
-        if !accepted_contacts.contains(&summary.peer_account) {
+    // Select inbound pending cards before accepted cards, then canonicalize the result.
+    for summary in pending_first(summaries, pending) {
+        if !accepted_contacts.contains(&summary.peer_account)
+            && !pending.contains(&summary.peer_account)
+        {
             continue;
         }
         let Some(target_manifest_id) = summary.target_manifest_id else {
@@ -307,8 +331,7 @@ fn load_peer_hub_cards(
         let Some(card) = selected else {
             continue;
         };
-        // R-SYNC-3: the cards that fit one catalog exchange, in account order; a sibling learns
-        // the rest from the contacts themselves.
+        // Keep the existing catalog bounds; saturation is a documented post-v1 limit.
         let Some(bytes) = canonical_bytes
             .checked_add(encode_canonical_body(&card)?.len())
             .filter(|bytes| *bytes <= hub_core::device_catalog::MAX_CATALOG_HUB_CARD_BYTES)
