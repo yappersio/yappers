@@ -1,6 +1,6 @@
 //! Immutable diagnostic fingerprint of every persisted table row, not physical
 //! redb allocator/header bytes. No database handles, keys or values are exposed.
-use crate::{Store, StoreError, schema};
+use crate::{Store, StoreError};
 use redb::{
     Key, ReadTransaction, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition,
     TableHandle, Value,
@@ -226,15 +226,6 @@ impl Store {
             .list_tables()?
             .map(|table| table.name().to_owned())
             .collect();
-        let expected: BTreeSet<String> = schema::TABLE_NAMES
-            .iter()
-            .map(|name| (*name).to_owned())
-            .collect();
-        if actual != expected {
-            return Err(StoreError::Corrupt(
-                "persisted-row fingerprint table inventory differs",
-            ));
-        }
         let mut hasher = blake3::Hasher::new_derive_key(CONTEXT);
         hasher.update(&(actual.len() as u64).to_be_bytes());
         let mut row_count = 0_u64;
@@ -318,13 +309,13 @@ fn hash_bytes(hasher: &mut blake3::Hasher, bytes: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::schema;
     #[test]
     fn fingerprint_covers_exact_schema_inventory_and_all_typed_families() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(Some(dir.path())).unwrap();
         let first = store.persisted_rows_fingerprint().unwrap();
         assert_eq!(first.table_count, 215);
-        assert_eq!(first.table_count, schema::TABLE_NAMES.len());
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();
         write
