@@ -4,7 +4,6 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import type { ScopedPermission, ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
 import { SCOPED_PERMISSIONS } from "../../bridge/scopedValidation";
 import { useI18n } from "../../i18n/I18nProvider";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubFormDialog } from "../../shared/ui/overlay/HubFormDialog";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubCheckbox, HubCheckboxGroup } from "../../shared/ui/primitive/HubCheckbox";
@@ -384,7 +383,7 @@ function ScopedRolePreview({
       <span data-scope="role-preview" data-part="sample" data-type="author"
         className="hub-has-scope hub-scope-role-preview hub-has-part hub-part-sample"
       >
-        <span lang={userTextLang(shownName)} style={roleNameStyle(readable)}>
+        <span data-user-text="" style={roleNameStyle(readable)}>
           {shownName}
         </span>
         {badge !== null && (

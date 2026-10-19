@@ -8,7 +8,6 @@ import type {
 import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../i18n/types";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import type { ConfirmActionResult, ConfirmRequest } from "../../shared/ui/overlay/confirmQueue";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
@@ -210,7 +209,7 @@ export function ScopedChannelPermissionsSection({
                       <span data-scope="space-channel-permissions" data-part="target-text"
                         className="hub-has-scope hub-scope-space-channel-permissions hub-has-part hub-part-target-text"
                       >
-                        <span lang={userTextLang(name)}>{name}</span>
+                        <span data-user-text="">{name}</span>
                         <span data-scope="space-channel-permissions" data-part="summary"
                           className="hub-has-scope hub-scope-space-channel-permissions hub-has-part hub-part-summary"
                         >

@@ -118,7 +118,7 @@ describe("the quote as it draws each state", () => {
     expect(textContent(part(markup, "note")[0]!)).toBe("Original message is not available");
   });
 
-  it("colours the name by the author, and draws a Turkish name as Turkish", () => {
+  it("colours the name by the author, and marks the name as user text", () => {
     const markup = html(
       <ReplyQuoteView
         facts={available({ authorName: "\u{131}\u{15f}\u{131}l" })}
@@ -128,7 +128,7 @@ describe("the quote as it draws each state", () => {
       />,
     );
     expect(part(markup, "root")[0]?.attrs["style"]).toBe("--person-color:#336699");
-    expect(part(markup, "name")[0]?.attrs["lang"]).toBe("tr");
+    expect(part(markup, "name")[0]?.attrs["data-user-text"]).toBe("");
   });
 
   it("speaks Turkish when the reader does", () => {

@@ -11,7 +11,6 @@ import {
 } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { formatBytes, formatDateTime } from "../../i18n/format";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { SheetPanel } from "../../shared/ui/overlay/HubSheet";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
@@ -198,7 +197,7 @@ export function ActivityDetails({
           {item.direction === "incoming" ? <ArrowDownLeft size={18} /> : <ArrowUpRight size={18} />}
         </span>
         <span className="activity-details-copy">
-          <strong data-type="panel-title" lang={userTextLang(peerName)}>
+          <strong data-type="panel-title" data-user-text="">
             {peerName}
           </strong>
           <span data-type="caption">

@@ -10,7 +10,6 @@ import { useLayoutEffect, useRef } from "react";
 
 import { useI18n } from "../../../../i18n/I18nProvider";
 import type { SpacePeekProps } from "../../../theme/decorSlots";
-import { titleTextLang } from "../../../theme/userTextLang";
 import { usePlaceArt } from "../../../ui/art/usePlaceArt";
 import { EASE, PEEK_SCAN_MS } from "../portal/curves";
 
@@ -19,7 +18,6 @@ const PEEK_ART_PX = 256;
 export function SpacePeek({ item }: SpacePeekProps) {
   const { messages } = useI18n();
   const text = messages.experienceRelay.peek;
-  const lang = titleTextLang(item.name);
   const art = usePlaceArt({ place: item.place, kind: "thumb", size: PEEK_ART_PX });
   const url = art.status === "url" ? art.url : null;
   const colour = useRef<HTMLSpanElement>(null);
@@ -69,12 +67,12 @@ export function SpacePeek({ item }: SpacePeekProps) {
           </span>
         </span>
       </span>
-      <span data-scope="space-peek" data-part="code" aria-hidden="true" lang={lang}
+      <span data-scope="space-peek" data-part="code" aria-hidden="true" data-user-text=""
         className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-code"
       >
         {item.code}
       </span>
-      <p data-scope="space-peek" data-part="name" lang={lang}
+      <p data-scope="space-peek" data-part="name" data-user-text=""
         className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-name"
       >
         {item.name}

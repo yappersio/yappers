@@ -16,7 +16,6 @@ import { formatDateTime } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
 import { shortId } from "../../shared/format/shortId";
 import { useDecor } from "../../shared/theme/decorSlots";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { useOwnedRetryFocus } from "../../shared/ui/focus/useOwnedRetryFocus";
@@ -134,7 +133,7 @@ export function HomeRoute({
                     data-scope="home-hero"
                     data-part="greeting-name"
                     title={profile.displayName ?? undefined}
-                    lang={userTextLang(profile.displayName ?? "")}
+                    data-user-text=""
                     className={
                       "hub-has-scope " +
                       "hub-scope-home-hero " +
@@ -151,7 +150,7 @@ export function HomeRoute({
                     data-part="status"
                     data-type="body"
                     dir="auto"
-                    lang={userTextLang(profile.status)}
+                    data-user-text=""
                     className="hub-has-scope hub-scope-home-hero hub-has-part hub-part-status"
                   >
                     {profile.status}
@@ -328,7 +327,7 @@ function HomeContext({
                     <ArrowRight aria-hidden="true" size={14} />
                   )}
                 </span>
-                <span data-scope="home-context" data-part="activity-peer" lang={userTextLang(peerName(item.peerAccountId))}
+                <span data-scope="home-context" data-part="activity-peer" data-user-text=""
                   className={
                     "hub-has-scope " +
                     "hub-scope-home-context " +

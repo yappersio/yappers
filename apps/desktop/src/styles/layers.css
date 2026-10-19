@@ -8,6 +8,7 @@
  * runtime), hub.mobile-skins each look's mobile rules, so a look's own mobile
  * styling always wins over the generic one, and hub.a11y keeps only real
  * accessibility (hit-target minimums, the user's font scale, forced colours).
+ * hub.user-text keeps user-written names as typed over any look's casing.
  */
 @layer hub.legacy, hub.reset, hub.tokens, hub.base, hub.components, hub.features, hub.skins,
-  hub.mobile, hub.mobile-skins, hub.a11y;
+  hub.mobile, hub.mobile-skins, hub.user-text, hub.a11y;

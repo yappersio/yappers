@@ -52,7 +52,7 @@ describe("Spaces and channels in the palette", () => {
       { kind: "open-space", spaceId: "tokyo" },
     ]);
     expect(results.every((result) => result.group === "spaces" && result.safeRecentDestination)).toBe(true);
-    expect(results.find((result) => result.id === "space:istanbul")?.titleLang).toBe("tr");
+    expect(results.find((result) => result.id === "space:istanbul")?.userTitle).toBe(true);
   });
 
   it("searches only cached text channels", () => {

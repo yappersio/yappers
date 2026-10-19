@@ -17,7 +17,6 @@ import { SpaceImageLayer } from "../../../../features/scopedSpaces/SpaceImageLay
 import { SpaceHeaderPhoto } from "../../../../features/scopedSpaces/SpaceHeaderPhoto";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import type { SpaceHeaderProps } from "../../../theme/decorSlots";
-import { titleTextLang } from "../../../theme/userTextLang";
 import { spaceCodes } from "../../../ui/art/spaceCode";
 import { HubButton } from "../../../ui/primitive/HubButton";
 import { HubMenu } from "../../../ui/primitive/HubMenu";
@@ -42,7 +41,6 @@ export function lineCode(spaceId: string, name: string): string {
 export function SpaceHeader({ space, place, status, facts, onRetry, menu }: SpaceHeaderProps) {
   const { localeTag, messages } = useI18n();
   const shellText = messages.shell.spaceHeader;
-  const lang = titleTextLang(space.name);
   const format = new Intl.NumberFormat(localeTag);
   const online = facts?.online ?? null;
   const members = facts?.members ?? null;
@@ -100,7 +98,7 @@ export function SpaceHeader({ space, place, status, facts, onRetry, menu }: Spac
           data-scope="space-header"
           data-part="code"
           aria-hidden="true"
-          lang={lang}
+          data-user-text=""
           className="hub-has-scope hub-scope-space-header hub-has-part hub-part-code"
         >
           {lineCode(space.id, space.name)}
@@ -109,7 +107,7 @@ export function SpaceHeader({ space, place, status, facts, onRetry, menu }: Spac
         <div data-scope="space-header" data-part="text"
           className="hub-has-scope hub-scope-space-header hub-has-part hub-part-text"
         >
-          <h2 data-scope="space-header" data-part="name" data-truncate="" lang={lang}
+          <h2 data-scope="space-header" data-part="name" data-truncate="" data-user-text=""
             className="hub-has-scope hub-scope-space-header hub-has-part hub-part-name"
           >
             {space.name}

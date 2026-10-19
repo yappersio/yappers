@@ -2,7 +2,6 @@ import { anatomyProps } from "../../shared/ui/anatomy";
 import { useLayoutEffect, useState } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubPopover } from "../../shared/ui/primitive/HubPopover";
 
 /** A topic on one line: its line breaks become spaces, the way a header shows it. */
@@ -47,7 +46,6 @@ export function ScopedChannelTopic({ channelName, topic }: { channelName: string
   const { messages } = useI18n();
   const manage = messages.spaceManage;
   const line = scopedTopicOneLine(topic);
-  const lang = userTextLang(topic);
   const [element, setElement] = useState<HTMLElement | null>(null);
   const clipped = useClipped(element, line);
   const text = (
@@ -58,7 +56,7 @@ export function ScopedChannelTopic({ channelName, topic }: { channelName: string
 
   if (!scopedTopicNeedsExpanding(topic, clipped)) {
     return (
-      <p data-scope="channel-header" data-part="topic" data-type="caption" lang={lang} className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-topic">
+      <p data-scope="channel-header" data-part="topic" data-type="caption" data-user-text="" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-topic">
         {text}
       </p>
     );
@@ -78,7 +76,7 @@ export function ScopedChannelTopic({ channelName, topic }: { channelName: string
 "data-part": "topic",
 "data-type": "caption",
 "data-expandable": "",
-"lang": lang,
+"data-user-text": "",
 "aria-label": `${line}. ${manage.channelTopicShow}`
 })}
           >
@@ -87,7 +85,7 @@ export function ScopedChannelTopic({ channelName, topic }: { channelName: string
         ),
       }}
       renderContent={() => (
-        <p data-scope="channel-header" data-part="topic-full" data-type="body" lang={lang} className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-topic-full">
+        <p data-scope="channel-header" data-part="topic-full" data-type="body" data-user-text="" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-topic-full">
           {topic}
         </p>
       )}

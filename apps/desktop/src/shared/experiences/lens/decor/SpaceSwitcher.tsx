@@ -31,7 +31,6 @@ import { useI18n } from "../../../../i18n/I18nProvider";
 import { FolderArtGlyph, folderTintStyle } from "../../../../features/dock/FolderArt";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import { useDecor, type SpaceSwitcherProps } from "../../../theme/decorSlots";
-import { titleTextLang } from "../../../theme/userTextLang";
 import { HubHoverCard } from "../../../ui/overlay/HubHoverCard";
 import { portalStore } from "../../../ui/portal/portalStore";
 import { HubButton } from "../../../ui/primitive/HubButton";
@@ -133,7 +132,7 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
     }
     case "group":
       return (
-        <HubTooltip content={<span lang={titleTextLang(item.label)}>{item.label}</span>}>
+        <HubTooltip content={<span data-user-text="">{item.label}</span>}>
           <button type="button" {...anatomyProps("button", {
 "data-scope": "switcher",
 "data-part": "item",

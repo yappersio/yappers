@@ -9,7 +9,6 @@ import type { ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { shortId } from "../../shared/format/shortId";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubMenu } from "../../shared/ui/primitive/HubMenu";
@@ -63,7 +62,7 @@ export function ConversationHeader({
         data-focus-origin="conversation-profile-trigger" onClick={(event) => onShowProfile(event.currentTarget)}>
         <HubAvatar seed={contact.accountId} name={name} presence={shown.dot} size="md" standalone={false} />
         <span className="mobile-message-person-copy">
-          <span className="mobile-message-person-name" lang={userTextLang(name)} dir="auto">{name}</span>
+          <span className="mobile-message-person-name" data-user-text="" dir="auto">{name}</span>
           {status !== null && status.length > 0 && <span className="mobile-message-person-status" dir="auto">{status}</span>}
         </span>
       </button>
@@ -98,7 +97,7 @@ export function ConversationHeader({
             data-part="title"
             data-type="channel-title"
             data-truncate=""
-            lang={userTextLang(name)}
+            data-user-text=""
             className="hub-has-scope hub-scope-messages-header hub-has-part hub-part-title"
           >
             {name}

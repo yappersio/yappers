@@ -13,7 +13,6 @@ import { StageNoticeSlot, useSuspendContextColumn } from "../../../app/shell/Reg
 import { useStageNotices } from "../../../app/shell/StageFrame";
 import type { DmCall, DmCallMediaError } from "../../../bridge/dmCallsBridge";
 import { useI18n } from "../../../i18n/I18nProvider";
-import { userTextLang } from "../../../shared/theme/userTextLang";
 import { HubAvatar } from "../../../shared/ui/primitive/HubAvatar";
 import { HubButton, HubIconButton } from "../../../shared/ui/primitive/HubButton";
 import { useCanonicalStore } from "../../../state/canonical/canonicalStore";
@@ -297,7 +296,7 @@ export function DmCallStage({
             data-scope="dm-call"
             data-part="name"
             data-truncate=""
-            lang={userTextLang(self.name)}
+            data-user-text=""
             className="hub-has-scope hub-scope-dm-call hub-has-part hub-part-name"
           >
             {self.name}
@@ -327,7 +326,7 @@ export function DmCallStage({
             data-scope="dm-call"
             data-part="name"
             data-truncate=""
-            lang={userTextLang(peer.name)}
+            data-user-text=""
             className="hub-has-scope hub-scope-dm-call hub-has-part hub-part-name"
           >
             {peer.name}

@@ -68,10 +68,10 @@ export function MobileVoiceView({accountId,spaceId,channelId,channelName,onInvit
   return <section className="mobile-voice-view" data-mobile-full-call-view="true" data-kit-stage={VoiceStage ? "" : undefined}>
     {VoiceStage && artItem && <div className="mobile-voice-stage-art" aria-hidden="true"><VoiceStage place={artItem.place} participants={count}/></div>}
     <MobileHeaderBack onBack={back}/>
-    <MobileHeaderPrimary><div data-mobile-voice-header="" className="mobile-voice-header"><strong dir="auto">{channelName}</strong></div></MobileHeaderPrimary>
+    <MobileHeaderPrimary><div data-mobile-voice-header="" className="mobile-voice-header"><strong dir="auto" data-user-text="">{channelName}</strong></div></MobileHeaderPrimary>
     <div className="mobile-voice-body">
       <header className="mobile-voice-summary">
-        <div className="mobile-voice-summary-copy"><p>{copy.liveCall}</p><h1 dir="auto">{artItem?.name??copy.voiceChannel}</h1>
+        <div className="mobile-voice-summary-copy"><p>{copy.liveCall}</p><h1 dir="auto" data-user-text={artItem?.name==null?undefined:""}>{artItem?.name??copy.voiceChannel}</h1>
           <div className="mobile-voice-summary-status"><span className="mobile-voice-status-dot" data-live={live||undefined}/><span>{status}</span>{elapsed&&<span className="mobile-voice-elapsed" role="timer" aria-live="off">{elapsed}</span>}{live&&audio.state?.active&&audio.state.route&&<span>{copy[audio.state.route]}</span>}</div>
         </div>
         {artItem&&<div className="mobile-voice-summary-art"><MobileSpaceArt item={artItem}/></div>}
@@ -82,7 +82,7 @@ export function MobileVoiceView({accountId,spaceId,channelId,channelName,onInvit
       <div className="mobile-voice-tiles" role="list" aria-label={copy.participants}>
         {(joined||local)&&<div className="mobile-voice-person" role="listitem" data-self="true" data-speaking={!muted&&audio.localSpeaking||undefined}>
           <div className="mobile-voice-avatar"><HubAvatar seed={accountId} name={selfName??copy.you} size="xl" standalone={false}/></div>
-          <strong dir="auto">{selfName??copy.you}</strong><span className="mobile-voice-self-label">{copy.you}</span>
+          <strong dir="auto" data-user-text={selfName==null?undefined:""}>{selfName??copy.you}</strong><span className="mobile-voice-self-label">{copy.you}</span>
           <span className="mobile-voice-path" data-path="self">{messages.voice.pathSelf}</span>
           {(muted||voice?.channel?.deafened)&&<span className="mobile-voice-person-flags">{muted&&<MicOff size={18} aria-label={messages.voice.muted}/>} {voice?.channel?.deafened&&<HeadphoneOff size={18} aria-label={messages.voice.deafened}/>}</span>}
         </div>}
@@ -97,7 +97,7 @@ export function MobileVoiceView({accountId,spaceId,channelId,channelName,onInvit
           path==="retrying"?messages.voice.linkReconnecting:path==="dialing"||path==="awaiting_peer"?messages.voice.linkConnecting:null;
         return <div key={`${person.accountId}:${person.deviceId}`} className="mobile-voice-person" role="listitem" data-speaking={speaks||undefined}>
           <MobileVoicePeer key={`${accountId}:${person.accountId}`} accountId={accountId} peerAccountId={person.accountId} name={name} className="mobile-voice-avatar"><HubAvatar seed={person.accountId} name={name} size="xl" standalone={false}/></MobileVoicePeer>
-          <strong dir="auto">{name}</strong>
+          <strong dir="auto" data-user-text="">{name}</strong>
           {pathLabel&&<span className="mobile-voice-path" data-path={path??undefined}>{pathLabel}</span>}
           {(personMuted||personDeafened)&&<span className="mobile-voice-person-flags">{personMuted&&<MicOff size={18} aria-label={messages.voice.muted}/>} {personDeafened&&<HeadphoneOff size={18} aria-label={messages.voice.deafened}/>}</span>}
           {!person.isLocal&&liveStreams.has(`${person.accountId}:${person.deviceId}`)&&<HubButton variant="secondary" onClick={()=>watchVoiceTile(spaceId,channelId,person)}>{messages.screenShare.watch}</HubButton>}

@@ -14,7 +14,6 @@ import { ChevronDown, RefreshCw, ShieldCheck } from "lucide-react";
 import { SpaceHeaderIcon } from "../../../../features/scopedSpaces/SpaceHeaderIcon";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import type { SpaceHeaderProps } from "../../../theme/decorSlots";
-import { titleTextLang } from "../../../theme/userTextLang";
 import { HubButton } from "../../../ui/primitive/HubButton";
 import { HubMenu } from "../../../ui/primitive/HubMenu";
 import { HubVisuallyHidden } from "../../../ui/primitive/HubVisuallyHidden";
@@ -26,7 +25,6 @@ export function SpaceHeader({ space, status, facts, onRetry, menu }: SpaceHeader
   const { localeTag, messages } = useI18n();
   const text = messages.experienceHorizon;
   const shellText = messages.shell.spaceHeader;
-  const lang = titleTextLang(space.name);
   const format = new Intl.NumberFormat(localeTag);
   const online = facts?.online ?? null;
   const members = facts?.members ?? null;
@@ -39,7 +37,7 @@ export function SpaceHeader({ space, status, facts, onRetry, menu }: SpaceHeader
         className="hub-has-scope hub-scope-space-header hub-has-part hub-part-row"
       >
         <SpaceHeaderIcon spaceId={space.id} />
-        <h2 data-scope="space-header" data-part="name" data-type="space-title" data-truncate="" lang={lang}
+        <h2 data-scope="space-header" data-part="name" data-type="space-title" data-truncate="" data-user-text=""
           className="hub-has-scope hub-scope-space-header hub-has-part hub-part-name"
         >
           {space.name}
@@ -55,7 +53,7 @@ export function SpaceHeader({ space, status, facts, onRetry, menu }: SpaceHeader
       <p data-scope="space-header" data-part="place" data-numeric=""
         className="hub-has-scope hub-scope-space-header hub-has-part hub-part-place"
       >
-        <span lang={lang}>{space.code}</span>
+        <span data-user-text="">{space.code}</span>
         <span data-part="sep" aria-hidden="true"
           className="hub-has-part hub-part-sep"
         >

@@ -5,7 +5,6 @@ import { memo, useMemo, useState, type KeyboardEvent, type MouseEvent } from "re
 import type { ScopedVoiceParticipant } from "../../bridge/scopedVoiceBridge";
 import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { GameIconWithFallback } from "../../shared/ui/icons/game/GameIconWithFallback";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import {
@@ -157,7 +156,7 @@ export function ScopedVoiceChannelItem({
           data-scope="voice-channel"
           data-part="name"
           data-truncate=""
-          lang={userTextLang(channel.name)} className="hub-has-scope hub-scope-voice-channel hub-has-part hub-part-name"
+          data-user-text="" className="hub-has-scope hub-scope-voice-channel hub-has-part hub-part-name"
         >
           {channel.name}
         </span>
@@ -300,7 +299,7 @@ export const ScopedVoiceParticipantRow = memo(function ScopedVoiceParticipantRow
           data-scope="voice-participant"
           data-part="name-full"
           data-truncate=""
-          lang={userTextLang(shown)}
+          data-user-text=""
           style={look.style} className="hub-has-scope hub-scope-voice-participant hub-has-part hub-part-name-full"
         >
           {shown}
@@ -309,7 +308,7 @@ export const ScopedVoiceParticipantRow = memo(function ScopedVoiceParticipantRow
           data-scope="voice-participant"
           data-part="name-first"
           data-truncate=""
-          lang={userTextLang(shown)}
+          data-user-text=""
           style={look.style}
           aria-hidden="true" className="hub-has-scope hub-scope-voice-participant hub-has-part hub-part-name-first"
         >

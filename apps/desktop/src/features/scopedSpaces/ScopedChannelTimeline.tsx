@@ -188,6 +188,8 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
       const author = scopedAuthor(group.author, naming);
       const own = group.author === localAccountId;
       const roleLabel = scopedRoleLabel(group.author, memberIndex, roles, ownerAccountId, roleLabels);
+      // Owner and Admin are UI words; any other label is a role the Space named.
+      const roleIsUserText = roleLabel !== null && roleLabel !== roleLabels.owner && roleLabel !== roleLabels.admin;
       // A role's colour wins over the look's people palette, moved to read in this look.
       const { color, badge: mark } = nameLookFor(memberLooks.get(group.author), effective.look);
       const badge =
@@ -202,7 +204,7 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
           className="hub-has-scope hub-scope-space-message-group hub-has-part hub-part-root"
         >
           <HubMessageGroup
-            author={{ name: author.name, seed: group.author, roleLabel, color, badge }}
+            author={{ name: author.name, seed: group.author, roleLabel, roleIsUserText, color, badge }}
             time={{ label: timeFormat.format(group.startedAtMs), dateTime: new Date(group.startedAtMs).toISOString() }}
             own={own}
             onOpenAuthor={() => openPersonProfile(group.author)}

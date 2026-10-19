@@ -18,7 +18,6 @@ import {
 } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubField } from "../../shared/ui/primitive/HubField";
@@ -135,7 +134,7 @@ export function LockPromptView({
             data-part="name"
             data-type="author"
             data-truncate=""
-            lang={account?.name == null ? undefined : userTextLang(account.name)} className="hub-has-scope hub-scope-lock hub-has-part hub-part-name"
+            data-user-text={account?.name == null ? undefined : ""} className="hub-has-scope hub-scope-lock hub-has-part hub-part-name"
           >
             {account?.name ?? text.unnamedAccount}
           </p>

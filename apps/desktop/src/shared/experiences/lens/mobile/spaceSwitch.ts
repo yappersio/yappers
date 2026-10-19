@@ -1,5 +1,4 @@
 import type { MobileSpaceSwitchContext, MobileSpaceSwitch } from "../../../theme/mobileKit";
-import { titleTextLang } from "../../../theme/userTextLang";
 import { cachedMobileWorld } from "../../../ui/portal/mobileSwitchArt";
 import { irisSvg } from "../portal/iris";
 
@@ -13,7 +12,7 @@ export function spaceSwitch({ layer, to, origin, arrived }: MobileSpaceSwitchCon
   const iris = doc.createElement("div"); iris.className = "mobile-lens-switch-iris";
   iris.innerHTML = irisSvg(); // Trusted, pack-owned shape generator; no user text in SVG.
   const caption = doc.createElement("div"); caption.className = "mobile-lens-switch-caption";
-  caption.textContent = to.label; caption.lang = titleTextLang(to.label);
+  caption.textContent = to.label; caption.dataset.userText = "";
   layer.append(cover, iris, caption);
   const from = origin ? { x: origin.left + origin.width / 2, y: origin.top + origin.height / 2 } : { x: width / 2, y: height * .75 };
   const pose = (x: number, y: number, scale: number, angle: number) => `translate3d(${x - 48}px,${y - 48}px,0) rotate(${angle}deg) scale(${scale})`;

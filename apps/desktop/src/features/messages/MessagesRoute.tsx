@@ -24,7 +24,6 @@ import { usePeerTravel } from "../../app/shell/spaceTravel";
 import type { AppSnapshot, ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { shortId } from "../../shared/format/shortId";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
@@ -639,7 +638,7 @@ function Chooser({
                 }} className="hub-has-scope hub-scope-messages-chooser hub-has-part hub-part-card"
               >
                 <HubAvatar seed={contact.accountId} name={name} size="xl" standalone={false} />
-                <span data-scope="messages-chooser" data-part="card-name" data-type="author" lang={userTextLang(name)} className="hub-has-scope hub-scope-messages-chooser hub-has-part hub-part-card-name">
+                <span data-scope="messages-chooser" data-part="card-name" data-type="author" data-user-text="" className="hub-has-scope hub-scope-messages-chooser hub-has-part hub-part-card-name">
                   {name}
                 </span>
                 <span data-scope="messages-chooser" data-part="card-status" data-type="caption" dir="auto" className="hub-has-scope hub-scope-messages-chooser hub-has-part hub-part-card-status">

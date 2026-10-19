@@ -1,6 +1,5 @@
 import type { HTMLAttributes, ReactNode } from "react";
 import { useI18n } from "../i18n/I18nProvider";
-import { userTextLang } from "../shared/theme/userTextLang";
 import { HubAvatar } from "../shared/ui/primitive/HubAvatar";
 import type { MessageAuthor } from "../shared/ui/composite/HubMessageGroup";
 import "./MobileChatMessages.css";
@@ -17,10 +16,10 @@ export function MobileChatGroup({ author, time, own, onOpenAuthor, headerId, aut
       data-focus-origin="person-profile-trigger" onClick={onOpenAuthor}>{avatar}</button> : avatar}</div>
     <div id={headerId} className="mobile-chat-author-line">
       {onOpenAuthor ? <button id={authorId} type="button" onClick={onOpenAuthor} data-focus-origin="person-profile-trigger"
-        className="mobile-chat-author" lang={userTextLang(author.name)} style={{ color: author.color ?? undefined }}>{author.name}</button>
-        : <span id={authorId} className="mobile-chat-author" lang={userTextLang(author.name)} style={{ color: author.color ?? undefined }}>{author.name}</span>}
+        className="mobile-chat-author" data-user-text="" style={{ color: author.color ?? undefined }}>{author.name}</button>
+        : <span id={authorId} className="mobile-chat-author" data-user-text="" style={{ color: author.color ?? undefined }}>{author.name}</span>}
       {author.badge}
-      {author.roleLabel && <span className="mobile-chat-role">{author.roleLabel}</span>}
+      {author.roleLabel && <span className="mobile-chat-role" data-user-text={author.roleIsUserText === true ? "" : undefined}>{author.roleLabel}</span>}
       <time id={timeId} className="mobile-chat-time" dateTime={time.dateTime}>{time.label}</time>
     </div>
     <div className="mobile-chat-rows">{children}</div>

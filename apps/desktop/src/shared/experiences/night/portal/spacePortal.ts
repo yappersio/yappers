@@ -32,7 +32,6 @@ import { syncSwitcherScroll } from "../../../../app/shell/useSwitcherScroller";
 import type { PlaceRef } from "../../../../state/appearance/spaceArtStore";
 import { shortId } from "../../../format/shortId";
 import type { PortalDirector, PortalRequest, PreparedPortal, RegionTarget } from "../../../theme/themePack";
-import { titleTextLang } from "../../../theme/userTextLang";
 import { choreograph, type Choreography, type LayerAnimation } from "../../../ui/motion/choreograph";
 import { curveKeyframes } from "../../../ui/motion/sampleCurve";
 import { PORTAL_LAYER_ATTRIBUTE } from "../../../ui/portal/types";
@@ -461,7 +460,6 @@ function buildCaption(doc: Document, req: PortalRequest, spaceId: string | null,
     color: paint.name,
     textShadow: paint.nameGlow,
   });
-  const lang = titleTextLang(req.to.label);
   const code = spaceId === null ? req.to.code : lineCode(spaceId, req.to.label);
   if (code !== undefined) {
     const badge = el(doc, "caption-badge", {
@@ -480,13 +478,13 @@ function buildCaption(doc: Document, req: PortalRequest, spaceId: string | null,
       boxShadow: `inset 0 0 0 4px ${line}, 0 0 22px color-mix(in srgb, ${line} 70%, transparent)`,
     });
     badge.textContent = code;
-    if (lang !== undefined) badge.lang = lang;
+    badge.dataset.userText = "";
     value.append(badge);
   }
   const name = doc.createElement("span");
   Object.assign(name.style, { minWidth: "0", overflow: "hidden", textOverflow: "ellipsis" });
   name.textContent = req.to.label;
-  if (lang !== undefined) name.lang = lang;
+  name.dataset.userText = "";
   value.append(name);
   caption.append(backdrop, kicker, value);
 

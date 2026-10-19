@@ -9,7 +9,6 @@ import type { ScopedVoiceParticipant } from "../../bridge/scopedVoiceBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { useDecor } from "../../shared/theme/decorSlots";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { useAppearance } from "../../shared/theme/useAppearance";
 import {
   GameIconWithFallback,
@@ -302,7 +301,7 @@ export function ScopedChannelSidebar({
                 }}
                 trigger={
                   <span data-scope="channel-list" data-part="category-label" data-type="section-label" className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-category-label">
-                    <span data-scope="channel-list" data-part="category-name" lang={userTextLang(name)} className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-category-name">
+                    <span data-scope="channel-list" data-part="category-name" data-user-text="" className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-category-name">
                       {name}
                     </span>
                     {hiddenUnread > 0 && (
@@ -587,7 +586,7 @@ const TextRow = memo(function TextRow({
           data-part="name"
           data-type="nav-item"
           data-truncate=""
-          lang={userTextLang(channel.name)} className="hub-has-scope hub-scope-channel-row hub-has-part hub-part-name"
+          data-user-text="" className="hub-has-scope hub-scope-channel-row hub-has-part hub-part-name"
         >
           {channel.name}
         </span>

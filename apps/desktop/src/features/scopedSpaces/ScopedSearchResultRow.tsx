@@ -1,7 +1,6 @@
 import { forwardRef, useCallback, useId, useRef, type ForwardedRef, type KeyboardEvent } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 
 import { ScopedBlockedBar } from "./ScopedBlockedNotice";
@@ -184,7 +183,7 @@ export const ScopedSearchResultRow = forwardRef<HTMLButtonElement, ScopedSearchR
               data-part="author"
               data-type="author"
               data-truncate=""
-              lang={userTextLang(author)}
+              data-user-text=""
               style={look.style}
               className="hub-has-scope hub-scope-space-search-result hub-has-part hub-part-author"
             >

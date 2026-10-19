@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { ProfileBannerArt } from "./ProfileBannerArt";
 
@@ -43,7 +42,7 @@ export function ProfileSummary({
       <div data-scope={scope} data-part="identity" className={part("identity")}>
         <HubAvatar seed={accountId} name={name} presence={presence} size="2xl" standalone={false} />
         <h3 id={titleId} data-scope={scope} data-part="name" data-type="space-title"
-          lang={userTextLang(name)} className={part("name")}
+          data-user-text="" className={part("name")}
         >
           {name}
         </h3>

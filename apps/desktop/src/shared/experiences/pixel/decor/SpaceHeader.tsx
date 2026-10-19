@@ -19,7 +19,6 @@ import { SpaceHeaderPhoto } from "../../../../features/scopedSpaces/SpaceHeaderP
 import { useI18n } from "../../../../i18n/I18nProvider";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import type { SpaceHeaderProps } from "../../../theme/decorSlots";
-import { titleTextLang } from "../../../theme/userTextLang";
 import type { CatalogImageId } from "../../../ui/art/catalogModel";
 import type { LookId } from "../../../theme/experiences";
 import { useCatalogBackground } from "../../../ui/art/useCatalogBackground";
@@ -61,12 +60,11 @@ export function SpaceHeader({ space, place, status, facts, onRetry, menu }: Spac
   const { localeTag, messages } = useI18n();
   const text = messages.experiencePixel.place;
   const encryption = messages.experiencePixel.encryption;
-  const lang = titleTextLang(space.name);
   const format = new Intl.NumberFormat(localeTag);
   const plate = (
     <>
       <SpaceHeaderIcon spaceId={space.id} />
-      <h2 data-scope="space-header" data-part="name" data-type="space-title" lang={lang} className="hub-has-scope hub-scope-space-header hub-has-part hub-part-name">
+      <h2 data-scope="space-header" data-part="name" data-type="space-title" data-user-text="" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-name">
         {space.name}
       </h2>
       {menu !== undefined && <ChevronDown size={14} aria-hidden="true" data-scope="space-header" data-part="chevron" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-chevron" />}

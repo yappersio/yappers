@@ -2,7 +2,6 @@ import { Hash, Lock, Megaphone } from "lucide-react";
 import { useState } from "react";
 import type { ScopedChannelSummary } from "../bridge/scopedSpacesBridge";
 import { useI18n } from "../i18n/I18nProvider";
-import { userTextLang } from "../shared/theme/userTextLang";
 import { HubDialog } from "../shared/ui/overlay/HubDialog";
 import { MobileHeaderPrimary } from "./MobileHeaderPrimary";
 import "./MobileSpaceControls.css";
@@ -18,12 +17,12 @@ export function MobileChannelIdentity({ channel }: { channel: ScopedChannelSumma
   const title = messages.spaceManage.channelTopicPanelTitle(channel.name);
   return <>
     <MobileHeaderPrimary><button type="button" className="mobile-channel-identity" aria-label={title} onClick={() => setOpen(true)}>
-      <Icon size={20} aria-hidden="true" /><span><strong lang={userTextLang(channel.name)} dir="auto">{channel.name}</strong>
+      <Icon size={20} aria-hidden="true" /><span><strong data-user-text="" dir="auto">{channel.name}</strong>
         <small dir="auto">{labels || channel.topic || text.e2eeShort}</small></span>
     </button></MobileHeaderPrimary>
     <HubDialog open={open} onClose={() => setOpen(false)} title={title} closeLabel={text.close} size="sm">
       {labels && <p>{labels}</p>}
-      {channel.topic && <p className="mobile-channel-topic" lang={userTextLang(channel.topic)} dir="auto">{channel.topic}</p>}
+      {channel.topic && <p className="mobile-channel-topic" data-user-text="" dir="auto">{channel.topic}</p>}
       <p>{text.e2eeStatement}</p>
     </HubDialog>
   </>;

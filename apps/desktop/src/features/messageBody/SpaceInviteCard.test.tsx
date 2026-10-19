@@ -199,7 +199,7 @@ describe("the card as a group", () => {
     }
   });
 
-  it("keeps a Space name in its own direction, and marks a Turkish one Turkish", () => {
+  it("keeps a Space name in its own direction, and marks it as user text", () => {
     const named = (spaceName: string) =>
       draw({
         kind: "answer",
@@ -222,7 +222,7 @@ describe("the card as a group", () => {
     const arabic = parts(named("\u{645}\u{646}\u{632}\u{644}"), "title")[0]!;
     expect(arabic.attrs["dir"]).toBe("auto");
     expect(arabic.attrs["lang"]).toBeUndefined();
-    expect(parts(named("\u{131}\u{15f}\u{131}k"), "title")[0]?.attrs["lang"]).toBe("tr");
+    expect(parts(named("\u{131}\u{15f}\u{131}k"), "title")[0]?.attrs["data-user-text"]).toBe("");
   });
 
   it("speaks Turkish when the reader does", () => {

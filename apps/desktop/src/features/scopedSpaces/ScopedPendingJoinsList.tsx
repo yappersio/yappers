@@ -9,7 +9,6 @@ import { useState } from "react";
 import type { ScopedPendingJoin } from "../../bridge/scopedJoinBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
 import { useI18n } from "../../i18n/I18nProvider";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { toast } from "../../shared/ui/overlay/toast";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
@@ -64,7 +63,7 @@ function PendingJoinRow({ join }: { join: ScopedPendingJoin }) {
       className="hub-has-scope hub-scope-pending-joins hub-has-part hub-part-row">
       <HubAvatar seed={join.spaceId} name={name} size="lg" standalone={false} />
       <span data-scope="pending-joins" data-part="text" className="hub-has-scope hub-scope-pending-joins hub-has-part hub-part-text">
-        <b lang={userTextLang(name)} dir="auto">{name}</b>
+        <b data-user-text="" dir="auto">{name}</b>
         <span data-scope="pending-joins" data-part="status" className="hub-has-scope hub-scope-pending-joins hub-has-part hub-part-status">
           {declined ? <XCircle aria-hidden="true" size={14} /> : <Hourglass aria-hidden="true" size={14} />}
           {declined ? text.pendingJoinDeclined : text.pendingJoinWaiting}

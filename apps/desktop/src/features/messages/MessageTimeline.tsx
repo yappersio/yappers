@@ -33,7 +33,6 @@ import type { DmCallLogEntry } from "../../bridge/dmCallsBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { packPalette } from "../../shared/theme/packRegistry";
 import { useAppearance } from "../../shared/theme/useAppearance";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { fnv1a32 } from "../../shared/ui/art/seed";
 import {
   HubTimeline,
@@ -537,7 +536,7 @@ function ConversationStart({
       <p data-scope="messages-start" data-part="title" data-type="channel-title"
         className="hub-has-scope hub-scope-messages-start hub-has-part hub-part-title"
       >
-        <span lang={userTextLang(peer.name)}>{peer.name}</span>
+        <span data-user-text="">{peer.name}</span>
       </p>
       <p data-scope="messages-start" data-part="detail" data-type="caption"
         className="hub-has-scope hub-scope-messages-start hub-has-part hub-part-detail"

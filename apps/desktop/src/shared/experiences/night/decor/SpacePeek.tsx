@@ -13,7 +13,6 @@ import { useStore } from "zustand";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import type { SpacePeekProps } from "../../../theme/decorSlots";
-import { titleTextLang } from "../../../theme/userTextLang";
 import { lineColor } from "../palettes";
 import { peekRevealAnimations } from "../portal/layers";
 import { lineCode } from "./SpaceHeader";
@@ -65,7 +64,6 @@ export function SpacePeek({ item }: SpacePeekProps) {
   const facts: string[] = [text.channels(item.channelCount)];
   if (item.unread !== null && item.unread > 0) facts.push(text.unread(item.unread));
   if (item.voiceLive === true) facts.push(text.voiceHere);
-  const lang = titleTextLang(item.name);
   return (
     <div
       ref={root}
@@ -94,7 +92,7 @@ export function SpacePeek({ item }: SpacePeekProps) {
           data-scope="night-peek"
           data-part="badge"
           aria-hidden="true"
-          lang={lang}
+          data-user-text=""
           className="hub-has-scope hub-scope-night-peek hub-has-part hub-part-badge"
         >
           {lineCode(item.spaceId, item.name)}
@@ -102,7 +100,7 @@ export function SpacePeek({ item }: SpacePeekProps) {
         <div data-scope="night-peek" data-part="text"
           className="hub-has-scope hub-scope-night-peek hub-has-part hub-part-text"
         >
-          <p data-scope="night-peek" data-part="name" lang={lang}
+          <p data-scope="night-peek" data-part="name" data-user-text=""
             className="hub-has-scope hub-scope-night-peek hub-has-part hub-part-name"
           >
             {item.name}

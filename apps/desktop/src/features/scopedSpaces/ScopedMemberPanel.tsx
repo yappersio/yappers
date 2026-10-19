@@ -21,7 +21,6 @@ import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
 import { useDecor } from "../../shared/theme/decorSlots";
 import type { ExperienceId } from "../../shared/theme/experiences";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
@@ -505,7 +504,7 @@ function SpaceKicker({ name }: { name: string }) {
       <span data-scope="space-members" data-part="kicker-sep" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-kicker-sep">
         {"\u00b7"}
       </span>
-      <span lang={userTextLang(name)}>{name}</span>
+      <span data-user-text="">{name}</span>
     </p>
   );
 }
@@ -602,7 +601,7 @@ function SectionHead({ experience, head }: { experience: ExperienceId; head: Mem
         data-scope="space-members"
         data-part="head-text"
         data-role={role === null ? undefined : ""}
-        lang={role === null ? undefined : userTextLang(role.name)} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-head-text"
+        data-user-text={role === null ? undefined : ""} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-head-text"
       >
         {word}
       </span>

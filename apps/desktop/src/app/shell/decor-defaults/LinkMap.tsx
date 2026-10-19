@@ -13,7 +13,6 @@ import {
   type PlacedLinkNode,
 } from "../../../shared/theme/linkMapLayout";
 import { linkLabel, linkMapFacts } from "../../../shared/theme/linkMapModel";
-import { userTextLang } from "../../../shared/theme/userTextLang";
 import { HubVisuallyHidden } from "../../../shared/ui/primitive/HubVisuallyHidden";
 
 /** The drawing's coordinate box (the SVG scales to its column) and how its labels use it. */
@@ -104,7 +103,7 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
                 y={node.y + (node.node.kind === "self" ? SELF_R : NODE_R) + 12}
                 textAnchor="middle"
                 data-type="micro"
-                lang={userTextLang(node.node.label)}
+                data-user-text=""
               >
                 {linkLabel(node.node, node.node.kind === "self" ? SELF_CHARS : LABEL_CHARS)}
               </text>
@@ -115,7 +114,7 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
       <HubVisuallyHidden as="ul">
         {linkMapFacts(nodes, edges, words).map((fact) => (
           <li key={fact.id}>
-            <span lang={userTextLang(fact.label)}>{fact.label}</span>
+            <span data-user-text="">{fact.label}</span>
             {fact.note !== "" && `, ${fact.note}`}
           </li>
         ))}

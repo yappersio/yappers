@@ -276,7 +276,7 @@ describe.each(LOCALES)("HubMessageRow (%s)", (locale) => {
 });
 
 describe("HubMessageGroup", () => {
-  it("names the group by its header and keeps the author's language", () => {
+  it("names the group by its header and marks the author as user text", () => {
     const html = render(
       <HubMessageGroup
         author={{ name: "\u015eule", seed: "acct-1", roleLabel: "Moderat\u00f6r" }}
@@ -289,7 +289,7 @@ describe("HubMessageGroup", () => {
     expect(group).not.toBeNull();
     const header = part(html, "message-group", "header");
     expect(group?.attrs["aria-labelledby"]).toBe(header.attrs.id);
-    expect(part(html, "message-group", "author").attrs.lang).toBe("tr");
+    expect(part(html, "message-group", "author").attrs["data-user-text"]).toBe("");
     expect(text(part(html, "message-group", "role"))).toBe("Moderat\u00f6r");
     expect(part(html, "message-group", "time").attrs.dateTime).toBe("2026-09-25T14:05:00.000Z");
     expect(hasPart(html, "message-group", "avatar")).toBe(true);

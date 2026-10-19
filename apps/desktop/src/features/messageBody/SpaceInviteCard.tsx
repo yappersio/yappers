@@ -22,7 +22,6 @@ import { openScopedSpaceJoin } from "../../app/open-intents/scopedJoinLinkPrefil
 import { buildSpaceRoute, productLocationState } from "../../app/router/routeDescriptors";
 import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../i18n/types";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import type { SpaceInviteLinkMessage } from "../messages/messagePresentation";
@@ -161,7 +160,7 @@ export function InviteCardView({
           data-part="title"
           data-type="author"
           dir="auto"
-          lang={facts.name === null ? undefined : userTextLang(facts.name)}
+          data-user-text={facts.name === null ? undefined : ""}
           className="hub-has-scope hub-scope-messages-invite hub-has-part hub-part-title"
         >
           {title}

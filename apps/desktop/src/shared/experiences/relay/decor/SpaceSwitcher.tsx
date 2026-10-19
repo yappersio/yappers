@@ -35,7 +35,6 @@ import { useSpaceIconUrl } from "../../../../features/scopedSpaces/spaceImages";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import { FolderArtGlyph, folderTintStyle } from "../../../../features/dock/FolderArt";
 import { useDecor, type SpaceSwitcherProps } from "../../../theme/decorSlots";
-import { titleTextLang } from "../../../theme/userTextLang";
 import { fnv1a32 } from "../../../ui/art/seed";
 import { usePlaceArt } from "../../../ui/art/usePlaceArt";
 import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
@@ -122,7 +121,6 @@ function SpaceDoor({
 }) {
   const bindings = useSwitcherItem(props, index);
   const Peek = useDecor("SpacePeek");
-  const lang = titleTextLang(item.name);
   const active = bindings["aria-current"] === "page";
   // A door scrolled out of the column's view stands still.
   const [element, setElement] = useState<HTMLButtonElement | null>(null);
@@ -143,7 +141,7 @@ function SpaceDoor({
     >
       <span data-scope="relay-door" data-part="head" aria-hidden="true" className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-head">
         <span data-scope="relay-door" data-part="plate" className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-plate" />
-        <span data-scope="relay-door" data-part="code" lang={lang} className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-code">
+        <span data-scope="relay-door" data-part="code" data-user-text="" className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-code">
           {item.code}
         </span>
         <span data-scope="relay-door" data-part="index" className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-index">
@@ -151,7 +149,7 @@ function SpaceDoor({
         </span>
       </span>
       <DoorArt item={item} still={active || !shown} />
-      <span data-scope="relay-door" data-part="name" aria-hidden="true" lang={lang} className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-name">
+      <span data-scope="relay-door" data-part="name" aria-hidden="true" data-user-text="" className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-name">
         {item.name}
       </span>
       {item.unread !== null && item.unread > 0 && (
@@ -195,7 +193,7 @@ function FolderDoor({ props, index }: { props: SpaceSwitcherProps; index: number
         <span data-scope="relay-door" data-part="art" aria-hidden="true" className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-art">
           <FolderArtGlyph accountId={props.accountId} folderId={item.folderId} size={32} spaces={item.children} />
         </span>
-        <span data-scope="relay-door" data-part="name" aria-hidden="true" lang={titleTextLang(item.label)} className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-name">{item.label}</span>
+        <span data-scope="relay-door" data-part="name" aria-hidden="true" data-user-text="" className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-name">{item.label}</span>
         {item.unread !== null && item.unread > 0 && (
           <span data-scope="relay-door" data-part="badge" data-kind="count" aria-hidden="true" className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-badge">
             {formatCount(item.unread)}

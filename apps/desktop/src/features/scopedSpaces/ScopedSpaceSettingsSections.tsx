@@ -19,7 +19,6 @@ import type {
   ScopedSpaceAvatarSummary,
 } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { ScopedMirrorControl } from "./ScopedMirrorControl";
 import { HubAccordion, type HubAccordionItem } from "../../shared/ui/primitive/HubAccordion";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
@@ -258,7 +257,7 @@ export function ScopedSpaceSettingsSections({
     const row = (key: string, icon: ReactNode, label: string, onSelect: () => void, value?: string) => (
       <button key={key} type="button" onClick={onSelect}>
         {icon}<span>{label}</span>
-        {value !== undefined && <span className="space-settings-mobile-value" dir="auto" lang={userTextLang(value)}>{value}</span>}
+        {value !== undefined && <span className="space-settings-mobile-value" dir="auto" data-user-text="">{value}</span>}
         <ChevronRight size={20} aria-hidden="true" />
       </button>
     );

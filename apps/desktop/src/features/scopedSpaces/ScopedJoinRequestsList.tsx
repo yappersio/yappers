@@ -3,7 +3,6 @@ import { useState } from "react";
 import type { ScopedJoinRequestSummary } from "../../bridge/scopedJoinBridge";
 import { formatDateTime } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
@@ -105,7 +104,7 @@ function ScopedJoinRequestRow({
       <span data-scope="space-join-requests" data-part="text"
         className="hub-has-scope hub-scope-space-join-requests hub-has-part hub-part-text"
       >
-        <b lang={userTextLang(name)}>{name}</b>
+        <b data-user-text="">{name}</b>
         <span data-numeric="">{formatDateTime(request.requestedAtMs, localeTag)}</span>
       </span>
       <span data-scope="space-join-requests" data-part="actions"
@@ -133,7 +132,7 @@ function ScopedJoinRequestRow({
         </HubButton>
       </span>
       {request.note !== null && (
-        <p data-scope="space-join-requests" data-part="note" lang={userTextLang(request.note)}
+        <p data-scope="space-join-requests" data-part="note" data-user-text=""
           className="hub-has-scope hub-scope-space-join-requests hub-has-part hub-part-note"
         >
           {request.note}

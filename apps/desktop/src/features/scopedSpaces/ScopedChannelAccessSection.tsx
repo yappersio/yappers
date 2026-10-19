@@ -4,7 +4,6 @@ import { useMemo, useState } from "react";
 import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
 import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
@@ -155,7 +154,7 @@ export function ScopedChannelAccessSection({
                     ) : (
                       <UserRound aria-hidden="true" size={14} />
                     )}
-                    <span lang={userTextLang(name)}>{name}</span>
+                    <span data-user-text="">{name}</span>
                   </span>
                   <span data-scope="space-channel-access" data-part="mode" data-mode={grant.mode}
                     className={

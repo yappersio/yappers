@@ -22,7 +22,6 @@ import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../i18n/types";
 import { packPalette } from "../../shared/theme/packRegistry";
 import { useAppearance } from "../../shared/theme/useAppearance";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { fnv1a32 } from "../../shared/ui/art/seed";
 import { toast } from "../../shared/ui/overlay/toast";
 import { showDmMessage, type DmShowOutcome } from "../messages/dmJump";
@@ -134,7 +133,7 @@ export function ReplyQuoteView({ facts, color, onJump, busy }: ReplyQuoteViewPro
         data-scope="reply-quote"
         data-part="name"
         data-truncate=""
-        lang={userTextLang(facts.authorName)} className="hub-has-scope hub-scope-reply-quote hub-has-part hub-part-name"
+        data-user-text="" className="hub-has-scope hub-scope-reply-quote hub-has-part hub-part-name"
       >
         {facts.authorName}
       </span>

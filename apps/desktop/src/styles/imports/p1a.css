@@ -16,6 +16,7 @@
 
 @import url("../components/experience-picker.css") layer(hub.components);
 
+@import url("../base/user-text.css") layer(hub.user-text);
 @import url("../a11y.css") layer(hub.a11y);
 
 @import url("../skins/panel-opacity.css") layer(hub.skins);

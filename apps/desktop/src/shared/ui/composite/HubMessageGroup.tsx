@@ -7,7 +7,6 @@
 
 import { createContext, useId, useMemo, type ReactNode } from "react";
 
-import { userTextLang } from "../../theme/userTextLang";
 import { HubTooltip } from "../primitive/HubTooltip";
 import { HubAvatar } from "../primitive/HubAvatar";
 import { isMobileRuntime } from "../../platform/mobileRuntime";
@@ -22,6 +21,8 @@ export interface MessageAuthor {
   image?: string | null;
   /** The author's first role label, when members and roles are loaded. */
   roleLabel?: string | null;
+  /** The role label is a role the Space named (user text, drawn as typed), not a built-in role word. */
+  roleIsUserText?: boolean;
   /** The colour the name is drawn in (a CSS colour already readable in the look); the look's own author colour without it. */
   color?: string | null;
   /** A mark drawn right after the name (a role badge). */
@@ -100,7 +101,7 @@ export function HubMessageGroup({
             data-part="author"
             data-type="author"
             data-truncate=""
-            lang={userTextLang(author.name)}
+            data-user-text=""
             style={author.color == null ? undefined : { color: author.color }}
             className="hub-has-scope hub-scope-message-group hub-has-part hub-part-author"
           >
@@ -115,7 +116,7 @@ export function HubMessageGroup({
             data-type="author"
             data-truncate=""
             data-focus-origin="person-profile-trigger"
-            lang={userTextLang(author.name)}
+            data-user-text=""
             style={author.color == null ? undefined : { color: author.color }}
             onClick={onOpenAuthor}
             className="hub-has-scope hub-scope-message-group hub-has-part hub-part-author"
@@ -126,7 +127,7 @@ export function HubMessageGroup({
         </HubTooltip>
         {author.badge}
         {author.roleLabel !== undefined && author.roleLabel !== null && (
-          <span data-scope="message-group" data-part="role" data-type="badge" data-truncate=""
+          <span data-scope="message-group" data-part="role" data-type="badge" data-truncate="" data-user-text={author.roleIsUserText === true ? "" : undefined}
             className="hub-has-scope hub-scope-message-group hub-has-part hub-part-role"
           >
             {author.roleLabel}

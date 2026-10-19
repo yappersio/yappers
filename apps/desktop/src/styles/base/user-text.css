@@ -1,0 +1,11 @@
+/*
+ * User-written text -- person, Space, channel, category and role names -- is
+ * drawn exactly as the user typed it, in every look: no capitals, no small caps,
+ * whatever casing a look gives the slot around it. Our own UI copy keeps the
+ * look's casing (under the document's lang, so Turkish copy uppercases with
+ * Turkish rules). Imported into hub.user-text, after every look's skin.
+ */
+[data-user-text] {
+  text-transform: none;
+  font-variant-caps: normal;
+}
