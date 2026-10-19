@@ -107,6 +107,7 @@ const ROUTES = {
       "privacy",
       "contribution",
       "voice",
+      "notifications",
       "mailbox",
       "network",
       "desktop",
