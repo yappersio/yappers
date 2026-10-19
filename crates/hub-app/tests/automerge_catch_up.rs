@@ -392,7 +392,7 @@ fn open_session<'a>(
     peer_device: &DeviceKeyBundle,
     descriptor: &AccountDocumentDescriptor,
     manifest_id: ManifestId,
-) -> DocumentSyncSession<'a> {
+) -> DocumentSyncSession {
     let offer = sync_offer(app, peer_app, peer_device, descriptor);
     let mut targets = app
         .plan_document_catch_up(descriptor, vec![offer], SyncBudget::profile_maximum())

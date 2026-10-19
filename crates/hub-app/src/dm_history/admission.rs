@@ -64,11 +64,7 @@ pub(super) async fn apply(
         Err(error) => return Err(error.into()),
     };
     let archive = app.store().message_archive();
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|_| DmHistoryError::Identity)?
-        .as_millis();
-    let now = u64::try_from(now).map_err(|_| DmHistoryError::Identity)?;
+    let now = hub_core::time::unix_now_ms().map_err(|_| DmHistoryError::Identity)?;
     let mut entropy = OsEntropy;
     let changed = match decoded {
         DecodedDmHistoryEntry::Reaction(reaction) => {

@@ -596,7 +596,7 @@ async fn run_initiator(
 
 async fn run_initiator_turns(
     stream: &mut HubBiStream,
-    session: &mut ActiveSyncSession<'_>,
+    session: &mut ActiveSyncSession,
     limits: ProtocolLimits,
     report: &mut DeviceSyncReport,
 ) -> Result<(), DeviceSyncNetworkError> {
@@ -613,7 +613,7 @@ async fn run_initiator_turns(
 
 async fn run_responder_turns(
     stream: &mut HubBiStream,
-    session: &mut ActiveSyncSession<'_>,
+    session: &mut ActiveSyncSession,
     limits: ProtocolLimits,
     rebuild: Option<(&HubApp, hub_core::ids::AccountId)>,
     rebuilt: &mut Option<hub_core::account_view::AccountViewCheckpoint>,
@@ -641,7 +641,7 @@ async fn run_responder_turns(
 
 async fn write_next_turn(
     stream: &mut HubBiStream,
-    session: &mut ActiveSyncSession<'_>,
+    session: &mut ActiveSyncSession,
     limits: ProtocolLimits,
     report: &mut DeviceSyncReport,
 ) -> Result<(DeviceSyncRecordKind, bool), DeviceSyncNetworkError> {
@@ -652,7 +652,7 @@ async fn write_next_turn(
 }
 
 async fn next_turn_record(
-    session: &mut ActiveSyncSession<'_>,
+    session: &mut ActiveSyncSession,
     report: &mut DeviceSyncReport,
 ) -> Result<(DeviceSyncRecord, bool), DeviceSyncNetworkError> {
     let (record, close) = match session.next_message().await? {
@@ -693,7 +693,7 @@ const fn should_rebuild_on_final_responder_close(
 
 async fn receive_turn(
     stream: &mut HubBiStream,
-    session: &mut ActiveSyncSession<'_>,
+    session: &mut ActiveSyncSession,
     limits: ProtocolLimits,
     report: &mut DeviceSyncReport,
 ) -> Result<bool, DeviceSyncNetworkError> {
@@ -1256,12 +1256,12 @@ impl SyncInvalidationBaseline {
 
 // Active sessions own their existing sync state inline without another allocation per session.
 #[allow(clippy::large_enum_variant)]
-enum ActiveSyncSession<'app> {
-    Account(DocumentSyncSession<'app>),
-    Relationship(RelationshipSyncSession<'app>),
+enum ActiveSyncSession {
+    Account(DocumentSyncSession),
+    Relationship(RelationshipSyncSession),
 }
 
-impl ActiveSyncSession<'_> {
+impl ActiveSyncSession {
     async fn next_message(
         &mut self,
     ) -> Result<Option<hub_core::device_sync::AutomergeSyncMessage>, DeviceSyncNetworkError> {

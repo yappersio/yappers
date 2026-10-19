@@ -1147,7 +1147,7 @@ impl HubApp {
         actor: sync::DocumentActor,
         limits: sync::DocumentLimits,
         local_budget: hub_core::device_sync::SyncBudget,
-    ) -> Result<sync::DocumentSyncSession<'_>, sync::DocumentSyncSessionError> {
+    ) -> Result<sync::DocumentSyncSession, sync::DocumentSyncSessionError> {
         sync::DocumentSyncSession::open(
             self,
             context,
@@ -1165,7 +1165,7 @@ impl HubApp {
         open: &hub_core::device_sync::SyncOpen,
         descriptor: hub_store::RelationshipDocumentDescriptor,
         local_budget: hub_core::device_sync::SyncBudget,
-    ) -> Result<sync::RelationshipSyncSession<'_>, sync::RelationshipSyncSessionError> {
+    ) -> Result<sync::RelationshipSyncSession, sync::RelationshipSyncSessionError> {
         sync::RelationshipSyncSession::open(self, context, open, descriptor, local_budget)
     }
 

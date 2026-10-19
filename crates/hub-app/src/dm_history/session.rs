@@ -3,7 +3,7 @@ use std::sync::Arc;
 use hub_core::{
     bounded::BoundedVec,
     codec::{WireBody, encode_canonical_body},
-    dm_history::{DecodedDmHistoryEntry, DmHistoryHello, DmHistoryPage, DmHistoryWant},
+    dm_history::{DmHistoryHello, DmHistoryPage, DmHistoryWant},
     ids::{DeviceId, IrohEndpointId},
     limits::{DM_HISTORY_PAGE_BODY_BYTES, DM_HISTORY_PAGE_ENTRIES},
     message::MessageType,
@@ -276,13 +276,8 @@ pub(super) async fn run(
                 }
                 let page: DmHistoryPage = frame.decode()?;
                 validate_page(&page, &want, remote.head_seq, frame.body().len())?;
-                let admitted_at_ms = u64::try_from(
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map_err(|_| DmHistoryError::Identity)?
-                        .as_millis(),
-                )
-                .map_err(|_| DmHistoryError::Identity)?;
+                let admitted_at_ms =
+                    hub_core::time::unix_now_ms().map_err(|_| DmHistoryError::Identity)?;
                 // Code review app-sync-dm #3: an entry this device refuses is parked with the
                 // page's cursor, as an unknown one is, and the page goes on; only local failures
                 // fail it. Archive admission authenticates and seals outside the writer; its
@@ -292,13 +287,8 @@ pub(super) async fn run(
                     let refused = if entry.peer == identity.account_id() {
                         Some(DmHistoryError::InvalidPage("entry about the own account"))
                     } else {
+                        // Admission refuses a reaction by an outsider itself.
                         match entry.decode() {
-                            Ok(DecodedDmHistoryEntry::Reaction(reaction))
-                                if reaction.reactor != identity.account_id()
-                                    && reaction.reactor != entry.peer =>
-                            {
-                                Some(DmHistoryError::InvalidPage("reaction by an outsider"))
-                            }
                             Ok(_) => None,
                             Err(hub_core::codec::CanonicalWireError::Unknown(_)) => {
                                 authorization::revalidate(app, identity, device, &context)?;

@@ -71,15 +71,14 @@ impl OwnedDocumentContext {
     }
 }
 
-pub struct DocumentSyncSession<'app> {
+pub struct DocumentSyncSession {
     core: Option<OwnedDocumentSyncSession>,
     last_progress: DocumentSyncProgress,
-    lifetime: std::marker::PhantomData<&'app HubApp>,
 }
 
-impl<'app> DocumentSyncSession<'app> {
+impl DocumentSyncSession {
     pub(crate) fn open(
-        app: &'app HubApp,
+        app: &HubApp,
         context: AuthorizedPeerContext,
         open: &SyncOpen,
         descriptor: AccountDocumentDescriptor,
@@ -103,12 +102,11 @@ impl<'app> DocumentSyncSession<'app> {
         Ok(Self {
             core: Some(core),
             last_progress,
-            lifetime: std::marker::PhantomData,
         })
     }
 
     pub(crate) async fn open_on_cpu(
-        app: &'app HubApp,
+        app: &HubApp,
         context: AuthorizedPeerContext,
         open: &SyncOpen,
         descriptor: AccountDocumentDescriptor,
@@ -145,7 +143,6 @@ impl<'app> DocumentSyncSession<'app> {
         Ok(Self {
             core: Some(core),
             last_progress,
-            lifetime: std::marker::PhantomData,
         })
     }
 

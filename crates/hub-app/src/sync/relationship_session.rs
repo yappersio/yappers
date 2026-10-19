@@ -22,9 +22,8 @@ use crate::{HubApp, RelationshipCloseIntent, RelationshipDeliveryKey, SyncAuthor
 
 /// Code review app-sync-dm #9: the session's state owns its app parts, so each turn runs in
 /// the document CPU lane as account documents do, never on an async worker.
-pub struct RelationshipSyncSession<'app> {
+pub struct RelationshipSyncSession {
     core: Option<RelationshipSyncCore>,
-    lifetime: std::marker::PhantomData<&'app HubApp>,
 }
 
 struct RelationshipSyncCore {
@@ -45,9 +44,9 @@ struct RelationshipSyncCore {
     close_intent: Option<RelationshipCloseIntent>,
 }
 
-impl<'app> RelationshipSyncSession<'app> {
+impl RelationshipSyncSession {
     pub(crate) fn open(
-        app: &'app HubApp,
+        app: &HubApp,
         context: AuthorizedPeerContext,
         open: &SyncOpen,
         descriptor: RelationshipDocumentDescriptor,
@@ -90,10 +89,7 @@ impl<'app> RelationshipSyncSession<'app> {
             terminal: false,
             close_intent: None,
         };
-        Ok(Self {
-            core: Some(core),
-            lifetime: std::marker::PhantomData,
-        })
+        Ok(Self { core: Some(core) })
     }
 
     fn core_mut(&mut self) -> Result<&mut RelationshipSyncCore, RelationshipSyncSessionError> {

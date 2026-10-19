@@ -1223,8 +1223,8 @@ fn out_of_order_sync_change_persists_orphan_across_restart() {
 }
 
 fn exchange_until_idle(
-    left: &mut hub_app::sync::DocumentSyncSession<'_>,
-    right: &mut hub_app::sync::DocumentSyncSession<'_>,
+    left: &mut hub_app::sync::DocumentSyncSession,
+    right: &mut hub_app::sync::DocumentSyncSession,
 ) {
     for _ in 0..16 {
         let right_to_left = right.next_message().unwrap();
@@ -1397,7 +1397,7 @@ fn sync_history_with_limits(
     panic!("history sync did not converge within bounded rounds");
 }
 
-fn open_session_a(fixture: &Fixture, budget: SyncBudget) -> hub_app::sync::DocumentSyncSession<'_> {
+fn open_session_a(fixture: &Fixture, budget: SyncBudget) -> hub_app::sync::DocumentSyncSession {
     let context = fixture
         .app_a
         .authorize_sync_peer(
@@ -1425,7 +1425,7 @@ fn open_session_a(fixture: &Fixture, budget: SyncBudget) -> hub_app::sync::Docum
         .unwrap()
 }
 
-fn open_session_b(fixture: &Fixture, budget: SyncBudget) -> hub_app::sync::DocumentSyncSession<'_> {
+fn open_session_b(fixture: &Fixture, budget: SyncBudget) -> hub_app::sync::DocumentSyncSession {
     let context = fixture
         .app_b
         .authorize_sync_peer(

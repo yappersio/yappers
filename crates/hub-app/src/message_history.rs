@@ -540,12 +540,7 @@ impl<'app> MessageHistoryUseCases<'app> {
             .ok_or(MessageHistoryError::CoordinationUnavailable)?;
         let _guard = lock.lock().await;
         let draft = self.prepare_delete_draft(local_account, peer, target)?;
-        let cancelled_at_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|_| MessageHistoryError::Clock)?
-            .as_millis();
-        let cancelled_at_ms =
-            u64::try_from(cancelled_at_ms).map_err(|_| MessageHistoryError::Clock)?;
+        let cancelled_at_ms = message_history_now_ms()?;
         self.app.store().outbox().cancel_pending_for_route(
             local_account,
             peer,

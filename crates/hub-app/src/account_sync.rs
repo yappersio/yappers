@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, PoisonError},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use hub_core::{
@@ -1528,13 +1528,7 @@ fn peer_governance_failure_detail(error: &PeerGovernanceError) -> &'static str {
 }
 
 fn observed_now_ms() -> Result<u64, AccountSyncError> {
-    u64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| AccountSyncError::ClockUnavailable)?
-            .as_millis(),
-    )
-    .map_err(|_| AccountSyncError::ClockUnavailable)
+    hub_core::time::unix_now_ms().map_err(|_| AccountSyncError::ClockUnavailable)
 }
 
 fn catalog_document_delta(
