@@ -3482,12 +3482,14 @@ fn message_count_does_not_grow_key_grants() {
 
     // ADR 0055 plan slice S46a: the grants are the key-grant rows of the
     // `KEYS_SEALED_V2` operations in the owner's lane.
-    let devices: Vec<DeviceId> =
+    let mut devices: Vec<DeviceId> =
         index::counted_key_grants(owner.app.store(), &state, epoch_id, None)
             .expect("read the sealed keys")
             .into_iter()
             .map(|counted| counted.target_device_id)
             .collect();
+    // Holder rows are not kept in device order (kick cost B); the set is what counts.
+    devices.sort_unstable();
     let mut expected = vec![
         owner.device().device_id(),
         member_a.device().device_id(),
