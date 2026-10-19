@@ -26,19 +26,6 @@ use tokio::sync::oneshot;
 
 /// One audio device the system offers, by the id a selection names it by.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(any(
-        target_os = "windows",
-        target_os = "macos",
-        target_os = "linux",
-        target_os = "android",
-        target_os = "ios"
-    )),
-    allow(
-        dead_code,
-        reason = "only the Windows, macOS or Linux backend lists devices"
-    )
-)]
 pub(crate) struct VoiceAudioDevice {
     pub(crate) id: String,
     pub(crate) name: String,
@@ -48,19 +35,6 @@ pub(crate) struct VoiceAudioDevice {
 
 /// Every capture and every playback device the system offers.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(
-    not(any(
-        target_os = "windows",
-        target_os = "macos",
-        target_os = "linux",
-        target_os = "android",
-        target_os = "ios"
-    )),
-    allow(
-        dead_code,
-        reason = "only the Windows, macOS or Linux backend lists devices"
-    )
-)]
 pub(crate) struct VoiceAudioDevices {
     pub(crate) inputs: Vec<VoiceAudioDevice>,
     pub(crate) outputs: Vec<VoiceAudioDevice>,
@@ -77,19 +51,6 @@ pub(crate) struct VoiceDeviceSelection {
 
 /// Why audio devices could not be listed, opened or kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(any(
-        target_os = "windows",
-        target_os = "macos",
-        target_os = "linux",
-        target_os = "android",
-        target_os = "ios"
-    )),
-    allow(
-        dead_code,
-        reason = "only the Windows, macOS or Linux backend meets device faults"
-    )
-)]
 pub(crate) enum VoiceAudioError {
     /// This platform has no voice audio yet.
     Unsupported,
@@ -250,68 +211,7 @@ pub(crate) trait MicTestStreams: Send {
 
 /// This platform's voice audio.
 pub(crate) fn platform_voice_audio() -> Arc<dyn VoiceAudioBackend> {
-    #[cfg(any(
-        target_os = "windows",
-        target_os = "macos",
-        target_os = "linux",
-        target_os = "android",
-        target_os = "ios"
-    ))]
-    {
-        Arc::new(crate::audio::PlatformVoiceAudio)
-    }
-    #[cfg(not(any(
-        target_os = "windows",
-        target_os = "macos",
-        target_os = "linux",
-        target_os = "android",
-        target_os = "ios"
-    )))]
-    {
-        Arc::new(UnsupportedVoiceAudio)
-    }
-}
-
-/// Voice audio where `hub-audio-platform` has no devices yet.
-#[cfg(not(any(
-    target_os = "windows",
-    target_os = "macos",
-    target_os = "linux",
-    target_os = "android",
-    target_os = "ios"
-)))]
-struct UnsupportedVoiceAudio;
-
-#[cfg(not(any(
-    target_os = "windows",
-    target_os = "macos",
-    target_os = "linux",
-    target_os = "android",
-    target_os = "ios"
-)))]
-impl VoiceAudioBackend for UnsupportedVoiceAudio {
-    fn devices(&self) -> Result<VoiceAudioDevices, VoiceAudioError> {
-        Err(VoiceAudioError::Unsupported)
-    }
-
-    fn open(
-        &self,
-        _selection: &VoiceDeviceSelection,
-        _media: Arc<LiveAudioMediaHandle>,
-        _gate: Arc<VoiceTransmitGate>,
-        _fault: VoiceStreamFault,
-    ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioError> {
-        Err(VoiceAudioError::Unsupported)
-    }
-
-    fn open_mic_test(
-        &self,
-        _selection: &VoiceDeviceSelection,
-        _tuning: VoiceTuning,
-        _hearing: bool,
-    ) -> Result<Box<dyn MicTestStreams>, VoiceAudioError> {
-        Err(VoiceAudioError::Unsupported)
-    }
+    Arc::new(crate::audio::PlatformVoiceAudio)
 }
 
 #[cfg(test)]

@@ -57,17 +57,6 @@ impl AudioDeviceCatalog {
         Self::from_host(&cpal::default_host())
     }
 
-    #[cfg(not(any(
-        target_os = "windows",
-        target_os = "macos",
-        target_os = "linux",
-        target_os = "android",
-        target_os = "ios"
-    )))]
-    pub fn system_default() -> Result<Self, AudioDeviceCatalogError> {
-        Err(AudioDeviceCatalogError::UnsupportedPlatform)
-    }
-
     #[cfg(any(
         target_os = "windows",
         target_os = "macos",

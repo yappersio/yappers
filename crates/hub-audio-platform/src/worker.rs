@@ -391,7 +391,10 @@ mod tests {
         worker.shutdown().unwrap();
         assert!(after.len() > muted, "{after:?}");
         let (resumed, discontinuous) = after[muted];
-        assert!(discontinuous, "the first frame after the mute is a discontinuity");
+        assert!(
+            discontinuous,
+            "the first frame after the mute is a discontinuity"
+        );
         assert!(
             resumed - last.0 >= 150_000,
             "stamped from the clock: {} us after the last frame",
