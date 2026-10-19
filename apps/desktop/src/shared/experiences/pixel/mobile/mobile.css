@@ -14,17 +14,19 @@
     /* One 48 px sign lane and one sign plate (cream face, inset ring) for every box in the header
        row -- title, buttons and search -- so they share their height, top and bottom edges. */
     .mobile-shell[data-platform="mobile"] .mobile-header :is(.mobile-header-title,.mobile-header-search:not([hidden])),
-    .mobile-shell[data-platform="mobile"] .mobile-header > .hub-scope-icon-button { box-sizing:border-box; display:flex; align-items:center; block-size:var(--mobile-pixel-lane); min-block-size:var(--mobile-pixel-lane); max-block-size:var(--mobile-pixel-lane); color:var(--pixel-plate-ink); background:var(--pixel-cream); box-shadow:var(--hub-shadow-shared-experiences-pixel-mobile-mobile-2); }
+    .mobile-shell[data-platform="mobile"] .mobile-header > .hub-scope-icon-button,
+    .mobile-shell[data-platform="mobile"] .mobile-header-tools .hub-scope-icon-button.hub-part-root { box-sizing:border-box; display:flex; align-items:center; block-size:var(--mobile-pixel-lane); min-block-size:var(--mobile-pixel-lane); max-block-size:var(--mobile-pixel-lane); color:var(--pixel-plate-ink); background:var(--pixel-cream); box-shadow:var(--hub-shadow-shared-experiences-pixel-mobile-mobile-2); }
     .mobile-shell[data-platform="mobile"] .mobile-header-title { --hub-text-body: var(--pixel-plate-ink); --hub-text-primary: var(--pixel-plate-ink); --hub-text-secondary: var(--pixel-plate-ink); padding:0 8px; }
     .mobile-shell[data-platform="mobile"] .mobile-header-title :is(strong,small,.mobile-title-fallback) { color: var(--pixel-plate-ink); }
     .mobile-shell[data-platform="mobile"] .mobile-header-search:not([hidden]) { --hub-field-bg:var(--pixel-cream); --hub-field-bg-hover:var(--pixel-cream); --hub-text-body: var(--pixel-plate-ink); --hub-text-primary: var(--pixel-plate-ink); }
     .mobile-shell[data-platform="mobile"] .mobile-header[data-search="open"] .mobile-header-title { display:none; }
     .mobile-shell[data-platform="mobile"] .mobile-header > .hub-scope-icon-button,
+    .mobile-shell[data-platform="mobile"] .mobile-header-tools .hub-scope-icon-button.hub-part-root,
     .mobile-shell[data-platform="mobile"] .mobile-header-search:not([hidden]) { justify-content:center; padding:0; }
     .mobile-shell[data-platform="mobile"] .mobile-header-title :is(.mobile-header-primary,[data-mobile-host]) { min-block-size:0; block-size:100%; }
     .mobile-shell[data-platform="mobile"] .mobile-header-search :is([data-mobile-host],.hub-scope-space-search-field.hub-part-root,.hub-scope-space-search-field.hub-part-trigger,.hub-scope-space-search-field.hub-part-field,.hub-scope-search-field.hub-part-control,.hub-scope-search-field.hub-part-input) { block-size:var(--mobile-pixel-lane); min-block-size:var(--mobile-pixel-lane); max-block-size:var(--mobile-pixel-lane); }
     &[data-mobile-font="large"] { --mobile-pixel-lane:calc(40px * var(--hub-mobile-font-scale,1.5) + 4px); }
-    .mobile-header > .hub-scope-icon-button svg { display:block; flex:none; margin:0; }
+    :is(.mobile-header > .hub-scope-icon-button,.mobile-header-tools .hub-scope-icon-button.hub-part-root) svg { display:block; flex:none; margin:0; }
     .mobile-shell[data-platform="mobile"] .mobile-header-search .hub-scope-space-search-field.hub-part-trigger { display:grid; grid-template:1fr / 1fr; place-items:center; place-content:center; gap:0; padding:0; margin:0; }
     .mobile-shell[data-platform="mobile"] .mobile-header-search .hub-scope-space-search-field.hub-part-icon { display:block; position:static; inset:auto; transform:none; translate:none; margin:0; }
     .mobile-shell[data-platform="mobile"] .mobile-header-search .hub-scope-search-field.hub-part-control { background:var(--pixel-cream); color:var(--pixel-plate-ink); }
