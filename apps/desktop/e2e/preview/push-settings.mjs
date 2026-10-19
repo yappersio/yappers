@@ -1,9 +1,8 @@
 // The unsupported native-plugin boundary, with the existing privacy-mode world.
-export function pushSettingsHandlers(context) {
-  const privacy = ["push-privacy", "screen-share-privacy"].includes(context.world.scenario);
+export function pushSettingsHandlers(context, isPrivate) {
   let explicit = null, revision = 0;
-  const snapshot = () => ({ enabled: explicit ?? !privacy, explicit,
-    defaultReason: privacy ? "privacy" : "none", state: "unsupported",
+  const snapshot = () => ({ enabled: explicit ?? !isPrivate(), explicit,
+    defaultReason: isPrivate() ? "privacy" : "none", state: "unsupported",
     reason: "no native push", attempts: null, revision });
   return {
     push_settings_get: snapshot,

@@ -1,3 +1,4 @@
+import { connectionPrivacyHandlers } from "./connection-privacy.mjs";
 import { groupHandlers } from "./groups-backend.mjs";
 // The scoped preview backend: every scoped, voice, channel access, roles,
 // moderation, join and invite, categories, search, attachments, mailbox and
@@ -44,6 +45,7 @@ import { pushSettingsHandlers } from "./push-settings.mjs";
  */
 export function createScopedBackend(world, host) {
   const context = createScopedContext(world, host);
+  const privacy = connectionPrivacyHandlers(context);
   const voice = voiceBackend(context);
   const typing = typingScript(context);
   const dmCalls = dmCallBackend(context);
@@ -66,7 +68,8 @@ export function createScopedBackend(world, host) {
     ...relayHandlers(context),
     ...saveFileHandlers(context),
     ...shortCodeHandlers(context),
-    ...pushSettingsHandlers(context),
+    ...privacy.commands,
+    ...pushSettingsHandlers(context, privacy.isPrivate),
   };
 
   return {
