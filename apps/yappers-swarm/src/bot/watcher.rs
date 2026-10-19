@@ -2,8 +2,8 @@
 //! the app's invalidation events name it (what would make the UI repaint),
 //! and every conversation and channel on a fixed poll, and reports each item
 //! or edit marker the first time it reads it. The cost is bounded: a reread
-//! takes the newest pages only, and pages further back only while a whole
-//! page was new to it.
+//! resumes its history cursor up to a page budget. Only the real end resets
+//! it to newest; errors retain progress for the next event or existing poll.
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -58,8 +58,8 @@ struct Dirty {
 struct Targets {
     peers: BTreeSet<String>,
     channels: BTreeSet<(String, String)>,
-    scanned_peers: BTreeSet<String>,
-    scanned_channels: BTreeSet<(String, String)>,
+    scanned_peers: HashMap<String, Option<String>>,
+    scanned_channels: HashMap<(String, String), Option<String>>,
 }
 
 pub struct Watcher {
@@ -351,84 +351,76 @@ fn report(bot: &Bot, markers: Vec<Marker>, kind: &str, via: &str) -> usize {
 }
 
 async fn scan_peer(bot: &Bot, peer: &str, via: &str) -> usize {
-    let first = !bot
+    let cursor = bot
         .watcher
         .targets
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .scanned_peers
-        .contains(peer);
-    let pages = if first {
+        .get(peer)
+        .cloned();
+    let pages = if cursor.is_none() {
         PAGES_FIRST_SCAN
     } else {
         PAGES_PER_SCAN
     };
+    let mut before = cursor.flatten();
     let mut found = 0;
-    let result = view::conversation_pages(bot, peer, pages, |batch| {
-        let mut all_new = !batch.is_empty();
+    let _ = view::conversation_pages_from(bot, peer, pages, &mut before, |batch| {
         for message in batch {
             bot.watcher.note_dm(peer, message);
             let new = message_text(message)
                 .map(|text| bot.watcher.observe(text))
                 .unwrap_or_default();
-            if new.is_empty() {
-                all_new = false;
-            }
             found += report(bot, new, "dm", via);
         }
-        !all_new
+        false
     })
     .await;
-    if result.is_ok() {
-        bot.watcher
-            .targets
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .scanned_peers
-            .insert(peer.to_owned());
-    }
+    bot.watcher
+        .targets
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .scanned_peers
+        .insert(peer.to_owned(), before);
     found
 }
 
 async fn scan_channel(bot: &Bot, space: &str, channel: &str, via: &str) -> usize {
     let key = (space.to_owned(), channel.to_owned());
-    let first = !bot
+    let cursor = bot
         .watcher
         .targets
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .scanned_channels
-        .contains(&key);
-    let pages = if first {
+        .get(&key)
+        .cloned();
+    let pages = if cursor.is_none() {
         PAGES_FIRST_SCAN
     } else {
         PAGES_PER_SCAN
     };
+    let mut before = cursor.flatten();
     let mut found = 0;
-    let result = view::channel_pages(bot, space, channel, pages, |batch| {
-        let mut all_new = !batch.is_empty();
+    let _ = view::channel_pages_from(bot, space, channel, pages, &mut before, |batch| {
         for message in batch {
             bot.watcher.note_space(space, channel, message);
             let new = message_text(message)
                 .map(|text| bot.watcher.observe(text))
                 .unwrap_or_default();
-            if new.is_empty() {
-                all_new = false;
-            }
             found += report(bot, new, "space", via);
         }
-        !all_new
+        false
     })
     .await;
-    if result.is_ok() {
-        let mut targets = bot
-            .watcher
-            .targets
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        targets.scanned_channels.insert(key.clone());
-        targets.channels.insert(key);
-    }
+    let mut targets = bot
+        .watcher
+        .targets
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    targets.scanned_channels.insert(key.clone(), before);
+    targets.channels.insert(key);
     found
 }
 
@@ -460,7 +452,7 @@ mod tests {
         let state = swarm_hooks::open(directory.0.join("data"), None)
             .await
             .unwrap();
-        state.create_account().await.unwrap();
+        state.create_account_with_password(None).await.unwrap();
         let space = view::to_json(
             &state
                 .scoped_create_space("long offline observer".to_owned())
@@ -544,7 +536,6 @@ mod tests {
         scan_channel(&bot, &space, &channel, "event").await;
         scan_channel(&bot, &space, &channel, "event").await;
         let seen = bot.watcher.seen();
-        bot.state.shutdown_network().await;
         assert!(
             seen.contains_key(&oldest),
             "the older page was never observed"
@@ -554,5 +545,71 @@ mod tests {
             available,
             "every available marker must be observed"
         );
+
+        // A budget stop keeps the next page, including after a failed read.
+        let mut cursor = None;
+        let (page, complete) =
+            view::channel_pages_from(&bot, &space, &channel, 1, &mut cursor, |_| false)
+                .await
+                .unwrap();
+        assert_eq!(page.len(), view::CHANNEL_PAGE);
+        assert!(!complete);
+        let checkpoint = cursor.clone();
+        assert!(checkpoint.is_some());
+        assert!(
+            view::channel_pages_from(&bot, &space, "invalid", 1, &mut cursor, |_| false)
+                .await
+                .is_err()
+        );
+        assert_eq!(cursor, checkpoint);
+
+        bot.watcher.seen.lock().unwrap().clear();
+        let key = (space.clone(), channel.clone());
+        bot.watcher
+            .targets
+            .lock()
+            .unwrap()
+            .scanned_channels
+            .insert(key.clone(), cursor);
+        scan_channel(&bot, &space, &channel, "event").await;
+        assert_eq!(bot.watcher.seen().len(), 2, "resume at the older page");
+        assert!(bot.watcher.seen().contains_key(&oldest));
+        assert_eq!(
+            bot.watcher.targets.lock().unwrap().scanned_channels[&key],
+            None
+        );
+        scan_channel(&bot, &space, &channel, "poll").await;
+        assert_eq!(
+            bot.watcher.seen().len(),
+            available,
+            "restart after real end"
+        );
+
+        let invalid_key = (space.clone(), "invalid".to_owned());
+        bot.watcher
+            .targets
+            .lock()
+            .unwrap()
+            .scanned_channels
+            .insert(invalid_key.clone(), checkpoint.clone());
+        scan_channel(&bot, &space, "invalid", "event").await;
+        assert_eq!(
+            bot.watcher.targets.lock().unwrap().scanned_channels[&invalid_key],
+            checkpoint
+        );
+        for peer in ["invalid-peer", "another-invalid-peer"] {
+            bot.watcher
+                .targets
+                .lock()
+                .unwrap()
+                .scanned_peers
+                .insert(peer.to_owned(), Some("42".to_owned()));
+            scan_peer(&bot, peer, "event").await;
+            assert_eq!(
+                bot.watcher.targets.lock().unwrap().scanned_peers[peer].as_deref(),
+                Some("42")
+            );
+        }
+        bot.state.shutdown_network().await;
     }
 }

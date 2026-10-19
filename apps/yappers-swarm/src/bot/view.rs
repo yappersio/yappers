@@ -41,10 +41,20 @@ pub async fn conversation_pages(
     bot: &Bot,
     peer: &str,
     max_pages: usize,
+    stop: impl FnMut(&[Value]) -> bool,
+) -> Result<(Vec<Value>, bool), CmdError> {
+    conversation_pages_from(bot, peer, max_pages, &mut None, stop).await
+}
+
+/// Advances only after a successful page; an error preserves the retry cursor.
+pub async fn conversation_pages_from(
+    bot: &Bot,
+    peer: &str,
+    max_pages: usize,
+    before: &mut Option<String>,
     mut stop: impl FnMut(&[Value]) -> bool,
 ) -> Result<(Vec<Value>, bool), CmdError> {
     let mut messages = Vec::new();
-    let mut before: Option<String> = None;
     for _ in 0..max_pages {
         let page = bot
             .state
@@ -54,7 +64,7 @@ pub async fn conversation_pages(
         let batch = messages_of(&page);
         let done = stop(&batch);
         messages.extend(batch);
-        before = str_field(&page, "nextBeforeSeq").map(str::to_owned);
+        *before = str_field(&page, "nextBeforeSeq").map(str::to_owned);
         if before.is_none() {
             return Ok((messages, true));
         }
@@ -71,10 +81,21 @@ pub async fn channel_pages(
     space: &str,
     channel: &str,
     max_pages: usize,
+    stop: impl FnMut(&[Value]) -> bool,
+) -> Result<(Vec<Value>, bool), CmdError> {
+    channel_pages_from(bot, space, channel, max_pages, &mut None, stop).await
+}
+
+/// Advances only after a successful page; an error preserves the retry cursor.
+pub async fn channel_pages_from(
+    bot: &Bot,
+    space: &str,
+    channel: &str,
+    max_pages: usize,
+    before: &mut Option<String>,
     mut stop: impl FnMut(&[Value]) -> bool,
 ) -> Result<(Vec<Value>, bool), CmdError> {
     let mut messages = Vec::new();
-    let mut before: Option<String> = None;
     for _ in 0..max_pages {
         let page = bot
             .state
@@ -89,7 +110,7 @@ pub async fn channel_pages(
         let batch = messages_of(&page);
         let done = stop(&batch);
         messages.extend(batch);
-        before = str_field(&page, "nextCursor").map(str::to_owned);
+        *before = str_field(&page, "nextCursor").map(str::to_owned);
         if before.is_none() {
             return Ok((messages, true));
         }
