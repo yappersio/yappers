@@ -10,7 +10,7 @@
 // failure Retry and Cancel, each with its diagnostic code.
 
 import { RefreshCw } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import type { JoinerPairingSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -19,6 +19,7 @@ import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import { HubQrFrame } from "../../shared/ui/primitive/HubQrFrame";
 import { CloseIcon } from "../../shared/ui/icons/HubIcons";
 import { OnboardingCard } from "./OnboardingCard";
+import { toast } from "../../shared/ui/overlay/toast";
 import {
   formatPairingCountdown,
   pairingExpiryAnnouncement,
@@ -44,6 +45,13 @@ export function PairingFlow({
 }) {
   const { messages } = useI18n();
   const copy = messages.onboarding;
+  const noticed = useRef<string | null>(null);
+  useEffect(() => {
+    if (pairing.state === "waiting" && pairing.replaced_previous_session && noticed.current !== pairing.session_id) {
+      noticed.current = pairing.session_id;
+      toast.show({ tone: "positive", title: copy.pairingRefreshed, description: copy.pairingOldCodeEnded });
+    }
+  }, [pairing, copy.pairingRefreshed, copy.pairingOldCodeEnded]);
   const cancel = (busy: boolean) => (
     <HubButton
       icon={<CloseIcon aria-hidden="true" size={18} />}
@@ -62,6 +70,7 @@ export function PairingFlow({
           expiresAtMs={pairing.expires_at_ms}
           error={error}
           cancel={cancel(pending)}
+          refresh={<HubButton disabled={pending} busy={pending} onClick={onRetry}>{copy.refreshPairing}</HubButton>}
         />
       );
     case "catching_up":
@@ -201,11 +210,13 @@ function WaitingPairing({
   expiresAtMs,
   error,
   cancel,
+  refresh,
 }: {
   code: string;
   expiresAtMs: number;
   error: string | null;
   cancel: ReactNode;
+  refresh: ReactNode;
 }) {
   const { messages } = useI18n();
   const copy = messages.onboarding;
@@ -220,7 +231,7 @@ function WaitingPairing({
       title={copy.pairDeviceHeading}
       lead={<p>{copy.pairDeviceDetail}</p>}
       feedback={<ErrorLine error={error} />}
-      actions={cancel}
+      actions={<>{refresh}{cancel}</>}
     >
       <div data-scope="pairing" data-part="code" data-state={expired ? "expired" : "live"}
         className="hub-has-scope hub-scope-pairing hub-has-part hub-part-code"

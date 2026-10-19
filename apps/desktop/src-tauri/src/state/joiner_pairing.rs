@@ -217,6 +217,7 @@ impl StartingPairing {
 }
 
 pub(super) struct ActivePairing {
+    replaced_previous_session: bool,
     attempt_id: u64,
     session_id: PairingSessionId,
     stage: ActivePairingStage,
@@ -275,6 +276,7 @@ enum PairingStartOutcome {
 
 impl DesktopState {
     pub async fn prepare_joiner_pairing(&self) -> Result<StartedJoinerPairing, DesktopStateError> {
+        let replaced = self.retire_waiting_pairing().await?;
         let (attempt_id, mode, relays) = self.reserve_fresh_pairing_start().await?;
         #[cfg(test)]
         enter_network_operation_gate(&self.joiner_pairing_start_gates, |gates| {
@@ -300,6 +302,7 @@ impl DesktopState {
                     ActivePairingStage::Waiting,
                     Some(pairing_code),
                     expires_at_ms,
+                    replaced,
                 )
                 .await
                 .map(
@@ -320,6 +323,63 @@ impl DesktopState {
                 Err(pairing_start_error(&error))
             }
         }
+    }
+
+    /// End an explicitly refreshed, unbound QR before reserving its replacement.
+    async fn retire_waiting_pairing(&self) -> Result<bool, DesktopStateError> {
+        let (attempt_id, task) = {
+            let _operation = self.operations.lock().await;
+            if self.shutting_down.load(Ordering::Acquire) {
+                return Err(DesktopStateError::PairingStart);
+            }
+            self.require_uninitialized_account()?;
+            let mut pairing = self
+                .joiner_pairing
+                .lock()
+                .map_err(|_| DesktopStateError::StateUnavailable)?;
+            let JoinerPairingState::Active(active) = &mut *pairing else {
+                return Ok(false);
+            };
+            if active.stage != ActivePairingStage::Waiting {
+                return Err(DesktopStateError::PairingInProgress);
+            }
+            let mut slot = self
+                .joiner_pairing_task
+                .lock()
+                .map_err(|_| DesktopStateError::StateUnavailable)?;
+            if let Some(JoinerPairingTaskSlot::Pending(receiver)) = &mut *slot {
+                let task = receiver
+                    .try_recv()
+                    .map_err(|_| DesktopStateError::PairingInProgress)?;
+                *slot = Some(JoinerPairingTaskSlot::Running(task));
+            }
+            if !matches!(*slot, Some(JoinerPairingTaskSlot::Running(_))) {
+                return Err(DesktopStateError::PairingRecovery);
+            }
+            if !self
+                .app
+                .store()
+                .discard_unbound_pairing(active.session_id)
+                .map_err(|_| DesktopStateError::PairingRecovery)?
+            {
+                return Err(DesktopStateError::PairingRecovery);
+            }
+            active.pairing_code = None;
+            active.stage = ActivePairingStage::Cancelling;
+            if let Some(cancel) = active.cancel.take() {
+                let _ = cancel.send(());
+            }
+            let Some(JoinerPairingTaskSlot::Running(task)) = slot.take() else {
+                unreachable!()
+            };
+            (active.attempt_id, task)
+        };
+        if task.await.is_err() {
+            self.finish_joiner_pairing(attempt_id, Err(JoinerPairingAttemptError::TaskFailed))
+                .await;
+            return Err(DesktopStateError::PairingRecovery);
+        }
+        Ok(true)
     }
 
     pub async fn prepare_pairing_recovery(
@@ -351,6 +411,7 @@ impl DesktopState {
                     ActivePairingStage::CatchingUp,
                     None,
                     0,
+                    false,
                 )
                 .await
                 .map(
@@ -486,6 +547,7 @@ impl DesktopState {
         stage: ActivePairingStage,
         pairing_code: Option<Zeroizing<String>>,
         expires_at_ms: u64,
+        replaced: bool,
     ) -> Result<
         (
             u64,
@@ -497,7 +559,14 @@ impl DesktopState {
         DesktopStateError,
     > {
         match self
-            .resolve_pairing_start(attempt_id, session_id, stage, pairing_code, expires_at_ms)
+            .resolve_pairing_start(
+                attempt_id,
+                session_id,
+                stage,
+                pairing_code,
+                expires_at_ms,
+                replaced,
+            )
             .await
         {
             PairingStartOutcome::Committed {
@@ -536,6 +605,7 @@ impl DesktopState {
         stage: ActivePairingStage,
         pairing_code: Option<Zeroizing<String>>,
         expires_at_ms: u64,
+        replaced: bool,
     ) -> PairingStartOutcome {
         let _operation = self.operations.lock().await;
         let shutting_down = self.shutting_down.load(Ordering::Acquire);
@@ -596,6 +666,7 @@ impl DesktopState {
             stage,
             pairing_code,
             expires_at_ms,
+            replaced,
             account,
         ) {
             Ok((cancel, task_registration, snapshot)) => PairingStartOutcome::Committed {
@@ -703,6 +774,7 @@ impl DesktopState {
             stage,
             pairing_code,
             expires_at_ms,
+            false,
             account,
         )?;
         Ok(StartedJoinerPairing {
@@ -728,6 +800,7 @@ impl DesktopState {
         stage: ActivePairingStage,
         pairing_code: Option<Zeroizing<String>>,
         expires_at_ms: u64,
+        replaced: bool,
         account: StartupAccount,
     ) -> Result<ActivePairingRegistration, DesktopStateError> {
         let (cancel_tx, cancel_rx) = oneshot::channel();
@@ -745,6 +818,7 @@ impl DesktopState {
                 return Err(DesktopStateError::PairingStart);
             }
             *pairing = JoinerPairingState::Active(ActivePairing {
+                replaced_previous_session: replaced,
                 attempt_id,
                 session_id,
                 stage,

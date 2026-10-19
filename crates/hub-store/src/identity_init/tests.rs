@@ -331,7 +331,7 @@ fn identity(seed: u8) -> (InitialIdentity, AccountId) {
 }
 
 #[cfg(windows)]
-fn paired_attempt(marker: u8) -> PairedIdentity {
+pub(super) fn paired_attempt(marker: u8) -> PairedIdentity {
     let device = DeviceKeyBundle::generate(2, &mut PatternEntropy(marker)).unwrap();
     let endpoint = IrohEndpointSecret::from_bytes([41; 32]);
     let transcript =

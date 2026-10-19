@@ -48,6 +48,47 @@ impl DesktopState {
         attempt_id: u64,
         result: Result<DevicePairingReport, JoinerPairingAttemptError>,
     ) -> Option<JoinerPairingCompletion> {
+        // The listener has already shut down. Retire only an unbound expired
+        // attempt, so Retry can start again without discarding authorization.
+        if matches!(
+            &result,
+            Err(JoinerPairingAttemptError::Fresh(
+                hub_app::DevicePairingError::Timeout
+            ))
+        ) {
+            let expired = self
+                .joiner_pairing
+                .lock()
+                .ok()
+                .and_then(|pairing| match &*pairing {
+                    JoinerPairingState::Active(active) if active.attempt_id == attempt_id => {
+                        Some(active.session_id)
+                    }
+                    _ => None,
+                });
+            if let Some(session) = expired {
+                let discard = self
+                    .app
+                    .store()
+                    .discard_unbound_pairing(session)
+                    .unwrap_or(false)
+                    || self
+                        .app
+                        .store()
+                        .current_pairing_attempt()
+                        .ok()
+                        .flatten()
+                        .is_some_and(|current| {
+                            current.session_id == session
+                                && current.discarding
+                                && !current.authorization_bound
+                        });
+                if discard {
+                    // A cleanup failure stays visible in the recovery projection below.
+                    let _ = self.app.store().finish_pairing_discard(session).await;
+                }
+            }
+        }
         let _operation = self.operations.lock().await;
         let mut account = self.account.lock().ok()?;
         let mut pairing = self.joiner_pairing.lock().ok()?;

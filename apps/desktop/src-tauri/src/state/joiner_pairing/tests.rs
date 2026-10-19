@@ -15,6 +15,45 @@ use super::{DesktopState, JoinerPairingAction, JoinerPairingAttemptError, Starte
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 #[tokio::test]
+async fn expired_unbound_pairing_completion_retires_the_fence_for_retry() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    let session = PairingSessionId::from_bytes([196; 16]);
+    state.app.store().begin_pairing_attempt(session).unwrap();
+    *state.joiner_pairing.lock().unwrap() =
+        super::JoinerPairingState::Active(super::ActivePairing {
+            replaced_previous_session: false,
+            attempt_id: 1,
+            session_id: session,
+            stage: super::ActivePairingStage::Waiting,
+            pairing_code: Some(zeroize::Zeroizing::new("expired".to_owned())),
+            expires_at_ms: 0,
+            cancel: None,
+        });
+    state
+        .finish_joiner_pairing(
+            1,
+            Err(JoinerPairingAttemptError::Fresh(
+                hub_app::DevicePairingError::Timeout,
+            )),
+        )
+        .await
+        .unwrap();
+    assert!(
+        state
+            .app
+            .store()
+            .current_pairing_attempt()
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(pairing(&state)["reason"], "timed_out");
+    let (attempt, _, _) = state.reserve_fresh_pairing_start().await.unwrap();
+    state.restore_after_start_failure(attempt).await;
+    state.shutdown_network().await;
+}
+
+#[tokio::test]
 async fn pairing_start_reservations_capture_the_saved_custom_relays() {
     for recovery in [false, true] {
         let directory = tempfile::tempdir().unwrap();

@@ -3,6 +3,9 @@ import type { PairingFailure } from "../../../bridge/backend";
 
 
 export const onboardingMessages = {
+  refreshPairing: "Refresh",
+  pairingRefreshed: "Started a new pairing code.",
+  pairingOldCodeEnded: "The old one no longer works.",
   // The pre-product frame and the stepper (design-system 10.13).
   progressLabel: "Setup progress",
   stepConnectionPrivacy: "Connection",

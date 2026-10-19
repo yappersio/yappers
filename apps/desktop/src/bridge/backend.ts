@@ -81,6 +81,7 @@ export type JoinerPairingSnapshot = { session_id: string } & (
       state: "waiting";
       pairing_code: string;
       expires_at_ms: number;
+      replaced_previous_session?: boolean;
     }
   | { state: "catching_up" }
   | { state: "installing" }

@@ -264,6 +264,27 @@ impl Store {
         save(self, &current, false)
     }
 
+    /// Refresh owns only an unbound attempt; authorization and refresh race under one lock.
+    pub fn discard_unbound_pairing(&self, session_id: PairingSessionId) -> StoreResult<bool> {
+        let _guard = self
+            .account_backup_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(mut current) = load(self)? else {
+            return Ok(false);
+        };
+        if current.session_id != session_id
+            || current.identity.is_some()
+            || current.discarding
+            || marker::load(self)?.is_some()
+        {
+            return Ok(false);
+        }
+        current.discarding = true;
+        save(self, &current, false)?;
+        Ok(true)
+    }
+
     pub async fn finish_pairing_discard(&self, session_id: PairingSessionId) -> StoreResult<()> {
         let identity = {
             let _guard = self
@@ -583,5 +604,57 @@ fn remove_optional(store: &Store, name: &str) -> StoreResult<()> {
             .map_err(|error| super::identity_io("sync pairing removal", store.data_dir(), error)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(super::identity_io("remove pairing attempt", &path, error)),
+    }
+}
+
+#[cfg(all(test, windows))]
+mod refresh_tests {
+    use super::super::tests::paired_attempt;
+    use super::*;
+
+    #[test]
+    fn guarded_refresh_cannot_discard_authorization_or_another_session() {
+        for winner in [0, 1, 2] {
+            let directory = tempfile::tempdir().unwrap();
+            let store = Arc::new(Store::open(Some(directory.path())).unwrap());
+            let identity = paired_attempt(190);
+            let session = identity.transcript().offer.session_id;
+            store.begin_pairing_attempt(session).unwrap();
+            assert!(
+                !store
+                    .discard_unbound_pairing(PairingSessionId::from_bytes([191; 16]))
+                    .unwrap()
+            );
+            let barrier = std::sync::Barrier::new(2);
+            let (bound, discarded) = match winner {
+                0 => (
+                    store.bind_pairing_attempt(&identity).is_ok(),
+                    store.discard_unbound_pairing(session).unwrap(),
+                ),
+                1 => {
+                    let discarded = store.discard_unbound_pairing(session).unwrap();
+                    (store.bind_pairing_attempt(&identity).is_ok(), discarded)
+                }
+                _ => std::thread::scope(|scope| {
+                    let bind = scope.spawn(|| {
+                        barrier.wait();
+                        store.bind_pairing_attempt(&identity).is_ok()
+                    });
+                    let discard = scope.spawn(|| {
+                        barrier.wait();
+                        store.discard_unbound_pairing(session).unwrap()
+                    });
+                    (bind.join().unwrap(), discard.join().unwrap())
+                }),
+            };
+            assert_ne!(bound, discarded);
+            let current = store.current_pairing_attempt().unwrap().unwrap();
+            assert_eq!(current.authorization_bound, bound);
+            assert_eq!(current.discarding, discarded);
+            assert!(!store.discard_unbound_pairing(session).unwrap());
+            if bound {
+                assert!(store.bound_pairing_identity(session).unwrap().is_some());
+            }
+        }
     }
 }
