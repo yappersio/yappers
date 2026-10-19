@@ -415,6 +415,8 @@ function statusText(line: RelayStatusLine, text: MessageCatalog["network"]): str
       return text.statusCustom(line.host);
     case "fallen_back":
       return text.statusFallenBack;
+    case "last_resort":
+      return text.statusLastResort;
   }
 }
 

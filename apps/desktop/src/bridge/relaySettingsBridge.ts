@@ -41,7 +41,13 @@ export type RelayStatusKind = (typeof RELAY_STATUS_KINDS)[number];
 /** The kinds that name the connected home relay. */
 const RELAY_STATUS_KINDS_WITH_HOME: readonly RelayStatusKind[] = ["custom", "fallen_back"];
 
-export const RELAY_NOTICES = ["fell_back", "recovered"] as const;
+export const RELAY_NOTICES = [
+  "fell_back",
+  "recovered",
+  "last_resort",
+  "last_resort_ended",
+  "reconnected",
+] as const;
 
 export type RelayNotice = (typeof RELAY_NOTICES)[number];
 
@@ -68,6 +74,8 @@ export interface RelayStatus {
   home: string | null;
   /** Grows with every change in the backend process: of two statuses, the one with the higher `seq` is newer, whichever way each came. */
   seq: number;
+  /** n0's public relays stand in, since none of ours connects (Wave R3); absent reads as `false`. */
+  lastResort?: boolean;
 }
 
 export interface RelaySettings {
@@ -112,7 +120,9 @@ function stringList(value: unknown, field: string): string[] {
 
 export function parseRelayStatus(value: unknown, field: string): RelayStatus {
   const status = record(value, field);
-  exactKeys(status, ["kind", "home", "seq"], field);
+  const lastResort = Object.prototype.hasOwnProperty.call(status, "lastResort");
+  exactKeys(status, lastResort ? ["kind", "home", "seq", "lastResort"] : ["kind", "home", "seq"], field);
+  if (lastResort) assertBoolean(status.lastResort, `${field} lastResort`);
   assertClosedValue(status.kind, RELAY_STATUS_KINDS, `${field} kind`);
   const hasHome = RELAY_STATUS_KINDS_WITH_HOME.includes(status.kind);
   const home = status.home === null ? null : nonEmptyString(status.home, `${field} home`);
@@ -120,7 +130,9 @@ export function parseRelayStatus(value: unknown, field: string): RelayStatus {
     throw new BridgeValidationError(`${field} home is invalid`);
   }
   assertSafeCount(status.seq, `${field} seq`);
-  return { kind: status.kind, home, seq: status.seq };
+  return lastResort
+    ? { kind: status.kind, home, seq: status.seq, lastResort: status.lastResort as boolean }
+    : { kind: status.kind, home, seq: status.seq };
 }
 
 export function parseRelaySettings(value: unknown): RelaySettings {

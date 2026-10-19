@@ -25,6 +25,8 @@
 //! embedded mailbox (a separate service) keeps the default relays.
 
 mod fallback;
+mod last_resort;
+pub(crate) mod unreachable;
 
 use std::{net::IpAddr, time::Duration};
 
@@ -37,7 +39,8 @@ use n0_future::{FuturesUnordered, StreamExt};
 use tokio::{sync::watch, time::Instant};
 use url::Url;
 
-pub use fallback::{RelayFallbackTask, spawn_relay_fallback};
+pub use fallback::{RelayFallbackTask, avoid_dead_custom_relays, spawn_relay_fallback};
+pub use last_resort::{LastResortTask, LastResortTimings, avoid_dead_relays, spawn_last_resort};
 
 /// The most custom relays one device names.
 pub const MAX_CUSTOM_RELAYS: usize = 3;
@@ -285,6 +288,20 @@ pub fn bundled_pkarr_relays() -> Vec<Url> {
         .collect()
 }
 
+/// The relays of last resort (Wave R3): n0's public relays, which iroh
+/// names. n0 offers them for development, so they come in only while none
+/// of our relays, nor any custom one, connects (`last_resort`), and leave as
+/// soon as one of ours answers again. A build with the test-only
+/// `swarm-hooks` feature can name others (`crate::swarm_hooks`).
+#[must_use]
+pub fn last_resort_relay_map() -> RelayMap {
+    #[cfg(feature = "swarm-hooks")]
+    if let Some(urls) = crate::swarm_hooks::last_resort_relays() {
+        return urls.into_iter().collect();
+    }
+    iroh::defaults::prod::default_relay_map()
+}
+
 /// The build's default relays: the bundled operator relays
 /// ([`BUNDLED_RELAY_URLS`]) and no others. iroh picks the home relay by
 /// latency and dials a peer's home relay whether or not it is listed, so a
@@ -292,6 +309,10 @@ pub fn bundled_pkarr_relays() -> Vec<Url> {
 /// defines them.
 #[must_use]
 pub fn default_relay_map() -> RelayMap {
+    #[cfg(feature = "swarm-hooks")]
+    if let Some(urls) = crate::swarm_hooks::default_relays() {
+        return urls.into_iter().collect();
+    }
     BUNDLED_RELAY_URLS
         .iter()
         .map(|url| {
@@ -333,6 +354,9 @@ pub struct RelayStatusUpdate {
     /// reader never charges an old runtime's status to a newer choice.
     pub choice: RelayChoice,
     pub status: RelayRouteStatus,
+    /// Whether n0's public relays stand in for ours and the custom ones,
+    /// none of which connects (Wave R3, `last_resort`).
+    pub last_resort: bool,
 }
 
 /// A cheap handle on the one relay status of a process, which lives across
@@ -361,7 +385,25 @@ impl RelayStatusPublisher {
             } else {
                 current.seq += 1;
                 current.choice = choice.clone();
+                // A network that stops leaves no last resort behind.
+                if status == RelayRouteStatus::Off {
+                    current.last_resort = false;
+                }
                 current.status = status;
+                true
+            }
+        })
+    }
+
+    /// Whether the relays of last resort stand in now; `false`, with nothing
+    /// sent, when that was already so.
+    pub fn set_last_resort(&self, last_resort: bool) -> bool {
+        self.sender.send_if_modified(|current| {
+            if current.last_resort == last_resort {
+                false
+            } else {
+                current.seq += 1;
+                current.last_resort = last_resort;
                 true
             }
         })

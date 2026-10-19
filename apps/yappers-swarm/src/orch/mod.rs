@@ -6,6 +6,7 @@ mod bloat;
 mod chaos;
 mod exec;
 mod faults;
+mod infra_off;
 mod ledger;
 mod moderation;
 mod plan;
@@ -137,6 +138,11 @@ pub struct SwarmArgs {
     /// Writes the configuration and the plan, then stops.
     #[arg(long)]
     pub plan_only: bool,
+    /// The infra-off gate (Wave R4, a v1 release gate): our relay, pkarr server and
+    /// mailbox go away, and a DM, a Space message, a friend by short code, a join by link
+    /// and a pairing must still work. Runs on its own, without the seeded scenario.
+    #[arg(long, conflicts_with_all = ["smoke", "spam_smoke", "faults", "chaos", "plan_only"])]
+    pub infra_off: bool,
 }
 
 static START: OnceLock<Instant> = OnceLock::new();
@@ -345,6 +351,8 @@ async fn run(args: SwarmArgs) -> ExitCode {
             "chaos"
         } else if args.smoke {
             "smoke"
+        } else if args.infra_off {
+            "infra-off"
         } else {
             "full"
         },
@@ -359,6 +367,16 @@ async fn run(args: SwarmArgs) -> ExitCode {
     if let Err(error) = std::fs::create_dir_all(run_dir.join("bots")) {
         eprintln!("yappers-swarm: {}: {error}", run_dir.display());
         return ExitCode::from(2);
+    }
+    if args.infra_off {
+        let bot_exe = args.bot_exe.clone().unwrap_or_else(|| {
+            exe_dir().join(if cfg!(windows) {
+                "yappers-bot.exe"
+            } else {
+                "yappers-bot"
+            })
+        });
+        return infra_off::run(&run_dir, bot_exe, config.seed).await;
     }
     write_json(&run_dir.join("config.json"), &config);
     write_json(&run_dir.join("plan.json"), &plan);
@@ -558,6 +576,24 @@ async fn run(args: SwarmArgs) -> ExitCode {
             relay.url().to_string(),
         ));
     }
+    // Wave R1: the bots' DHT is the run's own, so no run reaches the public one.
+    let _local_dht = if config.local_only() {
+        None
+    } else {
+        match infra_off::start_local_dht(12) {
+            Ok(testnet) => {
+                env.push((
+                    hub_net::swarm_hooks::DHT_BOOTSTRAP_ENV.to_owned(),
+                    testnet.bootstrap.join(","),
+                ));
+                Some(testnet)
+            }
+            Err(error) => {
+                eprintln!("yappers-swarm: {error}");
+                return ExitCode::from(2);
+            }
+        }
+    };
     let (events_sender, events) = tokio::sync::mpsc::unbounded_channel();
     let devices = plan
         .devices

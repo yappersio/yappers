@@ -11,8 +11,8 @@
 //! - [`start_services`] starts what `start_services` in `lib.rs` starts for a
 //!   running app: the invalidation loop with its network refresh actor (the
 //!   same batching, through `invalidation.rs`'s own batch type), the network
-//!   start, the content storage start, the content GC loop and the backup
-//!   production. What only feeds the webview stays off: event emits (the
+//!   start, the content storage start, the content GC loop, the backup
+//!   production and the rebind once the last resort comes in. What only feeds the webview stays off: event emits (the
 //!   invalidation events come back on a channel instead), the typing and DM
 //!   history status forwarders, voice, DM call, relay and screen share events,
 //!   the metered-network probe (its conditions stay unknown, which the
@@ -138,7 +138,13 @@ pub fn start_services(state: &Arc<DesktopState>) -> mpsc::UnboundedReceiver<serd
     spawn_content_storage_start(Arc::clone(state));
     spawn_content_gc(Arc::clone(state));
     spawn_backup_production(Arc::clone(state));
+    spawn_last_resort_rebind(Arc::clone(state));
     events
+}
+
+/// `relay_commands::spawn_last_resort_rebind`, without its events.
+fn spawn_last_resort_rebind(state: Arc<DesktopState>) {
+    tokio::spawn(async move { state.run_last_resort_rebind(|_| {}).await });
 }
 
 /// `lib.rs`'s `spawn_network_start`: starts the account network and

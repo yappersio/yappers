@@ -284,3 +284,134 @@ async fn the_home_relay_hint_follows_the_endpoints_relay_map() {
     first_server.shutdown().await.expect("stop the test relay");
     second_server.shutdown().await.expect("stop the test relay");
 }
+
+/// Wave R1: with every pkarr relay down, a dialer on other relays finds a
+/// listener through the DHT (a local test network), where the listener put
+/// its record.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bare_id_is_found_through_the_dht_while_pkarr_is_down() {
+    let testnet = mainline::Testnet::builder(8)
+        .bind_address(Ipv4Addr::LOCALHOST)
+        .build()
+        .unwrap();
+    let node = || {
+        std::sync::Arc::new(
+            crate::dht::DhtNode::start(&crate::dht::DhtSettings {
+                bootstrap: Some(testnet.bootstrap.clone()),
+                node_cache: None,
+                bind_address: Some(Ipv4Addr::LOCALHOST),
+            })
+            .unwrap(),
+        )
+    };
+    let (_map, theirs, their_server) = run_relay_server().await.expect("start a local test relay");
+    let (_map, ours, our_server) = run_relay_server().await.expect("start a local test relay");
+    let down = closed_pkarr_relay();
+    let listener = config(EndpointMode::RelayOnly, 0x5c, &theirs, &down)
+        .dht(node())
+        .bind()
+        .await
+        .unwrap();
+    tokio::time::timeout(TEST_TIMEOUT, listener.online())
+        .await
+        .expect("the listener reaches its home relay in time");
+    // The listener's record reaches the DHT first.
+    let reader = node();
+    let deadline = tokio::time::Instant::now() + TEST_TIMEOUT;
+    loop {
+        if reader.get(&listener.id()).await.ok().flatten().is_some() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the record reaches the DHT in time"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let dialer = config(EndpointMode::RelayOnly, 0x5d, &ours, &down)
+        .dht(node())
+        .bind()
+        .await
+        .unwrap();
+
+    dial_bare_id(&dialer, &listener).await;
+    dialer.close().await;
+    listener.close().await;
+    their_server.shutdown().await.expect("stop the test relay");
+    our_server.shutdown().await.expect("stop the test relay");
+}
+
+/// Wave R3, the infra-off gate's stall: iroh 1.3 forwards relay datagrams one at a time,
+/// so datagrams for a relay that never connects (ours, once dead) hold up every relay send
+/// behind them. While the last resort stands in, a relay it marked dead
+/// (`crate::relays::unreachable`) leaves every dialed address: a stream of dials naming it,
+/// as a mailbox route that names our relay keeps making, never holds up a dial over the
+/// relay that works.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dials_naming_a_dead_relay_do_not_stall_the_live_one() {
+    let (_map, live, live_server) = run_relay_server().await.expect("start a local test relay");
+    let dead: RelayUrl = format!(
+        "https://localhost:{}/",
+        closed_pkarr_relay().port().unwrap()
+    )
+    .parse()
+    .unwrap();
+    let down = closed_pkarr_relay();
+    let dialer = config(EndpointMode::RelayOnly, 0x5e, &live, &down)
+        .bind()
+        .await
+        .unwrap();
+    let listener = config(EndpointMode::RelayOnly, 0x5f, &live, &down)
+        .bind()
+        .await
+        .unwrap();
+    for endpoint in [&dialer, &listener] {
+        tokio::time::timeout(TEST_TIMEOUT, endpoint.online())
+            .await
+            .expect("each endpoint reaches the live relay in time");
+    }
+    crate::relays::unreachable::set_unreachable(
+        dialer.id(),
+        crate::relays::unreachable::DeadBy::LastResort,
+        [dead.clone()],
+    );
+
+    // An endpoint nobody runs, dialed again and again by a route naming the dead relay.
+    let ghost = SecretKey::from_bytes(&[0x7f; 32]).public();
+    let spammer = dialer.clone();
+    let route = EndpointAddr::new(ghost).with_relay_url(dead.clone());
+    let spam = tokio::spawn(async move {
+        let mut dials = tokio::task::JoinSet::new();
+        loop {
+            let (endpoint, route) = (spammer.clone(), route.clone());
+            dials.spawn(async move {
+                let dial = crate::peer_protocol::connect_alpn(&endpoint, route, LOOKUP_TEST_ALPN);
+                let _ = tokio::time::timeout(Duration::from_secs(10), dial).await;
+            });
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+    tokio::time::sleep(Duration::from_secs(5)).await;
+
+    listener.set_alpns(vec![LOOKUP_TEST_ALPN.to_vec()]);
+    let server = listener.clone();
+    let accepted = tokio::spawn(async move { server.accept().await?.await.ok() });
+    let route = EndpointAddr::new(listener.id())
+        .with_relay_url(dead)
+        .with_relay_url(live.clone());
+    let connection = tokio::time::timeout(
+        Duration::from_secs(10),
+        crate::peer_protocol::connect_alpn(&dialer, route, LOOKUP_TEST_ALPN),
+    )
+    .await
+    .expect("the dial over the live relay is not held up")
+    .expect("the dialer reaches the listener");
+    assert_eq!(connection.remote_id(), listener.id());
+    connection.close(VarInt::from_u32(0), b"done");
+    spam.abort();
+    accepted.abort();
+    crate::relays::unreachable::forget_endpoint(dialer.id());
+    dialer.close().await;
+    listener.close().await;
+    live_server.shutdown().await.expect("stop the test relay");
+}

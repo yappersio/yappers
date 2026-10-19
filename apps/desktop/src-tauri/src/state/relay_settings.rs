@@ -333,6 +333,9 @@ pub(crate) struct RelayStatusDto {
     kind: &'static str,
     home: Option<String>,
     seq: u64,
+    /// n0's public relays stand in for ours (Wave R3).
+    #[serde(rename = "lastResort")]
+    last_resort: bool,
 }
 
 impl From<&RelayStatusUpdate> for RelayStatusDto {
@@ -349,6 +352,7 @@ impl From<&RelayStatusUpdate> for RelayStatusDto {
             kind,
             home,
             seq: update.seq,
+            last_resort: update.last_resort,
         }
     }
 }
@@ -540,7 +544,7 @@ mod tests {
                 "choice": "custom",
                 "urls": ["https://relay.example.org/"],
                 "pkarr": null,
-                "status": { "kind": "off", "home": null, "seq": 0 },
+                "status": { "kind": "off", "home": null, "seq": 0, "lastResort": false },
                 "applies": true,
             })
         );
@@ -705,10 +709,16 @@ mod tests {
                 seq,
                 choice: RelayChoice::Default,
                 status,
+                last_resort: seq == 2,
             };
             assert_eq!(
                 serde_json::to_value(RelayStatusDto::from(&update)).unwrap(),
-                serde_json::json!({ "kind": kind, "home": home, "seq": seq })
+                serde_json::json!({
+                    "kind": kind,
+                    "home": home,
+                    "seq": seq,
+                    "lastResort": seq == 2,
+                })
             );
         }
         assert_eq!(

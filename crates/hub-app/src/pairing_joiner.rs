@@ -133,14 +133,22 @@ impl PendingDevicePairing {
         mode: EndpointMode,
         relays: &RelayChoice,
     ) -> Result<Self, DevicePairingError> {
-        Self::start_on(app, mode, relays.with_default_relays()).await
+        Self::start_on(
+            app,
+            mode,
+            relays.with_default_relays(),
+            &hub_net::last_resort_relay_map(),
+        )
+        .await
     }
 
-    /// [`Self::start`] on exactly `relays`.
+    /// [`Self::start`] on exactly `relays`, with `last_resort` added when none of them
+    /// connects (Wave R3).
     async fn start_on(
         app: Arc<HubApp>,
         mode: EndpointMode,
         relays: RelayChoice,
+        last_resort: &iroh::RelayMap,
     ) -> Result<Self, DevicePairingError> {
         if app.store().local_identity()?.is_some() {
             return Err(DevicePairingError::IdentityAlreadyInitialized);
@@ -165,7 +173,8 @@ impl PendingDevicePairing {
         // joiner failed to start pairing). Without one the start fails as `NetworkNotReady`,
         // closing the endpoint, rather than hand out a code no approver could redeem.
         let prepared = async {
-            let address = pairing_address(&endpoint, mode, pairing_relay_wait(mode)).await?;
+            let address =
+                pairing_address(&endpoint, mode, pairing_relay_wait(mode), last_resort).await?;
             let payload = pairing_payload(&address, &device, &mut entropy)?;
             let pairing_code = Zeroizing::new(encode_pairing_qr(&payload)?);
             Ok::<_, DevicePairingError>((payload, pairing_code))
@@ -647,8 +656,9 @@ async fn pairing_address(
     endpoint: &hub_net::IrohEndpoint,
     mode: EndpointMode,
     relay_wait: Duration,
+    last_resort: &iroh::RelayMap,
 ) -> Result<hub_net::IrohEndpointAddr, DevicePairingError> {
-    hub_net::wait_until_reachable(endpoint, mode, relay_wait)
+    hub_net::wait_until_reachable_or_last_resort(endpoint, mode, relay_wait, last_resort)
         .await
         .map_err(|_| DevicePairingError::NetworkNotReady)?;
     Ok(endpoint.addr())
@@ -832,9 +842,15 @@ mod start_route_tests {
         // relay does not connect. Inspect the actual bound endpoint's relay map:
         // the custom relay and every default one (here the stand-ins), which a
         // dead custom relay leaves to home on.
-        let pending = PendingDevicePairing::start_on(app, EndpointMode::Public, attended)
-            .await
-            .unwrap();
+        // No last resort either: nothing outside this machine is reached.
+        let pending = PendingDevicePairing::start_on(
+            app,
+            EndpointMode::Public,
+            attended,
+            &iroh::RelayMap::empty(),
+        )
+        .await
+        .unwrap();
         let endpoint = pending.router.endpoint();
         assert!(endpoint.remove_relay(&custom.urls()[0]).await.is_some());
         assert!(endpoint.remove_relay(&stand_in).await.is_some());
@@ -864,6 +880,7 @@ mod start_route_tests {
             &endpoint,
             EndpointMode::RelayOnly,
             Duration::from_millis(200),
+            &iroh::RelayMap::empty(),
         )
         .await;
         assert!(matches!(address, Err(DevicePairingError::NetworkNotReady)));

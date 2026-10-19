@@ -131,10 +131,13 @@ export type RelayStatusLine =
   | { kind: "connecting" }
   | { kind: "custom"; host: string }
   | { kind: "fallback_connecting" }
+  | { kind: "last_resort" }
   | { kind: "fallen_back" };
 
 export function relayStatusLine(status: RelayStatus, applies: boolean): RelayStatusLine {
   if (!applies) return { kind: "local_only" };
+  // Wave R3: n0's public relays stand in for every relay of ours.
+  if (status.lastResort === true && status.kind !== "off") return { kind: "last_resort" };
   switch (status.kind) {
     case "off":
       return { kind: "off" };
@@ -164,6 +167,7 @@ export function relayStatusTone(line: RelayStatusLine): RelayStatusTone {
     case "fallback_connecting":
       return "busy";
     case "fallen_back":
+    case "last_resort":
       return "warning";
     case "local_only":
     case "off":

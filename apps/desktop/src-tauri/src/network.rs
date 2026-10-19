@@ -156,6 +156,11 @@ pub struct DesktopNetwork {
     lifecycle_generation: u64,
     full_owner_generation: u64,
     dm_history_lifecycle: tokio::sync::watch::Sender<()>,
+    /// Wave R3: the next full start begins with the relays of last resort in (the rebind
+    /// after they came in, `state::last_resort_rebind`); the next start attempt takes it.
+    start_on_last_resort: bool,
+    /// Wave R3: the same for a rebind while the custom relays' fallback had dropped them.
+    start_off_custom_relays: bool,
 }
 
 enum DesktopNetworkOwner {
@@ -434,6 +439,8 @@ impl DesktopNetwork {
             lifecycle_generation: 0,
             full_owner_generation: 0,
             dm_history_lifecycle: tokio::sync::watch::channel(()).0,
+            start_on_last_resort: false,
+            start_off_custom_relays: false,
         }
     }
 
@@ -478,6 +485,18 @@ impl DesktopNetwork {
         if let Some(config) = self.config.as_mut() {
             config.mailbox = mailbox;
         }
+    }
+
+    /// Wave R3: the next full start begins with the relays of last resort in, and the
+    /// starts after it as usual. Nothing for an unconfigured network.
+    pub(crate) fn start_next_on_last_resort(&mut self) {
+        self.start_on_last_resort = true;
+    }
+
+    /// Wave R3: the next full start keeps the account endpoint off the custom relays the
+    /// fallback dropped, until one connects again; the starts after it as usual.
+    pub(crate) fn start_next_off_custom_relays(&mut self) {
+        self.start_off_custom_relays = true;
     }
 
     /// How the running network's latest start settled the account's HubCard
@@ -790,6 +809,10 @@ impl DesktopNetwork {
         if let Some(session) = session {
             self.lifecycle_generation = session;
         }
+        // Taken by this attempt: only the start right after the rebind begins on the last
+        // resort.
+        let start_on_last_resort = std::mem::take(&mut self.start_on_last_resort);
+        let start_off_custom_relays = std::mem::take(&mut self.start_off_custom_relays);
         let Some(config) = self.config.as_ref() else {
             return Ok(false);
         };
@@ -859,6 +882,10 @@ impl DesktopNetwork {
                         operation: "full_start",
                     },
                 );
+                // Wave R1: discovery's DHT fallback, once per process, for public networks.
+                if config.mode != EndpointMode::LocalOnly {
+                    ensure_dht(app.data_dir());
+                }
                 // The poll never dials this process's own mailbox as a grace route.
                 let mailbox_poll = MailboxPollRuntimeConfig::default()
                     .with_local_mailbox(config.mailbox.destination().id);
@@ -876,6 +903,8 @@ impl DesktopNetwork {
                                 mailbox_poll,
                                 relays: config.relays.clone(),
                                 relay_status: config.relay_status.clone(),
+                                start_on_last_resort,
+                                start_off_custom_relays,
                                 ..AccountNetworkRuntimeConfig::default()
                             },
                             content,
@@ -887,6 +916,8 @@ impl DesktopNetwork {
                             mailbox_poll,
                             relays: config.relays.clone(),
                             relay_status: config.relay_status.clone(),
+                            start_on_last_resort,
+                            start_off_custom_relays,
                             ..AccountNetworkRuntimeConfig::default()
                         };
                         match content {
@@ -1562,6 +1593,24 @@ pub enum DesktopScopedInviteRedemptionNetworkError {
     Supervisor(#[from] AccountNetworkSupervisorError),
     #[error(transparent)]
     Redemption(#[from] ScopedInviteRedemptionError),
+}
+
+/// The file the process's DHT node keeps its routing table's nodes in.
+const DHT_NODE_CACHE_FILE: &str = "dht-nodes.txt";
+
+/// Installs the process's DHT node (`hub_net::dht`) unless one is: the address lookup and
+/// short codes use it beside our pkarr servers. A node that does not start is logged and
+/// leaves discovery to the pkarr servers.
+fn ensure_dht(data_dir: &std::path::Path) {
+    let settings = hub_net::dht::DhtSettings {
+        bootstrap: None,
+        node_cache: Some(data_dir.join(DHT_NODE_CACHE_FILE)),
+        bind_address: None,
+    }
+    .for_process();
+    if let Err(error) = hub_net::dht::install(&settings) {
+        eprintln!("Hub desktop DHT did not start, pkarr servers only: {error}");
+    }
 }
 
 #[cfg(test)]

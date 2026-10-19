@@ -8,6 +8,7 @@ mod blob_gc;
 mod blob_protocol;
 pub mod blobs;
 mod connection_observer;
+pub mod dht;
 mod diagnostics;
 pub mod endpoint;
 pub mod frame_io;
@@ -64,7 +65,8 @@ pub use blobs::{
     SpaceBlobRangesPreparation, StoredCiphertextBlob, VerifiedSpaceBlobDownload,
 };
 pub use connection_observer::{
-    ConnectedEndpointObservation, EndpointConnectionSnapshot, endpoint_connection_snapshot,
+    ConnectedEndpointObservation, EndpointConnectionSnapshot, direct_live_connections,
+    endpoint_connection_snapshot,
 };
 pub use diagnostics::{
     HubTransportDiagnosticEvent, HubTransportDiagnosticEvents, HubTransportDiagnosticOutcome,
@@ -72,7 +74,7 @@ pub use diagnostics::{
 pub use endpoint::{
     ADDRESS_RECORD_REPUBLISH_EVERY, EndpointConfig, EndpointHintError, EndpointMode,
     EndpointNotReachable, endpoint_addr_from_device_route, endpoint_addr_from_hints,
-    endpoint_addr_from_id, wait_until_reachable,
+    endpoint_addr_from_id, wait_until_reachable, wait_until_reachable_or_last_resort,
 };
 pub use frame_io::{
     AuthorityExchangeFrameBudget, FrameIoError, GenericFrameIoError,
@@ -120,9 +122,11 @@ pub use protocols::{
 pub use recovery_paged_io::{ACCOUNT_RECOVERY_PAGED_DIRECTION_BYTES, AccountRecoveryPagedIo};
 pub use relay_date::relay_clock_offset;
 pub use relays::{
-    BUNDLED_RELAY_URLS, CustomRelays, CustomRelaysError, MAX_CUSTOM_RELAYS, RelayChoice,
-    RelayFallbackTask, RelayFallbackTimings, RelayProbeError, RelayRouteStatus,
-    RelayStatusPublisher, RelayStatusUpdate, default_relay_map, probe_relay, spawn_relay_fallback,
+    BUNDLED_RELAY_URLS, CustomRelays, CustomRelaysError, LastResortTask, LastResortTimings,
+    MAX_CUSTOM_RELAYS, RelayChoice, RelayFallbackTask, RelayFallbackTimings, RelayProbeError,
+    RelayRouteStatus, RelayStatusPublisher, RelayStatusUpdate, avoid_dead_custom_relays,
+    avoid_dead_relays,
+    default_relay_map, last_resort_relay_map, probe_relay, spawn_last_resort, spawn_relay_fallback,
 };
 pub use request_work::solve_request_work;
 pub use resources::{
