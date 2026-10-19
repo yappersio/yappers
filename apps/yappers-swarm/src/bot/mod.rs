@@ -162,6 +162,9 @@ pub struct Bot {
     pub work_dir: PathBuf,
     pub watcher: Arc<watcher::Watcher>,
     pub quit: Notify,
+    /// Turns true as the bot shuts down: its timed loops end on it, so no
+    /// timer is polled while the runtime shuts down.
+    pub stopping: tokio::sync::watch::Sender<bool>,
     /// The synthetic audio device voice media opens on.
     pub voice: swarm_hooks::SyntheticVoice,
 }
@@ -236,6 +239,7 @@ async fn run(args: BotArgs) -> ExitCode {
         work_dir: args.work_dir.clone(),
         watcher: Arc::new(watcher::Watcher::new(Duration::from_millis(args.poll_ms))),
         quit: Notify::new(),
+        stopping: tokio::sync::watch::Sender::new(false),
         voice,
     });
     watcher::spawn(Arc::clone(&bot), invalidations);
@@ -285,6 +289,7 @@ async fn run(args: BotArgs) -> ExitCode {
             }
         }
     }
+    bot.stopping.send_replace(true);
     let shutdown =
         tokio::time::timeout(Duration::from_secs(20), bot.state.shutdown_network()).await;
     tracing::info!(

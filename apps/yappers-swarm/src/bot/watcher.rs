@@ -226,12 +226,21 @@ pub fn spawn(bot: Arc<Bot>, mut events: mpsc::UnboundedReceiver<Value>) {
         let poll = bot.watcher.poll;
         let mut ticker = tokio::time::interval(poll);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // Ends on the bot's shutdown, so no timer of it is polled while the
+        // runtime shuts down.
+        let mut stopping = bot.stopping.subscribe();
         loop {
             tokio::select! {
+                biased;
+                _ = stopping.wait_for(|stopping| *stopping) => return,
                 () = bot.watcher.wake.notified() => {}
                 _ = ticker.tick() => bot.watcher.mark_all(),
             }
-            tokio::time::sleep(DEBOUNCE).await;
+            tokio::select! {
+                biased;
+                _ = stopping.wait_for(|stopping| *stopping) => return,
+                () = tokio::time::sleep(DEBOUNCE) => {}
+            }
             scan_round(&bot).await;
         }
     });
