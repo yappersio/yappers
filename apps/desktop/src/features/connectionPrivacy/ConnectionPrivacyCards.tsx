@@ -1,0 +1,25 @@
+import { useI18n } from "../../i18n/I18nProvider";
+import { HubChoiceCards } from "../../shared/ui/primitive/HubChoiceCards";
+import type { ConnectionPrivacy } from "../../bridge/connectionPrivacyBridge";
+import "./connectionPrivacy.css";
+
+/** The same native radio cards in onboarding and device Settings. */
+export function ConnectionPrivacyCards({ value, onChange, disabled, labelledBy }: {
+  value: ConnectionPrivacy;
+  onChange(value: ConnectionPrivacy): void;
+  disabled?: boolean;
+  labelledBy?: string;
+}) {
+  const copy = useI18n().messages.connectionPrivacy;
+  const points = (items: readonly string[]) => <span className="connection-privacy-points">
+    {items.map(item => <span key={item}>{item}</span>)}
+  </span>;
+  return <HubChoiceCards className="connection-privacy-cards" legend={copy.title} labelledBy={labelledBy}
+    value={value} disabled={disabled} debounceMs={0} onValueChange={next => onChange(next as ConnectionPrivacy)}
+    options={[
+      { value: "standard", label: copy.standard, tag: copy.recommended,
+        description: points([copy.standardSpeed, copy.standardDirect, copy.standardIp]) },
+      { value: "private", label: copy.private,
+        description: points([copy.privateIp, copy.privateRelay, copy.privateSpeed, copy.privateDefaults]) },
+    ]} />;
+}

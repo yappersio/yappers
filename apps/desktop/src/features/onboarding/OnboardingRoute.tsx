@@ -1,3 +1,4 @@
+import { ConnectionPrivacyStep } from "../connectionPrivacy/ConnectionPrivacyStep";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { MobileModeChoice } from "../groups/MobileModeChoice";
 import { chooseOnboardingMode } from "../groups/chatPreferences";
@@ -62,6 +63,7 @@ export function OnboardingRoute({
   const { messages } = useI18n();
   const copy = messages.onboarding;
   const [experiencePicked, setExperiencePicked] = useState(false);
+  const [privacyPicked, setPrivacyPicked] = useState(false);
   const [modePicked, setModePicked] = useState(false);
   /** Create was chosen and the password step is up; the account is made when it is answered. */
   const [passwordStep, setPasswordStep] = useState(false);
@@ -320,6 +322,9 @@ export function OnboardingRoute({
     if (!experiencePicked && stage.kind === "entry") {
       return <ExperienceStep onContinue={() => setExperiencePicked(true)} />;
     }
+    if (!privacyPicked && stage.kind === "entry") {
+      return <ConnectionPrivacyStep onContinue={() => setPrivacyPicked(true)} onBack={() => setExperiencePicked(false)} />;
+    }
     if (isMobileRuntime() && !modePicked && stage.kind === "entry") {
       return <MobileModeChoice onContinue={mode => { chooseOnboardingMode(mode); setModePicked(true); }} />;
     }
@@ -343,7 +348,7 @@ export function OnboardingRoute({
         onImported={onSnapshot}
         onSelectImport={() => setEntrySubstep("import")}
         onReturnToEntry={() => setEntrySubstep("entry")}
-        onReturnToExperience={() => setExperiencePicked(false)}
+        onReturnToExperience={() => { setExperiencePicked(false); setPrivacyPicked(false); }}
       />
     );
   }

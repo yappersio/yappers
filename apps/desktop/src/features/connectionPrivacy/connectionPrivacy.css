@@ -1,0 +1,36 @@
+/* The look supplies the card paint, type and selection treatment. Only this longer copy's
+   layout differs from the shared picker: one full-width column, with no text clamping. */
+.connection-privacy-cards { min-inline-size: 0; max-inline-size: 100%; }
+.connection-privacy-cards .hub-part-items {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--hub-space-2);
+}
+.connection-privacy-cards .hub-part-item {
+  min-inline-size: 0;
+  align-content: start;
+  padding: var(--hub-space-3);
+}
+.connection-privacy-cards .hub-part-item-label,
+.connection-privacy-cards .hub-part-item-description,
+.connection-privacy-cards .hub-part-item-tag {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  white-space: normal;
+  overflow: visible;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  -webkit-line-clamp: unset;
+}
+.connection-privacy-cards .hub-part-item-tag {
+  position: static;
+  min-block-size: 1.6em;
+  justify-self: center;
+  justify-content: center;
+  align-items: center;
+  text-align: center;
+}
+.connection-privacy-cards .hub-part-item-tag-text { white-space: normal; }
+.connection-privacy-points { display: grid; gap: var(--hub-space-3); line-height: 1.45; }
+.connection-privacy-points > span { display: block; }
+.connection-privacy-footer { color: var(--hub-text-muted); font: var(--hub-type-caption); }

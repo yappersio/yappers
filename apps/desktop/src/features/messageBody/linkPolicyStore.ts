@@ -9,9 +9,8 @@
 // name), without port or credentials, so "example.com" never trusts "evil.example.com" nor
 // "example.com.evil.example", and a look-alike name is a different host. Previews load a page's
 // or a peer's answer the moment a message scrolls into view, which tells that site the IP address:
-// they are on by default and off here by the reader's choice. Privacy mode (X2, everything through
-// the relays) is not built yet; when it lands it joins `usePreviewsEnabled`, and previews are off
-// while it is on.
+// Standard defaults on and Private defaults off. A saved explicit choice wins in either mode.
+// The singleton starts with previews held off until the device setting has been read.
 
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
@@ -29,6 +28,8 @@ export interface LinkPolicy {
   version: 1;
   /** Automatic image, player metadata and Space invitation fetches are allowed. */
   previews: boolean;
+  /** null follows this device; absent in legacy v1 documents means an explicit previews value. */
+  previewChoice?: boolean | null;
   /** The trusted hosts of each account, in the order they were trusted. */
   trusted: Readonly<Record<string, readonly string[]>>;
 }
@@ -36,6 +37,7 @@ export interface LinkPolicy {
 export const DEFAULT_LINK_POLICY: LinkPolicy = {
   version: LINK_POLICY_VERSION,
   previews: true,
+  previewChoice: null,
   trusted: {},
 };
 
@@ -62,10 +64,12 @@ function validHost(host: unknown): host is string {
 export function parseLinkPolicy(input: unknown): LinkPolicy | null {
   if (!isRecord(input)) return null;
   const keys = Object.keys(input);
-  if (keys.length !== DOCUMENT_KEYS.length || !DOCUMENT_KEYS.every((key) => keys.includes(key))) {
+  if (!DOCUMENT_KEYS.every((key) => keys.includes(key)) ||
+      keys.some((key) => ![...DOCUMENT_KEYS, "previewChoice"].includes(key))) {
     return null;
   }
   if (input.version !== LINK_POLICY_VERSION || typeof input.previews !== "boolean") return null;
+  if ("previewChoice" in input && input.previewChoice !== null && typeof input.previewChoice !== "boolean") return null;
   if (!isRecord(input.trusted)) return null;
   const accounts = Object.entries(input.trusted);
   if (accounts.length > MAX_TRUSTING_ACCOUNTS) return null;
@@ -77,7 +81,8 @@ export function parseLinkPolicy(input: unknown): LinkPolicy | null {
     if (!hosts.every(validHost) || new Set(hosts).size !== hosts.length) return null;
     trusted[accountId] = hosts;
   }
-  return { version: LINK_POLICY_VERSION, previews: input.previews, trusted };
+  return { version: LINK_POLICY_VERSION, previews: input.previews, trusted,
+    ...("previewChoice" in input ? { previewChoice: input.previewChoice as boolean | null } : {}) };
 }
 
 function byteLength(value: string): number {
@@ -124,6 +129,7 @@ export interface LinkPolicyState {
    */
   saveFailed: boolean;
   setPreviews(previews: boolean): void;
+  setPreviewDefault(enabled: boolean): void;
   /** Trusts `host` for `accountId`; a host already trusted or past a bound changes nothing. */
   trustHost(accountId: string, host: string): void;
   untrustHost(accountId: string, host: string): void;
@@ -131,7 +137,7 @@ export interface LinkPolicyState {
 
 export type LinkPolicyStore = StoreApi<LinkPolicyState>;
 
-export function createLinkPolicyStore(getStorage: () => Storage | null): LinkPolicyStore {
+export function createLinkPolicyStore(getStorage: () => Storage | null, previewDefault = true): LinkPolicyStore {
   return createStore<LinkPolicyState>()((set, get) => {
     const commit = (policy: LinkPolicy) => {
       const storage = getStorage();
@@ -139,11 +145,16 @@ export function createLinkPolicyStore(getStorage: () => Storage | null): LinkPol
       set({ policy, saveFailed: storage !== null && !saved });
     };
     return {
-      policy: readLinkPolicy(getStorage()),
+      policy: withPreviewDefault(readLinkPolicy(getStorage()), previewDefault),
       saveFailed: false,
       setPreviews(previews) {
         const { policy } = get();
-        if (policy.previews !== previews) commit({ ...policy, previews });
+        if (policy.previews !== previews || policy.previewChoice === null) {
+          commit({ ...policy, previews, previewChoice: previews });
+        }
+      },
+      setPreviewDefault(enabled) {
+        set({ policy: withPreviewDefault(get().policy, enabled) });
       },
       trustHost(accountId, host) {
         const { policy } = get();
@@ -167,19 +178,25 @@ export function createLinkPolicyStore(getStorage: () => Storage | null): LinkPol
   });
 }
 
+/** Legacy documents already contain the reader's choice; new unset documents keep following the device. */
+export function withPreviewDefault(policy: LinkPolicy, enabled: boolean): LinkPolicy {
+  const previews = policy.previewChoice === null ? enabled : policy.previewChoice ?? policy.previews;
+  return previews === policy.previews ? policy : { ...policy, previews };
+}
+
 export const linkPolicyStore = createLinkPolicyStore(() => {
   try {
     return typeof window === "undefined" ? null : window.localStorage;
   } catch {
     return null;
   }
-});
+}, false);
 
 function useLinkPolicy<Selected>(selector: (state: LinkPolicyState) => Selected): Selected {
   return useStore(linkPolicyStore, selector);
 }
 
-/** Whether previews (invitation cards, embeds) load: the reader's switch (X2 will join it). */
+/** Whether automatic previews load after applying the device default and explicit choice. */
 export function usePreviewsEnabled(): boolean {
   return useLinkPolicy((state) => state.policy.previews);
 }

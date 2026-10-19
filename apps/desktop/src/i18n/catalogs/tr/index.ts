@@ -1,3 +1,4 @@
+import { connectionPrivacyMessages } from "./connectionPrivacy";
 import { backdropMessages } from "./backdrops";
 import { activityMessages } from "./activity";
 import { appMessages } from "./app";
@@ -52,6 +53,7 @@ import type { MessageCatalog } from "../../types";
 export const trCatalog: MessageCatalog = {
   backdrops:backdropMessages,
   common: commonMessages,
+  connectionPrivacy: connectionPrivacyMessages,
   command: commandMessages,
   app: appMessages,
   onboarding: onboardingMessages,

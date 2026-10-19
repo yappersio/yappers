@@ -59,7 +59,7 @@ export function captureAccountPreferences(accountId: string, language: LocalePre
     { key: "notification-levels", value: JSON.stringify({ version: 1, levels }) },
     { key: "interface-sounds", value: JSON.stringify(sounds.preferences) },
     { key: "idle-lock", value: JSON.stringify(lock.preferences) },
-    { key: "link-policy", value: JSON.stringify({ version: 1, previews: links.policy.previews, trusted: { [accountId]: links.policy.trusted[accountId] ?? [] } }) },
+    { key: "link-policy", value: JSON.stringify({ version: 1, previews: links.policy.previews, previewChoice: links.policy.previewChoice, trusted: { [accountId]: links.policy.trusted[accountId] ?? [] } }) },
   ];
   // Optional persisted UI choices are preserved as explicit null when absent. Storage
   // failure refuses export instead of quietly asserting no stored preferences.
@@ -173,7 +173,7 @@ function installImportedPreferences(accountId: string, preferences: NonNullable<
         if (document === null) break;
         const current = readLinkPolicy(storage);
         write(LINK_POLICY_STORAGE_KEY, {
-          ...current, previews: document.previews, trusted: { ...current.trusted, [accountId]: document.trusted[accountId] ?? [] },
+          ...current, previews: document.previews, previewChoice: document.previewChoice === undefined ? document.previews : document.previewChoice, trusted: { ...current.trusted, [accountId]: document.trusted[accountId] ?? [] },
         });
         break;
       }

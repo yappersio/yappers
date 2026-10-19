@@ -1,3 +1,4 @@
+import { SettingsConnectionPrivacyGroup } from "./SettingsConnectionPrivacyGroup";
 import { Globe, KeyRound, RotateCcw, Users } from "lucide-react";
 
 import { useI18n } from "../../i18n/I18nProvider";
@@ -29,6 +30,7 @@ export function SettingsPrivacySection({ accountId }: { accountId: string }) {
       title={text.privacyTitle}
       description={text.privacyDescription}
     >
+      <SettingsConnectionPrivacyGroup />
       <SettingsPresenceGroup />
       <SettingsFriendRequestsGroup />
       <SettingsLinkPreviewsGroup accountId={accountId} />
