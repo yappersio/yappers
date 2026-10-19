@@ -6,4 +6,6 @@
   <string name="locked_call_decline">Reddet</string>
   <string name="locked_call_answer">Kabul et</string>
   <string name="locked_call_speaker">Hoparlör</string>
+  <string name="locked_call_with">%1$s ile görüşme</string>
+  <string name="locked_call_in_call">Görüşme</string>
 </resources>

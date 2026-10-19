@@ -684,8 +684,15 @@ mod watcher {
         if !direct_open(&policy, peer) {
             return false;
         }
-        let notice = call_notice(&policy, peer, locked(app));
-        android_background::ring(&policy.account_id, call, &notice);
+        let locked = locked(app);
+        let notice = call_notice(&policy, peer, locked);
+        // The same rule as the title: a name only while content shows and the app is unlocked.
+        let caller = policy
+            .contacts
+            .get(peer)
+            .filter(|_| policy.show_content && !locked)
+            .map(String::as_str);
+        android_background::ring(&policy.account_id, call, &notice, caller);
         true
     }
 }

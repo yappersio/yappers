@@ -10,7 +10,7 @@ import app.tauri.plugin.Plugin
 
 @InvokeArg internal class BackgroundNoticeArgs {
   var accountId: String = ""; var title: String = ""; var body: String = ""
-  var target: String? = null; var callId: String? = null
+  var target: String? = null; var callId: String? = null; var callerName: String? = null
 }
 
 /** What `background_notify.rs` decided while the webview is paused (#3); Rust calls only. */
@@ -26,7 +26,7 @@ class AndroidBackgroundPlugin(private val activity: Activity) : Plugin(activity)
 
   @Command fun ring(invoke: Invoke) = activity.runOnUiThread {
     val args = invoke.parseArgs(BackgroundNoticeArgs::class.java)
-    shown(invoke, engine()?.ring(args.accountId, args.callId ?: "", args.title, args.body, args.target) == true)
+    shown(invoke, engine()?.ring(args.accountId, args.callId ?: "", args.title, args.body, args.target, args.callerName) == true)
   }
 
   @Command fun cancelRing(invoke: Invoke) = activity.runOnUiThread {

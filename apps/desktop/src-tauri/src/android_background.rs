@@ -104,6 +104,8 @@ struct NoticeArgs<'a> {
     body: &'a str,
     target: Option<&'a str>,
     call_id: Option<&'a str>,
+    /// The caller's name for the answered lock-screen call's title; none when names are hidden.
+    caller_name: Option<&'a str>,
 }
 
 pub(crate) fn notify(account_id: &str, notice: &Notice) {
@@ -115,11 +117,12 @@ pub(crate) fn notify(account_id: &str, notice: &Notice) {
             body: &notice.body,
             target: notice.target.as_deref(),
             call_id: None,
+            caller_name: None,
         },
     );
 }
 
-pub(crate) fn ring(account_id: &str, call_id: &str, notice: &Notice) {
+pub(crate) fn ring(account_id: &str, call_id: &str, notice: &Notice, caller_name: Option<&str>) {
     send(
         "ring",
         NoticeArgs {
@@ -128,6 +131,7 @@ pub(crate) fn ring(account_id: &str, call_id: &str, notice: &Notice) {
             body: &notice.body,
             target: notice.target.as_deref(),
             call_id: Some(call_id),
+            caller_name,
         },
     );
 }

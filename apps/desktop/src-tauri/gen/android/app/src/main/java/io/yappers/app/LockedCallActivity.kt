@@ -33,6 +33,8 @@ class LockedCallActivity : ComponentActivity() {
     const val CALL = "lockedCallId"
     const val TITLE = "lockedCallTitle"
     const val BODY = "lockedCallBody"
+    /** The caller's name, for the answered call's title; absent when names are hidden. */
+    const val NAME = "lockedCallName"
     /** On MainActivity's intent: the call the user accepted on the lock screen, after unlocking. */
     const val ANSWER = "lockedCallAnswer"
     @Volatile private var current: WeakReference<LockedCallActivity>? = null
@@ -153,8 +155,9 @@ class LockedCallActivity : ComponentActivity() {
       orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setBackgroundColor(Color.rgb(16, 22, 34))
       setPadding(dp(24), dp(24), dp(24), dp(24))
     }
+    val name = intent.getStringExtra(NAME)?.take(80)?.takeIf { it.isNotBlank() }
     root.addView(TextView(this).apply {
-      text = intent.getStringExtra(TITLE)?.take(120) ?: strings.getString(R.string.locked_call_title)
+      text = if (name != null) strings.getString(R.string.locked_call_with, name) else strings.getString(R.string.locked_call_in_call)
       textSize = 24f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
     })
     root.addView(Chronometer(this).apply { textSize = 18f; setTextColor(Color.WHITE); gravity = Gravity.CENTER; start() })
