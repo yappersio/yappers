@@ -291,6 +291,11 @@ fn signature_domain_registry_is_exact() {
             MessageType::DeviceOperation,
         ),
         (
+            SignatureDomain::RoomScopedReactionState,
+            b"hub.room-scoped-reaction-state.v1".as_slice(),
+            MessageType::RoomScoped,
+        ),
+        (
             SignatureDomain::Packet,
             b"hub.packet.v1".as_slice(),
             MessageType::Packet,
@@ -793,6 +798,7 @@ fn reserved_domains_are_never_reused() {
         SignatureDomain::HubCard,
         SignatureDomain::ProfileCard,
         SignatureDomain::RoomMemberProfileCard,
+        SignatureDomain::RoomScopedReactionState,
         SignatureDomain::Packet,
         SignatureDomain::Receipt,
         SignatureDomain::MailboxCommand,

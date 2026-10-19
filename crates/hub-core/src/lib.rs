@@ -99,6 +99,7 @@ pub mod room_scoped_document;
 pub mod room_scoped_document_change;
 pub mod room_scoped_governance;
 pub mod room_scoped_operation;
+pub mod room_scoped_reaction;
 pub mod room_scoped_recovery;
 pub mod room_scoped_session;
 pub mod room_scoped_support;

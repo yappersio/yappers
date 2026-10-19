@@ -143,14 +143,15 @@ pub(crate) const ROOM_SCOPED_LANE_ANCHORS: TableDefinition<&[u8], &[u8]> =
 pub(crate) const ROOM_SCOPED_LATE_UNREAD: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::LATE_UNREAD;
 // ADR 0055 plan slice S46f (schema 72): this device's decrypt worker's
-// queue and what it derived -- the reaction cache (re-keyed by topic, target,
-// account and emoji), winners and chips, and the attachment references.
+// queue and what it derived -- reaction chips and the attachment references.
 pub(crate) const ROOM_SCOPED_DECRYPT_QUEUE: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::DECRYPT_QUEUE;
-pub(crate) const ROOM_SCOPED_REACTION_CACHE: TableDefinition<&[u8], &[u8]> =
-    crate::room_scoped_index::REACTION_CACHE;
-pub(crate) const ROOM_SCOPED_REACTION_WINNERS: TableDefinition<&[u8], &[u8]> =
-    crate::room_scoped_index::REACTION_WINNERS;
+// #51: signed reaction states and their reactor index. Added after the v1
+// baseline: see `ADDED_TABLES`.
+pub(crate) const ROOM_SCOPED_REACTION_STATES: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::REACTION_STATES;
+pub(crate) const ROOM_SCOPED_REACTION_REACTORS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::REACTION_REACTORS;
 pub(crate) const ROOM_SCOPED_REACTION_CHIPS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::REACTION_CHIPS;
 pub(crate) const ROOM_SCOPED_ATTACHMENT_REFS: TableDefinition<&[u8], &[u8]> =
@@ -618,7 +619,6 @@ pub(crate) const TABLE_NAMES: [&str; 224] = [
     "room_scoped_delivery_watermarks",
     "room_scoped_author_chain_tips",
     "room_scoped_join_requests",
-    "room_scoped_reaction_cache",
     "room_scoped_last_seen",
     "room_scoped_room_origin",
     "room_scoped_member_profiles",
@@ -769,7 +769,6 @@ pub(crate) const TABLE_NAMES: [&str; 224] = [
     "room_scoped_refusals",
     "room_scoped_late_unread",
     "room_scoped_decrypt_queue",
-    "room_scoped_reaction_winners",
     "room_scoped_reaction_chips",
     "room_scoped_attachment_refs",
     "room_scoped_message_payload_refs",
@@ -814,13 +813,24 @@ pub(crate) const TABLE_NAMES: [&str; 224] = [
     "account_view_touched_pairs",
     "room_scoped_outgoing_joins",
     "room_scoped_seal_holders",
+    "room_scoped_reaction_states",
+    "room_scoped_reaction_reactors",
 ];
 
 /// Tables of [`TABLE_NAMES`] added after the v1 baseline: each holds local
 /// bookkeeping only and starts empty, so a store of the baseline that lacks
 /// one opens and gains it (`schema_init`), never refused. Every other table
 /// stays exact.
-pub(crate) const ADDED_TABLES: [&str; 2] =
-    ["room_scoped_outgoing_joins", "room_scoped_seal_holders"];
+pub(crate) const ADDED_TABLES: [&str; 4] = [
+    "room_scoped_outgoing_joins",
+    "room_scoped_seal_holders",
+    "room_scoped_reaction_states",
+    "room_scoped_reaction_reactors",
+];
+
+/// #51: tables an older store may still hold and this build no longer
+/// opens. P6 replaces this.
+pub(crate) const RETIRED_TABLES: [&str; 2] =
+    ["room_scoped_reaction_cache", "room_scoped_reaction_winners"];
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";

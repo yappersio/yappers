@@ -476,6 +476,8 @@ pub(in crate::scoped_room) fn count_covered(
 /// where the next page starts, `None` once the rows end.
 pub(in crate::scoped_room) struct CoveredPage {
     pub(in crate::scoped_room) objects: Vec<ChannelObjectCommitmentDigest>,
+    /// #51: the covered creates, whose reaction states go with them.
+    pub(in crate::scoped_room) creates: Vec<RoomOperationId>,
     pub(in crate::scoped_room) read: usize,
     pub(in crate::scoped_room) next: Option<Vec<u8>>,
 }
@@ -483,7 +485,7 @@ pub(in crate::scoped_room) struct CoveredPage {
 /// One page of the background deletion of `rows` of `channel_id` (see
 /// `super::super::purge`): of at most `limit` listed creates after
 /// `cursor`, those a purge or prune covers, with the objects of their own
-/// publications and of the edits and reactions naming them.
+/// publications and of the edits naming them.
 pub(in crate::scoped_room) fn covered_objects_page(
     app: &HubApp,
     room_id: RoomId,
@@ -495,6 +497,7 @@ pub(in crate::scoped_room) fn covered_objects_page(
     let topic = channel_topic(room_id, channel_id)?;
     let done = CoveredPage {
         objects: Vec::new(),
+        creates: Vec::new(),
         read: 0,
         next: None,
     };
@@ -515,6 +518,7 @@ pub(in crate::scoped_room) fn covered_objects_page(
     };
     let mut batch = IndexBatch::new(app, room_id);
     let mut objects = Vec::new();
+    let mut creates = Vec::new();
     for (key, _) in &listed {
         let (_, operation_id) = timeline_position(key)?;
         let Some(row) = batch.content(operation_id)? else {
@@ -529,8 +533,10 @@ pub(in crate::scoped_room) fn covered_objects_page(
         ) {
             continue;
         }
+        creates.push(operation_id);
         let mut publications = vec![(row.chain.lane_scope, operation_id)];
-        for kind in [ContentKind::Edit, ContentKind::Reaction] {
+        {
+            let kind = ContentKind::Edit;
             let (touch_start, touch_end) = (
                 touches_key(
                     operation_id,
@@ -569,6 +575,7 @@ pub(in crate::scoped_room) fn covered_objects_page(
     }
     Ok(CoveredPage {
         objects,
+        creates,
         read: listed.len(),
         next,
     })
@@ -576,8 +583,7 @@ pub(in crate::scoped_room) fn covered_objects_page(
 
 impl IndexBatch<'_> {
     /// Whether this batch keeps no object for the stored publication
-    /// `operation_id`: a create a moderation rule covers, or an edit or
-    /// reaction of one (P-MODERATION-SCALE: admission stores no object for
+    /// `operation_id`: a create a moderation rule covers, or an edit of one (P-MODERATION-SCALE: admission stores no object for
     /// content without effect).
     pub(in crate::scoped_room) fn object_moderated(
         &mut self,
@@ -588,7 +594,7 @@ impl IndexBatch<'_> {
         };
         let (create_id, create) = match row.kind {
             ContentKind::Create => (operation_id, row),
-            ContentKind::Edit | ContentKind::Reaction => {
+            ContentKind::Edit => {
                 let Some(target) = row.target else {
                     return Ok(false);
                 };

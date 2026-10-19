@@ -28,6 +28,9 @@ import {
 import type { ScopedReaction } from "../../bridge/scopedMessageDto";
 import { ScopedReactionBar } from "../scopedSpaces/ScopedReactionBar";
 import { ScopedReactionPicker } from "../scopedSpaces/ScopedReactionPicker";
+import {
+  DM_REACTION_DEBOUNCE_MS, applyPendingReactions, changedReactions, type PendingReaction,
+} from "./dmReactionDebounce";
 import type { ScopedAuthorNaming } from "../scopedSpaces/scopedTimelineAdapter";
 import type { DmCallLogEntry } from "../../bridge/dmCallsBridge";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -111,6 +114,7 @@ import {
 import { MessageInfoDialog } from "./MessageInfoDialog";
 
 const NO_REACTIONS: readonly ScopedReaction[] = [];
+const NO_PENDING: ReadonlyMap<string, PendingReaction> = new Map();
 const NO_CALLS: readonly DmCallLogEntry[] = [];
 const NO_PLACEHOLDERS: readonly ConversationPlaceholderSnapshot[] = [];
 
@@ -626,21 +630,17 @@ const DirectMessageRow = memo(function DirectMessageRow({
   // #37: when it was sent, and when this device received it.
   const [infoOpen, setInfoOpen] = useState(false);
   const [reactionBusy, setReactionBusy] = useState(false);
-  const [optimisticReactions, setOptimisticReactions] = useState<readonly ScopedReaction[] | null>(null);
-  const reactionFlight = useRef(false);
+  // #51: toggles wait DM_REACTION_DEBOUNCE_MS; only those that end where they did not begin are sent.
+  const [pendingReactions, setPendingReactions] = useState<ReadonlyMap<string, PendingReaction>>(NO_PENDING);
+  const pendingRef = useRef<Map<string, PendingReaction>>(new Map());
+  const flushTimer = useRef<number | null>(null);
   const rowRef = useRef<HTMLElement | null>(null);
   const reactionScope = useRef(0);
-  useEffect(() => {
-    reactionScope.current += 1;
-    reactionFlight.current = false;
-    setReactionBusy(false);
-    setOptimisticReactions(null);
-    setPickerOpen(false);
-    return () => { reactionScope.current += 1; };
-  }, [accountId, message.deliveryId, message.peerAccountId]);
-  useEffect(() => { setOptimisticReactions(null); }, [message.reactions]);
   const actualReactions = message.reactions ?? NO_REACTIONS;
-  const visibleReactions = optimisticReactions ?? actualReactions;
+  const visibleReactions = useMemo(
+    () => applyPendingReactions(actualReactions, pendingReactions),
+    [actualReactions, pendingReactions],
+  );
   const reactionNaming = useMemo<ScopedAuthorNaming>(() => ({
     localAccountId: accountId, localName: selfName, youLabel: messages.voice.you,
     contacts: [], memberNames: new Map([[message.peerAccountId, peerName]]),
@@ -649,23 +649,23 @@ const DirectMessageRow = memo(function DirectMessageRow({
     ...(reaction.reactedByMe ? [accountId] : []),
     ...(reaction.count > (reaction.reactedByMe ? 1 : 0) ? [message.peerAccountId] : []),
   ], [accountId, message.peerAccountId]);
-  const toggleReaction = useCallback(async (emoji: string, present: boolean) => {
-    if (!reactable || reactionFlight.current) return;
-    reactionFlight.current = true;
+  const flushReactions = useCallback(async () => {
+    flushTimer.current = null;
+    const toggles = changedReactions(pendingRef.current);
+    pendingRef.current = new Map();
+    if (toggles.length === 0) {
+      setPendingReactions(NO_PENDING);
+      return;
+    }
     const scope = reactionScope.current;
     setReactionBusy(true);
-    const existing = actualReactions.find((chip) => chip.emoji === emoji);
-    const remaining = actualReactions.filter((chip) => chip.emoji !== emoji);
-    const count = (existing?.count ?? 0) + (present ? (existing?.reactedByMe ? 0 : 1) : (existing?.reactedByMe ? -1 : 0));
-    const updated = { emoji, count, reactedByMe: present };
-    setOptimisticReactions(count <= 0 ? remaining : existing === undefined
-      ? [...actualReactions, updated]
-      : actualReactions.map((chip) => chip.emoji === emoji ? updated : chip));
     try {
-      const response = await setDirectMessageReaction(message.peerAccountId, message.deliveryId, emoji, present);
-      if (scope !== reactionScope.current) return;
-      if (response.outboxPending) toast.show({ tone: "info", title: text.reactionQueued,
-        dedupeKey: `dm-reaction-queued:${message.deliveryId}` });
+      for (const [emoji, present] of toggles) {
+        const response = await setDirectMessageReaction(message.peerAccountId, message.deliveryId, emoji, present);
+        if (scope !== reactionScope.current) return;
+        if (response.outboxPending) toast.show({ tone: "info", title: text.reactionQueued,
+          dedupeKey: `dm-reaction-queued:${message.deliveryId}` });
+      }
     } catch (error) {
       if (scope !== reactionScope.current) return;
       toast.show({ tone: "danger", title: text.reactionFailed,
@@ -673,16 +673,40 @@ const DirectMessageRow = memo(function DirectMessageRow({
     } finally {
       // Actual send/pending outcome ends the optimistic count; archived projection is authoritative.
       if (scope === reactionScope.current) {
-        setOptimisticReactions(null);
+        setPendingReactions(new Map(pendingRef.current));
         setReactionBusy(false);
-        reactionFlight.current = false;
         await conversationQueryAdapter.refreshReactionTarget(accountId, message.peerAccountId, message.deliveryId);
       }
     }
-  }, [accountId, actualReactions, message.deliveryId, message.peerAccountId, reactable, text]);
+  }, [accountId, message.deliveryId, message.peerAccountId, text]);
+  const flushRef = useRef(flushReactions);
+  flushRef.current = flushReactions;
+  useEffect(() => {
+    reactionScope.current += 1;
+    setReactionBusy(false);
+    setPendingReactions(NO_PENDING);
+    setPickerOpen(false);
+    return () => {
+      // Leaving the row sends what it holds at once rather than dropping it.
+      if (flushTimer.current !== null) {
+        window.clearTimeout(flushTimer.current);
+        void flushRef.current();
+      }
+      reactionScope.current += 1;
+    };
+  }, [accountId, message.deliveryId, message.peerAccountId]);
+  const toggleReaction = useCallback((emoji: string, present: boolean) => {
+    if (!reactable) return;
+    const initial = pendingRef.current.get(emoji)?.initial
+      ?? actualReactions.find((chip) => chip.emoji === emoji)?.reactedByMe ?? false;
+    pendingRef.current.set(emoji, { initial, latest: present });
+    setPendingReactions(new Map(pendingRef.current));
+    if (flushTimer.current !== null) window.clearTimeout(flushTimer.current);
+    flushTimer.current = window.setTimeout(() => void flushRef.current(), DM_REACTION_DEBOUNCE_MS);
+  }, [actualReactions, reactable]);
   const reactionItems: HubToolbarItem[] = reactable ? [{
     id: "react", disabled: reactionBusy,
-    content: <ScopedReactionPicker place="toolbar" onPick={(emoji) => void toggleReaction(emoji, true)}
+    content: <ScopedReactionPicker place="toolbar" onPick={(emoji) => toggleReaction(emoji, true)}
       onOpenChange={setPickerOpen} />,
   }] : [];
   const openReactionPicker = useCallback(() => {
@@ -995,7 +1019,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
         aria-busy={reactionBusy || undefined}
         reactions={<ScopedReactionBar reactions={visibleReactions} naming={reactionNaming}
           localReactorsSummary={localReactorsSummary}
-          onToggle={reactable && !reactionBusy ? (emoji, present) => void toggleReaction(emoji, present) : null}
+          onToggle={reactable && !reactionBusy ? (emoji, present) => toggleReaction(emoji, present) : null}
           onPickerOpenChange={setPickerOpen} />}
         toolbar={
           editing ? undefined : own && actionable ? (

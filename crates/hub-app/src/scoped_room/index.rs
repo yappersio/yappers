@@ -7,7 +7,7 @@
 //! # Rows
 //!
 //! A stored writer-lane operation -- a lane `OPENED`, a message create,
-//! edit, attachment origin or reaction, or a tombstone -- has a content row
+//! edit or attachment origin, or a tombstone -- has a content row
 //! holding its lane chain, position, kind, bound epoch, target and standing
 //! ([`ContentRow`]). The standing is J_reach: the content judge's `Reach`
 //! reading, which reads every channel statement the operation still waits on
@@ -21,7 +21,7 @@
 //! walks), the chain's state (its profile, tip, fork floor and store floor),
 //! the lane, a timeline row for each listed create, a message row per create
 //! aggregating the edits and tombstones that take effect on it, a touch row
-//! per edit, tombstone or reaction under the create it names -- joined once
+//! per edit or tombstone under the create it names -- joined once
 //! both are stored, whatever arrived first -- the content bound to each
 //! epoch, and one fingerprint per (channel, account) with lanes
 //! ([`hub_room::content_fingerprint`]). Every one of them is a function of
@@ -86,10 +86,12 @@
 //!
 //! # Derived views
 //!
-//! What this device derives from content it decrypts -- reaction chips and
-//! attachment references (ADR 0055 plan slice S46f, `super::derived`) --
-//! follows the same flips: the transaction that makes a reaction or a
-//! message's current revision count queues it for the device's decrypt
+//! What this device derives from content it decrypts -- attachment
+//! references (ADR 0055 plan slice S46f, `super::derived`) and the chips of
+//! each message's reaction states (#51, `super::reaction_states`) -- follows
+//! the same flips: the transaction that makes a message's current revision
+//! count, or makes it show again, queues it and its reaction states for the
+//! device's decrypt
 //! worker -- a revision only when it is long enough to name an attachment
 //! (PERF1) -- and the one that makes it stop counting drops what was derived
 //! from it.
@@ -106,7 +108,6 @@ use hub_core::{
         ChannelPublicationError, ChannelPublicationKind, decode_scoped_channel_publication,
         validate_channel_message_edit_context,
     },
-    channel_reaction::validate_channel_reaction_context,
     channel_tombstone::{
         ChannelTombstoneError, decode_scoped_channel_tombstone, validate_channel_tombstone_context,
     },
@@ -475,7 +476,7 @@ impl IndexChain {
 }
 
 /// What kind of content a writer-lane operation is: a lane `OPENED`, a
-/// message create, edit, attachment origin or reaction, a tombstone, or
+/// message create, edit or attachment origin, a tombstone, or
 /// sealed epoch keys (ADR 0055 plan slice S46a), the anchor of the lane's
 /// later operations (P-SPACE-AUTHZ); or one this build does not know
 /// (P-FORWARD-COMPAT slice 4), stored so its author's lane chain stays whole,
@@ -486,7 +487,6 @@ pub(super) enum ContentKind {
     Create,
     Edit,
     Attachment,
-    Reaction,
     Tombstone,
     KeysSealed,
     Unknown,
@@ -500,7 +500,6 @@ impl ContentKind {
             Self::Create => 1,
             Self::Edit => 2,
             Self::Attachment => 3,
-            Self::Reaction => 4,
             Self::Tombstone => 5,
             Self::KeysSealed => 6,
             Self::Unknown => 7,
@@ -514,7 +513,10 @@ impl ContentKind {
             1 => Ok(Self::Create),
             2 => Ok(Self::Edit),
             3 => Ok(Self::Attachment),
-            4 => Ok(Self::Reaction),
+            // 4 was a lane reaction, retired by #51: a row an older build
+            // wrote reads as content this build does not know, as the
+            // operation itself now does.
+            4 => Ok(Self::Unknown),
             5 => Ok(Self::Tombstone),
             6 => Ok(Self::KeysSealed),
             7 => Ok(Self::Unknown),
@@ -530,7 +532,6 @@ impl ContentKind {
             Self::KeysSealed => ContentNeed::Read,
             Self::Create | Self::Edit => ContentNeed::WriteSend,
             Self::Attachment => ContentNeed::WriteAttach,
-            Self::Reaction => ContentNeed::ReadReact,
             Self::Tombstone => ContentNeed::Tombstone,
         }
     }
@@ -545,16 +546,13 @@ impl ContentKind {
     }
 
     const fn touches(self) -> bool {
-        matches!(self, Self::Edit | Self::Reaction | Self::Tombstone)
+        matches!(self, Self::Edit | Self::Tombstone)
     }
 
     /// OR-3: whether it changes what a channel shows, so waits for its time
-    /// when dated ahead: a create, edit, reaction or tombstone.
+    /// when dated ahead: a create, edit or tombstone.
     const fn waits_for_its_time(self) -> bool {
-        matches!(
-            self,
-            Self::Create | Self::Edit | Self::Reaction | Self::Tombstone
-        )
+        matches!(self, Self::Create | Self::Edit | Self::Tombstone)
     }
 }
 
@@ -1280,30 +1278,6 @@ fn reach_changes(old: &LaneProfile, new: &LaneProfile) -> Option<(u64, u64, u8)>
     changed
 }
 
-/// The positions over which `need` is held in one of `old` and `new` and
-/// not in the other, as `(lo, hi)`; `None` when its holds are equal (ADR
-/// 0055 plan slice S46f: what a reaction's derived rows follow).
-fn held_changes(old: &LaneProfile, new: &LaneProfile, need: ContentNeed) -> Option<(u64, u64)> {
-    let points: BTreeSet<u64> = old
-        .segments
-        .iter()
-        .chain(&new.segments)
-        .map(|segment| segment.from_seq)
-        .collect();
-    let points: Vec<u64> = points.into_iter().collect();
-    let mut changed: Option<(u64, u64)> = None;
-    for (index, from_seq) in points.iter().enumerate() {
-        let to_seq = points
-            .get(index + 1)
-            .map_or(u64::MAX, |next| next.saturating_sub(1));
-        let held = |profile: &LaneProfile| profile.at(*from_seq).held[need.index()].is_some();
-        if held(old) != held(new) {
-            changed = Some(changed.map_or((*from_seq, to_seq), |(lo, _)| (lo, to_seq)));
-        }
-    }
-    changed
-}
-
 /// Every need, as a mask.
 const ALL_NEEDS: u8 = (1 << ContentNeed::COUNT) - 1;
 
@@ -1385,7 +1359,6 @@ impl ParsedContent {
                     ChannelPublicationKind::MESSAGE_CREATED => ContentKind::Create,
                     ChannelPublicationKind::MESSAGE_EDITED => ContentKind::Edit,
                     ChannelPublicationKind::ATTACHMENT => ContentKind::Attachment,
-                    ChannelPublicationKind::REACTION => ContentKind::Reaction,
                     _ => return Err(ScopedRejectReason::Unsupported),
                 };
                 let message_id = publication
@@ -1397,7 +1370,7 @@ impl ParsedContent {
                     .transpose()
                     .map_err(|_| ScopedRejectReason::InvalidPayload)?;
                 let target = match kind {
-                    ContentKind::Edit | ContentKind::Reaction => Some(
+                    ContentKind::Edit => Some(
                         publication
                             .original_create_operation_id
                             .ok_or(ScopedRejectReason::InvalidPayload)?,
@@ -3217,7 +3190,7 @@ impl<'a> IndexBatch<'a> {
 
         match row.kind {
             ContentKind::Create => self.store_create(operation_id, &row)?,
-            ContentKind::Edit | ContentKind::Reaction | ContentKind::Tombstone => {
+            ContentKind::Edit | ContentKind::Tombstone => {
                 self.store_touch(operation_id, &row)?;
             }
             ContentKind::KeysSealed => self.write_seal(operation, &row)?,
@@ -3288,13 +3261,6 @@ impl<'a> IndexBatch<'a> {
         };
         if let Some((lo, hi, needs)) = reach_changes(&old.profile, &recomputed.profile) {
             self.enqueue_chain(&chain, lo, hi, needs)?;
-        }
-        // ADR 0055 plan slice S46f: a reaction counts only while its
-        // position is not held, so a hold placed or released re-judges what
-        // this device derived from the chain's reactions there.
-        let reacting = ContentKind::Reaction.need();
-        if let Some((lo, hi)) = held_changes(&old.profile, &recomputed.profile, reacting) {
-            self.enqueue_chain(&chain, lo, hi, 1 << reacting.index())?;
         }
         if let Some(fork_floor) = recomputed.fork_floor
             && (old.fork_floor != recomputed.fork_floor
@@ -3393,7 +3359,7 @@ impl<'a> IndexBatch<'a> {
             self.derive_message(operation_id, false)?;
         } else if derives(row.standing, 0) {
             // PERF1: a create nothing touches yet aggregates nothing and has
-            // no reactions, so its own revision is all it derives -- what
+            // no reaction states yet, so its own revision is all it derives -- what
             // `derive_message` would find, without reading the touches of
             // each kind again.
             self.derive(operation_id)?;
@@ -3491,7 +3457,7 @@ impl<'a> IndexBatch<'a> {
         Ok(())
     }
 
-    /// A stored edit's, reaction's or tombstone's rows: its touch under the
+    /// A stored edit's or tombstone's rows: its touch under the
     /// create it names, joined when that is stored, and its chain touch.
     fn store_touch(
         &mut self,
@@ -3543,16 +3509,13 @@ impl<'a> IndexBatch<'a> {
         if effect != had_effect {
             self.aggregate_touch(target, row.kind, (row.created_at_ms, operation_id), effect)?;
         }
-        if effect {
-            self.derive_reaction(operation_id, row, true)?;
-        }
         Ok(())
     }
 
     /// Whether the touch `touch_id`, stored as `touch`, and the create
     /// `create_id`, stored as `create`, belong together, as the fold checks
     /// them: an edit binds the create's exact identity and is its author's,
-    /// a tombstone binds it, and a reaction names a create of its channel.
+    /// and a tombstone binds it.
     fn join(
         &self,
         touch_id: RoomOperationId,
@@ -3573,9 +3536,6 @@ impl<'a> IndexBatch<'a> {
             }
             ContentKind::Tombstone => {
                 validate_channel_tombstone_context(&touching, &original).is_ok()
-            }
-            ContentKind::Reaction => {
-                validate_channel_reaction_context(&touching, &original).is_ok()
             }
             ContentKind::Opened
             | ContentKind::Create
@@ -3851,6 +3811,12 @@ impl<'a> IndexBatch<'a> {
         key: &[u8],
         mut task: derived::PermissionDerivedTask,
     ) -> Result<bool, ScopedRoomError> {
+        // A lane reaction's own task, written by an older build: #51 retired
+        // what it re-derived.
+        if task.operation.is_some() {
+            self.rows.delete(Table::Fallout, key);
+            return Ok(true);
+        }
         let Some(create) = self
             .content(task.target)?
             .filter(|row| row.kind == ContentKind::Create)
@@ -3867,30 +3833,17 @@ impl<'a> IndexBatch<'a> {
                     task.cursor = None;
                     self.derive(message.edit.map_or(task.target, |(_, edit)| edit))?;
                 }
-                let start = touches_key(
+                // #51: each reaction state of the message is judged again.
+                let values = derived::requeue_states(
+                    &mut self.rows,
+                    self.room_id,
+                    topic,
                     task.target,
-                    ContentKind::Reaction.code(),
-                    0,
-                    RoomOperationId::from_bytes(ZERO_ID),
-                )
-                .to_vec();
-                let end = touches_key(
-                    task.target,
-                    ContentKind::Reaction.code(),
-                    u64::MAX,
-                    RoomOperationId::from_bytes(MAX_ID),
-                );
-                let from = task.cursor.as_deref().map_or(start, after);
-                let values = self
-                    .rows
-                    .range(Table::Touches, &from, &end, PERMISSION_PAIR_CHUNK)?;
-                for (row_key, value) in &values {
-                    if TouchRow::decode(value)?.effect {
-                        self.derive(touch_of(row_key)?.2)?;
-                    }
-                    task.cursor = Some(row_key.clone());
-                }
-                if values.is_empty() {
+                    task.cursor.as_deref(),
+                    PERMISSION_PAIR_CHUNK,
+                )?;
+                task.cursor = values.clone();
+                if values.is_none() {
                     self.rows.delete(Table::Fallout, key);
                     return Ok(true);
                 }
@@ -3903,16 +3856,7 @@ impl<'a> IndexBatch<'a> {
                 task.cursor = None;
             }
         }
-        let was_erasing = task.phase == 4;
         let done = derived::run_permission_derived(&mut self.rows, topic, &mut task)?;
-        if was_erasing && task.phase == 5 {
-            // Every winner change resets the single chip task, so an older
-            // partial accumulator cannot overwrite a later winner revision.
-            task.operation = None;
-            self.defer_derived(task)?;
-            self.rows.delete(Table::Fallout, key);
-            return Ok(true);
-        }
         if done {
             if task.operation.is_none() && task.phase == 3 {
                 derived::forget_references(
@@ -4083,7 +4027,7 @@ impl<'a> IndexBatch<'a> {
                 }
                 self.derive_message(operation_id, derived_before)?;
             }
-            ContentKind::Edit | ContentKind::Reaction | ContentKind::Tombstone => {
+            ContentKind::Edit | ContentKind::Tombstone => {
                 self.recompute_touch(operation_id, &row)?;
             }
             // Its grants count, or stop counting, with its effect.
@@ -4252,8 +4196,7 @@ impl<'a> IndexBatch<'a> {
             }
             .encode(row),
         );
-        self.aggregate_touch(target, row.kind, (row.created_at_ms, operation_id), effect)?;
-        self.derive_reaction(operation_id, row, effect)
+        self.aggregate_touch(target, row.kind, (row.created_at_ms, operation_id), effect)
     }
 
     /// Queues one fallout task of `topic` (design section 5.8), numbered after
@@ -4342,6 +4285,20 @@ impl<'a> IndexBatch<'a> {
             .filter(|operation| permission_control(operation))
         {
             self.defer_permissions(operation)?;
+            // #51: a channel's permissions changed: its reaction states are
+            // judged again.
+            let channels: Vec<RoomChannelId> = match operation.unsigned.id_body.scope.channel_id {
+                Some(channel_id) => vec![channel_id],
+                None => self
+                    .state()?
+                    .channels()
+                    .map(|(channel_id, _)| channel_id)
+                    .collect(),
+            };
+            for channel_id in channels {
+                let topic = channel_topic(self.room_id, channel_id)?;
+                super::reaction_states::recount(&mut self.rows, self.room_id, topic, None);
+            }
         }
         let planned: Vec<&SignedRoomScopedOperation> = operations
             .iter()
@@ -4512,7 +4469,10 @@ impl<'a> IndexBatch<'a> {
         let state = self.state()?;
         let topic = channel_topic(self.room_id, channel_id)?;
         let caught_up = self.app.scoped_room_runtime.caught_up(self.room_id, topic);
-        for subject in state.loss_subjects(loss_id) {
+        let subjects = state.loss_subjects(loss_id);
+        // #51: the subjects' reaction states are judged again.
+        super::reaction_states::recount_losses(&mut self.rows, self.room_id, topic, &subjects);
+        for subject in subjects {
             self.snapshot_loss_subject(loss_id, channel_id, subject, caught_up)?;
         }
         Ok(())
@@ -5109,7 +5069,6 @@ impl<'a> IndexBatch<'a> {
                 };
                 if let Some(operation_id) = operation_id {
                     self.recompute(operation_id)?;
-                    self.rederive_reaction(operation_id)?;
                 }
                 progressed = true;
                 done = Some(row_key);
@@ -5250,11 +5209,6 @@ impl<'a> IndexBatch<'a> {
                     }
                 }
             }
-            ContentKind::Reaction => {
-                if validate_channel_reaction_context(operation, &original).is_err() {
-                    return rejected(ScopedRejectReason::InvalidReactionTarget);
-                }
-            }
             ContentKind::Opened
             | ContentKind::Create
             | ContentKind::Attachment
@@ -5377,8 +5331,8 @@ impl<'a> IndexBatch<'a> {
 
     /// The create `target`, whose derived rows stood as `before` says, now
     /// shows undeleted or not as its content and message rows say: newly,
-    /// its current revision and every reaction taking effect on it are
-    /// queued; no longer, every row derived from it leaves.
+    /// its current revision and every reaction state of it are queued; no
+    /// longer, every row derived from it leaves.
     fn derive_message(
         &mut self,
         target: RoomOperationId,
@@ -5400,67 +5354,24 @@ impl<'a> IndexBatch<'a> {
         }
         if !now {
             let topic = channel_topic(self.room_id, create.chain.lane.channel_id)?;
-            return derived::forget_message(&mut self.rows, topic, target, create.created_at_ms);
-        }
-        self.derive(message.edit.map_or(target, |(_, edit)| edit))?;
-        let reaction = ContentKind::Reaction.code();
-        let (start, end) = (
-            touches_key(target, reaction, 0, RoomOperationId::from_bytes(ZERO_ID)),
-            touches_key(
-                target,
-                reaction,
-                u64::MAX,
-                RoomOperationId::from_bytes(MAX_ID),
-            ),
-        );
-        for (key, value) in self.rows.range(Table::Touches, &start, &end, usize::MAX)? {
-            if TouchRow::decode(&value)?.effect {
-                let (_, _, reaction_id) = touch_of(&key)?;
-                self.derive(reaction_id)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// The touch `operation_id`, stored as `row`, takes effect on its
-    /// message or not, as `effect` says: a reaction taking effect on a
-    /// message that shows undeleted is queued, and one no longer taking
-    /// effect leaves the derived rows. Any other touch derives nothing.
-    fn derive_reaction(
-        &mut self,
-        operation_id: RoomOperationId,
-        row: &ContentRow,
-        effect: bool,
-    ) -> Result<(), ScopedRoomError> {
-        if row.kind != ContentKind::Reaction {
-            return Ok(());
-        }
-        let target = row.target.ok_or_else(corrupt)?;
-        if self.permission_reconciling && !effect {
-            return self.defer_derived(derived::PermissionDerivedTask::new(
-                row.target.ok_or_else(corrupt)?,
-                Some(operation_id),
-            ));
-        }
-        if !effect {
-            let topic = channel_topic(self.room_id, row.chain.lane.channel_id)?;
-            return derived::forget_reaction(
+            return derived::forget_message(
                 &mut self.rows,
                 topic,
                 target,
-                row.chain.lane.account_id,
-                operation_id,
+                create.created_at_ms,
+                message.tombstones > 0,
             );
         }
-        let Some(create) = self
-            .content(target)?
-            .filter(|create| create.kind == ContentKind::Create)
-        else {
-            return Ok(());
-        };
-        if derives(create.standing, self.message(target, &create)?.tombstones) {
-            self.derive(operation_id)?;
-        }
+        self.derive(message.edit.map_or(target, |(_, edit)| edit))?;
+        let topic = channel_topic(self.room_id, create.chain.lane.channel_id)?;
+        derived::requeue_states(
+            &mut self.rows,
+            self.room_id,
+            topic,
+            target,
+            None,
+            usize::MAX,
+        )?;
         Ok(())
     }
 
@@ -5633,48 +5544,9 @@ impl<'a> IndexBatch<'a> {
             .map(|row| (row.created_at_ms, row.chain.lane.account_id)))
     }
 
-    /// Whether `row`'s position is held for what it needs: its chain's
-    /// profile holds it on a missing statement, device statement or tip.
-    fn held(&mut self, row: &ContentRow) -> Result<bool, ScopedRoomError> {
-        let state = self.state()?;
-        let chain_state = self.chain_state(row.chain, &state)?;
-        Ok(chain_state.profile.at(row.seq).held[row.kind.need().index()].is_some())
-    }
-
-    /// Re-judges what this device derived from `operation_id` when it is a
-    /// reaction whose standing, join or hold a fallout re-judged: queued
-    /// again while it counts ([`Self::derivable`]), else dropped from the
-    /// derived rows. Any other operation derives nothing here.
-    fn rederive_reaction(&mut self, operation_id: RoomOperationId) -> Result<(), ScopedRoomError> {
-        let Some(row) = self
-            .content(operation_id)?
-            .filter(|row| row.kind == ContentKind::Reaction)
-        else {
-            return Ok(());
-        };
-        if self.derivable(operation_id)?.is_some() {
-            return self.derive(operation_id);
-        }
-        if self.permission_reconciling {
-            return self.defer_derived(derived::PermissionDerivedTask::new(
-                row.target.ok_or_else(corrupt)?,
-                Some(operation_id),
-            ));
-        }
-        let topic = channel_topic(self.room_id, row.chain.lane.channel_id)?;
-        derived::forget_reaction(
-            &mut self.rows,
-            topic,
-            row.target.ok_or_else(corrupt)?,
-            row.chain.lane.account_id,
-            operation_id,
-        )
-    }
-
-    /// What the worker derives from `operation_id`, judged now: a reaction
-    /// taking effect, at a position not held, on a message that shows
-    /// undeleted, or the current revision of such a message; `None` for
-    /// anything else, which leaves the queue underived.
+    /// What the worker derives from `operation_id`, judged now: the current
+    /// revision of a message that shows undeleted; `None` for anything else,
+    /// which leaves the queue underived.
     pub(super) fn derivable(
         &mut self,
         operation_id: RoomOperationId,
@@ -5686,17 +5558,6 @@ impl<'a> IndexBatch<'a> {
             return Ok(None);
         };
         let (kind, target) = match row.kind {
-            ContentKind::Reaction => {
-                let target = row.target.ok_or_else(corrupt)?;
-                let key = touches_key(target, row.kind.code(), row.created_at_ms, operation_id);
-                let Some(raw) = self.rows.get(Table::Touches, &key)? else {
-                    return Ok(None);
-                };
-                if !TouchRow::decode(&raw)?.effect || self.held(&row)? {
-                    return Ok(None);
-                }
-                (DerivedKind::Reaction, target)
-            }
             ContentKind::Create => (DerivedKind::Revision, operation_id),
             ContentKind::Edit => (DerivedKind::Revision, row.target.ok_or_else(corrupt)?),
             ContentKind::Opened
@@ -5734,9 +5595,42 @@ impl<'a> IndexBatch<'a> {
             target_lane_scope: create.chain.lane_scope,
             target_epoch: create.epoch,
             account_id: row.chain.lane.account_id,
-            created_at_ms: row.created_at_ms,
         }))
     }
+
+    /// #51: the create `target` as a reaction state needs it: its channel,
+    /// the epoch its object binds and whether it shows its marks (shown and
+    /// not deleted); `None` for anything but a stored message create.
+    pub(super) fn reaction_target(
+        &mut self,
+        target: RoomOperationId,
+    ) -> Result<Option<ReactionTarget>, ScopedRoomError> {
+        let Some(create) = self
+            .content(target)?
+            .filter(|create| create.kind == ContentKind::Create)
+        else {
+            return Ok(None);
+        };
+        let Some(epoch) = create.epoch else {
+            return Ok(None);
+        };
+        let listed = self.listing(target, &create)?;
+        Ok(Some(ReactionTarget {
+            channel_id: create.chain.lane.channel_id,
+            epoch,
+            created_at_ms: create.created_at_ms,
+            marks: listed.shown && !listed.deleted,
+        }))
+    }
+}
+
+/// #51: see [`IndexBatch::reaction_target`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ReactionTarget {
+    pub(super) channel_id: RoomChannelId,
+    pub(super) epoch: ChannelKeyEpochId,
+    pub(super) created_at_ms: u64,
+    pub(super) marks: bool,
 }
 
 /// The value of a timeline row: the create's chain, position and author.
@@ -6533,7 +6427,6 @@ pub(super) fn release_due_held(app: &HubApp, room_id: RoomId) -> Result<(), Scop
                 channels.insert(row.chain.lane.channel_id);
             }
             batch.recompute(operation_id)?;
-            batch.rederive_reaction(operation_id)?;
             batch.rows.delete(Table::IndexMeta, &key);
         }
         batch.settle_counters()?;
@@ -7270,10 +7163,6 @@ pub(super) fn attachment_origin_device(
     Ok(store
         .room_scoped_durable_operation(row.chain.lane_scope, origin_operation_id)?
         .map(|origin| origin.unsigned.id_body.author_device_id))
-}
-
-pub(super) fn content_account(value: &[u8]) -> Result<AccountId, ScopedRoomError> {
-    Ok(ContentRow::decode(value)?.chain.lane.account_id)
 }
 
 /// The channel the operation `operation_id` lies in, when this device stores
@@ -8179,9 +8068,12 @@ pub(super) fn reconcile_index_upgrade_chunk(
                 if content.chain != chain
                     || content.seq != body.author_seq
                     || content.kind != parsed.kind
-                    || content.epoch != parsed.epoch
-                    || content.target != parsed.target
-                    || content.message_id != parsed.message_id
+                    // #51: a retired lane reaction's row keeps the epoch and
+                    // target it was written with; it is unknown content now.
+                    || (parsed.kind != ContentKind::Unknown
+                        && (content.epoch != parsed.epoch
+                            || content.target != parsed.target
+                            || content.message_id != parsed.message_id))
                     || content.created_at_ms != body.created_at_ms
                 {
                     return upgrade_pending();

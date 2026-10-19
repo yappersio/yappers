@@ -2642,6 +2642,38 @@ async fn handle_inbound_frame(
             }
             Ok(LoopControl::Continue)
         }
+        // #51: see `super::reaction_sync`. A state's signature and its
+        // reactor's standing decide, never the peer that relays it; a peer
+        // that may not read the channel is ignored.
+        RoomScopedFrameKind::ReactionStates { topic, states } => {
+            if gossip.peer_may_read(&topic) {
+                match app
+                    .scoped_rooms()
+                    .receive_reaction_states(room_id, states.into_inner())
+                {
+                    Ok(taken) => {
+                        super::reaction_sync::forward(app, room_id, taken, Some(peer_account_id));
+                    }
+                    Err(error) => {
+                        tracing::debug!(room = ?room_id, ?error, "scoped reactions: states not taken");
+                    }
+                }
+            }
+            Ok(LoopControl::Continue)
+        }
+        RoomScopedFrameKind::ReactionStatesWant { topic, targets } => {
+            if gossip.peer_may_read(&topic) {
+                super::reaction_sync::serve(
+                    app,
+                    room_id,
+                    peer_account_id,
+                    queue,
+                    topic,
+                    targets.as_slice(),
+                );
+            }
+            Ok(LoopControl::Continue)
+        }
         // R-FRIEND-1: see the module doc's "Member invite requests".
         RoomScopedFrameKind::MemberInviteRequest { nonce } => {
             serve_member_invite_request(app, room_id, peer_account_id, queue, nonce, device)?;
@@ -9026,11 +9058,26 @@ fn serve_history_pull(
             ..Default::default()
         },
     };
+    // #51: the page's messages' reaction states follow it.
+    let targets: Vec<RoomOperationId> =
+        page.operations
+            .as_slice()
+            .iter()
+            .filter(|operation| {
+                hub_core::channel_publication::decode_scoped_channel_publication(operation)
+                    .is_ok_and(|publication| {
+                        publication.kind
+                        == hub_core::channel_publication::ChannelPublicationKind::MESSAGE_CREATED
+                    })
+            })
+            .map(|operation| operation.unsigned.operation_id)
+            .collect();
     if queue.enqueue_bulk(RoomScopedFrame {
         version: WireVersion::new(),
         kind: RoomScopedFrameKind::HistoryPage(page),
     })? {
         peer.history_budget.spend(cost);
+        super::reaction_sync::serve(app, room_id, peer_account, queue, pull.topic, &targets);
     }
     Ok(())
 }

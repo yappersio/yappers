@@ -2303,18 +2303,16 @@ async fn make_cross_device_causal_dag() -> CrossDeviceDag {
     for target in [&d1, &d2] {
         import_operations(&d3, target, room, d3_operations.clone());
     }
-    for (emoji, time) in [("👍", base + 1_200), ("😂", base + 1_201)] {
+    // #51: reactions open no lane any more, so d1 opens its own and writes
+    // two messages after d3's create.
+    d1.app
+        .scoped_rooms()
+        .ensure_writer_lane(&d1.device, room, channel, base + 1_199)
+        .unwrap();
+    for (text, time) in [("d1 first", base + 1_200), ("d1 second", base + 1_201)] {
         d1.app
             .scoped_rooms()
-            .set_reaction(
-                &d1.device,
-                room,
-                channel,
-                parent.message_id,
-                emoji,
-                true,
-                time,
-            )
+            .send_text(&d1.device, room, channel, text, time)
             .unwrap();
     }
     let d1_before = own(&d1);

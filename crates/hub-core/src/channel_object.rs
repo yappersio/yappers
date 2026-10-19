@@ -47,9 +47,10 @@ closed_u16_registry!(
         CHANNEL_METADATA = 1,
         MESSAGE_REVISION = 2,
         ATTACHMENT = 3,
-        /// ADR 0055 plan slice S42a: one reaction's encrypted emoji and present
-        /// flag, in its reactor's own writer lane like an attachment.
-        REACTION = 4,
+        /// Retired by #51 (reactions are latest-state records now): code 4 still
+        /// decodes, so an old reaction publication reads as a kind this build
+        /// does not use, never as malformed. Nothing authors it.
+        RETIRED_REACTION = 4,
     }
     error: ChannelObjectShapeError = |_| ChannelObjectShapeError::UnknownKind
 );
@@ -82,14 +83,12 @@ impl ChannelObjectIdentity {
             ChannelObjectKind::CHANNEL_METADATA
                 if self.scope.kind == RoomScopeKind::CHANNEL_AUTHORITY
                     && self.message.is_none() => {}
-            ChannelObjectKind::MESSAGE_REVISION
-            | ChannelObjectKind::ATTACHMENT
-            | ChannelObjectKind::REACTION
+            ChannelObjectKind::MESSAGE_REVISION | ChannelObjectKind::ATTACHMENT
                 if self.scope.kind == RoomScopeKind::WRITER_LANE
                     && self.scope.subject_account_id == Some(self.author_account_id) =>
             {
                 match (self.kind, self.message) {
-                    (ChannelObjectKind::ATTACHMENT | ChannelObjectKind::REACTION, None) => {}
+                    (ChannelObjectKind::ATTACHMENT, None) => {}
                     (ChannelObjectKind::MESSAGE_REVISION, Some(message)) => {
                         message.validate_shape()?;
                         if message.room_id != self.scope.room_id

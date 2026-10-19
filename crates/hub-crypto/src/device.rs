@@ -407,6 +407,21 @@ impl DeviceKeyBundle {
         crate::signing::sign_room_member_profile_card(&self.signing_key.0, unsigned)
     }
 
+    /// #51: signs a reaction state as its reactor's device; the state must
+    /// be well formed and name this device and generation.
+    pub fn sign_room_scoped_reaction_state(
+        &self,
+        unsigned: hub_core::room_scoped_reaction::RoomScopedReactionStateUnsigned,
+    ) -> Result<hub_core::room_scoped_reaction::RoomScopedReactionState, CryptoError> {
+        unsigned
+            .validate_shape()
+            .map_err(|_| CryptoError::InvalidProtocolBody)?;
+        if unsigned.device_id != self.device_id || unsigned.device_generation != self.generation {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        crate::signing::sign_room_scoped_reaction_state(&self.signing_key.0, unsigned)
+    }
+
     /// Signs a typing signal as its author device (plan slice S44a); the
     /// signal must be well formed and name this device and generation.
     pub fn sign_dm_typing_notice(

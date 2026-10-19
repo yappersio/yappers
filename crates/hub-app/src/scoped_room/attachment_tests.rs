@@ -1077,8 +1077,8 @@ async fn deleting_the_message_hides_its_attachments() {
 }
 
 /// ADR 0055 plan slice S46f (design section 3.7): deleting a message drops
-/// every row this device derived from it -- its reactions' cache rows,
-/// winners and chips, and its attachment references -- in the deletion's
+/// every row this device derived from it -- its reaction states and chips,
+/// and its attachment references -- in the deletion's
 /// own transaction, before any read runs the decrypt worker again, so its
 /// attachment is no longer live.
 #[tokio::test]
@@ -1139,8 +1139,8 @@ async fn a_tombstoned_message_drops_its_chips_and_references() {
     let topic = index::channel_topic(room_id, channel_id).unwrap();
     assert_eq!(
         derived::message_rows(store, topic, sent.operation_id).unwrap(),
-        4,
-        "a reaction's cache row, winner and chip, and the references"
+        3,
+        "a reaction's state and chip, and the references"
     );
     assert_eq!(
         derived::referencing_creates(store, topic, origin_operation_id).unwrap(),

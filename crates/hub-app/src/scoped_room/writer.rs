@@ -1170,7 +1170,9 @@ impl WriterQueue {
     pub(super) fn enqueue_live(&self, frame: RoomScopedFrame) -> Result<bool, ScopedSyncError> {
         let class = match frame.kind {
             RoomScopedFrameKind::MemberProfiles { .. }
-            | RoomScopedFrameKind::MemberCardsRequest { .. } => FrameClass::Repair,
+            | RoomScopedFrameKind::MemberCardsRequest { .. }
+            | RoomScopedFrameKind::ReactionStates { .. }
+            | RoomScopedFrameKind::ReactionStatesWant { .. } => FrameClass::Repair,
             _ => FrameClass::Ephemeral,
         };
         let queued = QueuedFrame::new(frame, class)?;

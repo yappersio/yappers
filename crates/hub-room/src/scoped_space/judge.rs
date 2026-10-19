@@ -290,7 +290,9 @@ pub enum ContentNeed {
     /// Read access: a `KEYS_SEALED_V2` (P-KEY-BUNDLE D4), which hands a
     /// channel key on to other readers' devices.
     Read,
-    /// `add_reactions` and read access: a reaction.
+    /// `add_reactions` and read access. No content needs it since #51 took
+    /// reactions out of the lanes; it keeps its place because stored lane
+    /// profiles hold one verdict per need, in this order.
     ReadReact,
     /// `send_message` and read-write access: a message create or edit, and
     /// an attachment.
@@ -330,7 +332,7 @@ impl ContentNeed {
     /// What a content operation needs by its kind: `Lane` for a lane
     /// `OPENED`, `Read` for a `KEYS_SEALED_V2`, `Tombstone` for a tombstone
     /// (which needs `ModDelete` as well when it deletes another member's
-    /// message), `ReadReact` for a reaction and `WriteSend` for any other
+    /// message), `WriteAttach` for an attachment and `WriteSend` for any other
     /// publication; `None` for an operation that is no content, or a
     /// publication or writer action that does not decode.
     #[must_use]
@@ -345,9 +347,7 @@ impl ContentNeed {
             RoomOperationKind::MODERATION => Some(Self::Tombstone),
             RoomOperationKind::MESSAGE => {
                 let publication = decode_scoped_channel_publication(operation).ok()?;
-                Some(if publication.kind == ChannelPublicationKind::REACTION {
-                    Self::ReadReact
-                } else if publication.kind == ChannelPublicationKind::ATTACHMENT {
+                Some(if publication.kind == ChannelPublicationKind::ATTACHMENT {
                     Self::WriteAttach
                 } else {
                     Self::WriteSend

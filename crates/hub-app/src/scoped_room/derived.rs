@@ -2,17 +2,17 @@
 //! sections 3.3 and 3.7): what the device derives from the content it
 //! decrypts -- which reactions count, and which attachments each message's
 //! current revision references -- kept in per-device tables beside the
-//! content index, so a page reads a message's chips, a toggle its deciding
-//! reaction and an attachment permit its references by prefix, never by
-//! decrypting the channel.
+//! content index, so a page reads a message's chips and an attachment
+//! permit its references by prefix, never by decrypting the channel.
 //!
 //! # The queue
 //!
 //! Content whose derived rows need its plaintext is queued in
 //! `room_scoped_decrypt_queue` when it comes to count on its message: a
-//! reaction once it takes effect on a message this device shows undeleted,
-//! and a message's current revision -- its create, or its winning edit --
-//! once the message shows undeleted. The content index queues it
+//! message's current revision -- its create, or its winning edit -- once
+//! the message shows undeleted, and a reaction state (#51,
+//! `super::reaction_states`) when it arrives, when its message shows again
+//! or when its reactor's standing may have changed. The content index queues it
 //! (`super::index`) in the transaction that makes it count: an admission's,
 //! an authored commit's or a fallout's that flips its standing. A reader
 //! whose history of the channel starts at an anchor (`FROM_GRANT`) never
@@ -45,8 +45,8 @@
 //!
 //! Content that stops counting -- its standing flipped by fallout, its
 //! message deleted or no longer shown, an edit no longer the winning one --
-//! leaves every derived table in that same transaction ([`forget_reaction`],
-//! [`forget_message`], [`forget_references`]); what it left queued is
+//! leaves every derived table in that same transaction ([`forget_message`],
+//! [`forget_references`]); what it left queued is
 //! dropped when the worker reaches it, since the worker judges every item
 //! again against the index before deriving it.
 //!
@@ -88,16 +88,13 @@
 //! promptly however large the backlog is, and shows what the worker has
 //! derived so far.
 //!
-//! # Reactions (owner decisions 73 to 75)
+//! # Reactions (#51)
 //!
-//! The semantics stay those of plan slice S42c (`super::reactions`): each
-//! (reacting account, emoji) pair's reaction with the greatest
-//! `(created_at_ms, operation_id)` among those this device decrypted decides
-//! whether that account's reaction with that emoji counts. The cache keeps
-//! every decrypted reaction, the winners each pair's deciding one, and the
-//! chips each emoji's count and its first counted reaction, maintained as
-//! winners change: a chip's first reaction is looked for again among the
-//! winners only when its own reaction stops counting.
+//! A reaction state's row holds the emoji set this device decrypted and
+//! which of them the chips count. The worker opens a pending state under its
+//! target's epoch key, judges its reactor against the room's governance and
+//! moves the chips by the difference (`super::reaction_states`); a recount
+//! row queues a channel's or a reactor's states again, a chunk at a time.
 
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map},
@@ -110,19 +107,18 @@ use hub_core::{
     channel_message_payload::ChannelMessageBody,
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::{ChannelObjectPublication, decode_scoped_channel_publication},
-    channel_reaction::{ChannelReactionPayload, validate_reaction_emoji},
     codec::{decode_canonical_body, encode_canonical_body},
     content::{CONTENT_AEAD_TAG_BYTES, CONTENT_CONTAINER_PREFIX_BYTES},
-    ids::{AccountId, ChannelKeyEpochId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
+    ids::{ChannelKeyEpochId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
     room_scoped_operation::SignedRoomScopedOperation,
+    room_scoped_reaction::ReactionSetPayload,
 };
 use hub_crypto::{ChannelEpochKey, DeviceKeyBundle, derive_channel_epoch_key_commitment};
 use hub_room::{GovernanceState, ScopedChannelKeyEpoch};
 use hub_store::{
-    ATTACHMENT_REFS_KEY_BYTES, DECRYPT_QUEUE_KEY_BYTES, EMOJI_HASH_BYTES, REACTION_CACHE_KEY_BYTES,
-    REACTION_CHIPS_KEY_BYTES, REACTION_WINNERS_KEY_BYTES, RoomScopedIndexTable as Table, Store,
-    attachment_refs_key, decrypt_queue_key, mentions_key, message_payload_refs_key,
-    reaction_cache_key, reaction_chips_key, reaction_winners_key,
+    ATTACHMENT_REFS_KEY_BYTES, DECRYPT_QUEUE_KEY_BYTES, EMOJI_HASH_BYTES,
+    RoomScopedIndexTable as Table, Store, attachment_refs_key, decrypt_queue_key, mentions_key,
+    message_payload_refs_key,
 };
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
@@ -133,18 +129,19 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    ScopedReactionSummary, ScopedRoomError, ScopedRoomUseCases,
+    ScopedRoomError, ScopedRoomUseCases,
     index::{self, IndexBatch, Rows},
-    member_profiles, projection,
+    member_profiles, projection, reaction_states,
 };
 use crate::{HubApp, MAX_STATE_INVALIDATION_SCOPES, StateInvalidation, StateInvalidationScope};
+pub(super) use reaction_states::requeue_states;
 
 #[cfg(test)]
 type DerivedRowSnapshot = BTreeMap<(Table, Vec<u8>), Vec<u8>>;
 
 /// The most queued items one worker transaction derives: each writes a
-/// handful of rows, a reaction's chip at most one scan of its emoji's
-/// winners on the message.
+/// handful of rows, a reaction state's chip at most one scan of its
+/// message's states.
 const DERIVE_CHUNK_ITEMS: usize = 256;
 
 /// How long a room's worker lets admissions settle before it derives: it
@@ -169,6 +166,9 @@ const AWAITING_KEY: u8 = 1;
 /// An epoch a counting key grant released: the marker row, keyed by the
 /// all-zero operation.
 const RELEASED: u8 = 2;
+/// #51: the value of a waiting row whose message's reaction states wait for
+/// the epoch's key with it.
+const REACTION_WAIT: &[u8] = b"r";
 
 const ZERO_ID: [u8; 32] = [0; 32];
 const MAX_ID: [u8; 32] = [u8::MAX; 32];
@@ -212,8 +212,6 @@ pub(super) fn may_reference_attachments(operation: &SignedRoomScopedOperation) -
 /// What one queued item derives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum DerivedKind {
-    /// A reaction: the cache, its pair's winner and its emoji's chip.
-    Reaction,
     /// A message's current revision: its attachment references.
     Revision,
 }
@@ -229,14 +227,13 @@ pub(super) struct DeriveItem {
     /// The writer lane holding the operation.
     pub(super) lane_scope: RoomScopeId,
     pub(super) epoch: ChannelKeyEpochId,
-    /// The create reacted to, or whose revision the operation is.
+    /// The create whose revision the operation is.
     pub(super) target: RoomOperationId,
     /// The writer lane holding `target`, and the epoch its object binds: a
     /// revision that is an edit takes its attachments and reply from it.
     pub(super) target_lane_scope: RoomScopeId,
     pub(super) target_epoch: Option<ChannelKeyEpochId>,
-    pub(super) account_id: AccountId,
-    pub(super) created_at_ms: u64,
+    pub(super) account_id: hub_core::ids::AccountId,
 }
 
 /// The key range of every fixed-width key of `len` bytes starting with
@@ -256,130 +253,13 @@ fn id_at(bytes: &[u8], at: usize) -> Result<[u8; 32], ScopedRoomError> {
         .ok_or_else(corrupt)
 }
 
-/// The key an emoji is filed under in the reaction tables.
-fn emoji_hash(emoji: &str) -> [u8; EMOJI_HASH_BYTES] {
-    let derived = blake3::derive_key("hub.room-scoped-reaction-emoji.v1", emoji.as_bytes());
-    let mut hash = [0_u8; EMOJI_HASH_BYTES];
-    hash.copy_from_slice(&derived[..EMOJI_HASH_BYTES]);
-    hash
-}
-
-fn emoji_of(bytes: &[u8]) -> Result<String, ScopedRoomError> {
-    String::from_utf8(bytes.to_vec()).map_err(|_| corrupt())
-}
-
 // ---------------------------------------------------------------------------
-// Row encodings. Integers big-endian; an emoji's UTF-8 bytes end its value.
+// Row encodings. Integers big-endian.
 // ---------------------------------------------------------------------------
 
-/// Where a reaction sorts among its account's reactions with its emoji to
-/// its message (ADR 0055 owner decision 74).
+/// Where a retired lane reaction sorted; kept in [`PermissionDerivedTask`]'s
+/// encoding only.
 type Position = (u64, RoomOperationId);
-
-/// One (account, emoji) pair's deciding reaction to one message
-/// (`room_scoped_reaction_winners`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Winner {
-    pub(super) created_at_ms: u64,
-    pub(super) operation_id: RoomOperationId,
-    pub(super) present: bool,
-}
-
-impl Winner {
-    const fn position(&self) -> Position {
-        (self.created_at_ms, self.operation_id)
-    }
-
-    fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(41);
-        out.extend_from_slice(&self.created_at_ms.to_be_bytes());
-        out.extend_from_slice(self.operation_id.as_bytes());
-        out.push(u8::from(self.present));
-        out
-    }
-
-    fn decode(bytes: &[u8]) -> Result<Self, ScopedRoomError> {
-        if bytes.len() != 41 {
-            return Err(corrupt());
-        }
-        let created_at_ms = u64::from_be_bytes(bytes[..8].try_into().map_err(|_| corrupt())?);
-        Ok(Self {
-            created_at_ms,
-            operation_id: RoomOperationId::from_bytes(id_at(bytes, 8)?),
-            present: match bytes[40] {
-                0 => false,
-                1 => true,
-                _ => return Err(corrupt()),
-            },
-        })
-    }
-}
-
-/// One emoji's chip on one message (`room_scoped_reaction_chips`): how many
-/// accounts' deciding reactions present it and the earliest of them.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Chip {
-    count: u32,
-    first: Position,
-    emoji: String,
-}
-
-impl Chip {
-    fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(44 + self.emoji.len());
-        out.extend_from_slice(&self.count.to_be_bytes());
-        out.extend_from_slice(&self.first.0.to_be_bytes());
-        out.extend_from_slice(self.first.1.as_bytes());
-        out.extend_from_slice(self.emoji.as_bytes());
-        out
-    }
-
-    fn decode(bytes: &[u8]) -> Result<Self, ScopedRoomError> {
-        if bytes.len() <= 44 {
-            return Err(corrupt());
-        }
-        let count = u32::from_be_bytes(bytes[..4].try_into().map_err(|_| corrupt())?);
-        let first_at = u64::from_be_bytes(bytes[4..12].try_into().map_err(|_| corrupt())?);
-        Ok(Self {
-            count,
-            first: (first_at, RoomOperationId::from_bytes(id_at(bytes, 12)?)),
-            emoji: emoji_of(&bytes[44..])?,
-        })
-    }
-}
-
-/// A cached reaction's value (`room_scoped_reaction_cache`): its present
-/// flag and emoji.
-fn encode_cached(present: bool, emoji: &str) -> Vec<u8> {
-    let mut out = Vec::with_capacity(1 + emoji.len());
-    out.push(u8::from(present));
-    out.extend_from_slice(emoji.as_bytes());
-    out
-}
-
-fn decode_cached(bytes: &[u8]) -> Result<(bool, String), ScopedRoomError> {
-    let (flag, emoji) = bytes.split_first().ok_or_else(corrupt)?;
-    let present = match flag {
-        0 => false,
-        1 => true,
-        _ => return Err(corrupt()),
-    };
-    Ok((present, emoji_of(emoji)?))
-}
-
-/// The winner a cached reaction's key and value make.
-fn cached_winner(key: &[u8], value: &[u8]) -> Result<Winner, ScopedRoomError> {
-    let created_at_ms = key
-        .get(112..120)
-        .and_then(|bytes| bytes.try_into().ok())
-        .map(u64::from_be_bytes)
-        .ok_or_else(corrupt)?;
-    Ok(Winner {
-        created_at_ms,
-        operation_id: RoomOperationId::from_bytes(id_at(key, 120)?),
-        present: decode_cached(value)?.0,
-    })
-}
 
 fn encode_origins(origins: &BTreeSet<RoomOperationId>) -> Vec<u8> {
     origins
@@ -473,74 +353,18 @@ pub(super) fn release(
     Ok(())
 }
 
-/// The reaction `operation_id` of `account_id` to `target` no longer
-/// counts: it leaves the cache and, were it its pair's winner, the next
-/// cached reaction of the pair decides in its place.
-pub(super) fn forget_reaction(
-    rows: &mut Rows<'_>,
-    topic: RoomScopeId,
-    target: RoomOperationId,
-    account_id: AccountId,
-    operation_id: RoomOperationId,
-) -> Result<(), ScopedRoomError> {
-    let mut prefix = topic.as_bytes().to_vec();
-    prefix.extend_from_slice(target.as_bytes());
-    prefix.extend_from_slice(account_id.as_bytes());
-    let (start, end) = prefix_range(&prefix, REACTION_CACHE_KEY_BYTES);
-    let cached = rows.range(Table::ReactionCache, &start, &end, usize::MAX)?;
-    let Some((key, value)) = cached
-        .into_iter()
-        .find(|(key, _)| key.get(120..) == Some(operation_id.as_bytes().as_slice()))
-    else {
-        return Ok(());
-    };
-    let hash: [u8; EMOJI_HASH_BYTES] = key
-        .get(96..112)
-        .and_then(|hash| hash.try_into().ok())
-        .ok_or_else(corrupt)?;
-    let (_, emoji) = decode_cached(&value)?;
-    rows.delete(Table::ReactionCache, &key);
-    let winner_key = reaction_winners_key(topic, target, hash, account_id);
-    let current = rows
-        .get(Table::ReactionWinners, &winner_key)?
-        .map(|raw| Winner::decode(&raw))
-        .transpose()?;
-    if current.is_none_or(|winner| winner.operation_id != operation_id) {
-        return Ok(());
-    }
-    prefix.extend_from_slice(&hash);
-    let (start, end) = prefix_range(&prefix, REACTION_CACHE_KEY_BYTES);
-    let next = match rows
-        .range(Table::ReactionCache, &start, &end, usize::MAX)?
-        .last()
-    {
-        Some((key, value)) => Some(cached_winner(key, value)?),
-        None => None,
-    };
-    set_winner(rows, topic, target, hash, account_id, &emoji, next)
-}
-
 /// The message `target`, created at `created_at_ms`, no longer shows
-/// undeleted: every row derived from it -- its reactions, winners, chips,
-/// attachment references and mention -- leaves.
+/// undeleted: every row derived from it -- its chips, attachment references
+/// and mention -- leaves, and its reaction states count nothing; once
+/// `deleted`, they leave too.
 pub(super) fn forget_message(
     rows: &mut Rows<'_>,
     topic: RoomScopeId,
     target: RoomOperationId,
     created_at_ms: u64,
+    deleted: bool,
 ) -> Result<(), ScopedRoomError> {
-    let mut prefix = topic.as_bytes().to_vec();
-    prefix.extend_from_slice(target.as_bytes());
-    for (table, len) in [
-        (Table::ReactionCache, REACTION_CACHE_KEY_BYTES),
-        (Table::ReactionWinners, REACTION_WINNERS_KEY_BYTES),
-        (Table::ReactionChips, REACTION_CHIPS_KEY_BYTES),
-    ] {
-        let (start, end) = prefix_range(&prefix, len);
-        for (key, _) in rows.range(table, &start, &end, usize::MAX)? {
-            rows.delete(table, &key);
-        }
-    }
+    reaction_states::forget_target(rows, topic, target, deleted)?;
     forget_references(rows, topic, target, created_at_ms)
 }
 
@@ -654,233 +478,6 @@ fn set_references(
     Ok(())
 }
 
-/// Files one decrypted reaction: cached, and deciding for its pair when it
-/// sorts after the pair's winner.
-#[allow(clippy::too_many_arguments)]
-fn record_reaction(
-    rows: &mut Rows<'_>,
-    topic: RoomScopeId,
-    target: RoomOperationId,
-    account_id: AccountId,
-    emoji: &str,
-    present: bool,
-    created_at_ms: u64,
-    operation_id: RoomOperationId,
-) -> Result<(), ScopedRoomError> {
-    let hash = emoji_hash(emoji);
-    rows.put(
-        Table::ReactionCache,
-        &reaction_cache_key(topic, target, account_id, hash, created_at_ms, operation_id),
-        encode_cached(present, emoji),
-    );
-    let reaction = Winner {
-        created_at_ms,
-        operation_id,
-        present,
-    };
-    let current = rows
-        .get(
-            Table::ReactionWinners,
-            &reaction_winners_key(topic, target, hash, account_id),
-        )?
-        .map(|raw| Winner::decode(&raw))
-        .transpose()?;
-    if current.is_none_or(|winner| reaction.position() > winner.position()) {
-        set_winner(rows, topic, target, hash, account_id, emoji, Some(reaction))?;
-    }
-    Ok(())
-}
-
-/// Makes `winner` the deciding reaction of `account_id` with `emoji` (its
-/// `hash`) to `target`, and moves the emoji's chip with it: its count by
-/// whether the old and new winners present it, and its first reaction by
-/// the new one, or -- when the old one was the first -- the earliest
-/// presenting winner left.
-fn set_winner(
-    rows: &mut Rows<'_>,
-    topic: RoomScopeId,
-    target: RoomOperationId,
-    hash: [u8; EMOJI_HASH_BYTES],
-    account_id: AccountId,
-    emoji: &str,
-    winner: Option<Winner>,
-) -> Result<(), ScopedRoomError> {
-    let key = reaction_winners_key(topic, target, hash, account_id);
-    let old = rows
-        .get(Table::ReactionWinners, &key)?
-        .map(|raw| Winner::decode(&raw))
-        .transpose()?;
-    if old == winner {
-        return Ok(());
-    }
-    match winner {
-        Some(winner) => rows.put(Table::ReactionWinners, &key, winner.encode()),
-        None => rows.delete(Table::ReactionWinners, &key),
-    }
-    let before = old.filter(|old| old.present).map(|old| old.position());
-    let after = winner
-        .filter(|winner| winner.present)
-        .map(|winner| winner.position());
-    if before == after {
-        return Ok(());
-    }
-    let chip_key = reaction_chips_key(topic, target, hash);
-    let chip = rows
-        .get(Table::ReactionChips, &chip_key)?
-        .map(|raw| Chip::decode(&raw))
-        .transpose()?;
-    let count = chip
-        .as_ref()
-        .map_or(0, |chip| chip.count)
-        .saturating_sub(u32::from(before.is_some()))
-        .saturating_add(u32::from(after.is_some()));
-    if count == 0 {
-        if chip.is_some() {
-            rows.delete(Table::ReactionChips, &chip_key);
-        }
-        return Ok(());
-    }
-    let first = match (&chip, before, after) {
-        (Some(chip), Some(before), _) if chip.first == before => {
-            earliest_presenting(rows, topic, target, hash)?.ok_or_else(corrupt)?
-        }
-        (Some(chip), _, Some(after)) => chip.first.min(after),
-        (Some(chip), _, None) => chip.first,
-        (None, _, Some(after)) => after,
-        (None, _, None) => return Err(corrupt()),
-    };
-    let emoji = chip.map_or_else(|| emoji.to_owned(), |chip| chip.emoji);
-    rows.put(
-        Table::ReactionChips,
-        &chip_key,
-        Chip {
-            count,
-            first,
-            emoji,
-        }
-        .encode(),
-    );
-    Ok(())
-}
-
-/// The earliest position among the winners presenting the emoji `hash` on
-/// `target`.
-fn earliest_presenting(
-    rows: &Rows<'_>,
-    topic: RoomScopeId,
-    target: RoomOperationId,
-    hash: [u8; EMOJI_HASH_BYTES],
-) -> Result<Option<Position>, ScopedRoomError> {
-    let mut prefix = topic.as_bytes().to_vec();
-    prefix.extend_from_slice(target.as_bytes());
-    prefix.extend_from_slice(&hash);
-    let (start, end) = prefix_range(&prefix, REACTION_WINNERS_KEY_BYTES);
-    let mut earliest: Option<Position> = None;
-    for (_, value) in rows.range(Table::ReactionWinners, &start, &end, usize::MAX)? {
-        let winner = Winner::decode(&value)?;
-        if winner.present {
-            earliest = Some(earliest.map_or(winner.position(), |e| e.min(winner.position())));
-        }
-    }
-    Ok(earliest)
-}
-
-// ---------------------------------------------------------------------------
-// Reads.
-// ---------------------------------------------------------------------------
-
-/// The chips `target` shows `account_id` (ADR 0055 owner decision 74): each
-/// emoji some account's deciding reaction presents, with how many do and
-/// whether `account_id`'s does, in the order each emoji was first presented,
-/// at most `limit`.
-pub(super) fn chips(
-    store: &Store,
-    topic: RoomScopeId,
-    target: RoomOperationId,
-    account_id: AccountId,
-    limit: usize,
-) -> Result<Vec<ScopedReactionSummary>, ScopedRoomError> {
-    let mut prefix = topic.as_bytes().to_vec();
-    prefix.extend_from_slice(target.as_bytes());
-    let (start, end) = prefix_range(&prefix, REACTION_CHIPS_KEY_BYTES);
-    let mut chips = Vec::new();
-    for (key, value) in
-        store.room_scoped_index_range(Table::ReactionChips, &start, &end, usize::MAX)?
-    {
-        let hash: [u8; EMOJI_HASH_BYTES] = key
-            .get(64..80)
-            .and_then(|hash| hash.try_into().ok())
-            .ok_or_else(corrupt)?;
-        chips.push((hash, Chip::decode(&value)?));
-    }
-    chips.sort_by_key(|(_, chip)| chip.first);
-    chips.truncate(limit);
-    let mut summaries = Vec::with_capacity(chips.len());
-    for (hash, chip) in chips {
-        let own = store
-            .room_scoped_index_get(
-                Table::ReactionWinners,
-                &reaction_winners_key(topic, target, hash, account_id),
-            )?
-            .map(|raw| Winner::decode(&raw))
-            .transpose()?;
-        summaries.push(ScopedReactionSummary {
-            emoji: chip.emoji,
-            count: chip.count,
-            reacted_by_me: own.is_some_and(|own| own.present),
-        });
-    }
-    Ok(summaries)
-}
-
-/// Every account whose deciding reaction with `emoji` to `target` presents
-/// it, in the order they reacted, at most `limit`.
-pub(super) fn reactors(
-    store: &Store,
-    topic: RoomScopeId,
-    target: RoomOperationId,
-    emoji: &str,
-    limit: usize,
-) -> Result<Vec<AccountId>, ScopedRoomError> {
-    let mut prefix = topic.as_bytes().to_vec();
-    prefix.extend_from_slice(target.as_bytes());
-    prefix.extend_from_slice(&emoji_hash(emoji));
-    let (start, end) = prefix_range(&prefix, REACTION_WINNERS_KEY_BYTES);
-    let mut reactors = Vec::new();
-    for (key, value) in
-        store.room_scoped_index_range(Table::ReactionWinners, &start, &end, usize::MAX)?
-    {
-        let winner = Winner::decode(&value)?;
-        if winner.present {
-            reactors.push((winner.position(), AccountId::from_bytes(id_at(&key, 80)?)));
-        }
-    }
-    reactors.sort_unstable();
-    Ok(reactors
-        .into_iter()
-        .take(limit)
-        .map(|(_, account_id)| account_id)
-        .collect())
-}
-
-/// The deciding reaction of `account_id` with `emoji` to `target`, if this
-/// device decrypted any.
-pub(super) fn winner(
-    store: &Store,
-    topic: RoomScopeId,
-    target: RoomOperationId,
-    account_id: AccountId,
-    emoji: &str,
-) -> Result<Option<Winner>, ScopedRoomError> {
-    store
-        .room_scoped_index_get(
-            Table::ReactionWinners,
-            &reaction_winners_key(topic, target, emoji_hash(emoji), account_id),
-        )?
-        .map(|raw| Winner::decode(&raw))
-        .transpose()
-}
-
 /// Every create whose current revision, as this device decrypted it,
 /// references the attachment `origin`.
 pub(super) fn referencing_creates(
@@ -933,6 +530,7 @@ struct Worker<'a> {
     keys: BTreeMap<ChannelKeyEpochId, Option<Arc<ChannelEpochKey>>>,
     items: usize,
     channels: BTreeSet<RoomChannelId>,
+    governance: Option<Arc<GovernanceState>>,
 }
 
 impl Worker<'_> {
@@ -977,13 +575,130 @@ impl Worker<'_> {
                     .rows()
                     .range(Table::DecryptQueue, &start, &end, budget - self.items)?;
             if queued.is_empty() {
-                return Ok(true);
+                break;
             }
             for (key, _) in queued {
                 self.derive(&key, QUEUED)?;
                 self.items += 1;
             }
         }
+        self.run_reaction_states(budget)
+    }
+
+    /// #51: the reaction states queued, then the recounts, until `budget`
+    /// items are taken; returns whether nothing is left.
+    fn run_reaction_states(&mut self, budget: usize) -> Result<bool, ScopedRoomError> {
+        for state in [
+            reaction_states::STATE_QUEUED,
+            reaction_states::REACTOR_RECOUNT,
+            reaction_states::CHANNEL_RECOUNT,
+        ] {
+            let (start, end) = queue_range(self.room_id, state, None);
+            loop {
+                if self.items >= budget {
+                    return Ok(false);
+                }
+                let rows = self.batch.rows().range(
+                    Table::DecryptQueue,
+                    &start,
+                    &end,
+                    budget - self.items,
+                )?;
+                if rows.is_empty() {
+                    break;
+                }
+                for (key, value) in rows {
+                    if state == reaction_states::STATE_QUEUED {
+                        self.derive_state(&key)?;
+                        self.items += 1;
+                    } else {
+                        let left = budget.saturating_sub(self.items).max(1);
+                        let queued = reaction_states::run_recount(
+                            self.batch.rows(),
+                            self.room_id,
+                            &key,
+                            &value,
+                            left,
+                        )?;
+                        self.items += queued.max(1);
+                    }
+                    if self.items >= budget {
+                        return Ok(false);
+                    }
+                }
+                // Recounts queue states: derive those first.
+                if state != reaction_states::STATE_QUEUED {
+                    return self.run_reaction_states(budget);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// #51: derives the reaction state the queue row `key` names (see
+    /// `super::reaction_states`): opened under its target's epoch key while
+    /// pending, judged against the room's governance, and counted by the
+    /// chips while its message shows undeleted. A state whose key does not
+    /// open stays pending.
+    fn derive_state(&mut self, key: &[u8]) -> Result<(), ScopedRoomError> {
+        self.batch.rows().delete(Table::DecryptQueue, key);
+        let (target, reactor) = reaction_states::queued_of(key)?;
+        let Some(found) = self.batch.reaction_target(target)? else {
+            return Ok(());
+        };
+        let topic = index::channel_topic(self.room_id, found.channel_id)?;
+        let Some(mut stored) = reaction_states::get(self.batch.rows(), topic, target, reactor)?
+        else {
+            return Ok(());
+        };
+        let old = stored.counted_entries();
+        if stored.pending {
+            let Some(epoch_key) = self.epoch_key(found.channel_id, found.epoch)? else {
+                // Its message's epoch key does not open here yet: it waits
+                // under the epoch with the message's own items.
+                self.batch.rows().put(
+                    Table::DecryptQueue,
+                    &decrypt_queue_key(self.room_id, AWAITING_KEY, found.epoch, target),
+                    REACTION_WAIT.to_vec(),
+                );
+                return Ok(());
+            };
+            stored.set = hub_crypto::open_reaction_set(&epoch_key, &stored.record.unsigned)
+                .ok()
+                .and_then(|plaintext| decode_canonical_body::<ReactionSetPayload>(&plaintext).ok())
+                .map(|payload| reaction_states::entries_of(&payload))
+                .unwrap_or_default();
+            stored.pending = false;
+        }
+        let governance = self.governance()?;
+        let counts = found.marks && reaction_states::reacts(&governance, found.channel_id, reactor);
+        let new = if counts {
+            stored.set.clone()
+        } else {
+            Vec::new()
+        };
+        stored.counted = reaction_states::count(
+            self.batch.rows(),
+            topic,
+            target,
+            reactor,
+            &old,
+            &stored.set,
+            &new,
+        )?;
+        reaction_states::put(self.batch.rows(), topic, &stored)?;
+        self.channels.insert(found.channel_id);
+        Ok(())
+    }
+
+    /// The room's governance, read once per transaction.
+    fn governance(&mut self) -> Result<Arc<GovernanceState>, ScopedRoomError> {
+        if let Some(state) = &self.governance {
+            return Ok(Arc::clone(state));
+        }
+        let state = super::governance::state(&self.uses.app, self.room_id)?;
+        self.governance = Some(Arc::clone(&state));
+        Ok(state)
     }
 
     /// Derives what waits under the epoch the marker `marker` released,
@@ -1005,7 +720,22 @@ impl Worker<'_> {
                 self.batch.rows().delete(Table::DecryptQueue, marker);
                 return Ok(true);
             }
-            for (key, _) in waiting {
+            for (key, value) in waiting {
+                // #51: reaction states of this message wait for the key too.
+                if value == REACTION_WAIT {
+                    let (_, target) = queue_entry(&key)?;
+                    if let Some(found) = self.batch.reaction_target(target)? {
+                        let topic = index::channel_topic(self.room_id, found.channel_id)?;
+                        reaction_states::requeue_states(
+                            self.batch.rows(),
+                            self.room_id,
+                            topic,
+                            target,
+                            None,
+                            usize::MAX,
+                        )?;
+                    }
+                }
                 if self.derive(&key, AWAITING_KEY)? == Outcome::NoKey {
                     self.batch.rows().delete(Table::DecryptQueue, marker);
                     return Ok(true);
@@ -1018,8 +748,7 @@ impl Worker<'_> {
     /// Derives the item the queue row `key`, in `state`, names: judged again
     /// by the index, opened with its epoch's key and filed -- or dropped
     /// when it no longer counts, or when its operation, object or plaintext
-    /// is not one this device can count, as a reaction that does not decrypt
-    /// to a reaction of its own target never counted.
+    /// is not one this device can count.
     fn derive(&mut self, key: &[u8], state: u8) -> Result<Outcome, ScopedRoomError> {
         let (queued_epoch, operation_id) = queue_entry(key)?;
         let Some(item) = self.batch.derivable(operation_id)? else {
@@ -1029,11 +758,19 @@ impl Worker<'_> {
         let Some(epoch_key) = self.epoch_key(item.channel_id, item.epoch)? else {
             if state == QUEUED {
                 self.batch.rows().delete(Table::DecryptQueue, key);
-                self.batch.rows().put(
-                    Table::DecryptQueue,
-                    &decrypt_queue_key(self.room_id, AWAITING_KEY, queued_epoch, operation_id),
-                    Vec::new(),
-                );
+                let waiting =
+                    decrypt_queue_key(self.room_id, AWAITING_KEY, queued_epoch, operation_id);
+                // A message's reaction states may wait under this row already.
+                if self
+                    .batch
+                    .rows()
+                    .get(Table::DecryptQueue, &waiting)?
+                    .is_none()
+                {
+                    self.batch
+                        .rows()
+                        .put(Table::DecryptQueue, &waiting, Vec::new());
+                }
             }
             return Ok(Outcome::NoKey);
         };
@@ -1042,28 +779,6 @@ impl Worker<'_> {
             return Ok(Outcome::Done);
         };
         match item.kind {
-            DerivedKind::Reaction => {
-                let Ok(payload) = decode_canonical_body::<ChannelReactionPayload>(&plaintext)
-                else {
-                    return Ok(Outcome::Done);
-                };
-                if payload.target_create_operation_id != item.target
-                    || validate_reaction_emoji(payload.emoji.as_str()).is_err()
-                {
-                    return Ok(Outcome::Done);
-                }
-                record_reaction(
-                    self.batch.rows(),
-                    item.topic,
-                    item.target,
-                    item.account_id,
-                    payload.emoji.as_str(),
-                    payload.present,
-                    item.created_at_ms,
-                    operation_id,
-                )?;
-                self.channels.insert(item.channel_id);
-            }
             DerivedKind::Revision => {
                 // A revision that does not decode references and mentions
                 // nothing. An edit's attachments and reply are its
@@ -1432,6 +1147,7 @@ impl ScopedRoomUseCases {
             keys: BTreeMap::new(),
             items: 0,
             channels: BTreeSet::new(),
+            governance: None,
         };
         let emptied = worker.run(derive_chunk_items(&self.app))?;
         #[cfg(test)]
@@ -1457,7 +1173,7 @@ pub(super) struct DecryptChunk {
     /// Nothing is left to derive now: the queue is empty, or all of it waits
     /// for keys.
     pub(super) emptied: bool,
-    /// The channels it derived a reaction or a message's references in.
+    /// The channels it derived a reaction state or a message's references in.
     pub(super) channels: BTreeSet<RoomChannelId>,
 }
 
@@ -1682,7 +1398,7 @@ pub(super) fn queue_rows(
     room_id: RoomId,
 ) -> Result<Vec<(u8, ChannelKeyEpochId, RoomOperationId)>, ScopedRoomError> {
     let (start, _) = queue_range(room_id, QUEUED, None);
-    let (_, end) = queue_range(room_id, RELEASED, None);
+    let (_, end) = queue_range(room_id, reaction_states::REACTOR_RECOUNT, None);
     store
         .room_scoped_index_range(Table::DecryptQueue, &start, &end, usize::MAX)?
         .into_iter()
@@ -1697,8 +1413,8 @@ pub(super) fn queue_rows(
 /// the same content and keys derive alike.
 #[cfg(test)]
 pub(super) const DERIVED_TABLES: [Table; 5] = [
-    Table::ReactionCache,
-    Table::ReactionWinners,
+    Table::ReactionStates,
+    Table::ReactionReactors,
     Table::ReactionChips,
     Table::AttachmentRefs,
     Table::MessagePayloadRefs,
@@ -1718,8 +1434,8 @@ pub(super) fn derived_rows(store: &Store) -> Result<DerivedRowSnapshot, ScopedRo
     Ok(rows)
 }
 
-/// How many rows `store` derived from the message `target` of `topic`:
-/// its cached reactions, winners and chips, and its references' row.
+/// How many rows `store` holds of the message `target` of `topic`: its
+/// reaction states and chips, and its references' row.
 #[cfg(test)]
 pub(super) fn message_rows(
     store: &Store,
@@ -1730,9 +1446,8 @@ pub(super) fn message_rows(
     prefix.extend_from_slice(target.as_bytes());
     let mut count = 0;
     for (table, len) in [
-        (Table::ReactionCache, REACTION_CACHE_KEY_BYTES),
-        (Table::ReactionWinners, REACTION_WINNERS_KEY_BYTES),
-        (Table::ReactionChips, REACTION_CHIPS_KEY_BYTES),
+        (Table::ReactionStates, hub_store::REACTION_STATES_KEY_BYTES),
+        (Table::ReactionChips, hub_store::REACTION_CHIPS_KEY_BYTES),
     ] {
         let (start, end) = prefix_range(&prefix, len);
         count += store
@@ -1803,125 +1518,16 @@ impl PermissionDerivedTask {
         }
     }
 }
-fn permission_after(key: &[u8]) -> Vec<u8> {
-    let mut next = key.to_vec();
-    next.push(0);
-    next
-}
-/// One chunk of at most8cached rows. Returns true only after derived state is
-/// complete; scope markers remain until these jobs and the parent fallout end.
+/// A permission fallout's derived job for a message that no longer shows:
+/// its chips leave and its reaction states count nothing (#51). Returns
+/// true once done.
 pub(super) fn run_permission_derived(
     rows: &mut Rows<'_>,
     topic: RoomScopeId,
     task: &mut PermissionDerivedTask,
 ) -> Result<bool, ScopedRoomError> {
-    const CHUNK: usize = 8;
-    let mut prefix = topic.as_bytes().to_vec();
-    prefix.extend(task.target.as_bytes());
-    if task.phase < 3 {
-        let (table, length) = match task.phase {
-            0 => (Table::ReactionCache, REACTION_CACHE_KEY_BYTES),
-            1 => (Table::ReactionWinners, REACTION_WINNERS_KEY_BYTES),
-            _ => (Table::ReactionChips, REACTION_CHIPS_KEY_BYTES),
-        };
-        let (start, end) = prefix_range(&prefix, length);
-        let from = task.cursor.as_deref().map_or(start, permission_after);
-        let values = rows.range(table, &from, &end, CHUNK)?;
-        for (key, _) in &values {
-            rows.delete(table, key);
-            task.cursor = Some(key.clone());
-        }
-        if values.is_empty() {
-            task.phase += 1;
-            task.cursor = None;
-        }
-        return Ok(task.phase == 3);
-    }
-    if task.phase == 4 {
-        // Locate only8cached reactions of the original account per chunk.
-        let operation = task.operation.ok_or_else(corrupt)?;
-        let content = rows
-            .get(Table::Content, &hub_store::content_key(operation))?
-            .ok_or_else(corrupt)?;
-        let account = index::content_account(&content)?;
-        prefix.extend(account.as_bytes());
-        let (start, end) = prefix_range(&prefix, REACTION_CACHE_KEY_BYTES);
-        let from = task.cursor.as_deref().map_or(start, permission_after);
-        let values = rows.range(Table::ReactionCache, &from, &end, CHUNK)?;
-        if values.is_empty() {
-            return Ok(true);
-        }
-        for (key, value) in values {
-            task.cursor = Some(key.clone());
-            if key.get(120..) != Some(operation.as_bytes().as_slice()) {
-                continue;
-            }
-            task.hash
-                .copy_from_slice(key.get(96..112).ok_or_else(corrupt)?);
-            task.emoji = decode_cached(&value)?.1;
-            rows.delete(Table::ReactionCache, &key);
-            let winner_key = reaction_winners_key(topic, task.target, task.hash, account);
-            let winner = rows
-                .get(Table::ReactionWinners, &winner_key)?
-                .map(|raw| Winner::decode(&raw))
-                .transpose()?;
-            if winner.is_none_or(|winner| winner.operation_id != operation) {
-                return Ok(true);
-            }
-            prefix.extend(task.hash);
-            let (start, end) = prefix_range(&prefix, REACTION_CACHE_KEY_BYTES);
-            let next = rows
-                .last(Table::ReactionCache, &start, &end)?
-                .map(|(key, value)| cached_winner(&key, &value))
-                .transpose()?;
-            if let Some(next) = next {
-                rows.put(Table::ReactionWinners, &winner_key, next.encode());
-            } else {
-                rows.delete(Table::ReactionWinners, &winner_key);
-            }
-            task.phase = 5;
-            task.cursor = None;
-            task.count = 0;
-            task.first = None;
-            return Ok(false);
-        }
-        return Ok(false);
-    }
-    if task.phase == 5 {
-        prefix.extend(task.hash);
-        let (start, end) = prefix_range(&prefix, REACTION_WINNERS_KEY_BYTES);
-        let from = task.cursor.as_deref().map_or(start, permission_after);
-        let values = rows.range(Table::ReactionWinners, &from, &end, CHUNK)?;
-        for (key, value) in &values {
-            let winner = Winner::decode(value)?;
-            if winner.present {
-                task.count = task.count.saturating_add(1);
-                task.first = Some(
-                    task.first
-                        .map_or(winner.position(), |first| first.min(winner.position())),
-                );
-            }
-            task.cursor = Some(key.clone());
-        }
-        if !values.is_empty() {
-            return Ok(false);
-        }
-        let key = reaction_chips_key(topic, task.target, task.hash);
-        if task.count == 0 {
-            rows.delete(Table::ReactionChips, &key);
-        } else {
-            rows.put(
-                Table::ReactionChips,
-                &key,
-                Chip {
-                    count: task.count,
-                    first: task.first.ok_or_else(corrupt)?,
-                    emoji: task.emoji.clone(),
-                }
-                .encode(),
-            );
-        }
-        return Ok(true);
-    }
-    Err(corrupt())
+    reaction_states::forget_target(rows, topic, task.target, false)?;
+    task.phase = 3;
+    task.cursor = None;
+    Ok(true)
 }

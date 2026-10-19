@@ -391,15 +391,10 @@
 //!
 //! # Reactions
 //!
-//! A reaction is a `REACTION` publication in its reactor's writer lane (ADR
-//! 0055 plan slice S42b) naming its target create in clear, whose emoji and
-//! present flag only its encrypted object carries. It needs lane standing,
-//! its bound epoch, `add_reactions` and read access, and waits until its
-//! target is admitted, which must be a `MESSAGE_CREATED` of the same
-//! channel (see [`authorize_reaction`]). Admitting one is a set insert
-//! ([`ScopedSpaceState::reactions`]), so reactions are message-kind folds
-//! [`extend_scoped_space`] continues exactly; which of them counts is
-//! decided on read, after decryption.
+//! Since #51 a reaction is no lane content: it travels as a signed
+//! latest-state record outside every scope (`hub_core::room_scoped_reaction`),
+//! which the fold never sees. A `REACTION` publication of an older build is
+//! of a kind this build does not know.
 //!
 //! # Device losses
 //!
@@ -514,7 +509,6 @@ use hub_core::{
         ChannelObjectPublication, ChannelPublicationKind, decode_scoped_channel_publication,
         validate_channel_message_edit_context,
     },
-    channel_reaction::validate_channel_reaction_context,
     channel_tombstone::{decode_scoped_channel_tombstone, validate_channel_tombstone_context},
     ids::{ManifestId, RoomChannelId, RoomId},
     room_category::derive_room_category_id,
@@ -1241,11 +1235,6 @@ pub struct ScopedSpaceState {
     /// Each channel's pins with effect, live or ended, keyed by the pin's own
     /// operation id (ADR 0055 plan slice S41b).
     pins: BTreeMap<RoomChannelId, BTreeMap<RoomOperationId, ScopedPin>>,
-    /// Each message create to every admitted `REACTION` publication with
-    /// effect naming it (ADR 0055 plan slice S42b): a set insert, so the
-    /// order reactions fold in never matters. Which of them counts is the
-    /// decrypting read side's to decide.
-    reactions: BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>>,
     /// Every message create with an admitted tombstone (ADR 0055 plan slice
     /// S21), keyed by the create's own operation id. Deletion is terminal --
     /// nothing in this reducer ever removes an entry once added -- and wins
@@ -1357,7 +1346,6 @@ impl ScopedSpaceState {
             group_link_revocations: BTreeMap::new(),
             archived: None,
             pins: BTreeMap::new(),
-            reactions: BTreeMap::new(),
             deleted_messages: BTreeSet::new(),
             message_edits: BTreeMap::new(),
             attachment_origins: BTreeMap::new(),
@@ -2924,23 +2912,6 @@ impl ScopedSpaceState {
             .flatten()
             .filter(|(_, pin)| pin.unpins.is_empty())
             .map(|(pin_id, pin)| (*pin_id, pin.message_create_operation_id))
-    }
-
-    /// Every admitted `REACTION` publication with effect naming this message
-    /// create, in ascending operation id order (ADR 0055 plan slice S42b).
-    /// Which of them counts -- per reacting account and emoji, the one with
-    /// the greatest `(created_at_ms, operation_id)`, if it is present -- is
-    /// the decrypting read side's to decide, as is hiding every reaction of a
-    /// deleted message.
-    pub fn reactions(
-        &self,
-        create_operation_id: RoomOperationId,
-    ) -> impl Iterator<Item = RoomOperationId> + '_ {
-        self.reactions
-            .get(&create_operation_id)
-            .into_iter()
-            .flatten()
-            .copied()
     }
 
     /// Whether `operation_id` is an admitted `ATTACHMENT` publication, and if
@@ -7855,9 +7826,6 @@ fn authorize_message(
         // publication kind (ADR 0055 plan slice S23, owner decision 21): see
         // `authorize_attachment`.
         ChannelPublicationKind::ATTACHMENT => authorize_attachment(state, operation, &publication),
-        // Reactions ride it too (ADR 0055 plan slice S42b): see
-        // `authorize_reaction`.
-        ChannelPublicationKind::REACTION => authorize_reaction(state, operation, &publication),
         // `decode_scoped_channel_publication` already rejects a METADATA
         // publication carried by a MESSAGE-kind envelope -- the only way
         // this function is ever reached -- so every publication kind this
@@ -7930,89 +7898,6 @@ fn authorize_attachment(
         Ok(_) => ScopedAuthorization::Admit,
         Err(verdict) => verdict,
     }
-}
-
-/// Admits a `REACTION` publication (ADR 0055 plan slice S42b; see
-/// "Reactions" in the module documentation): a reaction to a message in its
-/// reactor's own writer lane, whose emoji and present flag only its
-/// encrypted object carries. Checks run in this order:
-///
-/// 1. A reaction in a voice channel is refused ([`refuse_voice_content`]).
-/// 2. Its writer lane context and direct dependencies, then its lane
-///    standing ([`lane_standing`]), as for every content operation: a
-///    reaction its author wrote after a denial's cutoff for its lane has no
-///    effect.
-/// 3. The epoch it binds, as [`channel_key_epoch_standing`] decides.
-/// 4. `add_reactions` and read access to the channel at its lane position
-///    (see [`both`]): a read-only reader reacts, as in comparable chat apps;
-///    one that lost either to a loss recorded in this channel has no effect.
-/// 5. Its target create is admitted, else `Pending` naming it in the channel
-///    scope its authority proves -- the tombstone pattern
-///    ([`authorize_moderation`] step 2), since the create routinely lives in
-///    another member's lane.
-/// 6. The target is a `MESSAGE_CREATED` of the same channel
-///    ([`validate_channel_reaction_context`]), else `InvalidReactionTarget`.
-///
-/// Whether the target is deleted is deliberately not checked, as for an
-/// edit (ADR 0055 plan slice S28b): admission never depends on whether a
-/// tombstone folded first, and a deleted message shows no reactions on read.
-fn authorize_reaction(
-    state: &ScopedSpaceState,
-    operation: &SignedRoomScopedOperation,
-    publication: &ChannelObjectPublication,
-) -> ScopedAuthorization {
-    match reaction_standing(state, operation, publication) {
-        Ok(()) => ScopedAuthorization::Admit,
-        Err(verdict) => verdict,
-    }
-}
-
-/// The checks [`authorize_reaction`] runs, in its order.
-fn reaction_standing(
-    state: &ScopedSpaceState,
-    operation: &SignedRoomScopedOperation,
-    publication: &ChannelObjectPublication,
-) -> Result<(), ScopedAuthorization> {
-    refuse_voice_content(state, operation)?;
-    let (channel_id, _, membership) = writer_lane_context(state, operation)?;
-    validate_direct_dependencies(state, operation)?;
-    let standing = lane_standing(state, operation, channel_id, membership)?;
-    channel_key_epoch_standing(state, channel_id, publication.epoch_id)?;
-    let reacts = standing.verdict(
-        RoomPermissions::ADD_REACTIONS,
-        ScopedRejectReason::ReactionPermissionDenied,
-    );
-    let reads = standing
-        .access
-        .verdict(AccessLevel::Read, ScopedRejectReason::ChannelAccessDenied);
-    match both(reacts, reads) {
-        ScopedAuthorization::Admit => {}
-        verdict => return Err(verdict),
-    }
-    // `ChannelObjectPublication::validate_shape`, already run by the
-    // caller's `decode_scoped_channel_publication`, forces this to `Some`
-    // whenever `publication.kind` is `REACTION`.
-    let Some(target_id) = publication.original_create_operation_id else {
-        return Err(ScopedAuthorization::Reject(
-            ScopedRejectReason::InvalidPayload,
-        ));
-    };
-    let Some(target) = state.admitted.get(&target_id) else {
-        let body = &operation.unsigned.id_body;
-        let scope = body
-            .authority
-            .channel_proof
-            .map_or(body.scope, |proof| proof.scope);
-        return Err(ScopedAuthorization::Pending {
-            missing: vec![(scope, target_id)],
-        });
-    };
-    if validate_channel_reaction_context(operation, target).is_err() {
-        return Err(ScopedAuthorization::Reject(
-            ScopedRejectReason::InvalidReactionTarget,
-        ));
-    }
-    Ok(())
 }
 
 /// Admits a `MESSAGE_EDITED` publication (ADR 0055 plan slice S21): a
@@ -8293,8 +8178,7 @@ fn apply_ineffective_operation(
 /// `ATTACHMENT` (ADR 0055 plan slice S23, owner decision 21) records its own
 /// origin: a plain first-write, since `authorize_attachment` already
 /// required a fresh `WRITER_LANE` operation id, which cannot collide with
-/// one already admitted. `REACTION` (ADR 0055 plan slice S42b) joins its
-/// target's reactions: a set insert, so reactions fold in any order.
+/// one already admitted.
 fn apply_admitted_message(
     state: &mut ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
@@ -8331,15 +8215,6 @@ fn apply_admitted_message(
                         membership_operation_id,
                     },
                 );
-            }
-        }
-        ChannelPublicationKind::REACTION => {
-            if let Some(create_operation_id) = publication.original_create_operation_id {
-                state
-                    .reactions
-                    .entry(create_operation_id)
-                    .or_default()
-                    .insert(operation_id);
             }
         }
         _ => {}

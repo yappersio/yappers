@@ -158,58 +158,6 @@ async fn fresh_backdated_own_prefix_is_selective_and_duplicate_or_rebuild_never_
 }
 
 #[tokio::test(start_paused = true)]
-async fn own_reaction_and_removal_use_only_the_authenticated_target_cursor_never_the_later_reaction_stamp()
- {
-    let (a, b, foreign, room, channel, base) = fixture().await;
-    send(&foreign, room, channel, "reaction target", base + 200);
-    send(&foreign, room, channel, "later foreign", base + 400);
-    import_room(&foreign, &a, room, channel);
-    import_room(&foreign, &b, room, channel);
-    let target = message(&a, room, channel, "reaction target");
-    assert_eq!(unread_count(&b, room, channel), 2);
-    a.app
-        .scoped_rooms()
-        .set_reaction(
-            &a.device,
-            room,
-            channel,
-            target.message_id,
-            "😊",
-            true,
-            base + 900,
-        )
-        .unwrap();
-    import_room(&a, &b, room, channel);
-    assert_eq!(
-        marker(&b, room, channel).operation_id(),
-        target.create_operation_id
-    );
-    assert_eq!(
-        unread_count(&b, room, channel),
-        1,
-        "later foreign remains unread despite reaction clock"
-    );
-    a.app
-        .scoped_rooms()
-        .set_reaction(
-            &a.device,
-            room,
-            channel,
-            target.message_id,
-            "😊",
-            false,
-            base + 1000,
-        )
-        .unwrap();
-    import_room(&a, &b, room, channel);
-    assert_eq!(
-        marker(&b, room, channel).operation_id(),
-        target.create_operation_id
-    );
-    assert_eq!(unread_count(&b, room, channel), 1);
-}
-
-#[tokio::test(start_paused = true)]
 async fn an_own_create_tombstoned_in_the_same_import_cannot_advance_read_or_touch_another_channel()
 {
     let (a, b, foreign, room, channel, base) = fixture().await;

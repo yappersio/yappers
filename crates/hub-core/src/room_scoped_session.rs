@@ -121,6 +121,7 @@ use crate::{
     room_member_profile_card::RoomMemberProfileCard,
     room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_operation::SignedRoomScopedOperation,
+    room_scoped_reaction::{ROOM_SCOPED_REACTION_STATE_BYTES, RoomScopedReactionState},
     room_scoped_support_fetch::{
         RoomScopedSupportFetchError, RoomScopedSupportFetchRequest, RoomScopedSupportFetchResponse,
     },
@@ -718,6 +719,32 @@ fn validate_account_list(
 /// Plan slice S47b: every member profile card must be well formed and belong
 /// to `topic`, its Space's governance topic, and the cards run strictly
 /// ascending by account, so a frame carries at most one card per member.
+/// #51: a `ReactionStates` frame's states: at least one, each well formed
+/// and of the frame's topic, strictly ascending by (target, reactor).
+fn validate_reaction_states(
+    topic: &RoomScopeId,
+    states: &[RoomScopedReactionState],
+) -> Result<(), RoomScopedSessionShapeError> {
+    if states.is_empty() {
+        return Err(RoomScopedSessionShapeError::EmptySelector);
+    }
+    for state in states {
+        if state.validate_shape().is_err() || state.unsigned.topic().ok().as_ref() != Some(topic) {
+            return Err(RoomScopedSessionShapeError::InvalidSelector);
+        }
+    }
+    let key = |state: &RoomScopedReactionState| {
+        (
+            state.unsigned.target_create_operation_id,
+            state.unsigned.reactor_account_id,
+        )
+    };
+    if states.windows(2).any(|pair| key(&pair[0]) >= key(&pair[1])) {
+        return Err(RoomScopedSessionShapeError::InvalidSelector);
+    }
+    Ok(())
+}
+
 fn validate_member_profile_cards(
     topic: &RoomScopeId,
     cards: &[RoomMemberProfileCard],
@@ -1159,6 +1186,22 @@ pub type RoomScopedPresenceStates =
 /// [`RoomScopedFrameKind::MemberProfiles`] carries.
 pub type RoomScopedMemberProfileCards =
     BoundedVec<RoomMemberProfileCard, ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS>;
+
+/// #51: the most reaction states one `ReactionStates` frame carries, and the
+/// most targets one `ReactionStatesWant` names.
+pub const ROOM_SCOPED_SESSION_REACTION_STATES: usize = 64;
+const _: () = assert!(
+    ROOM_SCOPED_SESSION_REACTION_STATES < 1 << 7
+        && 1 + 2 + 32 + 1 + ROOM_SCOPED_SESSION_REACTION_STATES * ROOM_SCOPED_REACTION_STATE_BYTES
+            <= ROOM_SCOPED_SESSION_FRAME_BYTES,
+    "a full reaction states frame must fit the scoped session frame budget"
+);
+/// #51: the reaction states one [`RoomScopedFrameKind::ReactionStates`] carries.
+pub type RoomScopedReactionStates =
+    BoundedVec<RoomScopedReactionState, ROOM_SCOPED_SESSION_REACTION_STATES>;
+/// #51: the targets one [`RoomScopedFrameKind::ReactionStatesWant`] names.
+pub type RoomScopedReactionTargets =
+    BoundedVec<RoomOperationId, ROOM_SCOPED_SESSION_REACTION_STATES>;
 
 /// P-PRESENCE-SCALE D1: one eagerly pushed presence state and the delivery
 /// round its sender pushes it at, one entry of a
@@ -1813,6 +1856,20 @@ pub enum RoomScopedFrameKind {
         epoch_id: ChannelKeyEpochId,
         device_id: DeviceId,
         device_generation: u32,
+    },
+    /// #51: reaction states of the channel `topic` names, each the latest
+    /// its sender holds of its (target, reactor), strictly ascending by
+    /// them: a live update, a push beside a history page, or the answer to a
+    /// `ReactionStatesWant`. Nothing here shows a state is signed or counts.
+    ReactionStates {
+        topic: RoomScopeId,
+        states: RoomScopedReactionStates,
+    },
+    /// #51: asks for the reaction states the peer holds of `targets`,
+    /// strictly ascending message creates of the channel `topic` names.
+    ReactionStatesWant {
+        topic: RoomScopeId,
+        targets: RoomScopedReactionTargets,
     },
     /// A tag this build does not know. Only decoding produces it, and the
     /// codec reports such a frame as `CanonicalWireError::Unknown` without
@@ -2518,6 +2575,23 @@ impl RoomScopedFrameKind {
                 }
                 Ok(())
             }
+            Self::ReactionStates { topic, states } => {
+                validate_gossip_topic(topic)?;
+                validate_reaction_states(topic, states.as_slice())
+            }
+            Self::ReactionStatesWant { topic, targets } => {
+                validate_gossip_topic(topic)?;
+                let targets = targets.as_slice();
+                if targets.is_empty() {
+                    return Err(RoomScopedSessionShapeError::EmptySelector);
+                }
+                if targets.iter().any(|target| target.as_bytes() == &[0; 32])
+                    || targets.windows(2).any(|pair| pair[0] >= pair[1])
+                {
+                    return Err(RoomScopedSessionShapeError::InvalidSelector);
+                }
+                Ok(())
+            }
             Self::Unknown { tag } => Err(RoomScopedSessionShapeError::UnknownFrameKind(*tag)),
         }
     }
@@ -2697,6 +2771,8 @@ frame_kinds! {
     57 => MemberInviteRequest { nonce },
     58 => MemberInviteResponse { nonce, invite },
     59 => KeyWanted { topic, epoch_id, device_id, device_generation },
+    60 => ReactionStates { topic, states },
+    61 => ReactionStatesWant { topic, targets },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
