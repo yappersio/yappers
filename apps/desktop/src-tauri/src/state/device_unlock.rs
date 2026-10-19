@@ -23,7 +23,44 @@ pub(super) struct DeviceUnlockBinding {
     device_generation: u32,
 }
 
+/// The local device a synchronous device-authorized write signs with (code review C23): unlocked
+/// with no lock held, then held under `operations` with its binding rechecked. It derefs to the
+/// device; dropping it locks the device, then releases `operations`, in that order (fields drop
+/// in declaration order), so the write commits under the lock that checked the binding.
+pub(super) struct BoundDevice<'a> {
+    device: UnlockedLocalDevice,
+    _operation: tokio::sync::MutexGuard<'a, ()>,
+}
+
+impl std::ops::Deref for BoundDevice<'_> {
+    type Target = UnlockedLocalDevice;
+
+    fn deref(&self) -> &UnlockedLocalDevice {
+        &self.device
+    }
+}
+
 impl DesktopState {
+    /// The guarded write's start (C23): unlocks the device outside every lock
+    /// (`unlock_device_outside_operations`, `not_ready` as there), takes `operations` again and
+    /// answers `stale()` when the binding moved meanwhile. For synchronous mutations only: a
+    /// caller that awaits network or content work under the device keeps its own sequence.
+    pub(super) async fn bind_device_for_write(
+        &self,
+        not_ready: DesktopStateError,
+        stale: impl FnOnce() -> DesktopStateError,
+    ) -> Result<BoundDevice<'_>, DesktopStateError> {
+        let (device, binding) = self.unlock_device_outside_operations(not_ready).await?;
+        let operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            return Err(stale());
+        }
+        Ok(BoundDevice {
+            device,
+            _operation: operation,
+        })
+    }
+
     /// Captures the session/account/device binding under a short
     /// `self.operations` acquisition. Shared by `unlock_device_outside_operations`
     /// and by callers (such as `enable_device_admin`) that unlock a different

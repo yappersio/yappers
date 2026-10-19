@@ -176,14 +176,11 @@ impl DesktopState {
         before_seq: Option<String>,
     ) -> Result<ConversationPageResponse, DesktopStateError> {
         let peer_account_id = parse_account_id(&peer_account_id)?;
-        let (device, binding) = self
-            .unlock_device_outside_operations(DesktopStateError::FriendNetworkUnavailable)
+        let device = self
+            .bind_device_for_write(DesktopStateError::FriendNetworkUnavailable, || {
+                DesktopStateError::MessageHistory
+            })
             .await?;
-        let _operation = self.operations.lock().await;
-        if !self.device_binding_is_current(&binding, &device) {
-            device.lock();
-            return Err(DesktopStateError::MessageHistory);
-        }
         let local_account = device.identity().account_id();
         // R-DESK-1: a page opens and decrypts archived DMs on the store.
         let page = hub_app::run_store_work(|| {
@@ -195,7 +192,6 @@ impl DesktopState {
                 CONVERSATION_PAGE_MESSAGES,
             )
         });
-        device.lock();
         let page = page.map_err(|error| match error {
             MessageHistoryError::InvalidCursor => DesktopStateError::InvalidArchiveSequence,
             _ => DesktopStateError::MessageHistory,
@@ -222,14 +218,11 @@ impl DesktopState {
     ) -> Result<ConversationAroundResponse, DesktopStateError> {
         let peer_account_id = parse_account_id(&peer_account_id)?;
         let delivery_id = parse_delivery_id(&delivery_id)?;
-        let (device, binding) = self
-            .unlock_device_outside_operations(DesktopStateError::FriendNetworkUnavailable)
+        let device = self
+            .bind_device_for_write(DesktopStateError::FriendNetworkUnavailable, || {
+                DesktopStateError::MessageHistory
+            })
             .await?;
-        let _operation = self.operations.lock().await;
-        if !self.device_binding_is_current(&binding, &device) {
-            device.lock();
-            return Err(DesktopStateError::MessageHistory);
-        }
         let local_account = device.identity().account_id();
         let around = hub_app::run_store_work(|| {
             self.app.message_history().page_around(
@@ -240,7 +233,6 @@ impl DesktopState {
                 CONVERSATION_PAGE_MESSAGES,
             )
         });
-        device.lock();
         let around = around
             .map_err(|_| DesktopStateError::MessageHistory)?
             .ok_or(DesktopStateError::MessageHistory)?;

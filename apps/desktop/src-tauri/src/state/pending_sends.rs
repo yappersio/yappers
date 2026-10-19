@@ -92,14 +92,11 @@ impl DesktopState {
             return Err(DesktopStateError::InvalidSendRequest);
         }
         let created_at_ms = now_ms()?;
-        let (device, binding) = self
-            .unlock_device_outside_operations(DesktopStateError::PendingSendStorage)
+        let device = self
+            .bind_device_for_write(DesktopStateError::PendingSendStorage, || {
+                DesktopStateError::PendingSendStorage
+            })
             .await?;
-        let _operation = self.operations.lock().await;
-        if !self.device_binding_is_current(&binding, &device) {
-            device.lock();
-            return Err(DesktopStateError::PendingSendStorage);
-        }
         let owner = self.pending_send_owner();
         let sealed = owner.and_then(|owner| {
             seal_outbox_payload(
@@ -113,7 +110,6 @@ impl DesktopState {
             .map(|sealed| (owner, sealed))
             .map_err(|_| DesktopStateError::PendingSendStorage)
         });
-        device.lock();
         let (owner, sealed) = sealed?;
         hub_app::run_store_work(|| {
             self.app
