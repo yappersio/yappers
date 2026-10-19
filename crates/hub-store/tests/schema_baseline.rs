@@ -63,7 +63,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 214] = [
+const EXPECTED_TABLES: [&str; 213] = [
     "message_archive_pending_cleanup",
     "physical_blob_owner_locators",
     "mirror_room_progress",
@@ -104,7 +104,6 @@ const EXPECTED_TABLES: [&str; 214] = [
     "manifest_candidates",
     "manifest_candidate_state",
     "pairing_bootstraps",
-    "pairing_bootstrap_state",
     "pairing_catch_up",
     "outbox",
     "outbox_revisions",
@@ -282,7 +281,7 @@ const EXPECTED_TABLES: [&str; 214] = [
 
 #[test]
 fn fresh_store_has_exactly_the_expected_tables_and_reopens() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 127);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 128);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -356,7 +355,7 @@ fn store_at_version(data_dir: &std::path::Path, version: u64) -> redb::Database 
 /// repeatedly, and neither the database nor the identity and vault files beside it change.
 #[test]
 fn other_schema_version_is_refused_without_touching_the_store() {
-    for version in [1, 125, 126, CURRENT_SCHEMA_VERSION + 1, u64::MAX] {
+    for version in [1, 125, 126, 127, CURRENT_SCHEMA_VERSION + 1, u64::MAX] {
         let temp = tempfile::tempdir().unwrap();
         drop(store_at_version(temp.path(), version));
         write_markers(temp.path());

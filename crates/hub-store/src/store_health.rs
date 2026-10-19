@@ -122,21 +122,8 @@ const fn degraded(table: &'static str, check: fn(&Store) -> Result<(), String>) 
 
 /// Run during the open, after the identity checks. None decodes history.
 const OPEN_CHECKS: &[StoreCheck] = &[
-    // A route row that does not decode is dropped and fetched again from its peer.
-    StoreCheck {
-        table: "device_route_state",
-        check: |store| {
-            crate::device_route::bootstrap_device_route_state(&store.database()).map_err(reason)
-        },
-        repair: Some(crate::device_route::repair_device_routes),
-    },
     // Reported, never fatal: the rows are signed install evidence and are kept; every reader
     // checks the row it uses.
-    StoreCheck {
-        table: "pairing_bootstrap_state",
-        check: |store| crate::pairing_bootstrap::state::audit(&store.database()).map_err(reason),
-        repair: Some(crate::pairing_bootstrap::state::rebuild),
-    },
     degraded("pairing_bootstraps", |store| {
         crate::pairing_bootstrap::audit_pairing_bootstraps(&store.database()).map_err(reason)
     }),

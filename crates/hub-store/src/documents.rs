@@ -2655,13 +2655,11 @@ mod tests {
         write.commit().unwrap();
 
         let read = store.database().begin_read().unwrap();
-        let (revision, records, stored_bytes, commitment) =
-            account_state::decoded_in_read(&read, account)
-                .unwrap()
-                .unwrap();
+        let (revision, records, stored_bytes) = account_state::decoded_in_read(&read, account)
+            .unwrap()
+            .unwrap();
         assert_eq!((revision, records), (1, 1));
         assert!(stored_bytes > b"transactional".len() as u64);
-        assert_ne!(commitment, [0; 32]);
         drop(read);
         drop(store);
         Store::open(Some(temp.path())).unwrap();
@@ -2700,7 +2698,7 @@ mod tests {
             .unwrap();
         assert_eq!((first.0, first.1), (1, 1));
         assert_eq!((second.0, second.1), (2, 1));
-        assert_ne!((first.2, first.3), (second.2, second.3));
+        assert_ne!(first.2, second.2);
     }
 
     #[test]
@@ -2739,7 +2737,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!((before.0, before.1), (1, 1));
-        assert_eq!((after.0, after.1, after.2, after.3), (2, 0, 0, [0; 32]));
+        assert_eq!(after, (2, 0, 0));
         drop(read);
         drop(store);
         Store::open(Some(temp.path())).unwrap();

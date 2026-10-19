@@ -11,7 +11,7 @@ use super::{
 };
 
 const STATE_VERSION: u16 = 1;
-const STATE_BYTES: usize = 2 + AccountId::BYTE_LEN + 8 + 8 + 8 + 32;
+const STATE_BYTES: usize = 2 + AccountId::BYTE_LEN + 8 + 8 + 8;
 const MAX_STATE_ROWS: usize = MAX_DOCUMENTS_TOTAL;
 pub(super) const MAX_DOCUMENT_VALUE_BYTES: usize =
     super::MAX_DOCUMENT_BYTES + (super::MAX_DOCUMENT_HEADS * 32) + 64 * 1024;
@@ -22,7 +22,6 @@ struct DocumentAccountState {
     revision: u64,
     record_count: u64,
     stored_bytes: u64,
-    commitment: [u8; 32],
 }
 
 impl DocumentAccountState {
@@ -32,7 +31,6 @@ impl DocumentAccountState {
             revision: 0,
             record_count: 0,
             stored_bytes: 0,
-            commitment: [0; 32],
         }
     }
 }
@@ -50,7 +48,7 @@ pub(super) fn upsert_in_write(
         documents.insert(key, next)?;
         previous
     };
-    apply_change(write, account_id, key, previous.as_deref(), Some(next))?;
+    apply_change(write, account_id, previous.as_deref(), Some(next))?;
     // Every document of the account is account-view evidence.
     crate::account_evidence::touch_in_write(write, account_id)?;
     Ok(())
@@ -73,7 +71,7 @@ pub(super) fn remove_in_write(
         return Ok(false);
     };
     validate_record_shape(account_id, key, &previous)?;
-    apply_change(write, account_id, key, Some(&previous), None)?;
+    apply_change(write, account_id, Some(&previous), None)?;
     crate::account_evidence::touch_in_write(write, account_id)?;
     Ok(true)
 }
@@ -98,7 +96,7 @@ pub(crate) fn raw_in_read(
 }
 
 #[cfg(test)]
-type DecodedAccountState = (u64, u64, u64, [u8; 32]);
+type DecodedAccountState = (u64, u64, u64);
 
 #[cfg(test)]
 pub(super) fn decoded_in_read(
@@ -109,12 +107,7 @@ pub(super) fn decoded_in_read(
         .as_deref()
         .map(|encoded| {
             let state = decode_state(account_id, encoded)?;
-            Ok((
-                state.revision,
-                state.record_count,
-                state.stored_bytes,
-                state.commitment,
-            ))
+            Ok((state.revision, state.record_count, state.stored_bytes))
         })
         .transpose()
 }
@@ -157,10 +150,6 @@ pub(super) fn audit(
             .ok_or(StoreError::Corrupt(
                 "document account state byte count overflow",
             ))?;
-        xor_commitment(
-            &mut state.commitment,
-            record_commitment(key.value(), value.value()),
-        );
     }
 
     let mut seen = BTreeMap::<AccountId, ()>::new();
@@ -191,7 +180,6 @@ pub(super) fn audit(
             .unwrap_or_else(|| DocumentAccountState::empty(account_id));
         if persisted.record_count != computed.record_count
             || persisted.stored_bytes != computed.stored_bytes
-            || persisted.commitment != computed.commitment
         {
             return Err(StoreError::Corrupt(
                 "document account state mismatches document rows",
@@ -209,7 +197,6 @@ pub(super) fn audit(
 fn apply_change(
     write: &redb::WriteTransaction,
     account_id: AccountId,
-    key: &[u8],
     previous: Option<&[u8]>,
     next: Option<&[u8]>,
 ) -> Result<(), DocumentStoreError> {
@@ -247,7 +234,6 @@ fn apply_change(
             .ok_or(DocumentStoreError::Corrupt(
                 "document account state byte count underflow",
             ))?;
-        xor_commitment(&mut proposed.commitment, record_commitment(key, previous));
     }
     if let Some(next) = next {
         proposed.record_count = proposed
@@ -258,7 +244,6 @@ fn apply_change(
         proposed.stored_bytes = proposed.stored_bytes.checked_add(next.len() as u64).ok_or(
             DocumentStoreError::Corrupt("document account state byte count overflow"),
         )?;
-        xor_commitment(&mut proposed.commitment, record_commitment(key, next));
     }
     states.insert(
         account_id.as_bytes().as_slice(),
@@ -284,29 +269,13 @@ fn validate_record_shape(
     Ok(())
 }
 
-fn record_commitment(key: &[u8], value: &[u8]) -> [u8; 32] {
-    let mut hasher = blake3::Hasher::new_derive_key("hub.document-account-record.v1");
-    hasher.update(&(key.len() as u64).to_be_bytes());
-    hasher.update(key);
-    hasher.update(&(value.len() as u64).to_be_bytes());
-    hasher.update(value);
-    *hasher.finalize().as_bytes()
-}
-
-fn xor_commitment(target: &mut [u8; 32], value: [u8; 32]) {
-    for (target, value) in target.iter_mut().zip(value) {
-        *target ^= value;
-    }
-}
-
 fn encode_state(state: DocumentAccountState) -> [u8; STATE_BYTES] {
     let mut encoded = [0_u8; STATE_BYTES];
     encoded[..2].copy_from_slice(&STATE_VERSION.to_be_bytes());
     encoded[2..34].copy_from_slice(state.account_id.as_bytes());
     encoded[34..42].copy_from_slice(&state.revision.to_be_bytes());
     encoded[42..50].copy_from_slice(&state.record_count.to_be_bytes());
-    encoded[50..58].copy_from_slice(&state.stored_bytes.to_be_bytes());
-    encoded[58..].copy_from_slice(&state.commitment);
+    encoded[50..].copy_from_slice(&state.stored_bytes.to_be_bytes());
     encoded
 }
 
@@ -331,8 +300,7 @@ fn decode_state(
         account_id,
         revision: u64::from_be_bytes(encoded[34..42].try_into().expect("revision")),
         record_count: u64::from_be_bytes(encoded[42..50].try_into().expect("record count")),
-        stored_bytes: u64::from_be_bytes(encoded[50..58].try_into().expect("stored bytes")),
-        commitment: encoded[58..].try_into().expect("commitment"),
+        stored_bytes: u64::from_be_bytes(encoded[50..].try_into().expect("stored bytes")),
     })
 }
 
@@ -446,15 +414,11 @@ mod tests {
             let bytes = u64::from_be_bytes(encoded[50..58].try_into().unwrap());
             encoded[50..58].copy_from_slice(&bytes.checked_add(1).unwrap().to_be_bytes());
         }
-        fn flip_commitment(encoded: &mut [u8]) {
-            encoded[58] ^= 1;
-        }
 
         for (marker, mutate) in [
             (33, zero_revision as fn(&mut [u8])),
             (34, increment_count),
             (35, increment_bytes),
-            (36, flip_commitment),
         ] {
             assert_state_mutation_rejected(marker, mutate);
         }

@@ -4107,7 +4107,7 @@ mod tests {
     /// install prepare again from the current rows instead of failing with
     /// `RouteChanged`; a change on every attempt still fails after the bound.
     #[test]
-    fn local_transport_route_install_prepares_again_after_a_concurrent_route_commit() {
+    fn local_transport_route_install_ignores_concurrent_sibling_route_commits() {
         let temp = tempfile::tempdir().expect("tempdir");
         let fixture = LocalInstallFixture::with_root(140);
         let store = Store::open(Some(temp.path())).expect("store");
@@ -4145,7 +4145,7 @@ mod tests {
         let report = store
             .hub_cards()
             .put_current_local_route_with_route(&fixture.manifest, &rotated, 2)
-            .expect("the install prepares again after the concurrent commit");
+            .expect("a sibling's route commit leaves the install's own row alone");
         assert_eq!(local_route_install_hooks::remaining(fixture.account_id), 0);
         assert_eq!(
             report.route,
@@ -4162,7 +4162,8 @@ mod tests {
             Some(&sibling_routes[0])
         );
 
-        // A writer that commits before every apply is not waited out forever.
+        // Nor does a sibling route committed before every apply: the install's own row
+        // never changed, so its first apply goes through.
         let mut later = sibling_routes.into_iter().skip(1);
         local_route_install_hooks::set_before_apply(
             fixture.account_id,
@@ -4174,12 +4175,14 @@ mod tests {
                     .expect("concurrent sibling route");
             }),
         );
-        let error = store
+        store
             .hub_cards()
             .put_current_local_route_with_route(&fixture.manifest, &rotated, 3)
-            .expect_err("a change before every apply exhausts the attempts");
-        assert!(error.is_concurrent_change(), "{error:?}");
-        assert_eq!(local_route_install_hooks::remaining(fixture.account_id), 0);
+            .expect("sibling commits never exhaust the attempts");
+        assert_eq!(
+            local_route_install_hooks::remaining(fixture.account_id),
+            LOCAL_ROUTE_INSTALL_ATTEMPTS - 1
+        );
         assert_eq!(fixture.selected(&store), rotated_binding);
     }
 

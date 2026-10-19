@@ -106,17 +106,23 @@ impl<'store> DeviceRouteRepository<'store> {
         Ok(outcome)
     }
 
-    /// Test seam: commits a new table state over the same rows, as another
-    /// writer's route commit (a peer's route taken in, a dial's expiry
-    /// tombstone) leaves it for any prepared or token-checked decision.
+    /// Test seam: another writer's commit to the route table that changes no row (a peer's
+    /// route taken in again): it never invalidates a prepared or token-checked decision on
+    /// another row.
     #[cfg(any(test, feature = "test-support"))]
     pub fn commit_foreign_change_for_test(&self) -> Result<(), DeviceRouteStoreError> {
         let write = crate::durable_write(&self.store.database())?;
         {
             let mut table = write.open_table(schema::DEVICE_ROUTES)?;
-            let (current, _) = state::audit_table(&table)?;
-            let next = state::state_after_foreign_commit(&current)?;
-            state::write_state(&mut table, &current, &next)?;
+            let rows = table
+                .iter()?
+                .map(|entry| {
+                    entry.map(|(key, value)| (key.value().to_vec(), value.value().to_vec()))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            for (key, value) in rows {
+                table.insert(key.as_slice(), value.as_slice())?;
+            }
         }
         write.commit()?;
         Ok(())
@@ -336,7 +342,7 @@ pub(crate) fn admit_in_write(
     let selector = validate_route_candidate(authority, route, observed_now_ms)?;
     let digest = derive_device_route_envelope_digest(route)?;
     let mut table = write.open_table(schema::DEVICE_ROUTES)?;
-    let (expected_table_state, usage) = state::state_and_usage(&table)?;
+    let usage = state::usage(&table)?;
     let key = selector_key(selector);
     let expected = table
         .get(key.as_slice())?
@@ -348,7 +354,6 @@ pub(crate) fn admit_in_write(
     let (proposed, classified) = transition(current.as_ref(), route, digest, observed_now_ms)?;
     let proposed = encode_record(&proposed, selector)?;
     if expected.as_deref() == Some(proposed.as_slice()) {
-        state::enforce_state(&table, &expected_table_state)?;
         return Ok(DeviceRouteInstallOutcome::AlreadyCurrent);
     }
     match expected.as_ref() {
@@ -357,13 +362,7 @@ pub(crate) fn admit_in_write(
             validate_replace_usage(&usage, selector.account_id, previous.len(), proposed.len())?
         }
     }
-    let proposed_table_state = state::state_after_row_change(
-        &expected_table_state,
-        key.as_slice(),
-        Some(proposed.as_slice()),
-    )?;
     table.insert(key.as_slice(), proposed.as_slice())?;
-    state::write_state(&mut table, &expected_table_state, &proposed_table_state)?;
     Ok(classified)
 }
 
@@ -380,14 +379,7 @@ fn recheck_token_in_write(
     match checked_token_route(authority, token, observed_now_ms)? {
         TokenRoute::Fresh(route) => Ok(route),
         TokenRoute::Expired(route_state) => {
-            let (expected_table_state, _) = state::state_and_usage(&table)?;
-            persist_expired_route(
-                &mut table,
-                &expected_table_state,
-                token.selector,
-                &route_state,
-                observed_now_ms,
-            )?;
+            persist_expired_route(&mut table, token.selector, &route_state, observed_now_ms)?;
             Err(DeviceRouteStoreError::RouteExpired {
                 generation: route_state.maximum_generation(),
             })
@@ -470,7 +462,7 @@ fn resolve_peer_route_in_write(
         .transpose()?;
 
     let mut table = write.open_table(schema::DEVICE_ROUTES)?;
-    let (expected_table_state, usage) = state::state_and_usage(&table)?;
+    let usage = state::usage(&table)?;
     let key = selector_key(selector);
     let expected = table
         .get(key.as_slice())?
@@ -491,7 +483,6 @@ fn resolve_peer_route_in_write(
             }
         }
         None if current.is_none() => {
-            state::enforce_state(&table, &expected_table_state)?;
             return Ok((
                 PeerDialSelection::EndpointOnly {
                     endpoint: stable_endpoint,
@@ -531,7 +522,6 @@ fn resolve_peer_route_in_write(
     };
 
     if expected.as_deref() == Some(proposed_record.as_slice()) {
-        state::enforce_state(&table, &expected_table_state)?;
         return Ok((selection, false));
     }
     match expected.as_ref() {
@@ -543,13 +533,7 @@ fn resolve_peer_route_in_write(
             proposed_record.len(),
         )?,
     }
-    let proposed_table_state = state::state_after_row_change(
-        &expected_table_state,
-        key.as_slice(),
-        Some(proposed_record.as_slice()),
-    )?;
     table.insert(key.as_slice(), proposed_record.as_slice())?;
-    state::write_state(&mut table, &expected_table_state, &proposed_table_state)?;
     Ok((selection, true))
 }
 
@@ -580,7 +564,6 @@ fn failover_route_rejection_in_write(
 
 fn persist_expired_route(
     table: &mut redb::Table<&[u8], &[u8]>,
-    expected_table_state: &state::DeviceRouteTableState,
     selector: DeviceRouteSelector,
     current: &DeviceRouteState,
     observed_now_ms: u64,
@@ -589,14 +572,8 @@ fn persist_expired_route(
         .map_err(map_route_state_error)?
         .into_state();
     let proposed = encode_record(&expired, selector)?;
-    let key = selector_key(selector);
-    let proposed_table_state = state::state_after_row_change(
-        expected_table_state,
-        key.as_slice(),
-        Some(proposed.as_slice()),
-    )?;
-    table.insert(key.as_slice(), proposed.as_slice())?;
-    state::write_state(table, expected_table_state, &proposed_table_state)
+    table.insert(selector_key(selector).as_slice(), proposed.as_slice())?;
+    Ok(())
 }
 
 fn enforce_token_in_table<T>(
@@ -1121,13 +1098,6 @@ pub(crate) fn repair_device_routes(store: &crate::Store) -> Result<(), StoreErro
     state::repair_in_database(&store.database()).map_err(|error| match error {
         DeviceRouteStoreError::Store(error) => error,
         _ => StoreError::Corrupt("device route repair failed"),
-    })
-}
-
-pub(crate) fn bootstrap_device_route_state(database: &redb::Database) -> Result<(), StoreError> {
-    state::initialize_in_database(database).map_err(|error| match error {
-        DeviceRouteStoreError::Store(error) => error,
-        _ => StoreError::Corrupt("device route startup audit failed"),
     })
 }
 

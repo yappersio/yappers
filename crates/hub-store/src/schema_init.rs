@@ -8,7 +8,7 @@ use crate::{StoreError, StoreResult, repository_usage, schema};
 /// only when a row format breaks. A table missing from an existing store is created empty, and a
 /// table this build does not know is left alone: a dropped table never refuses a store, and an
 /// older build never wipes a newer build's table.
-pub const CURRENT_SCHEMA_VERSION: u64 = 127;
+pub const CURRENT_SCHEMA_VERSION: u64 = 128;
 
 pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
     let fresh = is_empty(database)?;
@@ -34,7 +34,6 @@ pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
     crate::inbox::retention::initialize_in_write(&write, fresh)?;
     crate::mailbox_receipt_obligation::initialize_in_write(&write, fresh)?;
     initialize_repository_usage(&write, fresh)?;
-    crate::pairing_bootstrap::state::initialize_in_write(&write, fresh)?;
     if fresh {
         crate::message_archive::initialize_in_write(&write)?;
         crate::mirror_bookkeeping::initialize_in_write(&write)?;
@@ -91,7 +90,6 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::MANIFESTS)?;
     write.open_table(schema::MANIFEST_CANDIDATES)?;
     write.open_table(schema::PAIRING_BOOTSTRAPS)?;
-    write.open_table(schema::PAIRING_BOOTSTRAP_STATE)?;
     write.open_table(schema::PAIRING_CATCH_UP)?;
     write.open_table(schema::OUTBOX)?;
     write.open_table(schema::OUTBOX_REVISIONS)?;

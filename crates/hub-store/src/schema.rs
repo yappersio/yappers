@@ -216,8 +216,6 @@ pub(crate) const MANIFEST_CANDIDATE_STATE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("manifest_candidate_state");
 pub(crate) const PAIRING_BOOTSTRAPS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("pairing_bootstraps");
-pub(crate) const PAIRING_BOOTSTRAP_STATE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("pairing_bootstrap_state");
 pub(crate) const PAIRING_CATCH_UP: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("pairing_catch_up");
 pub(crate) const OUTBOX: TableDefinition<&[u8], &[u8]> = TableDefinition::new("outbox");
