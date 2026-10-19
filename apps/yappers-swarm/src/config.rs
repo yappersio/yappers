@@ -20,6 +20,8 @@ pub use spam::SpamConfig;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    /// One same-code approval retry; disable when proving product recovery.
+    pub pairing_approval_retry: bool,
     /// The seed of the action plan: the same seed and configuration give the
     /// same plan (`plan.json`).
     pub seed: u64,
@@ -335,6 +337,7 @@ pub struct ResourceConfig {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            pairing_approval_retry: true,
             seed: 1,
             people: PeopleConfig::default(),
             friends: FriendsConfig::default(),

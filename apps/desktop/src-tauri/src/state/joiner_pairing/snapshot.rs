@@ -60,6 +60,7 @@ impl JoinerPairingState {
                         .expect("waiting pairing retains its code")
                         .clone(),
                     expires_at_ms: active.expires_at_ms,
+                    replaced_previous_session: active.replaced_previous_session,
                 },
                 ActivePairingStage::CatchingUp => JoinerPairingSnapshot::CatchingUp { session_id },
                 ActivePairingStage::Installing => JoinerPairingSnapshot::Installing { session_id },
@@ -110,6 +111,8 @@ pub(crate) enum JoinerPairingSnapshot {
         #[serde(serialize_with = "serialize_pairing_code")]
         pairing_code: Zeroizing<String>,
         expires_at_ms: u64,
+        /// UI notice only; this is never part of signed pairing authority.
+        replaced_previous_session: bool,
     },
     CatchingUp {
         session_id: String,

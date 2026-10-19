@@ -33,6 +33,14 @@ impl AccountNetworkSupervisor {
         &mut self,
         qr: &PairingQrPayload,
     ) -> Result<AccountPairingApprovalReport, AccountPairingApprovalError> {
+        qr.validate_shape().map_err(PairingRuntimeError::from)?;
+        // The account runtime already owns relay fallback. Await its readiness
+        // events before freezing the route in a transcript, within the QR's life.
+        let remaining = qr.offer.expires_at_ms.saturating_sub(wall_time_ms()?);
+        if remaining > 0 {
+            self.wait_transport_ready(std::time::Duration::from_millis(remaining.min(40_000)))
+                .await?;
+        }
         let app = self.shared_app();
         let mailbox = self.mailbox_route()?;
         let (identity, endpoint, device) = {
@@ -377,6 +385,8 @@ fn wall_time_ms() -> Result<u64, AccountPairingApprovalError> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum AccountPairingApprovalError {
+    #[error("pairing transport is not ready: {0}")]
+    NetworkNotReady(#[from] crate::AccountNetworkTransportReadinessError),
     #[error("local account is not initialized")]
     AccountNotInitialized,
     #[error("system clock is unavailable")]
@@ -444,6 +454,75 @@ mod approver_crash_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn pairing_approval_waits_for_a_late_joiner_without_harness_retry() {
+        use crate::{
+            DefaultMailboxRoute, HubApp, InitialVaultProtector, PairingConfirmationService,
+            SystemPairingClock,
+        };
+        use hub_core::{bounded::BoundedString, ids::PairingSessionId, pairing::*, wire::*};
+        use hub_crypto::{DeviceKeyBundle, IrohEndpointSecret};
+        use hub_net::{
+            EndpointConfig, EndpointMode, HubProtocol, HubRouterBuilder, PairingHandler,
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            let owner_dir = tempfile::tempdir().unwrap();
+            let joiner_dir = tempfile::tempdir().unwrap();
+            let owner = Arc::new(HubApp::open(Some(owner_dir.path())).unwrap());
+            owner.create_seeded_account_fixture(
+                "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+                InitialVaultProtector::WindowsUser,
+            ).unwrap();
+            let mailbox = EndpointConfig::new(iroh::SecretKey::from_bytes(&[91; 32]), EndpointMode::LocalOnly).bind().await.unwrap();
+            let mut supervisor = AccountNetworkSupervisor::start(Arc::clone(&owner), EndpointMode::LocalOnly,
+                DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap()).await.unwrap();
+            let joiner = Arc::new(HubApp::open(Some(joiner_dir.path())).unwrap());
+            let device = Arc::new(DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap());
+            let secret = IrohEndpointSecret::from_bytes([92; 32]);
+            // Reserve the advertised UDP address but do not serve QUIC yet.
+            let reservation = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            let address = reservation.local_addr().unwrap();
+            let payload = PairingQrPayload {
+                version: WireVersion::new(),
+                offer: PairingSessionOffer {
+                    version: WireVersion::new(), mode: PairingMode::QR,
+                    session_id: PairingSessionId::from_bytes([93; 16]),
+                    expires_at_ms: wall_time_ms().unwrap() + 300_000,
+                    initiator_endpoint_id: secret.endpoint_id(), initiator_device_id: device.device_id(),
+                    proposed_device_generation: 1, signing_public_key: device.signing_key().public_key(),
+                    encryption_public_key: device.encryption_key().public_key(),
+                    direct_addresses: PairingDirectAddresses::new(vec![BoundedString::new(address.to_string()).unwrap()]).unwrap(),
+                    relay_urls: PairingRelayUrls::new(vec![]).unwrap(), initiator_nonce: PairingNonce::from_bytes([94; 32]),
+                },
+                session_secret: PairingSessionSecret::from_bytes([95; 32]),
+            };
+            let qr = clone_pairing_qr(&payload);
+            let service = PairingConfirmationService::with_bootstrap_store(Arc::clone(&device), secret,
+                OsEntropy, SystemPairingClock::new(), joiner.shared_store());
+            service.create_local(payload).unwrap();
+            let mut approval = Box::pin(supervisor.approve_pairing(&qr));
+            tokio::select! {
+                result = &mut approval => panic!("approval ended before the joiner was reachable: {result:?}"),
+                () = tokio::time::sleep(std::time::Duration::from_millis(200)) => {}
+            }
+            drop(reservation);
+            let endpoint = EndpointConfig::new(iroh::SecretKey::from_bytes(&[92; 32]), EndpointMode::LocalOnly)
+                .local_port(std::num::NonZeroU16::new(address.port()).unwrap()).bind().await.unwrap();
+            let router = HubRouterBuilder::new(endpoint).accept_handler(HubProtocol::Pairing, PairingHandler::new(service)).unwrap().spawn().unwrap();
+            let approved = approval.await.unwrap();
+            assert_eq!(approved.bootstrap.device_id, device.device_id());
+            assert!(joiner.store().pending_paired_identity().unwrap().is_some());
+            // A closed local transport has a distinct end state, not a generic approval error.
+            supervisor.active_runtime().unwrap().endpoint().close().await;
+            assert!(matches!(supervisor.approve_pairing(&qr).await, Err(AccountPairingApprovalError::NetworkNotReady(_))));
+            // Closing the live endpoint deliberately faults its mailbox child.
+            assert_eq!(supervisor.shutdown().await.unwrap_err().failure_class(), crate::AccountNetworkFailureClass::ChildShutdown);
+            router.shutdown().await.unwrap();
+            mailbox.close().await;
+        }).await.unwrap();
+    }
 
     #[cfg(windows)]
     #[tokio::test]

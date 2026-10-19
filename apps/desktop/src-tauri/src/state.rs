@@ -2859,6 +2859,11 @@ impl DesktopState {
             .await
     }
 
+    fn pairing_context_unavailable(&self, phase: &'static str) -> DesktopStateError {
+        tracing::warn!(phase, "pairing approval context unavailable");
+        DesktopStateError::PairingUnavailable
+    }
+
     pub async fn approve_pairing(
         &self,
         pairing_code: String,
@@ -2870,14 +2875,14 @@ impl DesktopState {
         let qr = decode_pairing_qr(pairing_code.trim())
             .map_err(|_| DesktopStateError::InvalidPairingCode)?;
         if self.shutting_down.load(Ordering::Acquire) {
-            return Err(DesktopStateError::PairingUnavailable);
+            return Err(self.pairing_context_unavailable("shutdown"));
         }
-        let context = self
+        let mut context = self
             .capture_network_operation_context(DesktopStateError::PairingUnavailable)
             .await
             .map_err(|error| match error {
                 DesktopStateError::StateUnavailable => error,
-                _ => DesktopStateError::PairingUnavailable,
+                _ => self.pairing_context_unavailable("capture"),
             })?;
         // SW-17: before any lock (see `open_network_content`).
         self.open_network_content().await;
@@ -2892,26 +2897,43 @@ impl DesktopState {
         }
         let (result, configured, running, failure) = {
             let _network_owner = self.network_owner_transition.lock().await;
-            if !self.network_operation_is_current(context) {
-                return Err(DesktopStateError::PairingUnavailable);
-            }
             #[cfg(test)]
             enter_network_operation_gate(&self.pairing_approval_gates, |gates| {
                 gates.before_network.clone()
             })
             .await;
             let mut network = self.network.lock().await;
+            // No approval effect yet: a queued same-device startup may have advanced
+            // transport generation. Never rebind another account, a lock or shutdown.
+            let current = NetworkOperationContext {
+                network_generation: self.network_generation_value.load(Ordering::Acquire),
+                ..context
+            };
+            if self.network_operation_is_current(current) && self.require_app_unlocked().is_ok() {
+                context = current;
+            }
             if !self.network_operation_is_current(context)
+                || self.require_app_unlocked().is_err()
                 || network
                     .running_identity()
                     .is_some_and(|identity| identity != context.identity)
             {
-                return Err(DesktopStateError::PairingUnavailable);
+                tracing::warn!(
+                    context_current = self.network_operation_is_current(context),
+                    generation_current =
+                        self.network_generation_is_current(context.network_generation),
+                    app_unlocked = self.require_app_unlocked().is_ok(),
+                    runtime_identity_matches = network
+                        .running_identity()
+                        .is_none_or(|id| id == context.identity),
+                    "pairing approval binding rejected"
+                );
+                return Err(self.pairing_context_unavailable("before_transport"));
             }
             let result = network.approve_pairing(Arc::clone(&self.app), &qr).await;
             let failure = pairing_network_failure(result.as_ref().err());
             if result.is_ok() && network.running_identity() != Some(context.identity) {
-                return Err(DesktopStateError::PairingUnavailable);
+                return Err(self.pairing_context_unavailable("after_transport_identity"));
             }
             (
                 result,
@@ -2927,7 +2949,7 @@ impl DesktopState {
         .await;
         let _operation = self.operations.lock().await;
         if !self.network_operation_is_current(context) {
-            return Err(DesktopStateError::PairingUnavailable);
+            return Err(self.pairing_context_unavailable("commit"));
         }
         self.set_runtime_network_status_for_generation(
             context.network_generation,
@@ -2940,7 +2962,12 @@ impl DesktopState {
             // The code the UI gets is coarse; "Save logs" carries the cause.
             tracing::warn!(error = ?error, "pairing approval failed");
             match error {
-                DesktopPairingNetworkError::Unconfigured => DesktopStateError::PairingUnavailable,
+                DesktopPairingNetworkError::Unconfigured => {
+                    self.pairing_context_unavailable("unconfigured")
+                }
+                DesktopPairingNetworkError::Approval(
+                    AccountPairingApprovalError::NetworkNotReady(_),
+                ) => DesktopStateError::PairingNetworkNotReady,
                 DesktopPairingNetworkError::Approval(AccountPairingApprovalError::RootUnlock(
                     error,
                 )) => device::map_root_unlock_error(error),

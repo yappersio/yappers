@@ -300,6 +300,36 @@ impl PairingFixture {
     }
 }
 
+#[tokio::test]
+async fn pairing_approval_waits_through_same_device_network_start() {
+    timeout(Duration::from_secs(60), async {
+        let fixture = PairingFixture::open().await;
+        let gate = NetworkOperationTestGate::default();
+        *fixture.owner.pairing_approval_gates.lock().await = NetworkOperationTestGates {
+            before_network: Some(gate.clone()),
+            before_commit: None,
+        };
+        let owner = Arc::clone(&fixture.owner);
+        let code = fixture.pairing_code.clone();
+        let approval = tokio::spawn(async move { owner.approve_pairing(code).await });
+        gate.wait_until_entered().await;
+        let mut generations = fixture.owner.network_generation.subscribe();
+        let owner = Arc::clone(&fixture.owner);
+        let startup = tokio::spawn(async move { owner.start_network().await });
+        generations.recv().await.unwrap();
+        gate.release();
+        assert!(
+            approval.await.unwrap().is_ok(),
+            "same-device startup must not reject the QR"
+        );
+        startup.await.unwrap();
+        fixture.wait_for_joiner_ready().await;
+        fixture.shutdown().await;
+    })
+    .await
+    .unwrap();
+}
+
 /// SW-17: right after a restart the approval can come before the app's own network start
 /// opened the content storage. It starts the network itself, never fails as stopped.
 #[tokio::test]

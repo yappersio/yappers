@@ -5,6 +5,9 @@ import type { MessageCatalog } from "../../types";
 
 
 export const onboardingMessages: MessageCatalog["onboarding"] = {
+  refreshPairing: "Yenile",
+  pairingRefreshed: "Yeni bir eşleştirme kodu oluşturuldu.",
+  pairingOldCodeEnded: "Eskisi artık çalışmaz.",
   progressLabel: "Kurulum adımları",
   stepConnectionPrivacy: "Bağlantı",
   stepExperience: "Tema",

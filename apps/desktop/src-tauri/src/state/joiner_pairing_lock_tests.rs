@@ -31,6 +31,133 @@ struct JoinerStartFixture {
     state: Arc<DesktopState>,
 }
 
+#[tokio::test]
+async fn joiner_pairing_refresh_after_failed_approval_gets_a_new_code_and_pairs() {
+    timeout(Duration::from_secs(60), async {
+        let fixture = JoinerStartFixture::open().await;
+        let directory = tempfile::tempdir().unwrap();
+        let route =
+            hub_app::DefaultMailboxRoute::from_endpoint_addr(fixture.mailbox.endpoint_addr())
+                .unwrap();
+        let owner = DesktopState::open_with_network(
+            Some(directory.path()),
+            Some(DesktopNetworkConfig::local(route)),
+        )
+        .unwrap();
+        let created = owner.create_account().await.unwrap();
+        let words: Vec<_> = created.backup_words.split_whitespace().collect();
+        owner
+            .confirm_account_backup(
+                hub_app::BACKUP_VERIFICATION_POSITIONS
+                    .map(|p| words[p].to_owned())
+                    .to_vec(),
+            )
+            .await
+            .unwrap();
+        let old = fixture.state.prepare_joiner_pairing().await.unwrap();
+        let value = serde_json::to_value(&old.snapshot).unwrap();
+        let old_code = value["account"]["pairing"]["pairing_code"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let old_session = value["account"]["pairing"]["session_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        register_started(&fixture.state, old);
+        owner.shutting_down.store(true, Ordering::Release);
+        assert!(matches!(
+            owner.approve_pairing(old_code.clone()).await,
+            Err(DesktopStateError::PairingUnavailable)
+        ));
+        owner.shutting_down.store(false, Ordering::Release);
+        let (fresh, duplicate) = tokio::join!(biased;
+            fixture.state.prepare_joiner_pairing(),
+            fixture.state.prepare_joiner_pairing(),
+        );
+        assert!(duplicate.is_err());
+        let fresh = fresh.unwrap();
+        let value = serde_json::to_value(&fresh.snapshot).unwrap();
+        let code = value["account"]["pairing"]["pairing_code"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_ne!(code, old_code);
+        assert_eq!(
+            pairing_snapshot(&fixture.state)["replaced_previous_session"],
+            true
+        );
+        assert_ne!(value["account"]["pairing"]["session_id"], old_session);
+        assert_eq!(
+            value["account"]["pairing"]["replaced_previous_session"],
+            true
+        );
+        assert!(
+            fixture
+                .state
+                .cancel_joiner_pairing(&old_session)
+                .await
+                .is_err()
+        );
+        let state = Arc::clone(&fixture.state);
+        let (done, completed) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            let result = fresh.attempt.complete(fresh.cancel, |_| {}).await;
+            let completion = state
+                .finish_joiner_pairing(fresh.attempt_id, result)
+                .await
+                .unwrap();
+            done.send(completion.account_ready).unwrap();
+        });
+        fresh.task_registration.send(task).unwrap();
+        owner.approve_pairing(code).await.unwrap();
+        assert!(completed.await.unwrap());
+        assert!(matches!(
+            fixture.state.snapshot().unwrap().account,
+            AccountSnapshot::Ready(_)
+        ));
+        owner.shutdown_network().await;
+        fixture.shutdown().await;
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn joiner_pairing_refresh_keeps_authorized_recovery_and_failed_cleanup() {
+    let (recovery, _) = JoinerStartFixture::open_recovery(194).await;
+    let before = recovery
+        .state
+        .app
+        .store()
+        .current_pairing_attempt()
+        .unwrap();
+    assert!(recovery.state.prepare_joiner_pairing().await.is_err());
+    assert_eq!(
+        recovery
+            .state
+            .app
+            .store()
+            .current_pairing_attempt()
+            .unwrap(),
+        before
+    );
+    recovery.shutdown().await;
+    let fixture = JoinerStartFixture::open().await;
+    let old = fixture.state.prepare_joiner_pairing().await.unwrap();
+    let before = fixture.state.app.store().current_pairing_attempt().unwrap();
+    register_started(&fixture.state, old);
+    let blocked = fixture.directory.path().join("pairing-attempt.current.tmp");
+    std::fs::create_dir(&blocked).unwrap();
+    assert!(fixture.state.prepare_joiner_pairing().await.is_err());
+    assert_eq!(
+        fixture.state.app.store().current_pairing_attempt().unwrap(),
+        before
+    );
+    std::fs::remove_dir(blocked).unwrap();
+    fixture.shutdown().await;
+}
+
 impl JoinerStartFixture {
     async fn open() -> Self {
         let (mailbox_directory, mailbox, route) = start_mailbox().await;
