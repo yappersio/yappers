@@ -2102,9 +2102,10 @@ mod tests {
                 .await,
             Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
         ));
+        // A text channel gives no voice standing (P8 #27 keeps that cause apart from Rejected).
         assert!(matches!(
             state.scoped_voice_join(space_id.clone(), text).await,
-            Err(DesktopStateError::Scoped(ScopedErrorKind::Rejected))
+            Err(DesktopStateError::Scoped(ScopedErrorKind::NoChannelAccess))
         ));
         assert!(matches!(
             state.scoped_voice_set_flags(true, false).await,
