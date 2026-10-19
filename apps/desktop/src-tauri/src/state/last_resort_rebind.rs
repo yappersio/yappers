@@ -1,4 +1,5 @@
-//! Wave R3: one rebind of the account endpoint once the relays of last resort come in.
+//! Wave R3: one rebind of the account endpoint once the relays of last resort come in, or
+//! once the custom relays' fallback dropped them.
 //!
 //! iroh 1.3 forwards relay datagrams one at a time, and the datagrams it queued for our dead
 //! relay during the outage, with every relay path it learned toward a peer, stay until the
@@ -11,9 +12,11 @@
 //!
 //! ## Rules ([`RebindPolicy`])
 //!
-//! - At most one rebind per stretch on the last resort, and at most one per
-//!   [`MIN_REBIND_GAP`] in all. The stretch ends when the last resort leaves a running
-//!   network, not while the restart itself stops the network.
+//! - At most one rebind per stretch of dead relays ([`DeadRelays`]: ours on the last
+//!   resort, or the custom ones fallen back), and at most one per [`MIN_REBIND_GAP`] in
+//!   all. The stretch ends when a running network reports neither, not while the restart
+//!   itself stops the network. A fallen-back network's next start keeps the endpoint off
+//!   the custom relays until one connects (`hub_net::avoid_dead_custom_relays`).
 //! - A call, screen share or file transfer on a direct path survives our relays' outage,
 //!   and a rebind would break it: while one runs (`hub_net::direct_live_connections`), the
 //!   rebind waits for those connections to close, then looks again. One on the dead relay
@@ -29,43 +32,66 @@ use super::DesktopState;
 /// The shortest time between two rebinds, whatever brings them.
 pub(crate) const MIN_REBIND_GAP: Duration = Duration::from_secs(10 * 60);
 
-/// When the last resort calls for a rebind (see the module doc). Pure: the caller feeds it
-/// the relay status and the clock.
+/// Which of our relays the status says are dead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DeadRelays {
+    /// The last resort stands in for all of ours.
+    Ours,
+    /// The custom relays' fallback dropped them for the defaults.
+    Custom,
+}
+
+impl DeadRelays {
+    /// What `update` says is dead, if anything.
+    pub(crate) fn of(update: &RelayStatusUpdate) -> Option<Self> {
+        if update.last_resort {
+            Some(Self::Ours)
+        } else if matches!(update.status, RelayRouteStatus::FallenBack { .. }) {
+            Some(Self::Custom)
+        } else {
+            None
+        }
+    }
+}
+
+/// When dead relays call for a rebind (see the module doc). Pure: the caller feeds it the
+/// relay status and the clock.
 #[derive(Debug, Default)]
 pub(crate) struct RebindPolicy {
-    /// The last resort stands in, as far as the statuses seen tell.
-    engaged: bool,
-    /// This stretch on the last resort had its rebind.
-    rebound: bool,
+    /// What is dead in the stretch that runs, as far as the statuses seen tell.
+    dead: Option<DeadRelays>,
     last_rebind: Option<Instant>,
 }
 
 impl RebindPolicy {
-    /// Takes `update`; `true` when it brings the last resort in and a rebind is due.
-    pub(crate) fn observe(&mut self, update: &RelayStatusUpdate, now: Instant) -> bool {
-        match (self.engaged, update.last_resort) {
-            (false, true) => {
-                self.engaged = true;
-                !self.rebound && self.gap_passed(now)
+    /// Takes `update`; what to rebind for when it starts a stretch of dead relays and a
+    /// rebind is due.
+    pub(crate) fn observe(
+        &mut self,
+        update: &RelayStatusUpdate,
+        now: Instant,
+    ) -> Option<DeadRelays> {
+        match (self.dead, DeadRelays::of(update)) {
+            (seen, Some(dead)) if seen != Some(dead) => {
+                self.dead = Some(dead);
+                self.gap_passed(now).then_some(dead)
             }
-            // A stopping network clears the flag; only a running one ends the stretch.
-            (true, false) if update.status != RelayRouteStatus::Off => {
-                self.engaged = false;
-                self.rebound = false;
-                false
+            // A stopping network clears the status; only a running one ends the stretch.
+            (Some(_), None) if update.status != RelayRouteStatus::Off => {
+                self.dead = None;
+                None
             }
-            _ => false,
+            _ => None,
         }
     }
 
-    /// Whether the last resort still stands in, as far as the statuses seen tell.
-    pub(crate) const fn engaged(&self) -> bool {
-        self.engaged
+    /// What is dead in the stretch that runs, as far as the statuses seen tell.
+    pub(crate) const fn dead(&self) -> Option<DeadRelays> {
+        self.dead
     }
 
-    /// The rebind of this stretch ran at `now`.
+    /// A rebind ran at `now`.
     pub(crate) fn rebound(&mut self, now: Instant) {
-        self.rebound = true;
         self.last_rebind = Some(now);
     }
 
@@ -85,20 +111,23 @@ impl DesktopState {
         policy.observe(&statuses.borrow_and_update(), Instant::now());
         while statuses.changed().await.is_ok() {
             let update = statuses.borrow_and_update().clone();
-            if !policy.observe(&update, Instant::now()) {
+            let Some(dead) = policy.observe(&update, Instant::now()) else {
                 continue;
-            }
+            };
             self.wait_for_direct_live_connections().await;
             // The stretch may have ended while a call ran.
-            if !policy.engaged() || !self.relay_status.current().last_resort {
+            if policy.dead() != Some(dead)
+                || DeadRelays::of(&self.relay_status.current()) != Some(dead)
+            {
                 continue;
             }
             tracing::info!(
-                "relays: the last resort came in; the account endpoint binds again, so no \
-                 datagram queued for our dead relays holds up the relay that works"
+                ?dead,
+                "relays: ours are dead; the account endpoint binds again, so no datagram \
+                 queued for a dead relay holds up the relay that works"
             );
             policy.rebound(Instant::now());
-            if let Some(revision) = self.rebind_network_on_last_resort().await {
+            if let Some(revision) = self.rebind_network_off(dead).await {
                 on_rebind(revision);
             }
             // What the restart published meanwhile belongs to this stretch.
@@ -120,10 +149,10 @@ impl DesktopState {
         IrohEndpointId::from_bytes(identity.iroh_endpoint_id().as_bytes()).ok()
     }
 
-    /// Restarts a running public network with its next start on the last resort, as a
-    /// changed relay choice restarts it; the revision once it runs again, `None` when
-    /// nothing restarted.
-    async fn rebind_network_on_last_resort(&self) -> Option<u64> {
+    /// Restarts a running public network with its next start off the `dead` relays (on the
+    /// last resort for ours), as a changed relay choice restarts it; the revision once it
+    /// runs again, `None` when nothing restarted.
+    async fn rebind_network_off(&self, dead: DeadRelays) -> Option<u64> {
         let generation = {
             let _operation = self.operations.lock().await;
             if self
@@ -146,7 +175,10 @@ impl DesktopState {
             {
                 return None;
             }
-            network.start_next_on_last_resort();
+            match dead {
+                DeadRelays::Ours => network.start_next_on_last_resort(),
+                DeadRelays::Custom => network.start_next_off_custom_relays(),
+            }
             let restarted = self
                 .restart_network_for_settings(&mut network, generation)
                 .await;
@@ -198,36 +230,100 @@ mod tests {
         }
     }
 
+    fn fallen_back() -> RelayRouteStatus {
+        RelayRouteStatus::FallenBack {
+            home: "https://eu-1.relay.yappers.io".parse().unwrap(),
+        }
+    }
+
     /// The last resort coming in rebinds once; the restart's own statuses, and the last
     /// resort staying, bring no second one.
     #[test]
     fn the_rebind_fires_once_when_the_last_resort_comes_in() {
         let start = Instant::now();
         let mut policy = RebindPolicy::default();
-        assert!(!policy.observe(&update(RelayRouteStatus::Default, false), start));
-        assert!(policy.observe(&update(RelayRouteStatus::Default, true), start));
+        assert_eq!(
+            policy.observe(&update(RelayRouteStatus::Default, false), start),
+            None
+        );
+        assert_eq!(
+            policy.observe(&update(RelayRouteStatus::Default, true), start),
+            Some(DeadRelays::Ours)
+        );
         policy.rebound(start);
         // The restart: the network stops, starts again, and the last resort is back in.
-        assert!(!policy.observe(&update(RelayRouteStatus::Off, false), start));
-        assert!(!policy.observe(&update(RelayRouteStatus::Default, true), start));
-        assert!(!policy.observe(&update(RelayRouteStatus::Default, true), start));
-        assert!(policy.engaged());
+        assert_eq!(
+            policy.observe(&update(RelayRouteStatus::Off, false), start),
+            None
+        );
+        assert_eq!(
+            policy.observe(&update(RelayRouteStatus::Default, true), start),
+            None
+        );
+        assert_eq!(
+            policy.observe(&update(RelayRouteStatus::Default, true), start),
+            None
+        );
+        assert_eq!(policy.dead(), Some(DeadRelays::Ours));
     }
 
-    /// A new stretch on the last resort rebinds again only once the gap has passed.
+    /// The custom relays' fallback rebinds as the last resort does, and the last resort
+    /// coming in soon after rebinds no second time.
+    #[test]
+    fn a_fallback_rebinds_once_and_the_gap_holds_after_it() {
+        let start = Instant::now();
+        let mut policy = RebindPolicy::default();
+        assert_eq!(
+            policy.observe(&update(RelayRouteStatus::FallbackConnecting, false), start),
+            None
+        );
+        assert_eq!(
+            policy.observe(&update(fallen_back(), false), start),
+            Some(DeadRelays::Custom)
+        );
+        policy.rebound(start);
+        assert_eq!(
+            policy.observe(&update(RelayRouteStatus::Off, false), start),
+            None
+        );
+        assert_eq!(policy.observe(&update(fallen_back(), true), start), None);
+        assert_eq!(policy.dead(), Some(DeadRelays::Ours));
+    }
+
+    /// A new stretch of dead relays rebinds again only once the gap has passed.
     #[test]
     fn rebinds_are_at_least_the_gap_apart() {
         let start = Instant::now();
         let mut policy = RebindPolicy::default();
-        assert!(policy.observe(&update(RelayRouteStatus::Default, true), start));
+        assert!(
+            policy
+                .observe(&update(RelayRouteStatus::Default, true), start)
+                .is_some()
+        );
         policy.rebound(start);
         // Ours come back, then fail again soon.
-        assert!(!policy.observe(&update(RelayRouteStatus::Default, false), start));
+        assert!(
+            policy
+                .observe(&update(RelayRouteStatus::Default, false), start)
+                .is_none()
+        );
         let soon = start + MIN_REBIND_GAP / 2;
-        assert!(!policy.observe(&update(RelayRouteStatus::Default, true), soon));
-        assert!(!policy.observe(&update(RelayRouteStatus::Default, false), soon));
+        assert!(
+            policy
+                .observe(&update(RelayRouteStatus::Default, true), soon)
+                .is_none()
+        );
+        assert!(
+            policy
+                .observe(&update(RelayRouteStatus::Default, false), soon)
+                .is_none()
+        );
         let later = start + MIN_REBIND_GAP;
-        assert!(policy.observe(&update(RelayRouteStatus::Default, true), later));
+        assert!(
+            policy
+                .observe(&update(RelayRouteStatus::Default, true), later)
+                .is_some()
+        );
     }
 
     /// A call on a direct path holds the rebind until it ends.

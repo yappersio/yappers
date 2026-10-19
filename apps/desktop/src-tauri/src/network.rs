@@ -159,6 +159,8 @@ pub struct DesktopNetwork {
     /// Wave R3: the next full start begins with the relays of last resort in (the rebind
     /// after they came in, `state::last_resort_rebind`); the next start attempt takes it.
     start_on_last_resort: bool,
+    /// Wave R3: the same for a rebind while the custom relays' fallback had dropped them.
+    start_off_custom_relays: bool,
 }
 
 enum DesktopNetworkOwner {
@@ -435,6 +437,7 @@ impl DesktopNetwork {
             full_owner_generation: 0,
             dm_history_lifecycle: tokio::sync::watch::channel(()).0,
             start_on_last_resort: false,
+            start_off_custom_relays: false,
         }
     }
 
@@ -472,6 +475,12 @@ impl DesktopNetwork {
     /// starts after it as usual. Nothing for an unconfigured network.
     pub(crate) fn start_next_on_last_resort(&mut self) {
         self.start_on_last_resort = true;
+    }
+
+    /// Wave R3: the next full start keeps the account endpoint off the custom relays the
+    /// fallback dropped, until one connects again; the starts after it as usual.
+    pub(crate) fn start_next_off_custom_relays(&mut self) {
+        self.start_off_custom_relays = true;
     }
 
     /// How the running network's latest start settled the account's HubCard
@@ -787,6 +796,7 @@ impl DesktopNetwork {
         // Taken by this attempt: only the start right after the rebind begins on the last
         // resort.
         let start_on_last_resort = std::mem::take(&mut self.start_on_last_resort);
+        let start_off_custom_relays = std::mem::take(&mut self.start_off_custom_relays);
         let Some(config) = self.config.as_ref() else {
             return Ok(false);
         };
@@ -878,6 +888,7 @@ impl DesktopNetwork {
                                 relays: config.relays.clone(),
                                 relay_status: config.relay_status.clone(),
                                 start_on_last_resort,
+                                start_off_custom_relays,
                                 ..AccountNetworkRuntimeConfig::default()
                             },
                             content,
@@ -890,6 +901,7 @@ impl DesktopNetwork {
                             relays: config.relays.clone(),
                             relay_status: config.relay_status.clone(),
                             start_on_last_resort,
+                            start_off_custom_relays,
                             ..AccountNetworkRuntimeConfig::default()
                         };
                         match content {

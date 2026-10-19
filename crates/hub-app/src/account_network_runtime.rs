@@ -135,6 +135,10 @@ pub struct AccountNetworkRuntimeConfig {
     /// account endpoint off ours from its bind on, as after the rebind that follows the
     /// last resort coming in (`hub_net::spawn_last_resort`'s `engaged`).
     pub start_on_last_resort: bool,
+    /// Wave R3: the custom relays' fallback had dropped them when the runtime this one
+    /// replaces was rebound, so the account endpoint stays off them from its bind on until
+    /// one connects again (`hub_net::avoid_dead_custom_relays`).
+    pub start_off_custom_relays: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -414,12 +418,22 @@ impl AccountNetworkRuntime {
             },
         };
         debug_assert_eq!(server.identity().account_id(), local_account);
+        // Before anything dials: no datagram of this endpoint waits on a dead relay.
         if config.start_on_last_resort && mode != EndpointMode::LocalOnly {
-            // Before anything dials: no datagram of this endpoint waits on a dead relay.
             hub_net::avoid_dead_relays(
                 server.endpoint().id(),
                 &our_relays(&config),
                 &last_resort_relay_map(),
+            );
+        }
+        if let RelayChoice::Custom(custom) = &config.relays
+            && config.start_off_custom_relays
+            && mode != EndpointMode::LocalOnly
+        {
+            hub_net::avoid_dead_custom_relays(
+                server.endpoint().id(),
+                custom.urls(),
+                &default_relay_map(),
             );
         }
         let backgrounds = match Self::start_backgrounds(
