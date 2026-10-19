@@ -1,0 +1,432 @@
+//! Durable, event-driven push registration. Mail delivery does not depend on push.
+use hub_core::push::PushRegistrationPlain;
+use std::{
+    future::Future,
+    io,
+    pin::Pin,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
+use tokio::{sync::watch, time::Instant};
+
+mod state;
+pub use state::*;
+mod transport;
+pub use transport::{PushNetwork, PushWakeOutcome};
+
+pub const PUSH_REFRESH: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+pub const PUSH_MAX_ATTEMPTS: u8 = 8;
+pub type PushFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PushAttemptError {
+    Retry,
+    Unsupported(PushUnsupported),
+}
+
+/// Native and network adapters. The runtime serializes native enable/disable calls.
+pub trait PushHost: Send + Sync {
+    fn native_enable(&self) -> PushFuture<'_, Result<(), PushUnsupported>>;
+    fn native_disable(&self) -> PushFuture<'_, Result<(), PushUnsupported>>;
+    fn register(
+        &self,
+        tokens: Option<PushRegistrationPlain>,
+        issued_at_ms: u64,
+    ) -> PushFuture<'_, Result<Option<LastPushRegistration>, PushAttemptError>>;
+    fn changed(&self, snapshot: PushSnapshot);
+}
+
+pub fn push_retry_delay(attempts: u8) -> Duration {
+    crate::backoff::capped_doubling(
+        u32::from(attempts),
+        Duration::from_secs(60),
+        16,
+        Duration::from_secs(6 * 60 * 60),
+    )
+}
+
+#[derive(Clone)]
+struct Machine {
+    record: PushRecord,
+    mobile: bool,
+    privacy: bool,
+    native: bool,
+    revision: u64,
+    generation: u64,
+    intent_generation: u64,
+    attempts: u8,
+    enable: bool,
+    waiting_token: bool,
+    disable: bool,
+    retry_at: Option<Instant>,
+    refresh_at: Option<Instant>,
+    issued_at_ms: u64,
+}
+
+impl Machine {
+    fn enabled(&self) -> bool {
+        effective_push_setting(self.record.push_choice, self.mobile, self.privacy)
+    }
+    fn snapshot(&self) -> PushSnapshot {
+        PushSnapshot {
+            enabled: self.enabled(),
+            explicit: self.record.push_choice,
+            default_reason: if !self.mobile {
+                PushDefaultReason::Desktop
+            } else if self.privacy {
+                PushDefaultReason::Privacy
+            } else {
+                PushDefaultReason::None
+            },
+            state: self.record.state,
+            revision: self.revision,
+        }
+    }
+    fn rearm(&mut self, fresh_token: bool) {
+        self.generation += 1;
+        self.attempts = 0;
+        self.retry_at = None;
+        self.refresh_at = None;
+        if !self.mobile || !self.native {
+            self.enable = false;
+            self.record.state = PushState::Unsupported(PushUnsupported::NoNativePush);
+            return;
+        }
+        if self.enabled() {
+            self.record.unregister_pending = false;
+            self.disable = false;
+            self.enable |= fresh_token;
+            self.waiting_token |= fresh_token || self.enable;
+        } else {
+            self.enable = false;
+            self.waiting_token = false;
+        }
+        // Unsupported capability/permission results do not turn into retries on token or route events.
+        if matches!(self.record.state, PushState::Unsupported(_)) {
+            self.disable = self.record.unregister_pending;
+        } else {
+            self.record.state = if self.enabled() || self.record.unregister_pending {
+                PushState::Pending
+            } else {
+                PushState::Off
+            };
+        }
+    }
+}
+
+enum Action {
+    Enable,
+    Disable,
+    Register(Option<PushRegistrationPlain>, u64),
+}
+
+pub struct PushRegistration {
+    machine: Mutex<Machine>,
+    storage: Arc<dyn PushSettingsStorage>,
+    changes: watch::Sender<u64>,
+}
+
+impl PushRegistration {
+    pub fn open(
+        storage: Arc<dyn PushSettingsStorage>,
+        mobile: bool,
+        privacy: bool,
+    ) -> io::Result<Self> {
+        let record = storage
+            .load()?
+            .map(|bytes| PushRecord::decode(&bytes))
+            .transpose()?
+            .unwrap_or_default();
+        let mut machine = Machine {
+            record,
+            mobile,
+            privacy,
+            native: false,
+            revision: 0,
+            generation: 0,
+            intent_generation: 0,
+            attempts: 0,
+            enable: false,
+            waiting_token: false,
+            disable: false,
+            retry_at: None,
+            refresh_at: None,
+            issued_at_ms: 0,
+        };
+        machine.record.state = PushState::Unsupported(PushUnsupported::NoNativePush);
+        Ok(Self {
+            machine: Mutex::new(machine),
+            storage,
+            changes: watch::channel(0).0,
+        })
+    }
+
+    pub fn snapshot(&self) -> PushSnapshot {
+        self.machine
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .snapshot()
+    }
+
+    fn change(&self, update: impl FnOnce(&mut Machine), notify: bool) -> io::Result<PushSnapshot> {
+        let mut current = self.machine.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut next = current.clone();
+        update(&mut next);
+        next.revision += 1;
+        crate::run_store_work(|| self.storage.save(&next.record.encode()?))?;
+        *current = next;
+        if notify {
+            self.changes.send_replace(current.revision);
+        }
+        Ok(current.snapshot())
+    }
+
+    /// One process start, including re-sealing to the build's current pinned key.
+    pub fn start(&self, privacy: bool, native_available: bool) -> io::Result<PushSnapshot> {
+        self.change(
+            |m| {
+                m.intent_generation += 1;
+                let was_enabled = m.enabled();
+                m.privacy = privacy;
+                m.native = native_available;
+                if !m.enabled()
+                    && (was_enabled
+                        || m.record.last_registered.is_some()
+                        || m.record.platform_tokens.is_some())
+                {
+                    m.record.unregister_pending = true;
+                }
+                m.record.state = PushState::Off;
+                m.waiting_token = false;
+                m.rearm(m.enabled());
+            },
+            true,
+        )
+    }
+
+    pub fn set_choice(&self, enabled: bool) -> io::Result<PushSnapshot> {
+        self.change(
+            |m| {
+                m.intent_generation += 1;
+                m.record.push_choice = Some(enabled);
+                if m.record.state != PushState::Unsupported(PushUnsupported::MailboxNoPush) {
+                    m.record.state = PushState::Off;
+                }
+                m.record.unregister_pending = !enabled;
+                m.rearm(enabled);
+            },
+            true,
+        )
+    }
+
+    /// Network-up, home-mailbox change or a privacy-mode change; never a ticker.
+    pub fn network_changed(&self, privacy: bool) -> io::Result<PushSnapshot> {
+        self.change(
+            |m| {
+                let before = m.enabled();
+                m.privacy = privacy;
+                if before != m.enabled() {
+                    m.intent_generation += 1;
+                }
+                if before && !m.enabled() {
+                    m.record.unregister_pending = true;
+                }
+                m.rearm(!before && m.enabled());
+            },
+            true,
+        )
+    }
+
+    pub fn token_updated(&self, tokens: PushRegistrationPlain) -> io::Result<PushSnapshot> {
+        tokens.validate_shape().map_err(io::Error::other)?;
+        self.change(
+            |m| {
+                m.record.platform_tokens = Some(tokens);
+                m.waiting_token = false;
+                m.rearm(false);
+            },
+            true,
+        )
+    }
+
+    fn next_action(
+        &self,
+        changes: &mut watch::Receiver<u64>,
+        now: Instant,
+    ) -> io::Result<Option<(u64, Action)>> {
+        let mut m = self.machine.lock().unwrap_or_else(PoisonError::into_inner);
+        // Observe the wake under the same lock as the state it describes.
+        changes.borrow_and_update();
+        if !m.mobile || !m.native {
+            return Ok(None);
+        }
+        let action = if m.enable {
+            m.enable = false;
+            Action::Enable
+        } else if m.disable {
+            m.disable = false;
+            Action::Disable
+        } else {
+            if matches!(
+                m.record.state,
+                PushState::Off | PushState::Unsupported(_) | PushState::Failed(_)
+            ) || m.retry_at.or(m.refresh_at).is_some_and(|at| at > now)
+                || (!m.record.unregister_pending
+                    && (m.waiting_token || m.record.platform_tokens.is_none()))
+            {
+                return Ok(None);
+            }
+            let mut next = m.clone();
+            next.attempts += 1;
+            next.revision += 1;
+            next.record.state = PushState::Pending;
+            next.retry_at = None;
+            next.refresh_at = None;
+            next.issued_at_ms = transport::wall_ms().max(next.issued_at_ms.saturating_add(1));
+            crate::run_store_work(|| self.storage.save(&next.record.encode()?))?;
+            *m = next;
+            Action::Register(
+                if m.record.unregister_pending {
+                    None
+                } else {
+                    m.record.platform_tokens.clone()
+                },
+                m.issued_at_ms,
+            )
+        };
+        let generation = if matches!(action, Action::Enable | Action::Disable) {
+            m.intent_generation
+        } else {
+            m.generation
+        };
+        Ok(Some((generation, action)))
+    }
+
+    fn native_completed(
+        &self,
+        generation: u64,
+        enabling: bool,
+        result: Result<(), PushUnsupported>,
+    ) -> io::Result<()> {
+        self.change(
+            |m| {
+                if m.intent_generation != generation {
+                    return;
+                }
+                if enabling {
+                    if let Err(reason) = result {
+                        if m.record.state != PushState::Unsupported(PushUnsupported::MailboxNoPush)
+                        {
+                            m.record.state = PushState::Unsupported(reason);
+                        }
+                    }
+                } else if result.is_ok() {
+                    m.record.platform_tokens = None;
+                } else if let Err(reason) = result {
+                    tracing::debug!(
+                        reason = reason.reason(),
+                        "native push disable was unavailable; tokens retained for next start"
+                    );
+                }
+            },
+            false,
+        )
+        .map(|_| ())
+    }
+
+    fn completed(
+        &self,
+        generation: u64,
+        result: Result<Option<LastPushRegistration>, PushAttemptError>,
+        now: Instant,
+    ) -> io::Result<()> {
+        self.change(
+            |m| {
+                if m.generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(Some(registered)) => {
+                        m.record.last_registered = Some(registered);
+                        m.record.state = PushState::Registered;
+                        m.attempts = 0;
+                        let due_ms = registered
+                            .at_ms
+                            .saturating_add(PUSH_REFRESH.as_millis() as u64);
+                        m.refresh_at = Some(
+                            now + Duration::from_millis(
+                                due_ms.saturating_sub(transport::wall_ms()),
+                            ),
+                        );
+                    }
+                    Ok(None) => {
+                        m.record.last_registered = None;
+                        m.record.unregister_pending = false;
+                        m.record.state = PushState::Off;
+                        m.disable = true;
+                    }
+                    Err(PushAttemptError::Unsupported(reason)) => {
+                        m.record.state = PushState::Unsupported(reason);
+                        m.disable = m.record.unregister_pending;
+                    }
+                    Err(PushAttemptError::Retry) if m.attempts >= PUSH_MAX_ATTEMPTS => {
+                        m.record.state = PushState::Failed(m.attempts);
+                        m.disable = m.record.unregister_pending;
+                    }
+                    Err(PushAttemptError::Retry) => {
+                        m.retry_at = Some(now + push_retry_delay(m.attempts))
+                    }
+                }
+            },
+            false,
+        )
+        .map(|_| ())
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        let m = self.machine.lock().unwrap_or_else(PoisonError::into_inner);
+        if matches!(m.record.state, PushState::Pending | PushState::Registered) {
+            m.retry_at.or(m.refresh_at)
+        } else {
+            None
+        }
+    }
+
+    /// The owner cancels this future at shutdown. Only a real trigger or deadline wakes it.
+    pub async fn run(&self, host: &dyn PushHost) -> io::Result<()> {
+        let mut changes = self.changes.subscribe();
+        let mut published = None;
+        loop {
+            let snapshot = self.snapshot();
+            if published != Some(snapshot.revision) {
+                host.changed(snapshot);
+                published = Some(snapshot.revision);
+            }
+            match self.next_action(&mut changes, Instant::now())? {
+                Some((generation, Action::Enable)) => {
+                    self.native_completed(generation, true, host.native_enable().await)?
+                }
+                Some((generation, Action::Disable)) => {
+                    self.native_completed(generation, false, host.native_disable().await)?
+                }
+                Some((generation, Action::Register(tokens, issued_at_ms))) => {
+                    tokio::select! {
+                        biased;
+                        _ = changes.changed() => continue,
+                        result = host.register(tokens, issued_at_ms) => self.completed(generation, result, Instant::now())?,
+                    }
+                }
+                None => {
+                    let deadline = self.deadline();
+                    tokio::select! {
+                        _ = changes.changed() => {},
+                        _ = async { match deadline { Some(at) => tokio::time::sleep_until(at).await, None => std::future::pending::<()>().await } } => {},
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,159 @@
+//! Native agents install a NativePushAdapter when their platform plugin is available.
+//! Builds without it return Unsupported("no native push") without requesting tokens.
+use crate::{
+    commands::CommandError,
+    state::{DesktopState, DesktopStateError, PushSettingsResponse, PushWakeResponse},
+};
+use hub_app::push_registration::{
+    LastPushRegistration, PushAttemptError, PushFuture, PushHost, PushRegistration, PushSnapshot,
+    PushUnsupported,
+};
+use hub_core::push::{PushRegistrationPlain, PushWakeClass};
+use std::{sync::Arc, time::Duration};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+/// Install before start_services. Enable must report permission failure or request a fresh
+/// token callback; APNs/PushKit tokens are raw bytes, and FCM tokens are UTF-8 bytes.
+/// Enable/disable futures are serialized so a late disable cannot delete a new enable.
+pub trait NativePushProvider: Send + Sync {
+    fn enable(&self) -> PushFuture<'_, Result<(), PushUnsupported>>;
+    fn disable(&self) -> PushFuture<'_, Result<(), PushUnsupported>>;
+}
+pub struct NativePushAdapter(pub Arc<dyn NativePushProvider>);
+fn native_available(app: &AppHandle) -> bool {
+    cfg!(any(target_os = "android", target_os = "ios"))
+        && app.try_state::<NativePushAdapter>().is_some()
+}
+pub async fn push_native_enable(app: &AppHandle) -> Result<(), PushUnsupported> {
+    if !native_available(app) {
+        return Err(PushUnsupported::NoNativePush);
+    }
+    app.state::<NativePushAdapter>().0.enable().await
+}
+pub async fn push_native_disable(app: &AppHandle) -> Result<(), PushUnsupported> {
+    if !native_available(app) {
+        return Err(PushUnsupported::NoNativePush);
+    }
+    app.state::<NativePushAdapter>().0.disable().await
+}
+struct Host(AppHandle);
+impl PushHost for Host {
+    fn native_enable(&self) -> PushFuture<'_, Result<(), PushUnsupported>> {
+        Box::pin(push_native_enable(&self.0))
+    }
+    fn native_disable(&self) -> PushFuture<'_, Result<(), PushUnsupported>> {
+        Box::pin(push_native_disable(&self.0))
+    }
+    fn register(
+        &self,
+        tokens: Option<PushRegistrationPlain>,
+        issued_at_ms: u64,
+    ) -> PushFuture<'_, Result<Option<LastPushRegistration>, PushAttemptError>> {
+        Box::pin(async move {
+            tokio::time::timeout(Duration::from_secs(30), async {
+                let state = self.0.state::<DesktopState>();
+                let (generation, _, context) = state.push_network_context().await;
+                let context = context.ok_or(PushAttemptError::Retry)?;
+                let result = context.register(tokens, issued_at_ms).await;
+                let (current, _, _) = state.push_network_context().await;
+                if generation != current {
+                    Err(PushAttemptError::Retry)
+                } else {
+                    result
+                }
+            })
+            .await
+            .unwrap_or(Err(PushAttemptError::Retry))
+        })
+    }
+    fn changed(&self, snapshot: PushSnapshot) {
+        let _ = self.0.emit(
+            "push-settings-changed",
+            PushSettingsResponse::from(snapshot),
+        );
+    }
+}
+
+pub(crate) async fn run(
+    app: AppHandle,
+    registration: Arc<PushRegistration>,
+    mut changes: tokio::sync::watch::Receiver<()>,
+) {
+    let state = app.state::<DesktopState>();
+    let (generation, privacy, context) = state.push_network_context().await;
+    let mut previous = (
+        generation,
+        privacy,
+        context.map(|c| c.mailbox_endpoint_id()),
+    );
+    if let Err(error) = registration.start(privacy, native_available(&app)) {
+        tracing::warn!(%error, "push registration could not start");
+        return;
+    }
+    let host = Host(app.clone());
+    let result = tokio::select! {
+        result = registration.run(&host) => result,
+        result = async {
+            while changes.changed().await.is_ok() {
+                let (generation, privacy, context) = state.push_network_context().await;
+                let next = (generation, privacy, context.map(|c| c.mailbox_endpoint_id()));
+                if next != previous { registration.network_changed(privacy)?; previous = next; }
+            }
+            Ok::<_, std::io::Error>(())
+        } => result,
+    };
+    if let Err(error) = result {
+        tracing::warn!(%error, "push registration stopped after a settings error");
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn push_settings_get(
+    state: State<'_, DesktopState>,
+) -> Result<PushSettingsResponse, CommandError> {
+    state.push_settings_get().map_err(Into::into)
+}
+#[tauri::command]
+pub(crate) async fn push_settings_set(
+    enabled: bool,
+    state: State<'_, DesktopState>,
+) -> Result<PushSettingsResponse, CommandError> {
+    state.push_settings_set(enabled).map_err(Into::into)
+}
+#[tauri::command]
+pub(crate) async fn push_token_updated(
+    platform: u8,
+    environment: u8,
+    token: Vec<u8>,
+    voip_token: Option<Vec<u8>>,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<PushSettingsResponse, CommandError> {
+    if !native_available(&app) {
+        return state.push_settings_get().map_err(Into::into);
+    }
+    state
+        .push_token_updated(platform, environment, token, voip_token)
+        .map_err(Into::into)
+}
+#[tauri::command]
+pub(crate) async fn push_wake(
+    class: u8,
+    state: State<'_, DesktopState>,
+) -> Result<PushWakeResponse, CommandError> {
+    let class = match class {
+        1 => PushWakeClass::MESSAGE,
+        2 => PushWakeClass::CALL,
+        _ => return Err(DesktopStateError::InvalidPushToken.into()),
+    };
+    let budget = if cfg!(target_os = "ios") && class == PushWakeClass::CALL {
+        25
+    } else if cfg!(target_os = "ios") {
+        10
+    } else {
+        20
+    };
+    Ok(state
+        .handle_push_wake(class, Duration::from_secs(budget))
+        .await)
+}

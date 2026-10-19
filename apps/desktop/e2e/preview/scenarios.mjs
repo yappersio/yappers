@@ -48,6 +48,7 @@ import { buildSpaceState, participantRecord } from "./scoped-state.mjs";
 export const PREVIEW_SCENARIOS = {
   ...MAILBOX_RECOVERY_SCENARIOS,
   default: "Connected account with five busy Spaces, friends and direct messages",
+  "push-privacy": "Wake-up push follows the mobile privacy-mode default",
   "voice-connected": "Like default, with this device in Tokyo Crew's Lounge voice channel",
   "voice-reconnecting": "Like voice-connected, but Aiko's link is retrying",
   "voice-ptt-transmitting": "Like voice-connected, with push-to-talk on and this device transmitting",

@@ -641,12 +641,19 @@ impl DesktopState {
         embedded: &DefaultMailboxRoute,
     ) -> Option<DefaultMailboxRoute> {
         let card = self.card_mailboxes().ok()?.map(|(current, _)| current);
-        self.mailbox_settings.start_adoption(embedded, card)
+        self.mailbox_settings
+            .start_adoption(embedded, card)
+            .or_else(|| {
+                // The same embedded endpoint can acquire different address hints after a privacy
+                // change. Refresh our own mailbox's hints without moving another device's mailbox.
+                (card == Some(endpoint_id(embedded))).then(|| embedded.clone())
+            })
     }
 
     /// Notes that the card names the choice's mailbox, once it does, after a
     /// start of `network` (see "Which choice wins" in the module doc).
     pub(super) fn note_mailbox_applied(&self, network: &DesktopNetwork) {
+        self.push_settings.network_changed();
         if network.endpoint_mode() == EndpointMode::LocalOnly {
             return;
         }

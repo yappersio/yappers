@@ -9,6 +9,7 @@
 // offer yet (reported to P0).
 
 const pickExperience = { kind: "click", role: "button", nameKey: "onboarding.continue" };
+const pickPrivacy = { kind: "click", role: "button", nameKey: "onboarding.continue" };
 const startPairing = { kind: "click", role: "button", nameKey: "onboarding.pairThisDevice" };
 const createAccount = { kind: "click", role: "button", nameKey: "onboarding.createAccount" };
 const skipPassword = { kind: "click", role: "button", nameKey: "lock.onboarding.skip" };
@@ -16,23 +17,24 @@ const skipPassword = { kind: "click", role: "button", nameKey: "lock.onboarding.
 export const ONBOARDING_SCENARIOS = [
   { id: "startup-loading", world: "startup" },
   { id: "onboarding-experience", world: "onboarding" },
-  { id: "onboarding-entry", world: "onboarding", steps: [pickExperience] },
+  { id: "onboarding-connection-privacy", world: "onboarding", steps: [pickExperience] },
+  { id: "onboarding-entry", world: "onboarding", steps: [pickExperience, pickPrivacy] },
   {
     id: "onboarding-import",
     world: "onboarding",
-    steps: [pickExperience, { kind: "click", role: "button", nameKey: "onboarding.importWithSeed" }],
+    steps: [pickExperience, pickPrivacy, { kind: "click", role: "button", nameKey: "onboarding.importWithSeed" }],
   },
-  { id: "onboarding-pairing-waiting", world: "onboarding", steps: [pickExperience, startPairing] },
+  { id: "onboarding-pairing-waiting", world: "onboarding", steps: [pickExperience, pickPrivacy, startPairing] },
   {
     id: "onboarding-pairing-device-limit",
     world: "onboarding",
-    steps: [pickExperience, { kind: "pairing-script", name: "deviceLimit" }, startPairing],
+    steps: [pickExperience, pickPrivacy, { kind: "pairing-script", name: "deviceLimit" }, startPairing],
   },
-  { id: "onboarding-password", world: "onboarding", steps: [pickExperience, createAccount] },
-  { id: "onboarding-backup-reveal", world: "onboarding", steps: [pickExperience, createAccount, skipPassword] },
+  { id: "onboarding-password", world: "onboarding", steps: [pickExperience, pickPrivacy, createAccount] },
+  { id: "onboarding-backup-reveal", world: "onboarding", steps: [pickExperience, pickPrivacy, createAccount, skipPassword] },
   {
     id: "onboarding-backup-verify",
     world: "onboarding",
-    steps: [pickExperience, createAccount, skipPassword, { kind: "click", role: "button", nameKey: "onboarding.backedUp" }],
+    steps: [pickExperience, pickPrivacy, createAccount, skipPassword, { kind: "click", role: "button", nameKey: "onboarding.backedUp" }],
   },
 ];

@@ -23,6 +23,7 @@ import { isIosRuntime } from "../../shared/platform/iosRuntime";
 import { IOSNotificationSettings } from "../../shared/platform/IOSNotificationSettings";
 import { MobileHapticSettings } from "../../mobile/MobileHapticSettings";
 import { MobileNotificationSettings } from "../../mobile/MobileNotificationSettings";
+import { SettingsPushGroup } from "./SettingsPushGroup";
 
 /**
  * The notification settings of this device (plan slice T5): system notifications and whether they
@@ -78,6 +79,7 @@ export function SettingsNotificationsView({
       title={text.title}
       description={mobile ? text.mobileDescription : text.description}
     >
+      {mobile && <SettingsPushGroup />}
       {isAndroidRuntime() ? <MobileNotificationSettings preferences={preferences} onUpdate={onUpdate} /> : isIosRuntime() ? <IOSNotificationSettings preferences={preferences} onUpdate={onUpdate} /> : mobile ? <SettingsGroup title={text.mobileSystemTitle}>
         <p data-scope="settings-page" data-part="note" data-type="caption"
           className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note">

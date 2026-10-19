@@ -36,7 +36,7 @@ function memoryStorage(initial: Record<string, string> = {}): Storage & { refuse
 
 describe("the link policy document", () => {
   it("starts with previews on and no trusted site", () => {
-    expect(DEFAULT_LINK_POLICY).toEqual({ version: 1, previews: true, trusted: {} });
+    expect(DEFAULT_LINK_POLICY).toEqual({ version: 1, previews: true, previewChoice: null, trusted: {} });
     expect(readLinkPolicy(null)).toBe(DEFAULT_LINK_POLICY);
     expect(readLinkPolicy(memoryStorage())).toBe(DEFAULT_LINK_POLICY);
   });
@@ -50,6 +50,7 @@ describe("the link policy document", () => {
     expect(again.getState().policy).toEqual({
       version: 1,
       previews: false,
+      previewChoice: false,
       trusted: { [ALICE]: ["example.com"] },
     });
   });
@@ -157,13 +158,13 @@ describe("saving", () => {
     expect(store.getState().saveFailed).toBe(false);
   });
 
-  it("does not call a missing storage a failure, and writes nothing for a null change", () => {
+  it("does not call a missing storage a failure, and saves an explicit choice even at the default", () => {
     const withoutStorage = createLinkPolicyStore(() => null);
     withoutStorage.getState().setPreviews(false);
     expect(withoutStorage.getState().saveFailed).toBe(false);
     const storage = memoryStorage();
     const store = createLinkPolicyStore(() => storage);
     store.getState().setPreviews(true);
-    expect(storage.getItem(LINK_POLICY_STORAGE_KEY)).toBeNull();
+    expect(JSON.parse(storage.getItem(LINK_POLICY_STORAGE_KEY)!)).toMatchObject({ previewChoice: true });
   });
 });

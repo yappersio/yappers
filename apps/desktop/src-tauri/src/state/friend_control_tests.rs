@@ -335,9 +335,9 @@ async fn stale_embedded_mailbox_startup_retains_newer_network_condition() {
     tokio::time::timeout(Duration::from_secs(30), async {
         let directory = tempfile::tempdir().unwrap();
         let mut state = DesktopState::open_with_network(Some(directory.path()), None).unwrap();
+        state.connection_privacy.mode_override = Some(EndpointMode::LocalOnly);
         state.embedded_mailbox_config = Some(EmbeddedMailboxConfig {
             data_dir: directory.path().join(EMBEDDED_MAILBOX_DIRECTORY),
-            mode: EndpointMode::LocalOnly,
         });
         let state = Arc::new(state);
         let startup_generation = state.network_generation_value.load(Ordering::Acquire);

@@ -133,6 +133,7 @@ pub struct MailboxPollRuntimeSnapshot {
 }
 
 pub struct MailboxPollRuntime {
+    push_handle: MailboxPollHandle,
     actor: crate::runtime_actor::ActorHandle<
         RuntimeCommand,
         Result<MailboxPollReport, MailboxPollRuntimeError>,
@@ -141,7 +142,26 @@ pub struct MailboxPollRuntime {
     completions: broadcast::Sender<MailboxPollRuntimeSnapshot>,
 }
 
+#[derive(Clone)]
+pub(crate) struct MailboxPollHandle(mpsc::Sender<RuntimeCommand>);
+
+impl MailboxPollHandle {
+    pub(crate) async fn poll_now(&self) -> Result<MailboxPollReport, MailboxPollRuntimeError> {
+        let (reply, response) = oneshot::channel();
+        self.0
+            .send(RuntimeCommand::PollNow { reply })
+            .await
+            .map_err(|_| MailboxPollRuntimeError::RuntimeClosed)?;
+        response
+            .await
+            .map_err(|_| MailboxPollRuntimeError::RuntimeClosed)?
+    }
+}
+
 impl MailboxPollRuntime {
+    pub(crate) fn push_handle(&self) -> MailboxPollHandle {
+        self.push_handle.clone()
+    }
     pub fn spawn(
         inbox: Arc<MailboxInbox>,
         endpoint: IrohEndpoint,
@@ -197,6 +217,7 @@ impl MailboxPollRuntime {
             command_rx,
         ));
         Ok(Self {
+            push_handle: MailboxPollHandle(commands.clone()),
             actor: crate::runtime_actor::ActorHandle::new(commands, Some(startup), join),
             snapshots,
             completions,

@@ -120,6 +120,7 @@ mod profile_authoring;
 mod profile_avatar;
 mod profile_photo;
 mod profile_publication;
+pub mod push_registration;
 mod queued_friend_control;
 mod rebuild;
 mod relationship_authoring;

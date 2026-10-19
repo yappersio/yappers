@@ -5,6 +5,7 @@ import type { PairingFailure } from "../../../bridge/backend";
 export const onboardingMessages = {
   // The pre-product frame and the stepper (design-system 10.13).
   progressLabel: "Setup progress",
+  stepConnectionPrivacy: "Connection",
   stepExperience: "Experience",
   stepAccount: "Account",
   stepPassword: "Password",

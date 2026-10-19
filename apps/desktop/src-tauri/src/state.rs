@@ -166,6 +166,9 @@ pub use presence_settings::{
 };
 mod profile;
 pub use profile::{ProfileAvatarInput, ProfileBannerInput};
+mod connection_privacy;
+use connection_privacy::DesktopConnectionPrivacy;
+pub use connection_privacy::{ConnectionPrivacy, ConnectionPrivacyResponse};
 mod relay_settings;
 use relay_settings::DesktopRelaySettings;
 pub(crate) use relay_settings::RelayStatusDto;
@@ -189,10 +192,13 @@ mod scoped_spaces;
 pub use scoped_dashboard::ScopedSpacesDashboardResponse;
 mod scoped_targeted_invites;
 pub use scoped_targeted_invites::ScopedTargetedInvitesResponse;
+mod push_settings;
 mod scoped_voice;
 mod scoped_word_filter;
 mod screen_share;
 mod settings_file;
+use push_settings::DesktopPushSettings;
+pub use push_settings::{PushSettingsResponse, PushWakeResponse};
 mod short_codes;
 pub use scoped_attachments::{
     ScopedAttachmentSelectionRef, ScopedExportAttachmentResponse, ScopedFetchAttachmentResponse,
@@ -347,11 +353,13 @@ pub struct DesktopState {
     mailbox_settings: DesktopMailboxSettings,
     /// The relay choice (plan slice N1; see `state/relay_settings.rs`).
     relay_settings: DesktopRelaySettings,
+    connection_privacy: DesktopConnectionPrivacy,
     /// What the account endpoint's relays do, for this whole process.
     relay_status: RelayStatusPublisher,
     /// Status sharing and typing indicators (plan slices S44f and S45c; see
     /// `state/presence_settings.rs`).
     presence_settings: DesktopPresenceSettings,
+    push_settings: DesktopPushSettings,
     /// Backups to trusted friends (P-ACCOUNT-BACKUP; see `state/backup_production.rs`).
     backup_production: backup_production::BackupProduction,
     mirror_spaces: DesktopMirrorSpaces,
@@ -438,7 +446,6 @@ impl DesktopShutdownOutcome {
 #[derive(Clone, Debug)]
 struct EmbeddedMailboxConfig {
     data_dir: PathBuf,
-    mode: EndpointMode,
 }
 
 const CONTENT_GC_BATCH_LIMIT: usize = 8;
@@ -717,6 +724,10 @@ impl fmt::Debug for AccountBackupResponse {
 #[derive(Debug)]
 pub enum DesktopStateError {
     StateUnavailable,
+    PushSettingsUnavailable,
+    ConnectionPrivacyUnavailable,
+    ConnectionPrivacyRestart,
+    InvalidPushToken,
     AccountExists,
     InvalidSeedPhrase,
     SeedInputTooLong,
@@ -1398,6 +1409,7 @@ impl DesktopState {
         data_dir: Option<&Path>,
         resource_dir: Option<&Path>,
     ) -> Result<Self, DesktopOpenError> {
+        let mut state = Self::open_embedded_base(data_dir).await?;
         let disabled = std::env::var_os(crate::network::HUB_NETWORK_DISABLED_ENV)
             .is_some_and(|value| value == "1");
         let mode = if std::env::var_os(crate::network::HUB_NETWORK_LOCAL_ONLY_ENV)
@@ -1405,8 +1417,11 @@ impl DesktopState {
         {
             EndpointMode::LocalOnly
         } else {
-            EndpointMode::Public
+            state.connection_privacy.mode()
         };
+        if mode == EndpointMode::LocalOnly {
+            state.connection_privacy.mode_override = Some(mode);
+        }
         let operator_route = mailbox_settings::operator_mailbox_path(
             std::env::var_os(mailbox_settings::HUB_OPERATOR_MAILBOX_ENV),
             resource_dir,
@@ -1422,7 +1437,7 @@ impl DesktopState {
             Some(path) => mailbox_settings::load_operator_mailbox(Some(&path), mode),
             None => mailbox_settings::load_embedded_operator_mailbox(mode),
         };
-        Self::open_embedded_with_options(data_dir, disabled, mode, operator).await
+        state.finish_open_embedded(disabled, mode, operator).await
     }
 
     /// The operator's mailbox [`Self::open_embedded`] names on a desktop,
@@ -1440,21 +1455,37 @@ impl DesktopState {
         mailbox_settings::load_operator_mailbox(route.as_deref(), mode)
     }
 
+    #[cfg(any(test, feature = "swarm-hooks"))]
     pub(crate) async fn open_embedded_with_options(
         data_dir: Option<&Path>,
         disabled: bool,
         mode: EndpointMode,
         operator: Option<hub_app::DefaultMailboxRoute>,
     ) -> Result<Self, DesktopOpenError> {
-        // Test round 1, T44: a begun wipe, or the inactivity timer, before
-        // the store opens.
+        let mut state = Self::open_embedded_base(data_dir).await?;
+        // Explicit options are the test/swarm transport override.
+        state.connection_privacy.mode_override = Some(mode);
+        state.finish_open_embedded(disabled, mode, operator).await
+    }
+
+    async fn open_embedded_base(data_dir: Option<&Path>) -> Result<Self, DesktopOpenError> {
         let wiped = deadhand::prepare_deadhand_start(data_dir, now_ms().unwrap_or(0)).await?;
         let mut state = Self::open_with_network(data_dir, None)?;
         state.deadhand = DesktopDeadhand::new(wiped);
+        Ok(state)
+    }
+
+    async fn finish_open_embedded(
+        mut self,
+        disabled: bool,
+        mode: EndpointMode,
+        operator: Option<hub_app::DefaultMailboxRoute>,
+    ) -> Result<Self, DesktopOpenError> {
+        let state = &mut self;
         state.mailbox_settings =
             DesktopMailboxSettings::open(state.app.store().data_dir(), mode, operator);
         if disabled {
-            return Ok(state);
+            return Ok(self);
         }
         let mailbox_dir = state
             .app
@@ -1463,10 +1494,9 @@ impl DesktopState {
             .join(EMBEDDED_MAILBOX_DIRECTORY);
         state.embedded_mailbox_config = Some(EmbeddedMailboxConfig {
             data_dir: mailbox_dir,
-            mode,
         });
         let _ = state.ensure_embedded_mailbox().await;
-        Ok(state)
+        Ok(self)
     }
 
     fn open_with_network(
@@ -1514,8 +1544,12 @@ impl DesktopState {
                 .map_or(EndpointMode::Public, DesktopNetworkConfig::mode),
             None,
         );
+        let mut connection_privacy = DesktopConnectionPrivacy::open(app.store().data_dir());
+        connection_privacy.mode_override = network_config.as_ref().map(DesktopNetworkConfig::mode);
         let relay_settings = DesktopRelaySettings::open(app.store().data_dir());
         let presence_settings = DesktopPresenceSettings::open(app.store().data_dir());
+        let push_settings =
+            DesktopPushSettings::open(app.store().data_dir(), connection_privacy.is_private());
         let mirror_spaces = DesktopMirrorSpaces::open(app.store().data_dir());
         let device_book = DeviceBook::open(
             app.store().data_dir(),
@@ -1610,8 +1644,10 @@ impl DesktopState {
             dm_calls,
             mailbox_settings,
             relay_settings,
+            connection_privacy,
             relay_status: RelayStatusPublisher::default(),
             presence_settings,
+            push_settings,
             backup_production: backup_production::BackupProduction::default(),
             mirror_spaces,
             device_book,
@@ -1822,22 +1858,22 @@ impl DesktopState {
         if owner.is_some() {
             return Ok(());
         }
+        let mode = self.connection_privacy.mode();
         self.mailbox_status
             .store(MailboxStatus::Starting as u8, Ordering::Release);
-        let config =
-            match MailboxServiceConfig::load_or_create(Some(&embedded.data_dir), embedded.mode) {
-                Ok(config) => config,
-                Err(error) => {
-                    eprintln!("Hub embedded mailbox configuration failed: {error}");
-                    self.mailbox_status
-                        .store(MailboxStatus::Degraded as u8, Ordering::Release);
-                    self.set_network_condition_for_generation(
-                        generation,
-                        NetworkCondition::failed(DesktopNetworkFailure::EmbeddedMailboxConfig),
-                    );
-                    return Err(DesktopStateError::FriendInviteServiceUnreachable);
-                }
-            };
+        let config = match MailboxServiceConfig::load_or_create(Some(&embedded.data_dir), mode) {
+            Ok(config) => config,
+            Err(error) => {
+                eprintln!("Hub embedded mailbox configuration failed: {error}");
+                self.mailbox_status
+                    .store(MailboxStatus::Degraded as u8, Ordering::Release);
+                self.set_network_condition_for_generation(
+                    generation,
+                    NetworkCondition::failed(DesktopNetworkFailure::EmbeddedMailboxConfig),
+                );
+                return Err(DesktopStateError::FriendInviteServiceUnreachable);
+            }
+        };
         let service = match MailboxService::start(config).await {
             Ok(service) => service,
             Err(_) => {
@@ -1889,16 +1925,21 @@ impl DesktopState {
             // Plan slice M07i: on public transport the account's HubCard
             // adopts a chosen hosted mailbox; otherwise, and on the
             // local-only network, it keeps the one it names.
-            let adopted = (embedded.mode != EndpointMode::LocalOnly)
+            let adopted = (mode != EndpointMode::LocalOnly)
                 .then(|| self.start_mailbox_adoption(&mailbox))
                 .flatten();
             network.configure(DesktopNetworkConfig::embedded(
-                embedded.mode,
+                mode,
                 mailbox,
                 adopted,
                 self.relay_settings.choice(),
                 self.relay_status.clone(),
             ));
+        } else {
+            if mode != EndpointMode::LocalOnly {
+                network.set_adopted_mailbox(self.start_mailbox_adoption(&mailbox));
+            }
+            network.set_embedded_mailbox(mailbox);
         }
         let status = if network.is_running() {
             NetworkStatus::Ready
@@ -3525,6 +3566,7 @@ impl DesktopState {
         &self,
         operation_drain_timeout: Duration,
     ) -> DesktopShutdownOutcome {
+        self.push_settings.stop();
         // Plan slice S44f: peers see this device go offline at once, its
         // going-offline states enqueued before the sessions end; best effort
         // and without waiting, so it costs the deadlines below nothing.

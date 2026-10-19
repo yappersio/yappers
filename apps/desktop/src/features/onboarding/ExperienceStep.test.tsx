@@ -45,6 +45,7 @@ describe("pick your experience", () => {
       "upcoming",
       "upcoming",
       "upcoming",
+      "upcoming",
     ]);
   });
 });
@@ -53,11 +54,13 @@ describe("the journey paths", () => {
   it("replaces Account and Backup with Import or Pair, without a Profile step", () => {
     expect(stepperSteps("import", "import", onboardingMessages).map((step) => step.label)).toEqual([
       "Experience",
+      "Connection",
       "Import",
       "Password",
       "Ready",
     ]);
     expect(stepperSteps("pair", "ready", onboardingMessages).map((step) => step.status)).toEqual([
+      "done",
       "done",
       "done",
       "current",

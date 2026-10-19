@@ -271,9 +271,9 @@ async fn embedded_mailbox_config_failure_is_retained_as_network_diagnostic() {
     let mut state = DesktopState::open_with_network(Some(directory.path()), None).unwrap();
     let blocked_path = directory.path().join("mailbox-path-is-a-file");
     std::fs::write(&blocked_path, b"blocked").unwrap();
+    state.connection_privacy.mode_override = Some(hub_net::EndpointMode::LocalOnly);
     state.embedded_mailbox_config = Some(EmbeddedMailboxConfig {
         data_dir: blocked_path,
-        mode: hub_net::EndpointMode::LocalOnly,
     });
 
     assert!(matches!(

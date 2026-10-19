@@ -6,6 +6,7 @@ import type { MessageCatalog } from "../../types";
 
 export const onboardingMessages: MessageCatalog["onboarding"] = {
   progressLabel: "Kurulum adımları",
+  stepConnectionPrivacy: "Bağlantı",
   stepExperience: "Tema",
   stepAccount: "Hesap",
   stepPassword: "Parola",

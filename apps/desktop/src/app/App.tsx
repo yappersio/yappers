@@ -1,3 +1,4 @@
+import { loadConnectionPrivacy } from "../features/connectionPrivacy/connectionPrivacyStore";
 import { useEffect, useLayoutEffect } from "react";
 
 import {
@@ -91,6 +92,7 @@ export function App() {
   const state = useCanonicalStore((store) => store.loadState);
   const acceptSnapshot = useCanonicalStore((store) => store.acceptSnapshot);
   const locked = useAppLockCovers();
+  useEffect(() => { void loadConnectionPrivacy(); }, []);
   useRevealWindow();
   useWindowBackground();
 

@@ -1,3 +1,4 @@
+import { connectionPrivacyHandlers } from "./connection-privacy.mjs";
 import { groupHandlers } from "./groups-backend.mjs";
 // The scoped preview backend: every scoped, voice, channel access, roles,
 // moderation, join and invite, categories, search, attachments, mailbox and
@@ -34,6 +35,7 @@ import { spaceHandlers } from "./scoped-spaces.mjs";
 import { wordFilterHandlers } from "./scoped-word-filter.mjs";
 import { voiceBackend } from "./scoped-voice.mjs";
 import { shortCodeHandlers } from "./short-code-backend.mjs";
+import { pushSettingsHandlers } from "./push-settings.mjs";
 
 /**
  * `world` is `buildPreviewWorld(scenario)`; `host` is described on
@@ -43,6 +45,7 @@ import { shortCodeHandlers } from "./short-code-backend.mjs";
  */
 export function createScopedBackend(world, host) {
   const context = createScopedContext(world, host);
+  const privacy = connectionPrivacyHandlers(context);
   const voice = voiceBackend(context);
   const typing = typingScript(context);
   const dmCalls = dmCallBackend(context);
@@ -65,6 +68,8 @@ export function createScopedBackend(world, host) {
     ...relayHandlers(context),
     ...saveFileHandlers(context),
     ...shortCodeHandlers(context),
+    ...privacy.commands,
+    ...pushSettingsHandlers(context, privacy.isPrivate),
   };
 
   return {

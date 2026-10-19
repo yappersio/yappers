@@ -154,7 +154,7 @@ export const settingsMessages = {
     "Only people you accept see your About and status. Others see just your name.",
   privacyAddressTitle: "Your IP address",
   privacyAddress:
-    "Connections are direct whenever possible, so the people you talk to, call or share files with can see your IP address. Relays see it too.",
+    "In Standard, people you connect to directly can see your IP address. In Private, only the relay sees it. Link previews contact websites directly when you enable them.",
   contributionTitle: "Content contribution",
   contributionDescription:
     "What this device keeps of other members' files, and how it passes them on.",

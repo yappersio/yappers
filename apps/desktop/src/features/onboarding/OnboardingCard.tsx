@@ -42,6 +42,7 @@ export type OnboardingPath = "create" | "import" | "pair";
 
 export type OnboardingStep =
   | "experience"
+  | "connection-privacy"
   | "chat-mode"
   | "account"
   | "password"
@@ -59,9 +60,9 @@ export type OnboardingStep =
  * a device that pairs with an existing account has no such step.
  */
 const PATHS: Readonly<Record<OnboardingPath, readonly OnboardingStep[]>> = {
-  create: ["experience", "account", "password", "backup", "profile", "ready"],
-  import: ["experience", "import", "password", "ready"],
-  pair: ["experience", "pair", "ready"],
+  create: ["experience", "connection-privacy", "account", "password", "backup", "profile", "ready"],
+  import: ["experience", "connection-privacy", "import", "password", "ready"],
+  pair: ["experience", "connection-privacy", "pair", "ready"],
 };
 
 let journeyPath: OnboardingPath = "create";
@@ -105,6 +106,8 @@ function stepLabel(step: OnboardingStep, copy: Catalog): string {
     case "experience":
     case "chat-mode":
       return copy.stepExperience;
+    case "connection-privacy":
+      return copy.stepConnectionPrivacy;
     case "account":
       return copy.stepAccount;
     case "password":

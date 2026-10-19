@@ -60,9 +60,25 @@
     gap: var(--hub-space-2);
   }
   :root[data-mobile-runtime] .hub-scope-onboarding-card.hub-part-progress {
-    flex: 1;
+    flex: 1 0 100%;
+    margin-inline-start: 0;
     min-inline-size: 0;
     overflow: hidden;
+  }
+  /* Seven journey steps get a full row below Back and the wordmark. Keep each look's markers;
+     desktop connector lines and slashes must not consume a phone's remaining width. */
+  :root[data-mobile-runtime] .hub-scope-onboarding-card .hub-scope-stepper.hub-part-root {
+    flex-wrap: nowrap;
+    padding-inline: var(--hub-space-1);
+    box-sizing: border-box;
+  }
+  :root[data-mobile-runtime] .hub-scope-onboarding-card .hub-scope-stepper.hub-part-step {
+    flex-shrink: 0;
+    gap: 0;
+  }
+  :root[data-mobile-runtime] .hub-scope-onboarding-card .hub-scope-stepper.hub-part-step::before,
+  :root[data-mobile-runtime] .hub-scope-onboarding-card .hub-scope-stepper.hub-part-step::after {
+    display: none;
   }
   :root[data-mobile-runtime] .hub-scope-onboarding-card .hub-scope-stepper.hub-part-label {
     position: absolute;

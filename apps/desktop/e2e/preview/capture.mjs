@@ -104,6 +104,7 @@ const ROUTES = {
       "profile",
       "appearance",
       "language",
+      "notifications",
       "privacy",
       "contribution",
       "voice",
@@ -118,6 +119,7 @@ const ROUTES = {
 
 /** The routes each committed world makes sense on, when `--scenario` names a bare world rather than a catalogue id. */
 const SCENARIO_ROUTES = {
+  "push-privacy": ["settings-notifications"],
   default: Object.keys(ROUTES).filter(
     (key) => key !== "entry" && !key.startsWith("sunday-hikes"),
   ),
@@ -567,6 +569,29 @@ async function auditTextOverflow(page) {
         found.push({ kind: "overflow", element: describe(el), text, by: el.scrollWidth - el.clientWidth });
       } else if ((box.right > innerWidth + 1 || box.left < -1) && !inSideScroller(el)) {
         found.push({ kind: "offscreen", element: describe(el), text, by: Math.round(Math.max(box.right - innerWidth, -box.left)) });
+      }
+    }
+    // Connection privacy uses two stacked cards and a centered recommendation badge. The
+    // text audit alone cannot detect clipped step markers, so measure those boxes as well.
+    for (const group of document.querySelectorAll(".connection-privacy-cards")) {
+      const cards = [...group.querySelectorAll('[data-part="item"]')];
+      const boxes = cards.map(card => card.getBoundingClientRect());
+      if (boxes.length === 2 && (Math.abs(boxes[0].left - boxes[1].left) > 1 || boxes[1].top < boxes[0].bottom - 1)) {
+        found.push({ kind: "layout", element: "connection-privacy/cards", text: "Cards must stack", by: 1 });
+      }
+      const tag = cards[0]?.querySelector('[data-part="item-tag"]')?.getBoundingClientRect();
+      if (tag && Math.abs((tag.left + tag.right - boxes[0].left - boxes[0].right) / 2) > 1) {
+        found.push({ kind: "alignment", element: "connection-privacy/badge", text: "Recommendation must be centered", by: Math.round(Math.abs((tag.left + tag.right - boxes[0].left - boxes[0].right) / 2)) });
+      }
+    }
+    if (document.querySelector(".connection-privacy-cards")) {
+      for (const progress of document.querySelectorAll('[data-scope="onboarding-card"][data-part="progress"]')) {
+        const bounds = progress.getBoundingClientRect();
+        for (const step of progress.querySelectorAll('[data-scope="stepper"][data-part="step"]')) {
+          const box = step.getBoundingClientRect();
+          const outside = Math.max(bounds.left - box.left, box.right - bounds.right, bounds.top - box.top, box.bottom - bounds.bottom);
+          if (outside > 1) found.push({ kind: "clipped-step", element: "stepper/step", text: step.textContent.trim(), by: Math.ceil(outside) });
+        }
       }
     }
     return found;

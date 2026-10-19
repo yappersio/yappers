@@ -808,6 +808,23 @@ impl AccountNetworkRuntime {
         self.server.signing_device()
     }
 
+    pub(crate) fn push_network(
+        &self,
+        mailbox: &DefaultMailboxRoute,
+    ) -> crate::push_registration::PushNetwork {
+        crate::push_registration::PushNetwork {
+            app: Arc::clone(&self.app),
+            endpoint: self.endpoint().clone(),
+            device: self.signing_device(),
+            account_id: self.identity().account_id(),
+            destination: mailbox.destination(),
+            poll: self
+                .mailbox_poll
+                .as_ref()
+                .map(MailboxPollRuntime::push_handle),
+        }
+    }
+
     #[must_use]
     pub const fn route_report(&self) -> AccountNetworkRouteReport {
         self.route_report

@@ -420,6 +420,9 @@ const fn cleanup_disposition_code(disposition: CleanupDisposition) -> &'static s
 }
 
 impl DesktopNetwork {
+    pub(crate) fn push_network(&self) -> Option<hub_app::push_registration::PushNetwork> {
+        self.full_supervisor()?.push_network()
+    }
     pub fn new(config: Option<DesktopNetworkConfig>, process_session: u64) -> Self {
         Self {
             config,
@@ -461,6 +464,19 @@ impl DesktopNetwork {
     pub(crate) fn set_relay_choice(&mut self, relays: RelayChoice) {
         if let Some(config) = self.config.as_mut() {
             config.relays = relays;
+        }
+    }
+
+    /// Applied by the existing restart path, never mutates a live endpoint in place.
+    pub(crate) fn set_connection_mode(&mut self, mode: EndpointMode) {
+        if let Some(config) = self.config.as_mut() {
+            config.mode = mode;
+        }
+    }
+
+    pub(crate) fn set_embedded_mailbox(&mut self, mailbox: DefaultMailboxRoute) {
+        if let Some(config) = self.config.as_mut() {
+            config.mailbox = mailbox;
         }
     }
 

@@ -51,10 +51,12 @@
   }
 
   .hub-scope-onboarding-card .hub-scope-stepper.hub-part-root {
+    flex-wrap: wrap;
     gap: var(--hub-space-3);
   }
 
   .hub-scope-onboarding-card .hub-scope-stepper.hub-part-step {
+    flex-shrink: 0;
     gap: var(--hub-space-1-5);
     color: var(--hub-text-tertiary);
   }

@@ -153,7 +153,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
     "Hakkında ve durumunu yalnızca arkadaşların görür. Diğerleri yalnızca adını görür.",
   privacyAddressTitle: "IP adresin",
   privacyAddress:
-    "Bağlantılar mümkünse doğrudan kurulur; yazıştığın, aradığın ya da dosya paylaştığın kişiler IP adresini görebilir. Aktarma sunucuları da görür.",
+    "Standart modda doğrudan bağlandığın kişiler IP adresini görebilir. Gizli modda yalnızca relay görür. Bağlantı önizlemelerini açarsan sitelere doğrudan bağlanırlar.",
   contributionTitle: "Dosya paylaşımı",
   contributionDescription:
     "Bu cihaz başkalarının dosyalarından ne kadar tutsun ve paylaşsın.",
