@@ -3,8 +3,7 @@ use redb::ReadableTable;
 use super::ManifestStoreError;
 
 const VALUE_VERSION: u16 = 1;
-const VALUE_BYTES: usize = 2 + 8 + 8 + 8 + 32;
-const DIGEST_DOMAIN: &str = "hub.manifest-candidate-state.v1";
+const VALUE_BYTES: usize = 2 + 8 + 8 + 8;
 
 pub(super) const GLOBAL_KEY: &[u8] = b"global";
 pub(super) const MAX_CANDIDATES_TOTAL: u64 = 200_000;
@@ -132,7 +131,6 @@ pub(super) fn encode(value: UsageState) -> Vec<u8> {
     bytes.extend_from_slice(&value.revision.to_be_bytes());
     bytes.extend_from_slice(&value.records.to_be_bytes());
     bytes.extend_from_slice(&value.stored_bytes.to_be_bytes());
-    bytes.extend_from_slice(&blake3::derive_key(DIGEST_DOMAIN, &bytes));
     bytes
 }
 
@@ -143,7 +141,6 @@ pub(super) fn decode(bytes: &[u8]) -> Result<UsageState, ManifestStoreError> {
                 .try_into()
                 .map_err(|_| ManifestStoreError::Corrupt("candidate state is truncated"))?,
         ) != VALUE_VERSION
-        || blake3::derive_key(DIGEST_DOMAIN, &bytes[..26]) != bytes[26..]
     {
         return Err(ManifestStoreError::Corrupt(
             "manifest candidate state is invalid",

@@ -576,7 +576,6 @@ fn manifest_state_value(records: u64, stored_bytes: u64) -> Vec<u8> {
     value.extend_from_slice(&1_u64.to_be_bytes());
     value.extend_from_slice(&records.to_be_bytes());
     value.extend_from_slice(&stored_bytes.to_be_bytes());
-    value.extend_from_slice(&blake3::derive_key("hub.trusted-manifest-state.v1", &value));
     value
 }
 
@@ -591,10 +590,6 @@ fn candidate_state_value(revision: u64, records: u64, stored_bytes: u64) -> Vec<
     value.extend_from_slice(&revision.to_be_bytes());
     value.extend_from_slice(&records.to_be_bytes());
     value.extend_from_slice(&stored_bytes.to_be_bytes());
-    value.extend_from_slice(&blake3::derive_key(
-        "hub.manifest-candidate-state.v1",
-        &value,
-    ));
     value
 }
 
