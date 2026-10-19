@@ -54,6 +54,8 @@ impl From<DesktopStateError> for CommandError {
         };
         let code = match error {
             DesktopStateError::StateUnavailable => "state_unavailable",
+            DesktopStateError::ConnectionPrivacyUnavailable => "connection_privacy_unavailable",
+            DesktopStateError::ConnectionPrivacyRestart => "connection_privacy_restart",
             DesktopStateError::PushSettingsUnavailable => "push_settings_unavailable",
             DesktopStateError::InvalidPushToken => "invalid_push_token",
             DesktopStateError::AccountExists => "account_exists",

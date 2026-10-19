@@ -26,6 +26,7 @@ pub mod audio;
 mod background_notify;
 mod commands;
 mod composer_attachment_commands;
+mod connection_privacy_commands;
 mod content_signals;
 mod deadhand_commands;
 mod dm_attachment_commands;
@@ -51,6 +52,7 @@ mod mailbox_commands;
 mod mobile_audio_commands;
 mod network;
 mod projection;
+pub mod push_commands;
 mod received_file_safety;
 mod relay_commands;
 #[cfg(not(target_os = "ios"))]
@@ -62,7 +64,6 @@ mod scoped_commands;
 mod scoped_moderation_commands;
 mod scoped_role_commands;
 mod scoped_settings_commands;
-pub mod push_commands;
 mod scoped_voice_commands;
 mod scoped_word_filter_commands;
 mod screen_share_commands;
@@ -639,6 +640,8 @@ pub fn run() {
             mailbox_commands::mailbox_settings,
             mailbox_commands::set_mailbox_settings,
             mailbox_commands::test_mailbox,
+            connection_privacy_commands::connection_privacy_get,
+            connection_privacy_commands::connection_privacy_set,
             relay_commands::relay_settings,
             relay_commands::set_relay_settings,
             relay_commands::test_relay,
@@ -774,7 +777,8 @@ fn register_appimage_deep_links(app: &tauri::App) {
 /// Everything that runs once the desktop state is managed: at setup after a good open, or when the
 /// startup error screen's Retry opened it (`startup_recovery.rs`).
 fn start_services(app: &AppHandle) {
-    app.state::<state::DesktopState>().start_push_registration(app.clone());
+    app.state::<state::DesktopState>()
+        .start_push_registration(app.clone());
     invalidation::spawn(app.clone());
     scoped_voice_commands::spawn_events(app.clone());
     dm_call_commands::spawn_events(app.clone());

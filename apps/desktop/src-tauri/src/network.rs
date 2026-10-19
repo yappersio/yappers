@@ -467,6 +467,19 @@ impl DesktopNetwork {
         }
     }
 
+    /// Applied by the existing restart path, never mutates a live endpoint in place.
+    pub(crate) fn set_connection_mode(&mut self, mode: EndpointMode) {
+        if let Some(config) = self.config.as_mut() {
+            config.mode = mode;
+        }
+    }
+
+    pub(crate) fn set_embedded_mailbox(&mut self, mailbox: DefaultMailboxRoute) {
+        if let Some(config) = self.config.as_mut() {
+            config.mailbox = mailbox;
+        }
+    }
+
     /// How the running network's latest start settled the account's HubCard
     /// mailbox (plan slice M07i); `None` without a full network, or when it
     /// adopts none.

@@ -14,7 +14,6 @@ use hub_core::{
     },
     wire::WireVersion,
 };
-use hub_net::EndpointMode;
 use serde::Serialize;
 use std::{
     io,
@@ -200,7 +199,7 @@ impl DesktopState {
         let network = self.network.lock().await;
         (
             self.network_generation_value.load(Ordering::Acquire),
-            network.endpoint_mode() == EndpointMode::RelayOnly,
+            self.connection_privacy.is_private(),
             (!self.shutting_down.load(Ordering::Acquire))
                 .then(|| network.push_network())
                 .flatten(),
