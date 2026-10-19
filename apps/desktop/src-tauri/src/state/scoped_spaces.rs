@@ -46,6 +46,9 @@ use super::{DesktopState, DesktopStateError, encode_id, now_ms};
 pub(crate) enum ScopedErrorKind {
     InvalidInput,
     NotMember,
+    NotGroup,
+    AlreadyInCall,
+    ClockUnavailable,
     NoChannelAccess,
     NotFound,
     Rejected,
@@ -104,6 +107,9 @@ impl ScopedErrorKind {
         match self {
             Self::InvalidInput => "scoped_invalid_input",
             Self::NotMember => "scoped_not_member",
+            Self::NotGroup => "scoped_not_a_group",
+            Self::AlreadyInCall => "already_in_call",
+            Self::ClockUnavailable => "clock_unavailable",
             Self::NoChannelAccess => "scoped_no_channel_access",
             Self::NotFound => "scoped_not_found",
             Self::Rejected => "scoped_rejected",
@@ -899,6 +905,10 @@ pub(super) fn map_scoped_room_error(error: ScopedRoomError) -> DesktopStateError
 pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind {
     use ScopedRoomError as E;
     match error {
+        E::NotGroup { .. } => ScopedErrorKind::NotGroup,
+        E::AlreadyInCall => ScopedErrorKind::AlreadyInCall,
+        E::ClockUnavailable => ScopedErrorKind::ClockUnavailable,
+        E::NoVoiceStanding { .. } => ScopedErrorKind::NoChannelAccess,
         E::SpaceLimitReached { .. } => ScopedErrorKind::SpaceLimitReached,
         E::ActionAdmissionUnavailable => ScopedErrorKind::ActionChanged,
         // A rotated channel key this device has not received yet (after a kick or ban) or a
@@ -943,12 +953,10 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::SpaceAvatarCrypto(_)
         | E::SpaceAvatarNotDownloaded { .. }
         | E::Signature(_)
-        | E::GovernanceDraft(_)
-        | E::ClockUnavailable => ScopedErrorKind::Internal,
+        | E::GovernanceDraft(_) => ScopedErrorKind::Internal,
         E::Rejected(hub_app::ScopedRejectReason::SpaceFull) => ScopedErrorKind::SpaceFull,
         E::Pending { .. }
         | E::Rejected(_)
-        | E::NoVoiceStanding { .. }
         | E::NotInVoiceChannel
         | E::AccountBanned { .. }
         | E::RoleAlreadyAssigned { .. }
@@ -2011,6 +2019,42 @@ mod tests {
 
     /// P-VOICE-FORWARDERS: a full voice call says why, each reason with its
     /// own code.
+    #[test]
+    fn p8_group_call_errors_keep_actionable_codes() {
+        let room_id = RoomId::from_bytes([1; 32]);
+        let channel_id = RoomChannelId::from_bytes([2; 32]);
+        let account_id = AccountId::from_bytes([3; 32]);
+        for (error, code) in [
+            (ScopedRoomError::NotGroup { room_id }, "scoped_not_a_group"),
+            (ScopedRoomError::AlreadyInCall, "already_in_call"),
+            (ScopedRoomError::ClockUnavailable, "clock_unavailable"),
+            (
+                ScopedRoomError::NoVoiceStanding {
+                    room_id,
+                    channel_id,
+                    account_id,
+                },
+                "scoped_no_channel_access",
+            ),
+            (
+                ScopedRoomError::NotSpaceMember {
+                    room_id,
+                    account_id,
+                },
+                "scoped_not_member",
+            ),
+            (
+                ScopedRoomError::SpaceArchived { room_id },
+                "scoped_not_found",
+            ),
+        ] {
+            assert_eq!(scoped_room_error_kind(&error).code(), code);
+            assert!(
+                matches!(map_scoped_room_error(error), DesktopStateError::Scoped(kind) if kind.code() == code)
+            );
+        }
+    }
+
     #[test]
     fn a_full_voice_call_names_its_reason() {
         for (reason, code) in [

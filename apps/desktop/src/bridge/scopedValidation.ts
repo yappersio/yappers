@@ -33,6 +33,7 @@ export { commandErrorCode, type BackendCommandError } from "./backend";
 export type ScopedErrorCode =
   | "scoped_invalid_input"
   | "scoped_not_member"
+  | "scoped_not_a_group"
   | "scoped_no_channel_access"
   | "scoped_not_found"
   | "scoped_rejected"

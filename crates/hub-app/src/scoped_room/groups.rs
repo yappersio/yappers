@@ -218,18 +218,16 @@ impl ScopedRoomUseCases {
         let state = governance::committed_state(&self.app, room)?;
         authoring::require_space_member(&state, room, self.local_account_id()?)?;
         if state.space_kind() != Some(SpaceKind::GROUP) {
-            return Err(ScopedRoomError::Rejected(
-                ScopedRejectReason::InvalidPayload,
-            ));
+            return Err(ScopedRoomError::NotGroup { room_id: room });
         }
         Ok(state)
     }
     pub fn group_info(&self, room: RoomId) -> Result<ScopedGroupInfo, ScopedRoomError> {
         let state = self.require_group(room)?;
         let local = self.local_account_id()?;
-        let slots = state.group_channels().ok_or(ScopedRoomError::Rejected(
-            ScopedRejectReason::InvalidPayload,
-        ))?;
+        let slots = state
+            .group_channels()
+            .ok_or(ScopedRoomError::Pending { missing: 1 })?;
         let channel = |nonce| {
             derive_room_channel_id(&RoomChannelIdBody {
                 version: WireVersion::new(),

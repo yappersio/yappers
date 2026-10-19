@@ -810,6 +810,10 @@ pub enum ScopedRoomError {
     AuthorSequenceExhausted,
     #[error("key grant sequence is exhausted for this grantor/target device pair")]
     GrantSequenceExhausted,
+    #[error("room {room_id:?} is not a group")]
+    NotGroup { room_id: RoomId },
+    #[error("another call is still active")]
+    AlreadyInCall,
     #[error("room {room_id:?} channel {channel_id:?} has no admitted channel key epoch yet")]
     NoChannelKeyEpoch {
         room_id: RoomId,

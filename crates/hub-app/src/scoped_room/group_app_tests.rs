@@ -815,3 +815,84 @@ fn group_app_commit_refusal_discards_full_prepared_batch_and_keys_then_restart_i
         )
         .unwrap();
 }
+
+#[tokio::test]
+async fn p8_group_call_errors_preserve_causes_and_conflicts_preserve_the_current_call() {
+    let owner = TestAccount::create("p8-group-calls-owner");
+    let peer = TestAccount::create("p8-group-calls-peer");
+    let rooms = owner.app.scoped_rooms();
+    let device = owner
+        .unlocked
+        .duplicate()
+        .unwrap()
+        .into_shared_signing_device();
+    let space = rooms.create_space(owner.device(), "Space", 1_000).unwrap();
+    assert!(matches!(
+        rooms.group_call(space.room_id),
+        Err(ScopedRoomError::NotGroup { .. })
+    ));
+    let first = rooms.create_group(owner.device(), "First", 1_100).unwrap();
+    let second = rooms.create_group(owner.device(), "Second", 1_200).unwrap();
+    peer.app
+        .scoped_rooms()
+        .register_account_authority(rooms.local_account_authority(first.room_id).unwrap());
+    peer.app
+        .scoped_rooms()
+        .import_operations(
+            first.room_id,
+            space_ops(&owner.app, first.room_id),
+            Vec::new(),
+        )
+        .unwrap();
+    assert!(matches!(
+        peer.app.scoped_rooms().group_call(first.room_id),
+        Err(ScopedRoomError::NotSpaceMember { .. })
+    ));
+    assert!(
+        !peer
+            .app
+            .scoped_room_runtime
+            .group_calls()
+            .active(first.room_id)
+    );
+    rooms.join_group_call(&device, first.room_id).unwrap();
+    assert!(rooms.group_call(first.room_id).unwrap().local_joined);
+    assert!(matches!(
+        rooms.join_group_call(&device, second.room_id),
+        Err(ScopedRoomError::AlreadyInCall)
+    ));
+    assert_eq!(
+        rooms.local_voice_channel(),
+        Some((first.room_id, first.voice_channel_id))
+    );
+    rooms.join_group_call(&device, first.room_id).unwrap();
+    rooms.leave_voice().unwrap();
+    rooms.join_group_call(&device, second.room_id).unwrap();
+    assert_eq!(
+        rooms.local_voice_channel(),
+        Some((second.room_id, second.voice_channel_id))
+    );
+    rooms
+        .archive_space(owner.device(), second.room_id, 1_300)
+        .unwrap();
+    assert!(matches!(
+        rooms.group_call(second.room_id),
+        Err(ScopedRoomError::SpaceArchived { .. })
+    ));
+    assert!(
+        !owner
+            .app
+            .scoped_room_runtime
+            .group_calls()
+            .active(second.room_id)
+    );
+    assert_eq!(
+        owner
+            .app
+            .scoped_room_runtime
+            .group_calls()
+            .next_due(second.room_id),
+        None
+    );
+    rooms.leave_voice().unwrap();
+}
