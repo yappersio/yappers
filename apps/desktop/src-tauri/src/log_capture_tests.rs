@@ -123,6 +123,7 @@ fn a_trace_keeps_the_latency_events_and_a_plain_run_does_not() {
         );
         assert!(kept.contains("hub_app=info"));
         assert!(kept.contains("hub_desktop_lib=info"));
+        assert!(kept.contains("mainline=error"));
     }
 }
 

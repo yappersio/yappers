@@ -484,7 +484,8 @@ impl Default for NetworkConfig {
             // The app's own "Save logs" filter, plus the latency trace and
             // the harness's lines.
             bot_log_filter: "warn,hub_app=info,hub_desktop_lib=info,hub_latency=info,swarm=info"
-                .to_owned(),
+                .to_owned()
+                + ",mainline=error",
             trace_latency: false,
         }
     }
@@ -747,6 +748,20 @@ mod tests {
 
     #[test]
     fn overrides_merge_field_by_field() {
+        assert!(
+            Config::default()
+                .network
+                .bot_log_filter
+                .contains("mainline=error")
+        );
+        let explicit = Config::load(
+            true,
+            Some(serde_json::json!({
+                "network": { "bot_log_filter": "mainline=trace" }
+            })),
+        )
+        .unwrap();
+        assert_eq!(explicit.network.bot_log_filter, "mainline=trace");
         let config = Config::load(
             true,
             Some(serde_json::json!({ "seed": 9, "churn": { "enabled": false } })),
