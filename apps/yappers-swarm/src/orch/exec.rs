@@ -61,6 +61,34 @@ pub enum Retry {
     /// Idempotent or harmless to repeat: retried on everything but a
     /// permanent refusal, within the retry budget.
     Always,
+    /// One same-code retry, only for an unavailable pairing approval.
+    Pairing,
+}
+
+fn pairing_retry(attempts: u32, code: &str, remaining: Duration) -> bool {
+    attempts == 1 && code == "pairing_unavailable" && remaining > Duration::from_secs(1)
+}
+
+#[cfg(test)]
+#[test]
+fn pairing_retry_is_one_narrow_retry_inside_the_remaining_bound() {
+    let remaining = Duration::from_secs(10);
+    assert!(pairing_retry(1, "pairing_unavailable", remaining));
+    assert!(!pairing_retry(2, "pairing_unavailable", remaining));
+    for code in [
+        "pairing_device_limit",
+        "pairing_approval_failed",
+        "timeout",
+        "offline",
+    ] {
+        assert!(!pairing_retry(1, code, remaining));
+    }
+    for remaining in [Duration::ZERO, Duration::from_secs(1)] {
+        assert!(!pairing_retry(1, "pairing_unavailable", remaining));
+    }
+    let disabled = Config::load(true, Some(json!({ "pairing_approval_retry": false }))).unwrap();
+    assert!(!disabled.pairing_approval_retry);
+    assert!(Config::default().pairing_approval_retry);
 }
 
 pub struct Act<'a> {
@@ -425,7 +453,10 @@ impl Exec {
     /// Runs one action with its retries and records it.
     pub async fn act(&self, act: Act<'_>) -> Result<Done, Failed> {
         let started_at = now_ms();
-        let budget = Self::secs(self.config.timeouts.action_retry_s);
+        let mut budget = Self::secs(self.config.timeouts.action_retry_s);
+        if act.retry == Retry::Pairing {
+            budget = budget.min(act.timeout);
+        }
         let deadline = Instant::now() + budget;
         let mut attempts = 0_u32;
         let mut retried = Vec::new();
@@ -451,12 +482,22 @@ impl Exec {
                     device: None,
                 });
             };
-            attempts += 1;
             let result = {
                 let _permit = self.slots.acquire().await;
-                self.fleet
-                    .call(&slot, act.cmd, act.args.clone(), act.timeout)
-                    .await
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                let timeout = if act.retry == Retry::Pairing {
+                    act.timeout.min(remaining)
+                } else {
+                    act.timeout
+                };
+                if act.retry == Retry::Pairing && timeout.is_zero() {
+                    Err(CallError::Timeout)
+                } else {
+                    attempts += 1;
+                    self.fleet
+                        .call(&slot, act.cmd, act.args.clone(), timeout)
+                        .await
+                }
             };
             match result {
                 Ok(answer) => {
@@ -480,6 +521,11 @@ impl Exec {
                                     || transient_before_send(&code))
                         }
                         Retry::Always => !permanent(&code),
+                        Retry::Pairing => pairing_retry(
+                            attempts,
+                            &code,
+                            deadline.saturating_duration_since(Instant::now()),
+                        ),
                     };
                     if !retry || Instant::now() >= deadline {
                         break Err(Failed {
@@ -687,6 +733,7 @@ impl Exec {
         let pairing_timeout = Self::secs(self.config.timeouts.pairing_s);
         let started_at = now_ms();
         let mut error = None;
+        let mut approval_retried = false;
         for attempt in 0..3 {
             if attempt > 0 {
                 tokio::time::sleep(Duration::from_secs(5)).await;
@@ -712,7 +759,7 @@ impl Exec {
                     .unwrap_or_default()
                     .to_owned(),
                 Err(failed) => {
-                    error = Some(failed.error.code());
+                    error.get_or_insert_with(|| failed.error.code());
                     continue;
                 }
             };
@@ -726,11 +773,19 @@ impl Exec {
                     cmd: "approve_pairing",
                     args: json!({ "code": code }),
                     timeout: pairing_timeout,
-                    retry: Retry::Never,
+                    retry: if self.config.pairing_approval_retry && !approval_retried {
+                        Retry::Pairing
+                    } else {
+                        Retry::Never
+                    },
                 })
                 .await;
+            approval_retried |= approved
+                .as_ref()
+                .map_or_else(|failed| failed.attempts, |done| done.attempts)
+                > 1;
             if let Err(failed) = approved {
-                error = Some(failed.error.code());
+                error.get_or_insert_with(|| failed.error.code());
                 continue;
             }
             let ready = self
