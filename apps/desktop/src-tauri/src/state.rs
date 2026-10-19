@@ -52,6 +52,12 @@ const MAX_CONCURRENT_ATTACHMENT_FETCHES: usize = 4;
 static NEXT_DESKTOP_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
 mod groups;
+mod snapshot;
+pub use snapshot::AppSnapshot;
+#[cfg(test)]
+use snapshot::{
+    AccountRestoreBindingSnapshot, AccountRestoreStatusSnapshot, AccountSnapshot, NetworkSnapshot,
+};
 pub use groups::{
     CreatedGroupDto, GroupActionDto, GroupApprovalDto, GroupApprovalResultDto, GroupCallDto,
     GroupInfoDto, GroupInvitationDto, GroupLinkCreatedDto, GroupListPageDto,
@@ -580,97 +586,6 @@ enum MailboxStatus {
     Ready,
     Degraded,
     Stopped,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AppSnapshot {
-    revision: u64,
-    backend: BackendSnapshot,
-    account: AccountSnapshot,
-}
-
-impl AppSnapshot {
-    #[must_use]
-    pub const fn revision(&self) -> u64 {
-        self.revision
-    }
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct BackendSnapshot {
-    store_open: bool,
-    schema_version: u64,
-    supported_schema_version: u64,
-    content_storage_degraded: bool,
-    network: NetworkSnapshot,
-    mailbox: MailboxSnapshot,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-enum NetworkSnapshot {
-    Unconfigured,
-    WaitingForAccount,
-    Starting,
-    Ready,
-    Error,
-    Stopped,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-enum MailboxSnapshot {
-    Disabled,
-    Starting,
-    Ready,
-    Degraded,
-    Stopped,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(
-    tag = "state",
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase"
-)]
-// One snapshot is built per IPC answer and serialized at once; boxing the ready
-// variant would only add churn at its 37 use sites.
-#[allow(clippy::large_enum_variant)]
-enum AccountSnapshot {
-    Uninitialized {
-        pairing: Option<JoinerPairingSnapshot>,
-    },
-    Ready(ReadyAccountSnapshot),
-    RecoveryRequired {
-        account_id: Option<String>,
-        device_id: Option<String>,
-        device_generation: Option<u32>,
-        backup_pending: bool,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        restore_status: Option<AccountRestoreStatusSnapshot>,
-    },
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct AccountRestoreStatusSnapshot {
-    phase: &'static str,
-    reason: Option<&'static str>,
-    retrying: bool,
-    binding: AccountRestoreBindingSnapshot,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct AccountRestoreBindingSnapshot {
-    account_id: String,
-    local_device_id: String,
-    local_device_generation: u32,
-    session_id: String,
-    network_generation: String,
-    attempt_generation: String,
 }
 
 #[derive(Serialize)]
@@ -3723,101 +3638,6 @@ impl DesktopState {
         }
     }
 
-    fn restore_snapshot(
-        &self,
-        account_id: AccountId,
-    ) -> Result<AccountSnapshot, DesktopStateError> {
-        let status = self
-            .app
-            .account_restore_status()
-            .map_err(|_| DesktopStateError::StateUnavailable)?
-            .filter(|status| status.account_id == account_id);
-        let Some(status) = status else {
-            // A root reconciliation uses a transient owner; it leaves no fake journal.
-            // Once closed, the verified installed identity remains a truthful
-            // blocked recovery fallback rather than a snapshot read failure.
-            let identity = self
-                .app
-                .store()
-                .local_identity()
-                .map_err(|_| DesktopStateError::StateUnavailable)?
-                .filter(|identity| identity.account_id() == account_id)
-                .ok_or(DesktopStateError::StateUnavailable)?;
-            return recovery_required_snapshot(&self.app, Some(identity));
-        };
-        Ok(AccountSnapshot::RecoveryRequired {
-            account_id: Some(encode_id(status.account_id.as_bytes())),
-            device_id: Some(encode_id(status.device_id.as_bytes())),
-            device_generation: Some(status.device_generation),
-            backup_pending: false,
-            restore_status: Some(AccountRestoreStatusSnapshot {
-                phase: match status.phase {
-                    hub_app::AccountRestorePhase::Pending => "pending",
-                    hub_app::AccountRestorePhase::FetchingHistory => "fetching_history",
-                    hub_app::AccountRestorePhase::AuthorizingDevice => "authorizing_device",
-                    hub_app::AccountRestorePhase::Activating
-                    | hub_app::AccountRestorePhase::Ready => "activating",
-                    hub_app::AccountRestorePhase::Incomplete => "incomplete",
-                },
-                reason: status.reason.map(|reason| match reason {
-                    hub_app::AccountRestoreReason::MailboxUnavailable => "mailbox_unavailable",
-                    hub_app::AccountRestoreReason::HistoryNotFound => "history_not_found",
-                    hub_app::AccountRestoreReason::Unsupported => "unsupported",
-                    hub_app::AccountRestoreReason::InvalidHistory => "invalid_history",
-                    hub_app::AccountRestoreReason::DiscoveryUnavailable => "discovery_unavailable",
-                    hub_app::AccountRestoreReason::ActivationFailed => "activation_failed",
-                    hub_app::AccountRestoreReason::DeviceLimit => "device_limit",
-                }),
-                // A persisted deadline cannot establish a live native retry owner.
-                retrying: status.retrying && self.restore_status_is_owned(&status),
-                binding: AccountRestoreBindingSnapshot {
-                    account_id: encode_id(status.account_id.as_bytes()),
-                    local_device_id: encode_id(status.device_id.as_bytes()),
-                    local_device_generation: status.device_generation,
-                    session_id: self.session_id.to_string(),
-                    network_generation: self
-                        .network_generation_value
-                        .load(Ordering::Acquire)
-                        .to_string(),
-                    attempt_generation: status.attempt_generation.to_string(),
-                },
-            }),
-        })
-    }
-
-    fn build_snapshot(
-        &self,
-        account: StartupAccount,
-        revision: u64,
-    ) -> Result<AppSnapshot, DesktopStateError> {
-        Ok(AppSnapshot {
-            revision,
-            backend: BackendSnapshot {
-                store_open: true,
-                schema_version: self.schema_version,
-                supported_schema_version: hub_store::Store::supported_schema_version(),
-                content_storage_degraded: self.content_storage_degraded.load(Ordering::Acquire),
-                network: self.network_condition().status.into(),
-                mailbox: self.mailbox_status().into(),
-            },
-            account: if let StartupAccount::Restoring(account_id) = account {
-                self.restore_snapshot(account_id)?
-            } else {
-                account_snapshot(
-                    &self.app,
-                    account,
-                    now_ms()?,
-                    self.friend_invite
-                        .lock()
-                        .map_err(|_| DesktopStateError::StateUnavailable)?
-                        .clone(),
-                    self.joiner_pairing_snapshot()?,
-                    &self.device_book,
-                )?
-            },
-        })
-    }
-
     fn network_condition(&self) -> NetworkCondition {
         self.network_condition.lock().map_or_else(
             |_| NetworkCondition::failed(DesktopNetworkFailure::AccountStateUnavailable),
@@ -4079,31 +3899,6 @@ impl NetworkStatus {
     }
 }
 
-impl From<NetworkStatus> for NetworkSnapshot {
-    fn from(status: NetworkStatus) -> Self {
-        match status {
-            NetworkStatus::Unconfigured => Self::Unconfigured,
-            NetworkStatus::WaitingForAccount => Self::WaitingForAccount,
-            NetworkStatus::Starting => Self::Starting,
-            NetworkStatus::Ready => Self::Ready,
-            NetworkStatus::Error => Self::Error,
-            NetworkStatus::Stopped => Self::Stopped,
-        }
-    }
-}
-
-impl From<MailboxStatus> for MailboxSnapshot {
-    fn from(status: MailboxStatus) -> Self {
-        match status {
-            MailboxStatus::Disabled => Self::Disabled,
-            MailboxStatus::Starting => Self::Starting,
-            MailboxStatus::Ready => Self::Ready,
-            MailboxStatus::Degraded => Self::Degraded,
-            MailboxStatus::Stopped => Self::Stopped,
-        }
-    }
-}
-
 fn account_from_outcome(outcome: &AccountInitializationOutcome) -> StartupAccount {
     let identity = outcome.account().identity();
     if outcome.is_ready() {
@@ -4351,47 +4146,6 @@ fn parse_delivery_id(value: &str) -> Result<DeliveryId, DesktopStateError> {
         .map_err(|_| DesktopStateError::InvalidDeliveryId)?;
     Ok(DeliveryId::from_bytes(bytes))
 }
-
-fn account_snapshot(
-    app: &HubApp,
-    account: StartupAccount,
-    now_ms: u64,
-    friend_invite: Option<String>,
-    pairing: Option<JoinerPairingSnapshot>,
-    device_book: &DeviceBook,
-) -> Result<AccountSnapshot, DesktopStateError> {
-    Ok(match account {
-        StartupAccount::Uninitialized => AccountSnapshot::Uninitialized { pairing },
-        StartupAccount::Restoring(_) => return Err(DesktopStateError::StateUnavailable),
-        StartupAccount::Ready(identity) => AccountSnapshot::Ready(ready_account_snapshot(
-            app,
-            identity,
-            now_ms,
-            friend_invite,
-            device_book,
-        )?),
-        StartupAccount::Recovering(identity) => recovery_required_snapshot(app, Some(identity))?,
-        StartupAccount::RecoveryRequired(identity) => recovery_required_snapshot(app, identity)?,
-    })
-}
-
-fn recovery_required_snapshot(
-    app: &HubApp,
-    identity: Option<LocalIdentity>,
-) -> Result<AccountSnapshot, DesktopStateError> {
-    Ok(AccountSnapshot::RecoveryRequired {
-        account_id: identity.map(|value| encode_id(value.account_id().as_bytes())),
-        device_id: identity.map(|value| encode_id(value.device_id().as_bytes())),
-        device_generation: identity.map(|value| value.device_generation()),
-        backup_pending: identity
-            .map(|value| app.account_backup_pending(value.account_id()))
-            .transpose()
-            .map_err(|_| DesktopStateError::BackupProjection)?
-            .unwrap_or(false),
-        restore_status: None,
-    })
-}
-
 fn now_ms() -> Result<u64, DesktopStateError> {
     hub_core::time::unix_now_ms().map_err(|_| DesktopStateError::ClockUnavailable)
 }
