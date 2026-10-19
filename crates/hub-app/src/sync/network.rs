@@ -333,12 +333,13 @@ impl DeviceSyncClient {
         F: FnOnce() -> Fut + Send,
         Fut: Future<Output = ()> + Send,
     {
-        self.sync_document_inner(
+        let selected = SelectedDocument::Account(descriptor);
+        self.sync_selected(
             app,
             endpoint,
             target,
             local_device,
-            descriptor,
+            selected,
             false,
             on_connected,
         )
@@ -353,26 +354,71 @@ impl DeviceSyncClient {
         local_device: &DeviceKeyBundle,
         descriptor: AccountDocumentDescriptor,
     ) -> Result<DeviceSyncReport, DeviceSyncNetworkError> {
-        self.sync_document_inner(
+        let selected = SelectedDocument::Account(descriptor);
+        self.sync_selected(
             app,
             endpoint,
             target,
             local_device,
-            descriptor,
+            selected,
             true,
             || async {},
         )
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn sync_document_inner<F, Fut>(
+    pub async fn sync_relationship_document(
         &self,
         app: &HubApp,
         endpoint: &IrohEndpoint,
         target: DeviceSyncTarget,
         local_device: &DeviceKeyBundle,
-        descriptor: AccountDocumentDescriptor,
+        descriptor: RelationshipDocumentDescriptor,
+    ) -> Result<DeviceSyncReport, DeviceSyncNetworkError> {
+        let selected = SelectedDocument::Relationship(descriptor);
+        self.sync_selected(
+            app,
+            endpoint,
+            target,
+            local_device,
+            selected,
+            false,
+            || async {},
+        )
+        .await
+    }
+
+    pub(crate) async fn sync_managed_relationship_document(
+        &self,
+        app: &HubApp,
+        endpoint: &IrohEndpoint,
+        target: DeviceSyncTarget,
+        local_device: &DeviceKeyBundle,
+        descriptor: RelationshipDocumentDescriptor,
+    ) -> Result<DeviceSyncReport, DeviceSyncNetworkError> {
+        let selected = SelectedDocument::Relationship(descriptor);
+        self.sync_selected(
+            app,
+            endpoint,
+            target,
+            local_device,
+            selected,
+            true,
+            || async {},
+        )
+        .await
+    }
+
+    /// One initiator session of `selected`; a `managed` caller (account sync) finalizes the
+    /// pass's invalidations itself.
+    #[allow(clippy::too_many_arguments)]
+    async fn sync_selected<F, Fut>(
+        &self,
+        app: &HubApp,
+        endpoint: &IrohEndpoint,
+        target: DeviceSyncTarget,
+        local_device: &DeviceKeyBundle,
+        selected: SelectedDocument,
         managed: bool,
         on_connected: F,
     ) -> Result<DeviceSyncReport, DeviceSyncNetworkError>
@@ -382,27 +428,29 @@ impl DeviceSyncClient {
     {
         let expected_endpoint =
             hub_core::ids::IrohEndpointId::from_bytes(*target.destination.id.as_bytes());
-        let account_id = descriptor.account_id;
-        let selected = SelectedDocument::Account(descriptor);
+        let account_id = selected.account_id();
         let invalidation = SyncInvalidationBaseline::capture(app, &selected)?;
         let context = app.authorize_sync_peer(
-            selected.account_id(),
+            account_id,
             target.device_id,
             target.device_generation,
             expected_endpoint,
         )?;
         let mut report = DeviceSyncReport::default();
+        let outbound = |result: &Result<(), DeviceSyncNetworkError>, bytes| {
+            record_sync_diagnostic(
+                app,
+                account_id,
+                LocalDiagnosticDirection::Outbound,
+                result,
+                bytes,
+            );
+        };
         let connection = match self.dialer.connect(endpoint, target.destination).await {
             Ok(connection) => connection,
             Err(error) => {
                 let result = Err(DeviceSyncNetworkError::from(error));
-                record_sync_diagnostic(
-                    app,
-                    account_id,
-                    LocalDiagnosticDirection::Outbound,
-                    &result,
-                    0,
-                );
+                outbound(&result, 0);
                 return result.map(|()| report);
             }
         };
@@ -411,13 +459,7 @@ impl DeviceSyncClient {
         {
             connection.close(0u8.into(), b"device sync endpoint mismatch");
             let result = Err(DeviceSyncNetworkError::AuthenticatedEndpointChanged);
-            record_sync_diagnostic(
-                app,
-                account_id,
-                LocalDiagnosticDirection::Outbound,
-                &result,
-                0,
-            );
+            outbound(&result, 0);
             return result.map(|()| report);
         }
         let result = match timeout(self.dialer.limits().connection_timeout, async {
@@ -439,128 +481,7 @@ impl DeviceSyncClient {
             Err(_) => Err(DeviceSyncNetworkError::ConnectionTimeout),
         };
         connection.close(0u8.into(), b"device sync closed");
-        record_sync_diagnostic(
-            app,
-            account_id,
-            LocalDiagnosticDirection::Outbound,
-            &result,
-            report.total_bytes(),
-        );
-        let finalization =
-            (!managed).then(|| invalidation.finalize(app, account_id, None, &mut report));
-        if result.is_ok()
-            && let Some(finalization) = finalization
-        {
-            finalization?;
-        }
-        result.map(|()| report)
-    }
-
-    pub async fn sync_relationship_document(
-        &self,
-        app: &HubApp,
-        endpoint: &IrohEndpoint,
-        target: DeviceSyncTarget,
-        local_device: &DeviceKeyBundle,
-        descriptor: RelationshipDocumentDescriptor,
-    ) -> Result<DeviceSyncReport, DeviceSyncNetworkError> {
-        self.sync_relationship_document_inner(
-            app,
-            endpoint,
-            target,
-            local_device,
-            descriptor,
-            false,
-        )
-        .await
-    }
-
-    pub(crate) async fn sync_managed_relationship_document(
-        &self,
-        app: &HubApp,
-        endpoint: &IrohEndpoint,
-        target: DeviceSyncTarget,
-        local_device: &DeviceKeyBundle,
-        descriptor: RelationshipDocumentDescriptor,
-    ) -> Result<DeviceSyncReport, DeviceSyncNetworkError> {
-        self.sync_relationship_document_inner(app, endpoint, target, local_device, descriptor, true)
-            .await
-    }
-
-    async fn sync_relationship_document_inner(
-        &self,
-        app: &HubApp,
-        endpoint: &IrohEndpoint,
-        target: DeviceSyncTarget,
-        local_device: &DeviceKeyBundle,
-        descriptor: RelationshipDocumentDescriptor,
-        managed: bool,
-    ) -> Result<DeviceSyncReport, DeviceSyncNetworkError> {
-        let account_id = descriptor.account_id();
-        let selected = SelectedDocument::Relationship(descriptor);
-        let invalidation = SyncInvalidationBaseline::capture(app, &selected)?;
-        let expected_endpoint =
-            hub_core::ids::IrohEndpointId::from_bytes(*target.destination.id.as_bytes());
-        let context = app.authorize_sync_peer(
-            selected.account_id(),
-            target.device_id,
-            target.device_generation,
-            expected_endpoint,
-        )?;
-        let mut report = DeviceSyncReport::default();
-        let connection = match self.dialer.connect(endpoint, target.destination).await {
-            Ok(connection) => connection,
-            Err(error) => {
-                let result = Err(DeviceSyncNetworkError::from(error));
-                record_sync_diagnostic(
-                    app,
-                    account_id,
-                    LocalDiagnosticDirection::Outbound,
-                    &result,
-                    0,
-                );
-                return result.map(|()| report);
-            }
-        };
-        if AuthenticatedTransportPeer::from_connection(&connection).endpoint_id()
-            != context.authenticated_endpoint_id()
-        {
-            connection.close(0u8.into(), b"device sync endpoint mismatch");
-            let result = Err(DeviceSyncNetworkError::AuthenticatedEndpointChanged);
-            record_sync_diagnostic(
-                app,
-                account_id,
-                LocalDiagnosticDirection::Outbound,
-                &result,
-                0,
-            );
-            return result.map(|()| report);
-        }
-        let result = match timeout(
-            self.dialer.limits().connection_timeout,
-            run_initiator(
-                app,
-                &connection,
-                local_device,
-                selected,
-                context,
-                self.config,
-                &mut report,
-            ),
-        )
-        .await
-        {
-            Ok(result) => result,
-            Err(_) => Err(DeviceSyncNetworkError::ConnectionTimeout),
-        };
-        connection.close(0u8.into(), b"device sync closed");
-        record_sync_diagnostic(
-            app,
-            account_id,
-            LocalDiagnosticDirection::Outbound,
-            &result,
-            report.total_bytes(),
-        );
+        outbound(&result, report.total_bytes());
         let finalization =
             (!managed).then(|| invalidation.finalize(app, account_id, None, &mut report));
         if result.is_ok()
@@ -606,11 +527,8 @@ async fn run_initiator(
     config: DeviceSyncRuntimeConfig,
     report: &mut DeviceSyncReport,
 ) -> Result<(), DeviceSyncNetworkError> {
+    // The caller checked the connection's authenticated endpoint against `context`.
     let limits = ProtocolLimits::for_protocol(HubProtocol::DeviceSync);
-    let peer = AuthenticatedTransportPeer::from_connection(connection);
-    if peer.endpoint_id() != context.authenticated_endpoint_id() {
-        return Err(DeviceSyncNetworkError::AuthenticatedEndpointChanged);
-    }
     let mut stream = connection.open_bi().await?;
     app.revalidate_sync_peer(&context)?;
     let local_open = match &descriptor {
@@ -860,7 +778,7 @@ async fn write_session_error(
     let record = DeviceSyncRecord::from_session_error(&SyncSessionError {
         version: WireVersion::new(),
         error_code,
-        detail: SyncErrorDetail::new(detail.to_owned())
+        detail: SyncErrorDetail::new(detail.wire_name().to_owned())
             .expect("static device-sync error detail is bounded"),
     })?;
     write_record(stream, &record, limits, report).await?;
@@ -868,27 +786,27 @@ async fn write_session_error(
     Ok(())
 }
 
+/// What a peer is told about `error`: a code and a coarse detail, never local store state
+/// (code review app-sync-dm #14). `None` for a failure of the connection itself.
 fn session_error_for(
     error: &DeviceSyncNetworkError,
-) -> Option<(DeviceSyncErrorCode, &'static str)> {
-    let error = match error {
+) -> Option<(DeviceSyncErrorCode, DeviceSyncErrorDetail)> {
+    use DeviceSyncErrorCode as Code;
+    use DeviceSyncErrorDetail as Detail;
+    Some(match error {
         DeviceSyncNetworkError::Session(error) => document_session_error(error),
         DeviceSyncNetworkError::RelationshipSession(error) => relationship_session_error(error),
         DeviceSyncNetworkError::Authority(error) => authority_session_error(error),
-        DeviceSyncNetworkError::UnexpectedDocument => {
-            (DeviceSyncErrorCode::INVALID_OPEN, "invalid_open")
-        }
+        DeviceSyncNetworkError::UnexpectedDocument => (Code::INVALID_OPEN, Detail::InvalidOpen),
         DeviceSyncNetworkError::Wire(_) | DeviceSyncNetworkError::UnexpectedRecordKind(_) => {
-            (DeviceSyncErrorCode::PROTOCOL, "protocol")
+            (Code::PROTOCOL, Detail::Protocol)
         }
-        DeviceSyncNetworkError::Document(_) => (DeviceSyncErrorCode::PROTOCOL, "document_rejected"),
-        DeviceSyncNetworkError::CatchUp(_) => (DeviceSyncErrorCode::PROTOCOL, "catch_up_rejected"),
         DeviceSyncNetworkError::RelationshipRegistry(error) => relationship_registry_error(error),
-        DeviceSyncNetworkError::Store(_) => (DeviceSyncErrorCode::PROTOCOL, "store_rejected"),
-        DeviceSyncNetworkError::AccountViewCheckpoint(_) => {
-            (DeviceSyncErrorCode::PROTOCOL, "account_view_rejected")
-        }
-        DeviceSyncNetworkError::Rebuild(_) => (DeviceSyncErrorCode::PROTOCOL, "rebuild_rejected"),
+        DeviceSyncNetworkError::Document(_)
+        | DeviceSyncNetworkError::CatchUp(_)
+        | DeviceSyncNetworkError::Store(_)
+        | DeviceSyncNetworkError::AccountViewCheckpoint(_)
+        | DeviceSyncNetworkError::Rebuild(_) => (Code::PROTOCOL, Detail::Rejected),
         DeviceSyncNetworkError::Connect(_)
         | DeviceSyncNetworkError::Stream(_)
         | DeviceSyncNetworkError::Frame(_)
@@ -896,174 +814,101 @@ fn session_error_for(
         | DeviceSyncNetworkError::InvalidTarget
         | DeviceSyncNetworkError::RemoteError { .. }
         | DeviceSyncNetworkError::ConnectionTimeout => return None,
-    };
-    Some(error)
+    })
 }
 
-fn authority_session_error(error: &SyncAuthorityStateError) -> (DeviceSyncErrorCode, &'static str) {
+fn authority_session_error(
+    error: &SyncAuthorityStateError,
+) -> (DeviceSyncErrorCode, DeviceSyncErrorDetail) {
     match error {
         SyncAuthorityStateError::Authorization(
             AuthorizedPeerError::InvalidOpen(_)
             | AuthorizedPeerError::PeerSelectorMismatch
             | AuthorizedPeerError::DocumentMismatch,
-        ) => (DeviceSyncErrorCode::INVALID_OPEN, "invalid_open"),
-        _ => (DeviceSyncErrorCode::UNAUTHORIZED, "unauthorized"),
+        ) => (
+            DeviceSyncErrorCode::INVALID_OPEN,
+            DeviceSyncErrorDetail::InvalidOpen,
+        ),
+        _ => (
+            DeviceSyncErrorCode::UNAUTHORIZED,
+            DeviceSyncErrorDetail::Unauthorized,
+        ),
     }
 }
 
-fn document_session_error(error: &DocumentSyncSessionError) -> (DeviceSyncErrorCode, &'static str) {
+fn document_session_error(
+    error: &DocumentSyncSessionError,
+) -> (DeviceSyncErrorCode, DeviceSyncErrorDetail) {
+    use DeviceSyncErrorCode as Code;
+    use DeviceSyncErrorDetail as Detail;
+    use DocumentSyncSessionError as Error;
     match error {
-        DocumentSyncSessionError::CpuUnavailable => (DeviceSyncErrorCode::BUSY, "cpu_unavailable"),
-        DocumentSyncSessionError::PeerStateChanged { .. } => {
-            (DeviceSyncErrorCode::CONFLICT, "peer_state_changed")
+        Error::CpuUnavailable => (Code::BUSY, Detail::CpuUnavailable),
+        Error::PeerStateChanged { .. } => (Code::CONFLICT, Detail::PeerStateChanged),
+        Error::MessageMetadataExceeded
+        | Error::MessageBytesExceeded
+        | Error::SessionBytesExceeded
+        | Error::SessionChangesExceeded => (Code::LIMIT_EXCEEDED, Detail::LimitExceeded),
+        Error::Authority(_) | Error::Document(_) => (Code::UNAUTHORIZED, Detail::Rejected),
+        Error::InvalidAutomergeMessage | Error::UnsupportedAutomergeMessageVersion => {
+            (Code::PROTOCOL, Detail::InvalidMessage)
         }
-        DocumentSyncSessionError::MessageMetadataExceeded
-        | DocumentSyncSessionError::MessageBytesExceeded
-        | DocumentSyncSessionError::SessionBytesExceeded
-        | DocumentSyncSessionError::SessionChangesExceeded => {
-            (DeviceSyncErrorCode::LIMIT_EXCEEDED, "limit_exceeded")
-        }
-        DocumentSyncSessionError::Authority(_) | DocumentSyncSessionError::Document(_) => {
-            (DeviceSyncErrorCode::UNAUTHORIZED, "document_rejected")
-        }
-        DocumentSyncSessionError::InvalidAutomergeMessage
-        | DocumentSyncSessionError::UnsupportedAutomergeMessageVersion => {
-            (DeviceSyncErrorCode::PROTOCOL, "invalid_message")
-        }
-        DocumentSyncSessionError::DocumentOwnerUnavailable => {
-            (DeviceSyncErrorCode::PROTOCOL, "document_owner_unavailable")
-        }
-        DocumentSyncSessionError::InvalidPersistedPeerState => {
-            (DeviceSyncErrorCode::PROTOCOL, "invalid_peer_state")
-        }
-        DocumentSyncSessionError::SessionExpired => {
-            (DeviceSyncErrorCode::PROTOCOL, "session_expired")
-        }
-        DocumentSyncSessionError::SessionTerminated => {
-            (DeviceSyncErrorCode::PROTOCOL, "session_terminated")
-        }
-        DocumentSyncSessionError::Registry(_) => {
-            (DeviceSyncErrorCode::PROTOCOL, "registry_rejected")
-        }
-        DocumentSyncSessionError::Store(_) => (DeviceSyncErrorCode::PROTOCOL, "store_rejected"),
+        Error::SessionExpired => (Code::PROTOCOL, Detail::SessionExpired),
+        Error::SessionTerminated => (Code::PROTOCOL, Detail::SessionTerminated),
+        Error::DocumentOwnerUnavailable
+        | Error::InvalidPersistedPeerState
+        | Error::Registry(_)
+        | Error::Store(_) => (Code::PROTOCOL, Detail::Rejected),
     }
 }
 
 fn relationship_session_error(
     error: &RelationshipSyncSessionError,
-) -> (DeviceSyncErrorCode, &'static str) {
+) -> (DeviceSyncErrorCode, DeviceSyncErrorDetail) {
+    use DeviceSyncErrorCode as Code;
+    use DeviceSyncErrorDetail as Detail;
+    use RelationshipSyncSessionError as Error;
     match error {
-        RelationshipSyncSessionError::PeerStateChanged { .. } => {
-            (DeviceSyncErrorCode::CONFLICT, "peer_state_changed")
-        }
-        RelationshipSyncSessionError::MessageBytesExceeded
-        | RelationshipSyncSessionError::SessionBytesExceeded
-        | RelationshipSyncSessionError::SessionChangesExceeded => {
-            (DeviceSyncErrorCode::LIMIT_EXCEEDED, "limit_exceeded")
-        }
-        RelationshipSyncSessionError::Authority(_) | RelationshipSyncSessionError::Document(_) => {
-            (DeviceSyncErrorCode::UNAUTHORIZED, "relationship_rejected")
-        }
-        RelationshipSyncSessionError::UnsupportedAutomergeMessageVersion => {
-            (DeviceSyncErrorCode::PROTOCOL, "invalid_message")
-        }
-        RelationshipSyncSessionError::Codec(error) => document_session_error(error),
-        RelationshipSyncSessionError::DocumentOwnerUnavailable => {
-            (DeviceSyncErrorCode::PROTOCOL, "document_owner_unavailable")
-        }
-        RelationshipSyncSessionError::SessionExpired => {
-            (DeviceSyncErrorCode::PROTOCOL, "session_expired")
-        }
-        RelationshipSyncSessionError::SessionTerminated => {
-            (DeviceSyncErrorCode::PROTOCOL, "session_terminated")
-        }
-        RelationshipSyncSessionError::Registry(error) => relationship_registry_error(error),
-        RelationshipSyncSessionError::Store(_) => (DeviceSyncErrorCode::PROTOCOL, "store_rejected"),
+        Error::PeerStateChanged { .. } => (Code::CONFLICT, Detail::PeerStateChanged),
+        Error::MessageBytesExceeded
+        | Error::SessionBytesExceeded
+        | Error::SessionChangesExceeded => (Code::LIMIT_EXCEEDED, Detail::LimitExceeded),
+        Error::Authority(_) | Error::Document(_) => (Code::UNAUTHORIZED, Detail::Rejected),
+        Error::UnsupportedAutomergeMessageVersion => (Code::PROTOCOL, Detail::InvalidMessage),
+        Error::Codec(error) => document_session_error(error),
+        Error::SessionExpired => (Code::PROTOCOL, Detail::SessionExpired),
+        Error::SessionTerminated => (Code::PROTOCOL, Detail::SessionTerminated),
+        Error::Registry(error) => relationship_registry_error(error),
+        Error::DocumentOwnerUnavailable | Error::Store(_) => (Code::PROTOCOL, Detail::Rejected),
     }
 }
 
 fn relationship_registry_error(
     error: &super::RelationshipDocumentRegistryError,
-) -> (DeviceSyncErrorCode, &'static str) {
-    let detail = match error {
-        super::RelationshipDocumentRegistryError::DescriptorMismatch => {
-            "registry_descriptor_mismatch"
+) -> (DeviceSyncErrorCode, DeviceSyncErrorDetail) {
+    use super::RelationshipDocumentRegistryError as Error;
+    match error {
+        // The one refusal the opener acts on: it lets the sibling pull the document itself.
+        Error::Publication(error)
+            if matches!(
+                **error,
+                crate::AccountViewPublicationError::SyncedRelationshipPeerAuthorityMissing
+            ) =>
+        {
+            (
+                DeviceSyncErrorCode::PROTOCOL,
+                DeviceSyncErrorDetail::PeerAuthorityMissing,
+            )
         }
-        super::RelationshipDocumentRegistryError::PersistedHeadsMismatch => {
-            "registry_heads_mismatch"
-        }
-        super::RelationshipDocumentRegistryError::OrphanPeerState => "registry_orphan_peer_state",
-        super::RelationshipDocumentRegistryError::Document(_) => "registry_document_rejected",
-        super::RelationshipDocumentRegistryError::Store(_) => "registry_store_rejected",
-        super::RelationshipDocumentRegistryError::RelationshipStore(_) => {
-            "registry_relationship_store_rejected"
-        }
-        super::RelationshipDocumentRegistryError::EvidenceStore(_) => {
-            "registry_evidence_store_rejected"
-        }
-        super::RelationshipDocumentRegistryError::Publication(error) => {
-            return account_view_publication_error(error);
-        }
-        super::RelationshipDocumentRegistryError::Authority(_) => {
-            return (
-                DeviceSyncErrorCode::UNAUTHORIZED,
-                "registry_authority_rejected",
-            );
-        }
-    };
-    (DeviceSyncErrorCode::PROTOCOL, detail)
-}
-
-fn account_view_publication_error(
-    error: &crate::AccountViewPublicationError,
-) -> (DeviceSyncErrorCode, &'static str) {
-    let detail = match error {
-        crate::AccountViewPublicationError::Store(_) => "publication_store_rejected",
-        crate::AccountViewPublicationError::GovernanceStore(_) => {
-            "publication_governance_store_rejected"
-        }
-        crate::AccountViewPublicationError::Governance(_) => "publication_governance_rejected",
-        crate::AccountViewPublicationError::Manifest(_) => "publication_manifest_rejected",
-        crate::AccountViewPublicationError::DocumentCatalog(_) => {
-            "publication_document_catalog_rejected"
-        }
-        crate::AccountViewPublicationError::Source(_) => "publication_source_rejected",
-        crate::AccountViewPublicationError::Account(_) => "publication_account_rejected",
-        crate::AccountViewPublicationError::Document(_) => "publication_document_rejected",
-        crate::AccountViewPublicationError::RelationshipDocument(_) => {
-            "publication_relationship_document_rejected"
-        }
-        crate::AccountViewPublicationError::View(_) => "publication_view_rejected",
-        crate::AccountViewPublicationError::Canonical(_) => "publication_canonical_rejected",
-        crate::AccountViewPublicationError::Limit(_) => "publication_limit_rejected",
-        crate::AccountViewPublicationError::PeerGovernance(_) => {
-            "publication_peer_governance_rejected"
-        }
-        crate::AccountViewPublicationError::RelationshipStoreShape(_) => {
-            "publication_relationship_store_shape_rejected"
-        }
-        crate::AccountViewPublicationError::RelationshipStoreBuild(_) => {
-            "publication_relationship_store_build_rejected"
-        }
-        crate::AccountViewPublicationError::RelationshipPolicy(_) => {
-            "publication_relationship_policy_rejected"
-        }
-        crate::AccountViewPublicationError::Lane(_) => "publication_lane_rejected",
-        crate::AccountViewPublicationError::Direction(_) => "publication_direction_rejected",
-        crate::AccountViewPublicationError::Pair(_) => "publication_pair_rejected",
-        crate::AccountViewPublicationError::Private(_) => "publication_private_rejected",
-        crate::AccountViewPublicationError::EvidenceMismatch => "publication_evidence_mismatch",
-        crate::AccountViewPublicationError::SyncedRelationshipDescriptorMismatch => {
-            "publication_synced_relationship_descriptor_mismatch"
-        }
-        crate::AccountViewPublicationError::SyncedRelationshipGovernanceMismatch => {
-            "publication_synced_relationship_governance_mismatch"
-        }
-        crate::AccountViewPublicationError::SyncedRelationshipPeerAuthorityMissing => {
-            "publication_synced_relationship_peer_authority_missing"
-        }
-    };
-    (DeviceSyncErrorCode::PROTOCOL, detail)
+        Error::Authority(_) => (
+            DeviceSyncErrorCode::UNAUTHORIZED,
+            DeviceSyncErrorDetail::Rejected,
+        ),
+        _ => (
+            DeviceSyncErrorCode::PROTOCOL,
+            DeviceSyncErrorDetail::Rejected,
+        ),
+    }
 }
 
 fn record_sync_diagnostic(
@@ -1498,263 +1343,150 @@ impl DeviceSyncNetworkError {
         matches!(
             self,
             Self::RemoteError {
-                detail: DeviceSyncErrorDetail::Publication(
-                    AccountViewPublicationErrorDetail::SyncedRelationshipPeerAuthorityMissing
-                ),
+                detail: DeviceSyncErrorDetail::PeerAuthorityMissing,
                 ..
             }
         )
     }
 }
 
+/// The coarse reason a device-sync peer gives for ending a session: all a peer needs to act
+/// on, and nothing about the sender's store (code review app-sync-dm #14).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeviceSyncErrorDetail {
     InvalidOpen,
     Unauthorized,
     Protocol,
-    DocumentRejected,
-    RelationshipRejected,
     InvalidMessage,
     PeerStateChanged,
     LimitExceeded,
-    DocumentOwnerUnavailable,
-    InvalidPeerState,
     SessionExpired,
     SessionTerminated,
     CpuUnavailable,
-    RegistryRejected,
-    RegistryDescriptorMismatch,
-    RegistryHeadsMismatch,
-    RegistryOrphanPeerState,
-    RegistryDocumentRejected,
-    RegistryStoreRejected,
-    RegistryRelationshipStoreRejected,
-    RegistryEvidenceStoreRejected,
-    RegistryPublicationRejected,
-    RegistryAuthorityRejected,
-    Publication(AccountViewPublicationErrorDetail),
-    StoreRejected,
-    CatchUpRejected,
-    AccountViewRejected,
-    RebuildRejected,
+    /// The document, its registry or the store refused the session.
+    Rejected,
+    /// A pushed relationship names a contact the receiver holds no authority for yet: it pulls
+    /// the document itself (P-SIBLING-SYNC).
+    PeerAuthorityMissing,
     Unknown,
 }
 
+/// Every detail: its wire name, then its local diagnostic names as a relationship-session
+/// failure and as a peer's answer.
+const DETAILS: [(DeviceSyncErrorDetail, &str, &str, &str); 12] = {
+    use DeviceSyncErrorDetail as D;
+    [
+        (
+            D::InvalidOpen,
+            "invalid_open",
+            "relationship_invalid_open",
+            "remote_invalid_open",
+        ),
+        (
+            D::Unauthorized,
+            "unauthorized",
+            "relationship_unauthorized",
+            "remote_unauthorized",
+        ),
+        (
+            D::Protocol,
+            "protocol",
+            "relationship_protocol",
+            "remote_protocol",
+        ),
+        (
+            D::InvalidMessage,
+            "invalid_message",
+            "relationship_invalid_message",
+            "remote_invalid_message",
+        ),
+        (
+            D::PeerStateChanged,
+            "peer_state_changed",
+            "relationship_peer_state_changed",
+            "remote_peer_state_changed",
+        ),
+        (
+            D::LimitExceeded,
+            "limit_exceeded",
+            "relationship_limit_exceeded",
+            "remote_limit_exceeded",
+        ),
+        (
+            D::SessionExpired,
+            "session_expired",
+            "relationship_session_expired",
+            "remote_session_expired",
+        ),
+        (
+            D::SessionTerminated,
+            "session_terminated",
+            "relationship_session_terminated",
+            "remote_session_terminated",
+        ),
+        (
+            D::CpuUnavailable,
+            "cpu_unavailable",
+            "relationship_cpu_unavailable",
+            "remote_cpu_unavailable",
+        ),
+        (
+            D::Rejected,
+            "rejected",
+            "relationship_rejected",
+            "remote_rejected",
+        ),
+        (
+            D::PeerAuthorityMissing,
+            "peer_authority_missing",
+            "relationship_peer_authority_missing",
+            "remote_peer_authority_missing",
+        ),
+        (
+            D::Unknown,
+            "unknown",
+            "relationship_unknown",
+            "remote_unknown",
+        ),
+    ]
+};
+
 impl DeviceSyncErrorDetail {
     pub(crate) fn from_relationship_session(error: &RelationshipSyncSessionError) -> Self {
-        let (_, detail) = relationship_session_error(error);
-        Self::from_wire(detail)
+        relationship_session_error(error).1
     }
 
     fn from_wire(detail: &str) -> Self {
-        match detail {
-            "invalid_open" => Self::InvalidOpen,
-            "unauthorized" => Self::Unauthorized,
-            "protocol" => Self::Protocol,
-            "document_rejected" => Self::DocumentRejected,
-            "relationship_rejected" => Self::RelationshipRejected,
-            "invalid_message" => Self::InvalidMessage,
-            "peer_state_changed" => Self::PeerStateChanged,
-            "limit_exceeded" => Self::LimitExceeded,
-            "document_owner_unavailable" => Self::DocumentOwnerUnavailable,
-            "invalid_peer_state" => Self::InvalidPeerState,
-            "session_expired" => Self::SessionExpired,
-            "cpu_unavailable" => Self::CpuUnavailable,
-            "session_terminated" => Self::SessionTerminated,
-            "registry_rejected" => Self::RegistryRejected,
-            "registry_descriptor_mismatch" => Self::RegistryDescriptorMismatch,
-            "registry_heads_mismatch" => Self::RegistryHeadsMismatch,
-            "registry_orphan_peer_state" => Self::RegistryOrphanPeerState,
-            "registry_document_rejected" => Self::RegistryDocumentRejected,
-            "registry_store_rejected" => Self::RegistryStoreRejected,
-            "registry_relationship_store_rejected" => Self::RegistryRelationshipStoreRejected,
-            "registry_evidence_store_rejected" => Self::RegistryEvidenceStoreRejected,
-            "registry_publication_rejected" => Self::RegistryPublicationRejected,
-            "registry_authority_rejected" => Self::RegistryAuthorityRejected,
-            "store_rejected" => Self::StoreRejected,
-            "catch_up_rejected" => Self::CatchUpRejected,
-            "account_view_rejected" => Self::AccountViewRejected,
-            "rebuild_rejected" => Self::RebuildRejected,
-            detail => AccountViewPublicationErrorDetail::from_wire(detail)
-                .map(Self::Publication)
-                .unwrap_or(Self::Unknown),
+        DETAILS
+            .iter()
+            .find(|(_, wire, _, _)| *wire == detail)
+            .map_or(Self::Unknown, |(detail, ..)| *detail)
+    }
+
+    const fn names(self) -> (&'static str, &'static str, &'static str) {
+        let mut index = 0;
+        while index < DETAILS.len() {
+            let (detail, wire, relationship, remote) = DETAILS[index];
+            if detail as u8 == self as u8 {
+                return (wire, relationship, remote);
+            }
+            index += 1;
         }
+        unreachable!()
+    }
+
+    const fn wire_name(self) -> &'static str {
+        self.names().0
     }
 
     #[must_use]
     pub const fn relationship_diagnostic_name(self) -> &'static str {
-        match self {
-            Self::InvalidOpen => "relationship_invalid_open",
-            Self::Unauthorized => "relationship_unauthorized",
-            Self::Protocol => "relationship_protocol",
-            Self::DocumentRejected => "relationship_document_rejected",
-            Self::RelationshipRejected => "relationship_rejected",
-            Self::InvalidMessage => "relationship_invalid_message",
-            Self::PeerStateChanged => "relationship_peer_state_changed",
-            Self::LimitExceeded => "relationship_limit_exceeded",
-            Self::DocumentOwnerUnavailable => "relationship_document_owner_unavailable",
-            Self::InvalidPeerState => "relationship_invalid_peer_state",
-            Self::SessionExpired => "relationship_session_expired",
-            Self::CpuUnavailable => "relationship_cpu_unavailable",
-            Self::SessionTerminated => "relationship_session_terminated",
-            Self::RegistryRejected => "relationship_registry_rejected",
-            Self::RegistryDescriptorMismatch => "relationship_registry_descriptor_mismatch",
-            Self::RegistryHeadsMismatch => "relationship_registry_heads_mismatch",
-            Self::RegistryOrphanPeerState => "relationship_registry_orphan_peer_state",
-            Self::RegistryDocumentRejected => "relationship_registry_document_rejected",
-            Self::RegistryStoreRejected => "relationship_registry_store_rejected",
-            Self::RegistryRelationshipStoreRejected => {
-                "relationship_registry_relationship_store_rejected"
-            }
-            Self::RegistryEvidenceStoreRejected => "relationship_registry_evidence_store_rejected",
-            Self::RegistryPublicationRejected => "relationship_registry_publication_rejected",
-            Self::RegistryAuthorityRejected => "relationship_registry_authority_rejected",
-            Self::Publication(detail) => detail.diagnostic_name(),
-            Self::StoreRejected => "relationship_store_rejected",
-            Self::CatchUpRejected => "relationship_catch_up_rejected",
-            Self::AccountViewRejected => "relationship_account_view_rejected",
-            Self::RebuildRejected => "relationship_rebuild_rejected",
-            Self::Unknown => "relationship_unknown",
-        }
+        self.names().1
     }
 
     #[must_use]
     pub const fn remote_diagnostic_name(self) -> &'static str {
-        match self {
-            Self::InvalidOpen => "remote_protocol_invalid_open",
-            Self::Unauthorized => "remote_protocol_unauthorized",
-            Self::Protocol => "remote_protocol",
-            Self::DocumentRejected => "remote_document_rejected",
-            Self::RelationshipRejected => "remote_relationship_rejected",
-            Self::InvalidMessage => "remote_invalid_message",
-            Self::PeerStateChanged => "remote_peer_state_changed",
-            Self::LimitExceeded => "remote_protocol_limit_exceeded",
-            Self::DocumentOwnerUnavailable => "remote_document_owner_unavailable",
-            Self::InvalidPeerState => "remote_invalid_peer_state",
-            Self::SessionExpired => "remote_session_expired",
-            Self::CpuUnavailable => "remote_cpu_unavailable",
-            Self::SessionTerminated => "remote_session_terminated",
-            Self::RegistryRejected => "remote_registry_rejected",
-            Self::RegistryDescriptorMismatch => "remote_registry_descriptor_mismatch",
-            Self::RegistryHeadsMismatch => "remote_registry_heads_mismatch",
-            Self::RegistryOrphanPeerState => "remote_registry_orphan_peer_state",
-            Self::RegistryDocumentRejected => "remote_registry_document_rejected",
-            Self::RegistryStoreRejected => "remote_registry_store_rejected",
-            Self::RegistryRelationshipStoreRejected => {
-                "remote_registry_relationship_store_rejected"
-            }
-            Self::RegistryEvidenceStoreRejected => "remote_registry_evidence_store_rejected",
-            Self::RegistryPublicationRejected => "remote_registry_publication_rejected",
-            Self::RegistryAuthorityRejected => "remote_registry_authority_rejected",
-            Self::Publication(detail) => detail.diagnostic_name(),
-            Self::StoreRejected => "remote_store_rejected",
-            Self::CatchUpRejected => "remote_catch_up_rejected",
-            Self::AccountViewRejected => "remote_account_view_rejected",
-            Self::RebuildRejected => "remote_rebuild_rejected",
-            Self::Unknown => "remote_protocol_unknown",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AccountViewPublicationErrorDetail {
-    Store,
-    GovernanceStore,
-    Governance,
-    Manifest,
-    DocumentCatalog,
-    Source,
-    Account,
-    Document,
-    RelationshipDocument,
-    View,
-    Canonical,
-    Limit,
-    PeerGovernance,
-    RelationshipStoreShape,
-    RelationshipStoreBuild,
-    RelationshipPolicy,
-    Lane,
-    Direction,
-    Pair,
-    Private,
-    EvidenceMismatch,
-    SyncedRelationshipDescriptorMismatch,
-    SyncedRelationshipGovernanceMismatch,
-    SyncedRelationshipPeerAuthorityMissing,
-}
-
-impl AccountViewPublicationErrorDetail {
-    fn from_wire(detail: &str) -> Option<Self> {
-        Some(match detail {
-            "publication_store_rejected" => Self::Store,
-            "publication_governance_store_rejected" => Self::GovernanceStore,
-            "publication_governance_rejected" => Self::Governance,
-            "publication_manifest_rejected" => Self::Manifest,
-            "publication_document_catalog_rejected" => Self::DocumentCatalog,
-            "publication_source_rejected" => Self::Source,
-            "publication_account_rejected" => Self::Account,
-            "publication_document_rejected" => Self::Document,
-            "publication_relationship_document_rejected" => Self::RelationshipDocument,
-            "publication_view_rejected" => Self::View,
-            "publication_canonical_rejected" => Self::Canonical,
-            "publication_limit_rejected" => Self::Limit,
-            "publication_peer_governance_rejected" => Self::PeerGovernance,
-            "publication_relationship_store_shape_rejected" => Self::RelationshipStoreShape,
-            "publication_relationship_store_build_rejected" => Self::RelationshipStoreBuild,
-            "publication_relationship_policy_rejected" => Self::RelationshipPolicy,
-            "publication_lane_rejected" => Self::Lane,
-            "publication_direction_rejected" => Self::Direction,
-            "publication_pair_rejected" => Self::Pair,
-            "publication_private_rejected" => Self::Private,
-            "publication_evidence_mismatch" => Self::EvidenceMismatch,
-            "publication_synced_relationship_descriptor_mismatch" => {
-                Self::SyncedRelationshipDescriptorMismatch
-            }
-            "publication_synced_relationship_governance_mismatch" => {
-                Self::SyncedRelationshipGovernanceMismatch
-            }
-            "publication_synced_relationship_peer_authority_missing" => {
-                Self::SyncedRelationshipPeerAuthorityMissing
-            }
-            _ => return None,
-        })
-    }
-
-    #[must_use]
-    pub const fn diagnostic_name(self) -> &'static str {
-        match self {
-            Self::Store => "publication_store_rejected",
-            Self::GovernanceStore => "publication_governance_store_rejected",
-            Self::Governance => "publication_governance_rejected",
-            Self::Manifest => "publication_manifest_rejected",
-            Self::DocumentCatalog => "publication_document_catalog_rejected",
-            Self::Source => "publication_source_rejected",
-            Self::Account => "publication_account_rejected",
-            Self::Document => "publication_document_rejected",
-            Self::RelationshipDocument => "publication_relationship_document_rejected",
-            Self::View => "publication_view_rejected",
-            Self::Canonical => "publication_canonical_rejected",
-            Self::Limit => "publication_limit_rejected",
-            Self::PeerGovernance => "publication_peer_governance_rejected",
-            Self::RelationshipStoreShape => "publication_relationship_store_shape_rejected",
-            Self::RelationshipStoreBuild => "publication_relationship_store_build_rejected",
-            Self::RelationshipPolicy => "publication_relationship_policy_rejected",
-            Self::Lane => "publication_lane_rejected",
-            Self::Direction => "publication_direction_rejected",
-            Self::Pair => "publication_pair_rejected",
-            Self::Private => "publication_private_rejected",
-            Self::EvidenceMismatch => "publication_evidence_mismatch",
-            Self::SyncedRelationshipDescriptorMismatch => {
-                "publication_synced_relationship_descriptor_mismatch"
-            }
-            Self::SyncedRelationshipGovernanceMismatch => {
-                "publication_synced_relationship_governance_mismatch"
-            }
-            Self::SyncedRelationshipPeerAuthorityMissing => {
-                "publication_synced_relationship_peer_authority_missing"
-            }
-        }
+        self.names().2
     }
 }
 
@@ -1895,13 +1627,13 @@ mod tests {
         let (code, detail) = session_error_for(&missing_authority).unwrap();
         let remote = DeviceSyncNetworkError::RemoteError {
             code,
-            detail: DeviceSyncErrorDetail::from_wire(detail),
+            detail: DeviceSyncErrorDetail::from_wire(detail.wire_name()),
         };
         assert!(remote.sibling_pulls_refused_relationship());
         assert!(
             !DeviceSyncNetworkError::RemoteError {
                 code,
-                detail: DeviceSyncErrorDetail::RegistryRelationshipStoreRejected,
+                detail: DeviceSyncErrorDetail::Rejected,
             }
             .sibling_pulls_refused_relationship()
         );
@@ -1909,9 +1641,19 @@ mod tests {
 
     #[test]
     fn remote_error_detail_accepts_only_closed_values() {
+        for (detail, wire, ..) in DETAILS {
+            assert_eq!(DeviceSyncErrorDetail::from_wire(wire), detail);
+            assert_eq!(detail.wire_name(), wire);
+        }
+        // A store or registry failure reaches the peer only as `rejected`.
         assert_eq!(
-            DeviceSyncErrorDetail::from_wire("registry_orphan_peer_state"),
-            DeviceSyncErrorDetail::RegistryOrphanPeerState
+            session_error_for(&DeviceSyncNetworkError::from(
+                DocumentSyncSessionError::InvalidPersistedPeerState
+            )),
+            Some((
+                DeviceSyncErrorCode::PROTOCOL,
+                DeviceSyncErrorDetail::Rejected
+            ))
         );
         assert_eq!(
             DeviceSyncErrorDetail::from_wire("peer supplied private detail"),
