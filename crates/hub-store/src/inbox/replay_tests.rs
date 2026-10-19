@@ -1,18 +1,11 @@
-use std::sync::{
-    Arc, Barrier,
-    atomic::{AtomicUsize, Ordering},
-};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 
 use super::{
     codec::{DELIVERY_BINDING_BYTES, INBOX_HEADER_BYTES, RECEIPT_HEADER_BYTES, encode_allocator},
-    compaction_index::{compaction_index_key, encode_compaction_index_value},
+    compaction_index::decode_compaction_index_key,
     persistence::{delivery_key, packet_key},
-    processing_index::{
-        ProcessingIndexValue, decode_processing_index_key, encode_processing_index_value,
-        is_processing_cursor_key, processing_index_key,
-    },
     replay_usage::load_usage_in_read as load_replay_usage_in_read,
     repository::{
         InboxReceiveDisposition, MAX_INBOX_BYTES, MAX_INBOX_PACKETS, TestPreverifiedInboxItem,
@@ -22,39 +15,19 @@ use super::{
         RESERVED_TYPED_BYTES, RESERVED_TYPED_ROWS, admission_limits, enforce_usage_limits,
     },
 };
-use crate::{
-    InboxReceiveContext, InboxReceiveKind, InboxStoreError, MESSAGE_ARCHIVE_CONTENT_TYPE, Store,
-    StoreError, schema,
-};
+use crate::{InboxReceiveContext, InboxReceiveKind, InboxStoreError, Store, StoreError, schema};
 use hub_core::{
-    account_view::{
-        AccountDocumentFrontier, AccountDocumentFrontiers, AccountEvidenceFrontier,
-        AccountGovernanceHeads, AccountPeerGovernanceFrontiers, AccountViewCheckpoint,
-        AccountViewIdBody, AccountViewSnapshot, ContactViews, TrustedRelationshipLaneHeads,
-        derive_account_view_id,
-    },
-    bounded::BoundedVec,
-    device_sync::SyncHeads,
-    document::{RelationshipDocumentIdBody, SyncDocumentDescriptor},
     governance::GovernanceRefs,
-    ids::{
-        AccountId, DeliveryId, FriendRequestId, IrohEndpointId, MailboxInboxId, ManifestId,
-        PacketId, RelationshipEventId,
-    },
+    ids::{AccountId, DeliveryId, IrohEndpointId, MailboxInboxId, PacketId},
     limits::{PACKET_BODY_BYTES, RECEIPT_BODY_BYTES},
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
     },
     packet::{PacketCiphertext, PacketEnvelope},
     receipt::{Receipt, ReceiptUnsigned},
-    relationship_store::RelationshipQuarantineFrontier,
-    view::{
-        ContactView, RelationshipEventProvenance, RelationshipFreezeGovernanceIds,
-        RelationshipGovernanceHeads,
-    },
     wire::{
-        ContactState, ContentType, Ed25519Signature, PacketKind, PacketNonce, PayloadClass,
-        ReceiptStatus, WireVersion,
+        ContentType, Ed25519Signature, PacketKind, PacketNonce, PayloadClass, ReceiptStatus,
+        WireVersion,
     },
 };
 use hub_crypto::{
@@ -105,10 +78,8 @@ impl EntropySource for ScaleEntropy {
 }
 
 struct Fixture {
-    sender_account: AccountId,
     sender: DeviceKeyBundle,
     receiver: DeviceKeyBundle,
-    sender_governance: Vec<hub_core::governance::GovernanceEnvelope>,
     sender_manifest: DeviceManifest,
     receiver_manifest: DeviceManifest,
 }
@@ -143,10 +114,8 @@ impl Fixture {
             .clone();
         let receiver_manifest = manifest(AccountId::from_bytes([2; 32]), 1, &[&receiver]);
         Self {
-            sender_account,
             sender,
             receiver,
-            sender_governance,
             sender_manifest,
             receiver_manifest,
         }
@@ -309,105 +278,23 @@ impl Fixture {
             })
             .unwrap()
     }
-
-    fn authority_guard(&self, store: &Store) -> crate::PeerGovernanceFrontierGuard {
-        store
-            .peer_governance()
-            .snapshot_with_guard(
-                self.receiver_manifest.id_body.account_id,
-                self.sender_account,
-            )
-            .unwrap()
-            .1
-    }
 }
 
-fn install_accepted_contact(store: &Store, fixture: &Fixture) {
-    let receiver_account = fixture.receiver_manifest.id_body.account_id;
-    let peer_frontier = store
-        .peer_governance()
-        .merge_verified_closure(
-            receiver_account,
-            fixture.sender_account,
-            &fixture.sender_governance,
-        )
-        .unwrap();
-    let descriptor = SyncDocumentDescriptor::relationship(RelationshipDocumentIdBody {
-        version: WireVersion::new(),
-        owner_account: receiver_account,
-        peer_account: fixture.sender_account,
-        generation: 1,
-    });
-    let id_body = AccountViewIdBody {
-        version: WireVersion::new(),
-        account_id: receiver_account,
-        manifest: fixture.receiver_manifest.clone(),
-        source_heads: BoundedVec::new(Vec::new()).unwrap(),
-        relationship_heads: TrustedRelationshipLaneHeads::new(Vec::new()).unwrap(),
-        profile: None,
-        contacts: ContactViews::new(vec![ContactView {
-            version: WireVersion::new(),
-            peer_account: fixture.sender_account,
-            state: ContactState::ACCEPTED,
-            request_id: Some(FriendRequestId::from_bytes([50; 16])),
-            requested: Some(provenance(
-                51,
-                fixture.sender_account,
-                fixture.sender_manifest.manifest_id,
-            )),
-            accepted: Some(provenance(
-                52,
-                receiver_account,
-                fixture.receiver_manifest.manifest_id,
-            )),
-            private_policy_operation_id: None,
-        }])
-        .unwrap(),
-        space_directory: BoundedVec::new(Vec::new()).unwrap(),
-    };
-    let checkpoint = AccountViewCheckpoint {
-        version: WireVersion::new(),
-        account_id: receiver_account,
-        frontier: AccountEvidenceFrontier {
-            version: WireVersion::new(),
-            account_id: receiver_account,
-            governance_heads: AccountGovernanceHeads::new(Vec::new()).unwrap(),
-            source_heads: BoundedVec::new(Vec::new()).unwrap(),
-            quarantine: RelationshipQuarantineFrontier::empty(receiver_account).unwrap(),
-            documents: AccountDocumentFrontiers::new(vec![AccountDocumentFrontier {
-                document_id: descriptor.derive_document_id().unwrap(),
-                descriptor,
-                revision: 1,
-                heads: SyncHeads::new(Vec::new()).unwrap(),
-            }])
-            .unwrap(),
-            peer_governance: AccountPeerGovernanceFrontiers::new(vec![peer_frontier]).unwrap(),
-        },
-        snapshot: AccountViewSnapshot {
-            version: WireVersion::new(),
-            view_id: derive_account_view_id(&id_body).unwrap(),
-            id_body,
-        },
-    };
-    checkpoint.validate_integrity().unwrap();
-    crate::account_view::put_trusted_checkpoint_for_test(store, &checkpoint);
-    crate::account_view::audit(&store.database()).unwrap();
+/// The packets the compaction index holds, in its key order: every received row is processed.
+fn compaction_index_packets(store: &Store) -> Vec<PacketId> {
+    let read = store.database().begin_read().unwrap();
+    let index = read.open_table(schema::INBOX_COMPACTION).unwrap();
+    index
+        .iter()
+        .unwrap()
+        .map(|entry| {
+            decode_compaction_index_key(entry.unwrap().0.value())
+                .unwrap()
+                .1
+        })
+        .collect()
 }
 
-fn provenance(
-    marker: u8,
-    event_account: AccountId,
-    author_manifest_id: ManifestId,
-) -> RelationshipEventProvenance {
-    RelationshipEventProvenance {
-        version: WireVersion::new(),
-        event_id: RelationshipEventId::from_bytes([marker; 32]),
-        event_account,
-        author_manifest_id,
-        governance_heads: RelationshipGovernanceHeads::new(Vec::new()).unwrap(),
-        freeze_governance_ids: RelationshipFreezeGovernanceIds::new(Vec::new()).unwrap(),
-    }
-}
 #[test]
 fn duplicate_lost_receipt() {
     let temp = tempfile::tempdir().unwrap();
@@ -453,43 +340,7 @@ fn duplicate_lost_receipt() {
     assert_eq!(duplicate.receipt, expected);
     assert_eq!(duplicate.kind, InboxReceiveKind::DuplicateDelivery);
     assert_eq!(receipt_builds.load(Ordering::SeqCst), 1);
-    let claims = store
-        .inbox()
-        .claim_pending_processing(1_000, 2_000, 10)
-        .unwrap();
-    assert_eq!(claims.len(), 1);
-    assert!(
-        store
-            .inbox()
-            .claim_pending_processing(1_500, 2_500, 10)
-            .unwrap()
-            .is_empty()
-    );
-    let reclaimed = store
-        .inbox()
-        .claim_pending_processing(2_000, 3_000, 10)
-        .unwrap();
-    assert_eq!(reclaimed.len(), 1);
-    assert_eq!(reclaimed[0].claim_generation, 2);
-    assert!(
-        !store
-            .inbox()
-            .mark_processed(packet_id, claims[0].claim_generation)
-            .unwrap()
-    );
-    assert!(
-        store
-            .inbox()
-            .mark_processed(packet_id, reclaimed[0].claim_generation)
-            .unwrap()
-    );
-    assert!(
-        store
-            .inbox()
-            .claim_pending_processing(2_500, 3_500, 10)
-            .unwrap()
-            .is_empty()
-    );
+    assert_eq!(compaction_index_packets(&store), vec![packet_id]);
     let processed_duplicate = store
         .inbox()
         .receive(&packet, |_| panic!("stored receipt must be reused"))
@@ -527,12 +378,12 @@ fn new_revision_reuses_logical_delivery_and_gets_revision_bound_receipt() {
         revised_outcome.receipt.unsigned.packet_id,
         revised.envelope().packet_id
     );
-    let claims = store
-        .inbox()
-        .claim_pending_processing(3_000, 4_000, 10)
-        .unwrap();
-    assert_eq!(claims.len(), 1);
-    assert_eq!(claims[0].envelope.packet_id, first.envelope().packet_id);
+    // Both revisions are stored processed, each with its compaction row.
+    let mut expected = vec![first.envelope().packet_id, revised.envelope().packet_id];
+    let mut indexed = compaction_index_packets(&store);
+    expected.sort();
+    indexed.sort();
+    assert_eq!(indexed, expected);
     drop(store);
 
     let reopened = Store::open(Some(temp.path())).unwrap();
@@ -557,19 +408,6 @@ fn compacted_exact_envelope_receipt_recovery_survives_restart_and_rejects_substi
     let store = Store::open(Some(temp.path())).unwrap();
     let expected = fixture.receive(&store, &packet);
     fixture.receive(&store, &second);
-    let claims = store
-        .inbox()
-        .claim_pending_processing(3_000, 4_000, 2)
-        .unwrap();
-    assert_eq!(claims.len(), 2);
-    for claim in claims {
-        assert!(
-            store
-                .inbox()
-                .mark_processed(claim.envelope.packet_id, claim.claim_generation)
-                .unwrap()
-        );
-    }
     assert_eq!(store.inbox().compact_processed_payloads(2).unwrap(), 2);
     assert_eq!(
         store.inbox().lookup_packet(envelope.packet_id).unwrap(),
@@ -655,18 +493,6 @@ fn compacted_receipt_commitment_corruption_never_returns_the_receipt() {
         let envelope = packet.envelope().clone();
         let store = Store::open(Some(temp.path())).unwrap();
         fixture.receive(&store, &packet);
-        let claim = store
-            .inbox()
-            .claim_pending_processing(3_000, 4_000, 1)
-            .unwrap()
-            .pop()
-            .unwrap();
-        assert!(
-            store
-                .inbox()
-                .mark_processed(envelope.packet_id, claim.claim_generation)
-                .unwrap()
-        );
         assert_eq!(store.inbox().compact_processed_payloads(1).unwrap(), 1);
 
         let write = store.database().begin_write().unwrap();
@@ -719,34 +545,6 @@ fn receipt_sequence_allocation_rolls_back_with_receive() {
     let store = Store::open(Some(temp.path())).unwrap();
     let second = fixture.receive(&store, &fixture.packet(2, 32, 0));
     assert_eq!(second.unsigned.receipt_seq, 2);
-}
-
-#[test]
-fn concurrent_processing_claim_has_one_winner() {
-    let temp = tempfile::tempdir().unwrap();
-    let fixture = Fixture::new();
-    let store = Arc::new(Store::open(Some(temp.path())).unwrap());
-    fixture.receive(&store, &fixture.packet(1, 34, 0));
-    let barrier = Arc::new(Barrier::new(3));
-    let handles: Vec<_> = (0..2)
-        .map(|_| {
-            let store = Arc::clone(&store);
-            let barrier = Arc::clone(&barrier);
-            std::thread::spawn(move || {
-                barrier.wait();
-                store
-                    .inbox()
-                    .claim_pending_processing(1_000, 2_000, 1)
-                    .unwrap()
-            })
-        })
-        .collect();
-    barrier.wait();
-    let claims: Vec<_> = handles
-        .into_iter()
-        .flat_map(|handle| handle.join().unwrap())
-        .collect();
-    assert_eq!(claims.len(), 1);
 }
 
 #[test]
@@ -913,33 +711,18 @@ fn receive_disposition_assigns_opaque_capacity_to_duplicate_revisions_and_full_t
 }
 
 #[test]
-fn compaction_limit_one_removes_only_processed_payload_and_keeps_other_work_byte_identical() {
+fn compaction_limit_one_removes_only_the_oldest_payload_and_keeps_other_rows_byte_identical() {
     let temp = tempfile::tempdir().unwrap();
     let fixture = Fixture::new();
-    let claimed = fixture.packet(1, 81, 0);
-    let processed = fixture.packet(2, 82, 0);
-    let pending = fixture.packet(3, 83, 0);
+    let packets = [
+        fixture.packet(1, 81, 0),
+        fixture.packet(2, 82, 0),
+        fixture.packet(3, 83, 0),
+    ];
     let store = Store::open(Some(temp.path())).unwrap();
-    fixture.receive(&store, &claimed);
-    fixture.receive(&store, &processed);
-    let claims = store
-        .inbox()
-        .claim_pending_processing(1_000, 2_000, 10)
-        .unwrap();
-    let processed_claim = claims
-        .iter()
-        .find(|claim| claim.envelope.packet_id == processed.envelope().packet_id)
-        .unwrap();
-    assert!(
-        store
-            .inbox()
-            .mark_processed(
-                processed_claim.envelope.packet_id,
-                processed_claim.claim_generation
-            )
-            .unwrap()
-    );
-    fixture.receive(&store, &pending);
+    for packet in &packets {
+        fixture.receive(&store, packet);
+    }
 
     assert!(matches!(
         store.inbox().compact_processed_payloads(0),
@@ -949,15 +732,18 @@ fn compaction_limit_one_removes_only_processed_payload_and_keeps_other_work_byte
         store.inbox().compact_processed_payloads(101),
         Err(InboxStoreError::InvalidQueryLimit)
     ));
-    let before = {
+    let read_state = |store: &Store| {
         let read = store.database().begin_read().unwrap();
         let inbox = read.open_table(schema::INBOX).unwrap();
-        let rows = [&pending, &claimed].map(|packet| {
+        let rows = packets.each_ref().map(|packet| {
             let key = packet_key(packet.envelope().packet_id);
-            inbox.get(key.as_slice()).unwrap().unwrap().value().to_vec()
+            inbox
+                .get(key.as_slice())
+                .unwrap()
+                .map(|value| value.value().to_vec())
         });
-        let processing = read.open_table(schema::INBOX_PROCESSING).unwrap();
-        let processing_rows = processing
+        let compaction = read.open_table(schema::INBOX_COMPACTION).unwrap();
+        let index_rows = compaction
             .iter()
             .unwrap()
             .map(|entry| {
@@ -965,35 +751,23 @@ fn compaction_limit_one_removes_only_processed_payload_and_keeps_other_work_byte
                 (key.value().to_vec(), value.value().to_vec())
             })
             .collect::<Vec<_>>();
-        let compaction = read.open_table(schema::INBOX_COMPACTION).unwrap();
-        assert_eq!(compaction.len().unwrap(), 1);
-        (rows, processing_rows)
+        (rows, index_rows)
     };
+    let before = read_state(&store);
+    assert!(before.0.iter().all(Option::is_some));
+    assert_eq!(before.1.len(), 3);
+    let oldest = decode_compaction_index_key(&before.1[0].0).unwrap().1;
 
     assert_eq!(store.inbox().compact_processed_payloads(1).unwrap(), 1);
-    let after = {
-        let read = store.database().begin_read().unwrap();
-        let inbox = read.open_table(schema::INBOX).unwrap();
-        let rows = [&pending, &claimed].map(|packet| {
-            let key = packet_key(packet.envelope().packet_id);
-            inbox.get(key.as_slice()).unwrap().unwrap().value().to_vec()
-        });
-        let processed_key = packet_key(processed.envelope().packet_id);
-        assert!(inbox.get(processed_key.as_slice()).unwrap().is_none());
-        let processing = read.open_table(schema::INBOX_PROCESSING).unwrap();
-        let processing_rows = processing
-            .iter()
-            .unwrap()
-            .map(|entry| {
-                let (key, value) = entry.unwrap();
-                (key.value().to_vec(), value.value().to_vec())
-            })
-            .collect::<Vec<_>>();
-        let compaction = read.open_table(schema::INBOX_COMPACTION).unwrap();
-        assert_eq!(compaction.len().unwrap(), 0);
-        (rows, processing_rows)
-    };
-    assert_eq!(after, before);
+    let after = read_state(&store);
+    for (packet, (row_before, row_after)) in packets.iter().zip(before.0.iter().zip(&after.0)) {
+        if packet.envelope().packet_id == oldest {
+            assert!(row_after.is_none());
+        } else {
+            assert_eq!(row_after, row_before);
+        }
+    }
+    assert_eq!(after.1, before.1[1..]);
 }
 
 #[test]
@@ -1009,18 +783,6 @@ fn compaction_skips_swapped_processed_records_and_compacts_the_rest() {
     fixture.receive(&store, &first);
     fixture.receive(&store, &second);
     fixture.receive(&store, &third);
-    for claim in store
-        .inbox()
-        .claim_pending_processing(1_000, 2_000, 10)
-        .unwrap()
-    {
-        assert!(
-            store
-                .inbox()
-                .mark_processed(claim.envelope.packet_id, claim.claim_generation)
-                .unwrap()
-        );
-    }
     let first_key = packet_key(first.envelope().packet_id);
     let second_key = packet_key(second.envelope().packet_id);
     let write = store.database().begin_write().unwrap();
@@ -1092,7 +854,7 @@ fn compaction_skips_swapped_processed_records_and_compacts_the_rest() {
 }
 
 #[test]
-fn startup_repairs_corrupt_derived_inbox_usage_and_keeps_processing_usable() {
+fn startup_repairs_corrupt_derived_inbox_usage_and_keeps_compaction_usable() {
     let temp = tempfile::tempdir().unwrap();
     let fixture = Fixture::new();
     let first = fixture.packet(1, 61, 0);
@@ -1137,348 +899,11 @@ fn startup_repairs_corrupt_derived_inbox_usage_and_keeps_processing_usable() {
     drop(usage);
     drop(read);
     fixture.receive(&store, &second);
-    let claims = store
-        .inbox()
-        .claim_pending_processing(1_000, 2_000, 10)
-        .unwrap();
-    assert_eq!(claims.len(), 2);
-    for claim in claims {
-        assert!(
-            store
-                .inbox()
-                .mark_processed(claim.envelope.packet_id, claim.claim_generation)
-                .unwrap()
-        );
-    }
     assert_eq!(store.inbox().compact_processed_payloads(2).unwrap(), 2);
 }
 
 #[test]
-fn startup_repairs_processing_index_and_preserves_claim_order() {
-    let temp = tempfile::tempdir().unwrap();
-    let fixture = Fixture::new();
-    let claimed = fixture.packet(1, 67, 0);
-    let pending = fixture.packet(2, 68, 0);
-    let text = b"processed on receipt";
-    let processed = fixture.packet_with_payload(3, 69, 0, MESSAGE_ARCHIVE_CONTENT_TYPE, text);
-    let processed_received_at_ms;
-    {
-        let store = Store::open(Some(temp.path())).unwrap();
-        install_accepted_contact(&store, &fixture);
-        fixture.receive(&store, &claimed);
-        let claims = store
-            .inbox()
-            .claim_pending_processing(1_000, 2_000, 1)
-            .unwrap();
-        assert_eq!(claims.len(), 1);
-        assert_eq!(claims[0].envelope.packet_id, claimed.envelope().packet_id);
-        assert_eq!(claims[0].claim_generation, 1);
-        fixture.receive(&store, &pending);
-        let authority_guard = fixture.authority_guard(&store);
-        let outcome = store
-            .inbox()
-            .receive_text_message(
-                &processed,
-                &authority_guard,
-                &fixture.receiver,
-                text,
-                3_000,
-                &mut PatternEntropy(71),
-                |context| Ok(fixture.verified_receipt(context)),
-            )
-            .unwrap();
-        assert_eq!(outcome.kind, InboxReceiveKind::NewDelivery);
-        processed_received_at_ms = outcome.receipt.unsigned.received_at_ms;
-        let read = store.database().begin_read().unwrap();
-        let index = read.open_table(schema::INBOX_COMPACTION).unwrap();
-        assert_eq!(index.len().unwrap(), 1);
-        let key = compaction_index_key(processed_received_at_ms, processed.envelope().packet_id);
-        assert_eq!(
-            index.get(key.as_slice()).unwrap().unwrap().value(),
-            encode_compaction_index_value(processed_received_at_ms, processed.envelope().packet_id)
-                .as_slice()
-        );
-    }
-
-    let database = redb::Database::create(temp.path().join("hub.redb")).unwrap();
-    let write = database.begin_write().unwrap();
-    {
-        let mut index = write.open_table(schema::INBOX_PROCESSING).unwrap();
-        assert_eq!(index.len().unwrap(), 3);
-        let entries: Vec<_> = index
-            .iter()
-            .unwrap()
-            .filter_map(|entry| {
-                let (key, value) = entry.unwrap();
-                (!is_processing_cursor_key(key.value()))
-                    .then(|| (key.value().to_vec(), value.value().to_vec()))
-            })
-            .collect();
-        assert_eq!(entries.len(), 2);
-        assert!(index.remove(entries[0].0.as_slice()).unwrap().is_some());
-        let mut wrong_generation = entries[1].1.clone();
-        *wrong_generation.last_mut().unwrap() = wrong_generation.last().unwrap().wrapping_add(1);
-        index
-            .insert(entries[1].0.as_slice(), wrong_generation.as_slice())
-            .unwrap();
-        index
-            .insert(b"stray".as_slice(), [0xff_u8].as_slice())
-            .unwrap();
-        let mut compaction = write.open_table(schema::INBOX_COMPACTION).unwrap();
-        compaction
-            .remove(
-                compaction_index_key(processed_received_at_ms, processed.envelope().packet_id)
-                    .as_slice(),
-            )
-            .unwrap();
-        compaction
-            .insert(b"stray".as_slice(), [0xff_u8].as_slice())
-            .unwrap();
-    }
-    write.commit().unwrap();
-    drop(database);
-
-    // R-STORE-3 phase 2: the deferred audit after the open rebuilds the derived rows.
-    let store = Store::open(Some(temp.path())).unwrap();
-    store.run_deferred_audits();
-    let read = store.database().begin_read().unwrap();
-    let index = read.open_table(schema::INBOX_PROCESSING).unwrap();
-    assert_eq!(index.len().unwrap(), 3);
-    let work_packets: Vec<_> = index
-        .iter()
-        .unwrap()
-        .filter_map(|entry| {
-            let (key, _) = entry.unwrap();
-            (!is_processing_cursor_key(key.value()))
-                .then(|| decode_processing_index_key(key.value()).unwrap().1)
-        })
-        .collect();
-    assert_eq!(work_packets.len(), 2);
-    assert!(work_packets.contains(&pending.envelope().packet_id));
-    assert!(work_packets.contains(&claimed.envelope().packet_id));
-    assert!(!work_packets.contains(&processed.envelope().packet_id));
-    let compaction = read.open_table(schema::INBOX_COMPACTION).unwrap();
-    assert_eq!(compaction.len().unwrap(), 1);
-    let key = compaction_index_key(processed_received_at_ms, processed.envelope().packet_id);
-    assert_eq!(
-        compaction.get(key.as_slice()).unwrap().unwrap().value(),
-        encode_compaction_index_value(processed_received_at_ms, processed.envelope().packet_id)
-            .as_slice()
-    );
-    let pending_key = processing_index_key(0, pending.envelope().packet_id);
-    assert_eq!(
-        index.get(pending_key.as_slice()).unwrap().unwrap().value(),
-        encode_processing_index_value(ProcessingIndexValue {
-            claim_generation: 0,
-        })
-        .as_slice()
-    );
-    let claimed_key = processing_index_key(2_000, claimed.envelope().packet_id);
-    assert_eq!(
-        index.get(claimed_key.as_slice()).unwrap().unwrap().value(),
-        encode_processing_index_value(ProcessingIndexValue {
-            claim_generation: 1,
-        })
-        .as_slice()
-    );
-    let processed_key = processing_index_key(0, processed.envelope().packet_id);
-    assert!(index.get(processed_key.as_slice()).unwrap().is_none());
-    drop(index);
-    drop(read);
-
-    let pending_claim = store
-        .inbox()
-        .claim_pending_processing(1_500, 3_000, 10)
-        .unwrap();
-    assert_eq!(pending_claim.len(), 1);
-    assert_eq!(
-        pending_claim[0].envelope.packet_id,
-        pending.envelope().packet_id
-    );
-    assert_eq!(pending_claim[0].claim_generation, 1);
-    let reclaimed = store
-        .inbox()
-        .claim_pending_processing(2_000, 4_000, 10)
-        .unwrap();
-    assert_eq!(reclaimed.len(), 1);
-    assert_eq!(
-        reclaimed[0].envelope.packet_id,
-        claimed.envelope().packet_id
-    );
-    assert_eq!(reclaimed[0].claim_generation, 2);
-}
-
-#[test]
-fn claim_rejects_processing_index_embedded_packet_misdirection_before_rewrite() {
-    let temp = tempfile::tempdir().unwrap();
-    let fixture = Fixture::new();
-    let claimed = fixture.packet(1, 70, 0);
-    let pending = fixture.packet(2, 71, 0);
-    let store = Store::open(Some(temp.path())).unwrap();
-    fixture.receive(&store, &claimed);
-    fixture.receive(&store, &pending);
-    let claims = store
-        .inbox()
-        .claim_pending_processing(1_000, 2_000, 10)
-        .unwrap();
-    assert_eq!(claims.len(), 2);
-    assert!(claims.iter().all(|claim| claim.claim_generation == 1));
-
-    let write = store.database().begin_write().unwrap();
-    {
-        let mut inbox = write.open_table(schema::INBOX).unwrap();
-        let claimed_key = processing_index_key(2_000, claimed.envelope().packet_id);
-        let pending_key = processing_index_key(2_000, pending.envelope().packet_id);
-        let claimed_packet_key = packet_key(claimed.envelope().packet_id);
-        let pending_packet_key = packet_key(pending.envelope().packet_id);
-        let claimed_bytes = inbox
-            .get(claimed_packet_key.as_slice())
-            .unwrap()
-            .unwrap()
-            .value()
-            .to_vec();
-        let pending_bytes = inbox
-            .get(pending_packet_key.as_slice())
-            .unwrap()
-            .unwrap()
-            .value()
-            .to_vec();
-        assert!(
-            write
-                .open_table(schema::INBOX_PROCESSING)
-                .unwrap()
-                .get(claimed_key.as_slice())
-                .unwrap()
-                .is_some()
-        );
-        assert!(
-            write
-                .open_table(schema::INBOX_PROCESSING)
-                .unwrap()
-                .get(pending_key.as_slice())
-                .unwrap()
-                .is_some()
-        );
-        inbox
-            .insert(claimed_packet_key.as_slice(), pending_bytes.as_slice())
-            .unwrap();
-        inbox
-            .insert(pending_packet_key.as_slice(), claimed_bytes.as_slice())
-            .unwrap();
-    }
-    write.commit().unwrap();
-
-    let before = {
-        let read = store.database().begin_read().unwrap();
-        let inbox = read.open_table(schema::INBOX).unwrap();
-        let rows = [&claimed, &pending].map(|packet| {
-            let key = packet_key(packet.envelope().packet_id);
-            inbox.get(key.as_slice()).unwrap().unwrap().value().to_vec()
-        });
-        let index = read.open_table(schema::INBOX_PROCESSING).unwrap();
-        let index_rows = index
-            .iter()
-            .unwrap()
-            .map(|entry| {
-                let (key, value) = entry.unwrap();
-                (key.value().to_vec(), value.value().to_vec())
-            })
-            .collect::<Vec<_>>();
-        (rows, index_rows)
-    };
-    let error = store
-        .inbox()
-        .claim_pending_processing(2_000, 3_000, 10)
-        .unwrap_err();
-    assert!(matches!(
-        error,
-        InboxStoreError::Corrupt("inbox processing index packet id disagrees")
-    ));
-    let after = {
-        let read = store.database().begin_read().unwrap();
-        let inbox = read.open_table(schema::INBOX).unwrap();
-        let rows = [&claimed, &pending].map(|packet| {
-            let key = packet_key(packet.envelope().packet_id);
-            inbox.get(key.as_slice()).unwrap().unwrap().value().to_vec()
-        });
-        let index = read.open_table(schema::INBOX_PROCESSING).unwrap();
-        let index_rows = index
-            .iter()
-            .unwrap()
-            .map(|entry| {
-                let (key, value) = entry.unwrap();
-                (key.value().to_vec(), value.value().to_vec())
-            })
-            .collect::<Vec<_>>();
-        (rows, index_rows)
-    };
-    assert_eq!(after, before);
-}
-
-#[test]
-fn claim_limit_one_alternates_expired_and_pending_lanes_across_restart() {
-    let temp = tempfile::tempdir().unwrap();
-    let fixture = Fixture::new();
-    let expired = fixture.packet(1, 72, 0);
-    let mut pending = [
-        fixture.packet(2, 73, 0),
-        fixture.packet(3, 74, 0),
-        fixture.packet(4, 75, 0),
-    ];
-    pending.sort_unstable_by_key(|packet| *packet.envelope().packet_id.as_bytes());
-    let wrap = &pending[0];
-    let low = &pending[1];
-    let high = &pending[2];
-
-    {
-        let store = Store::open(Some(temp.path())).unwrap();
-        fixture.receive(&store, &expired);
-        let initial = store.inbox().claim_pending_processing(0, 10, 1).unwrap();
-        assert_eq!(initial[0].envelope.packet_id, expired.envelope().packet_id);
-        assert_eq!(initial[0].claim_generation, 1);
-        fixture.receive(&store, low);
-        fixture.receive(&store, high);
-        let reclaimed = store.inbox().claim_pending_processing(10, 20, 1).unwrap();
-        assert_eq!(
-            reclaimed[0].envelope.packet_id,
-            expired.envelope().packet_id
-        );
-        assert_eq!(reclaimed[0].claim_generation, 2);
-    }
-
-    let store = Store::open(Some(temp.path())).unwrap();
-    let first_pending = store.inbox().claim_pending_processing(11, 100, 1).unwrap();
-    assert_eq!(
-        first_pending[0].envelope.packet_id,
-        low.envelope().packet_id
-    );
-    let reclaimed = store.inbox().claim_pending_processing(20, 30, 1).unwrap();
-    assert_eq!(
-        reclaimed[0].envelope.packet_id,
-        expired.envelope().packet_id
-    );
-    assert_eq!(reclaimed[0].claim_generation, 3);
-    fixture.receive(&store, wrap);
-    let advanced_pending = store.inbox().claim_pending_processing(21, 100, 1).unwrap();
-    assert_eq!(
-        advanced_pending[0].envelope.packet_id,
-        high.envelope().packet_id
-    );
-    let reclaimed = store.inbox().claim_pending_processing(30, 40, 1).unwrap();
-    assert_eq!(
-        reclaimed[0].envelope.packet_id,
-        expired.envelope().packet_id
-    );
-    assert_eq!(reclaimed[0].claim_generation, 4);
-    let wrapped_pending = store.inbox().claim_pending_processing(31, 100, 1).unwrap();
-    assert_eq!(
-        wrapped_pending[0].envelope.packet_id,
-        wrap.envelope().packet_id
-    );
-}
-
-#[test]
-fn replay_compaction_restart_repairs_usage_after_claim_state_growth() {
+fn replay_compaction_after_restart_reuses_the_stored_receipt() {
     let temp = tempfile::tempdir().unwrap();
     let fixture = Fixture::new();
     let packet = fixture.packet(1, 63, 0);
@@ -1486,20 +911,6 @@ fn replay_compaction_restart_repairs_usage_after_claim_state_growth() {
     {
         let store = Store::open(Some(temp.path())).unwrap();
         receipt = fixture.receive(&store, &packet);
-    }
-    {
-        let store = Store::open(Some(temp.path())).unwrap();
-        let claims = store
-            .inbox()
-            .claim_pending_processing(1_000, 2_000, 1)
-            .unwrap();
-        assert_eq!(claims.len(), 1);
-        assert!(
-            store
-                .inbox()
-                .mark_processed(claims[0].envelope.packet_id, claims[0].claim_generation)
-                .unwrap()
-        );
     }
     {
         let store = Store::open(Some(temp.path())).unwrap();
@@ -1523,22 +934,8 @@ fn compaction_repairs_lost_receipt_index_without_replaying_effects() {
     let fixture = Fixture::new();
     let packet = fixture.packet(1, 64, 0);
     let packet_id = packet.envelope().packet_id;
-    let receipt;
     let store = Store::open(Some(temp.path())).unwrap();
-    {
-        receipt = fixture.receive(&store, &packet);
-        let claims = store
-            .inbox()
-            .claim_pending_processing(1_000, 2_000, 1)
-            .unwrap();
-        assert_eq!(claims.len(), 1);
-        assert!(
-            store
-                .inbox()
-                .mark_processed(claims[0].envelope.packet_id, claims[0].claim_generation)
-                .unwrap()
-        );
-    }
+    let receipt = fixture.receive(&store, &packet);
 
     let write = store.database().begin_write().unwrap();
     {
@@ -1596,18 +993,6 @@ fn startup_rejects_missing_or_orphaned_compacted_delivery_evidence() {
         let original_delivery_key = delivery_key(packet.envelope().delivery_id);
         let store = Store::open(Some(temp.path())).unwrap();
         fixture.receive(&store, &packet);
-        let claim = store
-            .inbox()
-            .claim_pending_processing(1_000, 2_000, 1)
-            .unwrap()
-            .pop()
-            .unwrap();
-        assert!(
-            store
-                .inbox()
-                .mark_processed(claim.envelope.packet_id, claim.claim_generation)
-                .unwrap()
-        );
         assert_eq!(store.inbox().compact_processed_payloads(1).unwrap(), 1);
         drop(store);
 
@@ -1696,18 +1081,6 @@ fn startup_audits_receipt_allocators_after_compaction() {
         let store = Store::open(Some(temp.path())).unwrap();
         fixture.receive(&store, &first);
         fixture.receive(&store, &second);
-        for claim in store
-            .inbox()
-            .claim_pending_processing(1_000, 2_000, 10)
-            .unwrap()
-        {
-            assert!(
-                store
-                    .inbox()
-                    .mark_processed(claim.envelope.packet_id, claim.claim_generation)
-                    .unwrap()
-            );
-        }
         assert_eq!(store.inbox().compact_processed_payloads(2).unwrap(), 2);
         let allocator_key = {
             let read = store.database().begin_read().unwrap();
@@ -1815,19 +1188,6 @@ fn replay_compaction_restart() {
             .unwrap();
         assert_eq!(snapshot.highest_seen, 10_000);
         assert_eq!(snapshot.binding_count, 3);
-        let claims = store
-            .inbox()
-            .claim_pending_processing(1_000, 2_000, 10)
-            .unwrap();
-        assert_eq!(claims.len(), 3);
-        for claim in claims {
-            assert!(
-                store
-                    .inbox()
-                    .mark_processed(claim.envelope.packet_id, claim.claim_generation)
-                    .unwrap()
-            );
-        }
         assert_eq!(store.inbox().compact_processed_payloads(100).unwrap(), 3);
     }
 
@@ -1885,13 +1245,9 @@ fn replay_lifecycle_21000_compacted_packets_keep_full_live_capacity_window_recei
 
     for batch_start in (1..=TOTAL_PACKETS).step_by(BATCH_SIZE) {
         let batch_end = (batch_start + BATCH_SIZE_U64 - 1).min(TOTAL_PACKETS);
-        let mut pending_count = 0_usize;
         let mut synthetic_items = Vec::with_capacity(BATCH_SIZE);
         for sequence in batch_start..=batch_end {
             let typed = sequence % TYPED_INTERVAL == 0;
-            if !typed {
-                pending_count += 1;
-            }
             if SAMPLE_SEQUENCES.contains(&sequence) {
                 if !synthetic_items.is_empty() {
                     let sequences = synthetic_items
@@ -1999,40 +1355,14 @@ fn replay_lifecycle_21000_compacted_packets_keep_full_live_capacity_window_recei
 
         {
             let read = store.database().begin_read().unwrap();
-            let processing = read.open_table(schema::INBOX_PROCESSING).unwrap();
-            let pending_rows = processing
-                .iter()
-                .unwrap()
-                .filter_map(Result::ok)
-                .filter(|(key, _)| !is_processing_cursor_key(key.value()))
-                .count();
             let compaction = read.open_table(schema::INBOX_COMPACTION).unwrap();
-            assert_eq!(
-                pending_rows + compaction.len().unwrap() as usize,
-                BATCH_SIZE
-            );
+            assert_eq!(compaction.len().unwrap() as usize, BATCH_SIZE);
         }
         if batch_end == 3_000 {
             super::audit_inbox(&store.database()).unwrap();
             drop(store);
             store = Store::open(Some(temp.path())).unwrap();
         }
-
-        let claims = store
-            .inbox()
-            .claim_pending_processing(batch_start + 20_000, batch_start + 21_000, BATCH_SIZE)
-            .unwrap();
-        assert_eq!(claims.len(), pending_count);
-        let marked = store
-            .inbox()
-            .mark_processed_batch_for_test(
-                &claims
-                    .iter()
-                    .map(|claim| (claim.envelope.packet_id, claim.claim_generation))
-                    .collect::<Vec<_>>(),
-            )
-            .unwrap();
-        assert!(marked.into_iter().all(|updated| updated));
         if batch_end == 6_000 {
             super::audit_inbox(&store.database()).unwrap();
             drop(store);
@@ -2149,17 +1479,6 @@ fn replay_lifecycle_21000_compacted_packets_keep_full_live_capacity_window_recei
     );
     let compaction = read.open_table(schema::INBOX_COMPACTION).unwrap();
     assert_eq!(compaction.len().unwrap(), 0);
-    let processing = read.open_table(schema::INBOX_PROCESSING).unwrap();
-    assert_eq!(
-        processing
-            .iter()
-            .unwrap()
-            .filter_map(Result::ok)
-            .filter(|(key, _)| !is_processing_cursor_key(key.value()))
-            .count(),
-        0
-    );
-    drop(processing);
     drop(compaction);
     drop(allocator);
     drop(allocators);
@@ -2252,18 +1571,6 @@ fn replay_lifecycle_21000_compacted_packets_keep_full_live_capacity_window_recei
             .receive(&overflow, |context| Ok(fixture.verified_receipt(context))),
         Err(InboxStoreError::ByteQuotaExceeded)
     ));
-    let claims = store
-        .inbox()
-        .claim_pending_processing(40_000, 50_000, 100)
-        .unwrap();
-    for claim in claims {
-        assert!(
-            store
-                .inbox()
-                .mark_processed(claim.envelope.packet_id, claim.claim_generation)
-                .unwrap()
-        );
-    }
     assert_eq!(store.inbox().compact_processed_payloads(100).unwrap(), 4);
     fixture.receive(&store, &overflow);
     assert!(first_outcome.receipt.unsigned.receipt_seq > TOTAL_PACKETS);
@@ -2359,7 +1666,7 @@ fn replay_lifecycle_21000_compacted_packets_keep_full_live_capacity_window_recei
         .unwrap()
         .unwrap();
     assert_eq!(snapshot.highest_seen, TOTAL_PACKETS + 5);
-    assert_eq!(store.inbox().compact_processed_payloads(1).unwrap(), 1);
+    while store.inbox().compact_processed_payloads(100).unwrap() > 0 {}
     assert!(
         store
             .inbox()
@@ -2850,8 +2157,8 @@ fn many_senders_past_the_global_replay_bound_evict_the_oldest_and_keep_the_newes
         envelope: template_packet.envelope(),
         receipt_seq: 1,
     });
-    // Each generation of the sender device is its own replay sender. Generation 1 stays
-    // pending, so its packet is live; generations 2 to 7 are compacted once admitted.
+    // Each generation of the sender device is its own replay sender. Generation 1's packet
+    // stays live (never compacted here); generations 2 to 7 are compacted once admitted.
     let mut packets = Vec::new();
     for generation in 1..=7_u32 {
         let sequence = u64::from(generation);
@@ -2879,10 +2186,16 @@ fn many_senders_past_the_global_replay_bound_evict_the_oldest_and_keep_the_newes
             )
             .unwrap();
         assert_eq!(outcomes[0].kind, InboxReceiveKind::NewDelivery);
-        if generation > 1 {
-            assert_eq!(store.inbox().compact_processed_payloads(100).unwrap(), 1);
-        }
         packets.push(envelope.packet_id);
+        if generation > 1 {
+            assert_eq!(
+                store
+                    .inbox()
+                    .compact_processed_payloads_keeping(100, packets[0])
+                    .unwrap(),
+                1
+            );
+        }
     }
 
     let kept = [1_u32, 5, 6, 7];

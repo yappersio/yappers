@@ -249,8 +249,6 @@ pub(crate) const INBOX: TableDefinition<&[u8], &[u8]> = TableDefinition::new("in
 pub(crate) const INBOX_RETENTION: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("inbox_retention");
 pub(crate) const INBOX_USAGE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("inbox_usage");
-pub(crate) const INBOX_PROCESSING: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("inbox_processing");
 pub(crate) const INBOX_COMPACTION: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("inbox_compaction");
 pub(crate) const REPLAY: TableDefinition<&[u8], &[u8]> = TableDefinition::new("replay");

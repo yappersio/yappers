@@ -103,7 +103,6 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::INBOX)?;
     write.open_table(schema::INBOX_USAGE)?;
     write.open_table(schema::INBOX_RETENTION)?;
-    write.open_table(schema::INBOX_PROCESSING)?;
     write.open_table(schema::INBOX_COMPACTION)?;
     write.open_table(schema::REPLAY)?;
     write.open_table(schema::REPLAY_BINDINGS)?;
@@ -274,7 +273,6 @@ pub(crate) fn rebuild_inbox_derived_rows_in_write(
     crate::inbox::usage::initialize_or_repair_usage_in_write(write, fresh)?;
     crate::inbox::replay_usage::initialize_or_repair_usage_in_write(write)?;
     crate::inbox::replay_order::initialize_or_repair_in_write(write)?;
-    crate::inbox::processing_index::initialize_or_repair_processing_index_in_write(write, fresh)?;
     crate::inbox::compaction_index::initialize_or_repair_compaction_index_in_write(write)
 }
 

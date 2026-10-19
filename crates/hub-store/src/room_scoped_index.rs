@@ -77,7 +77,11 @@ pub fn lane_chain_key(
     device: DeviceId,
     generation: u32,
 ) -> [u8; LANE_CHAIN_KEY_BYTES] {
-    concat_key(&[lane_scope.as_bytes(), device.as_bytes(), &generation.to_be_bytes()])
+    concat_key(&[
+        lane_scope.as_bytes(),
+        device.as_bytes(),
+        &generation.to_be_bytes(),
+    ])
 }
 
 // ---------------------------------------------------------------------
@@ -99,7 +103,11 @@ pub fn chain_positions_key(
     seq: u64,
     op: RoomOperationId,
 ) -> [u8; CHAIN_POSITIONS_KEY_BYTES] {
-    concat_key(&[&lane_chain_key(lane_scope, device, generation), &seq.to_be_bytes(), op.as_bytes()])
+    concat_key(&[
+        &lane_chain_key(lane_scope, device, generation),
+        &seq.to_be_bytes(),
+        op.as_bytes(),
+    ])
 }
 
 /// P-SPACE-AUTHZ (schema 84): each writer lane chain's `ANCHORED`
@@ -132,7 +140,11 @@ pub fn held_chains_key(
     device: DeviceId,
     generation: u32,
 ) -> [u8; HELD_CHAINS_KEY_BYTES] {
-    concat_key(&[room.as_bytes(), topic.as_bytes(), &lane_chain_key(lane_scope, device, generation)])
+    concat_key(&[
+        room.as_bytes(),
+        topic.as_bytes(),
+        &lane_chain_key(lane_scope, device, generation),
+    ])
 }
 
 pub(crate) const LANES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("room_scoped_lanes");
@@ -162,7 +174,11 @@ pub fn timeline_key(
     created_at_ms: u64,
     op: RoomOperationId,
 ) -> [u8; TIMELINE_KEY_BYTES] {
-    concat_key(&[topic.as_bytes(), &created_at_ms.to_be_bytes(), op.as_bytes()])
+    concat_key(&[
+        topic.as_bytes(),
+        &created_at_ms.to_be_bytes(),
+        op.as_bytes(),
+    ])
 }
 
 pub(crate) const MESSAGES: TableDefinition<&[u8], &[u8]> =
@@ -210,7 +226,11 @@ pub fn chain_touches_key(
     seq: u64,
     op: RoomOperationId,
 ) -> [u8; CHAIN_TOUCHES_KEY_BYTES] {
-    concat_key(&[&lane_chain_key(lane_scope, device, generation), &seq.to_be_bytes(), op.as_bytes()])
+    concat_key(&[
+        &lane_chain_key(lane_scope, device, generation),
+        &seq.to_be_bytes(),
+        op.as_bytes(),
+    ])
 }
 
 pub(crate) const MESSAGE_IDS: TableDefinition<&[u8], &[u8]> =
@@ -227,7 +247,12 @@ pub fn message_ids_key(
     created_at_ms: u64,
     op: RoomOperationId,
 ) -> [u8; MESSAGE_IDS_KEY_BYTES] {
-    concat_key(&[topic.as_bytes(), message_id.as_bytes(), &created_at_ms.to_be_bytes(), op.as_bytes()])
+    concat_key(&[
+        topic.as_bytes(),
+        message_id.as_bytes(),
+        &created_at_ms.to_be_bytes(),
+        op.as_bytes(),
+    ])
 }
 
 pub(crate) const EPOCH_CONTENT: TableDefinition<&[u8], &[u8]> =
@@ -256,7 +281,12 @@ pub fn key_grants_key(
     seal_op: RoomOperationId,
     index: u16,
 ) -> [u8; KEY_GRANTS_KEY_BYTES] {
-    concat_key(&[epoch.as_bytes(), device.as_bytes(), seal_op.as_bytes(), &index.to_be_bytes()])
+    concat_key(&[
+        epoch.as_bytes(),
+        device.as_bytes(),
+        seal_op.as_bytes(),
+        &index.to_be_bytes(),
+    ])
 }
 
 pub(crate) const SEAL_RECIPIENTS: TableDefinition<&[u8], &[u8]> =
@@ -335,7 +365,13 @@ pub fn loss_snapshots_key(
     device: DeviceId,
     generation: u32,
 ) -> [u8; LOSS_SNAPSHOTS_KEY_BYTES] {
-    concat_key(&[room.as_bytes(), loss.as_bytes(), topic.as_bytes(), subject.as_bytes(), &lane_chain_key(lane_scope, device, generation)])
+    concat_key(&[
+        room.as_bytes(),
+        loss.as_bytes(),
+        topic.as_bytes(),
+        subject.as_bytes(),
+        &lane_chain_key(lane_scope, device, generation),
+    ])
 }
 
 pub(crate) const REFUSALS: TableDefinition<&[u8], &[u8]> =
@@ -371,7 +407,12 @@ pub fn late_unread_key(
     channel: RoomChannelId,
     rev: u64,
 ) -> [u8; LATE_UNREAD_KEY_BYTES] {
-    concat_key(&[account.as_bytes(), room.as_bytes(), channel.as_bytes(), &rev.to_be_bytes()])
+    concat_key(&[
+        account.as_bytes(),
+        room.as_bytes(),
+        channel.as_bytes(),
+        &rev.to_be_bytes(),
+    ])
 }
 /// The first and last possible [`LATE_UNREAD`] keys of one (account, room,
 /// channel), spanning every `rev`.
@@ -436,7 +477,14 @@ pub fn reaction_cache_key(
     created_at_ms: u64,
     op: RoomOperationId,
 ) -> [u8; REACTION_CACHE_KEY_BYTES] {
-    concat_key(&[topic.as_bytes(), target.as_bytes(), account.as_bytes(), &emoji_hash, &created_at_ms.to_be_bytes(), op.as_bytes()])
+    concat_key(&[
+        topic.as_bytes(),
+        target.as_bytes(),
+        account.as_bytes(),
+        &emoji_hash,
+        &created_at_ms.to_be_bytes(),
+        op.as_bytes(),
+    ])
 }
 
 pub(crate) const REACTION_WINNERS: TableDefinition<&[u8], &[u8]> =
@@ -453,7 +501,12 @@ pub fn reaction_winners_key(
     emoji_hash: [u8; EMOJI_HASH_BYTES],
     account: AccountId,
 ) -> [u8; REACTION_WINNERS_KEY_BYTES] {
-    concat_key(&[topic.as_bytes(), target.as_bytes(), &emoji_hash, account.as_bytes()])
+    concat_key(&[
+        topic.as_bytes(),
+        target.as_bytes(),
+        &emoji_hash,
+        account.as_bytes(),
+    ])
 }
 
 pub(crate) const REACTION_CHIPS: TableDefinition<&[u8], &[u8]> =
@@ -511,7 +564,11 @@ pub fn mentions_key(
     created_at_ms: u64,
     create: RoomOperationId,
 ) -> [u8; MENTIONS_KEY_BYTES] {
-    concat_key(&[topic.as_bytes(), &created_at_ms.to_be_bytes(), create.as_bytes()])
+    concat_key(&[
+        topic.as_bytes(),
+        &created_at_ms.to_be_bytes(),
+        create.as_bytes(),
+    ])
 }
 
 pub(crate) const UNREAD_COUNTERS: TableDefinition<&[u8], &[u8]> =
@@ -552,7 +609,12 @@ pub fn objectless_key(
     created_at_ms: u64,
     op: RoomOperationId,
 ) -> [u8; OBJECTLESS_KEY_BYTES] {
-    concat_key(&[room.as_bytes(), topic.as_bytes(), &created_at_ms.to_be_bytes(), op.as_bytes()])
+    concat_key(&[
+        room.as_bytes(),
+        topic.as_bytes(),
+        &created_at_ms.to_be_bytes(),
+        op.as_bytes(),
+    ])
 }
 
 // ---------------------------------------------------------------------
@@ -589,7 +651,12 @@ pub fn gov_positions_key(
     seq: u64,
     op: RoomOperationId,
 ) -> [u8; GOV_POSITIONS_KEY_BYTES] {
-    concat_key(&[topic.as_bytes(), chain.as_bytes(), &seq.to_be_bytes(), op.as_bytes()])
+    concat_key(&[
+        topic.as_bytes(),
+        chain.as_bytes(),
+        &seq.to_be_bytes(),
+        op.as_bytes(),
+    ])
 }
 
 pub(crate) const GOV_SUBJECTS: TableDefinition<&[u8], &[u8]> =
@@ -679,7 +746,12 @@ pub fn gov_attestations_key(
     account_id: AccountId,
     device_id: DeviceId,
 ) -> [u8; GOV_ATTESTATIONS_KEY_BYTES] {
-    concat_key(&[room_id.as_bytes(), checkpoint.as_bytes(), account_id.as_bytes(), device_id.as_bytes()])
+    concat_key(&[
+        room_id.as_bytes(),
+        checkpoint.as_bytes(),
+        account_id.as_bytes(),
+        device_id.as_bytes(),
+    ])
 }
 
 /// P-SPACE-CHECKPOINTS SC4b (schema 94): the stub of every governance

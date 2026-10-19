@@ -36,7 +36,6 @@ pub enum AccountNetworkFailureClass {
     ManifestRefresh,
     RoutePublication,
     AccountSync,
-    InboxProcessing,
     RelationshipPublication,
     PairingRuntime,
     LocalAccountActivation,
@@ -86,7 +85,6 @@ impl AccountNetworkFailureClass {
             Self::ManifestRefresh => "manifest_refresh",
             Self::RoutePublication => "route_publication",
             Self::AccountSync => "account_sync",
-            Self::InboxProcessing => "inbox_processing",
             Self::RelationshipPublication => "relationship_publication",
             Self::PairingRuntime => "pairing_runtime",
             Self::LocalAccountActivation => "local_account_activation",
@@ -171,9 +169,6 @@ pub(super) fn classify_runtime_failure(
             AccountNetworkFailureClass::RoutePublication
         }
         AccountNetworkRuntimeError::AccountSync(_) => AccountNetworkFailureClass::AccountSync,
-        AccountNetworkRuntimeError::InboxProcessing(_) => {
-            AccountNetworkFailureClass::InboxProcessing
-        }
         AccountNetworkRuntimeError::RelationshipPublication(_) => {
             AccountNetworkFailureClass::RelationshipPublication
         }

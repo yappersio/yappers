@@ -14,7 +14,7 @@ use hub_crypto::{
     CryptoError, DeviceKeyBundle, EntropySource, LocalMessageDirection, VerifiedPacket,
     VerifiedReceipt,
 };
-use redb::{ReadableDatabase, ReadableTable, WriteTransaction};
+use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, WriteTransaction};
 
 use crate::{Store, StoreError, schema};
 
@@ -22,19 +22,10 @@ use super::{
     codec::*,
     compaction_index::{
         compaction_index_key, decode_compaction_index_key, decode_compaction_index_value,
-        encode_compaction_index_value, insert_compaction_row_in_write,
+        encode_compaction_index_value,
     },
     persistence::*,
-    processing_index::{
-        ProcessingCursor, ProcessingIndexValue, ProcessingLane, decode_processing_index_key,
-        decode_processing_index_value, encode_processing_index_value, is_processing_cursor_key,
-        load_processing_cursor_in_write, processing_index_key, processing_index_through_key,
-        store_processing_cursor_in_write,
-    },
-    usage::{
-        InboxCapacityClass, apply_usage_delta, enforce_usage_limits, load_usage_in_write,
-        store_usage_in_write,
-    },
+    usage::{InboxCapacityClass, apply_usage_delta, load_usage_in_write, store_usage_in_write},
 };
 
 #[cfg(test)]
@@ -79,13 +70,6 @@ pub struct InboxReceiveContext<'a> {
 pub struct InboxReceiveOutcome {
     pub receipt: Receipt,
     pub kind: InboxReceiveKind,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct InboxProcessingClaim {
-    pub envelope: PacketEnvelope,
-    pub claim_generation: u64,
-    pub lease_until_ms: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,79 +135,6 @@ impl InboxReceiveDisposition {
             Self::Processed => InboxCapacityClass::Typed,
         }
     }
-}
-
-#[derive(Clone, Debug)]
-struct ProcessingCandidate {
-    old_index_key: Vec<u8>,
-    packet_id: PacketId,
-    record: InboxRecord,
-    prior_generation: u64,
-    prior_bytes: u64,
-    lane: ProcessingLane,
-}
-
-fn load_processing_candidate(
-    inbox: &impl ReadableTable<&'static [u8], &'static [u8]>,
-    index_key: &[u8],
-    index_value: &[u8],
-    lane: ProcessingLane,
-    now_ms: u64,
-) -> Result<ProcessingCandidate, InboxStoreError> {
-    let (ready_at_ms, packet_id) = decode_processing_index_key(index_key)?;
-    let index_value = decode_processing_index_value(index_value)?;
-    let packet_key = packet_key(packet_id);
-    let bytes = inbox
-        .get(packet_key.as_slice())?
-        .ok_or(InboxStoreError::Corrupt(
-            "inbox processing index packet is missing",
-        ))?
-        .value()
-        .to_vec();
-    let record = decode_inbox_record(&bytes)?;
-    if record.envelope.packet_id != packet_id {
-        return Err(InboxStoreError::Corrupt(
-            "inbox processing index packet id disagrees",
-        ));
-    }
-    let prior_generation = match (lane, record.processing) {
-        (ProcessingLane::Pending, ProcessingState::Pending)
-            if ready_at_ms == 0 && index_value.claim_generation == 0 =>
-        {
-            0
-        }
-        (
-            ProcessingLane::ExpiredClaimed,
-            ProcessingState::Claimed {
-                generation,
-                lease_until_ms,
-            },
-        ) if generation == index_value.claim_generation
-            && lease_until_ms == ready_at_ms
-            && lease_until_ms > 0
-            && lease_until_ms <= now_ms =>
-        {
-            generation
-        }
-        (_, ProcessingState::Processed) => {
-            return Err(InboxStoreError::Corrupt(
-                "processed inbox packet has processing index row",
-            ));
-        }
-        _ => {
-            return Err(InboxStoreError::Corrupt(
-                "inbox processing index disagrees with packet state",
-            ));
-        }
-    };
-    Ok(ProcessingCandidate {
-        old_index_key: index_key.to_vec(),
-        packet_id,
-        record,
-        prior_generation,
-        prior_bytes: u64::try_from(bytes.len()).map_err(|_| InboxStoreError::ByteQuotaExceeded)?,
-        lane,
-    })
 }
 
 pub struct InboxRepository<'store> {
@@ -426,11 +337,7 @@ pub(crate) fn forget_refused_delivery_in_write(
         return Err(InboxStoreError::PacketConflict);
     }
     match record.processing {
-        ProcessingState::Pending => {
-            write
-                .open_table(schema::INBOX_PROCESSING)?
-                .remove(processing_index_key(0, envelope.packet_id).as_slice())?;
-        }
+        ProcessingState::Pending => {}
         ProcessingState::Processed => {
             let received_at_ms = record.receipt.unsigned.received_at_ms;
             write
@@ -1691,31 +1598,16 @@ impl<'store> InboxRepository<'store> {
         validate_receipt(envelope, receiver, Some(receipt_seq), &receipt)?;
 
         let canonical_receipt = encode_canonical_body(&receipt)?;
-        let processing = if kind == InboxReceiveKind::DuplicateDelivery {
-            ProcessingState::Processed
-        } else {
-            match disposition {
-                InboxReceiveDisposition::Pending => ProcessingState::Pending,
-                InboxReceiveDisposition::Processed => ProcessingState::Processed,
-            }
-        };
-        let processing_index = (kind == InboxReceiveKind::NewDelivery
-            && processing == ProcessingState::Pending)
-            .then(|| {
-                (
-                    processing_index_key(0, envelope.packet_id),
-                    encode_processing_index_value(ProcessingIndexValue {
-                        claim_generation: 0,
-                    }),
-                )
-            });
-        let compaction_index = (processing == ProcessingState::Processed).then(|| {
+        // Every row is processed when it is stored: nothing processes inbox rows later, so it
+        // goes straight to compaction (the receive compacts a few older rows below).
+        let processing = ProcessingState::Processed;
+        let compaction_index = {
             let received_at_ms = receipt.unsigned.received_at_ms;
-            (
+            Some((
                 compaction_index_key(received_at_ms, envelope.packet_id),
                 encode_compaction_index_value(received_at_ms, envelope.packet_id),
-            )
-        });
+            ))
+        };
         let complete = encode_inbox_record(&canonical_envelope, &canonical_receipt, processing)?;
         let encoded_receipt = encode_receipt_bytes(
             &canonical_receipt,
@@ -1736,11 +1628,6 @@ impl<'store> InboxRepository<'store> {
                 inbox.insert(delivery_key.as_slice(), encoded.as_slice())?;
             }
         }
-        if let Some((key, value)) = processing_index {
-            write
-                .open_table(schema::INBOX_PROCESSING)?
-                .insert(key.as_slice(), value.as_slice())?;
-        }
         if let Some((key, value)) = compaction_index {
             let mut index = write.open_table(schema::INBOX_COMPACTION)?;
             if index.insert(key.as_slice(), value.as_slice())?.is_some() {
@@ -1758,6 +1645,12 @@ impl<'store> InboxRepository<'store> {
             &crate::PacketActivityRecord::received(envelope, &receipt)?,
         )?;
         apply_effect(write, kind, prepared_effect)?;
+        // Past a backlog, each receive compacts a few older processed rows in this same write
+        // (never this one, which its caller may still look up), so the processed rows stay
+        // bounded without a pass of their own.
+        if write.open_table(schema::INBOX_COMPACTION)?.len()? > INLINE_COMPACTION_BACKLOG {
+            compact_in_write(write, INLINE_COMPACTION_ROWS, Some(envelope.packet_id))?;
+        }
         Ok(InboxReceiveOutcome { receipt, kind })
     }
 
@@ -1910,330 +1803,6 @@ impl<'store> InboxRepository<'store> {
             .transpose()
     }
 
-    pub fn claim_pending_processing(
-        &self,
-        now_ms: u64,
-        lease_until_ms: u64,
-        limit: usize,
-    ) -> Result<Vec<InboxProcessingClaim>, InboxStoreError> {
-        if !(1..=100).contains(&limit) {
-            return Err(InboxStoreError::InvalidQueryLimit);
-        }
-        if lease_until_ms <= now_ms {
-            return Err(InboxStoreError::InvalidProcessingLease);
-        }
-        // An idle pass reads, and commits nothing (A-4).
-        if !processing_work_due(&self.store.database(), now_ms)? {
-            return Ok(Vec::new());
-        }
-        let write = durable_write(&self.store.database())?;
-        let cursor = load_processing_cursor_in_write(&write)?;
-        let (pending_candidates, expired_candidates) = {
-            let index = write.open_table(schema::INBOX_PROCESSING)?;
-            let inbox = write.open_table(schema::INBOX)?;
-            let pending_upper = processing_index_through_key(0);
-            let upper = processing_index_through_key(now_ms);
-            let mut pending = Vec::with_capacity(limit);
-            if let Some(last_pending) = cursor.last_pending_packet_id {
-                let last_key = processing_index_key(0, last_pending);
-                let after_last: (std::ops::Bound<&[u8]>, std::ops::Bound<&[u8]>) = (
-                    std::ops::Bound::Excluded(last_key.as_slice()),
-                    std::ops::Bound::Included(pending_upper.as_slice()),
-                );
-                for entry in index.range::<&[u8]>(after_last)? {
-                    let (key, value) = entry?;
-                    if is_processing_cursor_key(key.value()) {
-                        continue;
-                    }
-                    pending.push(load_processing_candidate(
-                        &inbox,
-                        key.value(),
-                        value.value(),
-                        ProcessingLane::Pending,
-                        now_ms,
-                    )?);
-                    if pending.len() == limit {
-                        break;
-                    }
-                }
-                if pending.len() < limit {
-                    let before_last: (std::ops::Bound<&[u8]>, std::ops::Bound<&[u8]>) = (
-                        std::ops::Bound::Unbounded,
-                        std::ops::Bound::Excluded(last_key.as_slice()),
-                    );
-                    for entry in index.range::<&[u8]>(before_last)? {
-                        let (key, value) = entry?;
-                        if is_processing_cursor_key(key.value()) {
-                            continue;
-                        }
-                        pending.push(load_processing_candidate(
-                            &inbox,
-                            key.value(),
-                            value.value(),
-                            ProcessingLane::Pending,
-                            now_ms,
-                        )?);
-                        if pending.len() == limit {
-                            break;
-                        }
-                    }
-                }
-            } else {
-                let initial_pending: (std::ops::Bound<&[u8]>, std::ops::Bound<&[u8]>) = (
-                    std::ops::Bound::Unbounded,
-                    std::ops::Bound::Included(pending_upper.as_slice()),
-                );
-                for entry in index.range::<&[u8]>(initial_pending)? {
-                    let (key, value) = entry?;
-                    if is_processing_cursor_key(key.value()) {
-                        continue;
-                    }
-                    pending.push(load_processing_candidate(
-                        &inbox,
-                        key.value(),
-                        value.value(),
-                        ProcessingLane::Pending,
-                        now_ms,
-                    )?);
-                    if pending.len() == limit {
-                        break;
-                    }
-                }
-            }
-            let mut expired = Vec::with_capacity(limit);
-            let expired_range: (std::ops::Bound<&[u8]>, std::ops::Bound<&[u8]>) = (
-                std::ops::Bound::Excluded(pending_upper.as_slice()),
-                std::ops::Bound::Included(upper.as_slice()),
-            );
-            for entry in index.range::<&[u8]>(expired_range)? {
-                let (key, value) = entry?;
-                if is_processing_cursor_key(key.value()) {
-                    continue;
-                }
-                expired.push(load_processing_candidate(
-                    &inbox,
-                    key.value(),
-                    value.value(),
-                    ProcessingLane::ExpiredClaimed,
-                    now_ms,
-                )?);
-                if expired.len() == limit {
-                    break;
-                }
-            }
-            (pending, expired)
-        };
-        let mut candidates = Vec::with_capacity(limit);
-        let mut pending = pending_candidates.into_iter();
-        let mut expired = expired_candidates.into_iter();
-        let mut next_lane = cursor.next_lane;
-        let mut last_pending_packet_id = cursor.last_pending_packet_id;
-        while candidates.len() < limit {
-            let candidate = match next_lane {
-                ProcessingLane::Pending => pending.next().or_else(|| expired.next()),
-                ProcessingLane::ExpiredClaimed => expired.next().or_else(|| pending.next()),
-            };
-            let Some(candidate) = candidate else {
-                break;
-            };
-            if candidate.lane == ProcessingLane::Pending {
-                last_pending_packet_id = Some(candidate.packet_id);
-            }
-            next_lane = candidate.lane.other();
-            candidates.push(candidate);
-        }
-        let mut replacements = Vec::with_capacity(candidates.len());
-        let mut claims = Vec::with_capacity(candidates.len());
-        let mut replaced_bytes_added = 0_u64;
-        let mut replaced_bytes_removed = 0_u64;
-        for candidate in candidates {
-            let generation = candidate
-                .prior_generation
-                .checked_add(1)
-                .ok_or(InboxStoreError::ProcessingClaimExhausted)?;
-            let envelope = encode_canonical_body(&candidate.record.envelope)?;
-            let receipt = encode_canonical_body(&candidate.record.receipt)?;
-            let encoded = encode_inbox_record(
-                &envelope,
-                &receipt,
-                ProcessingState::Claimed {
-                    generation,
-                    lease_until_ms,
-                },
-            )?;
-            let encoded_bytes =
-                u64::try_from(encoded.len()).map_err(|_| InboxStoreError::ByteQuotaExceeded)?;
-            replaced_bytes_added = replaced_bytes_added
-                .checked_add(encoded_bytes)
-                .ok_or(InboxStoreError::ByteQuotaExceeded)?;
-            replaced_bytes_removed = replaced_bytes_removed
-                .checked_add(candidate.prior_bytes)
-                .ok_or(InboxStoreError::ByteQuotaExceeded)?;
-            replacements.push((
-                packet_key(candidate.packet_id).to_vec(),
-                candidate.old_index_key,
-                processing_index_key(lease_until_ms, candidate.packet_id),
-                encode_processing_index_value(ProcessingIndexValue {
-                    claim_generation: generation,
-                }),
-                encoded,
-            ));
-            claims.push(InboxProcessingClaim {
-                envelope: candidate.record.envelope,
-                claim_generation: generation,
-                lease_until_ms,
-            });
-        }
-        if !replacements.is_empty() {
-            let usage = apply_usage_delta(
-                load_usage_in_write(&write)?,
-                0,
-                0,
-                replaced_bytes_added,
-                replaced_bytes_removed,
-            )?;
-            enforce_usage_limits(usage, InboxCapacityClass::Typed)?;
-            {
-                let mut index = write.open_table(schema::INBOX_PROCESSING)?;
-                for (_, _, new_key, _, _) in &replacements {
-                    if index.get(new_key.as_slice())?.is_some() {
-                        return Err(InboxStoreError::Corrupt(
-                            "inbox processing index replacement already exists",
-                        ));
-                    }
-                }
-                for (_, old_key, _, _, _) in &replacements {
-                    index.remove(old_key.as_slice())?;
-                }
-                for (_, _, new_key, new_value, _) in &replacements {
-                    index.insert(new_key.as_slice(), new_value.as_slice())?;
-                }
-            }
-            {
-                let mut inbox = write.open_table(schema::INBOX)?;
-                for (key, _, _, _, encoded) in replacements {
-                    inbox.insert(key.as_slice(), encoded.as_slice())?;
-                }
-            }
-            store_usage_in_write(&write, usage)?;
-            store_processing_cursor_in_write(
-                &write,
-                ProcessingCursor {
-                    next_lane,
-                    last_pending_packet_id,
-                },
-            )?;
-        };
-        write.commit()?;
-        Ok(claims)
-    }
-
-    pub fn mark_processed(
-        &self,
-        packet_id: PacketId,
-        claim_generation: u64,
-    ) -> Result<bool, InboxStoreError> {
-        let write = durable_write(&self.store.database())?;
-        let updated = self.mark_processed_in_write(&write, packet_id, claim_generation)?;
-        write.commit()?;
-        Ok(updated)
-    }
-
-    #[cfg(test)]
-    pub(super) fn mark_processed_batch_for_test(
-        &self,
-        claims: &[(PacketId, u64)],
-    ) -> Result<Vec<bool>, InboxStoreError> {
-        if claims.is_empty() || claims.len() > 100 {
-            return Err(InboxStoreError::InvalidQueryLimit);
-        }
-        let write = durable_write(&self.store.database())?;
-        let mut updated = Vec::with_capacity(claims.len());
-        for &(packet_id, claim_generation) in claims {
-            updated.push(self.mark_processed_in_write(&write, packet_id, claim_generation)?);
-        }
-        write.commit()?;
-        Ok(updated)
-    }
-
-    fn mark_processed_in_write(
-        &self,
-        write: &WriteTransaction,
-        packet_id: PacketId,
-        claim_generation: u64,
-    ) -> Result<bool, InboxStoreError> {
-        let key = packet_key(packet_id);
-        let Some(bytes) = ({
-            let inbox = write.open_table(schema::INBOX)?;
-            inbox
-                .get(key.as_slice())?
-                .map(|value| value.value().to_vec())
-        }) else {
-            return Ok(false);
-        };
-        let updated = {
-            let record = decode_inbox_record(&bytes)?;
-            if let ProcessingState::Claimed {
-                generation,
-                lease_until_ms,
-            } = record.processing
-            {
-                if generation != claim_generation {
-                    false
-                } else {
-                    let index_key = processing_index_key(lease_until_ms, packet_id);
-                    let indexed = {
-                        let index = write.open_table(schema::INBOX_PROCESSING)?;
-                        index
-                            .get(index_key.as_slice())?
-                            .map(|value| value.value().to_vec())
-                    }
-                    .ok_or(InboxStoreError::Corrupt(
-                        "claimed inbox packet has no processing index row",
-                    ))?;
-                    if decode_processing_index_value(&indexed)?.claim_generation != generation {
-                        return Err(InboxStoreError::Corrupt(
-                            "claimed inbox packet processing index disagrees",
-                        ));
-                    }
-                    let envelope = encode_canonical_body(&record.envelope)?;
-                    let receipt = encode_canonical_body(&record.receipt)?;
-                    let encoded =
-                        encode_inbox_record(&envelope, &receipt, ProcessingState::Processed)?;
-                    let usage = apply_usage_delta(
-                        load_usage_in_write(write)?,
-                        0,
-                        0,
-                        u64::try_from(encoded.len())
-                            .map_err(|_| InboxStoreError::ByteQuotaExceeded)?,
-                        u64::try_from(bytes.len())
-                            .map_err(|_| InboxStoreError::ByteQuotaExceeded)?,
-                    )?;
-                    enforce_usage_limits(usage, InboxCapacityClass::Typed)?;
-                    insert_compaction_row_in_write(
-                        write,
-                        record.receipt.unsigned.received_at_ms,
-                        packet_id,
-                    )?;
-                    {
-                        write
-                            .open_table(schema::INBOX_PROCESSING)?
-                            .remove(index_key.as_slice())?;
-                    }
-                    {
-                        let mut inbox = write.open_table(schema::INBOX)?;
-                        inbox.insert(key.as_slice(), encoded.as_slice())?;
-                    }
-                    store_usage_in_write(write, usage)?;
-                    true
-                }
-            } else {
-                false
-            }
-        };
-        Ok(updated)
-    }
-
     pub fn compact_processed_payloads(&self, limit: usize) -> Result<u64, InboxStoreError> {
         if !(1..=100).contains(&limit) {
             return Err(InboxStoreError::InvalidQueryLimit);
@@ -2254,6 +1823,38 @@ impl<'store> InboxRepository<'store> {
         }
         let write = durable_write(&self.store.database())?;
         super::retention::maintain_in_write(&write, super::retention::TURN_ROWS)?;
+        let removed = compact_in_write(&write, limit, None)?;
+        write.commit()?;
+        Ok(removed)
+    }
+
+    /// Test-only: [`Self::compact_processed_payloads`] that keeps `keep`'s row live.
+    #[cfg(test)]
+    pub(super) fn compact_processed_payloads_keeping(
+        &self,
+        limit: usize,
+        keep: PacketId,
+    ) -> Result<u64, InboxStoreError> {
+        let write = durable_write(&self.store.database())?;
+        let removed = compact_in_write(&write, limit, Some(keep))?;
+        write.commit()?;
+        Ok(removed)
+    }
+}
+
+/// How many older processed rows a receive compacts in its own write, past the backlog.
+const INLINE_COMPACTION_ROWS: usize = 2;
+/// The processed rows kept before a receive compacts any.
+const INLINE_COMPACTION_BACKLOG: u64 = 4_096;
+
+/// Compacts up to `limit` processed rows, oldest first, in `write`, never `keep`'s.
+fn compact_in_write(
+    write: &WriteTransaction,
+    limit: usize,
+    keep: Option<PacketId>,
+) -> Result<u64, InboxStoreError> {
+    {
+        let write = write;
         // Index rows that do not lead to a compactable record: dropped from the (derived) index
         // in this write, the record itself kept, so one bad row never stops compaction.
         let mut unreadable = Vec::new();
@@ -2271,6 +1872,7 @@ impl<'store> InboxRepository<'store> {
                     decode_compaction_index_key(key.value()),
                     decode_compaction_index_value(value.value()),
                 ) {
+                    (Ok(selector), _) if Some(selector.1) == keep => continue,
                     (Ok(selector), Ok(value)) if value == selector => selector,
                     _ => {
                         unreadable.push(key.value().to_vec());
@@ -2368,30 +1970,9 @@ impl<'store> InboxRepository<'store> {
                 }
             }
         }
-        store_usage_in_write(&write, usage)?;
-        write.commit()?;
+        store_usage_in_write(write, usage)?;
         Ok(removed)
     }
-}
-
-/// Whether a pending row or an expired claim waits for processing at `now_ms`. Read without a
-/// write transaction, so an idle pass commits nothing (A-4); the processing index orders by
-/// ready time, so the answer is its first row in range.
-fn processing_work_due(database: &redb::Database, now_ms: u64) -> Result<bool, InboxStoreError> {
-    let read = database.begin_read()?;
-    let index = read.open_table(schema::INBOX_PROCESSING)?;
-    let upper = processing_index_through_key(now_ms);
-    let due: (std::ops::Bound<&[u8]>, std::ops::Bound<&[u8]>) = (
-        std::ops::Bound::Unbounded,
-        std::ops::Bound::Included(upper.as_slice()),
-    );
-    for entry in index.range::<&[u8]>(due)? {
-        let (key, _) = entry?;
-        if !is_processing_cursor_key(key.value()) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 #[derive(Debug, thiserror::Error)]

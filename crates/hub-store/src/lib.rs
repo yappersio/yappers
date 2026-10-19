@@ -119,7 +119,19 @@ pub use room_scoped_durable::RoomScopedDurableStoreError;
 mod room_scoped_held_from;
 mod room_scoped_index;
 mod scoped_attachment_reference_page;
-pub use room_scoped_index::{ATTACHMENT_REFS_KEY_BYTES, DECRYPT_QUEUE_KEY_BYTES, EMOJI_HASH_BYTES, GOV_MEMBER_COUNT_CACHE_MAX_ROWS, LANE_CHAIN_KEY_BYTES, OBJECTLESS_KEY_BYTES, REACTION_CACHE_KEY_BYTES, REACTION_CHIPS_KEY_BYTES, REACTION_WINNERS_KEY_BYTES, RoomScopedIndexDelta, RoomScopedIndexTable, attachment_refs_key, chain_positions_key, chain_touches_key, content_key, decrypt_queue_key, epoch_content_key, fallout_key, fingerprints_key, gov_attestations_key, gov_checkpoints_key, gov_frontiers_key, gov_member_counts_key, gov_positions_key, gov_records_key, gov_stubs_key, held_chains_key, index_meta_key, key_grants_key, lane_chain_key, lanes_key, late_unread_key, late_unread_range, loss_snapshots_key, mentions_key, message_ids_key, message_payload_refs_key, messages_key, objectless_key, reaction_cache_key, reaction_chips_key, reaction_winners_key, refusals_key, seal_recipients_key, timeline_key, touches_key, unread_counters_key};
+pub use room_scoped_index::{
+    ATTACHMENT_REFS_KEY_BYTES, DECRYPT_QUEUE_KEY_BYTES, EMOJI_HASH_BYTES,
+    GOV_MEMBER_COUNT_CACHE_MAX_ROWS, LANE_CHAIN_KEY_BYTES, OBJECTLESS_KEY_BYTES,
+    REACTION_CACHE_KEY_BYTES, REACTION_CHIPS_KEY_BYTES, REACTION_WINNERS_KEY_BYTES,
+    RoomScopedIndexDelta, RoomScopedIndexTable, attachment_refs_key, chain_positions_key,
+    chain_touches_key, content_key, decrypt_queue_key, epoch_content_key, fallout_key,
+    fingerprints_key, gov_attestations_key, gov_checkpoints_key, gov_frontiers_key,
+    gov_member_counts_key, gov_positions_key, gov_records_key, gov_stubs_key, held_chains_key,
+    index_meta_key, key_grants_key, lane_chain_key, lanes_key, late_unread_key, late_unread_range,
+    loss_snapshots_key, mentions_key, message_ids_key, message_payload_refs_key, messages_key,
+    objectless_key, reaction_cache_key, reaction_chips_key, reaction_winners_key, refusals_key,
+    seal_recipients_key, timeline_key, touches_key, unread_counters_key,
+};
 mod room_scoped_join_request;
 pub use room_scoped_join_request::{
     MAX_ROOM_SCOPED_JOIN_REQUESTS, MAX_ROOM_SCOPED_JOIN_REQUESTS_PER_ROOM, RoomScopedJoinDenial,
@@ -248,8 +260,8 @@ pub use identity_init::{
     PairingAttemptRecoverySnapshot, PairingAttemptSnapshot, PairingPublicationPermit,
 };
 pub use inbox::{
-    InboxProcessingClaim, InboxReceiveContext, InboxReceiveKind, InboxReceiveOutcome,
-    InboxRepository, InboxStoreError, ReplaySnapshot,
+    InboxReceiveContext, InboxReceiveKind, InboxReceiveOutcome, InboxRepository, InboxStoreError,
+    ReplaySnapshot,
 };
 pub use mailbox_receipt_obligation::{
     MAX_MAILBOX_RECEIPT_OBLIGATION_PAGE, MAX_MAILBOX_RECEIPT_OBLIGATION_STORED_BYTES,

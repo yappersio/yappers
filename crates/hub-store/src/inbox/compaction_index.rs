@@ -84,22 +84,6 @@ pub(crate) fn decode_compaction_index_value(
     ))
 }
 
-pub(crate) fn insert_compaction_row_in_write(
-    write: &redb::WriteTransaction,
-    received_at_ms: u64,
-    packet_id: PacketId,
-) -> Result<(), InboxStoreError> {
-    let key = compaction_index_key(received_at_ms, packet_id);
-    let value = encode_compaction_index_value(received_at_ms, packet_id);
-    let mut index = write.open_table(schema::INBOX_COMPACTION)?;
-    if index.insert(key.as_slice(), value.as_slice())?.is_some() {
-        return Err(InboxStoreError::Corrupt(
-            "inbox compaction index row already exists",
-        ));
-    }
-    Ok(())
-}
-
 pub(crate) fn initialize_or_repair_compaction_index_in_write(
     write: &redb::WriteTransaction,
 ) -> StoreResult<()> {

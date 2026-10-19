@@ -298,10 +298,7 @@ impl FriendPacketIngress {
                         )
                         .map_err(FriendPacketIngressError::from);
                 match duplicate_dispatch {
-                    Ok(outcome) => {
-                        self.app.wake_inbox_processing();
-                        break outcome;
-                    }
+                    Ok(outcome) => break outcome,
                     Err(FriendPacketIngressError::Inbox(
                         hub_store::InboxStoreError::PreparedReceiptStateChanged
                         | hub_store::InboxStoreError::MessageArchive(
@@ -505,19 +502,15 @@ impl FriendPacketIngress {
                             now_ms,
                             build_receipt,
                         )?,
-                    SupportedFriendPacketContent::Opaque => {
-                        let outcome = self
-                            .app
-                            .store()
-                            .inbox()
-                            .receive_from_accepted_contact_with_prepared_accepted_artifact_ingress(
-                                &verified_packet,
-                                &prepared_accepted,
-                                build_receipt,
-                            )?;
-                        self.app.wake_inbox_processing();
-                        outcome
-                    }
+                    SupportedFriendPacketContent::Opaque => self
+                        .app
+                        .store()
+                        .inbox()
+                        .receive_from_accepted_contact_with_prepared_accepted_artifact_ingress(
+                            &verified_packet,
+                            &prepared_accepted,
+                            build_receipt,
+                        )?,
                 })
             })();
             match dispatch {

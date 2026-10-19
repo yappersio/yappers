@@ -352,13 +352,6 @@ impl AccountNetworkSupervisor {
             .and_then(AccountNetworkRuntime::delivery_retry_snapshot)
     }
 
-    #[must_use]
-    pub fn inbox_processing_snapshot(&self) -> Option<crate::InboxProcessingRuntimeSnapshot> {
-        self.runtime
-            .as_ref()
-            .map(AccountNetworkRuntime::inbox_processing_snapshot)
-    }
-
     /// R-NET-4: the optional subsystems the running network runs without,
     /// for diagnostics; empty while none is missing or nothing runs.
     #[must_use]
