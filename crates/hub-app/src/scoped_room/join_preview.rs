@@ -579,18 +579,24 @@ impl ScopedRoomUseCases {
         invite_expires_at_ms: Option<u64>,
     ) -> Option<RoomJoinPreview> {
         let space_name = state.name().filter(|name| !name.is_empty())?.clone();
-        let member_count = u32::try_from(state.members().count()).unwrap_or(u32::MAX);
+        let member_count = u32::try_from(state.member_count()).unwrap_or(u32::MAX);
         if member_count == 0 {
             return None;
         }
-        let online_count = self.space_presence(room_id).ok().map(|members| {
-            let online = members.iter().filter(|member| member.online).count();
-            u32::try_from(online).unwrap_or(u32::MAX).min(member_count)
-        });
+        let online_count = self
+            .space_online_count(room_id)
+            .ok()
+            .flatten()
+            .map(|online| online.min(member_count));
         let inviter_name = inviter.and_then(|inviter| {
-            let mut names =
-                member_profiles::member_display_names(&self.app, room_id, state, local_account_id);
-            let name = ProfileDisplayName::new(names.remove(&inviter)?).ok()?;
+            let name = ProfileDisplayName::new(member_profiles::member_display_name(
+                &self.app,
+                room_id,
+                state,
+                local_account_id,
+                inviter,
+            )?)
+            .ok()?;
             (!name.is_empty()).then_some(name)
         });
         Some(RoomJoinPreview {

@@ -325,7 +325,13 @@ impl ScopedRoomUseCases {
         }
         let next_cursor = (!cursor.governance_done || !content_done).then_some(cursor);
         partial |= next_cursor.is_some();
-        let names = member_profiles::member_display_names(&self.app, room_id, &state, local);
+        let names = member_profiles::member_display_names(
+            &self.app,
+            room_id,
+            &state,
+            local,
+            rows.iter().map(|entry| entry.actor_account_id),
+        );
         for entry in &mut rows {
             entry.actor_display_name = names
                 .get(&entry.actor_account_id)

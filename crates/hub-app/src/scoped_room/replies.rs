@@ -150,8 +150,7 @@ impl ScopedRoomUseCases {
         let local_account_id = self.local_account_id()?;
         let history = state.channel_history(local_account_id, channel_id);
         let reader = self.held_reader(state)?;
-        let names =
-            member_profiles::member_display_names(&self.app, room_id, state, local_account_id);
+        let mut names = BTreeMap::new();
         let mut targets: BTreeMap<RoomOperationId, ReplyTarget> = BTreeMap::new();
         for view in views.iter_mut() {
             let reply_author = view.author_account_id;
@@ -183,14 +182,36 @@ impl ScopedRoomUseCases {
                     has_attachments,
                 } => ScopedReplyState::Available {
                     author_account_id: *author_account_id,
-                    author_display_name: names.get(author_account_id).cloned(),
+                    author_display_name: names
+                        .entry(*author_account_id)
+                        .or_insert_with(|| {
+                            member_profiles::member_display_name(
+                                &self.app,
+                                room_id,
+                                state,
+                                local_account_id,
+                                *author_account_id,
+                            )
+                        })
+                        .clone(),
                     excerpt: excerpt.clone(),
                     has_attachments: *has_attachments,
                     mentions_reader: mentions(*author_account_id),
                 },
                 ReplyTarget::Deleted { author_account_id } => ScopedReplyState::Deleted {
                     author_account_id: *author_account_id,
-                    author_display_name: names.get(author_account_id).cloned(),
+                    author_display_name: names
+                        .entry(*author_account_id)
+                        .or_insert_with(|| {
+                            member_profiles::member_display_name(
+                                &self.app,
+                                room_id,
+                                state,
+                                local_account_id,
+                                *author_account_id,
+                            )
+                        })
+                        .clone(),
                     mentions_reader: mentions(*author_account_id),
                 },
                 ReplyTarget::Missing => ScopedReplyState::Missing,

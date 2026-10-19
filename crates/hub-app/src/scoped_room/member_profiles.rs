@@ -1106,30 +1106,48 @@ fn custodies(
     }))
 }
 
-/// Plan slice S47b: the display name of every current member of `room_id`
-/// this device knows -- the local account's from its own profile, every
-/// other member's from its stored card -- for the member list, voice
-/// participants and message authors.
+/// Names only the requested accounts, from the shared card cache; local profile wins.
 pub(super) fn member_display_names(
     app: &HubApp,
     room_id: RoomId,
     state: &GovernanceState,
     local_account_id: AccountId,
+    accounts: impl IntoIterator<Item = AccountId>,
 ) -> BTreeMap<AccountId, String> {
-    let mut names: BTreeMap<AccountId, String> = app
+    let wanted: BTreeSet<_> = accounts.into_iter().collect();
+    if wanted.is_empty() {
+        return BTreeMap::new();
+    }
+    let mut names = app
         .scoped_room_runtime
         .member_profiles()
         .with_held(app, room_id, |held| {
-            held.by_account
-                .values()
-                .filter(|name| state.is_member(name.account_id))
-                .map(|name| (name.account_id, name.display_name.clone()))
-                .collect()
+            wanted
+                .iter()
+                .filter(|account| state.is_member(**account))
+                .filter_map(|account| {
+                    held.by_account
+                        .get(account)
+                        .map(|name| (*account, name.display_name.clone()))
+                })
+                .collect::<BTreeMap<_, _>>()
         });
-    if let Some(profile) = local_profile(app, local_account_id) {
+    if wanted.contains(&local_account_id)
+        && let Some(profile) = local_profile(app, local_account_id)
+    {
         names.insert(local_account_id, profile.display_name.as_str().to_owned());
     }
     names
+}
+
+pub(super) fn member_display_name(
+    app: &HubApp,
+    room: RoomId,
+    state: &GovernanceState,
+    local: AccountId,
+    account: AccountId,
+) -> Option<String> {
+    member_display_names(app, room, state, local, [account]).remove(&account)
 }
 
 /// What a member list says of a member's profile photo without reading it

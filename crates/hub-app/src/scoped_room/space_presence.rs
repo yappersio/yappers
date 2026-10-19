@@ -408,10 +408,17 @@ struct Shown {
     last_seen_ms: Option<u64>,
 }
 
+#[path = "space_presence/online_count.rs"]
+mod online_count;
+use online_count::OnlineCount;
+
 /// One Space's book.
 #[derive(Default)]
 struct RoomBook {
     mirror: bool,
+    online_count: OnlineCount,
+    count_state: Weak<hub_room::GovernanceState>,
+    count_requested: bool,
     /// The latest valid state of each member device, an `OFFLINE` one
     /// included until it expires.
     held: BTreeMap<(AccountId, DeviceId), HeldPresence>,
@@ -776,6 +783,21 @@ impl RoomBook {
     }
 
     /// Whether one of `account_id`'s devices holds a live state at `now_ms`.
+    fn refresh_count(&mut self, account: AccountId, now: u64) {
+        let until = self
+            .held
+            .range(device_range(account))
+            .filter(|(_, held)| held.is_online(now))
+            .map(|(_, held)| held.expires_at_ms())
+            .max();
+        self.online_count.set(account, until);
+    }
+    fn settle_count(&mut self, now: u64) {
+        while let Some(account) = self.online_count.expired(now) {
+            self.refresh_count(account, now);
+        }
+    }
+
     fn online(&self, account_id: AccountId, now_ms: u64) -> bool {
         self.held
             .range(device_range(account_id))
@@ -819,6 +841,7 @@ impl RoomBook {
     ) {
         let shown = self.shown_of(account_id, now_ms);
         let before = self.shown.get(&account_id).copied().unwrap_or_default();
+        self.refresh_count(account_id, now_ms);
         if shown.online && !before.online {
             change.came_online.push(account_id);
         }
@@ -1034,6 +1057,7 @@ impl RoomBook {
         self.ids
             .retain(|_, (account_id, _)| !lost.contains(account_id));
         for account_id in lost {
+            self.online_count.set(*account_id, None);
             if self.last_seen.remove(account_id).is_some() {
                 change.erase.push(*account_id);
             }
@@ -2016,12 +2040,13 @@ impl ScopedSpacePresence {
         local_account_id: AccountId,
         now_ms: u64,
     ) -> (u32, Vec<AccountId>) {
-        let book = self.state();
-        let Some(room) = book.rooms.get(&room_id) else {
+        let mut book = self.state();
+        let announces = book.sharing.is_on() && !book.offline;
+        let Some(room) = book.rooms.get_mut(&room_id) else {
             return (0, Vec::new());
         };
-        let local_online = (book.sharing.is_on() && !book.offline && room.started > 0)
-            || room.online(local_account_id, now_ms);
+        room.settle_count(now_ms);
+        let local_online = (announces && room.started > 0) || room.online(local_account_id, now_ms);
         let online: Vec<AccountId> = accounts
             .iter()
             .copied()
@@ -2035,11 +2060,8 @@ impl ScopedSpacePresence {
             .collect();
         // What the book shows may trail `now_ms` by one sweep; the count
         // never names fewer than the answer does.
-        let online_count = (room
-            .shown
-            .iter()
-            .filter(|(account_id, shown)| shown.online && **account_id != local_account_id)
-            .count()
+        let online_count = (room.online_count.len()
+            - usize::from(room.online_count.contains(local_account_id))
             + usize::from(local_online))
         .max(online.len());
         (u32::try_from(online_count).unwrap_or(u32::MAX), online)
@@ -2409,6 +2431,50 @@ impl ScopedSpacePresence {
             room.wake();
         }
         effects
+    }
+
+    fn online_count(
+        &self,
+        room_id: RoomId,
+        state: &Arc<hub_room::GovernanceState>,
+        local: AccountId,
+        now: u64,
+        blocked: Arc<BTreeSet<AccountId>>,
+    ) -> Option<u32> {
+        let mut book = self.state();
+        let announces = book.sharing.is_on() && !book.offline;
+        let Some(room) = book.rooms.get_mut(&room_id) else {
+            return Some(0);
+        };
+        room.settle_count(now);
+        room.online_count.blocked(Arc::clone(&blocked));
+        if room.online_count.len() > 0
+            && !std::ptr::eq(room.count_state.as_ptr(), Arc::as_ptr(state))
+        {
+            room.count_requested = true;
+            room.wake();
+            return None;
+        }
+        let local_extra = announces
+            && room.started > 0
+            && !blocked.contains(&local)
+            && !room.online_count.contains(local);
+        Some(
+            u32::try_from(room.online_count.visible() + usize::from(local_extra))
+                .unwrap_or(u32::MAX),
+        )
+    }
+    fn count_requested(&self, room: RoomId) -> bool {
+        self.state()
+            .rooms
+            .get(&room)
+            .is_some_and(|room| room.count_requested)
+    }
+    fn count_verified(&self, room: RoomId, state: &Arc<hub_room::GovernanceState>) -> bool {
+        self.state().rooms.get_mut(&room).is_some_and(|room| {
+            room.count_state = Arc::downgrade(state);
+            std::mem::take(&mut room.count_requested)
+        })
     }
 
     /// What `room_id`'s book shows of each of `members` at `now_ms`, in
@@ -3051,6 +3117,31 @@ impl ScopedRoomUseCases {
             .filter(|account| state.is_member(*account) && !blocked.contains(account))
             .collect()
     }
+    /// Online accounts without constructing the member projection. None while a changed
+    /// membership view awaits the presence owner's verification; it publishes when ready.
+    pub fn space_online_count(
+        &self,
+        room_id: RoomId,
+    ) -> Result<Option<u32>, ScopedProjectionError> {
+        let local = self.local_account_id()?;
+        let state = governance::state(&self.app, room_id)?;
+        if !state.is_member(local) {
+            return Err(ScopedRoomError::NotSpaceMember {
+                room_id,
+                account_id: local,
+            }
+            .into());
+        }
+        let now = presence_now_ms().ok_or(ScopedRoomError::ClockUnavailable)?;
+        Ok(self.app.scoped_room_runtime.space_presence().online_count(
+            room_id,
+            &state,
+            local,
+            now,
+            super::blocks::blocked_accounts(&self.app),
+        ))
+    }
+
     /// Every current member of `room_id` with its online presence (plan
     /// slice S44e; see `space_presence`'s module doc), in ascending account
     /// order: whether it is online, its last seen, and -- only for an online
@@ -3264,7 +3355,15 @@ async fn run_room(
                 return;
             }
             // The book changed, or went: the loop reads it again.
-            RoomStep::Woken => {}
+            RoomStep::Woken => {
+                if app
+                    .scoped_room_runtime
+                    .space_presence()
+                    .count_requested(room_id)
+                {
+                    drop_lost(&app, room_id);
+                }
+            }
             RoomStep::Due => {
                 if let Some(now_ms) = presence_now_ms() {
                     tick(&app, room_id, now_ms);
@@ -3415,6 +3514,14 @@ fn drop_lost(app: &Arc<HubApp>, room_id: RoomId) {
                 && let Some(now_ms) = presence_now_ms()
             {
                 presence.drop_accounts(room_id, &lost, now_ms).apply(app);
+            }
+            if presence.count_verified(room_id, &state)
+                && let Ok(local) = runtime.local_account_id(app.store())
+            {
+                let _ = app.publish_state_invalidation(
+                    local,
+                    [StateInvalidationScope::SpacePresence { room_id }],
+                );
             }
         }
         Err(error) => tracing::debug!(
@@ -3845,6 +3952,68 @@ mod tests {
             .filter(|(room_id, to, _)| *room_id == room() && *to == peer)
             .map(|(_, _, frame)| frame.kind.clone())
             .collect()
+    }
+
+    #[test]
+    fn p8_online_counter_tracks_accounts_blocks_expiry_and_removal() {
+        let room_id = room();
+        let presence = ScopedSpacePresence::default();
+        presence.admit(
+            room_id,
+            vec![
+                state(1, 1, 1, 1, PresenceFlags::NONE, NOW),
+                state(1, 2, 2, 1, PresenceFlags::NONE, NOW + 10_000),
+                state(2, 3, 3, 1, PresenceFlags::NONE, NOW + 10_000),
+            ],
+            Vec::new(),
+            NOW + 10_000,
+        );
+        {
+            let mut book = presence.state();
+            let room = book.rooms.get_mut(&room_id).unwrap();
+            assert_eq!(room.online_count.len(), 2);
+            room.online_count
+                .blocked(Arc::new(BTreeSet::from([account(1)])));
+            assert_eq!(room.online_count.visible(), 1);
+            room.online_count.blocked(Arc::new(BTreeSet::new()));
+            assert_eq!(room.online_count.visible(), 2);
+        }
+        presence.admit(
+            room_id,
+            vec![state(1, 1, 1, 2, PresenceFlags::OFFLINE, NOW + 20_000)],
+            Vec::new(),
+            NOW + 20_000,
+        );
+        let mut book = presence.state();
+        let room = book.rooms.get_mut(&room_id).unwrap();
+        assert_eq!(
+            room.online_count.len(),
+            2,
+            "the other device keeps the account online"
+        );
+        room.settle_count(NOW + 10_000 + EXPIRY_MS);
+        assert_eq!(room.online_count.visible(), 0);
+        assert_eq!(room.online_count.len(), 0);
+        assert!(room.online_count.expired(u64::MAX).is_none());
+        drop(book);
+        presence.admit(
+            room_id,
+            vec![state(
+                2,
+                3,
+                3,
+                2,
+                PresenceFlags::NONE,
+                NOW + EXPIRY_MS + 20_000,
+            )],
+            Vec::new(),
+            NOW + EXPIRY_MS + 20_000,
+        );
+        let mut book = presence.state();
+        let room = book.rooms.get_mut(&room_id).unwrap();
+        assert_eq!(room.online_count.visible(), 1);
+        room.drop_accounts(&BTreeSet::from([account(2)]), &mut RoomChange::default());
+        assert_eq!(room.online_count.visible(), 0);
     }
 
     /// Plan slice S44e: an account is online while one of its devices is;

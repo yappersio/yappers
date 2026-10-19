@@ -1360,14 +1360,22 @@ impl ScopedRoomUseCases {
             .into());
         }
         super::channel_settings::require_live_channel(&state, channel_id)?;
-        let names =
-            member_profiles::member_display_names(&self.app, room_id, &state, local_account_id);
-        let blocked = blocks::blocked_accounts(&self.app);
-        Ok(self
+        let participants = self
             .app
             .scoped_room_runtime
             .voice_presence()
-            .participants(room_id, channel_id)
+            .participants(room_id, channel_id);
+        let names = member_profiles::member_display_names(
+            &self.app,
+            room_id,
+            &state,
+            local_account_id,
+            participants
+                .iter()
+                .map(|participant| participant.account_id),
+        );
+        let blocked = blocks::blocked_accounts(&self.app);
+        Ok(participants
             .into_iter()
             .map(|participant| ScopedVoiceParticipant {
                 display_name: names.get(&participant.account_id).cloned(),

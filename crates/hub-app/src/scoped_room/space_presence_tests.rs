@@ -585,6 +585,34 @@ async fn a_session_announces_this_device_and_asks_a_cold_book() {
     assert!(own.online, "the owner's own row is online");
     assert_eq!(own.link, None, "the local account never shows a link");
 
+    assert!(
+        eventually(LIVE_BOUND, || owner
+            .app
+            .scoped_rooms()
+            .space_online_count(room_id)
+            .unwrap()
+            == Some(2))
+        .await
+    );
+    blocks::set_blocked_for_test(&owner.app, &[member_id]);
+    assert_eq!(
+        owner
+            .app
+            .scoped_rooms()
+            .space_online_count(room_id)
+            .unwrap(),
+        Some(1)
+    );
+    blocks::set_blocked_for_test(&owner.app, &[]);
+    assert_eq!(
+        owner
+            .app
+            .scoped_rooms()
+            .space_online_count(room_id)
+            .unwrap(),
+        Some(2)
+    );
+
     peer.stop().await;
 }
 
