@@ -1068,6 +1068,12 @@ fn an_attach_files_role_vouches_for_a_newcomer_from_its_assignment_on() {
         Some(next_day)
     );
     member.send(room_id, channel_id, "before", at);
+    let before_id = messages_of(
+        &member,
+        lane_of(&member, room_id, channel_id, member.account_id()),
+    )[0]
+    .unsigned
+    .operation_id;
 
     let role = rooms
         .define_role(
@@ -1085,7 +1091,28 @@ fn an_attach_files_role_vouches_for_a_newcomer_from_its_assignment_on() {
     sync_governance(&owner, &member, room_id, channel_id);
     let state = governance::state(&member.app, room_id).expect("read the Space's governance");
     assert_eq!(newcomer_until(&state, member.account_id(), at + 30), None);
+    // Promotion cannot change the first message's anchored newcomer status.
+    assert!(matches!(
+        member.app.scoped_rooms().edit_text(
+            member.device(),
+            room_id,
+            channel_id,
+            before_id,
+            "https://example.org",
+            at + 29
+        ),
+        Err(ScopedRoomError::NewcomerProbation { .. })
+    ));
     member.send(room_id, channel_id, "vouched https://example.org", at + 30);
+    let vouched_id = messages_of(
+        &member,
+        lane_of(&member, room_id, channel_id, member.account_id()),
+    )
+    .last()
+    .unwrap()
+    .unsigned
+    .operation_id;
+
     // The owner holds what the member wrote, so the removal's statement
     // keeps it.
     import_scope(
@@ -1117,6 +1144,19 @@ fn an_attach_files_role_vouches_for_a_newcomer_from_its_assignment_on() {
             ..
         })
     ));
+    // Demotion cannot strip an already vouched create's reader status either.
+    member
+        .app
+        .scoped_rooms()
+        .edit_text(
+            member.device(),
+            room_id,
+            channel_id,
+            vouched_id,
+            "vouched https://example.org",
+            at + 55,
+        )
+        .unwrap();
     member.send(room_id, channel_id, "after", at + 60);
 
     let expected = vec![
@@ -1132,4 +1172,235 @@ fn an_attach_files_role_vouches_for_a_newcomer_from_its_assignment_on() {
         lane_of(&member, room_id, channel_id, member.account_id()),
     );
     assert_eq!(texts_and_newcomers(&owner, room_id, channel_id), expected);
+}
+
+#[tokio::test]
+async fn p8_probation_attachments_and_rejoins_use_the_signed_incarnation() {
+    use hub_core::{
+        content::ContentFileName, room_permissions::RoomPermissions, wire::ContentType,
+    };
+    let owner = TestAccount::create("p8-probation-owner");
+    let member = TestAccount::create("p8-probation-member");
+    let (room, channel) = room_with_members(&owner, &[&member], 1_000);
+    let rooms = owner.app.scoped_rooms();
+    rooms
+        .set_new_member_wait(owner.device(), room, 1, 1_100)
+        .unwrap();
+    sync_governance(&owner, &member, room, channel);
+    let files = tempfile::tempdir().unwrap();
+    let blobs = hub_net::FilesystemBlobStore::load(files.path().join("blobs"))
+        .await
+        .unwrap();
+    let path = files.path().join("file.txt");
+    std::fs::write(&path, b"file").unwrap();
+    let outgoing = super::ScopedOutgoingAttachment {
+        source_path: path,
+        file_name: ContentFileName::new("file.txt".into()).unwrap(),
+        media_type: ContentType::new("text/plain".into()).unwrap(),
+    };
+    let sender = member.app.scoped_rooms();
+    // Everyone's attach permission authorizes the file but never vouches for its author.
+    let denied = sender
+        .stage_attachments(
+            member.device(),
+            &blobs,
+            room,
+            channel,
+            vec![outgoing.clone()],
+            files.path(),
+            70_000,
+        )
+        .await;
+    assert!(matches!(
+        denied,
+        Err(ScopedRoomError::NewcomerProbation {
+            restriction: ScopedNewcomerRestriction::Attachments,
+            ..
+        })
+    ));
+    assert!(
+        member
+            .app
+            .store()
+            .physical_blobs()
+            .custody()
+            .unwrap()
+            .is_empty()
+    );
+    // A role with attach_files only in another channel is no global vouch.
+    let other = rooms
+        .create_channel(owner.device(), room, "files", 70_001)
+        .unwrap();
+    let local_role = rooms
+        .define_role(
+            owner.device(),
+            room,
+            "Files only",
+            RoomPermissions::NONE,
+            ScopedRoleLook::default(),
+            70_002,
+        )
+        .unwrap();
+    rooms
+        .assign_role(
+            owner.device(),
+            room,
+            local_role,
+            member.account_id(),
+            70_003,
+        )
+        .unwrap();
+    rooms
+        .set_channel_permission_override(
+            owner.device(),
+            room,
+            other,
+            hub_core::room_permission_controls::RoomPermissionOverrideTarget::Role {
+                role_id: local_role,
+            },
+            RoomPermissions::ATTACH_FILES,
+            RoomPermissions::NONE,
+            70_004,
+        )
+        .unwrap();
+    sync_governance(&owner, &member, room, other);
+    assert!(matches!(
+        sender.send_text(
+            member.device(),
+            room,
+            channel,
+            "https://example.org",
+            70_005
+        ),
+        Err(ScopedRoomError::NewcomerProbation {
+            restriction: ScopedNewcomerRestriction::Links,
+            ..
+        })
+    ));
+    // This fixture has no presence/runtime worker to finish permission fallout.
+    let settle = || {
+        for account in [&owner, &member] {
+            let lock = account.app.scoped_rooms().room_owner(room).unwrap();
+            let _guard = lock.lock().unwrap();
+            let mut done = false;
+            for _ in 0..64 {
+                if !index::reconcile_permission_chunk(&account.app, room)
+                    .unwrap()
+                    .pending
+                {
+                    done = true;
+                    break;
+                }
+            }
+            assert!(done, "the small permission fixture must settle");
+        }
+    };
+    settle();
+    let role = rooms
+        .define_role(
+            owner.device(),
+            room,
+            "Trusted",
+            RoomPermissions::ATTACH_FILES,
+            ScopedRoleLook::default(),
+            70_010,
+        )
+        .unwrap();
+    rooms
+        .assign_role(owner.device(), room, role, member.account_id(), 70_020)
+        .unwrap();
+    sync_governance(&owner, &member, room, channel);
+    settle();
+    let mut staged = sender
+        .stage_attachments(
+            member.device(),
+            &blobs,
+            room,
+            channel,
+            vec![outgoing],
+            files.path(),
+            70_030,
+        )
+        .await
+        .unwrap();
+    rooms
+        .unassign_role(owner.device(), room, role, member.account_id(), 70_040)
+        .unwrap();
+    sync_governance(&owner, &member, room, channel);
+    assert!(matches!(
+        sender.commit_staged_attachments(member.device(), &mut staged, "file", None, 70_050),
+        Err(ScopedRoomError::NewcomerProbation {
+            restriction: ScopedNewcomerRestriction::Attachments,
+            ..
+        })
+    ));
+    sender
+        .finish_staged_attachments(&blobs, staged)
+        .await
+        .unwrap();
+    // A past incarnation's role cannot vouch for a later rejoin.
+    rooms
+        .assign_role(owner.device(), room, role, member.account_id(), 70_060)
+        .unwrap();
+    sync_governance(&owner, &member, room, channel);
+    let old = governance::state(&member.app, room)
+        .unwrap()
+        .membership(member.account_id())
+        .unwrap();
+    rooms
+        .kick_member(owner.device(), room, member.account_id(), 70_070)
+        .unwrap();
+    sync_governance(&owner, &member, room, channel);
+    let ticket = rooms
+        .invite(owner.device(), room, member.account_id(), 70_080)
+        .unwrap();
+    import_scope(&owner, &member, room, authoring::space_scope(room));
+    let request = sender
+        .request_join(member.device(), &ticket, 70_090)
+        .unwrap();
+    let acceptance = sender
+        .accept_join(member.device(), &ticket, request, 70_100)
+        .unwrap();
+    rooms
+        .import_operations(room, vec![acceptance.clone()], Vec::new())
+        .unwrap();
+    assert_ne!(old, acceptance.unsigned.operation_id);
+    rooms
+        .grant_channel_access(
+            owner.device(),
+            room,
+            channel,
+            RoomChannelAccessGrantee::Member {
+                account_id: member.account_id(),
+                membership_operation_id: acceptance.unsigned.operation_id,
+            },
+            RoomChannelAccessMode::READ_WRITE,
+            70_110,
+        )
+        .unwrap();
+    sync_governance(&owner, &member, room, channel);
+    import_scope(
+        &owner,
+        &member,
+        room,
+        lane_of(&owner, room, channel, owner.account_id()),
+    );
+    assert!(matches!(
+        sender.send_text(
+            member.device(),
+            room,
+            channel,
+            "https://example.org",
+            140_000
+        ),
+        Err(ScopedRoomError::NewcomerProbation {
+            restriction: ScopedNewcomerRestriction::Links,
+            ..
+        })
+    ));
+    member.send(room, channel, "new incarnation", 140_010);
+    assert_eq!(
+        texts_and_newcomers(&member, room, channel),
+        vec![("new incarnation".into(), true)]
+    );
 }

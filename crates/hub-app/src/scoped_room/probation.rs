@@ -5,7 +5,7 @@
 //! message, and no friend requests to members who are not friends.
 //!
 //! Content is encrypted, so this cannot be a verdict: the honest composer
-//! refuses what probation forbids before anything is signed (here), and
+//! refuses what probation forbids before content is signed (here), and
 //! every reader shows a newcomer's message accordingly
 //! ([`super::ScopedMessageView::newcomer`]): its links as plain text, its
 //! attachments not fetched on their own, and no notification for its
@@ -16,10 +16,11 @@
 //! link is a web address (`http://`, `https://` or `www.`), and a mention
 //! is an `@` that starts a word followed by a letter, a digit or `_`.
 
-use hub_core::ids::AccountId;
-use hub_room::{GovernanceState, NEWCOMER_MENTIONS};
+use hub_core::{ids::RoomId, room_scope::RoomScopeIdBody};
+use hub_crypto::DeviceKeyBundle;
+use hub_room::{LaneChainId, NEWCOMER_MENTIONS};
 
-use super::{ScopedRoomError, ScopedRoomUseCases, member_profiles::newcomer_until};
+use super::{ScopedRoomError, ScopedRoomUseCases, authoring, index};
 
 /// What probation forbids a message (see the module doc).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,15 +31,12 @@ pub enum ScopedNewcomerRestriction {
 }
 
 impl ScopedRoomUseCases {
-    /// Refuses `text`, which `account_id` is about to send at `now_ms`,
-    /// with [`ScopedRoomError::NewcomerProbation`] while the account is on
-    /// probation and the text carries a link or too many mentions.
+    /// Refuses text using the reader's judgment at its signed position.
     pub(super) fn refuse_newcomer_text(
         &self,
-        state: &GovernanceState,
-        account_id: AccountId,
+        room_id: RoomId,
         text: &str,
-        now_ms: u64,
+        until: impl FnOnce() -> Result<Option<u64>, ScopedRoomError>,
     ) -> Result<(), ScopedRoomError> {
         let restriction = if carries_link(text) {
             ScopedNewcomerRestriction::Links
@@ -47,41 +45,58 @@ impl ScopedRoomUseCases {
         } else {
             return Ok(());
         };
-        refuse_on_probation(state, account_id, restriction, now_ms)
+        refuse_on_probation(room_id, until()?, restriction)
     }
 
-    /// Refuses a message with attachments `account_id` is about to send at
-    /// `now_ms` while the account is on probation.
+    /// Refuses attachments using the same signed-position judgment.
     pub(super) fn refuse_newcomer_attachments(
         &self,
-        state: &GovernanceState,
-        account_id: AccountId,
-        now_ms: u64,
+        room_id: RoomId,
+        until_ms: Option<u64>,
     ) -> Result<(), ScopedRoomError> {
-        refuse_on_probation(
-            state,
-            account_id,
-            ScopedNewcomerRestriction::Attachments,
-            now_ms,
-        )
+        refuse_on_probation(room_id, until_ms, ScopedNewcomerRestriction::Attachments)
+    }
+
+    /// Called after the real lane anchor is prepared, before signing content.
+    pub(super) fn authoring_newcomer_until(
+        &self,
+        device: &DeviceKeyBundle,
+        writer: RoomScopeIdBody,
+        now_ms: u64,
+    ) -> Result<Option<u64>, ScopedRoomError> {
+        let missing = || ScopedRoomError::Pending { missing: 1 };
+        let lane = LaneChainId {
+            channel_id: writer.channel_id.ok_or_else(missing)?,
+            account_id: writer.subject_account_id.ok_or_else(missing)?,
+            membership: writer.authority_grant_id.ok_or_else(missing)?,
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+        };
+        let (seq, _) = authoring::next_author_step(
+            self.app.store(),
+            writer,
+            lane.account_id,
+            lane.device_id,
+            lane.device_generation,
+        )?;
+        index::moderation::newcomer_until_at(&self.app, writer.room_id, lane.at(seq), now_ms)
     }
 }
 
 fn refuse_on_probation(
-    state: &GovernanceState,
-    account_id: AccountId,
+    room_id: RoomId,
+    until_ms: Option<u64>,
     restriction: ScopedNewcomerRestriction,
-    now_ms: u64,
 ) -> Result<(), ScopedRoomError> {
     #[cfg(feature = "swarm-hooks")]
     if crate::swarm_hooks::skips(crate::swarm_hooks::SKIP_NEWCOMER_CONTENT) {
         return Ok(());
     }
-    let Some(until_ms) = newcomer_until(state, account_id, now_ms) else {
+    let Some(until_ms) = until_ms else {
         return Ok(());
     };
     Err(ScopedRoomError::NewcomerProbation {
-        room_id: state.room_id(),
+        room_id,
         restriction,
         until_ms,
     })

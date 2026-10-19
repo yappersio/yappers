@@ -150,7 +150,7 @@ use super::{
 };
 use crate::HubApp;
 
-mod moderation;
+pub(super) mod moderation;
 mod own_read;
 pub(super) use moderation::{
     CoveredRows, author_creates_before, content_created_at, count_covered, covered_objects_page,

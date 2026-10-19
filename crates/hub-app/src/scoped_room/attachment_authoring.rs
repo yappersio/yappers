@@ -166,7 +166,7 @@ pub struct ScopedOutgoingAttachment {
 /// [`ScopedRoomUseCases::stage_attachments`] for
 /// [`ScopedRoomUseCases::commit_staged_attachments`] (ADR 0055 plan slice
 /// S23d): each ciphertext already imported under a verified temporary hold, but
-/// nothing signed or admitted yet. Records the membership incarnation it
+/// no attachment origin signed or admitted yet. Records the membership incarnation it
 /// writes under (ADR 0055 plan slice S34b), its writer scope and the channel
 /// epoch it was staged against -- every staged identity names that writer
 /// scope, and every ciphertext is encrypted under that epoch -- which the
@@ -284,8 +284,8 @@ impl ScopedRoomUseCases {
     /// each attachment under that key off the async executor and imports,
     /// temporarily holds its ciphertext in `blobs`, one at a time (see
     /// this module's own "Blocking work off the executor" and "Custody key"
-    /// docs). Signs nothing of its own and holds the room lock only for the
-    /// send path's rotation hook (ADR 0055 plan slice S32,
+    /// docs). Prepares the writer lane and its anchor, and holds the room lock for
+    /// that preparation and the send path's rotation hook (ADR 0055 plan slice S32,
     /// [`Self::refresh_channel_epoch`]), which runs first so nothing is
     /// encrypted under an epoch a member who lost access still holds; a
     /// caller need not hold any lock of its own while it runs. `device`
@@ -402,7 +402,29 @@ impl ScopedRoomUseCases {
             membership,
             lane_now_ms,
         )?;
-        self.refuse_newcomer_attachments(&context_state, account_id, lane_now_ms)?;
+        // Prepare the same signed anchor the commit will use before allocating ciphertext.
+        crate::run_store_work(|| {
+            self.ensure_writer_lane(device, room_id, channel_id, lane_now_ms)?;
+            let owner = self.room_owner(room_id)?;
+            let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+            let state = governance::state(&self.app, room_id)?;
+            let author = self.local_account_authority(room_id)?;
+            self.anchor_lane(
+                device,
+                &author,
+                &state,
+                LaneChainId {
+                    channel_id,
+                    account_id,
+                    membership,
+                    device_id: device.device_id(),
+                    device_generation: device.generation(),
+                },
+                lane_now_ms,
+            )?;
+            let until = self.authoring_newcomer_until(device, writer, lane_now_ms)?;
+            self.refuse_newcomer_attachments(room_id, until)
+        })?;
 
         // Off the room lock and off the async executor: encrypt, hash,
         // import and temporarily hold every attachment's ciphertext. See
@@ -773,7 +795,6 @@ impl ScopedRoomUseCases {
         // filter blocks, before anything is signed; 6e E3: and attachments
         // from a newcomer on probation.
         self.refuse_blocked_text(&context_state, text, now_ms)?;
-        self.refuse_newcomer_attachments(&context_state, account_id, now_ms)?;
         let current_epoch = context_state.channel_key_epoch(channel_id).ok_or(
             ScopedRoomError::NoChannelKeyEpoch {
                 room_id,
@@ -799,6 +820,8 @@ impl ScopedRoomUseCases {
             },
             now_ms,
         )?;
+        let until = self.authoring_newcomer_until(device, writer, now_ms)?;
+        self.refuse_newcomer_attachments(room_id, until)?;
         let epoch_key = self
             .resolve_channel_epoch_key(room_id, channel_id, device, epoch_id)?
             .ok_or(ScopedRoomError::ChannelEpochKeyUnavailable {
