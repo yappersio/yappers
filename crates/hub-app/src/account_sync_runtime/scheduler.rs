@@ -897,65 +897,7 @@ async fn sync_routes(
 
 /// The rate-limit and diagnostics detail of one failed pass within its class.
 fn failure_detail(class: AccountSyncFailureClass, error: &crate::AccountSyncError) -> &'static str {
-    use crate::AccountSyncError;
-
-    match (class, error) {
-        (AccountSyncFailureClass::LocalState, error) => classify_local_state_failure(error),
-        (AccountSyncFailureClass::PeerGovernance, error) => classify_peer_governance_failure(error),
-        (_, AccountSyncError::Catalog(catalog)) => catalog.as_code(),
-        (_, AccountSyncError::CatalogDescriptorConflict) => "catalog_descriptor_conflict",
-        (_, AccountSyncError::InvalidCatalogEntry) => "invalid_catalog_entry",
-        (_, AccountSyncError::AccountCoreMissing) => "account_core_missing",
-        (class, _) => class.name(),
-    }
-}
-
-fn classify_peer_governance_failure(error: &crate::AccountSyncError) -> &'static str {
-    match error {
-        crate::AccountSyncError::PeerGovernanceRefreshFailed { detail } => *detail,
-        crate::AccountSyncError::PeerGovernance(error) => {
-            crate::account_sync::peer_governance_failure_detail(error)
-        }
-        _ => "misclassified",
-    }
-}
-
-fn classify_local_state_failure(error: &crate::AccountSyncError) -> &'static str {
-    use crate::AccountSyncError;
-
-    match error {
-        AccountSyncError::AccountNotInitialized => "account_not_initialized",
-        AccountSyncError::LocalIdentityMismatch => "local_identity_mismatch",
-        AccountSyncError::ReportOverflow => "report_overflow",
-        AccountSyncError::ClockUnavailable => "clock_unavailable",
-        AccountSyncError::FinalCheckpointNonCurrent { phase } => phase,
-        AccountSyncError::Activation(_) => "activation",
-        AccountSyncError::GovernanceSnapshot(_) => "governance_snapshot",
-        AccountSyncError::Governance(_) => "governance",
-        AccountSyncError::Manifest(_) => "manifest",
-        AccountSyncError::Store(_) => "store",
-        AccountSyncError::Document(_) => "document",
-        AccountSyncError::AccountViewCheckpoint(_) => "account_view_checkpoint",
-        AccountSyncError::Limit(_) => "limit",
-        AccountSyncError::PairingRuntime(_) => "pairing_runtime",
-        AccountSyncError::ManifestAuthority(_) => "manifest_authority",
-        AccountSyncError::Rebuild(_) => "account_rebuild",
-        AccountSyncError::RebuildView(_) => "account_view_rebuild",
-        AccountSyncError::AcceptedCatalogAdoption(error) => {
-            crate::account_sync::catalog_adoption_detail(error)
-        }
-        AccountSyncError::CatalogDescriptorConflict
-        | AccountSyncError::InvalidCatalogEntry
-        | AccountSyncError::PeerGovernanceRefreshFailed { .. }
-        | AccountSyncError::AccountCoreMissing
-        | AccountSyncError::PeerNotActive
-        | AccountSyncError::EndpointHint(_)
-        | AccountSyncError::DeviceRoute(_)
-        | AccountSyncError::Catalog(_)
-        | AccountSyncError::PeerGovernance(_)
-        | AccountSyncError::DeviceSync(_)
-        | AccountSyncError::ManifestRefresh(_) => "misclassified",
-    }
+    error.as_code().unwrap_or(class.name())
 }
 
 async fn run_with_attempt_timeout<F>(attempt_timeout: Duration, attempt: F) -> Option<F::Output>

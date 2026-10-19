@@ -1393,7 +1393,7 @@ fn is_local_hub_card_failure(error: &hub_store::HubCardStoreError) -> bool {
 }
 
 /// Names one catalog-adoption failure for diagnostics.
-pub(crate) fn catalog_adoption_detail(error: &AcceptedContactHubCardAdoptionError) -> &'static str {
+fn catalog_adoption_detail(error: &AcceptedContactHubCardAdoptionError) -> &'static str {
     use AcceptedContactHubCardAdoptionError as Adoption;
 
     match error {
@@ -1476,7 +1476,7 @@ fn hub_card_detail(error: &hub_store::HubCardStoreError) -> &'static str {
 }
 
 /// Names one peer-governance refresh failure for diagnostics.
-pub(crate) fn peer_governance_failure_detail(error: &PeerGovernanceError) -> &'static str {
+fn peer_governance_failure_detail(error: &PeerGovernanceError) -> &'static str {
     use hub_store::PeerGovernanceRefreshStoreError as Refresh;
 
     match error {
@@ -2262,6 +2262,41 @@ fn is_remote_peer_governance_failure(error: &PeerGovernanceError) -> bool {
 }
 
 impl AccountSyncError {
+    /// The exact variant's diagnostics code, where it says more than its failure class.
+    pub(crate) fn as_code(&self) -> Option<&'static str> {
+        Some(match self {
+            Self::AccountNotInitialized => "account_not_initialized",
+            Self::LocalIdentityMismatch => "local_identity_mismatch",
+            Self::ReportOverflow => "report_overflow",
+            Self::ClockUnavailable => "clock_unavailable",
+            Self::FinalCheckpointNonCurrent { phase } => phase,
+            Self::Activation(_) => "activation",
+            Self::GovernanceSnapshot(_) => "governance_snapshot",
+            Self::Governance(_) => "governance",
+            Self::Manifest(_) => "manifest",
+            Self::Store(_) => "store",
+            Self::Document(_) => "document",
+            Self::AccountViewCheckpoint(_) => "account_view_checkpoint",
+            Self::Limit(_) => "limit",
+            Self::PairingRuntime(_) => "pairing_runtime",
+            Self::ManifestAuthority(_) => "manifest_authority",
+            Self::Rebuild(_) => "account_rebuild",
+            Self::RebuildView(_) => "account_view_rebuild",
+            Self::AcceptedCatalogAdoption(error) => catalog_adoption_detail(error),
+            Self::PeerGovernanceRefreshFailed { detail } => detail,
+            Self::PeerGovernance(error) => peer_governance_failure_detail(error),
+            Self::Catalog(catalog) => catalog.as_code(),
+            Self::CatalogDescriptorConflict => "catalog_descriptor_conflict",
+            Self::InvalidCatalogEntry => "invalid_catalog_entry",
+            Self::AccountCoreMissing => "account_core_missing",
+            Self::PeerNotActive
+            | Self::EndpointHint(_)
+            | Self::DeviceRoute(_)
+            | Self::DeviceSync(_)
+            | Self::ManifestRefresh(_) => return None,
+        })
+    }
+
     fn permits_manifest_refresh_fallback(&self) -> bool {
         matches!(
             self,
