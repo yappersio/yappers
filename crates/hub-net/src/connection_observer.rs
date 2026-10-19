@@ -198,6 +198,66 @@ pub fn endpoint_connection_snapshot(
     Some(observer.snapshot())
 }
 
+/// The protocols whose open connections a relay change must not break while they run on
+/// a direct path: a DM call's audio, a voice channel's links (its screen shares too), a
+/// screen share's or a byte stream's data, and a file transfer.
+const LIVE_ALPNS: [&[u8]; 4] = [
+    hub_core::ALPN_VOICE_LINK,
+    crate::router::HubProtocol::LiveAudio.alpn(),
+    crate::router::HubProtocol::ByteStream.alpn(),
+    iroh_blobs::ALPN,
+];
+
+/// The open connections of the endpoint `local_endpoint` that carry a call, a screen share
+/// or a file transfer ([`LIVE_ALPNS`]) over a direct path, as weak handles: a rebind of the
+/// endpoint would break them, while a dead relay does not. Their `closed()` tells when they
+/// end without keeping them open. Empty when the endpoint is not observed.
+#[must_use]
+pub fn direct_live_connections(local_endpoint: EndpointId) -> Vec<WeakConnectionHandle> {
+    let observer = {
+        let mut registries = REGISTRIES
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        registries.retain(|_, observer| observer.strong_count() > 0);
+        match registries.get(&local_endpoint).and_then(Weak::upgrade) {
+            Some(observer) => observer,
+            None => return Vec::new(),
+        }
+    };
+    let handles = {
+        let state = observer
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        state
+            .entries
+            .iter()
+            .map(|entry| entry.connection.clone())
+            .collect::<Vec<_>>()
+    };
+    handles
+        .into_iter()
+        .filter(|handle| {
+            handle.upgrade().is_some_and(|connection| {
+                connection.close_reason().is_none()
+                    && LIVE_ALPNS.contains(&connection.alpn())
+                    && runs_direct(&connection)
+            })
+        })
+        .collect()
+}
+
+/// Whether `connection` runs on a direct path: its selected path, or, before one is
+/// selected, any of its paths.
+fn runs_direct(connection: &Connection) -> bool {
+    let paths = connection.paths();
+    match paths.iter().find(|path| path.is_selected()) {
+        Some(selected) => selected.is_ip(),
+        None => paths.iter().any(|path| path.is_ip()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,6 +340,55 @@ mod tests {
         client.close().await;
         server.close().await;
         other.close().await;
+    }
+
+    /// A call on a direct path counts as live until it closes; another protocol on a
+    /// direct path does not.
+    #[tokio::test]
+    async fn a_direct_call_is_live_until_it_closes() {
+        let client = endpoint(0x8a).await;
+        let server = endpoint(0x8b).await;
+        let call = crate::router::HubProtocol::LiveAudio.alpn();
+        server.set_alpns(vec![call.to_vec(), b"other/one".to_vec()]);
+        let (other, other_inbound) = connect(&client, &server, b"other/one").await;
+        assert!(direct_live_connections(client.id()).is_empty());
+
+        let (outgoing, incoming) = connect(&client, &server, call).await;
+        // The hooks observe a connection just after its handshake.
+        let live = timeout(Duration::from_secs(5), async {
+            loop {
+                let live = direct_live_connections(client.id());
+                if !live.is_empty() && !direct_live_connections(server.id()).is_empty() {
+                    return live;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("both ends observe the call");
+        assert_eq!(live.len(), 1);
+        assert_eq!(direct_live_connections(server.id()).len(), 1);
+        outgoing.close(VarInt::from_u32(0), b"hung up");
+        assert!(all_close(live).await);
+        timeout(Duration::from_secs(5), incoming.closed())
+            .await
+            .unwrap();
+        assert!(direct_live_connections(client.id()).is_empty());
+        drop((other, other_inbound, outgoing, incoming));
+        client.close().await;
+        server.close().await;
+    }
+
+    /// Waits for every handle's close, at most five seconds.
+    async fn all_close(handles: Vec<WeakConnectionHandle>) -> bool {
+        let closes: Vec<_> = handles.iter().map(WeakConnectionHandle::closed).collect();
+        timeout(Duration::from_secs(5), async {
+            for closed in closes {
+                closed.await;
+            }
+        })
+        .await
+        .is_ok()
     }
 
     #[tokio::test]

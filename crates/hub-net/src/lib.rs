@@ -64,7 +64,8 @@ pub use blobs::{
     SpaceBlobRangesPreparation, StoredCiphertextBlob, VerifiedSpaceBlobDownload,
 };
 pub use connection_observer::{
-    ConnectedEndpointObservation, EndpointConnectionSnapshot, endpoint_connection_snapshot,
+    ConnectedEndpointObservation, EndpointConnectionSnapshot, direct_live_connections,
+    endpoint_connection_snapshot,
 };
 pub use diagnostics::{
     HubTransportDiagnosticEvent, HubTransportDiagnosticEvents, HubTransportDiagnosticOutcome,
@@ -122,8 +123,8 @@ pub use relay_date::relay_clock_offset;
 pub use relays::{
     BUNDLED_RELAY_URLS, CustomRelays, CustomRelaysError, LastResortTask, LastResortTimings,
     MAX_CUSTOM_RELAYS, RelayChoice, RelayFallbackTask, RelayFallbackTimings, RelayProbeError,
-    RelayRouteStatus, RelayStatusPublisher, RelayStatusUpdate, default_relay_map,
-    last_resort_relay_map, probe_relay, spawn_last_resort, spawn_relay_fallback,
+    RelayRouteStatus, RelayStatusPublisher, RelayStatusUpdate, avoid_dead_relays,
+    default_relay_map, last_resort_relay_map, probe_relay, spawn_last_resort, spawn_relay_fallback,
 };
 pub use request_work::solve_request_work;
 pub use resources::{

@@ -61,15 +61,23 @@ impl Default for LastResortTimings {
 
 /// Follows `endpoint`, whose own relays are `ours` (the custom ones and the defaults), and
 /// adds the `last_resort` relays while none of ours connects (see the module doc),
-/// publishing whether they stand in to `status`. Must be called within a Tokio runtime;
-/// the returned task is aborted when dropped.
+/// publishing whether they stand in to `status`. `engaged` starts with them in at once, as
+/// on an endpoint bound again because they came in ([`avoid_dead_relays`]); our relays are
+/// then probed after `probe_initial`. Must be called within a Tokio runtime; the returned
+/// task is aborted when dropped.
 pub fn spawn_last_resort(
     endpoint: Endpoint,
     ours: Vec<RelayUrl>,
     last_resort: RelayMap,
     timings: LastResortTimings,
     status: RelayStatusPublisher,
+    engaged: bool,
 ) -> LastResortTask {
+    if engaged {
+        avoid_dead_relays(endpoint.id(), &ours, &last_resort);
+        // Reported at once, so the restart reads as one stretch on the last resort.
+        status.set_last_resort(true);
+    }
     let (stop, stopped) = oneshot::channel();
     let driver = Driver {
         endpoint,
@@ -78,11 +86,25 @@ pub fn spawn_last_resort(
         timings,
         status,
         tls: RelayTls::PLATFORM,
+        engaged,
     };
     LastResortTask {
         stop: Some(stop),
         task: Some(tokio::spawn(driver.run(stopped))),
     }
+}
+
+/// Keeps the endpoint `local` off `ours` from now on (`super::unreachable`), as the last
+/// resort does once it comes in, except for any of them that is also a relay of
+/// `last_resort`. An endpoint bound again because the last resort came in calls this
+/// before anything dials, so no dial of its own queues datagrams for a dead relay.
+pub fn avoid_dead_relays(local: iroh::EndpointId, ours: &[RelayUrl], last_resort: &RelayMap) {
+    super::unreachable::set_unreachable(
+        local,
+        ours.iter()
+            .filter(|url| !last_resort.contains(url))
+            .cloned(),
+    );
 }
 
 /// The running last-resort monitor, owned by whoever owns its endpoint.
@@ -118,20 +140,25 @@ struct Driver {
     timings: LastResortTimings,
     status: RelayStatusPublisher,
     tls: RelayTls,
+    engaged: bool,
 }
 
 impl Driver {
     async fn run(self, mut stopped: oneshot::Receiver<()>) {
-        let mut machine = LastResortMachine::new(
-            self.ours.iter().cloned().collect(),
-            self.timings,
-            Instant::now(),
-        );
+        let ours = self.ours.iter().cloned().collect();
+        let (mut machine, mut actions) = if self.engaged {
+            LastResortMachine::engaged(ours, self.timings, Instant::now())
+        } else {
+            (
+                LastResortMachine::new(ours, self.timings, Instant::now()),
+                Vec::new(),
+            )
+        };
         let mut watcher = self.endpoint.home_relay_status();
         let closed = self.endpoint.closed();
         tokio::pin!(closed);
         let mut probe: Option<Pin<Box<dyn Future<Output = bool> + Send>>> = None;
-        let mut actions = machine.observe(Instant::now(), connected(&watcher.get()));
+        actions.extend(machine.observe(Instant::now(), connected(&watcher.get())));
         loop {
             for action in std::mem::take(&mut actions) {
                 tracing::info!(?action, "last resort");
@@ -142,13 +169,7 @@ impl Driver {
                         }
                         // A probe found ours dead: no path over them may hold up the
                         // relay sends over the last resort (`super::unreachable`).
-                        super::unreachable::set_unreachable(
-                            self.endpoint.id(),
-                            self.ours
-                                .iter()
-                                .filter(|url| !self.last_resort.contains(url))
-                                .cloned(),
-                        );
+                        avoid_dead_relays(self.endpoint.id(), &self.ours, &self.last_resort);
                         self.status.set_last_resort(true);
                     }
                     Action::RemoveLastResort => {
@@ -248,6 +269,22 @@ impl LastResortMachine {
             wait: timings.probe_initial,
             ours_since: None,
         }
+    }
+
+    /// A machine that starts with the last resort in, as after the probe that brought it
+    /// in: our relays are probed again after the first wait. Its first action brings the
+    /// last resort in.
+    fn engaged(
+        ours: BTreeSet<RelayUrl>,
+        timings: LastResortTimings,
+        now: Instant,
+    ) -> (Self, Vec<Action>) {
+        let mut machine = Self::new(ours, timings, now);
+        let wait = machine.next_wait();
+        machine.phase = Phase::InUse {
+            next_probe: Some(now + wait),
+        };
+        (machine, vec![Action::AddLastResort])
     }
 
     /// When [`Self::tick`] next has something to do.
@@ -423,6 +460,34 @@ mod tests {
 
     /// A relay that keeps reconnecting reports "not connected" again and again; the
     /// grace still runs from the first report.
+    #[test]
+    fn an_engaged_start_brings_n0_in_at_once_and_probes_ours_after_the_first_wait() {
+        let start = Instant::now();
+        let timings = LastResortTimings::default();
+        let (mut machine, actions) = LastResortMachine::engaged(
+            [url("https://eu-1.relay.yappers.io")].into(),
+            timings,
+            start,
+        );
+        assert_eq!(actions, vec![Action::AddLastResort]);
+        assert!(machine.in_use());
+        assert_eq!(machine.deadline(), Some(start + timings.probe_initial));
+        // n0 as the home relay keeps it in; nothing happens before the probe.
+        assert!(
+            machine
+                .observe(start, Some(url("https://use1-1.relay.n0.iroh.link")))
+                .is_empty()
+        );
+        assert_eq!(
+            machine.tick(start + timings.probe_initial),
+            vec![Action::Probe]
+        );
+        assert_eq!(
+            machine.probe_finished(start + timings.probe_initial, true),
+            vec![Action::RemoveLastResort]
+        );
+    }
+
     #[test]
     fn repeated_reports_do_not_restart_the_grace() {
         let start = Instant::now();

@@ -40,7 +40,7 @@ use tokio::{sync::watch, time::Instant};
 use url::Url;
 
 pub use fallback::{RelayFallbackTask, spawn_relay_fallback};
-pub use last_resort::{LastResortTask, LastResortTimings, spawn_last_resort};
+pub use last_resort::{LastResortTask, LastResortTimings, avoid_dead_relays, spawn_last_resort};
 
 /// The most custom relays one device names.
 pub const MAX_CUSTOM_RELAYS: usize = 3;
