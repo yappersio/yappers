@@ -131,6 +131,10 @@ pub struct AccountNetworkRuntimeConfig {
     /// fallback monitor's phases, while it runs, and `Off` once stopped or
     /// on the local-only transport.
     pub relay_status: Option<RelayStatusPublisher>,
+    /// Wave R3: the runtime starts with the relays of last resort already in and keeps the
+    /// account endpoint off ours from its bind on, as after the rebind that follows the
+    /// last resort coming in (`hub_net::spawn_last_resort`'s `engaged`).
+    pub start_on_last_resort: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -410,6 +414,14 @@ impl AccountNetworkRuntime {
             },
         };
         debug_assert_eq!(server.identity().account_id(), local_account);
+        if config.start_on_last_resort && mode != EndpointMode::LocalOnly {
+            // Before anything dials: no datagram of this endpoint waits on a dead relay.
+            hub_net::avoid_dead_relays(
+                server.endpoint().id(),
+                &our_relays(&config),
+                &last_resort_relay_map(),
+            );
+        }
         let backgrounds = match Self::start_backgrounds(
             Arc::clone(&app),
             &server,
@@ -1534,6 +1546,22 @@ fn start_relay_route(
     if mode == EndpointMode::LocalOnly {
         return None;
     }
+    let last_resort = spawn_last_resort(
+        endpoint.clone(),
+        our_relays(config),
+        last_resort_relay_map(),
+        LastResortTimings::default(),
+        config.relay_status.clone().unwrap_or_default(),
+        config.start_on_last_resort,
+    );
+    Some(RelayRouteTasks {
+        fallback,
+        last_resort,
+    })
+}
+
+/// Our relays, which the last resort stands in for: the defaults and the custom ones.
+fn our_relays(config: &AccountNetworkRuntimeConfig) -> Vec<iroh::RelayUrl> {
     let mut ours = default_relay_map().urls::<Vec<_>>();
     if let RelayChoice::Custom(custom) = &config.relays {
         for url in custom.urls() {
@@ -1542,17 +1570,7 @@ fn start_relay_route(
             }
         }
     }
-    let last_resort = spawn_last_resort(
-        endpoint.clone(),
-        ours,
-        last_resort_relay_map(),
-        LastResortTimings::default(),
-        config.relay_status.clone().unwrap_or_default(),
-    );
-    Some(RelayRouteTasks {
-        fallback,
-        last_resort,
-    })
+    ours
 }
 
 /// The custom choice's fallback monitor, and the status of every choice.
