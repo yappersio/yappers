@@ -122,17 +122,10 @@ const fn degraded(table: &'static str, check: fn(&Store) -> Result<(), String>) 
 
 /// Run during the open, after the identity checks. None decodes history.
 const OPEN_CHECKS: &[StoreCheck] = &[
-    degraded("device_route_state", |store| {
-        crate::device_route::bootstrap_device_route_state(&store.database()).map_err(reason)
-    }),
-    degraded("hub_card_local_routes", |store| {
-        crate::hub_card::local_route::recover_stale_transport_routes(&store.database())
-            .map(drop)
-            .map_err(reason)
-    }),
-    // Bounded by the staging quota; holds a write transaction, so it never runs beside the app.
-    degraded("room_support_staging", |store| {
-        crate::room_support_staging::audit(&store.database()).map_err(reason)
+    // Reported, never fatal: the rows are signed install evidence and are kept; every reader
+    // checks the row it uses.
+    degraded("pairing_bootstraps", |store| {
+        crate::pairing_bootstrap::audit_pairing_bootstraps(&store.database()).map_err(reason)
     }),
     // Bounded, and also checked inside a write transaction.
     degraded("mailbox_receipt_obligations", |store| {
@@ -140,11 +133,13 @@ const OPEN_CHECKS: &[StoreCheck] = &[
     }),
 ];
 
-/// Run once after the open. The peer-authority tables come last.
+/// How often the checks after open run in full on a store that was closed cleanly.
+const FULL_AUDIT_INTERVAL_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+const FULL_AUDIT_KEY: &str = "last_full_audit_ms";
+
+/// Run after the open when a full pass is due (`full_audit_due`). The peer-authority tables
+/// come last.
 const DEFERRED_AUDITS: &[StoreCheck] = &[
-    degraded("content_pins", |store| {
-        crate::pins::persistence::audit(&store.database()).map_err(reason)
-    }),
     // The pin rows' byte total and the lease indexes are derived from the rows and rebuilt from
     // them when they disagree.
     StoreCheck {
@@ -154,9 +149,6 @@ const DEFERRED_AUDITS: &[StoreCheck] = &[
         },
         repair: Some(crate::pins::persistence::rebuild_derived_rows),
     },
-    degraded("physical_blob_records", |store| {
-        crate::physical_blobs::gc::audit(&store.database()).map_err(reason)
-    }),
     // BE-02: the records by collection time are derived from the records and rebuilt from them
     // when they disagree.
     StoreCheck {
@@ -177,18 +169,6 @@ const DEFERRED_AUDITS: &[StoreCheck] = &[
             })
         }),
     },
-    degraded("stream_sessions", |store| {
-        crate::stream_session::audit(&store.database()).map_err(reason)
-    }),
-    degraded("audio_sessions", |store| {
-        crate::audio_session::audit(&store.database()).map_err(reason)
-    }),
-    degraded("stream_resumes", |store| {
-        crate::stream_resume::audit(&store.database()).map_err(reason)
-    }),
-    degraded("stream_resume_tickets", |store| {
-        crate::stream_resume_ticket::audit(&store.database()).map_err(reason)
-    }),
     // R-STORE-3, R-STORE-7: the repair fixes every table derived from the message records in
     // resumable batches and keeps the records that do not decode aside, reported Degraded on
     // their own; a repair that did not fix a failure is not run again for it.
@@ -228,11 +208,8 @@ const DEFERRED_AUDITS: &[StoreCheck] = &[
             })
         }),
     },
-    degraded("outbox_packet_evidence", |store| {
-        crate::outbox::audit_packet_evidence(&store.database()).map_err(reason)
-    }),
-    degraded("outbox_delivery_history", |store| {
-        crate::outbox::audit_delivery_history(&store.database()).map_err(reason)
+    degraded("packet_allocators", |store| {
+        crate::outbox::audit_packet_allocators(&store.database()).map_err(reason)
     }),
     // Derived from the outbox rows: a bad index is rebuilt from them.
     StoreCheck {
@@ -279,71 +256,23 @@ const DEFERRED_AUDITS: &[StoreCheck] = &[
         check: |store| crate::local_packet_activity::audit(&store.database()).map_err(reason),
         repair: Some(|store| crate::local_packet_activity::rebuild_counts(&store.database())),
     },
-    degraded("mailbox_terminal", |store| {
-        crate::mailbox_terminal::audit(&store.database()).map_err(reason)
-    }),
-    degraded("hub_cards", |store| {
-        crate::hub_card::audit_hub_cards(&store.database()).map_err(reason)
-    }),
-    degraded("device_routes", |store| {
-        crate::device_route::audit_device_routes(&store.database()).map_err(reason)
-    }),
-    degraded("hub_card_local_routes", |store| {
-        crate::hub_card::local_route::audit(&store.database()).map_err(reason)
-    }),
-    degraded("pairing_catch_up", |store| {
-        crate::pairing_catch_up::audit_pairing_catch_up(&store.database()).map_err(reason)
-    }),
-    degraded("room_scoped_read_markers", |store| {
-        crate::room_scoped_read_marker::audit(&store.database()).map_err(reason)
-    }),
-    degraded("room_scoped_last_seen", |store| {
-        crate::room_scoped_last_seen::audit(&store.database()).map_err(reason)
-    }),
-    degraded("room_scoped_room_origins", |store| {
-        crate::room_scoped_room_origin::audit(&store.database()).map_err(reason)
-    }),
-    degraded("profile_card_publications", |store| {
-        crate::profile_card_publication::audit(&store.database()).map_err(reason)
-    }),
-    degraded("room_scoped_deliveries", |store| {
-        crate::room_scoped_delivery::audit(&store.database()).map_err(reason)
-    }),
-    degraded("room_scoped_join_requests", |store| {
-        crate::room_scoped_join_request::audit(&store.database()).map_err(reason)
-    }),
-    degraded("own_room_link_keys", |store| {
-        crate::own_room_link_keys::audit(&store.database()).map_err(reason)
-    }),
-    degraded("pending_sends", |store| {
-        crate::pending_sends::audit(&store.database()).map_err(reason)
-    }),
-    degraded("governance", |store| {
-        crate::governance::audit(&store.database()).map_err(reason)
-    }),
-    degraded("documents", |store| {
-        crate::documents::audit_documents(&store.database()).map_err(reason)
-    }),
-    degraded("document_recovery", |store| {
-        crate::document_recovery::audit(&store.database()).map_err(reason)
-    }),
-    // Peers' manifests and every count or quota bound; the own manifest the identity needs is
-    // checked by the identity marker during the open.
-    degraded("trusted_manifests", |store| {
-        crate::manifest::audit_trusted(&store.database()).map_err(reason)
-    }),
-    degraded("manifest_candidates", |store| {
-        crate::manifest::audit_candidates(&store.database()).map_err(reason)
-    }),
+    // A card that does not decode is dropped and its peer's next publication brings it back.
+    StoreCheck {
+        table: "hub_cards",
+        check: |store| crate::hub_card::audit_hub_cards(&store.database()).map_err(reason),
+        repair: Some(crate::hub_card::repair_hub_cards),
+    },
+    StoreCheck {
+        table: "device_routes",
+        check: |store| crate::device_route::audit_device_routes(&store.database()).map_err(reason),
+        repair: Some(crate::device_route::repair_device_routes),
+    },
     StoreCheck {
         table: "relationships",
         check: |store| crate::relationship::audit(&store.database()).map_err(reason),
         // Rebuilds only what the signed event rows derive (#43); the check runs again after.
         repair: Some(crate::relationship::rebuild_derived),
     },
-    degraded("peer_governance", |store| {
-        crate::peer_governance::audit(&store.database()).map_err(reason)
-    }),
     // Not repaired: a refresh marker is tied one to one to its peer frontier's fail-closed flag.
     // Dropping an unreadable marker would either clear that flag over unverified evidence or
     // leave the contact fail-closed with nothing left to clear it, so the rows stay for a fix.
@@ -397,7 +326,7 @@ impl Store {
     /// The tables the checks found wrong so far and the content storage
     /// budget, measured now.
     pub fn health(&self) -> Result<StoreHealthReport, PhysicalBlobStoreError> {
-        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
         let storage = budget::status_in_read(
             &read,
             self.storage_budget(),
@@ -436,7 +365,9 @@ impl Store {
             self.store_health
                 .deferred_runs
                 .fetch_add(1, Ordering::Relaxed);
-            if self.run_checks(DEFERRED_AUDITS, Some(cancel)) {
+            let audited = !self.full_audit_due()
+                || self.run_checks(DEFERRED_AUDITS, Some(cancel)) && self.note_full_audit();
+            if audited {
                 if let Err(error) =
                     self.enforce_storage_budget(hub_core::time::unix_now_ms_saturating())
                 {
@@ -464,7 +395,7 @@ impl Store {
         &self,
         now_ms: u64,
     ) -> Result<StorageBudgetStatus, PhysicalBlobStoreError> {
-        let write = self.database().begin_write().map_err(StoreError::from)?;
+        let write = self.database().begin_write()?;
         let status = budget::enforce_in_write(
             &write,
             self.storage_budget(),
@@ -472,7 +403,7 @@ impl Store {
             self.content_lease_now_ms(),
             None,
         )?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(status)
     }
 
@@ -527,6 +458,55 @@ impl Store {
     }
 
     /// Runs the checks that the open no longer fails on.
+    /// Whether the checks after open run in full now: after redb repaired the file (the store
+    /// was not closed cleanly), on a store that never ran them or whose last pass left a table
+    /// degraded, and once [`FULL_AUDIT_INTERVAL_MS`] passed since they last did. Any other launch skips them: a commit is atomic, so a clean
+    /// store's derived rows only disagree after a bug, and each read skips a row it cannot decode.
+    fn full_audit_due(&self) -> bool {
+        if self.database_repaired() {
+            return true;
+        }
+        let last = (|| {
+            let read = self.database().begin_read()?;
+            let table = read.open_table(schema::STORE_AUDIT_STATE)?;
+            Ok::<_, StoreError>(table.get(FULL_AUDIT_KEY)?.map(|value| value.value()))
+        })();
+        let now = hub_core::time::unix_now_ms_saturating();
+        match last {
+            Ok(Some(last)) => now < last || now - last >= FULL_AUDIT_INTERVAL_MS,
+            Ok(None) | Err(_) => true,
+        }
+    }
+
+    /// Records a finished full pass that left no table degraded; one that did runs again at the
+    /// next launch, so its findings are reported again (a repair that did not help is not run
+    /// again: each records that itself). `true` also when the record fails.
+    fn note_full_audit(&self) -> bool {
+        if self
+            .table_findings()
+            .iter()
+            .any(|finding| finding.state == StoreTableState::Degraded)
+        {
+            return true;
+        }
+        let written = (|| {
+            let write = self.database().begin_write()?;
+            write
+                .open_table(schema::STORE_AUDIT_STATE)?
+                .insert(FULL_AUDIT_KEY, hub_core::time::unix_now_ms_saturating())?;
+            write.commit()?;
+            Ok::<_, StoreError>(())
+        })();
+        if let Err(error) = written {
+            self.note_table_health(
+                "store_audit_state",
+                StoreTableState::Degraded,
+                error.to_string(),
+            );
+        }
+        true
+    }
+
     pub(crate) fn run_open_checks(&self) {
         self.run_checks(OPEN_CHECKS, None);
     }

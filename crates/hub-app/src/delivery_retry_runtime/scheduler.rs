@@ -270,11 +270,16 @@ impl SweepClock {
             self.at = self.at.min(now + self.base);
         }
         if let Some(retry_at_ms) = report.next_retry_at_ms {
-            let wait = retry_at_ms.saturating_sub(unix_now_ms_saturating());
-            self.at = self
-                .at
-                .min(now + std::time::Duration::from_millis(wait).max(self.base));
+            self.retry_at(retry_at_ms);
         }
+    }
+
+    /// Wakes no later than a pending delivery's retry time, never sooner than the interval.
+    fn retry_at(&mut self, retry_at_ms: u64) {
+        let wait = retry_at_ms.saturating_sub(unix_now_ms_saturating());
+        self.at = self.at.min(
+            tokio::time::Instant::now() + std::time::Duration::from_millis(wait).max(self.base),
+        );
     }
 }
 
@@ -663,6 +668,16 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                     }
                 };
                 sweeps.swept(!selected.is_empty() || !selector.due_cursors.is_empty());
+                // An idle wait ends at the earliest future retry the outbox holds (one index
+                // row); a row already due that this sweep could not take keeps the idle backoff.
+                let now_ms = unix_now_ms_saturating();
+                for local in selector.locals.keys() {
+                    match app.store().outbox().earliest_pending_retry_at(*local) {
+                        Ok(Some(retry_at_ms)) if retry_at_ms > now_ms => sweeps.retry_at(retry_at_ms),
+                        Ok(_) => {}
+                        Err(error) => tracing::warn!(?error, "delivery retry: earliest retry read failed"),
+                    }
+                }
                 if selected.is_empty() {
                     publish_snapshot(
                         &snapshots,

@@ -118,13 +118,10 @@ impl Store {
         channel_id: RoomChannelId,
     ) -> Result<Option<RoomScopedReadMarkerPosition>, RoomScopedReadMarkerError> {
         let key = encode_key(local_account_id, room_id, channel_id);
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::ROOM_SCOPED_READ_MARKERS)
-            .map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::ROOM_SCOPED_READ_MARKERS)?;
         table
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
+            .get(key.as_slice())?
             .map(|value| decode_value(value.value()))
             .transpose()
     }
@@ -190,23 +187,16 @@ impl Store {
     ) -> Result<Option<RoomScopedReadMarkerPosition>, RoomScopedReadMarkerError> {
         validate_position(candidate)?;
         let key = encode_key(local_account_id, room_id, channel_id);
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
+        let write = self.begin_durable_write()?;
         if let Some(expected) = evidence_revision
             && !read_hint_evidence_matches_in_write(&write, local_account_id, expected)?
         {
-            write.abort().map_err(StoreError::from)?;
             return Ok(None);
         }
-        let selected = {
-            let mut table = write
-                .open_table(schema::ROOM_SCOPED_READ_MARKERS)
-                .map_err(StoreError::from)?;
+        let (selected, changed) = {
+            let mut table = write.open_table(schema::ROOM_SCOPED_READ_MARKERS)?;
             let current = table
-                .get(key.as_slice())
-                .map_err(StoreError::from)?
+                .get(key.as_slice())?
                 .map(|value| decode_value(value.value()))
                 .transpose()?;
             let selected = match current {
@@ -214,14 +204,15 @@ impl Store {
                 _ => candidate,
             };
             if current != Some(selected) {
-                ensure_capacity(table.len().map_err(StoreError::from)?, current.is_none())?;
-                table
-                    .insert(key.as_slice(), encode_value(selected).as_slice())
-                    .map_err(StoreError::from)?;
+                ensure_capacity(table.len()?, current.is_none())?;
+                table.insert(key.as_slice(), encode_value(selected).as_slice())?;
             }
-            selected
+            (selected, current != Some(selected))
         };
-        write.commit().map_err(StoreError::from)?;
+        // An unchanged position commits nothing: dropping the write aborts it, with no fsync.
+        if changed {
+            self.commit_durable(write)?;
+        }
         Ok(Some(selected))
     }
 }
@@ -348,27 +339,6 @@ fn decode_value(encoded: &[u8]) -> Result<RoomScopedReadMarkerPosition, RoomScop
     Ok(position)
 }
 
-pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
-    let read = database.begin_read()?;
-    let table = read.open_table(schema::ROOM_SCOPED_READ_MARKERS)?;
-    if table.len()? > MAX_ROOM_SCOPED_READ_MARKERS as u64 {
-        return Err(StoreError::Corrupt(
-            "room-scoped read-marker table exceeds its bound",
-        ));
-    }
-    for row in table.iter()? {
-        let (key, value) = row?;
-        if key.value().len() != KEY_BYTES {
-            return Err(StoreError::Corrupt(
-                "room-scoped read-marker key is invalid",
-            ));
-        }
-        decode_value(value.value())
-            .map_err(|_| StoreError::Corrupt("room-scoped read-marker value is invalid"))?;
-    }
-    Ok(())
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum RoomScopedReadMarkerError {
     #[error("room-scoped read-marker position is invalid")]
@@ -380,6 +350,8 @@ pub enum RoomScopedReadMarkerError {
     #[error(transparent)]
     Store(#[from] StoreError),
 }
+
+store_error_from_redb!(RoomScopedReadMarkerError);
 
 #[cfg(test)]
 mod tests {

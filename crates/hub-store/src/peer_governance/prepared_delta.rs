@@ -220,11 +220,7 @@ impl PeerGovernanceRepository<'_> {
         {
             return Err(PeerGovernanceDeltaPrepareError::InvalidScope);
         }
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         self.prepare_merge_validated_with_refresh_in_read(
             &read,
             local_account,
@@ -330,11 +326,7 @@ impl PeerGovernanceRepository<'_> {
         if local_account == peer_account {
             return Err(PeerGovernanceDeltaPrepareError::InvalidScope);
         }
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         let current = pair_snapshot_in_read(&read, local_account, peer_account)
             .map_err(map_prepare_repository_error)?;
         if !crate::peer_governance_refresh::refresh_exists_in_read(
@@ -559,21 +551,13 @@ impl PeerGovernanceRepository<'_> {
         &self,
         prepared: &PreparedPeerGovernanceDelta,
     ) -> Result<PeerGovernanceDeltaApplyOutcome, PeerGovernanceDeltaApplyError> {
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
+        let mut write = self.store.database().begin_write()?;
         if prepared.changes_no_evidence() {
             // A handshake that brings nothing new rewrites equal rows and the room-budget
             // recency, a cache: it rides the next durable commit instead of its own (A-16).
-            write
-                .set_durability(redb::Durability::None)
-                .map_err(StoreError::from)?;
+            write.set_durability(redb::Durability::None)?;
         } else {
-            write
-                .set_durability(redb::Durability::Immediate)
-                .map_err(StoreError::from)?;
+            write.set_durability(redb::Durability::Immediate)?;
             write.set_two_phase_commit(true);
             write.set_quick_repair(true);
         }
@@ -591,7 +575,7 @@ impl PeerGovernanceRepository<'_> {
                     .map_err(map_apply_repository_error)?;
             }
         }
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(outcome)
     }
 
@@ -600,16 +584,7 @@ impl PeerGovernanceRepository<'_> {
         &self,
         prepared: &PreparedPeerGovernanceDelta,
     ) -> Result<PeerGovernanceDeltaApplyOutcome, PeerGovernanceDeltaApplyError> {
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
-        write.set_two_phase_commit(true);
-        write.set_quick_repair(true);
+        let write = crate::durable_write(&self.store.database())?;
         apply_prepared_in_write(&write, prepared)?;
         Err(PeerGovernanceDeltaApplyError::InjectedWriteFault)
     }
@@ -774,31 +749,25 @@ fn persist_prepared_governance_in_write<'write>(
     checked_manifest: crate::manifest::CheckedTrustedManifestInsert<'_, 'write>,
 ) -> Result<PeerGovernanceDeltaApplyOutcome, PeerGovernanceDeltaApplyError> {
     if !prepared.operations.is_empty() {
-        let mut evidence = write
-            .open_table(schema::PEER_GOVERNANCE_EVIDENCE)
-            .map_err(StoreError::from)?;
+        let mut evidence = write.open_table(schema::PEER_GOVERNANCE_EVIDENCE)?;
         for operation in &prepared.operations {
-            evidence
-                .insert(
-                    evidence_key(
-                        prepared.local_account,
-                        prepared.peer_account,
-                        operation.operation_id,
-                    )
-                    .as_slice(),
-                    operation.canonical_bytes.as_slice(),
+            evidence.insert(
+                evidence_key(
+                    prepared.local_account,
+                    prepared.peer_account,
+                    operation.operation_id,
                 )
-                .map_err(StoreError::from)?;
+                .as_slice(),
+                operation.canonical_bytes.as_slice(),
+            )?;
         }
     }
     let frontier_changed = write
-        .open_table(schema::PEER_GOVERNANCE_FRONTIER)
-        .map_err(StoreError::from)?
+        .open_table(schema::PEER_GOVERNANCE_FRONTIER)?
         .insert(
             frontier_key(prepared.local_account, prepared.peer_account).as_slice(),
             prepared.proposed_frontier_bytes.as_slice(),
-        )
-        .map_err(StoreError::from)?
+        )?
         .is_none_or(|previous| previous.value() != prepared.proposed_frontier_bytes.as_slice());
     let manifest_outcome = crate::manifest::apply_checked_trusted_in_write(checked_manifest)?;
     apply_usage_guard(
@@ -839,9 +808,7 @@ fn assert_prepared_operation_keys_absent(
     if prepared.operations.is_empty() {
         return Ok(());
     }
-    let evidence = write
-        .open_table(schema::PEER_GOVERNANCE_EVIDENCE)
-        .map_err(StoreError::from)?;
+    let evidence = write.open_table(schema::PEER_GOVERNANCE_EVIDENCE)?;
     let mut changed = false;
     for operation in &prepared.operations {
         let key = evidence_key(
@@ -851,10 +818,7 @@ fn assert_prepared_operation_keys_absent(
         );
         #[cfg(test)]
         super::record_prepared_writer_point_read();
-        changed |= evidence
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
-            .is_some();
+        changed |= evidence.get(key.as_slice())?.is_some();
     }
     if changed {
         return Err(PeerGovernanceDeltaApplyError::EvidenceChanged);
@@ -869,12 +833,8 @@ fn prepare_usage_guards(
     inserted_bytes: u64,
 ) -> Result<(RawGuard, RawGuard), PeerGovernanceDeltaPrepareError> {
     let account_key = local_account.as_bytes().to_vec();
-    let account_table = read
-        .open_table(schema::PEER_GOVERNANCE_USAGE)
-        .map_err(StoreError::from)?;
-    let account_value = account_table
-        .get(account_key.as_slice())
-        .map_err(StoreError::from)?;
+    let account_table = read.open_table(schema::PEER_GOVERNANCE_USAGE)?;
+    let account_value = account_table.get(account_key.as_slice())?;
     let account_expected = account_value.as_ref().map(|value| value.value().to_vec());
     let mut account = account_value
         .as_ref()
@@ -897,12 +857,9 @@ fn prepare_usage_guards(
         .ok_or(PeerGovernanceDeltaPrepareError::QuotaExceeded)?;
 
     let directory_key = repository_usage::DIRECTORY_USAGE_KEY.to_vec();
-    let directory_table = read
-        .open_table(schema::PEER_GOVERNANCE_DIRECTORY_USAGE)
-        .map_err(StoreError::from)?;
+    let directory_table = read.open_table(schema::PEER_GOVERNANCE_DIRECTORY_USAGE)?;
     let directory_value = directory_table
-        .get(directory_key.as_slice())
-        .map_err(StoreError::from)?
+        .get(directory_key.as_slice())?
         .ok_or(PeerGovernanceDeltaPrepareError::Corrupt)?;
     let directory_expected = directory_value.value().to_vec();
     let mut directory =
@@ -944,10 +901,10 @@ fn check_usage_guard(
     definition: redb::TableDefinition<&'static [u8], &'static [u8]>,
     guard: &RawGuard,
 ) -> Result<(), PeerGovernanceDeltaApplyError> {
-    let table = write.open_table(definition).map_err(StoreError::from)?;
+    let table = write.open_table(definition)?;
     #[cfg(test)]
     super::record_prepared_writer_point_read();
-    let current = table.get(guard.key.as_slice()).map_err(StoreError::from)?;
+    let current = table.get(guard.key.as_slice())?;
     if current.as_ref().map(|value| value.value()) != guard.expected.as_deref() {
         return Err(PeerGovernanceDeltaApplyError::CasChanged);
     }
@@ -964,10 +921,8 @@ fn apply_usage_guard(
         .as_deref()
         .ok_or(PeerGovernanceDeltaApplyError::InvalidPrepared)?;
     write
-        .open_table(definition)
-        .map_err(StoreError::from)?
-        .insert(guard.key.as_slice(), proposed)
-        .map_err(StoreError::from)?;
+        .open_table(definition)?
+        .insert(guard.key.as_slice(), proposed)?;
     Ok(())
 }
 
@@ -1241,6 +1196,8 @@ pub enum PeerGovernanceDeltaPrepareError {
     Corrupt,
 }
 
+store_error_from_redb!(PeerGovernanceDeltaPrepareError);
+
 #[derive(Debug, thiserror::Error)]
 pub enum PeerGovernanceDeltaApplyError {
     #[error(transparent)]
@@ -1261,6 +1218,8 @@ pub enum PeerGovernanceDeltaApplyError {
     #[error("injected peer-governance write fault")]
     InjectedWriteFault,
 }
+
+store_error_from_redb!(PeerGovernanceDeltaApplyError);
 
 #[cfg(test)]
 mod tests;

@@ -13,20 +13,16 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
 }
 
 fn audit_inner(database: &redb::Database) -> Result<(), PeerGovernanceRefreshStoreError> {
-    let read = database.begin_read().map_err(StoreError::from)?;
-    let markers = read
-        .open_table(schema::PEER_GOVERNANCE_REFRESH)
-        .map_err(StoreError::from)?;
-    let staging = read
-        .open_table(schema::PEER_GOVERNANCE_STAGING)
-        .map_err(StoreError::from)?;
+    let read = database.begin_read()?;
+    let markers = read.open_table(schema::PEER_GOVERNANCE_REFRESH)?;
+    let staging = read.open_table(schema::PEER_GOVERNANCE_STAGING)?;
     let mut marker_pairs = BTreeSet::new();
     let mut expected_staging_keys = BTreeSet::new();
     let mut expected_accounts = BTreeMap::<AccountId, (u32, u64, u64)>::new();
     let mut expected_directory = (0_u32, 0_u64, 0_u64);
 
-    for row in markers.iter().map_err(StoreError::from)? {
-        let (key, value) = row.map_err(StoreError::from)?;
+    for row in markers.iter()? {
+        let (key, value) = row?;
         let (local, peer) = decode_refresh_key(key.value())?;
         let marker = decode_marker(value.value())?;
         if marker.local_account != local
@@ -49,11 +45,8 @@ fn audit_inner(database: &redb::Database) -> Result<(), PeerGovernanceRefreshSto
         let (start, end) = staging_range(local, peer, marker.request.request_id);
         let mut record_count = 0_u64;
         let mut canonical_bytes = 0_u64;
-        for staged in staging
-            .range(start.as_slice()..=end.as_slice())
-            .map_err(StoreError::from)?
-        {
-            let (staged_key, staged_value) = staged.map_err(StoreError::from)?;
+        for staged in staging.range(start.as_slice()..=end.as_slice())? {
+            let (staged_key, staged_value) = staged?;
             let (stored_local, stored_peer, request_id, operation_id) =
                 decode_staging_key(staged_key.value())?;
             if stored_local != local
@@ -106,19 +99,17 @@ fn audit_inner(database: &redb::Database) -> Result<(), PeerGovernanceRefreshSto
             .ok_or(PeerGovernanceRefreshStoreError::QuotaExceeded)?;
     }
 
-    for row in staging.iter().map_err(StoreError::from)? {
-        let (key, _) = row.map_err(StoreError::from)?;
+    for row in staging.iter()? {
+        let (key, _) = row?;
         decode_staging_key(key.value())?;
         if !expected_staging_keys.contains(key.value()) {
             return Err(PeerGovernanceRefreshStoreError::Corrupt);
         }
     }
 
-    let frontiers = read
-        .open_table(schema::PEER_GOVERNANCE_FRONTIER)
-        .map_err(StoreError::from)?;
-    for row in frontiers.iter().map_err(StoreError::from)? {
-        let (key, value) = row.map_err(StoreError::from)?;
+    let frontiers = read.open_table(schema::PEER_GOVERNANCE_FRONTIER)?;
+    for row in frontiers.iter()? {
+        let (key, value) = row?;
         let (local, peer) = decode_refresh_key(key.value())?;
         let frontier =
             hub_core::codec::decode_canonical_body::<PeerGovernanceFrontier>(value.value())
@@ -128,11 +119,9 @@ fn audit_inner(database: &redb::Database) -> Result<(), PeerGovernanceRefreshSto
         }
     }
 
-    let usage = read
-        .open_table(schema::PEER_GOVERNANCE_USAGE)
-        .map_err(StoreError::from)?;
-    for row in usage.iter().map_err(StoreError::from)? {
-        let (key, value) = row.map_err(StoreError::from)?;
+    let usage = read.open_table(schema::PEER_GOVERNANCE_USAGE)?;
+    for row in usage.iter()? {
+        let (key, value) = row?;
         if key.value().len() != AccountId::BYTE_LEN {
             return Err(PeerGovernanceRefreshStoreError::Corrupt);
         }
@@ -150,10 +139,8 @@ fn audit_inner(database: &redb::Database) -> Result<(), PeerGovernanceRefreshSto
         return Err(PeerGovernanceRefreshStoreError::Corrupt);
     }
     let directory = read
-        .open_table(schema::PEER_GOVERNANCE_DIRECTORY_USAGE)
-        .map_err(StoreError::from)?
-        .get(repository_usage::DIRECTORY_USAGE_KEY.as_slice())
-        .map_err(StoreError::from)?
+        .open_table(schema::PEER_GOVERNANCE_DIRECTORY_USAGE)?
+        .get(repository_usage::DIRECTORY_USAGE_KEY.as_slice())?
         .map(|value| repository_usage::decode_peer_governance_directory_usage(value.value()))
         .transpose()?
         .ok_or(PeerGovernanceRefreshStoreError::Corrupt)?;

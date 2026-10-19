@@ -10,9 +10,13 @@ use hub_core::{
     wire::WireVersion,
 };
 use hub_viewbase::{ValidatedManifest, validate_complete_governance};
-use redb::{ReadableDatabase, ReadableTable, TableDefinition};
+use redb::{ReadableTable, TableDefinition};
 
-use crate::{StoreError, governance, manifest, schema};
+#[cfg(test)]
+use crate::StoreError;
+use crate::{governance, manifest, schema};
+#[cfg(test)]
+use redb::ReadableDatabase;
 
 use super::{
     CURRENT_DESCRIPTOR_REVISION_KEY, HubCardPutOutcome, HubCardStoreError,
@@ -40,9 +44,7 @@ pub(crate) fn seed_restored_route_in_write(
         return Err(HubCardStoreError::AuthorityMismatch);
     }
     let card = verified.card();
-    let mut routes = write
-        .open_table(schema::LOCAL_MAILBOX_ROUTES)
-        .map_err(StoreError::from)?;
+    let mut routes = write.open_table(schema::LOCAL_MAILBOX_ROUTES)?;
     let previous = audit_routes(&routes)?;
     if let Some(existing) = previous.get(&card.unsigned.account_id) {
         if existing != card {
@@ -59,12 +61,10 @@ pub(crate) fn seed_restored_route_in_write(
     if previous.len() >= MAX_LOCAL_ROUTES_TOTAL || total > MAX_LOCAL_ROUTE_BYTES_TOTAL {
         return Err(HubCardStoreError::AuthorityMismatch);
     }
-    routes
-        .insert(
-            card.unsigned.account_id.as_bytes().as_slice(),
-            bytes.as_slice(),
-        )
-        .map_err(StoreError::from)?;
+    routes.insert(
+        card.unsigned.account_id.as_bytes().as_slice(),
+        bytes.as_slice(),
+    )?;
     Ok(())
 }
 
@@ -80,9 +80,7 @@ pub(crate) fn seed_recovery_route_floor_in_write(
         return Err(HubCardStoreError::AuthorityMismatch);
     }
     let card = verified.card();
-    let mut routes = write
-        .open_table(schema::LOCAL_MAILBOX_ROUTES)
-        .map_err(StoreError::from)?;
+    let mut routes = write.open_table(schema::LOCAL_MAILBOX_ROUTES)?;
     let previous = audit_routes(&routes)?;
     if previous.get(&card.unsigned.account_id).is_some_and(|old| {
         old.unsigned.rotation_epoch > card.unsigned.rotation_epoch || old == card
@@ -104,12 +102,10 @@ pub(crate) fn seed_recovery_route_floor_in_write(
     {
         return Err(HubCardStoreError::AuthorityMismatch);
     }
-    routes
-        .insert(
-            card.unsigned.account_id.as_bytes().as_slice(),
-            bytes.as_slice(),
-        )
-        .map_err(StoreError::from)?;
+    routes.insert(
+        card.unsigned.account_id.as_bytes().as_slice(),
+        bytes.as_slice(),
+    )?;
     Ok(())
 }
 
@@ -302,15 +298,11 @@ fn prepare_route_in_read(
     .ok_or(HubCardStoreError::AuthorityMismatch)?;
 
     let routes = {
-        let table = read
-            .open_table(schema::LOCAL_MAILBOX_ROUTES)
-            .map_err(StoreError::from)?;
+        let table = read.open_table(schema::LOCAL_MAILBOX_ROUTES)?;
         audit_routes(&table)?
     };
     let local_grace_routes = {
-        let table = read
-            .open_table(schema::LOCAL_MAILBOX_ROUTE_GRACE)
-            .map_err(StoreError::from)?;
+        let table = read.open_table(schema::LOCAL_MAILBOX_ROUTE_GRACE)?;
         audit_grace(&table)?
     };
     let current_local = routes.get(&account_id).cloned();
@@ -373,9 +365,7 @@ fn prepare_route_in_read(
         proposed_local_grace.as_deref(),
     )?;
 
-    let descriptors = read
-        .open_table(schema::HUB_CARD_CURRENT)
-        .map_err(StoreError::from)?;
+    let descriptors = read.open_table(schema::HUB_CARD_CURRENT)?;
     let expected_descriptor =
         bounded_descriptor_value(&descriptors, account_id.as_bytes().as_slice())?;
     let expected_revision =
@@ -621,10 +611,9 @@ fn raw_value(
     table: TableDefinition<'static, &'static [u8], &'static [u8]>,
     key: &[u8],
 ) -> Result<Option<Vec<u8>>, HubCardStoreError> {
-    let table = read.open_table(table).map_err(StoreError::from)?;
+    let table = read.open_table(table)?;
     table
-        .get(key)
-        .map_err(StoreError::from)?
+        .get(key)?
         .map(|value| {
             if value.value().len() > MAX_LOCAL_ROUTE_GUARD_BYTES {
                 return Err(HubCardStoreError::LocalRouteByteQuotaExceeded);
@@ -640,10 +629,10 @@ fn check_guard(
     guard: &LocalRouteRawGuard,
     max_value_bytes: usize,
 ) -> Result<(), HubCardStoreError> {
-    let table = write.open_table(table).map_err(StoreError::from)?;
+    let table = write.open_table(table)?;
     #[cfg(test)]
     crate::peer_governance::record_prepared_writer_point_read();
-    let current = table.get(guard.key.as_slice()).map_err(StoreError::from)?;
+    let current = table.get(guard.key.as_slice())?;
     if current
         .as_ref()
         .is_some_and(|value| value.value().len() > max_value_bytes)
@@ -662,17 +651,13 @@ fn apply_guard(
     if guard.expected == guard.proposed {
         return Ok(());
     }
-    let mut table = write.open_table(table).map_err(StoreError::from)?;
+    let mut table = write.open_table(table)?;
     match &guard.proposed {
         Some(value) => {
-            table
-                .insert(guard.key.as_slice(), value.as_slice())
-                .map_err(StoreError::from)?;
+            table.insert(guard.key.as_slice(), value.as_slice())?;
         }
         None => {
-            table
-                .remove(guard.key.as_slice())
-                .map_err(StoreError::from)?;
+            table.remove(guard.key.as_slice())?;
         }
     }
     Ok(())
@@ -896,9 +881,7 @@ pub(super) fn current_in_read(
     account_id: AccountId,
 ) -> Result<Option<HubCard>, HubCardStoreError> {
     let route = {
-        let table = read
-            .open_table(schema::LOCAL_MAILBOX_ROUTES)
-            .map_err(StoreError::from)?;
+        let table = read.open_table(schema::LOCAL_MAILBOX_ROUTES)?;
         audit_routes(&table)?.get(&account_id).cloned()
     };
     if let Some(card) = &route {
@@ -912,9 +895,7 @@ pub(super) fn historical_current_in_read(
     account_id: AccountId,
 ) -> Result<Option<HubCard>, HubCardStoreError> {
     let route = {
-        let table = read
-            .open_table(schema::LOCAL_MAILBOX_ROUTES)
-            .map_err(StoreError::from)?;
+        let table = read.open_table(schema::LOCAL_MAILBOX_ROUTES)?;
         audit_routes(&table)?.get(&account_id).cloned()
     };
     if let Some(card) = &route {
@@ -1013,9 +994,7 @@ pub(crate) fn prepare_conflicted_removal_in_read(
     let authority = persisted_route_authority(read, target_manifest, governance)?;
     let account_id = card.unsigned.account_id;
     let current = {
-        let routes = read
-            .open_table(schema::LOCAL_MAILBOX_ROUTES)
-            .map_err(StoreError::from)?;
+        let routes = read.open_table(schema::LOCAL_MAILBOX_ROUTES)?;
         audit_routes(&routes)?
             .remove(&account_id)
             .ok_or(HubCardStoreError::AuthorityMismatch)?
@@ -1301,6 +1280,7 @@ fn exact_authority_in_read(
     authority_from_governance(manifest, &governance.operations)
 }
 
+#[cfg(test)]
 /// The startup audit's view of a stored card's authority: the exact current one, or (SW-17) a
 /// stale one, which names a trusted manifest the account's current manifest descends from. A
 /// governance change the device had no time to follow with its card leaves one -- an approver
@@ -1375,9 +1355,7 @@ fn load_active_grace_in_read(
     account_id: AccountId,
     now_ms: u64,
 ) -> Result<Option<StoredGraceRoute>, HubCardStoreError> {
-    let table = read
-        .open_table(schema::LOCAL_MAILBOX_ROUTE_GRACE)
-        .map_err(StoreError::from)?;
+    let table = read.open_table(schema::LOCAL_MAILBOX_ROUTE_GRACE)?;
     Ok(audit_grace(&table)?
         .get(&account_id)
         .filter(|route| route.expires_at_ms > now_ms)
@@ -1390,8 +1368,8 @@ where
 {
     validate_table_bounds(table)?;
     let mut routes = BTreeMap::new();
-    for entry in table.iter().map_err(StoreError::from)? {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in table.iter()? {
+        let (key, value) = entry?;
         let account_id = decode_account_key(key.value())?;
         let card = decode_value(value.value())?;
         if card.unsigned.account_id != account_id {
@@ -1414,8 +1392,8 @@ where
 {
     validate_table_bounds(table)?;
     let mut routes = BTreeMap::new();
-    for entry in table.iter().map_err(StoreError::from)? {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in table.iter()? {
+        let (key, value) = entry?;
         let account_id = decode_account_key(key.value())?;
         let route = decode_grace(account_id, value.value())?;
         if routes.insert(account_id, route).is_some() {
@@ -1431,14 +1409,12 @@ fn validate_table_bounds<T>(table: &T) -> Result<(), HubCardStoreError>
 where
     T: ReadableTable<&'static [u8], &'static [u8]>,
 {
-    if usize::try_from(table.len().map_err(StoreError::from)?).unwrap_or(usize::MAX)
-        > MAX_LOCAL_ROUTES_TOTAL
-    {
+    if usize::try_from(table.len()?).unwrap_or(usize::MAX) > MAX_LOCAL_ROUTES_TOTAL {
         return Err(HubCardStoreError::LocalRouteQuotaExceeded);
     }
     let mut bytes = 0_usize;
-    for entry in table.iter().map_err(StoreError::from)? {
-        let (_, value) = entry.map_err(StoreError::from)?;
+    for entry in table.iter()? {
+        let (_, value) = entry?;
         bytes = bytes
             .checked_add(value.value().len())
             .ok_or(HubCardStoreError::LocalRouteByteQuotaExceeded)?;
@@ -1511,19 +1487,16 @@ fn decode_grace(
     })
 }
 
+#[cfg(test)]
 pub(crate) fn audit(database: &redb::Database) -> Result<(), crate::StoreError> {
-    let read = database.begin_read().map_err(StoreError::from)?;
+    let read = database.begin_read()?;
     let routes = {
-        let table = read
-            .open_table(schema::LOCAL_MAILBOX_ROUTES)
-            .map_err(StoreError::from)?;
+        let table = read.open_table(schema::LOCAL_MAILBOX_ROUTES)?;
         audit_routes(&table)
             .map_err(|_| StoreError::Corrupt("local mailbox route startup audit failed"))?
     };
     let local_grace = {
-        let table = read
-            .open_table(schema::LOCAL_MAILBOX_ROUTE_GRACE)
-            .map_err(StoreError::from)?;
+        let table = read.open_table(schema::LOCAL_MAILBOX_ROUTE_GRACE)?;
         audit_grace(&table)
             .map_err(|_| StoreError::Corrupt("local mailbox grace startup audit failed"))?
     };
@@ -1555,12 +1528,6 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), crate::StoreError> 
         ));
     }
     Ok(())
-}
-
-pub(crate) fn recover_stale_transport_routes(
-    _database: &redb::Database,
-) -> Result<usize, crate::StoreError> {
-    Ok(0)
 }
 
 #[cfg(test)]

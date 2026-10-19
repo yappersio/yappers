@@ -2,13 +2,29 @@
 //! delivery, keyed by its route and delivery id and holding its next retry
 //! time. A route's retry sweep ranges over its own rows instead of reading the
 //! whole outbox. A delivery's route never changes, so its meta alone names its
-//! row. The index is derived from the outbox rows: the deferred audit's repair
-//! rebuilds it from them.
+//! row. A second index holds the same rows by sender and next retry time, for a
+//! sender's earliest retry. Both are derived from the outbox rows: the deferred
+//! audit's repair rebuilds them from them.
 
 use super::*;
 use redb::ReadableTableMetadata;
 
 const PENDING_INDEX_KEY_BYTES: usize = 2 * AccountId::BYTE_LEN + DeliveryId::BYTE_LEN;
+const PENDING_DUE_KEY_BYTES: usize = AccountId::BYTE_LEN + 8 + DeliveryId::BYTE_LEN;
+
+/// A pending delivery's row in the due index: its sender account, then its next retry time, so
+/// a sender's rows are in retry order.
+fn pending_due_key(
+    from_account: AccountId,
+    next_retry_at_ms: u64,
+    delivery_id: DeliveryId,
+) -> [u8; PENDING_DUE_KEY_BYTES] {
+    let mut key = [0_u8; PENDING_DUE_KEY_BYTES];
+    key[..32].copy_from_slice(from_account.as_bytes());
+    key[32..40].copy_from_slice(&next_retry_at_ms.to_be_bytes());
+    key[40..].copy_from_slice(delivery_id.as_bytes());
+    key
+}
 
 /// Retirement may not strand owned controls, including future retry rows.
 /// If128 examined rows do not prove this route empty of controls, fail closed;
@@ -19,25 +35,16 @@ pub(crate) fn retirement_blocked_in_write(
     peer: AccountId,
 ) -> Result<bool, OutboxStoreError> {
     let (start, end) = pending_route_bounds(local, peer);
-    let index = write
-        .open_table(schema::OUTBOX_PENDING_ROUTES)
-        .map_err(StoreError::from)?;
-    let outbox = write.open_table(schema::OUTBOX).map_err(StoreError::from)?;
-    let revisions = write
-        .open_table(schema::OUTBOX_REVISIONS)
-        .map_err(StoreError::from)?;
+    let index = write.open_table(schema::OUTBOX_PENDING_ROUTES)?;
+    let outbox = write.open_table(schema::OUTBOX)?;
+    let revisions = write.open_table(schema::OUTBOX_REVISIONS)?;
     let mut examined = 0;
-    for row in index
-        .range(start.as_slice()..=end.as_slice())
-        .map_err(StoreError::from)?
-        .take(128)
-    {
+    for row in index.range(start.as_slice()..=end.as_slice())?.take(128) {
         examined += 1;
-        let (key, deadline) = row.map_err(StoreError::from)?;
+        let (key, deadline) = row?;
         let (sender, recipient, id) = decode_pending_index_key(key.value())?;
         let meta = outbox
-            .get(id.as_bytes().as_slice())
-            .map_err(StoreError::from)?
+            .get(id.as_bytes().as_slice())?
             .ok_or(OutboxStoreError::Corrupt(
                 "pending retirement route has no delivery",
             ))?;
@@ -54,8 +61,7 @@ pub(crate) fn retirement_blocked_in_write(
             ));
         }
         let encoded = revisions
-            .get(revision_key(id, meta.active_revision).as_slice())
-            .map_err(StoreError::from)?
+            .get(revision_key(id, meta.active_revision).as_slice())?
             .ok_or(OutboxStoreError::Corrupt(
                 "pending retirement revision is missing",
             ))?;
@@ -91,6 +97,24 @@ pub struct PendingRoutePeerPage {
 }
 
 impl OutboxRepository<'_> {
+    /// The earliest next retry time of `local`'s pending deliveries, from one index row: what a
+    /// retry runtime sleeps until when it has nothing due.
+    pub fn earliest_pending_retry_at(
+        &self,
+        local: AccountId,
+    ) -> Result<Option<u64>, OutboxStoreError> {
+        let read = self.store.database().begin_read()?;
+        let due = read.open_table(schema::OUTBOX_PENDING_DUE)?;
+        let start = pending_due_key(local, 0, DeliveryId::from_bytes([0; 16]));
+        let end = pending_due_key(local, u64::MAX, DeliveryId::from_bytes([0xff; 16]));
+        due.range(start.as_slice()..=end.as_slice())?
+            .next()
+            .transpose()
+            .map_err(StoreError::from)
+            .map(|row| row.map(|(_, next_retry_at_ms)| next_retry_at_ms.value()))
+            .map_err(OutboxStoreError::from)
+    }
+
     /// One bounded page of a peer's pending deliveries, independent of retry deadlines/history.
     pub fn pending_route_page(
         &self,
@@ -104,25 +128,18 @@ impl OutboxRepository<'_> {
         }
         let (start, end) = pending_route_bounds(local, peer);
         let after_key = after.map(|id| pending_index_key(local, peer, id));
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let index = read
-            .open_table(schema::OUTBOX_PENDING_ROUTES)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let index = read.open_table(schema::OUTBOX_PENDING_ROUTES)?;
         use std::ops::Bound::{Excluded, Included};
         let lower = after_key
             .as_ref()
             .map_or(Included(start.as_slice()), |key| Excluded(key.as_slice()));
         let mut ids = Vec::new();
         for row in index
-            .range::<&[u8]>((lower, Included(end.as_slice())))
-            .map_err(StoreError::from)?
+            .range::<&[u8]>((lower, Included(end.as_slice())))?
             .take(limit + 1)
         {
-            let (key, _) = row.map_err(StoreError::from)?;
+            let (key, _) = row?;
             ids.push(decode_pending_index_key(key.value())?.2);
         }
         let next = (ids.len() > limit).then(|| ids[limit - 1]);
@@ -185,14 +202,8 @@ impl OutboxRepository<'_> {
             AccountId::from_bytes([0xff; 32]),
             DeliveryId::from_bytes([0xff; 16]),
         );
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let index = read
-            .open_table(schema::OUTBOX_PENDING_ROUTES)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let index = read.open_table(schema::OUTBOX_PENDING_ROUTES)?;
         // A cursor from another sender cannot escape the requested prefix.
         let mut after = cursor
             .map(|cursor| cursor.0)
@@ -207,14 +218,12 @@ impl OutboxRepository<'_> {
             let lower = after
                 .as_ref()
                 .map_or(Included(start.as_slice()), |key| Excluded(key.as_slice()));
-            let mut rows = index
-                .range::<&[u8]>((lower, Included(end.as_slice())))
-                .map_err(StoreError::from)?;
+            let mut rows = index.range::<&[u8]>((lower, Included(end.as_slice())))?;
             let Some(row) = rows.next() else {
                 page.next_cursor = None;
                 return Ok(page);
             };
-            let (key, deadline) = row.map_err(StoreError::from)?;
+            let (key, deadline) = row?;
             page.examined_rows += 1;
             let (_, peer, delivery) = decode_pending_index_key(key.value())?;
             after = Some(pending_index_key(local, peer, delivery));
@@ -281,15 +290,22 @@ pub(super) fn reindex_pending_in_write(
     meta: &DeliveryMeta,
 ) -> Result<(), OutboxStoreError> {
     let key = pending_index_key(meta.sender.account_id, meta.to_account, delivery_id);
-    let mut index = write
-        .open_table(schema::OUTBOX_PENDING_ROUTES)
-        .map_err(StoreError::from)?;
-    if meta.state == OutboxState::Pending {
-        index
-            .insert(key.as_slice(), meta.next_retry_at_ms)
-            .map_err(StoreError::from)?;
+    let mut index = write.open_table(schema::OUTBOX_PENDING_ROUTES)?;
+    let previous = if meta.state == OutboxState::Pending {
+        index.insert(key.as_slice(), meta.next_retry_at_ms)?
     } else {
-        index.remove(key.as_slice()).map_err(StoreError::from)?;
+        index.remove(key.as_slice())?
+    }
+    .map(|previous| previous.value());
+    let mut due = write.open_table(schema::OUTBOX_PENDING_DUE)?;
+    if let Some(previous) = previous {
+        due.remove(pending_due_key(meta.sender.account_id, previous, delivery_id).as_slice())?;
+    }
+    if meta.state == OutboxState::Pending {
+        due.insert(
+            pending_due_key(meta.sender.account_id, meta.next_retry_at_ms, delivery_id).as_slice(),
+            meta.next_retry_at_ms,
+        )?;
     }
     Ok(())
 }
@@ -299,6 +315,7 @@ pub(super) fn reindex_pending_in_write(
 pub(crate) fn rebuild_pending_index(store: &Store) -> Result<(), StoreError> {
     let write = store.database().begin_write()?;
     write.delete_table(schema::OUTBOX_PENDING_ROUTES)?;
+    write.delete_table(schema::OUTBOX_PENDING_DUE)?;
     fill_pending_index(&write)?;
     write.commit()?;
     Ok(())
@@ -308,29 +325,37 @@ pub(crate) fn rebuild_pending_index(store: &Store) -> Result<(), StoreError> {
 /// that decodes, with that row's next retry time. Outbox rows that do not
 /// decode are left to the delivery-history audit.
 pub(crate) fn audit_pending_index(database: &redb::Database) -> Result<(), OutboxStoreError> {
-    let read = database.begin_read().map_err(StoreError::from)?;
-    let outbox = read.open_table(schema::OUTBOX).map_err(StoreError::from)?;
-    let index = read
-        .open_table(schema::OUTBOX_PENDING_ROUTES)
-        .map_err(StoreError::from)?;
+    let read = database.begin_read()?;
+    let outbox = read.open_table(schema::OUTBOX)?;
+    let index = read.open_table(schema::OUTBOX_PENDING_ROUTES)?;
+    let due = read.open_table(schema::OUTBOX_PENDING_DUE)?;
     let mut pending_count = 0_u64;
-    for entry in outbox.iter().map_err(StoreError::from)? {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in outbox.iter()? {
+        let (key, value) = entry?;
         let Some((key, next_retry_at_ms)) = decodable_pending_row(key.value(), value.value())
         else {
             continue;
         };
         pending_count += 1;
-        let indexed = index.get(key.as_slice()).map_err(StoreError::from)?.ok_or(
-            OutboxStoreError::Corrupt("pending delivery has no pending index row"),
-        )?;
+        let (from_account, _, delivery_id) = decode_pending_index_key(&key)?;
+        if due
+            .get(pending_due_key(from_account, next_retry_at_ms, delivery_id).as_slice())?
+            .is_none()
+        {
+            return Err(OutboxStoreError::Corrupt(
+                "pending delivery has no due index row",
+            ));
+        }
+        let indexed = index.get(key.as_slice())?.ok_or(OutboxStoreError::Corrupt(
+            "pending delivery has no pending index row",
+        ))?;
         if indexed.value() != next_retry_at_ms {
             return Err(OutboxStoreError::Corrupt(
                 "pending index row has a stale retry time",
             ));
         }
     }
-    if index.len().map_err(StoreError::from)? != pending_count {
+    if index.len()? != pending_count || due.len()? != pending_count {
         return Err(OutboxStoreError::Corrupt(
             "pending index holds a row of no pending delivery",
         ));
@@ -342,6 +367,7 @@ pub(crate) fn audit_pending_index(database: &redb::Database) -> Result<(), Outbo
 fn fill_pending_index(write: &redb::WriteTransaction) -> Result<(), StoreError> {
     let outbox = write.open_table(schema::OUTBOX)?;
     let mut index = write.open_table(schema::OUTBOX_PENDING_ROUTES)?;
+    let mut due = write.open_table(schema::OUTBOX_PENDING_DUE)?;
     for entry in outbox.iter()? {
         let (key, value) = entry?;
         let Some((key, next_retry_at_ms)) = decodable_pending_row(key.value(), value.value())
@@ -349,6 +375,12 @@ fn fill_pending_index(write: &redb::WriteTransaction) -> Result<(), StoreError> 
             continue;
         };
         index.insert(key.as_slice(), next_retry_at_ms)?;
+        let delivery_id = DeliveryId::from_bytes(key[64..].try_into().expect("delivery id bytes"));
+        let from_account = AccountId::from_bytes(key[..32].try_into().expect("account id bytes"));
+        due.insert(
+            pending_due_key(from_account, next_retry_at_ms, delivery_id).as_slice(),
+            next_retry_at_ms,
+        )?;
     }
     Ok(())
 }

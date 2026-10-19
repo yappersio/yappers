@@ -11,8 +11,7 @@
 //! before the write lock (ADR 0055 plan slice S46d, design doc section 4.1
 //! "one signature check per operation"), and every insert runs that module's
 //! own `stage_operation_row_from_token` /
-//! `commit_operation_row_in_transaction` pair, the same core
-//! `room_support_staging::recovery_commit` reuses for promotion. Heads,
+//! `commit_operation_row_in_transaction` pair. Heads,
 //! objects and the revision counter are tables owned by this module alone;
 //! the content index rows belong to [`crate::room_scoped_index`].
 //!
@@ -124,10 +123,7 @@ use serde::{Deserialize, Serialize};
 /// `scope_id(32) ++ operation_id(32)`, matching
 /// `room_scoped_durable::operation_key`'s own private key shape. Duplicated
 /// here rather than exposed across the module boundary: it is a trivial,
-/// non-verification key-concatenation convention, and every existing
-/// support-staging submodule already keeps its own local copy of the
-/// equivalent key helpers (see `room_support_staging::recovery_commit`'s
-/// `durable_operation_key`).
+/// non-verification key-concatenation convention.
 fn operation_key(scope_id: RoomScopeId, operation_id: RoomOperationId) -> [u8; 64] {
     let mut key = [0_u8; 64];
     key[..32].copy_from_slice(scope_id.as_bytes());
@@ -350,10 +346,8 @@ fn read_heads_in_write(
     generation_id: RoomScopeGenerationId,
 ) -> Result<Vec<RoomOperationId>, RoomScopedAdmissionError> {
     let key = heads_key(scope_id, generation_id);
-    let table = write
-        .open_table(schema::ROOM_SCOPED_ADMISSION_HEADS)
-        .map_err(StoreError::from)?;
-    let Some(raw) = table.get(key.as_slice()).map_err(StoreError::from)? else {
+    let table = write.open_table(schema::ROOM_SCOPED_ADMISSION_HEADS)?;
+    let Some(raw) = table.get(key.as_slice())? else {
         return Ok(Vec::new());
     };
     decode_heads_row(raw.value())
@@ -367,12 +361,8 @@ fn write_heads_row(
 ) -> Result<(), RoomScopedAdmissionError> {
     let key = heads_key(scope_id, generation_id);
     let encoded = encode_heads_row(heads)?;
-    let mut table = write
-        .open_table(schema::ROOM_SCOPED_ADMISSION_HEADS)
-        .map_err(StoreError::from)?;
-    table
-        .insert(key.as_slice(), encoded.as_slice())
-        .map_err(StoreError::from)?;
+    let mut table = write.open_table(schema::ROOM_SCOPED_ADMISSION_HEADS)?;
+    table.insert(key.as_slice(), encoded.as_slice())?;
     Ok(())
 }
 
@@ -388,24 +378,17 @@ fn register_scope_in_write(
     let key = scope_registry_key(room_id, scope_id);
     let encoded = encode_canonical_body(scope)?;
     let existing: Option<Vec<u8>> = {
-        let table = write
-            .open_table(schema::ROOM_SCOPED_ADMISSION_SCOPES)
-            .map_err(StoreError::from)?;
+        let table = write.open_table(schema::ROOM_SCOPED_ADMISSION_SCOPES)?;
         table
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
+            .get(key.as_slice())?
             .map(|value| value.value().to_vec())
     };
     match existing {
         Some(bytes) if bytes == encoded => Ok(false),
         Some(_) => Err(RoomScopedAdmissionError::ScopeRegistryConflict { scope_id }),
         None => {
-            let mut table = write
-                .open_table(schema::ROOM_SCOPED_ADMISSION_SCOPES)
-                .map_err(StoreError::from)?;
-            table
-                .insert(key.as_slice(), encoded.as_slice())
-                .map_err(StoreError::from)?;
+            let mut table = write.open_table(schema::ROOM_SCOPED_ADMISSION_SCOPES)?;
+            table.insert(key.as_slice(), encoded.as_slice())?;
             Ok(true)
         }
     }
@@ -415,12 +398,9 @@ fn read_revision_in_write(
     write: &redb::WriteTransaction,
     room_id: RoomId,
 ) -> Result<u64, RoomScopedAdmissionError> {
-    let table = write
-        .open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)
-        .map_err(StoreError::from)?;
+    let table = write.open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)?;
     Ok(table
-        .get(room_id.as_bytes().as_slice())
-        .map_err(StoreError::from)?
+        .get(room_id.as_bytes().as_slice())?
         .map(|value| value.value())
         .unwrap_or(0))
 }
@@ -430,12 +410,8 @@ fn write_revision_in_write(
     room_id: RoomId,
     revision: u64,
 ) -> Result<(), RoomScopedAdmissionError> {
-    let mut table = write
-        .open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)
-        .map_err(StoreError::from)?;
-    table
-        .insert(room_id.as_bytes().as_slice(), revision)
-        .map_err(StoreError::from)?;
+    let mut table = write.open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)?;
+    table.insert(room_id.as_bytes().as_slice(), revision)?;
     Ok(())
 }
 
@@ -556,9 +532,26 @@ pub(crate) fn commit_deferred_write(
     store: &Store,
     write: redb::WriteTransaction,
 ) -> Result<(), RoomScopedAdmissionError> {
-    write.commit().map_err(StoreError::from)?;
+    write.commit()?;
     store.relayed_durability.note_relayed();
     Ok(())
+}
+
+impl Store {
+    /// A write transaction on disk before its commit returns, with every commit before it
+    /// (two-phase, quick repair).
+    pub(crate) fn begin_durable_write(&self) -> Result<redb::WriteTransaction, StoreError> {
+        crate::durable_write(&self.database())
+    }
+
+    /// Commits a [`Self::begin_durable_write`] write and records that it put every relayed
+    /// commit made before it on disk, so the relayed flusher does not fsync again.
+    pub(crate) fn commit_durable(&self, write: redb::WriteTransaction) -> Result<(), StoreError> {
+        let covered = self.relayed_durability.committed();
+        write.commit()?;
+        self.relayed_durability.note_durable(covered);
+        Ok(())
+    }
 }
 
 /// Commits `write`, configured immediately durable, and records that it put
@@ -568,7 +561,7 @@ pub(crate) fn commit_durable_write(
     write: redb::WriteTransaction,
 ) -> Result<(), RoomScopedAdmissionError> {
     let covered = store.relayed_durability.committed();
-    write.commit().map_err(StoreError::from)?;
+    write.commit()?;
     store.relayed_durability.note_durable(covered);
     Ok(())
 }
@@ -638,9 +631,7 @@ fn configure_write(
         ScopedCommitDurability::Immediate => redb::Durability::Immediate,
         ScopedCommitDurability::Deferred => redb::Durability::None,
     };
-    write
-        .set_durability(redb_durability)
-        .map_err(StoreError::from)?;
+    write.set_durability(redb_durability)?;
     write.set_two_phase_commit(true);
     write.set_quick_repair(true);
     #[cfg(test)]
@@ -649,26 +640,19 @@ fn configure_write(
 }
 
 /// Flips the last byte of the row at `key` in `table`, if present. Used only
-/// to exercise [`AdmissionFault`] from this module's own unit tests, exactly
-/// mirroring `room_support_staging::recovery_commit`'s own `corrupt_row`.
+/// to exercise [`AdmissionFault`] from this module's own unit tests.
 fn corrupt_row(
     write: &redb::WriteTransaction,
     table: redb::TableDefinition<&[u8], &[u8]>,
     key: &[u8],
 ) -> Result<(), RoomScopedAdmissionError> {
-    let mut table = write.open_table(table).map_err(StoreError::from)?;
-    let Some(mut bytes) = table
-        .get(key)
-        .map_err(StoreError::from)?
-        .map(|value| value.value().to_vec())
-    else {
+    let mut table = write.open_table(table)?;
+    let Some(mut bytes) = table.get(key)?.map(|value| value.value().to_vec()) else {
         return Ok(());
     };
     let last = bytes.len() - 1;
     bytes[last] ^= 0xFF;
-    table
-        .insert(key, bytes.as_slice())
-        .map_err(StoreError::from)?;
+    table.insert(key, bytes.as_slice())?;
     Ok(())
 }
 
@@ -965,10 +949,8 @@ fn room_scoped_closure_delta(
     let mut delta: BTreeMap<RoomOperationId, SignedRoomScopedOperation> = BTreeMap::new();
     let mut stack: Vec<RoomOperationId> = new_heads.to_vec();
 
-    let read = store.database().begin_read().map_err(StoreError::from)?;
-    let table = read
-        .open_table(schema::ROOM_SCOPED_DURABLE_OPERATIONS)
-        .map_err(StoreError::from)?;
+    let read = store.database().begin_read()?;
+    let table = read.open_table(schema::ROOM_SCOPED_DURABLE_OPERATIONS)?;
 
     while let Some(operation_id) = stack.pop() {
         if cached.contains_key(&operation_id) || delta.contains_key(&operation_id) {
@@ -978,7 +960,7 @@ fn room_scoped_closure_delta(
             return Err(room_scoped_durable::RoomScopedDurableStoreError::WorkLimit);
         }
         let key = operation_key(scope_id, operation_id);
-        let Some(raw) = table.get(key.as_slice()).map_err(StoreError::from)? else {
+        let Some(raw) = table.get(key.as_slice())? else {
             if room_scoped_held_from::absent_by_design(&read, scope_id, operation_id)? {
                 continue;
             }
@@ -1006,13 +988,9 @@ fn prune_in_write(
     index: &RoomScopedIndexDelta,
 ) -> Result<(), RoomScopedAdmissionError> {
     {
-        let mut table = write
-            .open_table(schema::ROOM_SCOPED_DURABLE_OPERATIONS)
-            .map_err(StoreError::from)?;
+        let mut table = write.open_table(schema::ROOM_SCOPED_DURABLE_OPERATIONS)?;
         for &operation_id in operation_ids {
-            table
-                .remove(operation_key(scope_id, operation_id).as_slice())
-                .map_err(StoreError::from)?;
+            table.remove(operation_key(scope_id, operation_id).as_slice())?;
         }
     }
     apply_index_delta_in_write(write, index)
@@ -1061,7 +1039,7 @@ impl Store {
         receipt: crate::SendReceipt,
     ) -> Result<RoomScopedAdmissionOutcome, RoomScopedAdmissionError> {
         check_work_limit(batch, work_limit)?;
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
+        let mut write = self.database().begin_write()?;
         configure_durable_write(&mut write)?;
         let committed =
             commit_batch_in_transaction(&write, batch, AdmissionFault::None).and_then(|outcome| {
@@ -1082,10 +1060,7 @@ impl Store {
                 }
                 Ok(outcome)
             }
-            Err(error) => {
-                write.abort().map_err(StoreError::from)?;
-                Err(error)
-            }
+            Err(error) => Err(error),
         }
     }
 
@@ -1124,7 +1099,7 @@ impl Store {
         {
             return Err(RoomScopedAdmissionError::InvalidAttachmentCustody);
         }
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
+        let mut write = self.database().begin_write()?;
         configure_durable_write(&mut write)?;
         // The signature token proves its exact original; current authority
         // must still match inside this owner-creating writer.
@@ -1199,7 +1174,7 @@ impl Store {
         work_limit: u64,
     ) -> Result<RoomScopedAdmissionOutcome, RoomScopedAdmissionError> {
         check_work_limit(batch, work_limit)?;
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
+        let mut write = self.database().begin_write()?;
         match commit_batch_in_transaction(&write, batch, AdmissionFault::None) {
             Ok(outcome) => {
                 configure_deferred_write(&mut write)?;
@@ -1215,10 +1190,7 @@ impl Store {
                 }
                 Ok(outcome)
             }
-            Err(error) => {
-                write.abort().map_err(StoreError::from)?;
-                Err(error)
-            }
+            Err(error) => Err(error),
         }
     }
 
@@ -1232,11 +1204,9 @@ impl Store {
         generation_id: RoomScopeGenerationId,
     ) -> Result<Vec<RoomOperationId>, RoomScopedAdmissionError> {
         let key = heads_key(scope_id, generation_id);
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::ROOM_SCOPED_ADMISSION_HEADS)
-            .map_err(StoreError::from)?;
-        let Some(raw) = table.get(key.as_slice()).map_err(StoreError::from)? else {
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::ROOM_SCOPED_ADMISSION_HEADS)?;
+        let Some(raw) = table.get(key.as_slice())? else {
             return Ok(Vec::new());
         };
         decode_heads_row(raw.value())
@@ -1245,13 +1215,10 @@ impl Store {
     /// The room's current scoped revision, or `0` if nothing has ever been
     /// admitted for it.
     pub fn room_scoped_revision(&self, room_id: RoomId) -> Result<u64, RoomScopedAdmissionError> {
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)
-            .map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)?;
         Ok(table
-            .get(room_id.as_bytes().as_slice())
-            .map_err(StoreError::from)?
+            .get(room_id.as_bytes().as_slice())?
             .map(|value| value.value())
             .unwrap_or(0))
     }
@@ -1335,7 +1302,7 @@ impl Store {
         if self.relayed_dirty_since().is_none() {
             return Ok(false);
         }
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
+        let mut write = self.database().begin_write()?;
         configure_durable_write(&mut write)?;
         commit_durable_write(self, write)?;
         Ok(true)
@@ -1351,13 +1318,10 @@ impl Store {
         chain: &RoomScopedAuthorChain,
     ) -> Result<Option<RoomScopedAuthorChainTip>, RoomScopedAdmissionError> {
         let key = author_chain_tip_key(chain);
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::ROOM_SCOPED_AUTHOR_CHAIN_TIPS)
-            .map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::ROOM_SCOPED_AUTHOR_CHAIN_TIPS)?;
         let tip = table
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
+            .get(key.as_slice())?
             .map(|value| decode_author_chain_tip(value.value()))
             .transpose()?;
         Ok(tip)
@@ -1369,14 +1333,9 @@ impl Store {
         &self,
         object_id: ChannelObjectCommitmentDigest,
     ) -> Result<Option<RoomScopedAdmissionObject>, RoomScopedAdmissionError> {
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::ROOM_SCOPED_ADMISSION_OBJECTS)
-            .map_err(StoreError::from)?;
-        let Some(raw) = table
-            .get(object_id.as_bytes().as_slice())
-            .map_err(StoreError::from)?
-        else {
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::ROOM_SCOPED_ADMISSION_OBJECTS)?;
+        let Some(raw) = table.get(object_id.as_bytes().as_slice())? else {
             return Ok(None);
         };
         let row = decode_object_row(raw.value())?;
@@ -1398,15 +1357,10 @@ impl Store {
         object_id: ChannelObjectCommitmentDigest,
         byte_budget: usize,
     ) -> Result<Option<(RoomScopedAdmissionObject, usize)>, crate::MirrorBookkeepingError> {
-        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
         crate::mirror_bookkeeping::grant_page::check(&read, source, setting_epoch)?;
-        let table = read
-            .open_table(schema::ROOM_SCOPED_ADMISSION_OBJECTS)
-            .map_err(StoreError::from)?;
-        let Some(raw) = table
-            .get(object_id.as_bytes().as_slice())
-            .map_err(StoreError::from)?
-        else {
+        let table = read.open_table(schema::ROOM_SCOPED_ADMISSION_OBJECTS)?;
+        let Some(raw) = table.get(object_id.as_bytes().as_slice())? else {
             return Ok(None);
         };
         let bytes = raw.value().len();
@@ -1440,14 +1394,9 @@ impl Store {
         &self,
         object_id: ChannelObjectCommitmentDigest,
     ) -> Result<bool, RoomScopedAdmissionError> {
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::ROOM_SCOPED_ADMISSION_OBJECTS)
-            .map_err(StoreError::from)?;
-        Ok(table
-            .get(object_id.as_bytes().as_slice())
-            .map_err(StoreError::from)?
-            .is_some())
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::ROOM_SCOPED_ADMISSION_OBJECTS)?;
+        Ok(table.get(object_id.as_bytes().as_slice())?.is_some())
     }
 
     /// Deletes the durable channel objects `object_ids` names, those this
@@ -1462,19 +1411,13 @@ impl Store {
         if object_ids.is_empty() {
             return Ok(0);
         }
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
+        let mut write = self.database().begin_write()?;
         configure_durable_write(&mut write)?;
         let deleted = {
-            let mut table = write
-                .open_table(schema::ROOM_SCOPED_ADMISSION_OBJECTS)
-                .map_err(StoreError::from)?;
+            let mut table = write.open_table(schema::ROOM_SCOPED_ADMISSION_OBJECTS)?;
             let mut deleted = 0;
             for object_id in object_ids {
-                if table
-                    .remove(object_id.as_bytes().as_slice())
-                    .map_err(StoreError::from)?
-                    .is_some()
-                {
+                if table.remove(object_id.as_bytes().as_slice())?.is_some() {
                     deleted += 1;
                 }
             }
@@ -1507,12 +1450,11 @@ impl Store {
         }) {
             return Err(RoomScopedAdmissionError::PruneWithoutStub { operation_id });
         }
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
+        let mut write = self.database().begin_write()?;
         configure_durable_write(&mut write)?;
         match prune_in_write(&write, scope_id, operation_ids, index) {
             Ok(()) => commit_durable_write(self, write)?,
             Err(error) => {
-                write.abort().map_err(StoreError::from)?;
                 return Err(error);
             }
         }
@@ -1631,10 +1573,8 @@ impl Store {
     /// key: one seek per room, whatever its scope count. Unbounded: a list of
     /// 32-byte ids needs no failure mode.
     pub fn room_scoped_known_rooms(&self) -> Result<Vec<RoomId>, RoomScopedAdmissionError> {
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::ROOM_SCOPED_ADMISSION_SCOPES)
-            .map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::ROOM_SCOPED_ADMISSION_SCOPES)?;
         let mut rooms = Vec::new();
         let mut past: Option<[u8; 64]> = None;
         loop {
@@ -1643,13 +1583,11 @@ impl Store {
                     Some(last_key) => Bound::Excluded(last_key.as_slice()),
                     None => Bound::Unbounded,
                 };
-                let mut range = table
-                    .range::<&[u8]>((lower, Bound::Unbounded))
-                    .map_err(StoreError::from)?;
+                let mut range = table.range::<&[u8]>((lower, Bound::Unbounded))?;
                 match range.next() {
                     None => None,
                     Some(entry) => {
-                        let (key, _value) = entry.map_err(StoreError::from)?;
+                        let (key, _value) = entry?;
                         #[cfg(test)]
                         KNOWN_ROOMS_ROWS_READ.with(|rows| rows.set(rows.get() + 1));
                         let bytes = key.value();
@@ -1687,22 +1625,17 @@ impl Store {
         let mut end = start;
         end[32..].fill(u8::MAX);
 
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::ROOM_SCOPED_ADMISSION_SCOPES)
-            .map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::ROOM_SCOPED_ADMISSION_SCOPES)?;
         let mut scopes = Vec::new();
-        for entry in table
-            .range(start.as_slice()..=end.as_slice())
-            .map_err(StoreError::from)?
-        {
-            let (_key, value) = entry.map_err(StoreError::from)?;
-            let scope: RoomScopeIdBody =
-                decode_canonical_body(value.value()).map_err(|_| corrupt())?;
-            if scope.room_id != room_id {
-                return Err(corrupt().into());
+        for entry in table.range(start.as_slice()..=end.as_slice())? {
+            let (_key, value) = entry?;
+            // A row that does not decode, or names another room, is left out of the page.
+            if let Ok(scope) = decode_canonical_body::<RoomScopeIdBody>(value.value())
+                && scope.room_id == room_id
+            {
+                scopes.push(scope);
             }
-            scopes.push(scope);
         }
         Ok(scopes)
     }
@@ -1717,11 +1650,9 @@ impl Store {
         let mut key = [0_u8; 64];
         key[..32].copy_from_slice(room_id.as_bytes());
         key[32..].copy_from_slice(scope_id.as_bytes());
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::ROOM_SCOPED_ADMISSION_SCOPES)
-            .map_err(StoreError::from)?;
-        let Some(value) = table.get(key.as_slice()).map_err(StoreError::from)? else {
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::ROOM_SCOPED_ADMISSION_SCOPES)?;
+        let Some(value) = table.get(key.as_slice())? else {
             return Ok(None);
         };
         let scope: RoomScopeIdBody = decode_canonical_body(value.value()).map_err(|_| corrupt())?;
@@ -1746,28 +1677,23 @@ impl Store {
         }
         let mut end = start;
         end[32..].fill(u8::MAX);
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::ROOM_SCOPED_ADMISSION_SCOPES)
-            .map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::ROOM_SCOPED_ADMISSION_SCOPES)?;
         let mut scopes = Vec::new();
-        for entry in table
-            .range(start.as_slice()..=end.as_slice())
-            .map_err(StoreError::from)?
-        {
-            let (key, value) = entry.map_err(StoreError::from)?;
+        for entry in table.range(start.as_slice()..=end.as_slice())? {
+            let (key, value) = entry?;
             if after.is_some() && key.value() == start.as_slice() {
                 continue;
             }
             if scopes.len() >= limit.min(512) {
                 break;
             }
-            let scope: RoomScopeIdBody =
-                decode_canonical_body(value.value()).map_err(|_| corrupt())?;
-            if scope.room_id != room_id {
-                return Err(corrupt().into());
+            // A row that does not decode, or names another room, is left out of the page.
+            if let Ok(scope) = decode_canonical_body::<RoomScopeIdBody>(value.value())
+                && scope.room_id == room_id
+            {
+                scopes.push(scope);
             }
-            scopes.push(scope);
         }
         Ok(scopes)
     }
@@ -1801,7 +1727,7 @@ fn commit_room_scoped_admission_inner(
     fault: AdmissionFault,
 ) -> Result<RoomScopedAdmissionOutcome, RoomScopedAdmissionError> {
     check_work_limit(batch, work_limit)?;
-    let mut write = store.database().begin_write().map_err(StoreError::from)?;
+    let mut write = store.database().begin_write()?;
     configure_durable_write(&mut write)?;
     match commit_batch_in_transaction(&write, batch, fault) {
         Ok(outcome) => {
@@ -1817,23 +1743,13 @@ fn commit_room_scoped_admission_inner(
             }
             Ok(outcome)
         }
-        Err(error) => {
-            write.abort().map_err(StoreError::from)?;
-            Err(error)
-        }
+        Err(error) => Err(error),
     }
 }
 
-/// `pub(crate)`: reused verbatim by
-/// `room_support_staging::recovery_commit`'s open-generation promotion
-/// (ADR 0055, plan slice S5) so it shares this exact head-retirement and
-/// per-room revision-bump core inside its own already-open write
-/// transaction, rather than duplicating it -- open-generation promotion
-/// must end with precisely the heads and revision the same operations
-/// would have produced through ordinary live admission. Always runs the
-/// fault-injectable core with [`AdmissionFault::None`], the same as the
-/// public [`Store::commit_room_scoped_admission`] entry point above; fault
-/// injection stays reachable only from this module's own unit tests.
+/// The admission core inside a write transaction the caller owns (history admission commits
+/// it with its own rows). Runs with [`AdmissionFault::None`], as the public
+/// [`Store::commit_room_scoped_admission`] does.
 pub(crate) fn commit_room_scoped_admission_batch_in_transaction(
     write: &redb::WriteTransaction,
     batch: &RoomScopedAdmissionBatch,
@@ -1884,12 +1800,9 @@ fn commit_batch_in_transaction(
 
         let key = operation_key(scope_id, operation_id);
         let existing: Option<Vec<u8>> = {
-            let table = write
-                .open_table(schema::ROOM_SCOPED_DURABLE_OPERATIONS)
-                .map_err(StoreError::from)?;
+            let table = write.open_table(schema::ROOM_SCOPED_DURABLE_OPERATIONS)?;
             table
-                .get(key.as_slice())
-                .map_err(StoreError::from)?
+                .get(key.as_slice())?
                 .map(|value| value.value().to_vec())
         };
         let is_new = existing.is_none();
@@ -1922,12 +1835,9 @@ fn commit_batch_in_transaction(
             }
             any_operation_committed = true;
             let reread: Option<Vec<u8>> = {
-                let table = write
-                    .open_table(schema::ROOM_SCOPED_DURABLE_OPERATIONS)
-                    .map_err(StoreError::from)?;
+                let table = write.open_table(schema::ROOM_SCOPED_DURABLE_OPERATIONS)?;
                 table
-                    .get(key.as_slice())
-                    .map_err(StoreError::from)?
+                    .get(key.as_slice())?
                     .map(|value| value.value().to_vec())
             };
             if reread.as_deref() != Some(encoded.as_slice()) {
@@ -2008,12 +1918,9 @@ fn commit_batch_in_transaction(
         };
         let encoded = encode_object_row(&row)?;
         let existing: Option<Vec<u8>> = {
-            let table = write
-                .open_table(schema::ROOM_SCOPED_ADMISSION_OBJECTS)
-                .map_err(StoreError::from)?;
+            let table = write.open_table(schema::ROOM_SCOPED_ADMISSION_OBJECTS)?;
             table
-                .get(object_id.as_bytes().as_slice())
-                .map_err(StoreError::from)?
+                .get(object_id.as_bytes().as_slice())?
                 .map(|value| value.value().to_vec())
         };
         match existing {
@@ -2022,12 +1929,8 @@ fn commit_batch_in_transaction(
             }
             Some(_) => return Err(RoomScopedAdmissionError::ObjectConflict { object_id }),
             None => {
-                let mut table = write
-                    .open_table(schema::ROOM_SCOPED_ADMISSION_OBJECTS)
-                    .map_err(StoreError::from)?;
-                table
-                    .insert(object_id.as_bytes().as_slice(), encoded.as_slice())
-                    .map_err(StoreError::from)?;
+                let mut table = write.open_table(schema::ROOM_SCOPED_ADMISSION_OBJECTS)?;
+                table.insert(object_id.as_bytes().as_slice(), encoded.as_slice())?;
                 object_outcomes.push(RoomScopedAdmissionItem::Inserted);
                 changed = true;
             }
@@ -2108,22 +2011,17 @@ fn raise_author_chain_tips_in_write(
     if tips.is_empty() {
         return Ok(());
     }
-    let mut table = write
-        .open_table(schema::ROOM_SCOPED_AUTHOR_CHAIN_TIPS)
-        .map_err(StoreError::from)?;
+    let mut table = write.open_table(schema::ROOM_SCOPED_AUTHOR_CHAIN_TIPS)?;
     for (chain, tip) in tips {
         let key = author_chain_tip_key(chain);
         let current = table
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
+            .get(key.as_slice())?
             .map(|value| decode_author_chain_tip(value.value()))
             .transpose()?;
         if current.is_some_and(|current| current >= *tip) {
             continue;
         }
-        table
-            .insert(key.as_slice(), encode_author_chain_tip(*tip).as_slice())
-            .map_err(StoreError::from)?;
+        table.insert(key.as_slice(), encode_author_chain_tip(*tip).as_slice())?;
     }
     Ok(())
 }
@@ -2188,6 +2086,8 @@ pub enum RoomScopedAdmissionError {
     #[error("room scoped prune of {operation_id:?} puts no stub to stand in for it")]
     PruneWithoutStub { operation_id: RoomOperationId },
 }
+
+store_error_from_redb!(RoomScopedAdmissionError);
 
 #[cfg(test)]
 mod tests {

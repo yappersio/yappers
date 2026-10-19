@@ -88,7 +88,6 @@ mod friend_resync;
 mod friend_test_hooks;
 mod friends;
 mod hub_card_bootstrap_import;
-mod inbox_processing_runtime;
 #[cfg(feature = "scale-lab")]
 pub mod lab_support;
 mod latency_trace;
@@ -356,10 +355,6 @@ pub use hub_card_bootstrap_import::{
 };
 pub use hub_room::ScopedRejectReason;
 use hub_store::{GovernanceStoreError, ManifestPutOutcome, ManifestStoreError, Store, StoreResult};
-pub use inbox_processing_runtime::{
-    InboxProcessingFailure, InboxProcessingRuntimeConfig, InboxProcessingRuntimeError,
-    InboxProcessingRuntimeSnapshot,
-};
 pub use local_device::{
     LocalDeviceBindError, LocalDeviceNode, LocalDeviceRouteEnvelopeError, LocalDeviceUnlockError,
     LocalRootImportError, LocalRootUnlockError, UnlockedLocalDevice,
@@ -641,8 +636,6 @@ pub struct HubApp {
     /// LOW-5 (TH-32): each inbound protocol's work permits.
     responder_work: responder_work::ResponderWork,
     delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry,
-    /// Wakes inbox processing: a new opaque row waits for it.
-    inbox_processing_wake: Arc<tokio::sync::Notify>,
     network_route_changes: network_route_changes::NetworkRouteChanges,
     action_slots: Arc<action_limits::ActionSlots>,
     account_restore: account_restore::AccountRestoreState,
@@ -826,7 +819,6 @@ impl HubApp {
             friend_resync: Default::default(),
             responder_work: Default::default(),
             delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry::new(),
-            inbox_processing_wake: Arc::new(tokio::sync::Notify::new()),
             network_route_changes: network_route_changes::NetworkRouteChanges::default(),
             action_slots: Arc::new(action_limits::ActionSlots::default()),
             account_restore: account_restore::AccountRestoreState::default(),

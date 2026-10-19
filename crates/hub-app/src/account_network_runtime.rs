@@ -28,7 +28,6 @@ use crate::account_attachment_fetcher::AccountAttachmentFetcher;
 use crate::account_recovery_discovery::AccountRecoveryDiscoveryRuntime;
 use crate::account_restore::service::AccountRestoreServiceRuntime;
 use crate::account_scoped_sessions::AccountScopedSessions;
-use crate::inbox_processing_runtime::InboxProcessingRuntime;
 use crate::profile_publication::ProfilePublicationRuntime;
 use crate::route_publication_runtime::RoutePublicationRuntime;
 use crate::scoped_attachment_fetch::ScopedAttachmentFetchGuards;
@@ -41,7 +40,6 @@ use crate::{
     ContentServePolicyRuntime, CurrentManifestAuthority, DefaultMailboxRoute, DeliveryRetryRoute,
     DeliveryRetryRuntime, DeliveryRetryRuntimeConfig, DeliveryRetryRuntimeError,
     DmAttachmentMaintenanceRuntime, DmAttachmentMaintenanceRuntimeConfig, HubApp,
-    InboxProcessingRuntimeConfig, InboxProcessingRuntimeError, InboxProcessingRuntimeSnapshot,
     IncomingAudioSessions, LocalMailboxRouteError, MailboxInbox, MailboxInboxError,
     MailboxPollRuntime, MailboxPollRuntimeConfig, MailboxPollRuntimeError,
     ManifestRefreshRetryRoute, ManifestRefreshRetryRuntime, ManifestRefreshRetryRuntimeConfig,
@@ -121,7 +119,6 @@ pub struct AccountNetworkRuntimeConfig {
     pub manifest_refresh: ManifestRefreshRetryRuntimeConfig,
     pub account_sync: AccountSyncRuntimeConfig,
     pub relationship_publication: RelationshipPublicationRuntimeConfig,
-    pub inbox_processing: InboxProcessingRuntimeConfig,
     /// The relays the account endpoint uses (plan slice N1). A custom choice
     /// on a transport with relays runs the fallback monitor with the
     /// runtime; the local-only transport uses no relay whatever the choice.
@@ -149,7 +146,6 @@ pub enum AccountNetworkChildRuntime {
     RoutePublication,
     ManifestRefresh,
     DeliveryRetry,
-    InboxProcessing,
     RelationshipPublication,
     RelayFallback,
 }
@@ -173,7 +169,6 @@ impl AccountNetworkChildRuntime {
             Self::RoutePublication => "route_publication",
             Self::ManifestRefresh => "manifest_refresh",
             Self::DeliveryRetry => "delivery_retry",
-            Self::InboxProcessing => "inbox_processing",
             Self::RelationshipPublication => "relationship_publication",
             Self::RelayFallback => "relay_fallback",
         }
@@ -239,7 +234,6 @@ pub struct AccountNetworkRuntime {
     dm_history: crate::dm_history::DmHistoryRuntime,
     cached_mirrors: Option<crate::scoped_room::CachedMirrorRuntime>,
     relationship_publication: RelationshipPublicationRuntime,
-    inbox_processing: InboxProcessingRuntime,
     recovery_discovery: Option<AccountRecoveryDiscoveryRuntime>,
     content: Option<AccountContentRuntimes>,
     server: AccountProtocolServer,
@@ -430,35 +424,6 @@ impl AccountNetworkRuntime {
                 .await);
             }
         };
-        let mut inbox_processing =
-            match InboxProcessingRuntime::spawn(Arc::clone(&app), config.inbox_processing) {
-                Ok(runtime) => runtime,
-                Err(error) => {
-                    return Err(Self::stop_after_background_startup_error(
-                        backgrounds,
-                        relationship_publication,
-                        content,
-                        server,
-                        error.into(),
-                    )
-                    .await);
-                }
-            };
-        // R-NET-4: inbox processing in its fatal state stops admitting the
-        // mailbox's items, never the network; `Self::degraded_subsystems`
-        // reports it for as long as it lasts.
-        match inbox_processing.wait_startup().await {
-            Ok(startup) if startup.fatal => tracing::warn!(
-                failure = ?startup.last_failure,
-                "account network: inbox processing starts in its fatal state; the network runs \
-                 without it"
-            ),
-            Ok(_) => {}
-            Err(error) => tracing::warn!(
-                ?error,
-                "account network: inbox processing did not start; the network runs without it"
-            ),
-        }
         // P-FORWARD-COMPAT D9: what an older build parked runs again once.
         crate::parked_replay::replay_parked_unknown(&app, &server.signing_device());
         let relay_fallback = start_relay_route(server.endpoint(), mode, &config);
@@ -517,7 +482,6 @@ impl AccountNetworkRuntime {
             backup_buddies,
             dm_history,
             cached_mirrors,
-            inbox_processing,
             recovery_discovery: backgrounds.recovery_discovery,
             relationship_publication,
             content,
@@ -576,33 +540,6 @@ impl AccountNetworkRuntime {
             }
         } else {
             startup
-        }
-    }
-
-    async fn stop_after_background_startup_error(
-        backgrounds: AccountNetworkBackgrounds,
-        relationship_publication: RelationshipPublicationRuntime,
-        content: Option<AccountContentRuntimes>,
-        server: AccountProtocolServer,
-        startup: AccountNetworkRuntimeError,
-    ) -> AccountNetworkRuntimeError {
-        let background_child = backgrounds.shutdown().await;
-        let error = Self::stop_server_after_startup_error(
-            relationship_publication,
-            content,
-            server,
-            startup,
-        )
-        .await;
-        match (background_child, error) {
-            (Some(child), AccountNetworkRuntimeError::StartupCleanup { startup, .. }) => {
-                AccountNetworkRuntimeError::StartupCleanup { startup, child }
-            }
-            (Some(child), startup) => AccountNetworkRuntimeError::StartupCleanup {
-                startup: Box::new(startup),
-                child,
-            },
-            (None, error) => error,
         }
     }
 
@@ -953,25 +890,11 @@ impl AccountNetworkRuntime {
         )
     }
 
-    #[must_use]
-    pub fn inbox_processing_snapshot(&self) -> InboxProcessingRuntimeSnapshot {
-        self.inbox_processing.snapshot()
-    }
-
     /// R-NET-4: the optional subsystems this runtime runs without -- one
-    /// that did not start or stopped, and inbox processing while it is in
-    /// its fatal state -- for diagnostics.
+    /// that did not start or stopped -- for diagnostics.
     #[must_use]
     pub fn degraded_subsystems(&self) -> Vec<AccountNetworkDegradation> {
-        let mut degraded = self.degradations.report().collect::<Vec<_>>();
-        if let Err(failure) = self.inbox_processing.require_healthy() {
-            degraded.push(AccountNetworkDegradation {
-                child: AccountNetworkChildRuntime::InboxProcessing,
-                error: failure.to_string(),
-                retrying: false,
-            });
-        }
-        degraded
+        self.degradations.report().collect()
     }
 
     /// R-NET-4: when the next retried optional subsystem is due, for the
@@ -1383,7 +1306,6 @@ impl AccountNetworkRuntime {
             dm_history,
             cached_mirrors,
             relationship_publication,
-            inbox_processing,
             recovery_discovery,
             content,
             server,
@@ -1477,12 +1399,6 @@ impl AccountNetworkRuntime {
             .stop(
                 AccountNetworkChildRuntime::DeliveryRetry,
                 Some(delivery_retry.shutdown()),
-            )
-            .await;
-        first_failed
-            .stop(
-                AccountNetworkChildRuntime::InboxProcessing,
-                Some(inbox_processing.shutdown()),
             )
             .await;
         first_failed
@@ -1974,24 +1890,6 @@ impl StartingBackgrounds {
     }
 }
 
-impl AccountNetworkBackgrounds {
-    async fn shutdown(self) -> Option<AccountNetworkChildRuntime> {
-        StartingBackgrounds {
-            delivery_retry: Some(self.delivery_retry),
-            mailbox_poll: self.mailbox_poll,
-            restore_service: self.restore_service,
-            manifest_refresh: Some(self.manifest_refresh),
-            account_sync: Some(self.account_sync),
-            route_publication: self.route_publication,
-            scoped_room_sessions: Some(self.scoped_room_sessions),
-            profile_publication: Some(self.profile_publication),
-            recovery_discovery: self.recovery_discovery,
-        }
-        .shutdown()
-        .await
-    }
-}
-
 /// Adapts `AccountProtocolServer::take_scoped_room_inbound_sessions`'s own
 /// channel (fed by the production router's one shared accept loop, via
 /// `hub_net::IrohScopedAcceptHandler::channel`) into the
@@ -2182,8 +2080,6 @@ pub enum AccountNetworkRuntimeError {
     AccountSync(#[from] AccountSyncRuntimeError),
     #[error(transparent)]
     RoutePublication(#[from] RoutePublicationRuntimeError),
-    #[error(transparent)]
-    InboxProcessing(#[from] InboxProcessingRuntimeError),
     #[error(transparent)]
     RelationshipPublication(#[from] RelationshipPublicationRuntimeError),
     #[error(transparent)]

@@ -109,8 +109,16 @@ pub(crate) fn reconcile(store: &Store) -> StoreResult<()> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     remove_stale_temp(store.data_dir())?;
-    let Some(marker) = read_marker(store.data_dir())? else {
-        return Ok(());
+    let marker = match read_marker(store.data_dir()) {
+        Ok(Some(marker)) => marker,
+        Ok(None) => return Ok(()),
+        // The marker is UI-flow state, not key material: one that does not decode never fails
+        // the open; it is dropped.
+        Err(StoreError::AccountBackupCorrupt(reason)) => {
+            tracing::warn!(reason, "dropping an unreadable backup marker");
+            return remove_marker(store.data_dir());
+        }
+        Err(error) => return Err(error),
     };
     let identity = crate::identity_init::current_identity_marker(store)?;
     match (marker, identity) {
@@ -123,7 +131,12 @@ pub(crate) fn reconcile(store: &Store) -> StoreResult<()> {
         {
             Ok(())
         }
-        (BackupMarker::Bound(_), _) => Err(StoreError::AccountBackupConflict),
+        // A marker of another account is stale: the backup flow it belongs to cannot finish here.
+        // It is UI-flow state, not key material, so it is dropped and the open goes on.
+        (BackupMarker::Bound(stale), Some(_)) => {
+            tracing::warn!(account = ?stale, "dropping a backup marker of another account");
+            remove_marker(store.data_dir())
+        }
         (BackupMarker::Confirmed(account_id), Some(identity))
             if account_id == identity.account_id() =>
         {
@@ -133,7 +146,10 @@ pub(crate) fn reconcile(store: &Store) -> StoreResult<()> {
             remove_marker(store.data_dir())
         }
         (BackupMarker::Confirmed(_), None) => Ok(()),
-        (BackupMarker::Confirmed(_), Some(_)) => Err(StoreError::AccountBackupConflict),
+        (BackupMarker::Confirmed(stale), Some(_)) => {
+            tracing::warn!(account = ?stale, "dropping a backup marker of another account");
+            remove_marker(store.data_dir())
+        }
     }
 }
 

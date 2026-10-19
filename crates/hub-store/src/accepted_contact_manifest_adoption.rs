@@ -258,7 +258,7 @@ fn prepare_accepted_contact_adoption_inner(
     observed_now_ms: u64,
     detached_route: Option<&DeviceRouteEnvelope>,
 ) -> Result<PreparedAcceptedContactAdoption, AcceptedContactManifestAdoptionError> {
-    let read = store.database().begin_read().map_err(StoreError::from)?;
+    let read = store.database().begin_read()?;
     let refresh_cleanup = crate::peer_governance_refresh::prepare_contact_refresh_cleanup_in_read(
         &read,
         local_account,
@@ -374,12 +374,7 @@ fn apply_prepared_accepted_contact_adoption_inner(
     verify_prepared_accepted_contact(prepared)?;
     #[cfg(test)]
     let _writer_activity = crate::peer_governance::begin_prepared_writer_activity();
-    let mut write = store.database().begin_write().map_err(StoreError::from)?;
-    write
-        .set_durability(redb::Durability::Immediate)
-        .map_err(StoreError::from)?;
-    write.set_two_phase_commit(true);
-    write.set_quick_repair(true);
+    let write = crate::durable_write(&store.database())?;
 
     account_view::check_prepared_current_accepted_contact_in_write(
         &write,
@@ -468,7 +463,7 @@ fn apply_prepared_accepted_contact_adoption_inner(
     if inject_fault {
         return Err(AcceptedContactManifestAdoptionError::InjectedWriteFault);
     }
-    write.commit().map_err(StoreError::from)?;
+    write.commit()?;
 
     let adoption = AcceptedContactManifestAdoption {
         local_account: prepared.local_account,
@@ -734,6 +729,8 @@ pub enum AcceptedContactManifestAdoptionError {
     #[error("injected accepted-contact write fault")]
     InjectedWriteFault,
 }
+
+store_error_from_redb!(AcceptedContactManifestAdoptionError);
 
 #[cfg(test)]
 mod tests {
@@ -2215,8 +2212,7 @@ mod tests {
             .apply_record(&RelationshipDocumentRecord::relationship_event(&event).unwrap())
             .unwrap();
         let document_snapshot = document.save().unwrap();
-        let mut write = store.database().begin_write().unwrap();
-        crate::relationship::durable_write(&mut write).unwrap();
+        let write = crate::durable_write(&store.database()).unwrap();
         crate::relationship::reservation::install_materialized_for_test(&write, &relationship);
         crate::documents::replace_relationship_document_in_transaction(
             &write,

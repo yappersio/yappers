@@ -7,11 +7,7 @@ use hub_store::{
 };
 use redb::{ReadableTable, TableDefinition};
 
-const CONTENT_PINS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("content_pins");
 const CONTENT_LEASES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("content_leases");
-const CONTENT_QUARANTINES: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("content_quarantines");
-
 const NOW_MS: u64 = 1_784_067_201_000;
 
 fn content(byte: u8) -> ContentId {
@@ -69,14 +65,6 @@ fn physical_key(blob_hash: CiphertextBlobHash) -> PhysicalBlobKey {
     PhysicalBlobKey::from_bytes(*blob_hash.as_bytes())
 }
 
-/// Reopens the store, runs the checks it leaves for after open, and returns
-/// what they reported for `table`.
-fn table_state_after_reopen(path: &std::path::Path, table: &str) -> Option<StoreTableState> {
-    let store = Store::open(Some(path)).unwrap();
-    store.run_deferred_audits();
-    table_state(&store, table)
-}
-
 fn table_state(store: &Store, table: &str) -> Option<StoreTableState> {
     store
         .health()
@@ -86,30 +74,6 @@ fn table_state(store: &Store, table: &str) -> Option<StoreTableState> {
         .rev()
         .find(|entry| entry.table == table)
         .map(|entry| entry.state)
-}
-
-#[test]
-fn corrupt_content_pin_row_opens_degraded() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(directory.path())).unwrap();
-    store
-        .content_pins()
-        .add_reference(
-            content(20),
-            hash(21),
-            1_024,
-            reference(22, ContentPinReason::User, None, NOW_MS),
-            NOW_MS,
-        )
-        .unwrap();
-    let path = store.database_path();
-    drop(store);
-    corrupt_row(&path, CONTENT_PINS, content(20).as_bytes());
-
-    assert_eq!(
-        table_state_after_reopen(directory.path(), "content_pins"),
-        Some(StoreTableState::Degraded)
-    );
 }
 
 #[test]
@@ -235,58 +199,6 @@ fn physical_binding_conflict_rolls_back_logical_reference() {
     ));
     assert!(store.content_pins().get(content(35)).unwrap().is_none());
     assert_eq!(store.physical_blobs().owners(key, 4).unwrap().len(), 1);
-}
-
-#[test]
-fn cross_audit_reports_missing_or_extra_content_owner() {
-    for missing in [true, false] {
-        let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(Some(directory.path())).unwrap();
-        let content_id = content(if missing { 38 } else { 39 });
-        let blob_hash = hash(if missing { 40 } else { 41 });
-        let key = physical_key(blob_hash);
-        if missing {
-            store
-                .content_pins()
-                .add_reference(
-                    content_id,
-                    blob_hash,
-                    100,
-                    reference(38, ContentPinReason::User, None, NOW_MS),
-                    NOW_MS,
-                )
-                .unwrap();
-            store
-                .physical_blobs()
-                .remove_owner(
-                    key,
-                    100,
-                    &PhysicalBlobOwner {
-                        kind: PhysicalBlobOwnerKind::Content(content_id),
-                    },
-                    NOW_MS + 1,
-                )
-                .unwrap();
-        } else {
-            store
-                .physical_blobs()
-                .add_owner(
-                    key,
-                    100,
-                    PhysicalBlobOwner {
-                        kind: PhysicalBlobOwnerKind::Content(content_id),
-                    },
-                    NOW_MS,
-                )
-                .unwrap();
-        }
-        drop(store);
-
-        assert_eq!(
-            table_state_after_reopen(directory.path(), "content_pins"),
-            Some(StoreTableState::Degraded)
-        );
-    }
 }
 
 #[test]
@@ -606,24 +518,6 @@ fn corrupt_content_lease_row_is_dropped_when_the_store_opens() {
     );
     reopened.run_deferred_audits();
     assert_eq!(reopened.health().unwrap().tables.len(), 1);
-}
-
-#[test]
-fn corrupt_content_quarantine_row_opens_degraded() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(directory.path())).unwrap();
-    store
-        .content_pins()
-        .quarantine_orphan(content(30), hash(31), 1_024, NOW_MS)
-        .unwrap();
-    let path = store.database_path();
-    drop(store);
-    corrupt_row(&path, CONTENT_QUARANTINES, content(30).as_bytes());
-
-    assert_eq!(
-        table_state_after_reopen(directory.path(), "content_pins"),
-        Some(StoreTableState::Degraded)
-    );
 }
 
 #[test]

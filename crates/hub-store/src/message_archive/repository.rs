@@ -4,7 +4,7 @@ use hub_core::ids::{AccountId, DeliveryId};
 use hub_crypto::LocalMessageDirection;
 use redb::{ReadableDatabase, ReadableTable};
 
-use crate::{StoreError, schema};
+use crate::schema;
 
 use super::{
     changes::decode_edit,
@@ -19,8 +19,7 @@ use super::{
         MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
     },
     usage::{
-        conversation_records_in_write, durable_write, load_conversation_usage_in_read,
-        load_global_usage_in_read,
+        conversation_records_in_write, load_conversation_usage_in_read, load_global_usage_in_read,
     },
 };
 
@@ -52,21 +51,12 @@ impl MessageArchiveRepository<'_> {
         }
         let start = record_key(account_id, after_seq.unwrap_or(0) + 1);
         let end = record_key(account_id, u64::MAX);
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let records = read
-            .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let records = read.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?;
         let mut messages = Vec::with_capacity(limit);
         let mut has_more = false;
-        for row in records
-            .range(start.as_slice()..=end.as_slice())
-            .map_err(StoreError::from)?
-        {
-            let (key, value) = row.map_err(StoreError::from)?;
+        for row in records.range(start.as_slice()..=end.as_slice())? {
+            let (key, value) = row?;
             let (stored_account, sequence) = super::keys::decode_record_key(key.value())?;
             if stored_account != account_id {
                 return Err(MessageArchiveStoreError::Corrupt(
@@ -129,17 +119,9 @@ impl MessageArchiveRepository<'_> {
         {
             return Err(MessageArchiveStoreError::InvalidPage);
         }
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let timeline = read
-            .open_table(schema::MESSAGE_ARCHIVE_TIMELINE)
-            .map_err(StoreError::from)?;
-        let records = read
-            .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let timeline = read.open_table(schema::MESSAGE_ARCHIVE_TIMELINE)?;
+        let records = read.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?;
         let (start, conversation_end) = timeline_range(account_id, peer_account_id);
         let due = timeline_key(
             account_id,
@@ -162,8 +144,7 @@ impl MessageArchiveRepository<'_> {
                     decode_timeline_key(key)?;
                 let delivery_id = decode_delivery_marker(delivery)?;
                 let record = records
-                    .get(record_key(stored_account, archive_seq).as_slice())
-                    .map_err(StoreError::from)?
+                    .get(record_key(stored_account, archive_seq).as_slice())?
                     .ok_or(MessageArchiveStoreError::Corrupt(
                         "timeline record is missing",
                     ))?;
@@ -189,11 +170,10 @@ impl MessageArchiveRepository<'_> {
         if let Some(ahead_end) = ahead_end {
             let mut own = Vec::new();
             for row in timeline
-                .range::<&[u8]>((Bound::Excluded(due.as_slice()), ahead_end))
-                .map_err(StoreError::from)?
+                .range::<&[u8]>((Bound::Excluded(due.as_slice()), ahead_end))?
                 .take(OWN_AHEAD_ROWS)
             {
-                let (key, delivery) = row.map_err(StoreError::from)?;
+                let (key, delivery) = row?;
                 let message = message_of(key.value(), delivery.value())?;
                 if message.direction == LocalMessageDirection::Outgoing {
                     own.push(message);
@@ -211,10 +191,9 @@ impl MessageArchiveRepository<'_> {
             let rows = match before {
                 Some(end) if end <= due => timeline.range(start.as_slice()..end.as_slice()),
                 _ => timeline.range(start.as_slice()..=due.as_slice()),
-            }
-            .map_err(StoreError::from)?;
+            }?;
             for row in rows.rev() {
-                let (key, delivery) = row.map_err(StoreError::from)?;
+                let (key, delivery) = row?;
                 let message = message_of(key.value(), delivery.value())?;
                 if messages.len() == limit {
                     has_more = true;
@@ -223,43 +202,32 @@ impl MessageArchiveRepository<'_> {
                 messages.push(message);
             }
         }
-        let edits = read
-            .open_table(schema::MESSAGE_ARCHIVE_EDITS)
-            .map_err(StoreError::from)?;
+        let edits = read.open_table(schema::MESSAGE_ARCHIVE_EDITS)?;
         let mut page_edits = Vec::new();
         for message in &messages {
-            let edit = edits
-                .get(delivery_index_key(account_id, message.delivery_id).as_slice())
-                .map_err(StoreError::from)?;
+            let edit = edits.get(delivery_index_key(account_id, message.delivery_id).as_slice())?;
             if let Some(edit) = edit {
                 page_edits.push(decode_edit(account_id, message.delivery_id, edit.value())?);
             }
         }
         let cursor_key = conversation_key(account_id, peer_account_id);
-        let cursors = read
-            .open_table(schema::MESSAGE_ARCHIVE_READ_CURSORS)
-            .map_err(StoreError::from)?;
+        let cursors = read.open_table(schema::MESSAGE_ARCHIVE_READ_CURSORS)?;
         let read_through_seq = cursors
-            .get(cursor_key.as_slice())
-            .map_err(StoreError::from)?
+            .get(cursor_key.as_slice())?
             .map(|cursor| cursor.value());
         // Query-only own floor: a display/unread bound, not a mark_read_through input. The
         // persisted read cursor still names an incoming record. The floor is the conversation's
         // newest own message, kept beside the archive, so a page never walks the conversation.
         let own_floor = read
-            .open_table(schema::MESSAGE_ARCHIVE_OWN_FLOORS)
-            .map_err(StoreError::from)?
-            .get(cursor_key.as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::MESSAGE_ARCHIVE_OWN_FLOORS)?
+            .get(cursor_key.as_slice())?
             .map(|floor| floor.value());
         // Duplicate/backdated authoring cannot change the archive sequence of a held
         // delivery. A foreign arrival after this exact own sequence stays unread.
         let read_through_seq = read_through_seq.into_iter().chain(own_floor).max();
         let read_through_created_at_ms = read
-            .open_table(schema::MESSAGE_ARCHIVE_READ_THROUGH_MS)
-            .map_err(StoreError::from)?
-            .get(cursor_key.as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::MESSAGE_ARCHIVE_READ_THROUGH_MS)?
+            .get(cursor_key.as_slice())?
             .map(|value| value.value())
             .filter(|through| {
                 *through <= now_ms.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS)
@@ -285,27 +253,17 @@ impl MessageArchiveRepository<'_> {
         account_id: AccountId,
         delivery_id: DeliveryId,
     ) -> Result<Option<ArchivedMessage>, MessageArchiveStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let deliveries = read
-            .open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)
-            .map_err(StoreError::from)?;
-        let Some(sequence) = deliveries
-            .get(delivery_index_key(account_id, delivery_id).as_slice())
-            .map_err(StoreError::from)?
+        let read = self.store.database().begin_read()?;
+        let deliveries = read.open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)?;
+        let Some(sequence) =
+            deliveries.get(delivery_index_key(account_id, delivery_id).as_slice())?
         else {
             return Ok(None);
         };
         let archive_seq = decode_sequence(sequence.value())?;
-        let records = read
-            .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
-            .map_err(StoreError::from)?;
+        let records = read.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?;
         let record = records
-            .get(record_key(account_id, archive_seq).as_slice())
-            .map_err(StoreError::from)?
+            .get(record_key(account_id, archive_seq).as_slice())?
             .ok_or(MessageArchiveStoreError::Corrupt(
                 "delivery index record is missing",
             ))?;
@@ -343,14 +301,8 @@ impl MessageArchiveRepository<'_> {
         }
         let newer_limit = limit / 2;
         let before = {
-            let read = self
-                .store
-                .database()
-                .begin_read()
-                .map_err(StoreError::from)?;
-            let timeline = read
-                .open_table(schema::MESSAGE_ARCHIVE_TIMELINE)
-                .map_err(StoreError::from)?;
+            let read = self.store.database().begin_read()?;
+            let timeline = read.open_table(schema::MESSAGE_ARCHIVE_TIMELINE)?;
             let start = timeline_key(
                 account_id,
                 peer_account_id,
@@ -362,11 +314,10 @@ impl MessageArchiveRepository<'_> {
             // The target's own row first, then its newer neighbours: the one
             // just past the newest the page keeps bounds the page.
             for (position, row) in timeline
-                .range(start.as_slice()..=end.as_slice())
-                .map_err(StoreError::from)?
+                .range(start.as_slice()..=end.as_slice())?
                 .enumerate()
             {
-                let (key, _) = row.map_err(StoreError::from)?;
+                let (key, _) = row?;
                 if position > newer_limit {
                     let (_, _, created_at_ms, archive_seq) = decode_timeline_key(key.value())?;
                     before = Some(MessageArchiveCursor {
@@ -388,11 +339,7 @@ impl MessageArchiveRepository<'_> {
         peer_account_id: AccountId,
     ) -> Result<MessageArchiveUsage, MessageArchiveStoreError> {
         validate_conversation(account_id, peer_account_id)?;
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         let global = load_global_usage_in_read(&read)?;
         let conversation =
             load_conversation_usage_in_read(&read, conversation_key(account_id, peer_account_id))?
@@ -445,19 +392,11 @@ impl MessageArchiveRepository<'_> {
         if archive_seq == 0 {
             return Err(MessageArchiveStoreError::InvalidCursor);
         }
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         let record_key = record_key(account_id, archive_seq);
-        let records = write
-            .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
-            .map_err(StoreError::from)?;
+        let records = write.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?;
         let record = records
-            .get(record_key.as_slice())
-            .map_err(StoreError::from)?
+            .get(record_key.as_slice())?
             .ok_or(MessageArchiveStoreError::InvalidCursor)?;
         let message = decode_record(account_id, archive_seq, record.value())?;
         if message.peer_account_id != peer_account_id
@@ -468,12 +407,9 @@ impl MessageArchiveRepository<'_> {
         drop(record);
         drop(records);
         let key = conversation_key(account_id, peer_account_id);
-        let mut cursors = write
-            .open_table(schema::MESSAGE_ARCHIVE_READ_CURSORS)
-            .map_err(StoreError::from)?;
+        let mut cursors = write.open_table(schema::MESSAGE_ARCHIVE_READ_CURSORS)?;
         let current = cursors
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
+            .get(key.as_slice())?
             .map(|value| value.value())
             .unwrap_or(0);
         let next = current.max(archive_seq);
@@ -481,10 +417,8 @@ impl MessageArchiveRepository<'_> {
             .then(|| super::carrier::carrier_mark_in_write(&write))
             .transpose()?;
         let previous_time = write
-            .open_table(schema::MESSAGE_ARCHIVE_READ_THROUGH_MS)
-            .map_err(StoreError::from)?
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::MESSAGE_ARCHIVE_READ_THROUGH_MS)?
+            .get(key.as_slice())?
             .map(|value| value.value());
         let max_allowed = now_ms.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
         let previous_time = previous_time.filter(|through| *through <= max_allowed);
@@ -498,9 +432,7 @@ impl MessageArchiveRepository<'_> {
         {
             return Ok((current, false));
         }
-        cursors
-            .insert(key.as_slice(), next)
-            .map_err(StoreError::from)?;
+        cursors.insert(key.as_slice(), next)?;
         drop(cursors);
         // The conversation's incoming tip (schema 98) answers a mark that covers every admitted
         // incoming message without decoding one: no admitted incoming can exist past the tip's
@@ -543,7 +475,7 @@ impl MessageArchiveRepository<'_> {
                 now_ms,
             )?;
         }
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok((next, next != current || shared_changed))
     }
 
@@ -580,12 +512,7 @@ impl MessageArchiveRepository<'_> {
         carry_to_siblings: bool,
     ) -> Result<(u64, bool), MessageArchiveStoreError> {
         validate_conversation(account_id, peer_account_id)?;
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         let carrier = carry_to_siblings
             .then(|| super::carrier::carrier_mark_in_write(&write))
             .transpose()?;
@@ -618,7 +545,7 @@ impl MessageArchiveRepository<'_> {
                 now_ms,
             )?;
         }
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok((removed, changed))
     }
 }
@@ -634,22 +561,14 @@ impl MessageArchiveRepository<'_> {
         due_ms: u64,
     ) -> Result<Option<u64>, MessageArchiveStoreError> {
         validate_conversation(account_id, peer_account_id)?;
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let timeline = read
-            .open_table(schema::MESSAGE_ARCHIVE_TIMELINE)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let timeline = read.open_table(schema::MESSAGE_ARCHIVE_TIMELINE)?;
         let (start, _) = timeline_range(account_id, peer_account_id);
         let due = timeline_key(account_id, peer_account_id, due_ms, u64::MAX);
         let newest = timeline
-            .range(start.as_slice()..=due.as_slice())
-            .map_err(StoreError::from)?
+            .range(start.as_slice()..=due.as_slice())?
             .next_back()
-            .transpose()
-            .map_err(StoreError::from)?;
+            .transpose()?;
         newest
             .map(|(key, _)| {
                 decode_timeline_key(key.value()).map(|(_, _, created_at_ms, _)| created_at_ms)

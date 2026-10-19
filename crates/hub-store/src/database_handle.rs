@@ -77,6 +77,9 @@ struct Shared {
     current: RwLock<Arc<Generation>>,
     retry: Mutex<Retry>,
     reopens: AtomicU64,
+    /// Whether redb repaired the file at an open of this handle: the store was not closed
+    /// cleanly, so the checks after open run in full (see `store_health`).
+    repaired: AtomicBool,
     /// Test support: the switch that makes every write of every generation
     /// fail as on a full disk.
     #[cfg(any(test, feature = "test-support"))]
@@ -92,6 +95,8 @@ struct Shared {
 struct Generation {
     /// 0 for the first, one more for each reopen.
     number: u64,
+    /// redb repaired the file when it opened this generation.
+    repaired: bool,
     database: redb::Database,
     control: Arc<BackendControl>,
 }
@@ -156,9 +161,11 @@ impl DatabaseHandle {
             #[cfg(any(test, feature = "test-support"))]
             Arc::clone(&write_fault),
         )?);
+        let repaired = AtomicBool::new(first.repaired);
         Ok(Self {
             shared: Arc::new(Shared {
                 path,
+                repaired,
                 #[cfg(test)]
                 opened: Mutex::new(vec![Arc::downgrade(&first)]),
                 #[cfg(test)]
@@ -192,6 +199,11 @@ impl DatabaseHandle {
             generation,
             _handle: PhantomData,
         }
+    }
+
+    /// Whether redb repaired the file at any open of this handle.
+    pub(crate) fn repaired(&self) -> bool {
+        self.shared.repaired.load(Ordering::Acquire)
     }
 
     /// How many times the database was opened again after an I/O error.
@@ -331,6 +343,9 @@ impl Shared {
             Arc::clone(&self.write_fault),
         ) {
             Ok(generation) => {
+                if generation.repaired {
+                    self.repaired.store(true, Ordering::Release);
+                }
                 let generation = Arc::new(generation);
                 #[cfg(test)]
                 self.opened
@@ -384,12 +399,17 @@ fn open_generation(
         #[cfg(any(test, feature = "test-support"))]
         write_fault,
     };
-    let database = redb::Builder::new()
-        .create_with_backend(backend)
-        .map_err(open_error)?;
+    let repaired = Arc::new(AtomicBool::new(false));
+    let database = {
+        let repaired = Arc::clone(&repaired);
+        let mut builder = redb::Builder::new();
+        builder.set_repair_callback(move |_| repaired.store(true, Ordering::Release));
+        builder.create_with_backend(backend).map_err(open_error)?
+    };
     schema_init::initialize(&database)?;
     Ok(Generation {
         number,
+        repaired: repaired.load(Ordering::Acquire),
         database,
         control,
     })

@@ -25,16 +25,19 @@
 //! signed it ([`SignedRoomJoinLinkRequest`], canonical), which a relay carries
 //! verbatim. A row of any other version is corrupt.
 //!
-//! TH-36: a denial leaves a version 5 row in place of the request -- the link
-//! it came through and the signed time of the request denied
-//! ([`RoomScopedJoinDenial`]) -- so a signed request of that account and link
-//! no later than it, relayed again, is refused by its signed time alone. A
-//! denial row is no pending request: no listing shows it. It counts toward
-//! the quotas, and a new row in a full book takes the place of the room's
-//! oldest denial: the one this book wrote first. The row keeps that order --
-//! the room's denials numbered as this book writes them -- since the signed
-//! time is the requester's to choose (LOW-6): a requester denied last could
-//! otherwise sign an early time to have its denial go first.
+//! TH-36: a denial is a row of its own (`ROOM_SCOPED_JOIN_DENIALS`), keyed by room,
+//! requester and the link it came through, with the signed time of the request
+//! denied ([`RoomScopedJoinDenial`]): a signed request of that account and link no
+//! later than it, relayed again, is refused by its signed time alone, and a
+//! request through another link is kept beside it without lifting it. A denial
+//! is no pending request: no listing shows it. Denials and pending requests share
+//! the quotas. A new row in a full book takes the place of a pending request
+//! first (an expired one, else the oldest); only a book that holds no pending
+//! request of the room gives up the room's oldest denial: the one this book
+//! wrote first. The book keeps that order -- the room's denials numbered as this
+//! book writes them -- since the signed time is the requester's to choose
+//! (LOW-6): a requester denied last could otherwise sign an early time to have
+//! its denial go first.
 
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
@@ -48,9 +51,8 @@ use crate::{Store, StoreError, schema};
 const KEY_BYTES: usize = RoomId::BYTE_LEN + AccountId::BYTE_LEN;
 /// TH-36: a row holding the request as its requester signed it.
 const VALUE_VERSION_SIGNED: u16 = 3;
-/// TH-36: a row holding a denial: the signed time denied, the order the book
-/// wrote it in, then the link.
-const VALUE_VERSION_DENIED: u16 = 5;
+/// A denial's key: room(32) ++ requester(32) ++ link(32, zero for none).
+const DENIAL_KEY_BYTES: usize = RoomId::BYTE_LEN + AccountId::BYTE_LEN + RoomOperationId::BYTE_LEN;
 
 /// Per-room cap on pending join requests (ADR 0055 plan slice S25b1): a
 /// generous ceiling far above any real Space's realistic approval backlog,
@@ -62,6 +64,10 @@ pub const MAX_ROOM_SCOPED_JOIN_REQUESTS_PER_ROOM: usize = 256;
 /// defensive-quota convention [`crate::room_scoped_read_marker::MAX_ROOM_SCOPED_READ_MARKERS`]
 /// already follows for this device's other per-room scoped tables.
 pub const MAX_ROOM_SCOPED_JOIN_REQUESTS: usize = 4_096;
+/// A pending request older than this makes room for a new one in a full book.
+const JOIN_REQUEST_TTL_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+/// A pending request signed further ahead than this is treated as stale.
+const JOIN_REQUEST_FUTURE_SKEW_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// One pending join request (ADR 0055 plan slice S25b1). `room_id` is the
 /// caller's own query key, not repeated here, mirroring
@@ -100,20 +106,6 @@ impl RoomScopedJoinDenial {
     }
 }
 
-/// One row: a pending request, or a denial in its place with the order the
-/// book wrote it in.
-enum StoredRow {
-    Request(RoomScopedJoinRequest),
-    Denied(RoomScopedJoinDenial, u64),
-}
-
-/// What [`Store::write_join_request`] writes: a request row as it is, or a
-/// denial, which takes the room's next denial order.
-enum RowValue<'value> {
-    Request(&'value [u8]),
-    Denial(RoomScopedJoinDenial),
-}
-
 /// Outcome of [`Store::put_signed_room_scoped_join_request`]: whether this call
 /// created the room/requester pair's first row or refreshed its existing one
 /// in place. Either way there is exactly one row per `(room_id,
@@ -126,13 +118,14 @@ pub enum RoomScopedJoinRequestPut {
 
 impl Store {
     /// TH-36: stores `request`, as its requester's device signed it (the
-    /// caller checked the signatures), in place of any request of the same
-    /// requester -- never a second row for the same requester. The two
-    /// quotas below are enforced only when this call would add a genuinely
-    /// new row: a refresh of an already-stored request never fails on either
+    /// caller checked the signatures), in place of any pending request of
+    /// the same requester -- never a second row for the same requester. The
+    /// quotas are enforced only when this call would add a genuinely new
+    /// row: a refresh of an already-stored request never fails on either
     /// bound. A request of another room, or of no request's shape, is
-    /// refused, and so is one a held denial covers
-    /// ([`RoomScopedJoinRequestError::Denied`]).
+    /// refused, and so is one a held denial of its link covers
+    /// ([`RoomScopedJoinRequestError::Denied`]); a denial of another link
+    /// stays as it is.
     pub fn put_signed_room_scoped_join_request(
         &self,
         room_id: RoomId,
@@ -152,55 +145,59 @@ impl Store {
         pending_since_ms: Option<u64>,
     ) -> Result<RoomScopedJoinRequestPut, RoomScopedJoinRequestError> {
         let value = encode_signed_value(room_id, request)?;
-        let requester_account_id = request.statement.requester_account_id;
-        let key = encode_key(room_id, requester_account_id);
+        let requester = request.statement.requester_account_id;
         let link = Some(request.statement.link_operation_id);
         let incoming = pending_since_ms.map_or(request.statement.requested_at_ms, |since| {
             since.min(request.statement.requested_at_ms)
         });
-        self.write_join_request(room_id, &key, RowValue::Request(&value), |stored| {
-            !matches!(
-                decode_row(requester_account_id, stored),
-                Ok(StoredRow::Denied(denial, _)) if denial.covers(link, incoming)
-            )
-        })?
-        .ok_or(RoomScopedJoinRequestError::Denied)
+        let write = self.begin_durable_write()?;
+        if denial_in(&write, room_id, requester, link)?
+            .is_some_and(|denial| denial.covers(link, incoming))
+        {
+            return Err(RoomScopedJoinRequestError::Denied);
+        }
+        let outcome = put_request_in(&write, room_id, requester, &value)?;
+        self.commit_durable(write)?;
+        Ok(outcome)
     }
 
     /// 6e E1 (R-SPACE-3): keeps `request`, relayed by another device holding
     /// the invite permission (TH-36: signed by its requester, which the
     /// caller checked), unless this book holds the same requester's request
-    /// as new or newer, or a denial that covers it. Whether the book changed.
-    /// The quotas hold as for [`Self::put_signed_room_scoped_join_request`].
+    /// as new or newer, or a denial of its link that covers it. Whether the
+    /// book changed. The quotas hold as for
+    /// [`Self::put_signed_room_scoped_join_request`].
     pub fn merge_room_scoped_join_request(
         &self,
         room_id: RoomId,
         request: &SignedRoomJoinLinkRequest,
     ) -> Result<bool, RoomScopedJoinRequestError> {
         let value = encode_signed_value(room_id, request)?;
-        let requester_account_id = request.statement.requester_account_id;
-        let key = encode_key(room_id, requester_account_id);
+        let requester = request.statement.requester_account_id;
         let incoming = request.statement.requested_at_ms;
         let link = Some(request.statement.link_operation_id);
-        let written =
-            self.write_join_request(room_id, &key, RowValue::Request(&value), |stored| {
-                match decode_row(requester_account_id, stored) {
-                    Ok(StoredRow::Request(stored)) => stored.requested_at_ms < incoming,
-                    Ok(StoredRow::Denied(denial, _)) => !denial.covers(link, incoming),
-                    Err(_) => false,
-                }
-            })?;
-        Ok(written.is_some())
+        let write = self.begin_durable_write()?;
+        let held = pending_in(&write, room_id, requester)?;
+        if held.is_some_and(|held| held.requested_at_ms >= incoming)
+            || denial_in(&write, room_id, requester, link)?
+                .is_some_and(|denial| denial.covers(link, incoming))
+        {
+            return Ok(false);
+        }
+        put_request_in(&write, room_id, requester, &value)?;
+        self.commit_durable(write)?;
+        Ok(true)
     }
 
     /// TH-36: denies `room_id`'s request from `requester_account_id` through
     /// `link_operation_id`, signed at `denied_through_ms`: a pending request
-    /// of that requester no later than it gives way to the denial, which the
-    /// book then holds so the same request, relayed again, is refused. A
-    /// newer pending request stands, and a held denial of the same link
-    /// covering as much stands as it is. Whether a pending request was
-    /// removed. In a full book the denial takes the place of the room's
-    /// denial this book wrote first, or is not kept when there is none.
+    /// of that requester through that link no later than it gives way to
+    /// the denial, which the book then holds so the same request, relayed
+    /// again, is refused. A newer pending request stands, and a held denial
+    /// of the same link covering as much stands as it is. Whether a pending
+    /// request was removed. In a full book the denial takes the place of a
+    /// pending request of the room (an expired one, else the oldest), else
+    /// of the room's denial this book wrote first.
     pub fn deny_room_scoped_join_request(
         &self,
         room_id: RoomId,
@@ -208,156 +205,85 @@ impl Store {
         link_operation_id: Option<RoomOperationId>,
         denied_through_ms: u64,
     ) -> Result<bool, RoomScopedJoinRequestError> {
-        let key = encode_key(room_id, requester_account_id);
-        let value = RowValue::Denial(RoomScopedJoinDenial {
-            link_operation_id,
-            denied_through_ms,
-        });
-        let mut removed_request = false;
-        let written = self.write_join_request(room_id, &key, value, |stored| {
-            match decode_row(requester_account_id, stored) {
-                Ok(StoredRow::Request(stored)) => {
-                    removed_request = stored.requested_at_ms <= denied_through_ms;
-                    removed_request
-                }
-                Ok(StoredRow::Denied(held, _)) => {
-                    !held.covers(link_operation_id, denied_through_ms)
-                }
-                Err(_) => {
-                    removed_request = true;
-                    true
-                }
+        let write = self.begin_durable_write()?;
+        let removed = {
+            let held = match write
+                .open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)?
+                .get(encode_key(room_id, requester_account_id).as_slice())?
+            {
+                Some(stored) => Some(decode_value(requester_account_id, stored.value()).ok()),
+                None => None,
+            };
+            // A row that does not decode gives way like a covered request.
+            let gives_way = held.is_some_and(|held| {
+                held.is_none_or(|held| {
+                    held.link_operation_id == link_operation_id
+                        && held.requested_at_ms <= denied_through_ms
+                })
+            });
+            if gives_way {
+                write
+                    .open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)?
+                    .remove(encode_key(room_id, requester_account_id).as_slice())?;
             }
-        });
-        match written {
-            Ok(_) => Ok(removed_request),
-            Err(
-                RoomScopedJoinRequestError::QuotaExceeded
-                | RoomScopedJoinRequestError::RoomQuotaExceeded { .. },
-            ) => Ok(false),
-            Err(error) => Err(error),
+            gives_way
+        };
+        let held = denial_in(&write, room_id, requester_account_id, link_operation_id)?;
+        if held.is_none_or(|held| !held.covers(link_operation_id, denied_through_ms)) {
+            let key = denial_key(room_id, requester_account_id, link_operation_id);
+            let room = room_usage(&write, room_id)?;
+            if held.is_none() && !make_room(&write, &room)? {
+                // A full book that holds nothing to give up keeps no new denial.
+                self.commit_durable(write)?;
+                return Ok(removed);
+            }
+            write.open_table(schema::ROOM_SCOPED_JOIN_DENIALS)?.insert(
+                key.as_slice(),
+                encode_denial(denied_through_ms, room.last_denial_order + 1).as_slice(),
+            )?;
         }
+        self.commit_durable(write)?;
+        Ok(removed)
     }
 
-    /// TH-36: the denial `room_id`'s book holds for `requester_account_id`,
-    /// if any.
+    /// TH-36: the denial `room_id`'s book holds for `requester_account_id`, if
+    /// any: the one this book wrote last when it holds denials of several
+    /// links ([`Self::room_scoped_join_denial_of_link`] reads one link's).
     pub fn room_scoped_join_denial(
         &self,
         room_id: RoomId,
         requester_account_id: AccountId,
     ) -> Result<Option<RoomScopedJoinDenial>, RoomScopedJoinRequestError> {
-        Ok(
-            match self.room_scoped_join_row(room_id, requester_account_id)? {
-                Some(StoredRow::Denied(denial, _)) => Some(denial),
-                _ => None,
-            },
-        )
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::ROOM_SCOPED_JOIN_DENIALS)?;
+        let (start, end) = requester_denial_range(room_id, requester_account_id);
+        let mut latest: Option<(u64, RoomScopedJoinDenial)> = None;
+        for entry in table.range(start.as_slice()..=end.as_slice())? {
+            let (key, value) = entry?;
+            if let Ok((denial, order)) = decode_denial(key.value(), value.value())
+                && latest.is_none_or(|(latest, _)| order > latest)
+            {
+                latest = Some((order, denial));
+            }
+        }
+        Ok(latest.map(|(_, denial)| denial))
     }
 
-    fn room_scoped_join_row(
+    /// TH-36: the denial `room_id`'s book holds for `requester_account_id`'s
+    /// requests through `link_operation_id`, if any.
+    pub fn room_scoped_join_denial_of_link(
         &self,
         room_id: RoomId,
         requester_account_id: AccountId,
-    ) -> Result<Option<StoredRow>, RoomScopedJoinRequestError> {
-        let key = encode_key(room_id, requester_account_id);
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)
-            .map_err(StoreError::from)?;
-        table
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
-            .map(|value| decode_row(requester_account_id, value.value()))
-            .transpose()
-    }
-
-    /// Writes `value` under `key`: a new row within the quotas, or in place
-    /// of the stored one when `replace` lets it; a denial takes the order
-    /// after every denial the room holds. `None` when nothing was written.
-    fn write_join_request(
-        &self,
-        room_id: RoomId,
-        key: &[u8; KEY_BYTES],
-        value: RowValue<'_>,
-        replace: impl FnOnce(&[u8]) -> bool,
-    ) -> Result<Option<RoomScopedJoinRequestPut>, RoomScopedJoinRequestError> {
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
-        let outcome = {
-            let mut table = write
-                .open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)
-                .map_err(StoreError::from)?;
-            let existing = match table.get(key.as_slice()).map_err(StoreError::from)? {
-                Some(stored) if !replace(stored.value()) => return Ok(None),
-                Some(_) => true,
-                None => false,
-            };
-            let mut per_room: u64 = 0;
-            // TH-36: the room's denial this book wrote first, which a new row
-            // in a full book replaces -- never one the requester's signed time
-            // picks (LOW-6) -- and the last order a denial took.
-            let mut first_denial: Option<(u64, Vec<u8>)> = None;
-            let mut last_order: u64 = 0;
-            if !existing || matches!(value, RowValue::Denial(_)) {
-                let (start, end) = room_prefix_range(room_id);
-                for entry in table
-                    .range(start.as_slice()..=end.as_slice())
-                    .map_err(StoreError::from)?
-                {
-                    let (stored_key, stored) = entry.map_err(StoreError::from)?;
-                    per_room += 1;
-                    if let Ok(account) = account_id_from_key(stored_key.value())
-                        && let Ok(StoredRow::Denied(_, order)) = decode_row(account, stored.value())
-                    {
-                        last_order = last_order.max(order);
-                        if first_denial
-                            .as_ref()
-                            .is_none_or(|(first, _)| order < *first)
-                        {
-                            first_denial = Some((order, stored_key.value().to_vec()));
-                        }
-                    }
-                }
-            }
-            if !existing {
-                let total = table.len().map_err(StoreError::from)?;
-                let room_full = per_room >= MAX_ROOM_SCOPED_JOIN_REQUESTS_PER_ROOM as u64;
-                let store_full = total >= MAX_ROOM_SCOPED_JOIN_REQUESTS as u64;
-                if room_full || store_full {
-                    let Some((_, first)) = first_denial else {
-                        return Err(if room_full {
-                            RoomScopedJoinRequestError::RoomQuotaExceeded { room_id }
-                        } else {
-                            RoomScopedJoinRequestError::QuotaExceeded
-                        });
-                    };
-                    table.remove(first.as_slice()).map_err(StoreError::from)?;
-                }
-            }
-            let denial_row;
-            let row = match value {
-                RowValue::Request(row) => row,
-                RowValue::Denial(denial) => {
-                    let order = last_order
-                        .checked_add(1)
-                        .ok_or(RoomScopedJoinRequestError::Corrupt)?;
-                    denial_row = encode_denial(denial, order);
-                    denial_row.as_slice()
-                }
-            };
-            table
-                .insert(key.as_slice(), row)
-                .map_err(StoreError::from)?;
-            if existing {
-                RoomScopedJoinRequestPut::Refreshed
-            } else {
-                RoomScopedJoinRequestPut::Inserted
-            }
-        };
-        write.commit().map_err(StoreError::from)?;
-        Ok(Some(outcome))
+        link_operation_id: Option<RoomOperationId>,
+    ) -> Result<Option<RoomScopedJoinDenial>, RoomScopedJoinRequestError> {
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::ROOM_SCOPED_JOIN_DENIALS)?;
+        let key = denial_key(room_id, requester_account_id, link_operation_id);
+        Ok(table
+            .get(key.as_slice())?
+            .and_then(|value| decode_denial(&key, value.value()).ok())
+            .map(|(denial, _)| denial))
     }
 
     /// Every pending request in `room_id`, oldest first, then by requester
@@ -367,19 +293,17 @@ impl Store {
         &self,
         room_id: RoomId,
     ) -> Result<Vec<RoomScopedJoinRequest>, RoomScopedJoinRequestError> {
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)
-            .map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)?;
         let (start, end) = room_prefix_range(room_id);
         let mut requests = Vec::new();
-        for entry in table
-            .range(start.as_slice()..=end.as_slice())
-            .map_err(StoreError::from)?
-        {
-            let (key, value) = entry.map_err(StoreError::from)?;
-            let requester_account_id = account_id_from_key(key.value())?;
-            if let StoredRow::Request(request) = decode_row(requester_account_id, value.value())? {
+        for entry in table.range(start.as_slice()..=end.as_slice())? {
+            let (key, value) = entry?;
+            // A row that does not decode is left out of the listing (and goes first when the
+            // book is full): it never hides the room's other requests.
+            if let Ok(request) = account_id_from_key(key.value())
+                .and_then(|requester| decode_value(requester, value.value()))
+            {
                 requests.push(request);
             }
         }
@@ -399,16 +323,15 @@ impl Store {
         room_id: RoomId,
         requester_account_id: AccountId,
     ) -> Result<Option<RoomScopedJoinRequest>, RoomScopedJoinRequestError> {
-        Ok(
-            match self.room_scoped_join_row(room_id, requester_account_id)? {
-                Some(StoredRow::Request(request)) => Some(request),
-                _ => None,
-            },
-        )
+        let read = self.database().begin_read()?;
+        read.open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)?
+            .get(encode_key(room_id, requester_account_id).as_slice())?
+            .map(|value| decode_value(requester_account_id, value.value()))
+            .transpose()
     }
 
-    /// Removes `room_id`'s row for `requester_account_id`: its pending
-    /// request, once approved or resolved, or a denial the requester's
+    /// Removes `room_id`'s rows for `requester_account_id`: its pending
+    /// request, once approved or resolved, and the denials the requester's
     /// membership makes moot. Whether a pending request was removed --
     /// `false` (never an error) when there was none, so approving an
     /// already-resolved request is idempotent from this table's own point of
@@ -418,28 +341,184 @@ impl Store {
         room_id: RoomId,
         requester_account_id: AccountId,
     ) -> Result<bool, RoomScopedJoinRequestError> {
-        let key = encode_key(room_id, requester_account_id);
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
+        let write = self.begin_durable_write()?;
+        let removed = write
+            .open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)?
+            .remove(encode_key(room_id, requester_account_id).as_slice())?
+            .is_some();
+        let (start, end) = requester_denial_range(room_id, requester_account_id);
         write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
-        let removed = {
-            let mut table = write
-                .open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)
-                .map_err(StoreError::from)?;
-            table
-                .remove(key.as_slice())
-                .map_err(StoreError::from)?
-                .is_some_and(|stored| {
-                    !matches!(
-                        decode_row(requester_account_id, stored.value()),
-                        Ok(StoredRow::Denied(..))
-                    )
-                })
-        };
-        write.commit().map_err(StoreError::from)?;
+            .open_table(schema::ROOM_SCOPED_JOIN_DENIALS)?
+            .retain_in(start.as_slice()..=end.as_slice(), |_, _| false)?;
+        self.commit_durable(write)?;
         Ok(removed)
     }
+}
+
+/// `requester`'s pending request in `room_id` as `write` holds it; a row that does not decode
+/// reads as none.
+fn pending_in(
+    write: &redb::WriteTransaction,
+    room_id: RoomId,
+    requester: AccountId,
+) -> Result<Option<RoomScopedJoinRequest>, RoomScopedJoinRequestError> {
+    Ok(write
+        .open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)?
+        .get(encode_key(room_id, requester).as_slice())?
+        .and_then(|value| decode_value(requester, value.value()).ok()))
+}
+
+/// The denial `room_id`'s book holds for `requester`'s requests through `link`.
+fn denial_in(
+    write: &redb::WriteTransaction,
+    room_id: RoomId,
+    requester: AccountId,
+    link: Option<RoomOperationId>,
+) -> Result<Option<RoomScopedJoinDenial>, RoomScopedJoinRequestError> {
+    let key = denial_key(room_id, requester, link);
+    Ok(write
+        .open_table(schema::ROOM_SCOPED_JOIN_DENIALS)?
+        .get(key.as_slice())?
+        .and_then(|value| decode_denial(&key, value.value()).ok())
+        .map(|(denial, _)| denial))
+}
+
+/// Writes `requester`'s pending request row, in place of the one held or as a new row within
+/// the quotas.
+fn put_request_in(
+    write: &redb::WriteTransaction,
+    room_id: RoomId,
+    requester: AccountId,
+    value: &[u8],
+) -> Result<RoomScopedJoinRequestPut, RoomScopedJoinRequestError> {
+    let key = encode_key(room_id, requester);
+    let existing = write
+        .open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)?
+        .get(key.as_slice())?
+        .is_some();
+    if !existing {
+        let room = room_usage(write, room_id)?;
+        if !make_room(write, &room)? {
+            return Err(
+                if room.rows >= MAX_ROOM_SCOPED_JOIN_REQUESTS_PER_ROOM as u64 {
+                    RoomScopedJoinRequestError::RoomQuotaExceeded { room_id }
+                } else {
+                    RoomScopedJoinRequestError::QuotaExceeded
+                },
+            );
+        }
+    }
+    write
+        .open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)?
+        .insert(key.as_slice(), value)?;
+    Ok(if existing {
+        RoomScopedJoinRequestPut::Refreshed
+    } else {
+        RoomScopedJoinRequestPut::Inserted
+    })
+}
+
+/// What one room's book holds: its pending requests and denials together (they share the
+/// quotas), and what a full book gives up first.
+struct RoomUsage {
+    rows: u64,
+    /// A pending request that expired, is dated in the future or does not decode.
+    stale: Option<Vec<u8>>,
+    oldest_pending: Option<(u64, Vec<u8>)>,
+    /// The room's denial this book wrote first: never one the requester's signed time picks
+    /// (LOW-6).
+    first_denial: Option<(u64, Vec<u8>)>,
+    last_denial_order: u64,
+}
+
+fn room_usage(
+    write: &redb::WriteTransaction,
+    room_id: RoomId,
+) -> Result<RoomUsage, RoomScopedJoinRequestError> {
+    let now_ms = hub_core::time::unix_now_ms_saturating();
+    let mut usage = RoomUsage {
+        rows: 0,
+        stale: None,
+        oldest_pending: None,
+        first_denial: None,
+        last_denial_order: 0,
+    };
+    let (start, end) = room_prefix_range(room_id);
+    let requests = write.open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)?;
+    for entry in requests.range(start.as_slice()..=end.as_slice())? {
+        let (key, value) = entry?;
+        usage.rows += 1;
+        match account_id_from_key(key.value())
+            .and_then(|account| decode_value(account, value.value()))
+        {
+            Ok(request) => {
+                let at = request.requested_at_ms;
+                if at.saturating_add(JOIN_REQUEST_TTL_MS) < now_ms
+                    || at > now_ms.saturating_add(JOIN_REQUEST_FUTURE_SKEW_MS)
+                {
+                    usage.stale.get_or_insert_with(|| key.value().to_vec());
+                } else if usage
+                    .oldest_pending
+                    .as_ref()
+                    .is_none_or(|(oldest, _)| at < *oldest)
+                {
+                    usage.oldest_pending = Some((at, key.value().to_vec()));
+                }
+            }
+            Err(_) => {
+                usage.stale.get_or_insert_with(|| key.value().to_vec());
+            }
+        }
+    }
+    let (start, end) = room_denial_range(room_id);
+    let denials = write.open_table(schema::ROOM_SCOPED_JOIN_DENIALS)?;
+    for entry in denials.range(start.as_slice()..=end.as_slice())? {
+        let (key, value) = entry?;
+        usage.rows += 1;
+        let order = decode_denial(key.value(), value.value()).map_or(0, |(_, order)| order);
+        usage.last_denial_order = usage.last_denial_order.max(order);
+        if usage
+            .first_denial
+            .as_ref()
+            .is_none_or(|(first, _)| order < *first)
+        {
+            usage.first_denial = Some((order, key.value().to_vec()));
+        }
+    }
+    Ok(usage)
+}
+
+/// Frees one row for a new one when the room's book or the store is full: a stale pending
+/// request, else the oldest pending one, else -- only in a book with no pending request -- the
+/// room's first denial. `false` when the book is full and holds nothing to give up.
+fn make_room(
+    write: &redb::WriteTransaction,
+    room: &RoomUsage,
+) -> Result<bool, RoomScopedJoinRequestError> {
+    let total = write.open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)?.len()?
+        + write.open_table(schema::ROOM_SCOPED_JOIN_DENIALS)?.len()?;
+    if room.rows < MAX_ROOM_SCOPED_JOIN_REQUESTS_PER_ROOM as u64
+        && total < MAX_ROOM_SCOPED_JOIN_REQUESTS as u64
+    {
+        return Ok(true);
+    }
+    if let Some(key) = room
+        .stale
+        .clone()
+        .or_else(|| room.oldest_pending.as_ref().map(|(_, key)| key.clone()))
+    {
+        write
+            .open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)?
+            .remove(key.as_slice())?;
+        return Ok(true);
+    }
+    if let Some((_, key)) = room.first_denial.as_ref() {
+        write
+            .open_table(schema::ROOM_SCOPED_JOIN_DENIALS)?
+            .remove(key.as_slice())?;
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 fn encode_key(room_id: RoomId, requester_account_id: AccountId) -> [u8; KEY_BYTES] {
@@ -470,57 +549,68 @@ fn account_id_from_key(key: &[u8]) -> Result<AccountId, RoomScopedJoinRequestErr
     Ok(AccountId::from_bytes(account_bytes))
 }
 
-/// A version 5 row: its version, the denial's time, the order the book wrote
-/// it in, a presence byte and the link when present.
-fn encode_denial(denial: RoomScopedJoinDenial, order: u64) -> Vec<u8> {
-    let mut value = Vec::with_capacity(2 + 8 + 8 + 1 + RoomOperationId::BYTE_LEN);
-    value.extend_from_slice(&VALUE_VERSION_DENIED.to_be_bytes());
-    value.extend_from_slice(&denial.denied_through_ms.to_be_bytes());
-    value.extend_from_slice(&order.to_be_bytes());
-    match denial.link_operation_id {
-        Some(link) => {
-            value.push(1);
-            value.extend_from_slice(link.as_bytes());
-        }
-        None => value.push(0),
+/// A denial's key: the room, the requester, then the link (all zero for none: no link id is
+/// zero).
+fn denial_key(
+    room_id: RoomId,
+    requester: AccountId,
+    link: Option<RoomOperationId>,
+) -> [u8; DENIAL_KEY_BYTES] {
+    let mut key = [0_u8; DENIAL_KEY_BYTES];
+    key[..32].copy_from_slice(room_id.as_bytes());
+    key[32..64].copy_from_slice(requester.as_bytes());
+    if let Some(link) = link {
+        key[64..].copy_from_slice(link.as_bytes());
     }
+    key
+}
+
+fn requester_denial_range(
+    room_id: RoomId,
+    requester: AccountId,
+) -> ([u8; DENIAL_KEY_BYTES], [u8; DENIAL_KEY_BYTES]) {
+    let start = denial_key(room_id, requester, None);
+    let mut end = start;
+    end[64..].fill(0xff);
+    (start, end)
+}
+
+fn room_denial_range(room_id: RoomId) -> ([u8; DENIAL_KEY_BYTES], [u8; DENIAL_KEY_BYTES]) {
+    let mut start = [0_u8; DENIAL_KEY_BYTES];
+    start[..32].copy_from_slice(room_id.as_bytes());
+    let mut end = [0xff_u8; DENIAL_KEY_BYTES];
+    end[..32].copy_from_slice(room_id.as_bytes());
+    (start, end)
+}
+
+/// A denial row: the signed time denied, then the order the book wrote it in.
+fn encode_denial(denied_through_ms: u64, order: u64) -> [u8; 16] {
+    let mut value = [0_u8; 16];
+    value[..8].copy_from_slice(&denied_through_ms.to_be_bytes());
+    value[8..].copy_from_slice(&order.to_be_bytes());
     value
 }
 
-/// A version 5 row's denial and the order the book wrote it in, after its
-/// version.
-fn decode_denial(body: &[u8]) -> Result<(RoomScopedJoinDenial, u64), RoomScopedJoinRequestError> {
-    let (through, rest) = body
-        .split_first_chunk::<8>()
-        .ok_or(RoomScopedJoinRequestError::Corrupt)?;
-    let (order, rest) = rest
-        .split_first_chunk::<8>()
-        .ok_or(RoomScopedJoinRequestError::Corrupt)?;
-    let (link_operation_id, rest) = decode_link(rest)?;
-    if !rest.is_empty() {
-        return Err(RoomScopedJoinRequestError::Corrupt);
-    }
+/// A denial row's denial (its link from the key) and the order the book wrote it in.
+fn decode_denial(
+    key: &[u8],
+    value: &[u8],
+) -> Result<(RoomScopedJoinDenial, u64), RoomScopedJoinRequestError> {
+    let (key, value): (&[u8; DENIAL_KEY_BYTES], &[u8; 16]) = (
+        key.try_into()
+            .map_err(|_| RoomScopedJoinRequestError::Corrupt)?,
+        value
+            .try_into()
+            .map_err(|_| RoomScopedJoinRequestError::Corrupt)?,
+    );
+    let link: [u8; 32] = key[64..].try_into().expect("fixed link bytes");
     Ok((
         RoomScopedJoinDenial {
-            link_operation_id,
-            denied_through_ms: u64::from_be_bytes(*through),
+            link_operation_id: (link != [0; 32]).then(|| RoomOperationId::from_bytes(link)),
+            denied_through_ms: u64::from_be_bytes(value[..8].try_into().expect("fixed time")),
         },
-        u64::from_be_bytes(*order),
+        u64::from_be_bytes(value[8..].try_into().expect("fixed order")),
     ))
-}
-
-/// Any row: a request of any version, or a denial.
-fn decode_row(
-    requester_account_id: AccountId,
-    value: &[u8],
-) -> Result<StoredRow, RoomScopedJoinRequestError> {
-    let (version, body) = value
-        .split_first_chunk::<2>()
-        .ok_or(RoomScopedJoinRequestError::Corrupt)?;
-    if u16::from_be_bytes(*version) == VALUE_VERSION_DENIED {
-        return decode_denial(body).map(|(denial, order)| StoredRow::Denied(denial, order));
-    }
-    decode_value(requester_account_id, value).map(StoredRow::Request)
 }
 
 /// A version 3 row: its version, then `request` in its canonical form.
@@ -577,44 +667,6 @@ fn decode_value(
     decode_signed_value(requester_account_id, body)
 }
 
-/// A denial row's link: its presence byte, then the link's id when present,
-/// and the bytes after it.
-fn decode_link(
-    rest: &[u8],
-) -> Result<(Option<RoomOperationId>, &[u8]), RoomScopedJoinRequestError> {
-    match rest.split_first() {
-        Some((0, rest)) => Ok((None, rest)),
-        Some((1, rest)) => {
-            let (link, rest) = rest
-                .split_first_chunk::<{ RoomOperationId::BYTE_LEN }>()
-                .ok_or(RoomScopedJoinRequestError::Corrupt)?;
-            if link == &[0; 32] {
-                return Err(RoomScopedJoinRequestError::Corrupt);
-            }
-            Ok((Some(RoomOperationId::from_bytes(*link)), rest))
-        }
-        _ => Err(RoomScopedJoinRequestError::Corrupt),
-    }
-}
-
-pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
-    let read = database.begin_read()?;
-    let table = read.open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)?;
-    if table.len()? > MAX_ROOM_SCOPED_JOIN_REQUESTS as u64 {
-        return Err(StoreError::Corrupt(
-            "room-scoped join-request table exceeds its bound",
-        ));
-    }
-    for row in table.iter()? {
-        let (key, value) = row?;
-        let requester_account_id = account_id_from_key(key.value())
-            .map_err(|_| StoreError::Corrupt("room-scoped join-request key is invalid"))?;
-        decode_row(requester_account_id, value.value())
-            .map_err(|_| StoreError::Corrupt("room-scoped join-request value is invalid"))?;
-    }
-    Ok(())
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum RoomScopedJoinRequestError {
     /// TH-36: a signed request of another room, or of no request's shape.
@@ -632,6 +684,8 @@ pub enum RoomScopedJoinRequestError {
     #[error(transparent)]
     Store(#[from] StoreError),
 }
+
+store_error_from_redb!(RoomScopedJoinRequestError);
 
 #[cfg(test)]
 mod tests {
@@ -781,17 +835,20 @@ mod tests {
         );
     }
 
+    /// A full room makes room for a new request by its oldest pending one, never by a
+    /// refresh, so stale or flooded books never lock a room for good (store-room-scoped #11).
     #[test]
-    fn per_room_quota_is_enforced_and_does_not_block_a_refresh() {
+    fn per_room_quota_evicts_the_oldest_pending_request_and_does_not_block_a_refresh() {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(Some(directory.path())).unwrap();
         let room_id = RoomId::from_bytes([4; 32]);
+        let base = hub_core::time::unix_now_ms_saturating() - 60 * 60 * 1000;
 
         for index in 0..MAX_ROOM_SCOPED_JOIN_REQUESTS_PER_ROOM {
             store
                 .put_signed_room_scoped_join_request(
                     room_id,
-                    &signed(room_id, nth_account(index), 1_000, "Ada"),
+                    &signed(room_id, nth_account(index), base + index as u64, "Ada"),
                 )
                 .unwrap();
         }
@@ -801,22 +858,190 @@ mod tests {
             store
                 .put_signed_room_scoped_join_request(
                     room_id,
-                    &signed(room_id, nth_account(0), 2_000, "Ada"),
+                    &signed(room_id, nth_account(0), base + 10_000, "Ada"),
                 )
                 .unwrap(),
             RoomScopedJoinRequestPut::Refreshed
         );
 
-        // A genuinely new row past the bound is refused.
-        let overflow = signed(room_id, AccountId::from_bytes([0xAA; 32]), 1_000, "Ada");
-        assert!(matches!(
-            store.put_signed_room_scoped_join_request(room_id, &overflow),
-            Err(RoomScopedJoinRequestError::RoomQuotaExceeded { room_id: refused_room_id })
-                if refused_room_id == room_id
-        ));
+        // A new row past the bound takes the place of the oldest pending one.
+        let overflow = signed(room_id, AccountId::from_bytes([0xAA; 32]), base, "Ada");
+        assert_eq!(
+            store
+                .put_signed_room_scoped_join_request(room_id, &overflow)
+                .unwrap(),
+            RoomScopedJoinRequestPut::Inserted
+        );
+        let requests = store.room_scoped_join_requests(room_id).unwrap();
+        assert_eq!(requests.len(), MAX_ROOM_SCOPED_JOIN_REQUESTS_PER_ROOM);
+        assert!(
+            requests
+                .iter()
+                .all(|request| request.requester_account_id != nth_account(1))
+        );
+        assert!(
+            requests
+                .iter()
+                .any(|request| request.requester_account_id == nth_account(0))
+        );
     }
 
-    /// Only a signed request row and a denial row read: a row of another
+    /// A denial holds per link: a request through another link is kept beside it, and a request
+    /// through the denied link stays refused after it (no bypass through a second link).
+    #[test]
+    fn a_denial_of_one_link_stays_beside_a_request_through_another() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let (room_id, account_id) = scope();
+        let link_a = Some(RoomOperationId::from_bytes([7; 32]));
+        let link_b = Some(RoomOperationId::from_bytes([8; 32]));
+        store
+            .put_signed_room_scoped_join_request(
+                room_id,
+                &signed(room_id, account_id, 1_000, "Ada"),
+            )
+            .unwrap();
+        assert!(
+            store
+                .deny_room_scoped_join_request(room_id, account_id, link_a, 1_000)
+                .unwrap()
+        );
+        let via_b = signed_via(room_id, account_id, 2_000, "Ada", [8; 32]);
+        assert_eq!(
+            store
+                .put_signed_room_scoped_join_request(room_id, &via_b)
+                .unwrap(),
+            RoomScopedJoinRequestPut::Inserted
+        );
+        assert!(
+            store
+                .room_scoped_join_denial_of_link(room_id, account_id, link_a)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            store
+                .room_scoped_join_denial_of_link(room_id, account_id, link_b)
+                .unwrap(),
+            None
+        );
+        // The denied request again, through link A: still refused, and the request through B
+        // stays.
+        assert!(matches!(
+            store.put_signed_room_scoped_join_request(
+                room_id,
+                &signed(room_id, account_id, 1_000, "Ada")
+            ),
+            Err(RoomScopedJoinRequestError::Denied)
+        ));
+        assert_eq!(
+            store
+                .room_scoped_join_request(room_id, account_id)
+                .unwrap()
+                .map(|request| request.link_operation_id),
+            Some(link_b)
+        );
+        // A denial of link A never removes the pending request through link B.
+        assert!(
+            !store
+                .deny_room_scoped_join_request(room_id, account_id, link_a, 5_000)
+                .unwrap()
+        );
+        assert!(
+            store
+                .room_scoped_join_request(room_id, account_id)
+                .unwrap()
+                .is_some()
+        );
+        // Membership makes every denial moot.
+        assert!(
+            store
+                .remove_room_scoped_join_request(room_id, account_id)
+                .unwrap()
+        );
+        assert_eq!(
+            store.room_scoped_join_denial(room_id, account_id).unwrap(),
+            None
+        );
+    }
+
+    /// A full room gives up a pending request, never a denial, while it holds one.
+    #[test]
+    fn a_full_room_keeps_its_denials_while_a_pending_request_can_go() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let room_id = RoomId::from_bytes([6; 32]);
+        let now = hub_core::time::unix_now_ms_saturating();
+        for index in 0..MAX_ROOM_SCOPED_JOIN_REQUESTS_PER_ROOM {
+            store
+                .put_signed_room_scoped_join_request(
+                    room_id,
+                    &signed(
+                        room_id,
+                        nth_account(index),
+                        now - 10_000 + index as u64,
+                        "Ada",
+                    ),
+                )
+                .unwrap();
+        }
+        store
+            .deny_room_scoped_join_request(room_id, nth_account(0), None, now)
+            .unwrap();
+        store
+            .put_signed_room_scoped_join_request(
+                room_id,
+                &signed(room_id, AccountId::from_bytes([0xAC; 32]), now - 100, "Ada"),
+            )
+            .unwrap();
+        assert!(
+            store
+                .room_scoped_join_denial(room_id, nth_account(0))
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            store
+                .room_scoped_join_requests(room_id)
+                .unwrap()
+                .iter()
+                .all(|request| request.requester_account_id != nth_account(1))
+        );
+    }
+
+    /// An expired request goes before any fresher one.
+    #[test]
+    fn a_full_room_evicts_an_expired_request_first() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let room_id = RoomId::from_bytes([5; 32]);
+        let now = hub_core::time::unix_now_ms_saturating();
+        let expired_at = now - JOIN_REQUEST_TTL_MS - 1;
+        for index in 0..MAX_ROOM_SCOPED_JOIN_REQUESTS_PER_ROOM {
+            let at = if index == 7 { expired_at } else { now - 1_000 };
+            store
+                .put_signed_room_scoped_join_request(
+                    room_id,
+                    &signed(room_id, nth_account(index), at, "Ada"),
+                )
+                .unwrap();
+        }
+        store
+            .put_signed_room_scoped_join_request(
+                room_id,
+                &signed(room_id, AccountId::from_bytes([0xAB; 32]), now - 500, "Ada"),
+            )
+            .unwrap();
+        let requests = store.room_scoped_join_requests(room_id).unwrap();
+        assert!(
+            requests
+                .iter()
+                .all(|request| request.requester_account_id != nth_account(7))
+        );
+        assert_eq!(requests.len(), MAX_ROOM_SCOPED_JOIN_REQUESTS_PER_ROOM);
+    }
+
+    /// Only a signed request row reads as a request: a row of another
     /// version, the unsigned rows of builds before TH-36 among them, is
     /// corrupt, and so is a signed row of another requester.
     #[test]
@@ -825,11 +1050,11 @@ mod tests {
         let request = signed(room_id, account_id, 1_000, "Ada");
         let row = encode_signed_value(room_id, &request).unwrap();
         assert!(matches!(
-            decode_row(account_id, &row),
-            Ok(StoredRow::Request(stored)) if *stored.signed == request
+            decode_value(account_id, &row),
+            Ok(stored) if *stored.signed == request
         ));
         assert!(matches!(
-            decode_row(AccountId::from_bytes([3; 32]), &row),
+            decode_value(AccountId::from_bytes([3; 32]), &row),
             Err(RoomScopedJoinRequestError::Corrupt)
         ));
         let mut unsigned = vec![0, 2];
@@ -837,17 +1062,17 @@ mod tests {
         unsigned.push(3);
         unsigned.extend_from_slice(b"Ada");
         unsigned.push(0);
-        for version in [0_u8, 1, 2, 4, 6] {
+        for version in [0_u8, 1, 2, 4, 5, 6] {
             unsigned[1] = version;
             assert!(matches!(
-                decode_row(account_id, &unsigned),
+                decode_value(account_id, &unsigned),
                 Err(RoomScopedJoinRequestError::Corrupt)
             ));
         }
         let mut other = row;
         other[1] = 2;
         assert!(matches!(
-            decode_row(account_id, &other),
+            decode_value(account_id, &other),
             Err(RoomScopedJoinRequestError::Corrupt)
         ));
     }
@@ -859,6 +1084,16 @@ mod tests {
         account_id: AccountId,
         requested_at_ms: u64,
         name: &str,
+    ) -> SignedRoomJoinLinkRequest {
+        signed_via(room_id, account_id, requested_at_ms, name, [7; 32])
+    }
+
+    fn signed_via(
+        room_id: RoomId,
+        account_id: AccountId,
+        requested_at_ms: u64,
+        name: &str,
+        link: [u8; 32],
     ) -> SignedRoomJoinLinkRequest {
         use hub_core::{
             bounded::{BoundedBytes, BoundedString, BoundedVec},
@@ -890,7 +1125,7 @@ mod tests {
                 requester_account_id: account_id,
                 device_id,
                 device_generation: 1,
-                link_operation_id: RoomOperationId::from_bytes([7; 32]),
+                link_operation_id: RoomOperationId::from_bytes(link),
                 requested_at_ms,
                 display_name: Some(BoundedString::new(name.to_owned()).unwrap()),
                 note: None,

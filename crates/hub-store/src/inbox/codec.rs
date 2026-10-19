@@ -14,10 +14,9 @@ use super::repository::{
 const VALUE_VERSION: u16 = 1;
 const DELIVERY_BINDING_VERSION: u16 = 2;
 const RECEIPT_INDEX_VERSION: u16 = 3;
-const RECEIPT_INDEX_INTEGRITY_DOMAIN: &str = "hub.inbox-receipt-index-integrity.v1";
 const ENVELOPE_COMMITMENT_DOMAIN: &str = "hub.inbox-canonical-envelope-commitment.v1";
 pub(super) const INBOX_HEADER_BYTES: usize = 2 + 1 + 8 + 8 + 4 + 4;
-pub(super) const RECEIPT_HEADER_BYTES: usize = 2 + 4 + 32 + 32;
+pub(super) const RECEIPT_HEADER_BYTES: usize = 2 + 4 + 32;
 pub(super) const DELIVERY_BINDING_BYTES: usize = 2 + 32 + 32 + 4 + 32;
 pub(super) const PACKET_BINDING_BYTES: usize = 2 + 32 + 16 + 4;
 const REPLAY_STATE_BYTES: usize = 2 + 8 + 8;
@@ -134,10 +133,6 @@ pub(super) fn encode_receipt_bytes(
     bytes.extend_from_slice(&RECEIPT_INDEX_VERSION.to_be_bytes());
     bytes.extend_from_slice(&length.to_be_bytes());
     bytes.extend_from_slice(&envelope_commitment);
-    let mut hasher = Hasher::new_derive_key(RECEIPT_INDEX_INTEGRITY_DOMAIN);
-    hasher.update(&envelope_commitment);
-    hasher.update(receipt);
-    bytes.extend_from_slice(hasher.finalize().as_bytes());
     bytes.extend_from_slice(receipt);
     Ok(bytes)
 }
@@ -160,14 +155,6 @@ pub(super) fn decode_indexed_receipt(bytes: &[u8]) -> Result<IndexedReceipt, Inb
         .try_into()
         .expect("receipt envelope commitment slice is fixed");
     let canonical = &bytes[RECEIPT_HEADER_BYTES..];
-    let mut hasher = Hasher::new_derive_key(RECEIPT_INDEX_INTEGRITY_DOMAIN);
-    hasher.update(&envelope_commitment);
-    hasher.update(canonical);
-    if hasher.finalize().as_bytes().as_slice() != &bytes[38..RECEIPT_HEADER_BYTES] {
-        return Err(InboxStoreError::Corrupt(
-            "receipt integrity digest is invalid",
-        ));
-    }
     Ok(IndexedReceipt {
         receipt: decode_canonical_body(canonical)?,
         envelope_commitment,

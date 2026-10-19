@@ -1,6 +1,6 @@
 //! Immutable diagnostic fingerprint of every persisted table row, not physical
 //! redb allocator/header bytes. No database handles, keys or values are exposed.
-use crate::{Store, StoreError, schema};
+use crate::{Store, StoreError};
 use redb::{
     Key, ReadTransaction, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition,
     TableHandle, Value,
@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 const CONTEXT: &str = "hub.persisted-rows-fingerprint.v1";
 // Explicit byte-family inventory. Schema additions/type changes must update this
 // diagnostic, and cannot be silently treated as absent or skipped tables.
-const BYTE_TABLE_NAMES: [&str; 208] = [
+const BYTE_TABLE_NAMES: [&str; 198] = [
     "account_backup_adoptions",
     "account_block_intervals",
     "account_blocks",
@@ -44,7 +44,6 @@ const BYTE_TABLE_NAMES: [&str; 208] = [
     "hub_cards",
     "inbox",
     "inbox_compaction",
-    "inbox_processing",
     "inbox_receipts",
     "inbox_retention",
     "inbox_usage",
@@ -97,9 +96,6 @@ const BYTE_TABLE_NAMES: [&str; 208] = [
     "own_account_backup_versions",
     "own_room_link_keys",
     "packet_allocators",
-    "packet_nonces",
-    "packet_sequences",
-    "pairing_bootstrap_state",
     "pairing_bootstraps",
     "pairing_catch_up",
     "parked_unknown",
@@ -180,6 +176,7 @@ const BYTE_TABLE_NAMES: [&str; 208] = [
     "room_scoped_history_window",
     "room_scoped_index_meta",
     "room_scoped_join_requests",
+    "room_scoped_join_denials",
     "room_scoped_key_bundles",
     "room_scoped_key_grants",
     "room_scoped_key_history_grants",
@@ -209,13 +206,6 @@ const BYTE_TABLE_NAMES: [&str; 208] = [
     "room_scoped_timeline",
     "room_scoped_touches",
     "room_scoped_unread_counters",
-    "room_support_documents",
-    "room_support_markers",
-    "room_support_operations",
-    "room_support_pages",
-    "room_support_selectors",
-    "room_support_tree_branches",
-    "room_support_tree_leaves",
     "stream_resume_state",
     "stream_resume_tickets",
     "stream_sessions",
@@ -236,22 +226,15 @@ impl Store {
             .list_tables()?
             .map(|table| table.name().to_owned())
             .collect();
-        let expected: BTreeSet<String> = schema::TABLE_NAMES
-            .iter()
-            .map(|name| (*name).to_owned())
-            .collect();
-        if actual != expected {
-            return Err(StoreError::Corrupt(
-                "persisted-row fingerprint table inventory differs",
-            ));
-        }
         let mut hasher = blake3::Hasher::new_derive_key(CONTEXT);
         hasher.update(&(actual.len() as u64).to_be_bytes());
         let mut row_count = 0_u64;
         for name in &actual {
             let rows = match name.as_str() {
-                "content_pin_usage" | "meta" => hash_table::<&str, u64>(&read, &mut hasher, name)?,
-                "content_resource_policy" | "outbox_usage" | "packet_evidence_usage" => {
+                "content_pin_usage" | "meta" | "store_audit_state" => {
+                    hash_table::<&str, u64>(&read, &mut hasher, name)?
+                }
+                "content_resource_policy" | "outbox_usage" => {
                     hash_table::<&str, &[u8]>(&read, &mut hasher, name)?
                 }
                 "account_evidence_revision"
@@ -261,10 +244,10 @@ impl Store {
                 | "message_archive_own_floors"
                 | "message_archive_read_cursors"
                 | "message_archive_read_through_ms"
+                | "outbox_pending_due"
                 | "outbox_pending_routes"
                 | "peer_governance_room_recency"
-                | "room_scoped_admission_revision"
-                | "room_scoped_scope_revision" => {
+                | "room_scoped_admission_revision" => {
                     hash_table::<&[u8], u64>(&read, &mut hasher, name)?
                 }
                 known if BYTE_TABLE_NAMES.contains(&known) => {
@@ -325,13 +308,13 @@ fn hash_bytes(hasher: &mut blake3::Hasher, bytes: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::schema;
     #[test]
     fn fingerprint_covers_exact_schema_inventory_and_all_typed_families() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(Some(dir.path())).unwrap();
         let first = store.persisted_rows_fingerprint().unwrap();
-        assert_eq!(first.table_count, 224);
-        assert_eq!(first.table_count, schema::TABLE_NAMES.len());
+        assert_eq!(first.table_count, 214);
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();
         write

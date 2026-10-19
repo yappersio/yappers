@@ -84,28 +84,6 @@ pub(crate) fn decode_compaction_index_value(
     ))
 }
 
-pub(crate) fn insert_compaction_row_in_write(
-    write: &redb::WriteTransaction,
-    received_at_ms: u64,
-    packet_id: PacketId,
-) -> Result<(), InboxStoreError> {
-    let key = compaction_index_key(received_at_ms, packet_id);
-    let value = encode_compaction_index_value(received_at_ms, packet_id);
-    let mut index = write
-        .open_table(schema::INBOX_COMPACTION)
-        .map_err(StoreError::from)?;
-    if index
-        .insert(key.as_slice(), value.as_slice())
-        .map_err(StoreError::from)?
-        .is_some()
-    {
-        return Err(InboxStoreError::Corrupt(
-            "inbox compaction index row already exists",
-        ));
-    }
-    Ok(())
-}
-
 pub(crate) fn initialize_or_repair_compaction_index_in_write(
     write: &redb::WriteTransaction,
 ) -> StoreResult<()> {
@@ -124,10 +102,10 @@ pub(crate) fn initialize_or_repair_compaction_index_in_write(
 fn derive_compaction_index_in_write(
     write: &redb::WriteTransaction,
 ) -> Result<Vec<IndexEntry>, InboxStoreError> {
-    let inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
+    let inbox = write.open_table(schema::INBOX)?;
     let mut entries = Vec::new();
-    for entry in inbox.iter().map_err(StoreError::from)? {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in inbox.iter()? {
+        let (key, value) = entry?;
         if key.value().first() != Some(&PACKET_KEY_PREFIX) {
             continue;
         }

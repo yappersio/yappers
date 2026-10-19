@@ -62,16 +62,15 @@ fn failed_build_does_not_advance_sequence_or_leave_delivery() {
 }
 
 #[test]
-fn missing_allocator_usage_or_nonce_index_fails_closed() {
+fn missing_allocator_fails_closed() {
     const ALLOCATORS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("packet_allocators");
     const USAGE: TableDefinition<&str, &[u8]> = TableDefinition::new("outbox_usage");
-    const NONCES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("packet_nonces");
 
-    for missing in ["allocator", "usage", "nonce"] {
+    for missing in ["allocator"] {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(Some(temp.path())).unwrap();
         let mut entropy = TwoFillEntropy::new(70, 71);
-        let queued = store
+        store
             .outbox()
             .enqueue_new(sender(), recipient(), &mut entropy, build_envelope)
             .unwrap();
@@ -89,12 +88,6 @@ fn missing_allocator_usage_or_nonce_index_fails_closed() {
                 let mut table = write.open_table(USAGE).unwrap();
                 table.remove("pending").unwrap();
             }
-            "nonce" => {
-                let mut table = write.open_table(NONCES).unwrap();
-                let mut key = sender_storage_key();
-                key.extend_from_slice(queued.envelope.nonce.as_bytes());
-                table.remove(key.as_slice()).unwrap();
-            }
             _ => unreachable!(),
         }
         write.commit().unwrap();
@@ -108,162 +101,6 @@ fn missing_allocator_usage_or_nonce_index_fails_closed() {
                 .any(|finding| finding.state == hub_store::StoreTableState::Degraded)
         );
     }
-}
-
-#[test]
-fn orphan_delivery_history_rows_block_store_open() {
-    const REVISIONS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("outbox_revisions");
-    const ATTEMPTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("outbox_attempts");
-    const RECEIPTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("outbox_receipts");
-
-    for orphan in ["revision", "attempt", "receipt"] {
-        let temp = tempfile::tempdir().unwrap();
-        let store = Store::open(Some(temp.path())).unwrap();
-        let database_path = store.database_path();
-        drop(store);
-
-        let database = redb::Database::open(database_path).unwrap();
-        let write = database.begin_write().unwrap();
-        match orphan {
-            "revision" => {
-                let mut key = [0_u8; 20];
-                key[..16].copy_from_slice(DeliveryId::from_bytes([91; 16]).as_bytes());
-                let mut table = write.open_table(REVISIONS).unwrap();
-                table.insert(key.as_slice(), [1_u8; 6].as_slice()).unwrap();
-            }
-            "attempt" => {
-                let mut key = [0_u8; 20];
-                key[..16].copy_from_slice(DeliveryId::from_bytes([92; 16]).as_bytes());
-                key[16..].copy_from_slice(&1_u32.to_be_bytes());
-                let mut value = [0_u8; 18];
-                value[..2].copy_from_slice(&1_u16.to_be_bytes());
-                value[2..10].copy_from_slice(&1_000_u64.to_be_bytes());
-                value[10..].copy_from_slice(&2_000_u64.to_be_bytes());
-                let mut table = write.open_table(ATTEMPTS).unwrap();
-                table.insert(key.as_slice(), value.as_slice()).unwrap();
-            }
-            "receipt" => {
-                let mut key = [0_u8; 52];
-                key[..16].copy_from_slice(DeliveryId::from_bytes([93; 16]).as_bytes());
-                let mut table = write.open_table(RECEIPTS).unwrap();
-                table.insert(key.as_slice(), [1_u8; 1].as_slice()).unwrap();
-            }
-            _ => unreachable!(),
-        }
-        write.commit().unwrap();
-        drop(database);
-
-        assert!(
-            Store::open(Some(temp.path()))
-                .unwrap()
-                .run_deferred_audits()
-                .iter()
-                .any(|finding| finding.state == hub_store::StoreTableState::Degraded)
-        );
-    }
-}
-
-#[test]
-fn latest_attempt_metadata_mismatch_blocks_store_open() {
-    const ATTEMPTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("outbox_attempts");
-
-    let temp = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(temp.path())).unwrap();
-    let mut entropy = TwoFillEntropy::new(74, 75);
-    let queued = store
-        .outbox()
-        .enqueue_new(sender(), recipient(), &mut entropy, build_envelope)
-        .unwrap();
-    store
-        .outbox()
-        .record_attempt(queued.envelope.delivery_id, 2_000, 3_000)
-        .unwrap();
-    let database_path = store.database_path();
-    drop(store);
-
-    let database = redb::Database::open(database_path).unwrap();
-    let write = database.begin_write().unwrap();
-    {
-        let mut key = [0_u8; 20];
-        key[..16].copy_from_slice(queued.envelope.delivery_id.as_bytes());
-        key[16..].copy_from_slice(&1_u32.to_be_bytes());
-        let mut value = [0_u8; 18];
-        value[..2].copy_from_slice(&1_u16.to_be_bytes());
-        value[2..10].copy_from_slice(&1_999_u64.to_be_bytes());
-        value[10..].copy_from_slice(&3_000_u64.to_be_bytes());
-        let mut attempts = write.open_table(ATTEMPTS).unwrap();
-        attempts.insert(key.as_slice(), value.as_slice()).unwrap();
-    }
-    write.commit().unwrap();
-    drop(database);
-
-    assert!(
-        Store::open(Some(temp.path()))
-            .unwrap()
-            .run_deferred_audits()
-            .iter()
-            .any(|finding| finding.state == hub_store::StoreTableState::Degraded)
-    );
-}
-
-#[test]
-fn sequence_gap_blocks_store_open() {
-    const ALLOCATORS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("packet_allocators");
-    const SEQUENCES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("packet_sequences");
-    const NONCES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("packet_nonces");
-
-    let temp = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(temp.path())).unwrap();
-    let mut entropy = TwoFillEntropy::new(80, 81);
-    let first = store
-        .outbox()
-        .enqueue_new(sender(), recipient(), &mut entropy, build_envelope)
-        .unwrap();
-    let database_path = store.database_path();
-    drop(store);
-
-    let database = redb::Database::open(database_path).unwrap();
-    let write = database.begin_write().unwrap();
-    {
-        let mut table = write.open_table(ALLOCATORS).unwrap();
-        let mut exhausted = [0_u8; 10];
-        exhausted[..2].copy_from_slice(&1_u16.to_be_bytes());
-        exhausted[2..].copy_from_slice(&1_000_000_u64.to_be_bytes());
-        table
-            .insert(sender_storage_key().as_slice(), exhausted.as_slice())
-            .unwrap();
-    }
-    {
-        let mut table = write.open_table(SEQUENCES).unwrap();
-        let mut key = sender_storage_key();
-        key.extend_from_slice(&1_000_000_u64.to_be_bytes());
-        let mut evidence = [0_u8; 58];
-        evidence[..2].copy_from_slice(&1_u16.to_be_bytes());
-        evidence[2..26].copy_from_slice(&[200; 24]);
-        evidence[26..].copy_from_slice(&[201; 32]);
-        table.insert(key.as_slice(), evidence.as_slice()).unwrap();
-    }
-    {
-        let mut table = write.open_table(NONCES).unwrap();
-        let mut key = sender_storage_key();
-        key.extend_from_slice(&[200; 24]);
-        let mut evidence = [0_u8; 42];
-        evidence[..2].copy_from_slice(&1_u16.to_be_bytes());
-        evidence[2..10].copy_from_slice(&1_000_000_u64.to_be_bytes());
-        evidence[10..].copy_from_slice(&[201; 32]);
-        table.insert(key.as_slice(), evidence.as_slice()).unwrap();
-    }
-    write.commit().unwrap();
-    drop(database);
-
-    assert!(
-        Store::open(Some(temp.path()))
-            .unwrap()
-            .run_deferred_audits()
-            .iter()
-            .any(|finding| finding.state == hub_store::StoreTableState::Degraded)
-    );
-    let _ = first;
 }
 
 fn sender_storage_key() -> Vec<u8> {
@@ -276,27 +113,17 @@ fn sender_storage_key() -> Vec<u8> {
 }
 
 #[test]
-fn orphan_nonce_and_zero_allocator_block_store_open() {
+fn zero_allocator_blocks_store_open() {
     const ALLOCATORS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("packet_allocators");
-    const NONCES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("packet_nonces");
 
-    for corruption in ["orphan_nonce", "zero_allocator"] {
+    {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(Some(temp.path())).unwrap();
         let database_path = store.database_path();
         drop(store);
         let database = redb::Database::open(database_path).unwrap();
         let write = database.begin_write().unwrap();
-        if corruption == "orphan_nonce" {
-            let mut table = write.open_table(NONCES).unwrap();
-            let mut key = sender_storage_key();
-            key.extend_from_slice(&[86; 24]);
-            let mut evidence = [0_u8; 42];
-            evidence[..2].copy_from_slice(&1_u16.to_be_bytes());
-            evidence[2..10].copy_from_slice(&1_u64.to_be_bytes());
-            evidence[10..].copy_from_slice(&[87; 32]);
-            table.insert(key.as_slice(), evidence.as_slice()).unwrap();
-        } else {
+        {
             let mut table = write.open_table(ALLOCATORS).unwrap();
             let mut zero = [0_u8; 10];
             zero[..2].copy_from_slice(&1_u16.to_be_bytes());
@@ -317,7 +144,7 @@ fn orphan_nonce_and_zero_allocator_block_store_open() {
 }
 
 #[test]
-fn enqueue_retries_when_global_counters_move_before_commit() {
+fn another_senders_commit_before_the_write_needs_no_rebuild() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     let other_sender = SenderSelector {
@@ -328,7 +155,8 @@ fn enqueue_retries_when_global_counters_move_before_commit() {
     let build = |allocation, entropy: &mut TwoFillEntropy| {
         builds += 1;
         if builds == 1 {
-            // Another device commits between this preflight and its write.
+            // Another device commits between this preflight and its write: it moves the global
+            // counters only, never this sender's allocation.
             store
                 .outbox()
                 .enqueue_new(
@@ -352,7 +180,7 @@ fn enqueue_retries_when_global_counters_move_before_commit() {
         .enqueue_new(sender(), recipient(), &mut entropy, build)
         .unwrap();
 
-    assert_eq!(builds, 2);
+    assert_eq!(builds, 1);
     assert_eq!(queued.envelope.packet_seq, 1);
     assert_eq!(
         store.outbox().get(queued.envelope.delivery_id).unwrap(),

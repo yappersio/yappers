@@ -3,6 +3,38 @@
 #[cfg(test)]
 extern crate self as hub_store;
 
+/// `?` on a redb error in a function returning a module error converts through
+/// [`StoreError`], as `?` on the [`StoreError`] itself does.
+macro_rules! store_error_from_redb {
+    ($error:ty) => {
+        impl From<redb::TransactionError> for $error {
+            fn from(error: redb::TransactionError) -> Self {
+                crate::StoreError::from(error).into()
+            }
+        }
+        impl From<redb::SetDurabilityError> for $error {
+            fn from(error: redb::SetDurabilityError) -> Self {
+                crate::StoreError::from(error).into()
+            }
+        }
+        impl From<redb::TableError> for $error {
+            fn from(error: redb::TableError) -> Self {
+                crate::StoreError::from(error).into()
+            }
+        }
+        impl From<redb::StorageError> for $error {
+            fn from(error: redb::StorageError) -> Self {
+                crate::StoreError::from(error).into()
+            }
+        }
+        impl From<redb::CommitError> for $error {
+            fn from(error: redb::CommitError) -> Self {
+                crate::StoreError::from(error).into()
+            }
+        }
+    };
+}
+
 mod accepted_contact_manifest_adoption;
 mod accepted_contact_route;
 mod account_backup;
@@ -83,33 +115,22 @@ pub use room_scoped_delivery::{
     RoomScopedDeliveryChain, RoomScopedDeliveryError,
 };
 mod room_scoped_durable;
-pub use room_scoped_durable::{RoomScopedDurableDocument, RoomScopedDurableStoreError};
+pub use room_scoped_durable::RoomScopedDurableStoreError;
 mod room_scoped_held_from;
 mod room_scoped_index;
 mod scoped_attachment_reference_page;
 pub use room_scoped_index::{
-    ATTACHMENT_REFS_KEY_BYTES, CHAIN_POSITIONS_KEY_BYTES, CHAIN_TOUCHES_KEY_BYTES,
-    CHAINS_KEY_BYTES, CONTENT_KEY_BYTES, DECRYPT_QUEUE_KEY_BYTES, EMOJI_HASH_BYTES,
-    EPOCH_CONTENT_KEY_BYTES, FALLOUT_KEY_BYTES, FINGERPRINTS_KEY_BYTES, GOV_ATTESTATIONS_KEY_BYTES,
-    GOV_CHAINS_KEY_BYTES, GOV_CHECKPOINTS_KEY_BYTES, GOV_DEPENDENTS_KEY_BYTES,
-    GOV_FRONTIERS_KEY_BYTES, GOV_MEMBER_COUNT_CACHE_BYTES, GOV_MEMBER_COUNT_CACHE_MAX_ROWS,
-    GOV_MEMBER_COUNT_CACHE_PAGE_ROWS, GOV_MEMBER_COUNTS_KEY_BYTES, GOV_POSITIONS_KEY_BYTES,
-    GOV_RECORDS_KEY_BYTES, GOV_STUBS_KEY_BYTES, GOV_SUBJECTS_KEY_BYTES, HELD_CHAINS_KEY_BYTES,
-    INDEX_META_KEY_BYTES, KEY_GRANTS_KEY_BYTES, LANE_CHAIN_KEY_BYTES, LANES_KEY_BYTES,
-    LATE_UNREAD_KEY_BYTES, LOSS_SNAPSHOTS_KEY_BYTES, MENTIONS_KEY_BYTES, MESSAGE_IDS_KEY_BYTES,
-    MESSAGE_PAYLOAD_REFS_KEY_BYTES, MESSAGES_KEY_BYTES, OBJECTLESS_KEY_BYTES,
-    REACTION_CHIPS_KEY_BYTES, REACTION_STATES_KEY_BYTES, REFUSALS_KEY_BYTES, RoomScopedIndexDelta,
-    RoomScopedIndexTable, SCOPE_REVISION_KEY_BYTES, SEAL_HOLDERS_KEY_BYTES,
-    SEAL_RECIPIENTS_KEY_BYTES, TIMELINE_KEY_BYTES, TOUCHES_KEY_BYTES, UNREAD_COUNTERS_KEY_BYTES,
-    attachment_refs_key, chain_positions_key, chain_touches_key, chains_key, content_key,
+    ATTACHMENT_REFS_KEY_BYTES, DECRYPT_QUEUE_KEY_BYTES, EMOJI_HASH_BYTES,
+    GOV_MEMBER_COUNT_CACHE_MAX_ROWS, LANE_CHAIN_KEY_BYTES, OBJECTLESS_KEY_BYTES,
+    REACTION_CHIPS_KEY_BYTES, REACTION_STATES_KEY_BYTES, RoomScopedIndexDelta,
+    RoomScopedIndexTable, attachment_refs_key, chain_positions_key, chain_touches_key, content_key,
     decrypt_queue_key, epoch_content_key, fallout_key, fingerprints_key, gov_attestations_key,
-    gov_chains_key, gov_checkpoints_key, gov_dependents_key, gov_frontiers_key,
-    gov_member_counts_key, gov_positions_key, gov_records_key, gov_stubs_key, gov_subjects_key,
-    held_chains_key, index_meta_key, key_grants_key, lane_chain_key, lanes_key, late_unread_key,
-    late_unread_range, loss_snapshots_key, mentions_key, message_ids_key, message_payload_refs_key,
-    messages_key, objectless_key, reaction_chips_key, reaction_reactors_key, reaction_states_key,
-    refusals_key, scope_revision_key, seal_holders_key, seal_recipients_key, timeline_key,
-    touches_key, unread_counters_key,
+    gov_checkpoints_key, gov_frontiers_key, gov_member_counts_key, gov_positions_key,
+    gov_records_key, gov_stubs_key, held_chains_key, index_meta_key, key_grants_key,
+    lane_chain_key, lanes_key, late_unread_key, late_unread_range, loss_snapshots_key,
+    mentions_key, message_ids_key, message_payload_refs_key, messages_key, objectless_key,
+    reaction_chips_key, reaction_reactors_key, reaction_states_key, refusals_key, seal_holders_key,
+    seal_recipients_key, timeline_key, touches_key, unread_counters_key,
 };
 mod room_scoped_join_request;
 pub use room_scoped_join_request::{
@@ -159,27 +180,6 @@ pub use room_scoped_room_origin::{
     MAX_ROOM_SCOPED_ROOM_ORIGINS, RoomScopedRoomOrigin, RoomScopedRoomOriginError,
     RoomScopedRoomOriginRecord,
 };
-mod room_support_staging;
-pub use room_support_staging::{
-    AcceptedRoomScopedCheckpoint, PredecessorEvidenceMismatch, RoomScopedCheckpointAcceptanceError,
-    RoomScopedCheckpointPredecessorEvidence, RoomScopedCheckpointVerificationError,
-    RoomScopedIntakeFetch, RoomScopedIntakeRound, RoomScopedOpenGenerationRecoveryCommitError,
-    RoomScopedOpenGenerationRecoveryCommitOutcome, RoomScopedRecoveryCommitError,
-    RoomScopedRecoveryCommitOutcome, RoomScopedSupportCompletion, RoomScopedSupportCompletionError,
-    RoomScopedSupportCompletionInput, RoomScopedSupportCompletionSummary, RoomScopedSupportGap,
-    RoomScopedSupportGapEntry, RoomScopedSupportGenerationEvidence,
-    RoomScopedSupportGenerationOutcome, RoomScopedSupportIntakeError,
-    RoomScopedSupportIntakeGenerationEvidence, RoomScopedSupportIntakeLimits,
-    RoomScopedSupportIntakePredecessorEvidence, RoomScopedSupportIntakeRoundState,
-    RoomScopedSupportIntakeTarget, RoomScopedSupportManifestBuild,
-    RoomScopedSupportManifestBuilderError, RoomScopedSupportProductionResponder,
-    RoomScopedWriterTransitionAdmissionError, RoomSupportCausalClosureError,
-    RoomSupportCausalClosureSummary, RoomSupportDependencyError, RoomSupportDocumentLookup,
-    RoomSupportDocumentSlot, RoomSupportFrontierError, RoomSupportOperationLookup,
-    RoomSupportStagingError, RoomSupportStagingStatus, StagedRoomSupportDocumentError,
-    StagedRoomSupportSignatureError, VerifiedRoomScopedCheckpoint,
-    VerifiedRoomScopedWriterTransition,
-};
 mod physical_blobs;
 mod pins;
 mod profile_cache;
@@ -219,6 +219,7 @@ pub use content_resource_policy::{
 pub use content_staging::{ContentSourceFile, ContentStagingError};
 pub use data_dir::{DataDir, HUB_DATA_DIR_ENV};
 pub use db::Store;
+pub(crate) use db::durable_write;
 pub use device_route::{
     DeviceRouteCommitToken, DeviceRouteInstallOutcome, DeviceRouteRepository, DeviceRouteSelector,
     DeviceRouteState, DeviceRouteStoreError, MAX_DEVICE_ROUTE_BYTES_PER_ACCOUNT,
@@ -259,8 +260,8 @@ pub use identity_init::{
     PairingAttemptRecoverySnapshot, PairingAttemptSnapshot, PairingPublicationPermit,
 };
 pub use inbox::{
-    InboxProcessingClaim, InboxReceiveContext, InboxReceiveKind, InboxReceiveOutcome,
-    InboxRepository, InboxStoreError, ReplaySnapshot,
+    InboxReceiveContext, InboxReceiveKind, InboxReceiveOutcome, InboxRepository, InboxStoreError,
+    ReplaySnapshot,
 };
 pub use mailbox_receipt_obligation::{
     MAX_MAILBOX_RECEIPT_OBLIGATION_PAGE, MAX_MAILBOX_RECEIPT_OBLIGATION_STORED_BYTES,

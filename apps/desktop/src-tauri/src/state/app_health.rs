@@ -199,7 +199,7 @@ mod tests {
         );
         let stopped = [
             subsystem(Child::MailboxPoll, true),
-            subsystem(Child::InboxProcessing, false),
+            subsystem(Child::RoutePublication, false),
         ];
         assert_eq!(
             attention(Some(&damaged), &stopped),
@@ -213,7 +213,7 @@ mod tests {
             vec![table("peer_governance", StoreTableState::Degraded)],
             false,
         );
-        let stopped = [subsystem(Child::InboxProcessing, false)];
+        let stopped = [subsystem(Child::RoutePublication, false)];
         let json = serde_json::to_value(app_health_response(Some(damaged), &stopped)).unwrap();
         assert_eq!(
             json,
@@ -234,7 +234,7 @@ mod tests {
                     },
                 },
                 "subsystems": [{
-                    "subsystem": "inbox_processing",
+                    "subsystem": "route_publication",
                     "error": "fixture",
                     "retrying": false,
                 }],

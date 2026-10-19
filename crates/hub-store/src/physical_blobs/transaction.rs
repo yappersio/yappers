@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-use hub_core::ids::ContentId;
 use redb::{ReadableTable, ReadableTableMetadata};
 
 use super::{
@@ -17,7 +16,6 @@ use super::{
         PhysicalBlobOwnerKind, PhysicalBlobRecord, PhysicalBlobServeClass, PhysicalBlobStoreError,
     },
 };
-use crate::StoreError;
 
 pub(crate) use super::gc::{
     candidates_in_read, claim_in_write, claims_in_read, complete_claim_in_write,
@@ -28,10 +26,9 @@ pub(crate) fn get_in_read(
     read: &redb::ReadTransaction,
     key: PhysicalBlobKey,
 ) -> Result<Option<PhysicalBlobRecord>, PhysicalBlobStoreError> {
-    let table = read.open_table(RECORDS).map_err(StoreError::from)?;
+    let table = read.open_table(RECORDS)?;
     table
-        .get(record_key(key).as_slice())
-        .map_err(StoreError::from)?
+        .get(record_key(key).as_slice())?
         .map(|value| decode_record(key, value.value()))
         .transpose()
 }
@@ -41,7 +38,7 @@ pub(crate) fn require_exact_record_in_write(
     key: PhysicalBlobKey,
     exact_bytes: u64,
 ) -> Result<PhysicalBlobRecord, PhysicalBlobStoreError> {
-    let table = write.open_table(RECORDS).map_err(StoreError::from)?;
+    let table = write.open_table(RECORDS)?;
     let record = read_record(&table, key)?.ok_or(PhysicalBlobStoreError::RecordMissing)?;
     require_record_binding(&record, exact_bytes)?;
     Ok(record)
@@ -61,7 +58,7 @@ pub(crate) fn owners_in_read(
     limit: usize,
 ) -> Result<Vec<PhysicalBlobOwner>, PhysicalBlobStoreError> {
     validate_owner_list_limit(limit)?;
-    let table = read.open_table(OWNERS).map_err(StoreError::from)?;
+    let table = read.open_table(OWNERS)?;
     list_owners(&table, key, limit)
 }
 
@@ -70,11 +67,11 @@ pub(crate) fn owners_in_read(
 pub(crate) fn custody_in_read(
     read: &redb::ReadTransaction,
 ) -> Result<Vec<PhysicalBlobCustody>, PhysicalBlobStoreError> {
-    let owners = read.open_table(OWNERS).map_err(StoreError::from)?;
-    let records = read.open_table(RECORDS).map_err(StoreError::from)?;
+    let owners = read.open_table(OWNERS)?;
+    let records = read.open_table(RECORDS)?;
     let mut held = BTreeMap::<PhysicalBlobKey, Vec<PhysicalBlobOwnerKind>>::new();
-    for row in owners.iter().map_err(StoreError::from)? {
-        let (stored_key, value) = row.map_err(StoreError::from)?;
+    for row in owners.iter()? {
+        let (stored_key, value) = row?;
         let (key, _) = decode_owner_key(stored_key.value())?;
         let owner = decode_owner(key, value.value())?;
         if owner_key(key, &owner)? != stored_key.value() {
@@ -101,7 +98,7 @@ pub(crate) fn touch_in_write(
     now_ms: u64,
 ) -> Result<bool, PhysicalBlobStoreError> {
     validate_time(now_ms)?;
-    let records = write.open_table(RECORDS).map_err(StoreError::from)?;
+    let records = write.open_table(RECORDS)?;
     let Some(mut record) = read_record(&records, key)? else {
         return Ok(false);
     };
@@ -110,10 +107,8 @@ pub(crate) fn touch_in_write(
         return Ok(false);
     }
     if write
-        .open_table(GC_CLAIMS)
-        .map_err(StoreError::from)?
-        .get(claim_key(key).as_slice())
-        .map_err(StoreError::from)?
+        .open_table(GC_CLAIMS)?
+        .get(claim_key(key).as_slice())?
         .is_some()
     {
         return Ok(false);
@@ -124,35 +119,13 @@ pub(crate) fn touch_in_write(
     Ok(true)
 }
 
-pub(crate) fn content_owner_bindings_in_read(
-    read: &redb::ReadTransaction,
-) -> Result<Vec<(ContentId, PhysicalBlobKey, u64)>, PhysicalBlobStoreError> {
-    let owners = read.open_table(OWNERS).map_err(StoreError::from)?;
-    let records = read.open_table(RECORDS).map_err(StoreError::from)?;
-    let mut bindings = Vec::new();
-    for row in owners.iter().map_err(StoreError::from)? {
-        let (stored_key, value) = row.map_err(StoreError::from)?;
-        let (key, _) = decode_owner_key(stored_key.value())?;
-        let owner = decode_owner(key, value.value())?;
-        if owner_key(key, &owner)? != stored_key.value() {
-            return Err(PhysicalBlobStoreError::InvalidRecord);
-        }
-        if let PhysicalBlobOwnerKind::Content(content_id) = owner.kind {
-            let record =
-                read_record(&records, key)?.ok_or(PhysicalBlobStoreError::InvalidRecord)?;
-            bindings.push((content_id, key, record.exact_bytes));
-        }
-    }
-    bindings.sort_by_key(|(content_id, _, _)| *content_id);
-    Ok(bindings)
-}
 pub(crate) fn effective_now_in_write(
     write: &redb::WriteTransaction,
     key: PhysicalBlobKey,
     requested_now_ms: u64,
 ) -> Result<u64, PhysicalBlobStoreError> {
     validate_time(requested_now_ms)?;
-    let records = write.open_table(RECORDS).map_err(StoreError::from)?;
+    let records = write.open_table(RECORDS)?;
     Ok(read_record(&records, key)?
         .map(|record| record.last_used_at_ms.max(requested_now_ms))
         .unwrap_or(requested_now_ms))
@@ -164,11 +137,8 @@ pub(crate) fn has_exact_owner_in_write(
 ) -> Result<bool, PhysicalBlobStoreError> {
     validate_owner(owner)?;
     let exact_owner_key = owner_key(key, owner)?;
-    let owners = write.open_table(OWNERS).map_err(StoreError::from)?;
-    let Some(value) = owners
-        .get(exact_owner_key.as_slice())
-        .map_err(StoreError::from)?
-    else {
+    let owners = write.open_table(OWNERS)?;
+    let Some(value) = owners.get(exact_owner_key.as_slice())? else {
         return Ok(false);
     };
     Ok(decode_owner(key, value.value())? == *owner)
@@ -184,23 +154,19 @@ pub(crate) fn add_owner_in_write(
     validate_binding(key, exact_bytes)?;
     validate_owner(&owner)?;
     validate_time(now_ms)?;
-    let records = write.open_table(RECORDS).map_err(StoreError::from)?;
+    let records = write.open_table(RECORDS)?;
     let current = read_record(&records, key)?;
     if let Some(record) = &current {
         require_record_binding(record, exact_bytes)?;
         require_monotonic(record, now_ms)?;
     }
-    let claims = write.open_table(GC_CLAIMS).map_err(StoreError::from)?;
-    if claims
-        .get(claim_key(key).as_slice())
-        .map_err(StoreError::from)?
-        .is_some()
-    {
+    let claims = write.open_table(GC_CLAIMS)?;
+    if claims.get(claim_key(key).as_slice())?.is_some() {
         return Err(PhysicalBlobStoreError::ClaimConflict);
     }
-    let owners = write.open_table(OWNERS).map_err(StoreError::from)?;
+    let owners = write.open_table(OWNERS)?;
     let (_, stored_serve_class) = validate_owner_state(&owners, key, current.as_ref())?;
-    let leases = write.open_table(LEASES).map_err(StoreError::from)?;
+    let leases = write.open_table(LEASES)?;
     validate_lease_rows(&leases, key, current.is_some())?;
     drop(leases);
     let candidate_serve_class = owner_serve_class(&owner);
@@ -211,10 +177,7 @@ pub(crate) fn add_owner_in_write(
         return Err(PhysicalBlobStoreError::OwnerConflict);
     }
     let exact_owner_key = owner_key(key, &owner)?;
-    if let Some(value) = owners
-        .get(exact_owner_key.as_slice())
-        .map_err(StoreError::from)?
-    {
+    if let Some(value) = owners.get(exact_owner_key.as_slice())? {
         let existing = decode_owner(key, value.value())?;
         return if existing == owner {
             Ok((
@@ -246,10 +209,8 @@ pub(crate) fn add_owner_in_write(
     write_record(write, &record)?;
     let value = encode_owner(key, &owner)?;
     write
-        .open_table(OWNERS)
-        .map_err(StoreError::from)?
-        .insert(exact_owner_key.as_slice(), value.as_slice())
-        .map_err(StoreError::from)?;
+        .open_table(OWNERS)?
+        .insert(exact_owner_key.as_slice(), value.as_slice())?;
     super::owner_locator_index::inserted_in_write(write, key, &owner)?;
     Ok((
         record,
@@ -280,7 +241,7 @@ pub(crate) fn swap_scoped_attachment_mirror_in_write(
     validate_binding(key, exact_bytes)?;
     validate_time(now_ms)?;
     let current = {
-        let table = write.open_table(RECORDS).map_err(StoreError::from)?;
+        let table = write.open_table(RECORDS)?;
         read_record(&table, key)?.ok_or(PhysicalBlobStoreError::RecordMissing)?
     };
     require_record_binding(&current, exact_bytes)?;
@@ -355,13 +316,12 @@ fn owner_state(
     let upper = end.as_ref().map_or(std::ops::Bound::Unbounded, |end| {
         std::ops::Bound::Excluded(end.as_slice())
     });
-    for row in owners
-        .range::<&[u8]>((std::ops::Bound::Included(key.as_bytes().as_slice()), upper))
-        .map_err(StoreError::from)?
+    for row in
+        owners.range::<&[u8]>((std::ops::Bound::Included(key.as_bytes().as_slice()), upper))?
     {
         #[cfg(test)]
         OWNER_STATE_VISITED_ROWS.with(|rows| rows.set(rows.get().saturating_add(1)));
-        let (stored_key, value) = row.map_err(StoreError::from)?;
+        let (stored_key, value) = row?;
         let (existing_key, _) = decode_owner_key(stored_key.value())?;
         if existing_key != key {
             return Err(PhysicalBlobStoreError::InvalidRecord);
@@ -439,24 +399,22 @@ pub(crate) fn admit_unowned_in_write(
 ) -> Result<(PhysicalBlobRecord, PhysicalBlobApply), PhysicalBlobStoreError> {
     validate_binding(key, exact_bytes)?;
     validate_time(now_ms)?;
-    let records = write.open_table(RECORDS).map_err(StoreError::from)?;
+    let records = write.open_table(RECORDS)?;
     let current = read_record(&records, key)?;
     if let Some(record) = current.as_ref() {
         require_record_binding(record, exact_bytes)?;
         require_monotonic(record, now_ms)?;
     }
     if write
-        .open_table(GC_CLAIMS)
-        .map_err(StoreError::from)?
-        .get(claim_key(key).as_slice())
-        .map_err(StoreError::from)?
+        .open_table(GC_CLAIMS)?
+        .get(claim_key(key).as_slice())?
         .is_some()
     {
         return Err(PhysicalBlobStoreError::ClaimConflict);
     }
-    let owners = write.open_table(OWNERS).map_err(StoreError::from)?;
+    let owners = write.open_table(OWNERS)?;
     let (owner_count, _) = validate_owner_state(&owners, key, current.as_ref())?;
-    let leases = write.open_table(LEASES).map_err(StoreError::from)?;
+    let leases = write.open_table(LEASES)?;
     validate_lease_rows(&leases, key, current.is_some())?;
     let has_lease_rows = !all_lease_tokens(&leases, key)?.is_empty();
     drop(leases);
@@ -505,16 +463,15 @@ pub(crate) fn remove_owner_with_floor_in_write(
     validate_binding(key, exact_bytes)?;
     validate_owner(owner)?;
     validate_time(now_ms)?;
-    let records = write.open_table(RECORDS).map_err(StoreError::from)?;
+    let records = write.open_table(RECORDS)?;
     let current = read_record(&records, key)?.ok_or(PhysicalBlobStoreError::RecordMissing)?;
     require_record_binding(&current, exact_bytes)?;
     require_monotonic(&current, now_ms)?;
     let owner_key = owner_key(key, owner)?;
-    let owners = write.open_table(OWNERS).map_err(StoreError::from)?;
+    let owners = write.open_table(OWNERS)?;
     validate_owner_state(&owners, key, Some(&current))?;
     let existing = owners
-        .get(owner_key.as_slice())
-        .map_err(StoreError::from)?
+        .get(owner_key.as_slice())?
         .map(|value| decode_owner(key, value.value()))
         .transpose()?;
     let Some(existing) = existing else {
@@ -524,7 +481,7 @@ pub(crate) fn remove_owner_with_floor_in_write(
         return Err(PhysicalBlobStoreError::OwnerConflict);
     }
     let (remaining, remaining_serve_class) = owner_state(&owners, key, Some(owner_key.as_slice()))?;
-    let leases = write.open_table(LEASES).map_err(StoreError::from)?;
+    let leases = write.open_table(LEASES)?;
     let active_leases = active_lease_count(&leases, key, lease_now_ms)?;
     drop(leases);
     drop(owners);
@@ -538,11 +495,7 @@ pub(crate) fn remove_owner_with_floor_in_write(
         record.eligible_after_ms = Some(grace_after(now_ms)?.max(record.retain_until_ms));
     }
     write_record(write, &record)?;
-    write
-        .open_table(OWNERS)
-        .map_err(StoreError::from)?
-        .remove(owner_key.as_slice())
-        .map_err(StoreError::from)?;
+    write.open_table(OWNERS)?.remove(owner_key.as_slice())?;
     super::owner_locator_index::removed_in_write(write, key, owner)?;
     Ok((record, PhysicalBlobApply::Updated))
 }
@@ -570,7 +523,7 @@ pub(crate) fn acquire_lease_in_write(
     let expires_at_ms = lease_now_ms
         .checked_add(ttl_ms)
         .ok_or(PhysicalBlobStoreError::InvalidTime)?;
-    let records = write.open_table(RECORDS).map_err(StoreError::from)?;
+    let records = write.open_table(RECORDS)?;
     let current = read_record(&records, key)?;
     if let Some(record) = current.as_ref() {
         require_record_binding(record, exact_bytes)?;
@@ -578,14 +531,12 @@ pub(crate) fn acquire_lease_in_write(
     let now_ms = current
         .as_ref()
         .map_or(now_ms, |record| lease_use_time(record, now_ms));
-    let owners = write.open_table(OWNERS).map_err(StoreError::from)?;
+    let owners = write.open_table(OWNERS)?;
     validate_owner_state(&owners, key, current.as_ref())?;
     drop(owners);
     if write
-        .open_table(GC_CLAIMS)
-        .map_err(StoreError::from)?
-        .get(claim_key(key).as_slice())
-        .map_err(StoreError::from)?
+        .open_table(GC_CLAIMS)?
+        .get(claim_key(key).as_slice())?
         .is_some()
     {
         return Err(PhysicalBlobStoreError::ClaimConflict);
@@ -600,11 +551,10 @@ pub(crate) fn acquire_lease_in_write(
         expires_at_ms,
     };
     validate_lease(&lease)?;
-    let leases = write.open_table(LEASES).map_err(StoreError::from)?;
+    let leases = write.open_table(LEASES)?;
     validate_lease_rows(&leases, key, current.is_some())?;
     let existing = leases
-        .get(lease_key(token).as_slice())
-        .map_err(StoreError::from)?
+        .get(lease_key(token).as_slice())?
         .map(|value| decode_lease(token, value.value()))
         .transpose()?;
     if let Some(existing) = existing.as_ref() {
@@ -619,7 +569,7 @@ pub(crate) fn acquire_lease_in_write(
             return Err(PhysicalBlobStoreError::LeaseConflict);
         }
     }
-    let stored_lease_count = leases.len().map_err(StoreError::from)?;
+    let stored_lease_count = leases.len()?;
     let active = list_leases(
         &leases,
         key,
@@ -676,10 +626,8 @@ pub(crate) fn acquire_lease_in_write(
     super::gc::apply_expired_lease_prune_in_write(write, prune)?;
     put_record_row(write, key, record.eligible_after_ms, &record_value)?;
     write
-        .open_table(LEASES)
-        .map_err(StoreError::from)?
-        .insert(lease_key(token).as_slice(), lease_value.as_slice())
-        .map_err(StoreError::from)?;
+        .open_table(LEASES)?
+        .insert(lease_key(token).as_slice(), lease_value.as_slice())?;
     Ok((lease, PhysicalBlobApply::Inserted))
 }
 
@@ -691,32 +639,29 @@ pub(crate) fn release_lease_in_write(
 ) -> Result<(PhysicalBlobLease, PhysicalBlobApply), PhysicalBlobStoreError> {
     validate_token(token.as_bytes())?;
     validate_time(now_ms)?;
-    let leases = write.open_table(LEASES).map_err(StoreError::from)?;
+    let leases = write.open_table(LEASES)?;
     let existing = leases
-        .get(lease_key(token).as_slice())
-        .map_err(StoreError::from)?
+        .get(lease_key(token).as_slice())?
         .map(|value| decode_lease(token, value.value()))
         .transpose()?;
     let Some(lease) = existing else {
         return Err(PhysicalBlobStoreError::RecordMissing);
     };
     if write
-        .open_table(GC_CLAIMS)
-        .map_err(StoreError::from)?
-        .get(claim_key(lease.key).as_slice())
-        .map_err(StoreError::from)?
+        .open_table(GC_CLAIMS)?
+        .get(claim_key(lease.key).as_slice())?
         .is_some()
     {
         return Err(PhysicalBlobStoreError::ClaimConflict);
     }
-    let records = write.open_table(RECORDS).map_err(StoreError::from)?;
+    let records = write.open_table(RECORDS)?;
     let current = read_record(&records, lease.key)?.ok_or(PhysicalBlobStoreError::InvalidRecord)?;
     require_record_binding(&current, lease.exact_bytes)?;
     let now_ms = lease_use_time(&current, now_ms);
     let active_after = active_lease_count(&leases, lease.key, lease_now_ms)?
         .checked_sub((lease.expires_at_ms > lease_now_ms) as usize)
         .ok_or(PhysicalBlobStoreError::InvalidRecord)?;
-    let owners = write.open_table(OWNERS).map_err(StoreError::from)?;
+    let owners = write.open_table(OWNERS)?;
     let owner_count = owner_count(&owners, lease.key)?;
     drop(owners);
     drop(leases);
@@ -729,10 +674,8 @@ pub(crate) fn release_lease_in_write(
     }
     write_record(write, &record)?;
     write
-        .open_table(LEASES)
-        .map_err(StoreError::from)?
-        .remove(lease_key(token).as_slice())
-        .map_err(StoreError::from)?;
+        .open_table(LEASES)?
+        .remove(lease_key(token).as_slice())?;
     Ok((lease, PhysicalBlobApply::Deleted))
 }
 
@@ -751,10 +694,9 @@ pub(crate) fn renew_lease_in_write(
     let expires_at_ms = lease_now_ms
         .checked_add(ttl_ms)
         .ok_or(PhysicalBlobStoreError::InvalidTime)?;
-    let leases = write.open_table(LEASES).map_err(StoreError::from)?;
+    let leases = write.open_table(LEASES)?;
     let mut lease = leases
-        .get(lease_key(token).as_slice())
-        .map_err(StoreError::from)?
+        .get(lease_key(token).as_slice())?
         .map(|value| decode_lease(token, value.value()))
         .transpose()?
         .ok_or(PhysicalBlobStoreError::RecordMissing)?;
@@ -765,10 +707,8 @@ pub(crate) fn renew_lease_in_write(
         return Err(PhysicalBlobStoreError::InvalidTime);
     }
     if write
-        .open_table(GC_CLAIMS)
-        .map_err(StoreError::from)?
-        .get(claim_key(lease.key).as_slice())
-        .map_err(StoreError::from)?
+        .open_table(GC_CLAIMS)?
+        .get(claim_key(lease.key).as_slice())?
         .is_some()
     {
         return Err(PhysicalBlobStoreError::ClaimConflict);
@@ -776,7 +716,7 @@ pub(crate) fn renew_lease_in_write(
     if expires_at_ms <= lease.expires_at_ms {
         return Ok((lease, PhysicalBlobApply::Duplicate));
     }
-    let records = write.open_table(RECORDS).map_err(StoreError::from)?;
+    let records = write.open_table(RECORDS)?;
     let mut record =
         read_record(&records, lease.key)?.ok_or(PhysicalBlobStoreError::InvalidRecord)?;
     require_record_binding(&record, lease.exact_bytes)?;
@@ -794,10 +734,8 @@ pub(crate) fn renew_lease_in_write(
     drop(leases);
     put_record_row(write, record.key, record.eligible_after_ms, &record_value)?;
     write
-        .open_table(LEASES)
-        .map_err(StoreError::from)?
-        .insert(lease_key(token).as_slice(), lease_value.as_slice())
-        .map_err(StoreError::from)?;
+        .open_table(LEASES)?
+        .insert(lease_key(token).as_slice(), lease_value.as_slice())?;
     Ok((lease, PhysicalBlobApply::Updated))
 }
 
@@ -806,8 +744,7 @@ pub(crate) fn read_record(
     key: PhysicalBlobKey,
 ) -> Result<Option<PhysicalBlobRecord>, PhysicalBlobStoreError> {
     table
-        .get(record_key(key).as_slice())
-        .map_err(StoreError::from)?
+        .get(record_key(key).as_slice())?
         .map(|value| decode_record(key, value.value()))
         .transpose()
 }
@@ -857,10 +794,9 @@ pub(super) fn put_record_row(
     eligible_after_ms: Option<u64>,
     value: &[u8],
 ) -> Result<(), PhysicalBlobStoreError> {
-    let mut records = write.open_table(RECORDS).map_err(StoreError::from)?;
+    let mut records = write.open_table(RECORDS)?;
     let old = records
-        .insert(record_key(key).as_slice(), value)
-        .map_err(StoreError::from)?
+        .insert(record_key(key).as_slice(), value)?
         .and_then(|old| decode_record(key, old.value()).ok())
         .and_then(|old| old.eligible_after_ms);
     drop(records);
@@ -872,10 +808,9 @@ pub(super) fn remove_record_row(
     write: &redb::WriteTransaction,
     key: PhysicalBlobKey,
 ) -> Result<(), PhysicalBlobStoreError> {
-    let mut records = write.open_table(RECORDS).map_err(StoreError::from)?;
+    let mut records = write.open_table(RECORDS)?;
     let old = records
-        .remove(record_key(key).as_slice())
-        .map_err(StoreError::from)?
+        .remove(record_key(key).as_slice())?
         .and_then(|old| decode_record(key, old.value()).ok())
         .and_then(|old| old.eligible_after_ms);
     drop(records);
@@ -891,16 +826,12 @@ fn reindex_eligible(
     if old == new {
         return Ok(());
     }
-    let mut eligible = write.open_table(ELIGIBLE).map_err(StoreError::from)?;
+    let mut eligible = write.open_table(ELIGIBLE)?;
     if let Some(at) = old {
-        eligible
-            .remove(eligible_key(at, key).as_slice())
-            .map_err(StoreError::from)?;
+        eligible.remove(eligible_key(at, key).as_slice())?;
     }
     if let Some(at) = new {
-        eligible
-            .insert(eligible_key(at, key).as_slice(), [].as_slice())
-            .map_err(StoreError::from)?;
+        eligible.insert(eligible_key(at, key).as_slice(), [].as_slice())?;
     }
     Ok(())
 }
@@ -917,11 +848,10 @@ fn list_owners(
         std::ops::Bound::Excluded(end.as_slice())
     });
     let mut values = Vec::new();
-    for row in table
-        .range::<&[u8]>((std::ops::Bound::Included(key.as_bytes().as_slice()), upper))
-        .map_err(StoreError::from)?
+    for row in
+        table.range::<&[u8]>((std::ops::Bound::Included(key.as_bytes().as_slice()), upper))?
     {
-        let (k, v) = row.map_err(StoreError::from)?;
+        let (k, v) = row?;
         if decode_owner_key(k.value())?.0 != key {
             return Err(PhysicalBlobStoreError::InvalidRecord);
         }
@@ -939,8 +869,8 @@ fn list_leases(
     limit: usize,
 ) -> Result<Vec<PhysicalBlobLease>, PhysicalBlobStoreError> {
     let mut values = Vec::new();
-    for row in table.iter().map_err(StoreError::from)? {
-        let (k, v) = row.map_err(StoreError::from)?;
+    for row in table.iter()? {
+        let (k, v) = row?;
         let lease = decode_lease(decode_lease_key(k.value())?, v.value())?;
         if lease.key == key && lease.expires_at_ms > now_ms {
             values.push(lease);
@@ -980,8 +910,8 @@ pub(super) fn all_lease_tokens(
     key: PhysicalBlobKey,
 ) -> Result<Vec<PhysicalBlobLeaseToken>, PhysicalBlobStoreError> {
     let mut tokens = Vec::new();
-    for row in table.iter().map_err(StoreError::from)? {
-        let (k, v) = row.map_err(StoreError::from)?;
+    for row in table.iter()? {
+        let (k, v) = row?;
         let token = decode_lease_key(k.value())?;
         if decode_lease(token, v.value())?.key == key {
             tokens.push(token)

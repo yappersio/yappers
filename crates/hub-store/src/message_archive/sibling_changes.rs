@@ -9,7 +9,7 @@ use hub_core::{
 use hub_crypto::{DeviceKeyBundle, EntropySource, LocalMessageDirection};
 use redb::ReadableTable;
 
-use crate::{StoreError, schema};
+use crate::schema;
 
 use super::{
     changes::{
@@ -24,7 +24,7 @@ use super::{
     },
     model::{MessageArchiveRepository, MessageArchiveStoreError},
     usage::{
-        conversation_records_in_write, durable_write, load_conversation_usage_in_write,
+        conversation_records_in_write, load_conversation_usage_in_write,
         load_global_usage_in_write, metadata_from_record, persist_conversation_usage,
         persist_global_usage, remove_record_in_write,
     },
@@ -85,10 +85,8 @@ pub(super) fn incoming_tip_in_write(
     conversation: [u8; CONVERSATION_KEY_BYTES],
 ) -> Result<Option<IncomingTip>, MessageArchiveStoreError> {
     Ok(write
-        .open_table(schema::MESSAGE_ARCHIVE_INCOMING_TIPS)
-        .map_err(StoreError::from)?
-        .get(conversation.as_slice())
-        .map_err(StoreError::from)?
+        .open_table(schema::MESSAGE_ARCHIVE_INCOMING_TIPS)?
+        .get(conversation.as_slice())?
         .map(|value| {
             decode_incoming_tip(value.value()).unwrap_or(IncomingTip {
                 seq: 0,
@@ -103,19 +101,13 @@ fn write_incoming_tip_in_write(
     conversation: [u8; CONVERSATION_KEY_BYTES],
     tip: Option<IncomingTip>,
 ) -> Result<(), MessageArchiveStoreError> {
-    let mut table = write
-        .open_table(schema::MESSAGE_ARCHIVE_INCOMING_TIPS)
-        .map_err(StoreError::from)?;
+    let mut table = write.open_table(schema::MESSAGE_ARCHIVE_INCOMING_TIPS)?;
     match tip {
         Some(tip) => {
-            table
-                .insert(conversation.as_slice(), encode_incoming_tip(tip).as_slice())
-                .map_err(StoreError::from)?;
+            table.insert(conversation.as_slice(), encode_incoming_tip(tip).as_slice())?;
         }
         None => {
-            table
-                .remove(conversation.as_slice())
-                .map_err(StoreError::from)?;
+            table.remove(conversation.as_slice())?;
         }
     }
     Ok(())
@@ -198,28 +190,18 @@ pub(super) fn rebuild_incoming_tip_and_prefix_in_write(
     peer: AccountId,
     through_seq: u64,
 ) -> Result<u64, MessageArchiveStoreError> {
-    let index = write
-        .open_table(schema::MESSAGE_ARCHIVE_CONVERSATIONS)
-        .map_err(StoreError::from)?;
-    let records = write
-        .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
-        .map_err(StoreError::from)?;
+    let index = write.open_table(schema::MESSAGE_ARCHIVE_CONVERSATIONS)?;
+    let records = write.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?;
     let start = conversation_index_key(account, peer, 0);
     let end = conversation_index_key(account, peer, u64::MAX);
     let mut prefix = 0;
     let mut full: Option<IncomingTip> = None;
-    for row in index
-        .range(start.as_slice()..=end.as_slice())
-        .map_err(StoreError::from)?
-    {
-        let (key, _) = row.map_err(StoreError::from)?;
+    for row in index.range(start.as_slice()..=end.as_slice())? {
+        let (key, _) = row?;
         let (_, _, seq) = decode_conversation_index_key(key.value())?;
-        let value = records
-            .get(record_key(account, seq).as_slice())
-            .map_err(StoreError::from)?
-            .ok_or(MessageArchiveStoreError::Corrupt(
-                "incoming tip record is missing",
-            ))?;
+        let value = records.get(record_key(account, seq).as_slice())?.ok_or(
+            MessageArchiveStoreError::Corrupt("incoming tip record is missing"),
+        )?;
         let record = decode_record(account, seq, value.value())?;
         if record.direction() != LocalMessageDirection::Incoming {
             continue;
@@ -297,10 +279,8 @@ pub(super) fn copied_tombstone_in_write(
     target: DeliveryId,
 ) -> Result<Option<CopiedTombstone>, MessageArchiveStoreError> {
     write
-        .open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)
-        .map_err(StoreError::from)?
-        .get(delivery_index_key(account, target).as_slice())
-        .map_err(StoreError::from)?
+        .open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)?
+        .get(delivery_index_key(account, target).as_slice())?
         .map(|value| decode_copied_tombstone(value.value()))
         .transpose()
 }
@@ -347,29 +327,23 @@ pub(super) fn suppressed_in_write(
     }
     let key = conversation_key(account, peer);
     let floor = write
-        .open_table(schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS)
-        .map_err(StoreError::from)?
-        .get(key.as_slice())
-        .map_err(StoreError::from)?
+        .open_table(schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS)?
+        .get(key.as_slice())?
         .map(|value| value.value());
     if floor.is_some_and(|floor| floor > observed_now_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS)) {
         // A cutoff written before this device's clock was set back has no trustworthy value to
         // recover. Omit it instead of inventing one or blocking fresh own sends until the clock
         // catches up.
         write
-            .open_table(schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS)
-            .map_err(StoreError::from)?
-            .remove(key.as_slice())
-            .map_err(StoreError::from)?;
+            .open_table(schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS)?
+            .remove(key.as_slice())?;
         let subject = LogSubject::Clear {
             account_id: account,
             peer_account_id: peer,
         };
         let present = write
-            .open_table(schema::MESSAGE_ARCHIVE_LOG)
-            .map_err(StoreError::from)?
-            .get(super::keys::log_subject_key(&subject.encode()).as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::MESSAGE_ARCHIVE_LOG)?
+            .get(super::keys::log_subject_key(&subject.encode()).as_slice())?
             .is_some();
         if present {
             super::history::remove_log_subject_in_write(write, subject)?;
@@ -391,21 +365,14 @@ pub(super) fn read_through_in_write(
         return Err(MessageArchiveStoreError::InvalidCursor);
     }
     let key = conversation_key(account, peer);
-    let mut table = write
-        .open_table(schema::MESSAGE_ARCHIVE_READ_THROUGH_MS)
-        .map_err(StoreError::from)?;
-    let previous = table
-        .get(key.as_slice())
-        .map_err(StoreError::from)?
-        .map_or(0, |value| value.value());
+    let mut table = write.open_table(schema::MESSAGE_ARCHIVE_READ_THROUGH_MS)?;
+    let previous = table.get(key.as_slice())?.map_or(0, |value| value.value());
     let previous = if previous > max_allowed { 0 } else { previous };
     let next = previous.max(through).min(max_allowed);
     if next == previous {
         return Ok(false);
     }
-    table
-        .insert(key.as_slice(), next)
-        .map_err(StoreError::from)?;
+    table.insert(key.as_slice(), next)?;
     drop(table);
     append_log_in_write(
         write,
@@ -424,30 +391,20 @@ pub(super) fn incoming_prefix_time_in_write(
     after_seq: u64,
     through_seq: u64,
 ) -> Result<u64, MessageArchiveStoreError> {
-    let index = write
-        .open_table(schema::MESSAGE_ARCHIVE_CONVERSATIONS)
-        .map_err(StoreError::from)?;
-    let records = write
-        .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
-        .map_err(StoreError::from)?;
+    let index = write.open_table(schema::MESSAGE_ARCHIVE_CONVERSATIONS)?;
+    let records = write.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?;
     let start = conversation_index_key(account, peer, after_seq);
     let end = conversation_index_key(account, peer, through_seq);
     let mut through = 0;
-    for row in index
-        .range(start.as_slice()..=end.as_slice())
-        .map_err(StoreError::from)?
-    {
-        let (key, _) = row.map_err(StoreError::from)?;
+    for row in index.range(start.as_slice()..=end.as_slice())? {
+        let (key, _) = row?;
         let (_, _, seq) = decode_conversation_index_key(key.value())?;
         if seq <= after_seq {
             continue;
         }
-        let record = records
-            .get(record_key(account, seq).as_slice())
-            .map_err(StoreError::from)?
-            .ok_or(MessageArchiveStoreError::Corrupt(
-                "incoming read prefix record is missing",
-            ))?;
+        let record = records.get(record_key(account, seq).as_slice())?.ok_or(
+            MessageArchiveStoreError::Corrupt("incoming read prefix record is missing"),
+        )?;
         let message = decode_record(account, seq, record.value())?;
         if message.direction() == LocalMessageDirection::Incoming {
             through = through.max(bounded_record_time(
@@ -493,22 +450,15 @@ fn clear_inner_in_write(
         return Err(MessageArchiveStoreError::InvalidCursor);
     }
     let key = conversation_key(account, peer);
-    let mut table = write
-        .open_table(schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS)
-        .map_err(StoreError::from)?;
-    let previous = table
-        .get(key.as_slice())
-        .map_err(StoreError::from)?
-        .map_or(0, |value| value.value());
+    let mut table = write.open_table(schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS)?;
+    let previous = table.get(key.as_slice())?.map_or(0, |value| value.value());
     let safe_previous = if previous > max_allowed { 0 } else { previous };
     let floor = safe_previous.max(through).min(max_allowed);
     let changed = floor != previous;
     if !changed && through_seq.is_none() {
         return Ok((0, false));
     }
-    table
-        .insert(key.as_slice(), floor)
-        .map_err(StoreError::from)?;
+    table.insert(key.as_slice(), floor)?;
     drop(table);
     let mut global = load_global_usage_in_write(write)?;
     let mut usage = load_conversation_usage_in_write(write, key)?;
@@ -577,12 +527,7 @@ impl MessageArchiveRepository<'_> {
         body.validate_shape()
             .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?;
         validate_conversation(account, peer)?;
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         if let Some(tombstone) = copied_tombstone_in_write(&write, account, body.target)? {
             if tombstone.peer_account_id != peer {
                 return Err(MessageArchiveStoreError::DeliveryConflict);
@@ -652,7 +597,7 @@ impl MessageArchiveRepository<'_> {
             entropy,
         )?;
         let outcome = apply_edit_in_write(&write, &prepared)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(matches!(
             outcome,
             ChangeOutcome::Applied | ChangeOutcome::Pending
@@ -674,14 +619,9 @@ impl MessageArchiveRepository<'_> {
         if admitted_at_ms == 0 {
             return Err(MessageArchiveStoreError::InvalidEnvelope);
         }
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         let changed = self.copied_delete_in_write(&write, account, peer, body)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(changed)
     }
 
@@ -700,12 +640,7 @@ impl MessageArchiveRepository<'_> {
         if admitted_at_ms == 0 {
             return Err(MessageArchiveStoreError::InvalidEnvelope);
         }
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         let incoming = record_in_write(&write, account, body.target)?
             .is_some_and(|(message, _)| message.direction() == LocalMessageDirection::Incoming)
             || tombstone_in_write(&write, account, body.target)?
@@ -730,7 +665,7 @@ impl MessageArchiveRepository<'_> {
                 .map_err(|error| MessageArchiveStoreError::Outbox(Box::new(error)))?
         };
         let changed = self.copied_delete_in_write(&write, account, peer, body)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok((changed, cancelled))
     }
 
@@ -802,8 +737,7 @@ impl MessageArchiveRepository<'_> {
             return Ok(true);
         }
         write
-            .open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)
-            .map_err(StoreError::from)?
+            .open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)?
             .insert(
                 delivery_index_key(account, body.target).as_slice(),
                 encode_copied_tombstone(CopiedTombstone {
@@ -811,8 +745,7 @@ impl MessageArchiveRepository<'_> {
                     deleted_at_ms: body.deleted_at_ms,
                 })
                 .as_slice(),
-            )
-            .map_err(StoreError::from)?;
+            )?;
         super::changes::discard_pending_in_write(&write, account, peer, body.target)?;
         append_log_in_write(
             &write,
@@ -851,16 +784,11 @@ impl MessageArchiveRepository<'_> {
         through: u64,
         now_ms: u64,
     ) -> Result<bool, MessageArchiveStoreError> {
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         let max_allowed = now_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS);
         let changed =
             read_through_in_write(&write, account, peer, through.min(max_allowed), max_allowed)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(changed)
     }
 
@@ -880,16 +808,11 @@ impl MessageArchiveRepository<'_> {
         through: u64,
         now_ms: u64,
     ) -> Result<bool, MessageArchiveStoreError> {
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         let max_allowed = now_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS);
         let (_, changed) =
             clear_through_in_write(&write, account, peer, through.min(max_allowed), max_allowed)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(changed)
     }
 }

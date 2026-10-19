@@ -1,131 +1,62 @@
 use super::*;
 
-pub(crate) fn audit_packet_evidence(database: &redb::Database) -> Result<(), StoreError> {
+/// Every allocator row decodes, and every pending delivery's packet sequence has its sender's
+/// allocator at or past it, so the next enqueue never reuses a sequence. Reads the allocators (one
+/// per local sender) and the pending rows (bounded by the pending quota).
+pub(crate) fn audit_packet_allocators(database: &redb::Database) -> Result<(), OutboxStoreError> {
     let read = database.begin_read()?;
+    let outbox = read.open_table(schema::OUTBOX)?;
+    let revisions = read.open_table(schema::OUTBOX_REVISIONS)?;
     let allocators = read.open_table(schema::PACKET_ALLOCATORS)?;
-    let sequences = read.open_table(schema::PACKET_SEQUENCES)?;
-    let nonces = read.open_table(schema::PACKET_NONCES)?;
-    let evidence_usage = read.open_table(schema::PACKET_EVIDENCE_USAGE)?;
-    let mut total_sequences = 0_u64;
-
     for entry in allocators.iter()? {
         let (key, value) = entry?;
-        let sender_key = key.value();
-        if sender_key.len() != 68 {
-            return Err(StoreError::Corrupt(
+        if key.value().len() != 68 {
+            return Err(OutboxStoreError::Corrupt(
                 "packet allocator key length is invalid",
             ));
         }
-        let last_seq = decode_allocator(value.value())
-            .map_err(|_| StoreError::Corrupt("packet allocator value is invalid"))?;
-        total_sequences = total_sequences
-            .checked_add(last_seq)
-            .ok_or(StoreError::Corrupt("packet evidence count overflow"))?;
-        for packet_seq in 1..=last_seq {
-            let mut sequence_key = sender_key.to_vec();
-            sequence_key.extend_from_slice(&packet_seq.to_be_bytes());
-            let sequence = sequences
-                .get(sequence_key.as_slice())?
-                .ok_or(StoreError::Corrupt("packet sequence evidence has a gap"))?;
-            let (nonce, packet_id) = decode_sequence_evidence(sequence.value())
-                .map_err(|_| StoreError::Corrupt("packet sequence evidence is invalid"))?;
-            let mut nonce_key = sender_key.to_vec();
-            nonce_key.extend_from_slice(&nonce);
-            let nonce_evidence = nonces
-                .get(nonce_key.as_slice())?
-                .ok_or(StoreError::Corrupt("packet nonce evidence is missing"))?;
-            if decode_nonce_evidence(nonce_evidence.value())
-                .map_err(|_| StoreError::Corrupt("packet nonce evidence is invalid"))?
-                != (packet_seq, packet_id)
-            {
-                return Err(StoreError::Corrupt(
-                    "packet allocation evidence is inconsistent",
-                ));
-            }
-        }
+        decode_allocator(value.value())?;
     }
-
-    let mut observed_sequences = 0_u64;
-    for entry in sequences.iter()? {
-        let (key, _) = entry?;
-        let key = key.value();
-        if key.len() != 76 {
-            return Err(StoreError::Corrupt("packet sequence key length is invalid"));
-        }
-        observed_sequences += 1;
-        let allocator = allocators
-            .get(&key[..68])?
-            .ok_or(StoreError::Corrupt("packet sequence has no allocator"))?;
-        let last_seq = decode_allocator(allocator.value())
-            .map_err(|_| StoreError::Corrupt("packet allocator value is invalid"))?;
-        let packet_seq = u64::from_be_bytes(key[68..].try_into().expect("fixed sequence key"));
-        if packet_seq == 0 || packet_seq > last_seq {
-            return Err(StoreError::Corrupt("packet sequence exceeds allocator"));
-        }
-    }
-    if observed_sequences != total_sequences {
-        return Err(StoreError::Corrupt(
-            "packet sequence evidence count mismatch",
-        ));
-    }
-    let mut observed_nonces = 0_u64;
-    for entry in nonces.iter()? {
+    for entry in outbox.iter()? {
         let (key, value) = entry?;
-        let key = key.value();
-        if key.len() != 92 {
-            return Err(StoreError::Corrupt("packet nonce key length is invalid"));
+        let meta = decode_meta(value.value())?;
+        if meta.state != OutboxState::Pending {
+            continue;
         }
-        observed_nonces += 1;
-        let (packet_seq, packet_id) = decode_nonce_evidence(value.value())
-            .map_err(|_| StoreError::Corrupt("packet nonce evidence is invalid"))?;
-        let mut sequence_key = key[..68].to_vec();
-        sequence_key.extend_from_slice(&packet_seq.to_be_bytes());
-        let sequence = sequences
-            .get(sequence_key.as_slice())?
-            .ok_or(StoreError::Corrupt("packet nonce has no sequence evidence"))?;
-        let (nonce, sequence_packet_id) = decode_sequence_evidence(sequence.value())
-            .map_err(|_| StoreError::Corrupt("packet sequence evidence is invalid"))?;
-        if nonce.as_slice() != &key[68..] || sequence_packet_id != packet_id {
-            return Err(StoreError::Corrupt(
-                "packet nonce reverse index is inconsistent",
+        let delivery_id = decode_delivery_id_key(key.value())?;
+        let revision = revisions
+            .get(revision_key(delivery_id, meta.active_revision).as_slice())?
+            .ok_or(OutboxStoreError::Corrupt(
+                "active outbox revision is missing",
+            ))?;
+        let envelope = decode_revision(revision.value())?;
+        let allocator = allocators
+            .get(sender_key(meta.sender).as_slice())?
+            .map(|value| decode_allocator(value.value()))
+            .transpose()?;
+        if allocator.is_none_or(|last_seq| last_seq < envelope.packet_seq) {
+            return Err(OutboxStoreError::Corrupt(
+                "packet allocator is missing or behind a pending delivery",
             ));
         }
-    }
-    if observed_nonces != observed_sequences {
-        return Err(StoreError::Corrupt("packet nonce evidence count mismatch"));
-    }
-    let persisted_count = evidence_usage
-        .get(EVIDENCE_USAGE_KEY)?
-        .ok_or(StoreError::Corrupt("packet evidence usage is missing"))?;
-    let persisted_count = decode_evidence_usage(persisted_count.value())
-        .map_err(|_| StoreError::Corrupt("packet evidence usage is invalid"))?;
-    if persisted_count != total_sequences {
-        return Err(StoreError::Corrupt("packet evidence usage count mismatch"));
     }
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn audit_delivery_history(database: &redb::Database) -> Result<(), OutboxStoreError> {
-    let read = database.begin_read().map_err(StoreError::from)?;
-    let outbox = read.open_table(schema::OUTBOX).map_err(StoreError::from)?;
-    let revisions = read
-        .open_table(schema::OUTBOX_REVISIONS)
-        .map_err(StoreError::from)?;
-    let attempts = read
-        .open_table(schema::OUTBOX_ATTEMPTS)
-        .map_err(StoreError::from)?;
-    let receipts = read
-        .open_table(schema::OUTBOX_RECEIPTS)
-        .map_err(StoreError::from)?;
-    let usage = read
-        .open_table(schema::OUTBOX_USAGE)
-        .map_err(StoreError::from)?;
+    let read = database.begin_read()?;
+    let outbox = read.open_table(schema::OUTBOX)?;
+    let revisions = read.open_table(schema::OUTBOX_REVISIONS)?;
+    let attempts = read.open_table(schema::OUTBOX_ATTEMPTS)?;
+    let receipts = read.open_table(schema::OUTBOX_RECEIPTS)?;
+    let usage = read.open_table(schema::OUTBOX_USAGE)?;
 
     let mut actual_usage = Usage::default();
     let mut pending_count = 0_usize;
     let mut terminal_count = 0_usize;
-    for entry in outbox.iter().map_err(StoreError::from)? {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in outbox.iter()? {
+        let (key, value) = entry?;
         let delivery_id = decode_delivery_id_key(key.value())?;
         let meta = decode_meta(value.value())?;
         match meta.state {
@@ -144,12 +75,12 @@ pub(crate) fn audit_delivery_history(database: &redb::Database) -> Result<(), Ou
                 let mut observed_bytes = 0_u64;
                 for revision_number in 0..=meta.active_revision {
                     let key = revision_key(delivery_id, revision_number);
-                    let revision = revisions
-                        .get(key.as_slice())
-                        .map_err(StoreError::from)?
-                        .ok_or(OutboxStoreError::Corrupt(
-                            "outbox revision history has a gap",
-                        ))?;
+                    let revision =
+                        revisions
+                            .get(key.as_slice())?
+                            .ok_or(OutboxStoreError::Corrupt(
+                                "outbox revision history has a gap",
+                            ))?;
                     observed_bytes = observed_bytes
                         .checked_add(revision.value().len() as u64)
                         .ok_or(OutboxStoreError::Corrupt("revision size overflow"))?;
@@ -169,10 +100,7 @@ pub(crate) fn audit_delivery_history(database: &redb::Database) -> Result<(), Ou
                         OutboxStoreError::Corrupt("stored envelope identity is invalid")
                     })?;
                 }
-                if let Some(source) = revisions
-                    .get(payload_source_key(delivery_id).as_slice())
-                    .map_err(StoreError::from)?
-                {
+                if let Some(source) = revisions.get(payload_source_key(delivery_id).as_slice())? {
                     decode_payload_source(source.value())?;
                     observed_bytes = observed_bytes
                         .checked_add(source.value().len() as u64)
@@ -193,8 +121,7 @@ pub(crate) fn audit_delivery_history(database: &redb::Database) -> Result<(), Ou
                 }
                 for revision_number in 0..=meta.active_revision {
                     if revisions
-                        .get(revision_key(delivery_id, revision_number).as_slice())
-                        .map_err(StoreError::from)?
+                        .get(revision_key(delivery_id, revision_number).as_slice())?
                         .is_some()
                     {
                         return Err(OutboxStoreError::Corrupt(
@@ -203,8 +130,7 @@ pub(crate) fn audit_delivery_history(database: &redb::Database) -> Result<(), Ou
                     }
                 }
                 if revisions
-                    .get(payload_source_key(delivery_id).as_slice())
-                    .map_err(StoreError::from)?
+                    .get(payload_source_key(delivery_id).as_slice())?
                     .is_some()
                 {
                     return Err(OutboxStoreError::Corrupt(
@@ -218,8 +144,7 @@ pub(crate) fn audit_delivery_history(database: &redb::Database) -> Result<(), Ou
     }
 
     let persisted_usage = usage
-        .get(USAGE_KEY)
-        .map_err(StoreError::from)?
+        .get(USAGE_KEY)?
         .ok_or(OutboxStoreError::Corrupt("outbox usage index is missing"))?;
     if decode_usage(persisted_usage.value())? != actual_usage {
         return Err(OutboxStoreError::Corrupt("outbox usage index mismatch"));
@@ -236,12 +161,14 @@ fn decode_delivery_id_key(key: &[u8]) -> Result<DeliveryId, OutboxStoreError> {
     })?))
 }
 
+#[cfg(test)]
 fn retained_attempt_range(attempt_count: u32) -> std::ops::RangeInclusive<u32> {
     attempt_count
         .saturating_sub(MAX_ATTEMPTS_PER_DELIVERY - 1)
         .max(1)..=attempt_count
 }
 
+#[cfg(test)]
 fn audit_delivery_attempts(
     attempts: &impl ReadableTable<&'static [u8], &'static [u8]>,
     delivery_id: DeliveryId,
@@ -249,8 +176,7 @@ fn audit_delivery_attempts(
 ) -> Result<(), OutboxStoreError> {
     for attempt_number in retained_attempt_range(meta.attempt_count) {
         let attempt = attempts
-            .get(attempt_key(delivery_id, attempt_number).as_slice())
-            .map_err(StoreError::from)?
+            .get(attempt_key(delivery_id, attempt_number).as_slice())?
             .ok_or(OutboxStoreError::Corrupt(
                 "outbox attempt history has a gap",
             ))?;
@@ -265,6 +191,7 @@ fn audit_delivery_attempts(
     Ok(())
 }
 
+#[cfg(test)]
 fn audit_delivery_receipts(
     receipts: &impl ReadableTable<&'static [u8], &'static [u8]>,
     delivery_id: DeliveryId,
@@ -275,11 +202,8 @@ fn audit_delivery_receipts(
     let mut end = [0xff_u8; 52];
     end[..16].copy_from_slice(delivery_id.as_bytes());
     let mut count = 0_usize;
-    for entry in receipts
-        .range(start.as_slice()..=end.as_slice())
-        .map_err(StoreError::from)?
-    {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in receipts.range(start.as_slice()..=end.as_slice())? {
+        let (key, value) = entry?;
         validate_archived_receipt(key.value(), value.value(), delivery_id, meta)?;
         count += 1;
         if count > 1 {
@@ -295,6 +219,7 @@ fn audit_delivery_receipts(
     Ok(())
 }
 
+#[cfg(test)]
 fn validate_archived_receipt(
     key: &[u8],
     value: &[u8],
@@ -322,13 +247,14 @@ fn validate_archived_receipt(
     Ok(())
 }
 
+#[cfg(test)]
 fn audit_revision_rows(
     outbox: &impl ReadableTable<&'static [u8], &'static [u8]>,
     revisions: &impl ReadableTable<&'static [u8], &'static [u8]>,
 ) -> Result<(), OutboxStoreError> {
     let mut count = 0_usize;
-    for entry in revisions.iter().map_err(StoreError::from)? {
-        let (key, _) = entry.map_err(StoreError::from)?;
+    for entry in revisions.iter()? {
+        let (key, _) = entry?;
         let key = key.value();
         if key.len() != 20 {
             return Err(OutboxStoreError::Corrupt("outbox revision key is invalid"));
@@ -340,8 +266,7 @@ fn audit_revision_rows(
             ));
         }
         let meta = outbox
-            .get(&key[..16])
-            .map_err(StoreError::from)?
+            .get(&key[..16])?
             .ok_or(OutboxStoreError::Corrupt("orphan outbox revision"))?;
         let meta = decode_meta(meta.value())?;
         let revision = u32::from_be_bytes(key[16..].try_into().expect("fixed revision key"));
@@ -352,8 +277,7 @@ fn audit_revision_rows(
         }
         if revision == PAYLOAD_SOURCE_REVISION {
             let value = revisions
-                .get(key)
-                .map_err(StoreError::from)?
+                .get(key)?
                 .ok_or(OutboxStoreError::Corrupt("payload source disappeared"))?;
             decode_payload_source(value.value())?;
         }
@@ -361,13 +285,14 @@ fn audit_revision_rows(
     Ok(())
 }
 
+#[cfg(test)]
 fn audit_attempt_rows(
     outbox: &impl ReadableTable<&'static [u8], &'static [u8]>,
     attempts: &impl ReadableTable<&'static [u8], &'static [u8]>,
 ) -> Result<(), OutboxStoreError> {
     let mut count = 0_usize;
-    for entry in attempts.iter().map_err(StoreError::from)? {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in attempts.iter()? {
+        let (key, value) = entry?;
         let key = key.value();
         if key.len() != 20 {
             return Err(OutboxStoreError::Corrupt("outbox attempt key is invalid"));
@@ -383,8 +308,7 @@ fn audit_attempt_rows(
         }
         decode_attempt(value.value())?;
         let meta = outbox
-            .get(&key[..16])
-            .map_err(StoreError::from)?
+            .get(&key[..16])?
             .ok_or(OutboxStoreError::Corrupt("orphan outbox attempt"))?;
         let meta = decode_meta(meta.value())?;
         let attempt = u32::from_be_bytes(key[16..].try_into().expect("fixed attempt key"));
@@ -395,13 +319,14 @@ fn audit_attempt_rows(
     Ok(())
 }
 
+#[cfg(test)]
 fn audit_receipt_rows(
     outbox: &impl ReadableTable<&'static [u8], &'static [u8]>,
     receipts: &impl ReadableTable<&'static [u8], &'static [u8]>,
 ) -> Result<(), OutboxStoreError> {
     let mut count = 0_usize;
-    for entry in receipts.iter().map_err(StoreError::from)? {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in receipts.iter()? {
+        let (key, value) = entry?;
         let key = key.value();
         if key.len() != 52 {
             return Err(OutboxStoreError::Corrupt("receipt archive key is invalid"));
@@ -412,8 +337,7 @@ fn audit_receipt_rows(
         }
         let delivery_id = DeliveryId::from_bytes(key[..16].try_into().expect("fixed receipt key"));
         let meta = outbox
-            .get(delivery_id.as_bytes().as_slice())
-            .map_err(StoreError::from)?
+            .get(delivery_id.as_bytes().as_slice())?
             .ok_or(OutboxStoreError::Corrupt("orphan receipt archive"))?;
         let meta = decode_meta(meta.value())?;
         if meta.state != OutboxState::Delivered {

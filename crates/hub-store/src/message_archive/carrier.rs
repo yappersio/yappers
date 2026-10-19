@@ -41,7 +41,7 @@ use hub_core::{
 use hub_crypto::{EntropySource, OsEntropy};
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 
-use crate::{StoreError, schema};
+use crate::schema;
 
 use super::{
     admission::PreparedDirectMessage,
@@ -49,7 +49,6 @@ use super::{
     history::{HistoryEntryTables, LogSubject, load_log_meta},
     keys::{decode_sequence, log_subject_key},
     model::{MessageArchiveHistoryEntry, MessageArchiveRepository, MessageArchiveStoreError},
-    usage::durable_write,
 };
 
 /// The most carrier intents one device keeps; the next one drops the one with the lowest
@@ -167,11 +166,7 @@ struct CarrierMeta {
 pub(crate) fn carrier_mark_in_write(
     write: &redb::WriteTransaction,
 ) -> Result<CarrierMark, MessageArchiveStoreError> {
-    let meta = load_log_meta(
-        &write
-            .open_table(schema::MESSAGE_ARCHIVE_LOG_META)
-            .map_err(StoreError::from)?,
-    )?;
+    let meta = load_log_meta(&write.open_table(schema::MESSAGE_ARCHIVE_LOG_META)?)?;
     Ok(CarrierMark {
         next_seq: meta.next_seq,
     })
@@ -202,25 +197,18 @@ pub(super) fn note_subject_in_write(
     }
     let encoded = subject.encode();
     let history_seq = write
-        .open_table(schema::MESSAGE_ARCHIVE_LOG)
-        .map_err(StoreError::from)?
-        .get(log_subject_key(&encoded).as_slice())
-        .map_err(StoreError::from)?
+        .open_table(schema::MESSAGE_ARCHIVE_LOG)?
+        .get(log_subject_key(&encoded).as_slice())?
         .map(|value| decode_sequence(value.value()))
         .transpose()?;
     let Some(history_seq) = history_seq.filter(|seq| *seq >= mark.next_seq) else {
         return Ok(false);
     };
-    let mut intents = write
-        .open_table(schema::DM_SIBLING_CARRIER)
-        .map_err(StoreError::from)?;
-    let mut order = write
-        .open_table(schema::DM_SIBLING_CARRIER_ORDER)
-        .map_err(StoreError::from)?;
+    let mut intents = write.open_table(schema::DM_SIBLING_CARRIER)?;
+    let mut order = write.open_table(schema::DM_SIBLING_CARRIER_ORDER)?;
     let revision = take_revision(&mut intents)?;
     let replaced = intents
-        .remove(encoded.as_slice())
-        .map_err(StoreError::from)?
+        .remove(encoded.as_slice())?
         .map(|value| decode_intent(value.value()));
     if let Some(Ok(replaced)) = replaced {
         remove_order_row_naming(&mut order, replaced.history_seq, &encoded)?;
@@ -228,27 +216,23 @@ pub(super) fn note_subject_in_write(
     // A row already under this sequence names a subject whose intent outlived a rebuilt log: it
     // can no longer be carried.
     let stale = order
-        .insert(history_seq.to_be_bytes().as_slice(), encoded.as_slice())
-        .map_err(StoreError::from)?
+        .insert(history_seq.to_be_bytes().as_slice(), encoded.as_slice())?
         .map(|value| value.value().to_vec());
     if let Some(stale) = stale.filter(|stale| *stale != encoded) {
         remove_intent_at(&mut intents, &stale, history_seq)?;
     }
-    intents
-        .insert(
-            encoded.as_slice(),
-            encode_intent(StoredIntent {
-                history_seq,
-                revision,
-                created_at_ms,
-            })
-            .as_slice(),
-        )
-        .map_err(StoreError::from)?;
-    while order.len().map_err(StoreError::from)? > DM_SIBLING_CARRIER_MAX_INTENTS as u64 {
+    intents.insert(
+        encoded.as_slice(),
+        encode_intent(StoredIntent {
+            history_seq,
+            revision,
+            created_at_ms,
+        })
+        .as_slice(),
+    )?;
+    while order.len()? > DM_SIBLING_CARRIER_MAX_INTENTS as u64 {
         let oldest = order
-            .pop_first()
-            .map_err(StoreError::from)?
+            .pop_first()?
             .map(|(key, value)| (key.value().to_vec(), value.value().to_vec()));
         let Some((key, subject)) = oldest else {
             break;
@@ -266,15 +250,11 @@ pub(super) fn drop_all_in_write(
     write: &redb::WriteTransaction,
 ) -> Result<(), MessageArchiveStoreError> {
     write
-        .open_table(schema::DM_SIBLING_CARRIER)
-        .map_err(StoreError::from)?
-        .retain(|key, _| key == CARRIER_META_KEY)
-        .map_err(StoreError::from)?;
+        .open_table(schema::DM_SIBLING_CARRIER)?
+        .retain(|key, _| key == CARRIER_META_KEY)?;
     write
-        .open_table(schema::DM_SIBLING_CARRIER_ORDER)
-        .map_err(StoreError::from)?
-        .retain(|_, _| false)
-        .map_err(StoreError::from)?;
+        .open_table(schema::DM_SIBLING_CARRIER_ORDER)?
+        .retain(|_, _| false)?;
     Ok(())
 }
 
@@ -284,8 +264,7 @@ fn take_revision(
     intents: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
 ) -> Result<u32, MessageArchiveStoreError> {
     let meta = intents
-        .get(CARRIER_META_KEY)
-        .map_err(StoreError::from)?
+        .get(CARRIER_META_KEY)?
         .and_then(|value| decode_meta(value.value()).ok());
     let meta = match meta {
         Some(meta) => meta,
@@ -304,16 +283,14 @@ fn take_revision(
     let next_revision = revision
         .checked_add(1)
         .ok_or(MessageArchiveStoreError::SequenceExhausted)?;
-    intents
-        .insert(
-            CARRIER_META_KEY,
-            encode_meta(CarrierMeta {
-                key: meta.key,
-                next_revision,
-            })
-            .as_slice(),
-        )
-        .map_err(StoreError::from)?;
+    intents.insert(
+        CARRIER_META_KEY,
+        encode_meta(CarrierMeta {
+            key: meta.key,
+            next_revision,
+        })
+        .as_slice(),
+    )?;
     Ok(revision)
 }
 
@@ -325,11 +302,10 @@ fn remove_order_row_naming(
 ) -> Result<(), MessageArchiveStoreError> {
     let key = history_seq.to_be_bytes();
     let names = order
-        .get(key.as_slice())
-        .map_err(StoreError::from)?
+        .get(key.as_slice())?
         .is_some_and(|value| value.value() == subject);
     if names {
-        order.remove(key.as_slice()).map_err(StoreError::from)?;
+        order.remove(key.as_slice())?;
     }
     Ok(())
 }
@@ -344,13 +320,12 @@ fn remove_intent_at(
         return Ok(());
     }
     let at = intents
-        .get(subject)
-        .map_err(StoreError::from)?
+        .get(subject)?
         .map(|value| decode_intent(value.value()));
     if matches!(at, Some(Err(_)))
         || matches!(at, Some(Ok(intent)) if intent.history_seq == history_seq)
     {
-        intents.remove(subject).map_err(StoreError::from)?;
+        intents.remove(subject)?;
     }
     Ok(())
 }
@@ -372,26 +347,15 @@ impl MessageArchiveRepository<'_> {
         if after_seq == u64::MAX {
             return Ok(intents);
         }
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let rows = read
-            .open_table(schema::DM_SIBLING_CARRIER)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let rows = read.open_table(schema::DM_SIBLING_CARRIER)?;
         let Some(meta) = load_meta(&rows)? else {
             return Ok(intents);
         };
-        let order = read
-            .open_table(schema::DM_SIBLING_CARRIER_ORDER)
-            .map_err(StoreError::from)?;
+        let order = read.open_table(schema::DM_SIBLING_CARRIER_ORDER)?;
         let start = (after_seq + 1).to_be_bytes();
-        for row in order
-            .range::<&[u8]>(start.as_slice()..)
-            .map_err(StoreError::from)?
-        {
-            let (key, value) = row.map_err(StoreError::from)?;
+        for row in order.range::<&[u8]>(start.as_slice()..)? {
+            let (key, value) = row?;
             let Ok(history_seq) = decode_order_key(key.value()) else {
                 continue;
             };
@@ -402,8 +366,7 @@ impl MessageArchiveRepository<'_> {
                 continue;
             }
             let stored = rows
-                .get(value.value())
-                .map_err(StoreError::from)?
+                .get(value.value())?
                 .map(|stored| decode_intent(stored.value()));
             let Some(Ok(stored)) = stored else {
                 continue;
@@ -443,16 +406,10 @@ impl MessageArchiveRepository<'_> {
         intent: &DmSiblingCarrierIntent,
         now_ms: u64,
     ) -> Result<Option<MessageArchiveHistoryEntry>, MessageArchiveStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         let current = read
-            .open_table(schema::MESSAGE_ARCHIVE_LOG)
-            .map_err(StoreError::from)?
-            .get(log_subject_key(&intent.subject.encode()).as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::MESSAGE_ARCHIVE_LOG)?
+            .get(log_subject_key(&intent.subject.encode()).as_slice())?
             .map(|value| decode_sequence(value.value()))
             .transpose()?;
         if current != Some(intent.history_seq) {
@@ -474,19 +431,11 @@ impl MessageArchiveRepository<'_> {
         revision: u32,
     ) -> Result<bool, MessageArchiveStoreError> {
         let encoded = subject.encode();
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         {
-            let mut intents = write
-                .open_table(schema::DM_SIBLING_CARRIER)
-                .map_err(StoreError::from)?;
+            let mut intents = write.open_table(schema::DM_SIBLING_CARRIER)?;
             let stored = intents
-                .get(encoded.as_slice())
-                .map_err(StoreError::from)?
+                .get(encoded.as_slice())?
                 .map(|value| decode_intent(value.value()));
             let Some(Ok(stored)) = stored else {
                 return Ok(false);
@@ -494,15 +443,11 @@ impl MessageArchiveRepository<'_> {
             if stored.revision != revision {
                 return Ok(false);
             }
-            intents
-                .remove(encoded.as_slice())
-                .map_err(StoreError::from)?;
-            let mut order = write
-                .open_table(schema::DM_SIBLING_CARRIER_ORDER)
-                .map_err(StoreError::from)?;
+            intents.remove(encoded.as_slice())?;
+            let mut order = write.open_table(schema::DM_SIBLING_CARRIER_ORDER)?;
             remove_order_row_naming(&mut order, stored.history_seq, &encoded)?;
         }
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(true)
     }
 
@@ -515,14 +460,8 @@ impl MessageArchiveRepository<'_> {
         &self,
         subject: &DmSiblingCarrierSubject,
     ) -> Result<Option<DeliveryId>, MessageArchiveStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let rows = read
-            .open_table(schema::DM_SIBLING_CARRIER)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let rows = read.open_table(schema::DM_SIBLING_CARRIER)?;
         Ok(load_meta(&rows)?.map(|meta| delivery_id(&meta.key, &subject.encode())))
     }
 }
@@ -531,8 +470,7 @@ fn load_meta(
     rows: &impl ReadableTable<&'static [u8], &'static [u8]>,
 ) -> Result<Option<CarrierMeta>, MessageArchiveStoreError> {
     Ok(rows
-        .get(CARRIER_META_KEY)
-        .map_err(StoreError::from)?
+        .get(CARRIER_META_KEY)?
         .and_then(|value| decode_meta(value.value()).ok()))
 }
 

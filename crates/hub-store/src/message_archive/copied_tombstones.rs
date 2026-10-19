@@ -58,44 +58,30 @@ pub(super) fn index_in_write(
         current.deleted_at_ms,
         target,
     );
-    let mut order = write
-        .open_table(schema::MESSAGE_ARCHIVE_COPIED_ORDER)
-        .map_err(StoreError::from)?;
+    let mut order = write.open_table(schema::MESSAGE_ARCHIVE_COPIED_ORDER)?;
     if let Some(previous) = previous {
-        order
-            .remove(
-                order_key(
-                    account,
-                    previous.peer_account_id,
-                    previous.deleted_at_ms,
-                    target,
-                )
-                .as_slice(),
+        order.remove(
+            order_key(
+                account,
+                previous.peer_account_id,
+                previous.deleted_at_ms,
+                target,
             )
-            .map_err(StoreError::from)?;
+            .as_slice(),
+        )?;
     }
-    let added = order
-        .insert(key.as_slice(), &[][..])
-        .map_err(StoreError::from)?
-        .is_none();
+    let added = order.insert(key.as_slice(), &[][..])?.is_none();
     drop(order);
     if added && previous.is_none() {
         let key = conversation_key(account, current.peer_account_id);
-        let mut counts = write
-            .open_table(schema::MESSAGE_ARCHIVE_COPIED_COUNTS)
-            .map_err(StoreError::from)?;
-        let count = counts
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
-            .map_or(0, |value| value.value());
-        counts
-            .insert(
-                key.as_slice(),
-                count
-                    .checked_add(1)
-                    .ok_or(MessageArchiveStoreError::SequenceExhausted)?,
-            )
-            .map_err(StoreError::from)?;
+        let mut counts = write.open_table(schema::MESSAGE_ARCHIVE_COPIED_COUNTS)?;
+        let count = counts.get(key.as_slice())?.map_or(0, |value| value.value());
+        counts.insert(
+            key.as_slice(),
+            count
+                .checked_add(1)
+                .ok_or(MessageArchiveStoreError::SequenceExhausted)?,
+        )?;
     }
     prune_window_in_write(write, account, current.peer_account_id)
 }
@@ -107,10 +93,8 @@ pub(super) fn drop_in_write(
     target: DeliveryId,
 ) -> Result<(), MessageArchiveStoreError> {
     let tombstone = write
-        .open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)
-        .map_err(StoreError::from)?
-        .get(delivery_index_key(account, target).as_slice())
-        .map_err(StoreError::from)?
+        .open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)?
+        .get(delivery_index_key(account, target).as_slice())?
         .map(|value| decode_copied_tombstone(value.value()))
         .transpose()?;
     let Some(tombstone) = tombstone else {
@@ -120,36 +104,25 @@ pub(super) fn drop_in_write(
         return Err(MessageArchiveStoreError::DeliveryConflict);
     }
     write
-        .open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)
-        .map_err(StoreError::from)?
-        .remove(delivery_index_key(account, target).as_slice())
-        .map_err(StoreError::from)?;
+        .open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)?
+        .remove(delivery_index_key(account, target).as_slice())?;
     let indexed = write
-        .open_table(schema::MESSAGE_ARCHIVE_COPIED_ORDER)
-        .map_err(StoreError::from)?
-        .remove(order_key(account, peer, tombstone.deleted_at_ms, target).as_slice())
-        .map_err(StoreError::from)?
+        .open_table(schema::MESSAGE_ARCHIVE_COPIED_ORDER)?
+        .remove(order_key(account, peer, tombstone.deleted_at_ms, target).as_slice())?
         .is_some();
     if indexed {
         let key = conversation_key(account, peer);
-        let mut counts = write
-            .open_table(schema::MESSAGE_ARCHIVE_COPIED_COUNTS)
-            .map_err(StoreError::from)?;
-        let count = counts
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
-            .map_or(0, |value| value.value());
+        let mut counts = write.open_table(schema::MESSAGE_ARCHIVE_COPIED_COUNTS)?;
+        let count = counts.get(key.as_slice())?.map_or(0, |value| value.value());
         let next = count
             .checked_sub(1)
             .ok_or(MessageArchiveStoreError::Corrupt(
                 "copied tombstone count underflow",
             ))?;
         if next == 0 {
-            counts.remove(key.as_slice()).map_err(StoreError::from)?;
+            counts.remove(key.as_slice())?;
         } else {
-            counts
-                .insert(key.as_slice(), next)
-                .map_err(StoreError::from)?;
+            counts.insert(key.as_slice(), next)?;
         }
     }
     if tombstone_in_write(write, account, target)?.is_none() {
@@ -173,10 +146,8 @@ fn prune_window_in_write(
     let conversation = conversation_key(account, peer);
     loop {
         let count = write
-            .open_table(schema::MESSAGE_ARCHIVE_COPIED_COUNTS)
-            .map_err(StoreError::from)?
-            .get(conversation.as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::MESSAGE_ARCHIVE_COPIED_COUNTS)?
+            .get(conversation.as_slice())?
             .map_or(0, |value| value.value());
         if count > COPIED_TOMBSTONE_WINDOW as u64 + 1 {
             return Err(MessageArchiveStoreError::Corrupt(
@@ -189,13 +160,10 @@ fn prune_window_in_write(
         let start = order_key(account, peer, 0, DeliveryId::from_bytes([0; 16]));
         let end = order_key(account, peer, u64::MAX, DeliveryId::from_bytes([255; 16]));
         let oldest = write
-            .open_table(schema::MESSAGE_ARCHIVE_COPIED_ORDER)
-            .map_err(StoreError::from)?
-            .range(start.as_slice()..=end.as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::MESSAGE_ARCHIVE_COPIED_ORDER)?
+            .range(start.as_slice()..=end.as_slice())?
             .next()
-            .transpose()
-            .map_err(StoreError::from)?
+            .transpose()?
             .map(|(key, _)| decode_order(key.value()))
             .transpose()?
             .ok_or(MessageArchiveStoreError::Corrupt(
@@ -214,12 +182,10 @@ pub(super) fn prune_floor_in_write(
     let start = order_key(account, peer, 0, DeliveryId::from_bytes([0; 16]));
     let end = order_key(account, peer, floor, DeliveryId::from_bytes([255; 16]));
     let rows = write
-        .open_table(schema::MESSAGE_ARCHIVE_COPIED_ORDER)
-        .map_err(StoreError::from)?
-        .range(start.as_slice()..=end.as_slice())
-        .map_err(StoreError::from)?
+        .open_table(schema::MESSAGE_ARCHIVE_COPIED_ORDER)?
+        .range(start.as_slice()..=end.as_slice())?
         .map(|row| {
-            let (key, _) = row.map_err(StoreError::from)?;
+            let (key, _) = row?;
             decode_order(key.value())
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -236,13 +202,10 @@ pub(super) fn repair_batch(
     cursor: Option<Vec<u8>>,
 ) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
     let rows = {
-        let table = write
-            .open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)
-            .map_err(StoreError::from)?;
+        let table = write.open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)?;
         let lower = cursor.as_deref().map_or(Bound::Unbounded, Bound::Excluded);
         table
-            .range::<&[u8]>((lower, Bound::Unbounded))
-            .map_err(StoreError::from)?
+            .range::<&[u8]>((lower, Bound::Unbounded))?
             .take(REPAIR_BATCH)
             .map(|row| {
                 row.map(|(key, value)| (key.value().to_vec(), value.value().to_vec()))
@@ -254,10 +217,8 @@ pub(super) fn repair_batch(
         let (account, target) = decode_change_key(key)?;
         let tombstone = decode_copied_tombstone(value)?;
         let floor = write
-            .open_table(schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS)
-            .map_err(StoreError::from)?
-            .get(conversation_key(account, tombstone.peer_account_id).as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS)?
+            .get(conversation_key(account, tombstone.peer_account_id).as_slice())?
             .map_or(0, |value| value.value());
         if tombstone.deleted_at_ms <= floor {
             drop_in_write(write, account, tombstone.peer_account_id, target)?;
@@ -269,16 +230,10 @@ pub(super) fn repair_batch(
 }
 
 pub(super) fn audit_index(read: &redb::ReadTransaction) -> Result<(), MessageArchiveStoreError> {
-    let order = read
-        .open_table(schema::MESSAGE_ARCHIVE_COPIED_ORDER)
-        .map_err(StoreError::from)?;
-    let copied = read
-        .open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)
-        .map_err(StoreError::from)?;
-    let counts = read
-        .open_table(schema::MESSAGE_ARCHIVE_COPIED_COUNTS)
-        .map_err(StoreError::from)?;
-    if order.len().map_err(StoreError::from)? != copied.len().map_err(StoreError::from)? {
+    let order = read.open_table(schema::MESSAGE_ARCHIVE_COPIED_ORDER)?;
+    let copied = read.open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)?;
+    let counts = read.open_table(schema::MESSAGE_ARCHIVE_COPIED_COUNTS)?;
+    if order.len()? != copied.len()? {
         return Err(MessageArchiveStoreError::Corrupt(
             "copied tombstone index row count mismatch",
         ));
@@ -288,11 +243,7 @@ pub(super) fn audit_index(read: &redb::ReadTransaction) -> Result<(), MessageArc
     let mut conversations = 0;
     let finish = |key: &[u8], count: u64| -> Result<(), MessageArchiveStoreError> {
         if count > COPIED_TOMBSTONE_WINDOW as u64
-            || counts
-                .get(key)
-                .map_err(StoreError::from)?
-                .map(|value| value.value())
-                != Some(count)
+            || counts.get(key)?.map(|value| value.value()) != Some(count)
         {
             return Err(MessageArchiveStoreError::Corrupt(
                 "copied tombstone conversation count mismatch",
@@ -300,12 +251,11 @@ pub(super) fn audit_index(read: &redb::ReadTransaction) -> Result<(), MessageArc
         }
         Ok(())
     };
-    for row in order.iter().map_err(StoreError::from)? {
-        let (key, _) = row.map_err(StoreError::from)?;
+    for row in order.iter()? {
+        let (key, _) = row?;
         let (account, peer, deleted, target) = decode_order(key.value())?;
         let value = copied
-            .get(delivery_index_key(account, target).as_slice())
-            .map_err(StoreError::from)?
+            .get(delivery_index_key(account, target).as_slice())?
             .ok_or(MessageArchiveStoreError::Corrupt(
                 "copied tombstone index names no row",
             ))?;
@@ -330,7 +280,7 @@ pub(super) fn audit_index(read: &redb::ReadTransaction) -> Result<(), MessageArc
         finish(&key, count)?;
         conversations += 1;
     }
-    if counts.len().map_err(StoreError::from)? != conversations {
+    if counts.len()? != conversations {
         return Err(MessageArchiveStoreError::Corrupt(
             "copied tombstone count table mismatch",
         ));

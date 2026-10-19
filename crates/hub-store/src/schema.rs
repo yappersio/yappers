@@ -13,20 +13,6 @@ pub(crate) const MIRROR_ROOM_INTERESTS: TableDefinition<&[u8], &[u8]> =
 pub(crate) const MIRROR_CONTENT_INTERESTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("mirror_content_interests");
 
-pub(crate) const ROOM_SUPPORT_MARKERS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_support_markers");
-pub(crate) const ROOM_SUPPORT_PAGES: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_support_pages");
-pub(crate) const ROOM_SUPPORT_OPERATIONS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_support_operations");
-pub(crate) const ROOM_SUPPORT_DOCUMENTS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_support_documents");
-pub(crate) const ROOM_SUPPORT_SELECTORS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_support_selectors");
-pub(crate) const ROOM_SUPPORT_TREE_BRANCHES: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_support_tree_branches");
-pub(crate) const ROOM_SUPPORT_TREE_LEAVES: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_support_tree_leaves");
 pub(crate) const ROOM_SCOPED_CHECKPOINT_ACCEPTED: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_checkpoint_accepted");
 pub(crate) const ROOM_SCOPED_CHECKPOINT_TIPS: TableDefinition<&[u8], &[u8]> =
@@ -60,6 +46,9 @@ pub(crate) const ROOM_SCOPED_AUTHOR_CHAIN_TIPS: TableDefinition<&[u8], &[u8]> =
 // join-request book (schema 58).
 pub(crate) const ROOM_SCOPED_JOIN_REQUESTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_join_requests");
+// The join denials a book holds, by room, requester and link (`room_scoped_join_request`).
+pub(crate) const ROOM_SCOPED_JOIN_DENIALS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_join_denials");
 // ADR 0055 plan slice S44c, owner decision 79: each member account's
 // last-seen evidence, by room and account (schema 69).
 pub(crate) const ROOM_SCOPED_LAST_SEEN: TableDefinition<&[u8], &[u8]> =
@@ -113,8 +102,7 @@ pub(crate) const ROOM_SCOPED_SEAL_RECIPIENTS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::SEAL_RECIPIENTS;
 pub(crate) const ROOM_SCOPED_KEY_HISTORY_GRANTS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::KEY_HISTORY_GRANTS;
-// Kick cost 1b: who holds each seal's keys, one row per seal. Added after the
-// v1 baseline: see `ADDED_TABLES`.
+// Kick cost 1b: who holds each seal's keys, one row per seal.
 pub(crate) const ROOM_SCOPED_SEAL_HOLDERS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::SEAL_HOLDERS;
 // P-KEY-BUNDLE (schema 89): this device's own parts of its key lines' bundles, by room, line
@@ -125,8 +113,6 @@ pub(crate) const ROOM_SCOPED_KEY_BUNDLES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_key_bundles");
 pub(crate) const ROOM_SCOPED_FINGERPRINTS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::FINGERPRINTS;
-pub(crate) const ROOM_SCOPED_SCOPE_REVISION: TableDefinition<&[u8], u64> =
-    crate::room_scoped_index::SCOPE_REVISION;
 pub(crate) const ROOM_SCOPED_FALLOUT: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::FALLOUT;
 pub(crate) const ROOM_SCOPED_INDEX_META: TableDefinition<&[u8], &[u8]> =
@@ -146,8 +132,7 @@ pub(crate) const ROOM_SCOPED_LATE_UNREAD: TableDefinition<&[u8], &[u8]> =
 // queue and what it derived -- reaction chips and the attachment references.
 pub(crate) const ROOM_SCOPED_DECRYPT_QUEUE: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::DECRYPT_QUEUE;
-// #51: signed reaction states and their reactor index. Added after the v1
-// baseline: see `ADDED_TABLES`.
+// #51: signed reaction states and their reactor index.
 pub(crate) const ROOM_SCOPED_REACTION_STATES: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::REACTION_STATES;
 pub(crate) const ROOM_SCOPED_REACTION_REACTORS: TableDefinition<&[u8], &[u8]> =
@@ -237,8 +222,6 @@ pub(crate) const MANIFEST_CANDIDATE_STATE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("manifest_candidate_state");
 pub(crate) const PAIRING_BOOTSTRAPS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("pairing_bootstraps");
-pub(crate) const PAIRING_BOOTSTRAP_STATE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("pairing_bootstrap_state");
 pub(crate) const PAIRING_CATCH_UP: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("pairing_catch_up");
 pub(crate) const OUTBOX: TableDefinition<&[u8], &[u8]> = TableDefinition::new("outbox");
@@ -256,20 +239,19 @@ pub(crate) const OUTBOX_TERMINAL_INDEX: TableDefinition<&[u8], &[u8]> =
 // and delivery id and holding its next retry time, so a route's retry sweep reads its own rows.
 pub(crate) const OUTBOX_PENDING_ROUTES: TableDefinition<&[u8], u64> =
     TableDefinition::new("outbox_pending_routes");
+// The same pending deliveries by sender account and next retry time, so the earliest retry of a
+// sender is one row away (code review P1 #9). Derived like the route index.
+pub(crate) const OUTBOX_PENDING_DUE: TableDefinition<&[u8], u64> =
+    TableDefinition::new("outbox_pending_due");
+// When the checks after open last ran in full (`store_health`), by name.
+pub(crate) const STORE_AUDIT_STATE: TableDefinition<&str, u64> =
+    TableDefinition::new("store_audit_state");
 pub(crate) const PACKET_ALLOCATORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("packet_allocators");
-pub(crate) const PACKET_NONCES: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("packet_nonces");
-pub(crate) const PACKET_SEQUENCES: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("packet_sequences");
-pub(crate) const PACKET_EVIDENCE_USAGE: TableDefinition<&str, &[u8]> =
-    TableDefinition::new("packet_evidence_usage");
 pub(crate) const INBOX: TableDefinition<&[u8], &[u8]> = TableDefinition::new("inbox");
 pub(crate) const INBOX_RETENTION: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("inbox_retention");
 pub(crate) const INBOX_USAGE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("inbox_usage");
-pub(crate) const INBOX_PROCESSING: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("inbox_processing");
 pub(crate) const INBOX_COMPACTION: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("inbox_compaction");
 pub(crate) const REPLAY: TableDefinition<&[u8], &[u8]> = TableDefinition::new("replay");
@@ -586,251 +568,8 @@ pub(crate) const DM_SIBLING_CARRIER_ORDER: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("dm_sibling_carrier_order");
 
 // #35: the join requests this device sent and waits on, by room
-// (`room_scoped_outgoing_join`). Added after the v1 baseline: see `ADDED_TABLES`.
+// (`room_scoped_outgoing_join`).
 pub(crate) const ROOM_SCOPED_OUTGOING_JOINS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_outgoing_joins");
-
-pub(crate) const TABLE_NAMES: [&str; 224] = [
-    "message_archive_pending_cleanup",
-    "physical_blob_owner_locators",
-    "mirror_room_progress",
-    "mirror_room_interests",
-    "mirror_content_interests",
-    "message_archive_reactions",
-    "own_account_backup_versions",
-    "pending_account_restore",
-    "room_support_documents",
-    "room_support_selectors",
-    "room_support_operations",
-    "room_support_markers",
-    "room_support_pages",
-    "room_support_tree_branches",
-    "room_support_tree_leaves",
-    "room_scoped_checkpoint_accepted",
-    "room_scoped_checkpoint_tips",
-    "room_scoped_durable_operations",
-    "room_scoped_durable_documents",
-    "room_scoped_durable_document_index",
-    "room_scoped_admission_scopes",
-    "room_scoped_admission_heads",
-    "room_scoped_admission_objects",
-    "room_scoped_admission_revision",
-    "room_scoped_read_markers",
-    "room_scoped_delivery_watermarks",
-    "room_scoped_author_chain_tips",
-    "room_scoped_join_requests",
-    "room_scoped_last_seen",
-    "room_scoped_room_origin",
-    "room_scoped_member_profiles",
-    "room_scoped_member_names",
-    "profile_card_publications",
-    "meta",
-    "local_source_log",
-    "local_source_heads",
-    "local_source_usage",
-    "local_source_prune_cursors",
-    "governance",
-    "governance_frontier",
-    "governance_referenced",
-    "manifests",
-    "manifest_state",
-    "manifest_candidates",
-    "manifest_candidate_state",
-    "pairing_bootstraps",
-    "pairing_bootstrap_state",
-    "pairing_catch_up",
-    "outbox",
-    "outbox_revisions",
-    "outbox_usage",
-    "outbox_attempts",
-    "outbox_terminal_index",
-    "outbox_pending_routes",
-    "packet_allocators",
-    "packet_nonces",
-    "packet_sequences",
-    "packet_evidence_usage",
-    "inbox",
-    "inbox_usage",
-    "inbox_retention",
-    "inbox_processing",
-    "inbox_compaction",
-    "replay",
-    "replay_bindings",
-    "replay_usage",
-    "replay_order",
-    "receipt_allocators",
-    "inbox_receipts",
-    "outbox_receipts",
-    "documents",
-    "document_account_state",
-    "document_origin_descriptors",
-    "document_recovery",
-    "checkpoints",
-    "peer_sync_states",
-    "local_diagnostics",
-    "local_diagnostic_allocators",
-    "profile_cache",
-    "profile_search_index",
-    "local_packet_activity",
-    "device_routes",
-    "hub_cards",
-    "local_mailbox_routes",
-    "local_mailbox_route_grace",
-    "mailbox_terminal",
-    "mailbox_receipt_obligations",
-    "mailbox_receipt_obligation_usage",
-    "mailbox_receipt_obligation_expiry",
-    "mailbox_receipt_obligation_senders",
-    "mailbox_receipt_obligation_due",
-    "relationship_events",
-    "relationship_lane_index",
-    "relationship_lane_reduction",
-    "relationship_lane_quarantine",
-    "relationship_selector_quarantine",
-    "relationship_quarantine_frontier",
-    "relationship_usage",
-    "relationship_peer_reservations",
-    "relationship_retirements",
-    "relationship_retirement_usage",
-    "relationship_inbound_order",
-    "relationship_inbound_order_peers",
-    "relationship_directory_usage",
-    "relationship_publication",
-    "relationship_event_publication",
-    "relationship_staging",
-    "account_view_checkpoints",
-    "account_evidence_revision",
-    "peer_governance_evidence",
-    "peer_governance_frontier",
-    "peer_governance_refresh",
-    "peer_governance_staging",
-    "peer_governance_usage",
-    "peer_governance_directory_usage",
-    "peer_governance_room_recency",
-    "hub_card_current",
-    "content_pins",
-    "content_leases",
-    "content_pin_usage",
-    "content_lease_contents",
-    "content_lease_expiries",
-    "content_quarantines",
-    "content_resource_policy",
-    "physical_blob_records",
-    "physical_blob_owners",
-    "physical_blob_leases",
-    "physical_blob_gc_claims",
-    "stream_sessions",
-    "stream_resume_state",
-    "stream_resume_tickets",
-    "audio_sessions",
-    "message_archive_records",
-    "message_archive_conversations",
-    "message_archive_deliveries",
-    "message_archive_usage",
-    "message_archive_conversation_usage",
-    "message_archive_read_cursors",
-    "message_archive_timeline",
-    "message_archive_log",
-    "message_archive_log_meta",
-    "message_archive_cursors",
-    "message_archive_edits",
-    "message_archive_tombstones",
-    "message_archive_pending",
-    "message_archive_attachments",
-    "message_archive_own_floors",
-    "message_archive_quarantine",
-    "message_archive_read_through_ms",
-    "message_archive_clear_through_ms",
-    "message_archive_copied_tombstones",
-    "message_archive_incoming_tips",
-    "message_archive_copied_order",
-    "message_archive_copied_counts",
-    "room_scoped_chain_positions",
-    "room_scoped_content",
-    "room_scoped_chains",
-    "room_scoped_held_chains",
-    "room_scoped_lanes",
-    "room_scoped_timeline",
-    "room_scoped_messages",
-    "room_scoped_touches",
-    "room_scoped_chain_touches",
-    "room_scoped_message_ids",
-    "room_scoped_epoch_content",
-    "room_scoped_key_grants",
-    "room_scoped_seal_recipients",
-    "room_scoped_key_history_grants",
-    "room_scoped_key_parts",
-    "room_scoped_key_bundles",
-    "room_scoped_fingerprints",
-    "room_scoped_scope_revision",
-    "room_scoped_fallout",
-    "room_scoped_index_meta",
-    "room_scoped_loss_snapshots",
-    "room_scoped_refusals",
-    "room_scoped_late_unread",
-    "room_scoped_decrypt_queue",
-    "room_scoped_reaction_chips",
-    "room_scoped_attachment_refs",
-    "room_scoped_message_payload_refs",
-    "room_scoped_objectless",
-    "room_scoped_gov_records",
-    "room_scoped_gov_positions",
-    "room_scoped_gov_subjects",
-    "room_scoped_gov_dependents",
-    "room_scoped_gov_frontiers",
-    "room_scoped_gov_chains",
-    "room_scoped_lane_anchors",
-    "room_scoped_mentions",
-    "room_scoped_unread_counters",
-    "room_scoped_gov_checkpoints",
-    "room_scoped_gov_member_counts",
-    "room_scoped_gov_attestations",
-    "parked_unknown",
-    "account_verified_signatures",
-    "room_scoped_gov_stubs",
-    "account_blocks",
-    "room_scoped_lane_floors",
-    "room_scoped_history_window",
-    "room_scoped_backfill_cursors",
-    "account_backup_adoptions",
-    "backup_trust_records",
-    "backup_held_copies",
-    "backup_held_meta",
-    "backup_holder_checks",
-    "own_room_link_keys",
-    "restore_rendezvous_grants_held",
-    "restore_rendezvous_grants_sent",
-    "account_block_intervals",
-    "content_pin_due",
-    "content_pin_hashes",
-    "physical_blob_eligible",
-    "pending_sends",
-    "pending_send_requests",
-    "pending_send_receipts",
-    "dm_sibling_carrier",
-    "dm_sibling_carrier_order",
-    "account_view_accepted_contacts",
-    "account_view_touched_pairs",
-    "room_scoped_outgoing_joins",
-    "room_scoped_seal_holders",
-    "room_scoped_reaction_states",
-    "room_scoped_reaction_reactors",
-];
-
-/// Tables of [`TABLE_NAMES`] added after the v1 baseline: each holds local
-/// bookkeeping only and starts empty, so a store of the baseline that lacks
-/// one opens and gains it (`schema_init`), never refused. Every other table
-/// stays exact.
-pub(crate) const ADDED_TABLES: [&str; 4] = [
-    "room_scoped_outgoing_joins",
-    "room_scoped_seal_holders",
-    "room_scoped_reaction_states",
-    "room_scoped_reaction_reactors",
-];
-
-/// #51: tables an older store may still hold and this build no longer
-/// opens. P6 replaces this.
-pub(crate) const RETIRED_TABLES: [&str; 2] =
-    ["room_scoped_reaction_cache", "room_scoped_reaction_winners"];
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";

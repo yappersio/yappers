@@ -61,7 +61,7 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), MessageArchiveStore
     if FAIL_AUDIT.with(std::cell::Cell::get) {
         return Err(corrupt("injected archive audit failure"));
     }
-    let read = database.begin_read().map_err(StoreError::from)?;
+    let read = database.begin_read()?;
     let global = load_global_usage_in_read(&read)?;
     let open = |table| read.open_table(table).map_err(StoreError::from);
     let records = open(schema::MESSAGE_ARCHIVE_RECORDS)?;
@@ -70,9 +70,7 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), MessageArchiveStore
     let timeline = open(schema::MESSAGE_ARCHIVE_TIMELINE)?;
     let usage = open(schema::MESSAGE_ARCHIVE_CONVERSATION_USAGE)?;
     let log = open(schema::MESSAGE_ARCHIVE_LOG)?;
-    let floors = read
-        .open_table(schema::MESSAGE_ARCHIVE_OWN_FLOORS)
-        .map_err(StoreError::from)?;
+    let floors = read.open_table(schema::MESSAGE_ARCHIVE_OWN_FLOORS)?;
     let meta = load_log_meta(&open(schema::MESSAGE_ARCHIVE_LOG_META)?)?;
 
     let mut messages = 0_u64;
@@ -83,17 +81,13 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), MessageArchiveStore
     let mut current: Option<Conversation> = None;
     let mut finish = |done: Conversation| -> Result<(), MessageArchiveStoreError> {
         let stored = usage
-            .get(done.key.as_slice())
-            .map_err(StoreError::from)?
+            .get(done.key.as_slice())?
             .map(|value| decode_conversation_usage(value.value()))
             .transpose()?;
         if stored != Some(done.usage) {
             return Err(corrupt("archive conversation usage mismatch"));
         }
-        let floor = floors
-            .get(done.key.as_slice())
-            .map_err(StoreError::from)?
-            .map(|value| value.value());
+        let floor = floors.get(done.key.as_slice())?.map(|value| value.value());
         if floor != done.floor {
             return Err(corrupt("archive own floor mismatch"));
         }
@@ -101,8 +95,8 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), MessageArchiveStore
         with_floor += u64::from(done.floor.is_some());
         Ok(())
     };
-    for row in index.iter().map_err(StoreError::from)? {
-        let (key, value) = row.map_err(StoreError::from)?;
+    for row in index.iter()? {
+        let (key, value) = row?;
         let (account_id, peer_account_id, archive_seq) =
             decode_conversation_index_key(key.value())?;
         let delivery_id = decode_delivery_marker(value.value())?;
@@ -110,8 +104,7 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), MessageArchiveStore
             return Err(corrupt("archive sequence allocator is inconsistent"));
         }
         let record = records
-            .get(record_key(account_id, archive_seq).as_slice())
-            .map_err(StoreError::from)?
+            .get(record_key(account_id, archive_seq).as_slice())?
             .ok_or(corrupt("conversation index record is missing"))?;
         let message = decode_record(account_id, archive_seq, record.value())?;
         let encoded_bytes = record.value().len() as u64;
@@ -119,8 +112,7 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), MessageArchiveStore
             return Err(corrupt("archive conversation index mismatch"));
         }
         let indexed = deliveries
-            .get(delivery_index_key(account_id, delivery_id).as_slice())
-            .map_err(StoreError::from)?
+            .get(delivery_index_key(account_id, delivery_id).as_slice())?
             .map(|value| decode_sequence(value.value()))
             .transpose()?;
         if indexed != Some(archive_seq) {
@@ -135,8 +127,7 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), MessageArchiveStore
                     archive_seq,
                 )
                 .as_slice(),
-            )
-            .map_err(StoreError::from)?
+            )?
             .map(|value| decode_delivery_marker(value.value()))
             .transpose()?;
         if placed != Some(delivery_id) {
@@ -149,14 +140,12 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), MessageArchiveStore
         }
         .encode();
         let history_seq = log
-            .get(log_subject_key(&subject).as_slice())
-            .map_err(StoreError::from)?
+            .get(log_subject_key(&subject).as_slice())?
             .map(|value| decode_sequence(value.value()))
             .transpose()?
             .ok_or(corrupt("history log has no row for an archived DM"))?;
         let logged = log
-            .get(log_row_key(history_seq).as_slice())
-            .map_err(StoreError::from)?
+            .get(log_row_key(history_seq).as_slice())?
             .is_some_and(|value| value.value() == subject.as_slice());
         if !logged || history_seq >= meta.next_seq {
             return Err(corrupt("history log row does not match its subject"));
@@ -200,7 +189,7 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), MessageArchiveStore
     {
         return Err(corrupt("archive derived row count mismatch"));
     }
-    if count(&usage)? != conversations || floors.len().map_err(StoreError::from)? != with_floor {
+    if count(&usage)? != conversations || floors.len()? != with_floor {
         return Err(corrupt("archive conversation row count mismatch"));
     }
     if global.records != messages || global.bytes != bytes {
@@ -211,11 +200,9 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), MessageArchiveStore
     }
     let changes = audit_changes(&read, &records, &deliveries, &log, meta.next_seq)?;
     let sibling_subjects = audit_sibling_subjects(&read, &deliveries, &log, meta.next_seq)?;
-    let reactions = read
-        .open_table(schema::MESSAGE_ARCHIVE_REACTIONS)
-        .map_err(StoreError::from)?;
-    for row in reactions.iter().map_err(StoreError::from)? {
-        let (key, value) = row.map_err(StoreError::from)?;
+    let reactions = read.open_table(schema::MESSAGE_ARCHIVE_REACTIONS)?;
+    for row in reactions.iter()? {
+        let (key, value) = row?;
         super::reactions::structural_subject(key.value(), value.value())?;
         audit_subject(
             &log,
@@ -225,7 +212,7 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), MessageArchiveStore
     }
     audit_log_counts(
         &log,
-        messages + changes + sibling_subjects + reactions.len().map_err(StoreError::from)?,
+        messages + changes + sibling_subjects + reactions.len()?,
         meta.next_seq,
     )?;
     audit_attachments(&read)?;
@@ -259,22 +246,18 @@ fn audit_changes(
     next_seq: u64,
 ) -> Result<u64, MessageArchiveStoreError> {
     let mut subjects = 0_u64;
-    let edits = read
-        .open_table(schema::MESSAGE_ARCHIVE_EDITS)
-        .map_err(StoreError::from)?;
-    for row in edits.iter().map_err(StoreError::from)? {
-        let (key, value) = row.map_err(StoreError::from)?;
+    let edits = read.open_table(schema::MESSAGE_ARCHIVE_EDITS)?;
+    for row in edits.iter()? {
+        let (key, value) = row?;
         let (account_id, target) = decode_change_key(key.value())?;
         let edit = decode_edit(account_id, target, value.value())?;
         let archive_seq = deliveries
-            .get(key.value())
-            .map_err(StoreError::from)?
+            .get(key.value())?
             .map(|value| decode_sequence(value.value()))
             .transpose()?
             .ok_or(corrupt("edit overlay names no archived DM"))?;
         let record = records
-            .get(record_key(account_id, archive_seq).as_slice())
-            .map_err(StoreError::from)?
+            .get(record_key(account_id, archive_seq).as_slice())?
             .ok_or(corrupt("delivery index record is missing"))?;
         let message = decode_record(account_id, archive_seq, record.value())?;
         if message.peer_account_id != edit.peer_account_id()
@@ -293,11 +276,9 @@ fn audit_changes(
         )?;
         subjects += 1;
     }
-    let tombstones = read
-        .open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)
-        .map_err(StoreError::from)?;
-    for row in tombstones.iter().map_err(StoreError::from)? {
-        let (key, value) = row.map_err(StoreError::from)?;
+    let tombstones = read.open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)?;
+    for row in tombstones.iter()? {
+        let (key, value) = row?;
         let (account_id, target) = decode_change_key(key.value())?;
         let tombstone = decode_tombstone(value.value())?;
         if tombstone.author_account_id != account_id
@@ -307,11 +288,7 @@ fn audit_changes(
                 "a tombstone names an author outside its conversation",
             ));
         }
-        if deliveries
-            .get(key.value())
-            .map_err(StoreError::from)?
-            .is_some()
-        {
+        if deliveries.get(key.value())?.is_some() {
             return Err(corrupt("a tombstone names an archived DM"));
         }
         audit_subject(
@@ -325,11 +302,9 @@ fn audit_changes(
         )?;
         subjects += 1;
     }
-    let pending = read
-        .open_table(schema::MESSAGE_ARCHIVE_PENDING)
-        .map_err(StoreError::from)?;
-    for row in pending.iter().map_err(StoreError::from)? {
-        let (key, value) = row.map_err(StoreError::from)?;
+    let pending = read.open_table(schema::MESSAGE_ARCHIVE_PENDING)?;
+    for row in pending.iter()? {
+        let (key, value) = row?;
         if !pending_row_is_paired(&pending, key.value(), value.value())? {
             return Err(corrupt("pending archive change row is invalid"));
         }
@@ -349,13 +324,8 @@ fn audit_sibling_subjects(
         (schema::MESSAGE_ARCHIVE_READ_THROUGH_MS, true),
         (schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS, false),
     ] {
-        for row in read
-            .open_table(table)
-            .map_err(StoreError::from)?
-            .iter()
-            .map_err(StoreError::from)?
-        {
-            let (key, value) = row.map_err(StoreError::from)?;
+        for row in read.open_table(table)?.iter()? {
+            let (key, value) = row?;
             let (account_id, peer_account_id) = decode_conversation_key(key.value())?;
             if account_id == peer_account_id || value.value() == 0 {
                 return Err(corrupt("invalid sibling conversation watermark"));
@@ -375,22 +345,15 @@ fn audit_sibling_subjects(
             subjects += 1;
         }
     }
-    let legacy = read
-        .open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)
-        .map_err(StoreError::from)?;
-    let copied = read
-        .open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)
-        .map_err(StoreError::from)?;
-    for row in copied.iter().map_err(StoreError::from)? {
-        let (key, value) = row.map_err(StoreError::from)?;
+    let legacy = read.open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)?;
+    let copied = read.open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)?;
+    for row in copied.iter()? {
+        let (key, value) = row?;
         let (account_id, target) = decode_change_key(key.value())?;
         let tombstone = super::sibling_changes::decode_copied_tombstone(value.value())?;
         if account_id == tombstone.peer_account_id
-            || deliveries
-                .get(key.value())
-                .map_err(StoreError::from)?
-                .is_some()
-            || legacy.get(key.value()).map_err(StoreError::from)?.is_some()
+            || deliveries.get(key.value())?.is_some()
+            || legacy.get(key.value())?.is_some()
         {
             return Err(corrupt(
                 "copied tombstone conflicts with its conversation or held target",
@@ -418,14 +381,12 @@ pub(super) fn audit_subject(
 ) -> Result<(), MessageArchiveStoreError> {
     let subject = subject.encode();
     let history_seq = log
-        .get(log_subject_key(&subject).as_slice())
-        .map_err(StoreError::from)?
+        .get(log_subject_key(&subject).as_slice())?
         .map(|value| decode_sequence(value.value()))
         .transpose()?
         .ok_or(corrupt("history log has no row for an archive change"))?;
     let logged = log
-        .get(log_row_key(history_seq).as_slice())
-        .map_err(StoreError::from)?
+        .get(log_row_key(history_seq).as_slice())?
         .is_some_and(|value| value.value() == subject.as_slice());
     if !logged || history_seq >= next_seq {
         return Err(corrupt("history log row does not match its subject"));
@@ -442,8 +403,8 @@ fn audit_log_counts(
 ) -> Result<(), MessageArchiveStoreError> {
     let mut rows = 0_u64;
     let mut subjects = 0_u64;
-    for row in log.iter().map_err(StoreError::from)? {
-        let (key, value) = row.map_err(StoreError::from)?;
+    for row in log.iter()? {
+        let (key, value) = row?;
         if is_log_row_key(key.value()) {
             if decode_log_row_key(key.value())? >= next_seq {
                 return Err(corrupt("history log row is past its allocator"));
@@ -466,21 +427,14 @@ fn audit_log_counts(
 /// direction, and has its reverse row; every reverse row has its audience row. Whether every
 /// such DM has its rows is not checked: the DMs a backfill has not opened yet have none.
 fn audit_attachments(read: &redb::ReadTransaction) -> Result<(), MessageArchiveStoreError> {
-    let table = read
-        .open_table(schema::MESSAGE_ARCHIVE_ATTACHMENTS)
-        .map_err(StoreError::from)?;
-    let deliveries = read
-        .open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)
-        .map_err(StoreError::from)?;
-    let records = read
-        .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
-        .map_err(StoreError::from)?;
+    let table = read.open_table(schema::MESSAGE_ARCHIVE_ATTACHMENTS)?;
+    let deliveries = read.open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)?;
+    let records = read.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?;
     load_backfill(&table)?;
-    let present = |key: &[u8]| -> Result<bool, MessageArchiveStoreError> {
-        Ok(table.get(key).map_err(StoreError::from)?.is_some())
-    };
-    for row in table.iter().map_err(StoreError::from)? {
-        let (key, value) = row.map_err(StoreError::from)?;
+    let present =
+        |key: &[u8]| -> Result<bool, MessageArchiveStoreError> { Ok(table.get(key)?.is_some()) };
+    for row in table.iter()? {
+        let (key, value) = row?;
         if is_backfill_key(key.value()) {
             continue;
         }
@@ -501,16 +455,14 @@ fn audit_attachments(read: &redb::ReadTransaction) -> Result<(), MessageArchiveS
         }
         let account_id = row_value.account_id;
         let sequence = deliveries
-            .get(delivery_index_key(account_id, row_value.audience.delivery_id).as_slice())
-            .map_err(StoreError::from)?
+            .get(delivery_index_key(account_id, row_value.audience.delivery_id).as_slice())?
             .map(|value| decode_sequence(value.value()))
             .transpose()?
             .ok_or(corrupt(
                 "archive file audience names no archived DM with files",
             ))?;
         let record = records
-            .get(record_key(account_id, sequence).as_slice())
-            .map_err(StoreError::from)?
+            .get(record_key(account_id, sequence).as_slice())?
             .ok_or(corrupt("delivery index record is missing"))?;
         let message = decode_record(account_id, sequence, record.value())?;
         if message.body != ArchivedMessageBody::Attachments
@@ -526,11 +478,9 @@ fn audit_attachments(read: &redb::ReadTransaction) -> Result<(), MessageArchiveS
 }
 
 fn audit_history_cursors(read: &redb::ReadTransaction) -> Result<(), MessageArchiveStoreError> {
-    let cursors = read
-        .open_table(schema::MESSAGE_ARCHIVE_CURSORS)
-        .map_err(StoreError::from)?;
-    for row in cursors.iter().map_err(StoreError::from)? {
-        let (key, value) = row.map_err(StoreError::from)?;
+    let cursors = read.open_table(schema::MESSAGE_ARCHIVE_CURSORS)?;
+    for row in cursors.iter()? {
+        let (key, value) = row?;
         if key.value().len() != HISTORY_CURSOR_KEY_BYTES {
             return Err(corrupt("invalid history cursor key"));
         }
@@ -543,11 +493,9 @@ fn audit_read_cursors(
     read: &redb::ReadTransaction,
     records: &redb::ReadOnlyTable<&[u8], &[u8]>,
 ) -> Result<(), MessageArchiveStoreError> {
-    let cursors = read
-        .open_table(schema::MESSAGE_ARCHIVE_READ_CURSORS)
-        .map_err(StoreError::from)?;
-    for row in cursors.iter().map_err(StoreError::from)? {
-        let (key, value) = row.map_err(StoreError::from)?;
+    let cursors = read.open_table(schema::MESSAGE_ARCHIVE_READ_CURSORS)?;
+    for row in cursors.iter()? {
+        let (key, value) = row?;
         let (account_id, peer_account_id) = decode_conversation_key(key.value())?;
         let archive_seq = value.value();
         if archive_seq == 0 {
@@ -555,8 +503,7 @@ fn audit_read_cursors(
         }
         let key = record_key(account_id, archive_seq);
         let record = records
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
+            .get(key.as_slice())?
             .ok_or(corrupt("archive read cursor record is missing"))?;
         let message = decode_record(account_id, archive_seq, record.value())?;
         if message.peer_account_id != peer_account_id

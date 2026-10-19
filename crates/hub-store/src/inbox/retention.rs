@@ -31,10 +31,8 @@ fn count(bytes: &[u8]) -> Result<u64, InboxStoreError> {
     })?))
 }
 fn usage(write: &redb::WriteTransaction) -> Result<[u64; 5], InboxStoreError> {
-    let table = write
-        .open_table(schema::INBOX_RETENTION)
-        .map_err(StoreError::from)?;
-    let Some(value) = table.get(USAGE).map_err(StoreError::from)? else {
+    let table = write.open_table(schema::INBOX_RETENTION)?;
+    let Some(value) = table.get(USAGE)? else {
         return Err(InboxStoreError::Corrupt("receipt retention usage missing"));
     };
     if value.value().len() != 40 {
@@ -54,10 +52,8 @@ fn store_usage(write: &redb::WriteTransaction, usage: [u64; 5]) -> Result<(), In
         .flat_map(u64::to_be_bytes)
         .collect::<Vec<_>>();
     write
-        .open_table(schema::INBOX_RETENTION)
-        .map_err(StoreError::from)?
-        .insert(USAGE, bytes.as_slice())
-        .map_err(StoreError::from)?;
+        .open_table(schema::INBOX_RETENTION)?
+        .insert(USAGE, bytes.as_slice())?;
     Ok(())
 }
 fn change(value: u64, added: u64, removed: u64) -> Result<u64, InboxStoreError> {
@@ -90,12 +86,9 @@ pub(crate) fn initialize_in_write(write: &redb::WriteTransaction, fresh: bool) -
     repair_header(write).map_err(|_| StoreError::Corrupt("receipt retention cache initialization"))
 }
 fn phase(write: &redb::WriteTransaction) -> Result<u8, InboxStoreError> {
-    let table = write
-        .open_table(schema::INBOX_RETENTION)
-        .map_err(StoreError::from)?;
+    let table = write.open_table(schema::INBOX_RETENTION)?;
     let value = table
-        .get(CURSOR)
-        .map_err(StoreError::from)?
+        .get(CURSOR)?
         .ok_or(InboxStoreError::Corrupt("receipt retention cursor missing"))?;
     value
         .value()
@@ -105,23 +98,17 @@ fn phase(write: &redb::WriteTransaction) -> Result<u8, InboxStoreError> {
         .ok_or(InboxStoreError::Corrupt("receipt retention phase"))
 }
 fn reset_cache(write: &redb::WriteTransaction) -> Result<(), InboxStoreError> {
-    let mut table = write
-        .open_table(schema::INBOX_RETENTION)
-        .map_err(StoreError::from)?;
-    table.insert(CURSOR, &[6u8][..]).map_err(StoreError::from)?;
-    table
-        .insert(USAGE, &[0u8; 40][..])
-        .map_err(StoreError::from)?;
+    let mut table = write.open_table(schema::INBOX_RETENTION)?;
+    table.insert(CURSOR, &[6u8][..])?;
+    table.insert(USAGE, &[0u8; 40][..])?;
     Ok(())
 }
 fn repair_header(write: &redb::WriteTransaction) -> Result<(), InboxStoreError> {
     let checked = (|| {
         let stage = phase(write)?;
         let cursor = write
-            .open_table(schema::INBOX_RETENTION)
-            .map_err(StoreError::from)?
-            .get(CURSOR)
-            .map_err(StoreError::from)?
+            .open_table(schema::INBOX_RETENTION)?
+            .get(CURSOR)?
             .ok_or(InboxStoreError::Corrupt("retention cursor missing"))?
             .value()
             .to_vec();
@@ -143,16 +130,8 @@ fn repair_header(write: &redb::WriteTransaction) -> Result<(), InboxStoreError> 
             return Ok(false);
         }
         if stage == 5 {
-            let rows = write
-                .open_table(schema::INBOX_RETENTION)
-                .map_err(StoreError::from)?
-                .len()
-                .map_err(StoreError::from)?;
-            let bindings = write
-                .open_table(schema::REPLAY_BINDINGS)
-                .map_err(StoreError::from)?
-                .len()
-                .map_err(StoreError::from)?;
+            let rows = write.open_table(schema::INBOX_RETENTION)?.len()?;
+            let bindings = write.open_table(schema::REPLAY_BINDINGS)?.len()?;
             let Some(display_rows) =
                 super::activity_receipts::row_count(write).map_err(InboxStoreError::Store)?
             else {
@@ -187,10 +166,8 @@ pub(super) fn anchor(
         return Ok(());
     }
     write
-        .open_table(schema::INBOX_RETENTION)
-        .map_err(StoreError::from)?
-        .insert(key(b'a', packet.as_bytes()).as_slice(), replay_key)
-        .map_err(StoreError::from)?;
+        .open_table(schema::INBOX_RETENTION)?
+        .insert(key(b'a', packet.as_bytes()).as_slice(), replay_key)?;
     Ok(())
 }
 pub(crate) fn pin_receipt(
@@ -202,29 +179,21 @@ pub(crate) fn pin_receipt(
         return Ok(());
     }
     let mut counters = usage(write)?;
-    let mut table = write
-        .open_table(schema::INBOX_RETENTION)
-        .map_err(StoreError::from)?;
+    let mut table = write.open_table(schema::INBOX_RETENTION)?;
     if table
-        .get(key(b'e', packet.as_bytes()).as_slice())
-        .map_err(StoreError::from)?
+        .get(key(b'e', packet.as_bytes()).as_slice())?
         .is_some()
     {
         return Ok(());
     }
-    table
-        .insert(key(b'e', packet.as_bytes()).as_slice(), witness)
-        .map_err(StoreError::from)?;
+    table.insert(key(b'e', packet.as_bytes()).as_slice(), witness)?;
     if table
-        .get(key(b'r', packet.as_bytes()).as_slice())
-        .map_err(StoreError::from)?
+        .get(key(b'r', packet.as_bytes()).as_slice())?
         .is_some()
     {
         let bytes = write
-            .open_table(schema::INBOX_RECEIPTS)
-            .map_err(StoreError::from)?
-            .get(packet.as_bytes().as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::INBOX_RECEIPTS)?
+            .get(packet.as_bytes().as_slice())?
             .ok_or(InboxStoreError::Corrupt("source proof receipt missing"))?
             .value()
             .len() as u64;
@@ -247,12 +216,9 @@ pub(super) fn register_receipt(
     let delivery = receipt.unsigned.delivery_id;
     let refkey = key(b'd', delivery.as_bytes());
     let mut counters = usage(write)?;
-    let mut table = write
-        .open_table(schema::INBOX_RETENTION)
-        .map_err(StoreError::from)?;
+    let mut table = write.open_table(schema::INBOX_RETENTION)?;
     let existing = table
-        .get(reference.as_slice())
-        .map_err(StoreError::from)?
+        .get(reference.as_slice())?
         .map(|value| value.value().to_vec());
     if let Some(existing) = existing {
         if existing.as_slice() != delivery.as_bytes() || counters[0] == 0 {
@@ -262,8 +228,7 @@ pub(super) fn register_receipt(
         return Ok(());
     }
     let refs_result = table
-        .get(refkey.as_slice())
-        .map_err(StoreError::from)?
+        .get(refkey.as_slice())?
         .map(|value| count(value.value()))
         .transpose();
     let refs = match refs_result {
@@ -283,8 +248,7 @@ pub(super) fn register_receipt(
     counters[0] = change(counters[0], 1, 0)?;
     counters[2] = change(counters[2], encoded_bytes as u64, 0)?;
     if table
-        .get(key(b'e', receipt.unsigned.packet_id.as_bytes()).as_slice())
-        .map_err(StoreError::from)?
+        .get(key(b'e', receipt.unsigned.packet_id.as_bytes()).as_slice())?
         .is_some()
     {
         counters[3] = change(counters[3], 1, 0)?;
@@ -292,10 +256,8 @@ pub(super) fn register_receipt(
     }
     if refs == 0 {
         let bytes = write
-            .open_table(schema::INBOX)
-            .map_err(StoreError::from)?
-            .get(delivery_key(delivery).as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::INBOX)?
+            .get(delivery_key(delivery).as_slice())?
             .ok_or(InboxStoreError::Corrupt(
                 "retained receipt delivery missing",
             ))?
@@ -304,15 +266,11 @@ pub(super) fn register_receipt(
         counters[1] = change(counters[1], 1, 0)?;
         counters[2] = change(counters[2], bytes, 0)?;
     }
-    table
-        .insert(reference.as_slice(), delivery.as_bytes().as_slice())
-        .map_err(StoreError::from)?;
-    table
-        .insert(
-            refkey.as_slice(),
-            change(refs, 1, 0)?.to_be_bytes().as_slice(),
-        )
-        .map_err(StoreError::from)?;
+    table.insert(reference.as_slice(), delivery.as_bytes().as_slice())?;
+    table.insert(
+        refkey.as_slice(),
+        change(refs, 1, 0)?.to_be_bytes().as_slice(),
+    )?;
     drop(table);
     store_usage(write, counters)
 }
@@ -334,10 +292,8 @@ fn forget_receipt_inner(
     refused: bool,
 ) -> Result<(), InboxStoreError> {
     write
-        .open_table(schema::INBOX_RETENTION)
-        .map_err(StoreError::from)?
-        .remove(key(b'a', packet.as_bytes()).as_slice())
-        .map_err(StoreError::from)?;
+        .open_table(schema::INBOX_RETENTION)?
+        .remove(key(b'a', packet.as_bytes()).as_slice())?;
     let pending = phase(write)?;
     if !refused && (pending < 2 || pending == 6) {
         return Ok(());
@@ -347,10 +303,8 @@ fn forget_receipt_inner(
         return Ok(());
     }
     write
-        .open_table(schema::INBOX_RETENTION)
-        .map_err(StoreError::from)?
-        .remove(key(b'a', packet.as_bytes()).as_slice())
-        .map_err(StoreError::from)?;
+        .open_table(schema::INBOX_RETENTION)?
+        .remove(key(b'a', packet.as_bytes()).as_slice())?;
     if pinned {
         if refused {
             return Err(InboxStoreError::Corrupt("refused receipt is source proof"));
@@ -359,10 +313,8 @@ fn forget_receipt_inner(
     }
     if !refused {
         let receipt = write
-            .open_table(schema::INBOX_RECEIPTS)
-            .map_err(StoreError::from)?
-            .get(packet.as_bytes().as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::INBOX_RECEIPTS)?
+            .get(packet.as_bytes().as_slice())?
             .map(|value| decode_indexed_receipt(value.value()))
             .transpose()?;
         if let Some(receipt) = receipt {
@@ -371,22 +323,15 @@ fn forget_receipt_inner(
         }
     }
     let removed = write
-        .open_table(schema::INBOX_RECEIPTS)
-        .map_err(StoreError::from)?
-        .remove(packet.as_bytes().as_slice())
-        .map_err(StoreError::from)?
+        .open_table(schema::INBOX_RECEIPTS)?
+        .remove(packet.as_bytes().as_slice())?
         .map(|value| value.value().len() as u64);
     let mut counters = usage(write)?;
     let complete_references = phase(write)? >= 4;
-    let mut table = write
-        .open_table(schema::INBOX_RETENTION)
-        .map_err(StoreError::from)?;
-    table
-        .remove(key(b'a', packet.as_bytes()).as_slice())
-        .map_err(StoreError::from)?;
+    let mut table = write.open_table(schema::INBOX_RETENTION)?;
+    table.remove(key(b'a', packet.as_bytes()).as_slice())?;
     let reference = table
-        .remove(key(b'r', packet.as_bytes()).as_slice())
-        .map_err(StoreError::from)?
+        .remove(key(b'r', packet.as_bytes()).as_slice())?
         .map(|value| value.value().to_vec());
     let Some(reference) = reference else {
         return Ok(());
@@ -399,8 +344,7 @@ fn forget_receipt_inner(
     let delivery = DeliveryId::from_bytes(selector);
     let refkey = key(b'd', delivery.as_bytes());
     let refs = table
-        .get(refkey.as_slice())
-        .map_err(StoreError::from)?
+        .get(refkey.as_slice())?
         .map(|value| count(value.value()))
         .transpose();
     let refs = match refs {
@@ -415,29 +359,23 @@ fn forget_receipt_inner(
     counters[0] = change(counters[0], 0, 1)?;
     counters[2] = change(counters[2], 0, removed.unwrap_or(0))?;
     if refs == 0 {
-        table.remove(refkey.as_slice()).map_err(StoreError::from)?;
+        table.remove(refkey.as_slice())?;
         counters[1] = change(counters[1], 0, 1)?;
         // Until the legacy receipt scan finishes, unknown old references may
         // still exist. Preserve their delivery row for the later bounded sweep.
         let row = write
-            .open_table(schema::INBOX)
-            .map_err(StoreError::from)?
-            .get(delivery_key(delivery).as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::INBOX)?
+            .get(delivery_key(delivery).as_slice())?
             .map(|value| value.value().len() as u64)
             .unwrap_or(0);
         counters[2] = change(counters[2], 0, row)?;
         if complete_references {
             write
-                .open_table(schema::INBOX)
-                .map_err(StoreError::from)?
-                .remove(delivery_key(delivery).as_slice())
-                .map_err(StoreError::from)?;
+                .open_table(schema::INBOX)?
+                .remove(delivery_key(delivery).as_slice())?;
         }
     } else {
-        table
-            .insert(refkey.as_slice(), refs.to_be_bytes().as_slice())
-            .map_err(StoreError::from)?;
+        table.insert(refkey.as_slice(), refs.to_be_bytes().as_slice())?;
     }
     drop(table);
     store_usage(write, counters)
@@ -457,12 +395,9 @@ pub(super) fn maintain_in_write(
         return Ok(display_examined);
     }
     let cursor = {
-        let table = write
-            .open_table(schema::INBOX_RETENTION)
-            .map_err(StoreError::from)?;
+        let table = write.open_table(schema::INBOX_RETENTION)?;
         table
-            .get(CURSOR)
-            .map_err(StoreError::from)?
+            .get(CURSOR)?
             .ok_or(InboxStoreError::Corrupt("receipt retention cursor missing"))?
             .value()
             .to_vec()
@@ -475,22 +410,18 @@ pub(super) fn maintain_in_write(
     if stage == 4 {
         let (next, examined) = sweep_deliveries(write, after, limit)?;
         write
-            .open_table(schema::INBOX_RETENTION)
-            .map_err(StoreError::from)?
-            .insert(CURSOR, next.as_slice())
-            .map_err(StoreError::from)?;
+            .open_table(schema::INBOX_RETENTION)?
+            .insert(CURSOR, next.as_slice())?;
         return Ok(examined + display_examined);
     }
-    let table = write
-        .open_table(match stage {
-            0 => schema::RELATIONSHIP_EVENT_PUBLICATION,
-            1 => schema::RELATIONSHIP_PUBLICATION,
-            2 => schema::REPLAY_BINDINGS,
-            3 => schema::INBOX_RECEIPTS,
-            6 => schema::INBOX_RETENTION,
-            _ => return Err(InboxStoreError::Corrupt("receipt retention stage")),
-        })
-        .map_err(StoreError::from)?;
+    let table = write.open_table(match stage {
+        0 => schema::RELATIONSHIP_EVENT_PUBLICATION,
+        1 => schema::RELATIONSHIP_PUBLICATION,
+        2 => schema::REPLAY_BINDINGS,
+        3 => schema::INBOX_RECEIPTS,
+        6 => schema::INBOX_RETENTION,
+        _ => return Err(InboxStoreError::Corrupt("receipt retention stage")),
+    })?;
     let start = [b'a'];
     let mut end = [0xff; 17];
     end[0] = b't';
@@ -510,11 +441,10 @@ pub(super) fn maintain_in_write(
     };
     let range: (Bound<&[u8]>, Bound<&[u8]>) = (lower, upper);
     let rows = table
-        .range::<&[u8]>(range)
-        .map_err(StoreError::from)?
+        .range::<&[u8]>(range)?
         .take(limit)
         .map(|entry| {
-            let (key, value) = entry.map_err(StoreError::from)?;
+            let (key, value) = entry?;
             Ok((key.value().to_vec(), value.value().to_vec()))
         })
         .collect::<Result<Vec<_>, InboxStoreError>>()?;
@@ -539,22 +469,16 @@ pub(super) fn maintain_in_write(
                 let indexed = decode_indexed_receipt(value)?;
                 let packet = indexed.receipt.unsigned.packet_id;
                 let anchored = write
-                    .open_table(schema::INBOX_RETENTION)
-                    .map_err(StoreError::from)?
-                    .get(key(b'a', packet.as_bytes()).as_slice())
-                    .map_err(StoreError::from)?
+                    .open_table(schema::INBOX_RETENTION)?
+                    .get(key(b'a', packet.as_bytes()).as_slice())?
                     .is_some();
                 let live = write
-                    .open_table(schema::INBOX)
-                    .map_err(StoreError::from)?
-                    .get(packet_key(packet).as_slice())
-                    .map_err(StoreError::from)?
+                    .open_table(schema::INBOX)?
+                    .get(packet_key(packet).as_slice())?
                     .is_some();
                 let pinned = write
-                    .open_table(schema::INBOX_RETENTION)
-                    .map_err(StoreError::from)?
-                    .get(key(b'e', packet.as_bytes()).as_slice())
-                    .map_err(StoreError::from)?
+                    .open_table(schema::INBOX_RETENTION)?
+                    .get(key(b'e', packet.as_bytes()).as_slice())?
                     .is_some();
                 if anchored || live || pinned {
                     register_receipt(write, &indexed.receipt, value.len())?;
@@ -565,10 +489,8 @@ pub(super) fn maintain_in_write(
             6 => {
                 if rowkey.as_slice() != CURSOR {
                     write
-                        .open_table(schema::INBOX_RETENTION)
-                        .map_err(StoreError::from)?
-                        .remove(rowkey.as_slice())
-                        .map_err(StoreError::from)?;
+                        .open_table(schema::INBOX_RETENTION)?
+                        .remove(rowkey.as_slice())?;
                 }
             }
             _ => unreachable!(),
@@ -587,10 +509,8 @@ pub(super) fn maintain_in_write(
         next
     };
     write
-        .open_table(schema::INBOX_RETENTION)
-        .map_err(StoreError::from)?
-        .insert(CURSOR, next.as_slice())
-        .map_err(StoreError::from)?;
+        .open_table(schema::INBOX_RETENTION)?
+        .insert(CURSOR, next.as_slice())?;
     Ok(rows.len() + display_examined)
 }
 
@@ -642,13 +562,10 @@ fn sweep_deliveries(
             .as_deref()
             .map_or(Bound::Included(start.as_slice()), Bound::Excluded);
         let row = write
-            .open_table(schema::INBOX)
-            .map_err(StoreError::from)?
-            .range::<&[u8]>((lower, Bound::Included(end.as_slice())))
-            .map_err(StoreError::from)?
+            .open_table(schema::INBOX)?
+            .range::<&[u8]>((lower, Bound::Included(end.as_slice())))?
             .next()
-            .transpose()
-            .map_err(StoreError::from)?
+            .transpose()?
             .map(|(key, _)| key.value().to_vec());
         let Some(row) = row else {
             return Ok((vec![5], examined));
@@ -656,10 +573,8 @@ fn sweep_deliveries(
         examined += 1;
         let referenced = row.len() != ROW
             || write
-                .open_table(schema::INBOX_RETENTION)
-                .map_err(StoreError::from)?
-                .get(key(b'd', &row[1..]).as_slice())
-                .map_err(StoreError::from)?
+                .open_table(schema::INBOX_RETENTION)?
+                .get(key(b'd', &row[1..]).as_slice())?
                 .is_some();
         if referenced {
             previous = Some(row);
@@ -692,10 +607,8 @@ fn unbound_delivery_scan(
             .map_err(|_| InboxStoreError::Corrupt("receipt retention delivery cursor"))?,
     );
     let value = write
-        .open_table(schema::INBOX)
-        .map_err(StoreError::from)?
-        .get(row)
-        .map_err(StoreError::from)?
+        .open_table(schema::INBOX)?
+        .get(row)?
         .map(|value| value.value().to_vec());
     let Some(Ok(binding)) = value.map(|value| decode_delivery_binding(&value)) else {
         return Ok(BindingScan::Finished { scanned: 0 });
@@ -711,17 +624,12 @@ fn unbound_delivery_scan(
     let mut scanned = 0;
     let mut last = Vec::new();
     {
-        let bindings = write
-            .open_table(schema::REPLAY_BINDINGS)
-            .map_err(StoreError::from)?;
-        for entry in bindings
-            .range::<&[u8]>((lower, Bound::Included(end.as_slice())))
-            .map_err(StoreError::from)?
-        {
+        let bindings = write.open_table(schema::REPLAY_BINDINGS)?;
+        for entry in bindings.range::<&[u8]>((lower, Bound::Included(end.as_slice())))? {
             if scanned == limit {
                 return Ok(BindingScan::Paused { last, scanned });
             }
-            let (key, value) = entry.map_err(StoreError::from)?;
+            let (key, value) = entry?;
             scanned += 1;
             if decode_packet_binding(value.value())
                 .map_or(true, |bound| bound.delivery_id == delivery)
@@ -732,29 +640,21 @@ fn unbound_delivery_scan(
         }
     }
     let referenced = write
-        .open_table(schema::INBOX_RETENTION)
-        .map_err(StoreError::from)?
-        .get(key(b'd', delivery.as_bytes()).as_slice())
-        .map_err(StoreError::from)?
+        .open_table(schema::INBOX_RETENTION)?
+        .get(key(b'd', delivery.as_bytes()).as_slice())?
         .is_some();
     if !referenced {
-        write
-            .open_table(schema::INBOX)
-            .map_err(StoreError::from)?
-            .remove(row)
-            .map_err(StoreError::from)?;
+        write.open_table(schema::INBOX)?.remove(row)?;
     }
     Ok(BindingScan::Finished { scanned })
 }
 
 pub(super) fn pending_in_read(read: &redb::ReadTransaction) -> Result<bool, InboxStoreError> {
-    let table = read
-        .open_table(schema::INBOX_RETENTION)
-        .map_err(StoreError::from)?;
-    let Some(cursor) = table.get(CURSOR).map_err(StoreError::from)? else {
+    let table = read.open_table(schema::INBOX_RETENTION)?;
+    let Some(cursor) = table.get(CURSOR)? else {
         return Ok(true);
     };
-    let Some(usage) = table.get(USAGE).map_err(StoreError::from)? else {
+    let Some(usage) = table.get(USAGE)? else {
         return Ok(true);
     };
     Ok(cursor.value() != [5u8]
@@ -776,10 +676,8 @@ pub(super) fn pinned_in_read(
     packet: PacketId,
 ) -> Result<bool, InboxStoreError> {
     let witness = read
-        .open_table(schema::INBOX_RETENTION)
-        .map_err(StoreError::from)?
-        .get(key(b'e', packet.as_bytes()).as_slice())
-        .map_err(StoreError::from)?
+        .open_table(schema::INBOX_RETENTION)?
+        .get(key(b'e', packet.as_bytes()).as_slice())?
         .map(|value| value.value().to_vec());
     let Some(witness) = witness else {
         return Ok(false);
@@ -792,10 +690,8 @@ pub(super) fn pinned_in_read(
             schema::RELATIONSHIP_EVENT_PUBLICATION
         } else {
             schema::RELATIONSHIP_PUBLICATION
-        })
-        .map_err(StoreError::from)?
-        .get(&witness[1..])
-        .map_err(StoreError::from)?
+        })?
+        .get(&witness[1..])?
         .map(|value| value.value().to_vec());
     Ok(pin_witness(packet, &witness, row.as_deref()))
 }
@@ -804,10 +700,8 @@ pub(super) fn pinned_in_write(
     packet: PacketId,
 ) -> Result<bool, InboxStoreError> {
     let witness = write
-        .open_table(schema::INBOX_RETENTION)
-        .map_err(StoreError::from)?
-        .get(key(b'e', packet.as_bytes()).as_slice())
-        .map_err(StoreError::from)?
+        .open_table(schema::INBOX_RETENTION)?
+        .get(key(b'e', packet.as_bytes()).as_slice())?
         .map(|value| value.value().to_vec());
     let Some(witness) = witness else {
         return Ok(false);
@@ -821,10 +715,8 @@ pub(super) fn pinned_in_write(
             schema::RELATIONSHIP_EVENT_PUBLICATION
         } else {
             schema::RELATIONSHIP_PUBLICATION
-        })
-        .map_err(StoreError::from)?
-        .get(&witness[1..])
-        .map_err(StoreError::from)?
+        })?
+        .get(&witness[1..])?
         .map(|value| value.value().to_vec());
     if !pin_witness(packet, &witness, row.as_deref()) {
         reset_cache(write)?;
@@ -841,12 +733,9 @@ pub(super) fn delivery_retained(
     if phase(write)? == 6 {
         return Err(InboxStoreError::RetentionBackfillPending);
     }
-    let table = write
-        .open_table(schema::INBOX_RETENTION)
-        .map_err(StoreError::from)?;
+    let table = write.open_table(schema::INBOX_RETENTION)?;
     if table
-        .get(key(b'd', delivery.as_bytes()).as_slice())
-        .map_err(StoreError::from)?
+        .get(key(b'd', delivery.as_bytes()).as_slice())?
         .is_some()
     {
         return Ok(true);

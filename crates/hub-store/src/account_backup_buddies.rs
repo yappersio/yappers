@@ -35,6 +35,8 @@ pub enum BackupBuddyStoreError {
     Conflict,
 }
 
+store_error_from_redb!(BackupBuddyStoreError);
+
 /// Both sides' standing statements between this account and one friend.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BackupTrustStanding {
@@ -122,16 +124,9 @@ impl BackupBuddyRepository<'_> {
         };
         let encoded =
             encode_canonical_body(trust).map_err(|_| BackupBuddyStoreError::Unverified)?;
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         let outcome = {
-            let mut table = write
-                .open_table(schema::BACKUP_TRUST_RECORDS)
-                .map_err(StoreError::from)?;
+            let mut table = write.open_table(schema::BACKUP_TRUST_RECORDS)?;
             let key = trust_key(unsigned.grantor, unsigned.grantee);
             let previous = read_trust(&table, &key)?;
             if previous
@@ -140,30 +135,22 @@ impl BackupBuddyRepository<'_> {
             {
                 BackupTrustRecordOutcome::AlreadyKnown
             } else {
-                table
-                    .insert(key.as_slice(), encoded.as_slice())
-                    .map_err(StoreError::from)?;
+                table.insert(key.as_slice(), encoded.as_slice())?;
                 BackupTrustRecordOutcome::Recorded
             }
         };
         if outcome == BackupTrustRecordOutcome::Recorded && !unsigned.granted {
             write
-                .open_table(schema::BACKUP_HELD_COPIES)
-                .map_err(StoreError::from)?
-                .remove(peer.as_bytes().as_slice())
-                .map_err(StoreError::from)?;
+                .open_table(schema::BACKUP_HELD_COPIES)?
+                .remove(peer.as_bytes().as_slice())?;
             write
-                .open_table(schema::BACKUP_HELD_META)
-                .map_err(StoreError::from)?
-                .remove(peer.as_bytes().as_slice())
-                .map_err(StoreError::from)?;
+                .open_table(schema::BACKUP_HELD_META)?
+                .remove(peer.as_bytes().as_slice())?;
             write
-                .open_table(schema::BACKUP_HOLDER_CHECKS)
-                .map_err(StoreError::from)?
-                .remove(peer.as_bytes().as_slice())
-                .map_err(StoreError::from)?;
+                .open_table(schema::BACKUP_HOLDER_CHECKS)?
+                .remove(peer.as_bytes().as_slice())?;
         }
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(outcome)
     }
 
@@ -173,14 +160,8 @@ impl BackupBuddyRepository<'_> {
         local: AccountId,
         peer: AccountId,
     ) -> Result<BackupTrustStanding, BackupBuddyStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::BACKUP_TRUST_RECORDS)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::BACKUP_TRUST_RECORDS)?;
         Ok(BackupTrustStanding {
             own: read_trust(&table, &trust_key(local, peer))?,
             peer: read_trust(&table, &trust_key(peer, local))?,
@@ -192,17 +173,11 @@ impl BackupBuddyRepository<'_> {
         &self,
         local: AccountId,
     ) -> Result<Vec<(AccountId, BackupTrustStanding)>, BackupBuddyStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::BACKUP_TRUST_RECORDS)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::BACKUP_TRUST_RECORDS)?;
         let mut standings = std::collections::BTreeMap::<AccountId, BackupTrustStanding>::new();
-        for row in table.iter().map_err(StoreError::from)? {
-            let (_, value) = row.map_err(StoreError::from)?;
+        for row in table.iter()? {
+            let (_, value) = row?;
             let Ok(trust) = decode_canonical_body::<SignedBackupTrust>(value.value()) else {
                 continue;
             };
@@ -240,16 +215,9 @@ impl BackupBuddyRepository<'_> {
             received_at_ms: now_ms,
             challenged_at_ms: 0,
         };
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         if owner != local {
-            let trust = write
-                .open_table(schema::BACKUP_TRUST_RECORDS)
-                .map_err(StoreError::from)?;
+            let trust = write.open_table(schema::BACKUP_TRUST_RECORDS)?;
             let standing = BackupTrustStanding {
                 own: read_trust(&trust, &trust_key(local, owner))?,
                 peer: read_trust(&trust, &trust_key(owner, local))?,
@@ -259,9 +227,7 @@ impl BackupBuddyRepository<'_> {
             }
         }
         {
-            let mut meta = write
-                .open_table(schema::BACKUP_HELD_META)
-                .map_err(StoreError::from)?;
+            let mut meta = write.open_table(schema::BACKUP_HELD_META)?;
             match read_meta(&meta, owner)? {
                 Some(held) if incoming.backup_version < held.backup_version => {
                     return Err(BackupBuddyStoreError::Rollback);
@@ -277,28 +243,19 @@ impl BackupBuddyRepository<'_> {
             meta.insert(
                 owner.as_bytes().as_slice(),
                 encode_meta(&incoming).as_slice(),
-            )
-            .map_err(StoreError::from)?;
+            )?;
         }
         write
-            .open_table(schema::BACKUP_HELD_COPIES)
-            .map_err(StoreError::from)?
-            .insert(owner.as_bytes().as_slice(), file)
-            .map_err(StoreError::from)?;
-        write.commit().map_err(StoreError::from)?;
+            .open_table(schema::BACKUP_HELD_COPIES)?
+            .insert(owner.as_bytes().as_slice(), file)?;
+        write.commit()?;
         Ok(HoldOutcome::Installed)
     }
 
     /// What this device holds of `owner`'s backup.
     pub fn held(&self, owner: AccountId) -> Result<Option<HeldBackupMeta>, BackupBuddyStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let meta = read
-            .open_table(schema::BACKUP_HELD_META)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let meta = read.open_table(schema::BACKUP_HELD_META)?;
         read_meta(&meta, owner)
     }
 
@@ -307,24 +264,13 @@ impl BackupBuddyRepository<'_> {
         &self,
         owner: AccountId,
     ) -> Result<Option<(HeldBackupMeta, Vec<u8>)>, BackupBuddyStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let meta = read
-            .open_table(schema::BACKUP_HELD_META)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let meta = read.open_table(schema::BACKUP_HELD_META)?;
         let Some(held) = read_meta(&meta, owner)? else {
             return Ok(None);
         };
-        let files = read
-            .open_table(schema::BACKUP_HELD_COPIES)
-            .map_err(StoreError::from)?;
-        let Some(file) = files
-            .get(owner.as_bytes().as_slice())
-            .map_err(StoreError::from)?
-        else {
+        let files = read.open_table(schema::BACKUP_HELD_COPIES)?;
+        let Some(file) = files.get(owner.as_bytes().as_slice())? else {
             return Ok(None);
         };
         let file = file.value().to_vec();
@@ -333,17 +279,11 @@ impl BackupBuddyRepository<'_> {
 
     /// Every copy held, this account's own included.
     pub fn held_copies(&self) -> Result<Vec<HeldBackupMeta>, BackupBuddyStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let meta = read
-            .open_table(schema::BACKUP_HELD_META)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let meta = read.open_table(schema::BACKUP_HELD_META)?;
         let mut held = Vec::new();
-        for row in meta.iter().map_err(StoreError::from)? {
-            let (key, value) = row.map_err(StoreError::from)?;
+        for row in meta.iter()? {
+            let (key, value) = row?;
             let Ok(owner) = <[u8; 32]>::try_from(key.value()) else {
                 continue;
             };
@@ -360,45 +300,29 @@ impl BackupBuddyRepository<'_> {
         owner: AccountId,
         now_ms: u64,
     ) -> Result<(), BackupBuddyStoreError> {
-        let write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
+        let write = self.store.database().begin_write()?;
         {
-            let mut meta = write
-                .open_table(schema::BACKUP_HELD_META)
-                .map_err(StoreError::from)?;
+            let mut meta = write.open_table(schema::BACKUP_HELD_META)?;
             if let Some(mut held) = read_meta(&meta, owner)? {
                 held.challenged_at_ms = held.challenged_at_ms.max(now_ms);
-                meta.insert(owner.as_bytes().as_slice(), encode_meta(&held).as_slice())
-                    .map_err(StoreError::from)?;
+                meta.insert(owner.as_bytes().as_slice(), encode_meta(&held).as_slice())?;
             }
         }
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(())
     }
 
     /// Stops holding `owner`'s backup. Returns whether a copy was dropped.
     pub fn drop_held(&self, owner: AccountId) -> Result<bool, BackupBuddyStoreError> {
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         let dropped = write
-            .open_table(schema::BACKUP_HELD_META)
-            .map_err(StoreError::from)?
-            .remove(owner.as_bytes().as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::BACKUP_HELD_META)?
+            .remove(owner.as_bytes().as_slice())?
             .is_some();
         write
-            .open_table(schema::BACKUP_HELD_COPIES)
-            .map_err(StoreError::from)?
-            .remove(owner.as_bytes().as_slice())
-            .map_err(StoreError::from)?;
-        write.commit().map_err(StoreError::from)?;
+            .open_table(schema::BACKUP_HELD_COPIES)?
+            .remove(owner.as_bytes().as_slice())?;
+        write.commit()?;
         Ok(dropped)
     }
 
@@ -408,48 +332,33 @@ impl BackupBuddyRepository<'_> {
         &self,
         check: BackupHolderCheck,
     ) -> Result<(), BackupBuddyStoreError> {
-        let write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
+        let write = self.store.database().begin_write()?;
         {
-            let mut table = write
-                .open_table(schema::BACKUP_HOLDER_CHECKS)
-                .map_err(StoreError::from)?;
+            let mut table = write.open_table(schema::BACKUP_HOLDER_CHECKS)?;
             let previous = table
-                .get(check.holder.as_bytes().as_slice())
-                .map_err(StoreError::from)?
+                .get(check.holder.as_bytes().as_slice())?
                 .and_then(|row| decode_check(check.holder, row.value()));
             if previous.is_none_or(|previous| {
                 (previous.backup_version, previous.verified_at_ms)
                     <= (check.backup_version, check.verified_at_ms)
             }) {
-                table
-                    .insert(
-                        check.holder.as_bytes().as_slice(),
-                        encode_check(&check).as_slice(),
-                    )
-                    .map_err(StoreError::from)?;
+                table.insert(
+                    check.holder.as_bytes().as_slice(),
+                    encode_check(&check).as_slice(),
+                )?;
             }
         }
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(())
     }
 
     /// Every holder's newest verified check.
     pub fn holder_checks(&self) -> Result<Vec<BackupHolderCheck>, BackupBuddyStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::BACKUP_HOLDER_CHECKS)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::BACKUP_HOLDER_CHECKS)?;
         let mut checks = Vec::new();
-        for row in table.iter().map_err(StoreError::from)? {
-            let (key, value) = row.map_err(StoreError::from)?;
+        for row in table.iter()? {
+            let (key, value) = row?;
             let Ok(holder) = <[u8; 32]>::try_from(key.value()) else {
                 continue;
             };
@@ -459,15 +368,6 @@ impl BackupBuddyRepository<'_> {
         }
         Ok(checks)
     }
-}
-
-fn durable(write: &mut redb::WriteTransaction) -> Result<(), BackupBuddyStoreError> {
-    write
-        .set_durability(redb::Durability::Immediate)
-        .map_err(StoreError::from)?;
-    write.set_two_phase_commit(true);
-    write.set_quick_repair(true);
-    Ok(())
 }
 
 fn trust_key(grantor: AccountId, grantee: AccountId) -> [u8; 64] {
@@ -482,8 +382,7 @@ fn read_trust(
     key: &[u8; 64],
 ) -> Result<Option<SignedBackupTrust>, BackupBuddyStoreError> {
     Ok(table
-        .get(key.as_slice())
-        .map_err(StoreError::from)?
+        .get(key.as_slice())?
         .and_then(|row| decode_canonical_body::<SignedBackupTrust>(row.value()).ok()))
 }
 
@@ -492,8 +391,7 @@ fn read_meta(
     owner: AccountId,
 ) -> Result<Option<HeldBackupMeta>, BackupBuddyStoreError> {
     Ok(table
-        .get(owner.as_bytes().as_slice())
-        .map_err(StoreError::from)?
+        .get(owner.as_bytes().as_slice())?
         .and_then(|row| decode_meta(owner, row.value())))
 }
 

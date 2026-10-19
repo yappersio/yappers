@@ -209,8 +209,7 @@ fn an_aborted_transaction_publishes_neither_reservation_nor_row() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(Some(dir.path())).unwrap();
     {
-        let mut write = store.database().begin_write().unwrap();
-        durable(&mut write).unwrap();
+        let write = crate::durable_write(&store.database()).unwrap();
         reserve_in_write(&write, owner(), device(1)).unwrap();
         // Drop without commit simulates cancellation before publication.
     }

@@ -1,13 +1,10 @@
 use hub_core::ids::AccountId;
 use redb::ReadableTable;
 
-use crate::StoreError;
-
 use super::{ManifestStoreError, StorageClass};
 
 const VALUE_VERSION: u16 = 1;
-const VALUE_BYTES: usize = 2 + 8 + 8 + 8 + 32;
-const DIGEST_DOMAIN: &str = "hub.trusted-manifest-state.v1";
+const VALUE_BYTES: usize = 2 + 8 + 8 + 8;
 
 pub(super) const GLOBAL_KEY: &[u8] = b"global";
 pub(super) const MAX_TRUSTED_MANIFESTS_TOTAL: u64 = 200_000;
@@ -74,7 +71,7 @@ pub(super) fn read_guard<T>(
 where
     T: ReadableTable<&'static [u8], &'static [u8]>,
 {
-    let expected = table.get(key).map_err(StoreError::from)?;
+    let expected = table.get(key)?;
     if expected
         .as_ref()
         .is_some_and(|value| value.value().len() != VALUE_BYTES)
@@ -103,7 +100,7 @@ pub(super) fn validate_table_shape<T>(table: &T) -> Result<(), ManifestStoreErro
 where
     T: ReadableTable<&'static [u8], &'static [u8]>,
 {
-    if table.len().map_err(StoreError::from)? > MAX_TRUSTED_MANIFESTS_TOTAL + 1 {
+    if table.len()? > MAX_TRUSTED_MANIFESTS_TOTAL + 1 {
         return Err(ManifestStoreError::Corrupt(
             "trusted manifest state row quota exceeded",
         ));
@@ -117,7 +114,6 @@ pub(super) fn encode(value: UsageState) -> Vec<u8> {
     bytes.extend_from_slice(&value.revision.to_be_bytes());
     bytes.extend_from_slice(&value.records.to_be_bytes());
     bytes.extend_from_slice(&value.stored_bytes.to_be_bytes());
-    bytes.extend_from_slice(&blake3::derive_key(DIGEST_DOMAIN, &bytes));
     bytes
 }
 
@@ -128,7 +124,6 @@ pub(super) fn decode(bytes: &[u8]) -> Result<UsageState, ManifestStoreError> {
                 .try_into()
                 .map_err(|_| ManifestStoreError::Corrupt("manifest state is truncated"))?,
         ) != VALUE_VERSION
-        || blake3::derive_key(DIGEST_DOMAIN, &bytes[..26]) != bytes[26..]
     {
         return Err(ManifestStoreError::Corrupt(
             "trusted manifest state is invalid",

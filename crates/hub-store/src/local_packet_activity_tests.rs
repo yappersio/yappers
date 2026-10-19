@@ -133,3 +133,38 @@ fn a_damaged_count_is_rebuilt_from_the_rows() {
     audit(&store.database()).unwrap();
     assert_eq!(store.packet_activity().count(account).unwrap(), 2);
 }
+
+/// One activity row that does not decode never fails a send or receive: replacing it, or
+/// evicting it as the oldest past the bound, treats it as gone.
+#[test]
+fn an_unreadable_row_is_replaced_or_evicted_without_failing_the_write() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let account = AccountId::from_bytes([1; 32]);
+    let records = (0..MAX_PACKET_ACTIVITY_ROWS)
+        .map(|index| record(account, index, ActivityDirection::SENT))
+        .collect::<Vec<_>>();
+    insert_all(&store, &records);
+    let damage = |index: usize| {
+        let write = store.database().begin_write().unwrap();
+        write
+            .open_table(schema::LOCAL_PACKET_ACTIVITY)
+            .unwrap()
+            .insert(records[index].key().as_slice(), [7_u8; 3].as_slice())
+            .unwrap();
+        write.commit().unwrap();
+    };
+    damage(5);
+    insert_all(&store, &[records[5].clone()]);
+    damage(0);
+    insert_all(
+        &store,
+        &[record(
+            account,
+            MAX_PACKET_ACTIVITY_ROWS,
+            ActivityDirection::SENT,
+        )],
+    );
+    let activity = store.packet_activity();
+    assert_eq!(activity.count(account).unwrap(), MAX_PACKET_ACTIVITY_ROWS);
+}

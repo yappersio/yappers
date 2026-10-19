@@ -10,7 +10,7 @@ use hub_core::{
 use hub_viewbase::{RelationshipLaneReduction, RelationshipLaneSelector};
 use redb::{ReadableDatabase, ReadableTable};
 
-use crate::{Store, StoreError, documents::account_document_count, repository_usage, schema};
+use crate::{Store, documents::account_document_count, repository_usage, schema};
 
 use super::{
     RelationshipStoreError,
@@ -81,14 +81,9 @@ impl<'store> RelationshipRepository<'store> {
         local_account: AccountId,
         verified: &RelationshipLaneReduction,
     ) -> Result<RelationshipAppendOutcome, RelationshipStoreError> {
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         let outcome = append_verified_lane_in_write(&write, local_account, verified, None)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(outcome)
     }
 
@@ -97,20 +92,10 @@ impl<'store> RelationshipRepository<'store> {
         local_account: AccountId,
         selector: RelationshipLaneSelector,
     ) -> Result<Option<RelationshipLaneSnapshot>, RelationshipStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let index = read
-            .open_table(schema::RELATIONSHIP_LANE_INDEX)
-            .map_err(StoreError::from)?;
-        let events = read
-            .open_table(schema::RELATIONSHIP_EVENTS)
-            .map_err(StoreError::from)?;
-        let reductions = read
-            .open_table(schema::RELATIONSHIP_LANE_REDUCTION)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let index = read.open_table(schema::RELATIONSHIP_LANE_INDEX)?;
+        let events = read.open_table(schema::RELATIONSHIP_EVENTS)?;
+        let reductions = read.open_table(schema::RELATIONSHIP_LANE_REDUCTION)?;
         let lane = load_lane_from_tables(local_account, selector, &index, &events, &reductions)?;
         Ok(lane.reduction.map(|reduction| RelationshipLaneSnapshot {
             local_account,
@@ -125,17 +110,10 @@ impl<'store> RelationshipRepository<'store> {
         local_account: AccountId,
         event_id: RelationshipEventId,
     ) -> Result<Option<SignedRelationshipEvent>, RelationshipStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let events = read
-            .open_table(schema::RELATIONSHIP_EVENTS)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let events = read.open_table(schema::RELATIONSHIP_EVENTS)?;
         events
-            .get(keys::event_key(local_account, event_id).as_slice())
-            .map_err(StoreError::from)?
+            .get(keys::event_key(local_account, event_id).as_slice())?
             .map(|value| decode_event(local_account, event_id, value.value()))
             .transpose()
     }
@@ -144,16 +122,10 @@ impl<'store> RelationshipRepository<'store> {
         &self,
         local_account: AccountId,
     ) -> Result<RelationshipUsageSnapshot, RelationshipStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         let usage = read
-            .open_table(schema::RELATIONSHIP_USAGE)
-            .map_err(StoreError::from)?
-            .get(local_account.as_bytes().as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::RELATIONSHIP_USAGE)?
+            .get(local_account.as_bytes().as_slice())?
             .map(|value| repository_usage::decode_relationship_usage(value.value()))
             .transpose()?
             .unwrap_or_else(|| repository_usage::RelationshipUsage::zero(local_account));
@@ -211,15 +183,9 @@ pub(super) fn append_verified_lane_in_write(
     let persisted = structural.persisted(local_account, selector, &provided.events)?;
 
     let existing = {
-        let index = write
-            .open_table(schema::RELATIONSHIP_LANE_INDEX)
-            .map_err(StoreError::from)?;
-        let events = write
-            .open_table(schema::RELATIONSHIP_EVENTS)
-            .map_err(StoreError::from)?;
-        let reductions = write
-            .open_table(schema::RELATIONSHIP_LANE_REDUCTION)
-            .map_err(StoreError::from)?;
+        let index = write.open_table(schema::RELATIONSHIP_LANE_INDEX)?;
+        let events = write.open_table(schema::RELATIONSHIP_EVENTS)?;
+        let reductions = write.open_table(schema::RELATIONSHIP_LANE_REDUCTION)?;
         load_lane_from_tables(local_account, selector, &index, &events, &reductions)?
     };
     for (event_id, event) in &existing.events {
@@ -243,19 +209,13 @@ pub(super) fn append_verified_lane_in_write(
     })?;
 
     let (document_count, document_bytes) = {
-        let index = write
-            .open_table(schema::RELATIONSHIP_LANE_INDEX)
-            .map_err(StoreError::from)?;
-        let events = write
-            .open_table(schema::RELATIONSHIP_EVENTS)
-            .map_err(StoreError::from)?;
+        let index = write.open_table(schema::RELATIONSHIP_LANE_INDEX)?;
+        let events = write.open_table(schema::RELATIONSHIP_EVENTS)?;
         document_usage(local_account, descriptor.peer_account, &index, &events)?
     };
     enforce_document_quota(document_count, document_bytes, new_ids.len(), new_bytes)?;
     {
-        let index = write
-            .open_table(schema::RELATIONSHIP_LANE_INDEX)
-            .map_err(StoreError::from)?;
+        let index = write.open_table(schema::RELATIONSHIP_LANE_INDEX)?;
         let selectors = direction_selectors(
             local_account,
             selector.event_account,
@@ -273,13 +233,8 @@ pub(super) fn append_verified_lane_in_write(
     let mut directory_usage = read_directory_usage(write)?;
     let reservation_key = keys::reservation_key(local_account, document_id);
     let created_peer_reservation = {
-        let reservations = write
-            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
-            .map_err(StoreError::from)?;
-        match reservations
-            .get(reservation_key.as_slice())
-            .map_err(StoreError::from)?
-        {
+        let reservations = write.open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?;
+        match reservations.get(reservation_key.as_slice())? {
             Some(value) => {
                 let reservation = reservation::decode(value.value())?;
                 if reservation.local_account != local_account
@@ -296,9 +251,7 @@ pub(super) fn append_verified_lane_in_write(
         }
     };
     if created_peer_reservation {
-        let documents = write
-            .open_table(schema::DOCUMENTS)
-            .map_err(StoreError::from)?;
+        let documents = write.open_table(schema::DOCUMENTS)?;
         if account_document_count(local_account, &documents)?
             > MAX_ACCOUNT_DOCUMENTS_WITH_RELATIONSHIPS
         {
@@ -317,57 +270,41 @@ pub(super) fn append_verified_lane_in_write(
     )?;
 
     {
-        let mut events = write
-            .open_table(schema::RELATIONSHIP_EVENTS)
-            .map_err(StoreError::from)?;
-        let mut index = write
-            .open_table(schema::RELATIONSHIP_LANE_INDEX)
-            .map_err(StoreError::from)?;
+        let mut events = write.open_table(schema::RELATIONSHIP_EVENTS)?;
+        let mut index = write.open_table(schema::RELATIONSHIP_LANE_INDEX)?;
         for event_id in &new_ids {
             let event = &provided.events[event_id];
             let event_key = keys::event_key(local_account, *event_id);
-            if events
-                .get(event_key.as_slice())
-                .map_err(StoreError::from)?
-                .is_some()
-            {
+            if events.get(event_key.as_slice())?.is_some() {
                 return Err(RelationshipStoreError::Corrupt(
                     "relationship event exists without its lane index",
                 ));
             }
-            events
-                .insert(event_key.as_slice(), provided.encoded[event_id].as_slice())
-                .map_err(StoreError::from)?;
+            events.insert(event_key.as_slice(), provided.encoded[event_id].as_slice())?;
             let index_key = keys::lane_index_key(
                 local_account,
                 selector,
                 event.unsigned.id_body.lane_seq,
                 *event_id,
             );
-            index
-                .insert(index_key.as_slice(), &[][..])
-                .map_err(StoreError::from)?;
+            index.insert(index_key.as_slice(), &[][..])?;
         }
     }
     write
-        .open_table(schema::RELATIONSHIP_LANE_REDUCTION)
-        .map_err(StoreError::from)?
+        .open_table(schema::RELATIONSHIP_LANE_REDUCTION)?
         .insert(
             keys::lane_selector_key(local_account, selector).as_slice(),
             encode_reduction(&persisted)?.as_slice(),
-        )
-        .map_err(StoreError::from)?;
+        )?;
     if created_peer_reservation {
         let reservation =
             RelationshipPeerReservation::reserved(local_account, document_id, descriptor);
         write
-            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
-            .map_err(StoreError::from)?
+            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
             .insert(
                 reservation_key.as_slice(),
                 reservation::encode(&reservation)?.as_slice(),
-            )
-            .map_err(StoreError::from)?;
+            )?;
         super::quarantine::ensure_empty_frontier(write, local_account)?;
     }
     persist_usage(write, &account_usage, &directory_usage)?;
@@ -427,11 +364,8 @@ where
 {
     let (start, end) = keys::lane_range(local_account, selector);
     let mut events = BTreeMap::new();
-    for entry in index
-        .range(start.as_slice()..=end.as_slice())
-        .map_err(StoreError::from)?
-    {
-        let (key, marker) = entry.map_err(StoreError::from)?;
+    for entry in index.range(start.as_slice()..=end.as_slice())? {
+        let (key, marker) = entry?;
         if !marker.value().is_empty() {
             return Err(RelationshipStoreError::Corrupt(
                 "relationship lane index marker is not empty",
@@ -445,12 +379,12 @@ where
             ));
         }
         let event_key = keys::event_key(local_account, event_id);
-        let event = event_table
-            .get(event_key.as_slice())
-            .map_err(StoreError::from)?
-            .ok_or(RelationshipStoreError::Corrupt(
-                "relationship lane index references a missing event",
-            ))?;
+        let event =
+            event_table
+                .get(event_key.as_slice())?
+                .ok_or(RelationshipStoreError::Corrupt(
+                    "relationship lane index references a missing event",
+                ))?;
         let event = decode_event(local_account, event_id, event.value())?;
         if event.unsigned.id_body.lane_seq != lane_seq
             || events.insert(event_id, event).is_some()
@@ -463,8 +397,7 @@ where
     }
     let reduction_key = keys::lane_selector_key(local_account, selector);
     let persisted = reduction_table
-        .get(reduction_key.as_slice())
-        .map_err(StoreError::from)?
+        .get(reduction_key.as_slice())?
         .map(|value| decode_reduction(value.value()))
         .transpose()?;
     match (&events.is_empty(), &persisted) {
@@ -537,11 +470,8 @@ where
     let mut bytes = 0_u64;
     for (event_account, peer) in [(local_account, peer_account), (peer_account, local_account)] {
         let (start, end) = keys::document_range(local_account, event_account, peer);
-        for entry in index
-            .range(start.as_slice()..=end.as_slice())
-            .map_err(StoreError::from)?
-        {
-            let (key, marker) = entry.map_err(StoreError::from)?;
+        for entry in index.range(start.as_slice()..=end.as_slice())? {
+            let (key, marker) = entry?;
             if !marker.value().is_empty() {
                 return Err(RelationshipStoreError::Corrupt(
                     "relationship lane index marker is not empty",
@@ -554,12 +484,12 @@ where
                 ));
             }
             let event_key = keys::event_key(local_account, event_id);
-            let value = events
-                .get(event_key.as_slice())
-                .map_err(StoreError::from)?
-                .ok_or(RelationshipStoreError::Corrupt(
-                    "relationship document index references a missing event",
-                ))?;
+            let value =
+                events
+                    .get(event_key.as_slice())?
+                    .ok_or(RelationshipStoreError::Corrupt(
+                        "relationship document index references a missing event",
+                    ))?;
             bytes = bytes
                 .checked_add(u64::try_from(value.value().len()).map_err(|_| {
                     RelationshipStoreError::Corrupt("relationship event byte count overflows")
@@ -586,11 +516,8 @@ where
 {
     let (start, end) = keys::document_range(local_account, event_account, peer_account);
     let mut selectors = BTreeSet::new();
-    for entry in index
-        .range(start.as_slice()..=end.as_slice())
-        .map_err(StoreError::from)?
-    {
-        let (key, marker) = entry.map_err(StoreError::from)?;
+    for entry in index.range(start.as_slice()..=end.as_slice())? {
+        let (key, marker) = entry?;
         if !marker.value().is_empty() {
             return Err(RelationshipStoreError::Corrupt(
                 "relationship lane index marker is not empty",
@@ -634,10 +561,8 @@ pub(crate) fn read_account_usage(
     local_account: AccountId,
 ) -> Result<repository_usage::RelationshipUsage, RelationshipStoreError> {
     let usage = write
-        .open_table(schema::RELATIONSHIP_USAGE)
-        .map_err(StoreError::from)?
-        .get(local_account.as_bytes().as_slice())
-        .map_err(StoreError::from)?
+        .open_table(schema::RELATIONSHIP_USAGE)?
+        .get(local_account.as_bytes().as_slice())?
         .map(|value| repository_usage::decode_relationship_usage(value.value()))
         .transpose()?
         .unwrap_or_else(|| repository_usage::RelationshipUsage::zero(local_account));
@@ -652,12 +577,9 @@ pub(crate) fn read_account_usage(
 pub(crate) fn read_directory_usage(
     write: &redb::WriteTransaction,
 ) -> Result<repository_usage::RelationshipDirectoryUsage, RelationshipStoreError> {
-    let table = write
-        .open_table(schema::RELATIONSHIP_DIRECTORY_USAGE)
-        .map_err(StoreError::from)?;
+    let table = write.open_table(schema::RELATIONSHIP_DIRECTORY_USAGE)?;
     let value = table
-        .get(repository_usage::DIRECTORY_USAGE_KEY.as_slice())
-        .map_err(StoreError::from)?
+        .get(repository_usage::DIRECTORY_USAGE_KEY.as_slice())?
         .ok_or(RelationshipStoreError::Corrupt(
             "relationship directory usage is missing",
         ))?;
@@ -757,32 +679,15 @@ pub(crate) fn persist_usage(
     directory: &repository_usage::RelationshipDirectoryUsage,
 ) -> Result<(), RelationshipStoreError> {
     crate::account_evidence::touch_in_write(write, account.local_account)?;
+    write.open_table(schema::RELATIONSHIP_USAGE)?.insert(
+        account.local_account.as_bytes().as_slice(),
+        repository_usage::encode_relationship_usage(account)?.as_slice(),
+    )?;
     write
-        .open_table(schema::RELATIONSHIP_USAGE)
-        .map_err(StoreError::from)?
-        .insert(
-            account.local_account.as_bytes().as_slice(),
-            repository_usage::encode_relationship_usage(account)?.as_slice(),
-        )
-        .map_err(StoreError::from)?;
-    write
-        .open_table(schema::RELATIONSHIP_DIRECTORY_USAGE)
-        .map_err(StoreError::from)?
+        .open_table(schema::RELATIONSHIP_DIRECTORY_USAGE)?
         .insert(
             repository_usage::DIRECTORY_USAGE_KEY.as_slice(),
             repository_usage::encode_relationship_directory_usage(directory)?.as_slice(),
-        )
-        .map_err(StoreError::from)?;
-    Ok(())
-}
-
-pub(crate) fn durable_write(
-    write: &mut redb::WriteTransaction,
-) -> Result<(), RelationshipStoreError> {
-    write
-        .set_durability(redb::Durability::Immediate)
-        .map_err(StoreError::from)?;
-    write.set_two_phase_commit(true);
-    write.set_quick_repair(true);
+        )?;
     Ok(())
 }

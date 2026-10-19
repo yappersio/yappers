@@ -63,6 +63,11 @@ pub struct Store {
     pub(crate) account_evidence_oracle:
         Mutex<std::collections::BTreeMap<hub_core::ids::AccountId, (u64, [u8; 32])>>,
     content_lease_clock: Instant,
+    /// The earliest time a stored last-seen row can expire (see `room_scoped_last_seen`):
+    /// 0 until the first prune of this process reads the table.
+    pub(crate) room_scoped_last_seen_expiry: AtomicU64,
+    /// One lock per outbox sender: its enqueues run one at a time (see `outbox`).
+    outbox_sender_locks: Mutex<Vec<(crate::SenderSelector, std::sync::Arc<Mutex<()>>)>>,
     _lock: InstanceLock,
 }
 
@@ -118,6 +123,8 @@ impl Store {
             #[cfg(test)]
             account_evidence_oracle: Mutex::new(std::collections::BTreeMap::new()),
             content_lease_clock: Instant::now(),
+            room_scoped_last_seen_expiry: AtomicU64::new(0),
+            outbox_sender_locks: Mutex::new(Vec::new()),
             _lock: instance_lock,
         };
         // Identity and key material: without them the account cannot exist, so these stay fatal.
@@ -125,11 +132,27 @@ impl Store {
         crate::account_restore::recover_pending(&store)?;
         crate::identity_init::marker::audit(&store)?;
         crate::account_backup::reconcile(&store)?;
-        crate::pairing_bootstrap::state::audit(&store.database())?;
-        crate::pairing_bootstrap::audit_pairing_bootstraps(&store.database())?;
         store.run_open_checks();
         store.recover_process_leases();
         Ok(store)
+    }
+
+    /// The lock that runs one outbox enqueue of `sender` at a time. A process has a handful of
+    /// local senders, so the list stays short.
+    pub(crate) fn outbox_sender_lock(
+        &self,
+        sender: crate::SenderSelector,
+    ) -> std::sync::Arc<Mutex<()>> {
+        let mut locks = self
+            .outbox_sender_locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, lock)) = locks.iter().find(|(known, _)| *known == sender) {
+            return std::sync::Arc::clone(lock);
+        }
+        let lock = std::sync::Arc::new(Mutex::new(()));
+        locks.push((sender, std::sync::Arc::clone(&lock)));
+        lock
     }
 
     #[must_use]
@@ -312,6 +335,11 @@ impl Store {
     /// opened again after an I/O error handles the reopen before any caller
     /// uses it ([`Self::forget_what_a_reopen_lost`]); callers that come
     /// meanwhile wait for that.
+    /// Whether redb repaired the file at an open of this store.
+    pub(crate) fn database_repaired(&self) -> bool {
+        self.database.repaired()
+    }
+
     pub(crate) fn database(&self) -> crate::database_handle::DatabaseRef<'_> {
         let database = self.database.get();
         let generation = database.generation();
@@ -442,4 +470,14 @@ impl Store {
     pub(crate) fn content_lease_now_ms(&self) -> u64 {
         u64::try_from(self.content_lease_clock.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
+}
+
+/// A write transaction on disk before its commit returns, with every commit before it
+/// (two-phase, quick repair): the one setup every durable store write uses.
+pub(crate) fn durable_write(database: &redb::Database) -> StoreResult<redb::WriteTransaction> {
+    let mut write = database.begin_write()?;
+    write.set_durability(redb::Durability::Immediate)?;
+    write.set_two_phase_commit(true);
+    write.set_quick_repair(true);
+    Ok(write)
 }

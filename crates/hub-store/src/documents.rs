@@ -270,18 +270,11 @@ impl<'store> DocumentRepository<'store> {
         account_id: AccountId,
         document_id: DocumentId,
     ) -> Result<Option<DocumentSnapshot>, DocumentStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::DOCUMENTS)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::DOCUMENTS)?;
         let key = document_key(account_id, document_id);
         let value = table
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
+            .get(key.as_slice())?
             .map(|value| value.value().to_vec());
         value
             .as_deref()
@@ -294,19 +287,12 @@ impl<'store> DocumentRepository<'store> {
         descriptor: &RelationshipDocumentDescriptor,
     ) -> Result<Option<RelationshipDocumentSnapshot>, DocumentStoreError> {
         validate_relationship_descriptor(descriptor)?;
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::DOCUMENTS)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::DOCUMENTS)?;
         let account_id = descriptor.account_id();
         let key = document_key(account_id, descriptor.document_id);
         let value = table
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
+            .get(key.as_slice())?
             .map(|value| value.value().to_vec());
         let snapshot = value
             .as_deref()
@@ -330,25 +316,17 @@ impl<'store> DocumentRepository<'store> {
         if peer_key.account_id != account_id || peer_key.document_id != document_id {
             return Err(DocumentStoreError::PeerSyncScopeMismatch);
         }
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         let document_key = document_key(account_id, document_id);
         let document = read
-            .open_table(schema::DOCUMENTS)
-            .map_err(StoreError::from)?
-            .get(document_key.as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::DOCUMENTS)?
+            .get(document_key.as_slice())?
             .map(|value| decode_document(account_id, document_id, value.value()))
             .transpose()?;
         let encoded_peer_key = peer_state::encode_key(peer_key);
         let peer_state = read
-            .open_table(schema::PEER_SYNC_STATES)
-            .map_err(StoreError::from)?
-            .get(encoded_peer_key.as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::PEER_SYNC_STATES)?
+            .get(encoded_peer_key.as_slice())?
             .map(|value| peer_state::decode_value(peer_key, value.value()))
             .transpose()?;
         Ok(DocumentPeerLoad {
@@ -371,17 +349,11 @@ impl<'store> DocumentRepository<'store> {
         if peer_key.account_id != account_id || peer_key.document_id != document_id {
             return Err(DocumentStoreError::PeerSyncScopeMismatch);
         }
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         let key = document_key(account_id, document_id);
         let document = read
-            .open_table(schema::DOCUMENTS)
-            .map_err(StoreError::from)?
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::DOCUMENTS)?
+            .get(key.as_slice())?
             .map(|value| -> Result<DocumentSummary, DocumentStoreError> {
                 let metadata =
                     decode_stored_document_metadata(account_id, document_id, value.value())?;
@@ -401,10 +373,8 @@ impl<'store> DocumentRepository<'store> {
             })
             .transpose()?;
         let peer_state = read
-            .open_table(schema::PEER_SYNC_STATES)
-            .map_err(StoreError::from)?
-            .get(peer_state::encode_key(peer_key).as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::PEER_SYNC_STATES)?
+            .get(peer_state::encode_key(peer_key).as_slice())?
             .map(|value| peer_state::decode_value(peer_key, value.value()))
             .transpose()?;
         Ok((document, peer_state))
@@ -421,18 +391,12 @@ impl<'store> DocumentRepository<'store> {
         if peer_key.account_id != account_id || peer_key.document_id != descriptor.document_id {
             return Err(DocumentStoreError::PeerSyncScopeMismatch);
         }
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         let document = load_relationship_document_in_read(&read, descriptor)?;
         let encoded_peer_key = peer_state::encode_key(peer_key);
         let peer_state = read
-            .open_table(schema::PEER_SYNC_STATES)
-            .map_err(StoreError::from)?
-            .get(encoded_peer_key.as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::PEER_SYNC_STATES)?
+            .get(encoded_peer_key.as_slice())?
             .map(|value| peer_state::decode_value(peer_key, value.value()))
             .transpose()?;
         Ok(RelationshipDocumentPeerLoad {
@@ -516,24 +480,16 @@ impl<'store> DocumentRepository<'store> {
             .filter(|len| *len <= MAX_DOCUMENT_BYTES)
             .ok_or(DocumentStoreError::DocumentTooLarge)?;
         let key = document_key(descriptor.account_id, descriptor.document_id);
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         enforce_governance_frontier(
             &write,
             descriptor.account_id,
             &expected_authority.governance_frontier,
         )?;
         let (revision, payload) = {
-            let table = write
-                .open_table(schema::DOCUMENTS)
-                .map_err(StoreError::from)?;
+            let table = write.open_table(schema::DOCUMENTS)?;
             let row = table
-                .get(key.as_slice())
-                .map_err(StoreError::from)?
+                .get(key.as_slice())?
                 .ok_or(DocumentStoreError::DocumentNotFound)?;
             let metadata = decode_stored_document_metadata(
                 descriptor.account_id,
@@ -582,12 +538,10 @@ impl<'store> DocumentRepository<'store> {
             encoded.as_slice(),
         )?;
         write
-            .open_table(schema::CHECKPOINTS)
-            .map_err(StoreError::from)?
-            .remove(key.as_slice())
-            .map_err(StoreError::from)?;
+            .open_table(schema::CHECKPOINTS)?
+            .remove(key.as_slice())?;
         persist_peer_states(&write, &peer_states)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(DocumentPeerAppend {
             document: DocumentSummary {
                 descriptor: descriptor.clone(),
@@ -613,24 +567,16 @@ impl<'store> DocumentRepository<'store> {
             std::slice::from_ref(peer_update),
         )?;
         let key = document_key(descriptor.account_id, descriptor.document_id);
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         enforce_governance_frontier(
             &write,
             descriptor.account_id,
             &expected_authority.governance_frontier,
         )?;
         let current = {
-            let documents = write
-                .open_table(schema::DOCUMENTS)
-                .map_err(StoreError::from)?;
+            let documents = write.open_table(schema::DOCUMENTS)?;
             let current = documents
-                .get(key.as_slice())
-                .map_err(StoreError::from)?
+                .get(key.as_slice())?
                 .map(|value| value.value().to_vec())
                 .ok_or(DocumentStoreError::DocumentNotFound)?;
             decode_document(descriptor.account_id, descriptor.document_id, &current)?
@@ -652,7 +598,7 @@ impl<'store> DocumentRepository<'store> {
         )?;
         remove_peer_states(&write, descriptor.account_id, descriptor.document_id)?;
         persist_peer_states(&write, &peer_states)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(DocumentPeerCommit {
             document: current,
             peer_states,
@@ -674,25 +620,17 @@ impl<'store> DocumentRepository<'store> {
             descriptor.document_id,
             std::slice::from_ref(peer_update),
         )?;
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         enforce_governance_frontier(
             &write,
             descriptor.account_id,
             &expected_authority.governance_frontier,
         )?;
         {
-            let table = write
-                .open_table(schema::DOCUMENTS)
-                .map_err(StoreError::from)?;
+            let table = write.open_table(schema::DOCUMENTS)?;
             let key = document_key(descriptor.account_id, descriptor.document_id);
             let row = table
-                .get(key.as_slice())
-                .map_err(StoreError::from)?
+                .get(key.as_slice())?
                 .ok_or(DocumentStoreError::DocumentNotFound)?;
             let metadata = decode_stored_document_metadata(
                 descriptor.account_id,
@@ -725,7 +663,7 @@ impl<'store> DocumentRepository<'store> {
             .ok_or(DocumentStoreError::PeerSyncScopeMismatch)?;
         remove_peer_states(&write, descriptor.account_id, descriptor.document_id)?;
         persist_peer_states(&write, &peer_states)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(committed)
     }
 
@@ -767,12 +705,7 @@ impl<'store> DocumentRepository<'store> {
             MAX_DOCUMENT_BYTES,
             DocumentStoreError::DocumentTooLarge,
         )?;
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         if let Some(authority) = peer_write.expected_authority() {
             enforce_governance_frontier(&write, account_id, &authority.governance_frontier)?;
         }
@@ -809,7 +742,7 @@ impl<'store> DocumentRepository<'store> {
         )?;
         remove_peer_states(&write, account_id, descriptor.document_id)?;
         persist_peer_states(&write, &peer_states)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(RelationshipDocumentPeerCommit {
             document,
             peer_states,
@@ -837,12 +770,7 @@ impl<'store> DocumentRepository<'store> {
             DocumentStoreError::DocumentTooLarge,
         )?;
         let key = document_key(descriptor.account_id, descriptor.document_id);
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         if let Some(authority) = peer_write.expected_authority() {
             enforce_governance_frontier(
                 &write,
@@ -852,12 +780,9 @@ impl<'store> DocumentRepository<'store> {
         }
         let next_revision;
         {
-            let documents = write
-                .open_table(schema::DOCUMENTS)
-                .map_err(StoreError::from)?;
+            let documents = write.open_table(schema::DOCUMENTS)?;
             let current = documents
-                .get(key.as_slice())
-                .map_err(StoreError::from)?
+                .get(key.as_slice())?
                 .map(|value| value.value().to_vec());
             let current = current
                 .as_deref()
@@ -907,12 +832,10 @@ impl<'store> DocumentRepository<'store> {
             encoded.as_slice(),
         )?;
         write
-            .open_table(schema::CHECKPOINTS)
-            .map_err(StoreError::from)?
-            .remove(key.as_slice())
-            .map_err(StoreError::from)?;
+            .open_table(schema::CHECKPOINTS)?
+            .remove(key.as_slice())?;
         persist_peer_states(&write, &peer_states)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(DocumentPeerCommit {
             document: DocumentSnapshot {
                 descriptor: descriptor.clone(),
@@ -929,18 +852,11 @@ impl<'store> DocumentRepository<'store> {
         key: PeerSyncKey,
     ) -> Result<Option<PeerSyncStateSnapshot>, DocumentStoreError> {
         validate_peer_key(key)?;
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let states = read
-            .open_table(schema::PEER_SYNC_STATES)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let states = read.open_table(schema::PEER_SYNC_STATES)?;
         let encoded_key = peer_state::encode_key(key);
         let value = states
-            .get(encoded_key.as_slice())
-            .map_err(StoreError::from)?
+            .get(encoded_key.as_slice())?
             .map(|value| value.value().to_vec());
         value
             .as_deref()
@@ -957,19 +873,12 @@ impl<'store> DocumentRepository<'store> {
         if max_records == 0 || max_records > MAX_DOCUMENT_PAGE_RECORDS {
             return Err(DocumentStoreError::InvalidPageRequest);
         }
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let documents = read
-            .open_table(schema::DOCUMENTS)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let documents = read.open_table(schema::DOCUMENTS)?;
         if let Some(cursor) = after_document_id {
             let key = document_key(account_id, cursor);
             let value = documents
-                .get(key.as_slice())
-                .map_err(StoreError::from)?
+                .get(key.as_slice())?
                 .ok_or(DocumentStoreError::InvalidPageCursor)?;
             decode_document(account_id, cursor, value.value())?;
         }
@@ -980,11 +889,8 @@ impl<'store> DocumentRepository<'store> {
         let end = document_key(account_id, DocumentId::from_bytes([0xff; 32]));
         let mut summaries = Vec::with_capacity(max_records);
         let mut has_more = false;
-        for entry in documents
-            .range(start.as_slice()..=end.as_slice())
-            .map_err(StoreError::from)?
-        {
-            let (key, value) = entry.map_err(StoreError::from)?;
+        for entry in documents.range(start.as_slice()..=end.as_slice())? {
+            let (key, value) = entry?;
             let (_, document_id) = decode_document_key(key.value())?;
             if after_document_id == Some(document_id) {
                 continue;
@@ -1025,14 +931,9 @@ impl<'store> DocumentRepository<'store> {
         &self,
         expected: &DocumentSnapshot,
     ) -> Result<(), DocumentStoreError> {
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         retain_origin_descriptor_in_transaction(&write, expected)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(())
     }
 
@@ -1041,22 +942,13 @@ impl<'store> DocumentRepository<'store> {
         &self,
         account_id: AccountId,
     ) -> Result<Vec<DocumentCatalogEntry>, DocumentStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let documents = read
-            .open_table(schema::DOCUMENTS)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let documents = read.open_table(schema::DOCUMENTS)?;
         let start = document_key(account_id, DocumentId::from_bytes([0; 32]));
         let end = document_key(account_id, DocumentId::from_bytes([0xff; 32]));
         let mut entries = Vec::new();
-        for entry in documents
-            .range(start.as_slice()..=end.as_slice())
-            .map_err(StoreError::from)?
-        {
-            let (key, value) = entry.map_err(StoreError::from)?;
+        for entry in documents.range(start.as_slice()..=end.as_slice())? {
+            let (key, value) = entry?;
             let (key_account_id, document_id) = decode_document_key(key.value())?;
             if key_account_id != account_id {
                 return Err(DocumentStoreError::Corrupt(
@@ -1087,19 +979,12 @@ impl<'store> DocumentRepository<'store> {
         if max_records == 0 || max_records > MAX_DOCUMENT_PAGE_RECORDS {
             return Err(DocumentStoreError::InvalidPageRequest);
         }
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let documents = read
-            .open_table(schema::DOCUMENTS)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let documents = read.open_table(schema::DOCUMENTS)?;
         if let Some(cursor) = after_document_id {
             let key = document_key(account_id, cursor);
             let value = documents
-                .get(key.as_slice())
-                .map_err(StoreError::from)?
+                .get(key.as_slice())?
                 .ok_or(DocumentStoreError::InvalidPageCursor)?;
             decode_stored_document_metadata(account_id, cursor, value.value())?;
         }
@@ -1111,11 +996,8 @@ impl<'store> DocumentRepository<'store> {
         let end = document_key(account_id, DocumentId::from_bytes([0xff; 32]));
         let mut entries = Vec::with_capacity(max_records);
         let mut has_more = false;
-        for entry in documents
-            .range(start.as_slice()..=end.as_slice())
-            .map_err(StoreError::from)?
-        {
-            let (key, value) = entry.map_err(StoreError::from)?;
+        for entry in documents.range(start.as_slice()..=end.as_slice())? {
+            let (key, value) = entry?;
             let (key_account_id, document_id) = decode_document_key(key.value())?;
             if key_account_id != account_id {
                 return Err(DocumentStoreError::Corrupt(
@@ -1153,18 +1035,11 @@ impl<'store> DocumentRepository<'store> {
         account_id: AccountId,
         document_id: DocumentId,
     ) -> Result<Option<CheckpointSnapshot>, DocumentStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::CHECKPOINTS)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::CHECKPOINTS)?;
         let key = document_key(account_id, document_id);
         let value = table
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
+            .get(key.as_slice())?
             .map(|value| value.value().to_vec());
         value
             .as_deref()
@@ -1190,20 +1065,12 @@ impl<'store> DocumentRepository<'store> {
             DocumentStoreError::CheckpointTooLarge,
         )?;
         let key = document_key(account_id, document_id);
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         let next_checkpoint_revision;
         {
-            let documents = write
-                .open_table(schema::DOCUMENTS)
-                .map_err(StoreError::from)?;
+            let documents = write.open_table(schema::DOCUMENTS)?;
             let document = documents
-                .get(key.as_slice())
-                .map_err(StoreError::from)?
+                .get(key.as_slice())?
                 .map(|value| value.value().to_vec())
                 .ok_or(DocumentStoreError::DocumentNotFound)?;
             let document = decode_document(account_id, document_id, &document)?;
@@ -1216,12 +1083,9 @@ impl<'store> DocumentRepository<'store> {
             if document.heads != heads {
                 return Err(DocumentStoreError::DocumentHeadsConflict);
             }
-            let mut checkpoints = write
-                .open_table(schema::CHECKPOINTS)
-                .map_err(StoreError::from)?;
+            let mut checkpoints = write.open_table(schema::CHECKPOINTS)?;
             let current = checkpoints
-                .get(key.as_slice())
-                .map_err(StoreError::from)?
+                .get(key.as_slice())?
                 .map(|value| value.value().to_vec());
             let current_revision = current
                 .as_deref()
@@ -1249,11 +1113,9 @@ impl<'store> DocumentRepository<'store> {
                 kind,
                 bytes,
             )?;
-            checkpoints
-                .insert(key.as_slice(), encoded.as_slice())
-                .map_err(StoreError::from)?;
+            checkpoints.insert(key.as_slice(), encoded.as_slice())?;
         }
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(CheckpointSnapshot {
             account_id,
             document_id,
@@ -1272,19 +1134,11 @@ impl<'store> DocumentRepository<'store> {
         expected_revision: u64,
     ) -> Result<DocumentSnapshot, DocumentStoreError> {
         let key = document_key(account_id, document_id);
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         let snapshot = {
-            let documents = write
-                .open_table(schema::DOCUMENTS)
-                .map_err(StoreError::from)?;
+            let documents = write.open_table(schema::DOCUMENTS)?;
             let encoded = documents
-                .get(key.as_slice())
-                .map_err(StoreError::from)?
+                .get(key.as_slice())?
                 .map(|value| value.value().to_vec())
                 .ok_or(DocumentStoreError::DocumentNotFound)?;
             let snapshot = decode_document(account_id, document_id, &encoded)?;
@@ -1301,12 +1155,10 @@ impl<'store> DocumentRepository<'store> {
             snapshot
         };
         write
-            .open_table(schema::CHECKPOINTS)
-            .map_err(StoreError::from)?
-            .remove(key.as_slice())
-            .map_err(StoreError::from)?;
+            .open_table(schema::CHECKPOINTS)?
+            .remove(key.as_slice())?;
         remove_peer_states(&write, account_id, document_id)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(snapshot)
     }
 }
@@ -1325,10 +1177,8 @@ pub(crate) fn retain_origin_descriptor_in_transaction(
     let id = expected.descriptor.document_id;
     let key = document_key(account, id);
     let encoded = write
-        .open_table(schema::DOCUMENTS)
-        .map_err(StoreError::from)?
-        .get(key.as_slice())
-        .map_err(StoreError::from)?
+        .open_table(schema::DOCUMENTS)?
+        .get(key.as_slice())?
         .map(|value| value.value().to_vec())
         .ok_or(DocumentStoreError::DocumentNotFound)?;
     let actual = decode_document(account, id, &encoded)?;
@@ -1362,12 +1212,9 @@ pub(crate) fn replace_document_in_transaction(
     )?;
     let key = document_key(descriptor.account_id, descriptor.document_id);
     let current = {
-        let documents = write
-            .open_table(schema::DOCUMENTS)
-            .map_err(StoreError::from)?;
+        let documents = write.open_table(schema::DOCUMENTS)?;
         let current = documents
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
+            .get(key.as_slice())?
             .map(|r| decode_document(descriptor.account_id, descriptor.document_id, r.value()))
             .transpose()?;
         if current.is_none() {
@@ -1401,10 +1248,8 @@ pub(crate) fn replace_document_in_transaction(
         encoded.as_slice(),
     )?;
     write
-        .open_table(schema::CHECKPOINTS)
-        .map_err(StoreError::from)?
-        .remove(key.as_slice())
-        .map_err(StoreError::from)?;
+        .open_table(schema::CHECKPOINTS)?
+        .remove(key.as_slice())?;
     Ok(DocumentSnapshot {
         descriptor: descriptor.clone(),
         revision,
@@ -1427,12 +1272,9 @@ pub(crate) fn create_document_in_transaction(
         DocumentStoreError::DocumentTooLarge,
     )?;
     let key = document_key(descriptor.account_id, descriptor.document_id);
-    let documents = write
-        .open_table(schema::DOCUMENTS)
-        .map_err(StoreError::from)?;
+    let documents = write.open_table(schema::DOCUMENTS)?;
     let current = documents
-        .get(key.as_slice())
-        .map_err(StoreError::from)?
+        .get(key.as_slice())?
         .map(|value| value.value().to_vec());
     if let Some(current) = current {
         let actual = decode_document(descriptor.account_id, descriptor.document_id, &current)?;
@@ -1470,12 +1312,9 @@ pub(crate) fn replace_relationship_document_in_transaction(
     )?;
     let account_id = descriptor.account_id();
     let key = document_key(account_id, descriptor.document_id);
-    let documents = write
-        .open_table(schema::DOCUMENTS)
-        .map_err(StoreError::from)?;
+    let documents = write.open_table(schema::DOCUMENTS)?;
     let current = documents
-        .get(key.as_slice())
-        .map_err(StoreError::from)?
+        .get(key.as_slice())?
         .map(|value| value.value().to_vec());
     let current = current
         .as_deref()
@@ -1525,12 +1364,9 @@ pub(crate) fn load_relationship_document_in_read(
     validate_relationship_descriptor(descriptor)?;
     let account_id = descriptor.account_id();
     let key = document_key(account_id, descriptor.document_id);
-    let table = read
-        .open_table(schema::DOCUMENTS)
-        .map_err(StoreError::from)?;
+    let table = read.open_table(schema::DOCUMENTS)?;
     let snapshot = table
-        .get(key.as_slice())
-        .map_err(StoreError::from)?
+        .get(key.as_slice())?
         .map(|value| {
             decode_relationship_document(account_id, descriptor.document_id, value.value())
         })
@@ -1550,12 +1386,9 @@ pub(crate) fn load_relationship_document_in_write(
     validate_relationship_descriptor(descriptor)?;
     let account_id = descriptor.account_id();
     let key = document_key(account_id, descriptor.document_id);
-    let table = write
-        .open_table(schema::DOCUMENTS)
-        .map_err(StoreError::from)?;
+    let table = write.open_table(schema::DOCUMENTS)?;
     let snapshot = table
-        .get(key.as_slice())
-        .map_err(StoreError::from)?
+        .get(key.as_slice())?
         .map(|value| {
             decode_relationship_document(account_id, descriptor.document_id, value.value())
         })
@@ -1568,86 +1401,14 @@ pub(crate) fn load_relationship_document_in_write(
     Ok(snapshot)
 }
 
-pub(crate) fn audit_documents(database: &redb::Database) -> Result<(), StoreError> {
-    let read = database.begin_read()?;
-    let documents = read.open_table(schema::DOCUMENTS)?;
-    let checkpoints = read.open_table(schema::CHECKPOINTS)?;
-    let peer_states = read.open_table(schema::PEER_SYNC_STATES)?;
-    if documents.len()? > MAX_DOCUMENTS_TOTAL as u64 {
-        return Err(StoreError::Corrupt("document total quota exceeded"));
-    }
-    if checkpoints.len()? > MAX_DOCUMENTS_TOTAL as u64 {
-        return Err(StoreError::Corrupt("checkpoint total quota exceeded"));
-    }
-    let max_peer_rows = MAX_DOCUMENTS_TOTAL
-        .checked_mul(MAX_PEER_SYNC_STATES_PER_DOCUMENT)
-        .expect("fixed peer-state bound");
-    if peer_states.len()? > max_peer_rows as u64 {
-        return Err(StoreError::Corrupt("peer sync state total quota exceeded"));
-    }
-    account_state::audit(&read, &documents)?;
-    origins::audit(&read).map_err(map_audit_error)?;
-    let mut account_counts = BTreeMap::<AccountId, usize>::new();
-    for entry in documents.iter()? {
-        let (key, value) = entry?;
-        let (account_id, document_id) =
-            decode_document_key(key.value()).map_err(map_audit_error)?;
-        decode_stored_document(account_id, document_id, value.value()).map_err(map_audit_error)?;
-        let count = account_counts.entry(account_id).or_default();
-        *count = count
-            .checked_add(1)
-            .ok_or(StoreError::Corrupt("document account quota overflow"))?;
-        if *count > MAX_DOCUMENTS_PER_ACCOUNT {
-            return Err(StoreError::Corrupt("document account quota exceeded"));
-        }
-    }
-    for entry in checkpoints.iter()? {
-        let (key, value) = entry?;
-        let (account_id, document_id) =
-            decode_document_key(key.value()).map_err(map_audit_error)?;
-        let checkpoint =
-            decode_checkpoint(account_id, document_id, value.value()).map_err(map_audit_error)?;
-        let document = documents
-            .get(key.value())?
-            .ok_or(StoreError::Corrupt("checkpoint has no document"))?;
-        let document = decode_stored_document(account_id, document_id, document.value())
-            .map_err(map_audit_error)?;
-        if checkpoint.document_revision != document.revision || checkpoint.heads != document.heads {
-            return Err(StoreError::Corrupt("checkpoint binding is stale"));
-        }
-    }
-    let mut peer_counts = BTreeMap::<(AccountId, DocumentId), usize>::new();
-    for entry in peer_states.iter()? {
-        let (key, value) = entry?;
-        let key = peer_state::decode_key(key.value()).map_err(map_audit_error)?;
-        peer_state::decode_value(key, value.value()).map_err(map_audit_error)?;
-        let document_key = document_key(key.account_id, key.document_id);
-        if documents.get(document_key.as_slice())?.is_none() {
-            return Err(StoreError::Corrupt("peer sync state has no document"));
-        }
-        let count = peer_counts
-            .entry((key.account_id, key.document_id))
-            .or_default();
-        *count = count
-            .checked_add(1)
-            .ok_or(StoreError::Corrupt("peer sync state count overflow"))?;
-        if *count > MAX_PEER_SYNC_STATES_PER_DOCUMENT {
-            return Err(StoreError::Corrupt("peer sync state count exceeds quota"));
-        }
-    }
-    Ok(())
-}
-
 pub(crate) fn relationship_document_inventory(
     read: &redb::ReadTransaction,
 ) -> Result<BTreeMap<(AccountId, DocumentId), RelationshipDocumentAuditSummary>, DocumentStoreError>
 {
-    let documents = read
-        .open_table(schema::DOCUMENTS)
-        .map_err(StoreError::from)?;
+    let documents = read.open_table(schema::DOCUMENTS)?;
     let mut inventory = BTreeMap::new();
-    for entry in documents.iter().map_err(StoreError::from)? {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in documents.iter()? {
+        let (key, value) = entry?;
         let (account_id, document_id) = decode_document_key(key.value())?;
         let stored = decode_stored_document(account_id, document_id, value.value())?;
         if stored.descriptor.relationship.is_none() {
@@ -1679,17 +1440,12 @@ pub(crate) fn account_view_documents_in_read(
     read: &redb::ReadTransaction,
     account_id: AccountId,
 ) -> Result<Vec<AccountViewDocumentReadSnapshot>, DocumentStoreError> {
-    let documents = read
-        .open_table(schema::DOCUMENTS)
-        .map_err(StoreError::from)?;
+    let documents = read.open_table(schema::DOCUMENTS)?;
     let start = document_key(account_id, DocumentId::from_bytes([0; 32]));
     let end = document_key(account_id, DocumentId::from_bytes([0xff; 32]));
     let mut snapshots = Vec::new();
-    for entry in documents
-        .range(start.as_slice()..=end.as_slice())
-        .map_err(StoreError::from)?
-    {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in documents.range(start.as_slice()..=end.as_slice())? {
+        let (key, value) = entry?;
         let (_, document_id) = decode_document_key(key.value())?;
         let stored = decode_stored_document(account_id, document_id, value.value())?;
         let descriptor = if let Some(body) = stored.descriptor.account {
@@ -1723,13 +1479,11 @@ where
     let start = document_key(account_id, DocumentId::from_bytes([0; 32]));
     let end = document_key(account_id, DocumentId::from_bytes([0xff; 32]));
     let mut count = 0_usize;
-    for entry in documents
-        .range(start.as_slice()..=end.as_slice())
-        .map_err(StoreError::from)?
-    {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in documents.range(start.as_slice()..=end.as_slice())? {
+        let (key, value) = entry?;
         let (_, document_id) = decode_document_key(key.value())?;
-        let stored = decode_stored_document(account_id, document_id, value.value())?;
+        // The header alone: the document bytes (up to MAX_DOCUMENT_BYTES) are never copied.
+        let stored = decode_stored_document_metadata(account_id, document_id, value.value())?;
         if stored.descriptor.account.is_some() {
             count = count
                 .checked_add(1)
@@ -1827,16 +1581,11 @@ fn prepare_peer_updates(
     document_id: DocumentId,
     updates: &[PeerSyncStateUpdate],
 ) -> Result<Vec<PeerSyncStateSnapshot>, DocumentStoreError> {
-    let states = write
-        .open_table(schema::PEER_SYNC_STATES)
-        .map_err(StoreError::from)?;
+    let states = write.open_table(schema::PEER_SYNC_STATES)?;
     let (start, end) = peer_state::document_range(account_id, document_id);
     let mut existing_count = 0_usize;
-    for entry in states
-        .range(start.as_slice()..=end.as_slice())
-        .map_err(StoreError::from)?
-    {
-        entry.map_err(StoreError::from)?;
+    for entry in states.range(start.as_slice()..=end.as_slice())? {
+        entry?;
         existing_count = existing_count
             .checked_add(1)
             .ok_or(DocumentStoreError::PeerSyncStateQuotaExceeded)?;
@@ -1850,8 +1599,7 @@ fn prepare_peer_updates(
     for update in updates {
         let encoded_key = peer_state::encode_key(update.key);
         let current = states
-            .get(encoded_key.as_slice())
-            .map_err(StoreError::from)?
+            .get(encoded_key.as_slice())?
             .map(|value| value.value().to_vec());
         let current_revision = current
             .as_deref()
@@ -1883,16 +1631,11 @@ fn prepare_merged_peer_update(
     document_id: DocumentId,
     update: &PeerSyncStateUpdate,
 ) -> Result<Vec<PeerSyncStateSnapshot>, DocumentStoreError> {
-    let states = write
-        .open_table(schema::PEER_SYNC_STATES)
-        .map_err(StoreError::from)?;
+    let states = write.open_table(schema::PEER_SYNC_STATES)?;
     let (start, end) = peer_state::document_range(account_id, document_id);
     let mut merged = BTreeMap::new();
-    for entry in states
-        .range(start.as_slice()..=end.as_slice())
-        .map_err(StoreError::from)?
-    {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in states.range(start.as_slice()..=end.as_slice())? {
+        let (key, value) = entry?;
         let key = peer_state::decode_key(key.value())?;
         let snapshot = peer_state::decode_value(key, value.value())?;
         if merged.insert(key, snapshot).is_some() {
@@ -1960,13 +1703,10 @@ fn remove_peer_states(
     account_id: AccountId,
     document_id: DocumentId,
 ) -> Result<(), DocumentStoreError> {
-    let mut states = write
-        .open_table(schema::PEER_SYNC_STATES)
-        .map_err(StoreError::from)?;
+    let mut states = write.open_table(schema::PEER_SYNC_STATES)?;
     let (start, end) = peer_state::document_range(account_id, document_id);
     let keys = states
-        .range(start.as_slice()..=end.as_slice())
-        .map_err(StoreError::from)?
+        .range(start.as_slice()..=end.as_slice())?
         .map(|entry| {
             entry
                 .map(|(key, _)| key.value().to_vec())
@@ -1979,7 +1719,7 @@ fn remove_peer_states(
         ));
     }
     for key in keys {
-        states.remove(key.as_slice()).map_err(StoreError::from)?;
+        states.remove(key.as_slice())?;
     }
     Ok(())
 }
@@ -1988,15 +1728,11 @@ fn persist_peer_states(
     write: &redb::WriteTransaction,
     peer_states: &[PeerSyncStateSnapshot],
 ) -> Result<(), DocumentStoreError> {
-    let mut states = write
-        .open_table(schema::PEER_SYNC_STATES)
-        .map_err(StoreError::from)?;
+    let mut states = write.open_table(schema::PEER_SYNC_STATES)?;
     for state in peer_states {
         let state_key = peer_state::encode_key(state.key);
         let encoded = peer_state::encode_value(state.revision, &state.bytes)?;
-        states
-            .insert(state_key.as_slice(), encoded.as_slice())
-            .map_err(StoreError::from)?;
+        states.insert(state_key.as_slice(), encoded.as_slice())?;
     }
     Ok(())
 }
@@ -2009,13 +1745,6 @@ pub(crate) fn persist_prepared_peer_states_in_transaction(
 ) -> Result<(), DocumentStoreError> {
     remove_peer_states(write, account_id, document_id)?;
     persist_peer_states(write, states)
-}
-
-fn durable_write(write: &mut redb::WriteTransaction) -> Result<(), StoreError> {
-    write.set_durability(redb::Durability::Immediate)?;
-    write.set_two_phase_commit(true);
-    write.set_quick_repair(true);
-    Ok(())
 }
 
 fn validate_descriptor(descriptor: &DocumentDescriptor) -> Result<(), DocumentStoreError> {
@@ -2085,17 +1814,14 @@ fn enforce_create_quotas(
     documents: &redb::Table<&[u8], &[u8]>,
     account_id: AccountId,
 ) -> Result<(), DocumentStoreError> {
-    if documents.len().map_err(StoreError::from)? >= MAX_DOCUMENTS_TOTAL as u64 {
+    if documents.len()? >= MAX_DOCUMENTS_TOTAL as u64 {
         return Err(DocumentStoreError::TotalDocumentQuotaExceeded);
     }
     let start = document_key(account_id, DocumentId::from_bytes([0; 32]));
     let end = document_key(account_id, DocumentId::from_bytes([0xff; 32]));
     let mut count = 0_usize;
-    for entry in documents
-        .range(start.as_slice()..=end.as_slice())
-        .map_err(StoreError::from)?
-    {
-        entry.map_err(StoreError::from)?;
+    for entry in documents.range(start.as_slice()..=end.as_slice())? {
+        entry?;
         count += 1;
         if count >= MAX_DOCUMENTS_PER_ACCOUNT {
             return Err(DocumentStoreError::AccountDocumentQuotaExceeded);
@@ -2454,10 +2180,6 @@ fn decode_document_key(key: &[u8]) -> Result<(AccountId, DocumentId), DocumentSt
     ))
 }
 
-fn map_audit_error(_: DocumentStoreError) -> StoreError {
-    StoreError::Corrupt("document registry audit failed")
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum DocumentStoreError {
     #[error(
@@ -2534,6 +2256,8 @@ pub enum DocumentStoreError {
     #[error("document repository is corrupt: {0}")]
     Corrupt(&'static str),
 }
+
+store_error_from_redb!(DocumentStoreError);
 
 #[cfg(test)]
 mod tests {
@@ -2857,13 +2581,11 @@ mod tests {
         write.commit().unwrap();
 
         let read = store.database().begin_read().unwrap();
-        let (revision, records, stored_bytes, commitment) =
-            account_state::decoded_in_read(&read, account)
-                .unwrap()
-                .unwrap();
+        let (revision, records, stored_bytes) = account_state::decoded_in_read(&read, account)
+            .unwrap()
+            .unwrap();
         assert_eq!((revision, records), (1, 1));
         assert!(stored_bytes > b"transactional".len() as u64);
-        assert_ne!(commitment, [0; 32]);
         drop(read);
         drop(store);
         Store::open(Some(temp.path())).unwrap();
@@ -2902,7 +2624,7 @@ mod tests {
             .unwrap();
         assert_eq!((first.0, first.1), (1, 1));
         assert_eq!((second.0, second.1), (2, 1));
-        assert_ne!((first.2, first.3), (second.2, second.3));
+        assert_ne!(first.2, second.2);
     }
 
     #[test]
@@ -2941,33 +2663,10 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!((before.0, before.1), (1, 1));
-        assert_eq!((after.0, after.1, after.2, after.3), (2, 0, 0, [0; 32]));
+        assert_eq!(after, (2, 0, 0));
         drop(read);
         drop(store);
         Store::open(Some(temp.path())).unwrap();
-    }
-
-    #[test]
-    fn startup_rejects_malformed_document_account_state_before_decode() {
-        let temp = tempfile::tempdir().unwrap();
-        let store = Store::open(Some(temp.path())).unwrap();
-        let account = AccountId::from_bytes([80; 32]);
-        let write = store.database().begin_write().unwrap();
-        write
-            .open_table(schema::DOCUMENT_ACCOUNT_STATE)
-            .unwrap()
-            .insert(account.as_bytes().as_slice(), vec![0; 4_096].as_slice())
-            .unwrap();
-        write.commit().unwrap();
-        drop(store);
-
-        assert!(
-            Store::open(Some(temp.path()))
-                .unwrap()
-                .run_deferred_audits()
-                .iter()
-                .any(|finding| finding.state == crate::StoreTableState::Degraded)
-        );
     }
 
     #[test]
@@ -3017,8 +2716,7 @@ mod tests {
                 .compare_and_replace(account, None, &[], b"account")
                 .unwrap();
         }
-        let mut write = store.database().begin_write().unwrap();
-        durable_write(&mut write).unwrap();
+        let write = crate::durable_write(&store.database()).unwrap();
         let expected = replace_relationship_document_in_transaction(
             &write,
             &descriptor,
@@ -3121,8 +2819,7 @@ mod tests {
             .unwrap();
 
         let relationship_first = {
-            let mut write = store.database().begin_write().unwrap();
-            durable_write(&mut write).unwrap();
+            let write = crate::durable_write(&store.database()).unwrap();
             let snapshot = replace_relationship_document_in_transaction(
                 &write,
                 &relationship,
@@ -3135,8 +2832,7 @@ mod tests {
             snapshot
         };
         let relationship_second = {
-            let mut write = store.database().begin_write().unwrap();
-            durable_write(&mut write).unwrap();
+            let write = crate::durable_write(&store.database()).unwrap();
             let snapshot = replace_relationship_document_in_transaction(
                 &write,
                 &relationship,

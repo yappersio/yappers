@@ -4,10 +4,8 @@ pub(super) fn marker_in_write(
     peer: AccountId,
 ) -> Result<Option<PeerGovernanceRefresh>, PeerGovernanceRefreshStoreError> {
     write
-        .open_table(schema::PEER_GOVERNANCE_REFRESH)
-        .map_err(StoreError::from)?
-        .get(refresh_key(local, peer).as_slice())
-        .map_err(StoreError::from)?
+        .open_table(schema::PEER_GOVERNANCE_REFRESH)?
+        .get(refresh_key(local, peer).as_slice())?
         .map(|value| decode_marker(value.value()))
         .transpose()
 }
@@ -18,10 +16,8 @@ pub(crate) fn refresh_exists_in_write(
     peer: AccountId,
 ) -> Result<bool, PeerGovernanceStoreError> {
     Ok(write
-        .open_table(schema::PEER_GOVERNANCE_REFRESH)
-        .map_err(StoreError::from)?
-        .get(refresh_key(local, peer).as_slice())
-        .map_err(StoreError::from)?
+        .open_table(schema::PEER_GOVERNANCE_REFRESH)?
+        .get(refresh_key(local, peer).as_slice())?
         .is_some())
 }
 
@@ -31,10 +27,8 @@ pub(crate) fn refresh_exists_in_read(
     peer: AccountId,
 ) -> Result<bool, PeerGovernanceStoreError> {
     Ok(read
-        .open_table(schema::PEER_GOVERNANCE_REFRESH)
-        .map_err(StoreError::from)?
-        .get(refresh_key(local, peer).as_slice())
-        .map_err(StoreError::from)?
+        .open_table(schema::PEER_GOVERNANCE_REFRESH)?
+        .get(refresh_key(local, peer).as_slice())?
         .is_some())
 }
 
@@ -43,14 +37,10 @@ pub(super) fn put_marker(
     marker: &PeerGovernanceRefresh,
 ) -> Result<(), PeerGovernanceRefreshStoreError> {
     marker.validate()?;
-    write
-        .open_table(schema::PEER_GOVERNANCE_REFRESH)
-        .map_err(StoreError::from)?
-        .insert(
-            refresh_key(marker.local_account, marker.peer_account).as_slice(),
-            encode_exact(marker)?.as_slice(),
-        )
-        .map_err(StoreError::from)?;
+    write.open_table(schema::PEER_GOVERNANCE_REFRESH)?.insert(
+        refresh_key(marker.local_account, marker.peer_account).as_slice(),
+        encode_exact(marker)?.as_slice(),
+    )?;
     Ok(())
 }
 
@@ -73,12 +63,9 @@ pub(super) fn remove_staging(
         marker.peer_account,
         marker.request.request_id,
     );
-    let mut table = write
-        .open_table(schema::PEER_GOVERNANCE_STAGING)
-        .map_err(StoreError::from)?;
+    let mut table = write.open_table(schema::PEER_GOVERNANCE_STAGING)?;
     let rows = table
-        .range(start.as_slice()..=end.as_slice())
-        .map_err(StoreError::from)?
+        .range(start.as_slice()..=end.as_slice())?
         .map(|row| {
             row.map(|(key, value)| (key.value().to_vec(), value.value().len()))
                 .map_err(StoreError::from)
@@ -91,7 +78,7 @@ pub(super) fn remove_staging(
         return Err(PeerGovernanceRefreshStoreError::Corrupt);
     }
     for (key, _) in rows {
-        table.remove(key.as_slice()).map_err(StoreError::from)?;
+        table.remove(key.as_slice())?;
     }
     account.staging_record_count = account
         .staging_record_count
@@ -145,10 +132,8 @@ pub(super) fn account_usage(
     local: AccountId,
 ) -> Result<repository_usage::PeerGovernanceUsage, PeerGovernanceRefreshStoreError> {
     let usage = write
-        .open_table(schema::PEER_GOVERNANCE_USAGE)
-        .map_err(StoreError::from)?
-        .get(local.as_bytes().as_slice())
-        .map_err(StoreError::from)?
+        .open_table(schema::PEER_GOVERNANCE_USAGE)?
+        .get(local.as_bytes().as_slice())?
         .map(|value| repository_usage::decode_peer_governance_usage(value.value()))
         .transpose()?
         .unwrap_or_else(|| repository_usage::PeerGovernanceUsage::zero(local));
@@ -162,10 +147,8 @@ pub(super) fn directory_usage(
     write: &WriteTransaction,
 ) -> Result<repository_usage::PeerGovernanceDirectoryUsage, PeerGovernanceRefreshStoreError> {
     write
-        .open_table(schema::PEER_GOVERNANCE_DIRECTORY_USAGE)
-        .map_err(StoreError::from)?
-        .get(repository_usage::DIRECTORY_USAGE_KEY.as_slice())
-        .map_err(StoreError::from)?
+        .open_table(schema::PEER_GOVERNANCE_DIRECTORY_USAGE)?
+        .get(repository_usage::DIRECTORY_USAGE_KEY.as_slice())?
         .map(|value| repository_usage::decode_peer_governance_directory_usage(value.value()))
         .transpose()?
         .ok_or(PeerGovernanceRefreshStoreError::Corrupt)
@@ -176,31 +159,16 @@ pub(super) fn persist_usage(
     account: &repository_usage::PeerGovernanceUsage,
     directory: &repository_usage::PeerGovernanceDirectoryUsage,
 ) -> Result<(), PeerGovernanceRefreshStoreError> {
+    write.open_table(schema::PEER_GOVERNANCE_USAGE)?.insert(
+        account.local_account.as_bytes().as_slice(),
+        repository_usage::encode_peer_governance_usage(account)?.as_slice(),
+    )?;
     write
-        .open_table(schema::PEER_GOVERNANCE_USAGE)
-        .map_err(StoreError::from)?
-        .insert(
-            account.local_account.as_bytes().as_slice(),
-            repository_usage::encode_peer_governance_usage(account)?.as_slice(),
-        )
-        .map_err(StoreError::from)?;
-    write
-        .open_table(schema::PEER_GOVERNANCE_DIRECTORY_USAGE)
-        .map_err(StoreError::from)?
+        .open_table(schema::PEER_GOVERNANCE_DIRECTORY_USAGE)?
         .insert(
             repository_usage::DIRECTORY_USAGE_KEY.as_slice(),
             repository_usage::encode_peer_governance_directory_usage(directory)?.as_slice(),
-        )
-        .map_err(StoreError::from)?;
-    Ok(())
-}
-
-pub(super) fn durable(write: &mut WriteTransaction) -> Result<(), PeerGovernanceRefreshStoreError> {
-    write
-        .set_durability(redb::Durability::Immediate)
-        .map_err(StoreError::from)?;
-    write.set_two_phase_commit(true);
-    write.set_quick_repair(true);
+        )?;
     Ok(())
 }
 

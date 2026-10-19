@@ -223,3 +223,5 @@ pub enum PhysicalBlobStoreError {
     #[error("content storage is full; no new copy is kept")]
     StorageFull,
 }
+
+store_error_from_redb!(PhysicalBlobStoreError);

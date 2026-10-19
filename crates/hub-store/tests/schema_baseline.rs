@@ -34,8 +34,6 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
         "content_gc_claims",
         "local_diagnostics",
         "local_diagnostic_allocators",
-        "room_support_selectors",
-        "room_support_documents",
     ] {
         if tables.contains(name) {
             let table = read
@@ -65,7 +63,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 224] = [
+const EXPECTED_TABLES: [&str; 214] = [
     "message_archive_pending_cleanup",
     "physical_blob_owner_locators",
     "mirror_room_progress",
@@ -74,13 +72,6 @@ const EXPECTED_TABLES: [&str; 224] = [
     "message_archive_reactions",
     "own_account_backup_versions",
     "pending_account_restore",
-    "room_support_documents",
-    "room_support_selectors",
-    "room_support_operations",
-    "room_support_markers",
-    "room_support_pages",
-    "room_support_tree_branches",
-    "room_support_tree_leaves",
     "room_scoped_checkpoint_accepted",
     "room_scoped_checkpoint_tips",
     "room_scoped_durable_operations",
@@ -94,6 +85,7 @@ const EXPECTED_TABLES: [&str; 224] = [
     "room_scoped_delivery_watermarks",
     "room_scoped_author_chain_tips",
     "room_scoped_join_requests",
+    "room_scoped_join_denials",
     "room_scoped_last_seen",
     "room_scoped_room_origin",
     "room_scoped_member_profiles",
@@ -112,7 +104,6 @@ const EXPECTED_TABLES: [&str; 224] = [
     "manifest_candidates",
     "manifest_candidate_state",
     "pairing_bootstraps",
-    "pairing_bootstrap_state",
     "pairing_catch_up",
     "outbox",
     "outbox_revisions",
@@ -120,12 +111,10 @@ const EXPECTED_TABLES: [&str; 224] = [
     "outbox_attempts",
     "outbox_terminal_index",
     "outbox_pending_routes",
+    "outbox_pending_due",
+    "store_audit_state",
     "packet_allocators",
-    "packet_nonces",
-    "packet_sequences",
-    "packet_evidence_usage",
     "inbox",
-    "inbox_processing",
     "inbox_compaction",
     "inbox_usage",
     "inbox_retention",
@@ -237,7 +226,6 @@ const EXPECTED_TABLES: [&str; 224] = [
     "room_scoped_key_parts",
     "room_scoped_key_bundles",
     "room_scoped_fingerprints",
-    "room_scoped_scope_revision",
     "room_scoped_fallout",
     "room_scoped_index_meta",
     "room_scoped_loss_snapshots",
@@ -294,7 +282,7 @@ const EXPECTED_TABLES: [&str; 224] = [
 
 #[test]
 fn fresh_store_has_exactly_the_expected_tables_and_reopens() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 127);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 128);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -368,7 +356,7 @@ fn store_at_version(data_dir: &std::path::Path, version: u64) -> redb::Database 
 /// repeatedly, and neither the database nor the identity and vault files beside it change.
 #[test]
 fn other_schema_version_is_refused_without_touching_the_store() {
-    for version in [1, 125, 126, CURRENT_SCHEMA_VERSION + 1, u64::MAX] {
+    for version in [1, 125, 126, 127, CURRENT_SCHEMA_VERSION + 1, u64::MAX] {
         let temp = tempfile::tempdir().unwrap();
         drop(store_at_version(temp.path(), version));
         write_markers(temp.path());
@@ -389,41 +377,57 @@ fn other_schema_version_is_refused_without_touching_the_store() {
     }
 }
 
-/// A store missing a table or holding an extra one is refused by its table set, before its
-/// version is read (here a newer one), repeatedly, and neither the database nor the identity
-/// and vault files beside it change.
+/// A store at this version that misses a table gains it empty, and a table this build does not
+/// know stays as it was: the table set never refuses a store.
 #[test]
-fn missing_or_extra_table_is_rejected_without_repair() {
-    for extra in [false, true] {
-        let temp = tempfile::tempdir().unwrap();
-        let database = store_at_version(temp.path(), CURRENT_SCHEMA_VERSION + 1);
-        let write = database.begin_write().unwrap();
-        let table = TableDefinition::<&[u8], &[u8]>::new(if extra {
-            "outbox_v1"
-        } else {
-            "dm_sibling_carrier"
-        });
-        if extra {
-            write.open_table(table).unwrap();
-        } else {
-            assert!(write.delete_table(table).unwrap());
-        }
-        write.commit().unwrap();
-        drop(database);
-        write_markers(temp.path());
-        let before = schema_snapshot(temp.path());
-        for _ in 0..2 {
-            assert!(matches!(
-                Store::open(Some(temp.path())),
-                Err(StoreError::TableSetMismatch)
-            ));
-            assert_eq!(schema_snapshot(temp.path()), before);
-            assert_markers(temp.path());
-        }
+fn a_missing_table_is_created_and_an_unknown_table_is_kept() {
+    let temp = tempfile::tempdir().unwrap();
+    let database = store_at_version(temp.path(), CURRENT_SCHEMA_VERSION);
+    let write = database.begin_write().unwrap();
+    let unknown = TableDefinition::<&[u8], &[u8]>::new("outbox_v1");
+    write
+        .open_table(unknown)
+        .unwrap()
+        .insert(&b"kept"[..], &b"row"[..])
+        .unwrap();
+    assert!(
+        write
+            .delete_table(TableDefinition::<&[u8], &[u8]>::new("dm_sibling_carrier"))
+            .unwrap()
+    );
+    write.commit().unwrap();
+    drop(database);
+    for _ in 0..2 {
+        let store = Store::open(Some(temp.path())).unwrap();
+        assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+        let path = store.database_path();
+        drop(store);
+        let database = redb::Database::open(path).unwrap();
+        let read = database.begin_read().unwrap();
+        let names = read
+            .list_tables()
+            .unwrap()
+            .map(|table| table.name().to_owned())
+            .collect::<BTreeSet<_>>();
+        let mut expected = EXPECTED_TABLES
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<BTreeSet<_>>();
+        expected.insert("outbox_v1".to_owned());
+        assert_eq!(names, expected);
+        assert_eq!(
+            read.open_table(unknown)
+                .unwrap()
+                .get(&b"kept"[..])
+                .unwrap()
+                .unwrap()
+                .value(),
+            b"row"
+        );
     }
 }
 
-/// #35: a baseline store from before a table added since (`ADDED_TABLES`) opens at its version
+/// #35: a baseline store from before a table added since opens at its version
 /// and gains the table, empty.
 #[test]
 fn a_baseline_store_without_an_added_table_opens_and_gains_it() {

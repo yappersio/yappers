@@ -21,9 +21,7 @@ pub(crate) use publication::{
     publish_authored_relationship_in_write, receipt_pin_for_publication_row,
 };
 pub(crate) use repair::rebuild_derived;
-pub(crate) use repository::{
-    durable_write, persist_usage, read_account_usage, read_directory_usage,
-};
+pub(crate) use repository::{persist_usage, read_account_usage, read_directory_usage};
 pub(crate) use reservation::reserve_pairing_catalog_in_write;
 pub(crate) use sync::apply_document_usage;
 
@@ -150,3 +148,5 @@ pub enum RelationshipStoreError {
     #[error("relationship store is corrupt: {0}")]
     Corrupt(&'static str),
 }
+
+store_error_from_redb!(RelationshipStoreError);

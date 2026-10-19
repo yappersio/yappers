@@ -23,7 +23,7 @@ use hub_crypto::{
 };
 use redb::{ReadableDatabase, ReadableTable};
 
-use crate::{Store, StoreError, schema};
+use crate::{Store, schema};
 
 use super::{
     attachments::insert_attachment_rows_in_write,
@@ -44,8 +44,8 @@ use super::{
         PreparedRecord,
     },
     usage::{
-        durable_write, load_conversation_usage_in_write, load_global_usage_in_read,
-        load_global_usage_in_write, persist_conversation_usage, persist_global_usage,
+        load_conversation_usage_in_write, load_global_usage_in_read, load_global_usage_in_write,
+        persist_conversation_usage, persist_global_usage,
     },
 };
 
@@ -120,12 +120,7 @@ impl MessageArchiveRepository<'_> {
                 true,
                 entropy,
             )?;
-            let mut write = self
-                .store
-                .database()
-                .begin_write()
-                .map_err(StoreError::from)?;
-            durable_write(&mut write)?;
+            let write = crate::durable_write(&self.store.database())?;
             let outcome = match apply_prepared_in_write(&write, &prepared, true) {
                 Err(MessageArchiveStoreError::PreparedStateChanged)
                     if attempt + 1 < MAX_COPIED_PREPARED_ATTEMPTS =>
@@ -141,7 +136,7 @@ impl MessageArchiveRepository<'_> {
                     &copied_activity(account_id, &copied)?,
                 )?;
             }
-            write.commit().map_err(StoreError::from)?;
+            write.commit()?;
             return Ok(outcome);
         }
         Err(MessageArchiveStoreError::PreparedStateChanged)
@@ -362,14 +357,10 @@ fn prepare_validated_record(
     entropy: &mut impl EntropySource,
 ) -> Result<PreparedMessageArchiveInsert, MessageArchiveStoreError> {
     let global = {
-        let read = store.database().begin_read().map_err(StoreError::from)?;
+        let read = store.database().begin_read()?;
         let existing = existing_record(
-            &read
-                .open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)
-                .map_err(StoreError::from)?,
-            &read
-                .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
-                .map_err(StoreError::from)?,
+            &read.open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)?,
+            &read.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?,
             account_id,
             identity.delivery_id,
         )?;
@@ -510,17 +501,12 @@ fn apply_prepared_in_write(
         .ok_or(MessageArchiveStoreError::SequenceExhausted)?;
     let conversation = conversation_key(message.account_id, message.peer_account_id);
     let mut conversation_usage = load_conversation_usage_in_write(write, conversation)?;
+    write.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?.insert(
+        record_key(message.account_id, message.archive_seq).as_slice(),
+        encoded,
+    )?;
     write
-        .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
-        .map_err(StoreError::from)?
-        .insert(
-            record_key(message.account_id, message.archive_seq).as_slice(),
-            encoded,
-        )
-        .map_err(StoreError::from)?;
-    write
-        .open_table(schema::MESSAGE_ARCHIVE_CONVERSATIONS)
-        .map_err(StoreError::from)?
+        .open_table(schema::MESSAGE_ARCHIVE_CONVERSATIONS)?
         .insert(
             conversation_index_key(
                 message.account_id,
@@ -529,30 +515,23 @@ fn apply_prepared_in_write(
             )
             .as_slice(),
             message.delivery_id.as_bytes().as_slice(),
-        )
-        .map_err(StoreError::from)?;
+        )?;
     write
-        .open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)
-        .map_err(StoreError::from)?
+        .open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)?
         .insert(
             delivery_index_key(message.account_id, message.delivery_id).as_slice(),
             message.archive_seq.to_be_bytes().as_slice(),
+        )?;
+    write.open_table(schema::MESSAGE_ARCHIVE_TIMELINE)?.insert(
+        timeline_key(
+            message.account_id,
+            message.peer_account_id,
+            message.created_at_ms,
+            message.archive_seq,
         )
-        .map_err(StoreError::from)?;
-    write
-        .open_table(schema::MESSAGE_ARCHIVE_TIMELINE)
-        .map_err(StoreError::from)?
-        .insert(
-            timeline_key(
-                message.account_id,
-                message.peer_account_id,
-                message.created_at_ms,
-                message.archive_seq,
-            )
-            .as_slice(),
-            message.delivery_id.as_bytes().as_slice(),
-        )
-        .map_err(StoreError::from)?;
+        .as_slice(),
+        message.delivery_id.as_bytes().as_slice(),
+    )?;
     append_log_in_write(
         write,
         LogSubject::Message {
@@ -571,10 +550,8 @@ fn apply_prepared_in_write(
     )?;
     if message.direction == LocalMessageDirection::Outgoing {
         write
-            .open_table(schema::MESSAGE_ARCHIVE_OWN_FLOORS)
-            .map_err(StoreError::from)?
-            .insert(conversation.as_slice(), message.archive_seq)
-            .map_err(StoreError::from)?;
+            .open_table(schema::MESSAGE_ARCHIVE_OWN_FLOORS)?
+            .insert(conversation.as_slice(), message.archive_seq)?;
     } else {
         // The conversation's incoming tip (schema 98), which the read watermark reads instead
         // of a prefix scan: one point read and write beside the record's own rows.
@@ -613,13 +590,8 @@ fn apply_prepared_existing_in_write(
     expected_encoded: &[u8],
 ) -> Result<MessageArchiveInsertOutcome, MessageArchiveStoreError> {
     let delivery_key = delivery_index_key(expected.account_id, expected.delivery_id);
-    let deliveries = write
-        .open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)
-        .map_err(StoreError::from)?;
-    let Some(sequence) = deliveries
-        .get(delivery_key.as_slice())
-        .map_err(StoreError::from)?
-    else {
+    let deliveries = write.open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)?;
+    let Some(sequence) = deliveries.get(delivery_key.as_slice())? else {
         return Err(MessageArchiveStoreError::PreparedStateChanged);
     };
     let archive_seq = decode_sequence(sequence.value())?;
@@ -629,12 +601,9 @@ fn apply_prepared_existing_in_write(
         return Err(MessageArchiveStoreError::PreparedStateChanged);
     }
     let key = record_key(expected.account_id, archive_seq);
-    let records = write
-        .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
-        .map_err(StoreError::from)?;
+    let records = write.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?;
     let value = records
-        .get(key.as_slice())
-        .map_err(StoreError::from)?
+        .get(key.as_slice())?
         .ok_or(MessageArchiveStoreError::PreparedStateChanged)?;
     if value.value() != expected_encoded {
         return Err(MessageArchiveStoreError::PreparedStateChanged);
@@ -653,16 +622,13 @@ fn existing_record(
     account_id: AccountId,
     delivery_id: DeliveryId,
 ) -> Result<Option<(ArchivedMessage, Vec<u8>)>, MessageArchiveStoreError> {
-    let Some(sequence) = deliveries
-        .get(delivery_index_key(account_id, delivery_id).as_slice())
-        .map_err(StoreError::from)?
+    let Some(sequence) = deliveries.get(delivery_index_key(account_id, delivery_id).as_slice())?
     else {
         return Ok(None);
     };
     let archive_seq = decode_sequence(sequence.value())?;
     let value = records
-        .get(record_key(account_id, archive_seq).as_slice())
-        .map_err(StoreError::from)?
+        .get(record_key(account_id, archive_seq).as_slice())?
         .ok_or(MessageArchiveStoreError::Corrupt(
             "delivery index record is missing",
         ))?;
@@ -753,12 +719,8 @@ fn insert_validated_in_write(
     entropy: &mut impl EntropySource,
 ) -> Result<MessageArchiveInsertOutcome, MessageArchiveStoreError> {
     let existing = existing_record(
-        &write
-            .open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)
-            .map_err(StoreError::from)?,
-        &write
-            .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
-            .map_err(StoreError::from)?,
+        &write.open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)?,
+        &write.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?,
         account_id,
         identity.delivery_id,
     )?;

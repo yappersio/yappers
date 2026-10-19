@@ -16,11 +16,6 @@ use super::{
         delivery_key, packet_binding, packet_key, receiver_key, replay_binding_key,
         sender_selector, validate_receipt,
     },
-    processing_index::{
-        ProcessingIndexValue, decode_processing_cursor, decode_processing_index_key,
-        decode_processing_index_value, encode_processing_index_value, is_processing_cursor_key,
-        processing_cursor_key, processing_index_key,
-    },
     replay_usage::{ReplayUsage, load_usage_in_read as load_replay_usage_in_read},
     repository::{
         DELIVERY_KEY_PREFIX, InboxReceiverSelector, MAX_INBOX_BYTES, MAX_INBOX_PACKETS,
@@ -210,7 +205,6 @@ pub(crate) fn audit_inbox(database: &redb::Database) -> Result<(), StoreError> {
     }
     let mut packet_count = 0_u64;
     let mut inbox_bytes = 0_u64;
-    let mut expected_processing = std::collections::BTreeMap::new();
     let mut expected_compaction = std::collections::BTreeMap::new();
     for entry in inbox.iter()? {
         let (key, value) = entry?;
@@ -225,46 +219,20 @@ pub(crate) fn audit_inbox(database: &redb::Database) -> Result<(), StoreError> {
                 if packet_key(record.envelope.packet_id).as_slice() != key.value() {
                     return Err(StoreError::Corrupt("inbox packet key disagrees"));
                 }
-                let expected = match record.processing {
-                    ProcessingState::Pending => Some((0, 0)),
-                    ProcessingState::Claimed {
-                        generation,
-                        lease_until_ms,
-                    } if generation > 0 && lease_until_ms > 0 => Some((lease_until_ms, generation)),
-                    ProcessingState::Processed => {
-                        let received_at_ms = record.receipt.unsigned.received_at_ms;
-                        let index_key =
-                            compaction_index_key(received_at_ms, record.envelope.packet_id);
-                        let index_value = encode_compaction_index_value(
-                            received_at_ms,
-                            record.envelope.packet_id,
-                        );
-                        if expected_compaction
-                            .insert(index_key.to_vec(), index_value.to_vec())
-                            .is_some()
-                        {
-                            return Err(StoreError::Corrupt(
-                                "inbox compaction index has duplicate packet rows",
-                            ));
-                        }
-                        None
-                    }
-                    ProcessingState::Claimed { .. } => {
-                        return Err(StoreError::Corrupt("inbox processing claim is invalid"));
-                    }
-                };
-                if let Some((ready_at_ms, claim_generation)) = expected {
-                    let index_key = processing_index_key(ready_at_ms, record.envelope.packet_id);
-                    let index_value =
-                        encode_processing_index_value(ProcessingIndexValue { claim_generation });
-                    if expected_processing
-                        .insert(index_key.to_vec(), index_value.to_vec())
-                        .is_some()
-                    {
-                        return Err(StoreError::Corrupt(
-                            "inbox processing index has duplicate packet rows",
-                        ));
-                    }
+                if record.processing != ProcessingState::Processed {
+                    return Err(StoreError::Corrupt("inbox packet is not processed"));
+                }
+                let received_at_ms = record.receipt.unsigned.received_at_ms;
+                let index_key = compaction_index_key(received_at_ms, record.envelope.packet_id);
+                let index_value =
+                    encode_compaction_index_value(received_at_ms, record.envelope.packet_id);
+                if expected_compaction
+                    .insert(index_key.to_vec(), index_value.to_vec())
+                    .is_some()
+                {
+                    return Err(StoreError::Corrupt(
+                        "inbox compaction index has duplicate packet rows",
+                    ));
                 }
                 let receiver = InboxReceiverSelector {
                     account_id: record.receipt.unsigned.receiver_account,
@@ -317,36 +285,6 @@ pub(crate) fn audit_inbox(database: &redb::Database) -> Result<(), StoreError> {
         if receipt.unsigned.packet_id.as_bytes() != key.value() {
             return Err(StoreError::Corrupt("inbox receipt key disagrees"));
         }
-    }
-    let processing = read.open_table(schema::INBOX_PROCESSING)?;
-    let cursor = processing
-        .get(processing_cursor_key())?
-        .ok_or(StoreError::Corrupt("inbox processing cursor is missing"))?;
-    decode_processing_cursor(cursor.value())
-        .map_err(|_| StoreError::Corrupt("inbox processing cursor is invalid"))?;
-    let mut observed_processing = std::collections::BTreeMap::new();
-    for entry in processing.iter()? {
-        let (key, value) = entry?;
-        if is_processing_cursor_key(key.value()) {
-            continue;
-        }
-        decode_processing_index_key(key.value())
-            .map_err(|_| StoreError::Corrupt("inbox processing index key is invalid"))?;
-        decode_processing_index_value(value.value())
-            .map_err(|_| StoreError::Corrupt("inbox processing index value is invalid"))?;
-        if observed_processing
-            .insert(key.value().to_vec(), value.value().to_vec())
-            .is_some()
-        {
-            return Err(StoreError::Corrupt(
-                "inbox processing index has duplicate row",
-            ));
-        }
-    }
-    if observed_processing != expected_processing {
-        return Err(StoreError::Corrupt(
-            "inbox processing index disagrees with packet states",
-        ));
     }
     let compaction = read.open_table(schema::INBOX_COMPACTION)?;
     let mut observed_compaction = std::collections::BTreeMap::new();

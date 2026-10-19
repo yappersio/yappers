@@ -17,9 +17,9 @@ use hub_core::{
 };
 use hub_crypto::{verify_governance_operation_crypto, verify_manifest_governance_proof};
 use hub_viewbase::{ManifestCatalog, validate_complete_governance};
-use redb::{
-    ReadTransaction, ReadableDatabase, ReadableTable, ReadableTableMetadata, WriteTransaction,
-};
+#[cfg(test)]
+use redb::ReadableTableMetadata;
+use redb::{ReadTransaction, ReadableDatabase, ReadableTable, WriteTransaction};
 
 use crate::{Store, StoreError, repository_usage, schema};
 
@@ -286,11 +286,7 @@ impl<'store> PeerGovernanceRepository<'store> {
         if local_account == peer_account {
             return Err(PeerGovernanceStoreError::InvalidGuard);
         }
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         frontier_in_read(&read, local_account, peer_account)
     }
 
@@ -299,11 +295,7 @@ impl<'store> PeerGovernanceRepository<'store> {
         local_account: AccountId,
         peer_account: AccountId,
     ) -> Result<Option<PeerGovernanceSnapshot>, PeerGovernanceStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         pair_snapshot_in_read(&read, local_account, peer_account).map(|snapshot| {
             snapshot.map(|snapshot| PeerGovernanceSnapshot {
                 frontier: snapshot.frontier,
@@ -323,11 +315,7 @@ impl<'store> PeerGovernanceRepository<'store> {
         if local_account == peer_account {
             return Err(PeerGovernanceStoreError::InvalidGuard);
         }
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         let (snapshot, guard) = snapshot_with_guard_in_read(&read, local_account, peer_account)?;
         Ok((
             snapshot.map(|snapshot| PeerGovernanceSnapshot {
@@ -492,16 +480,12 @@ pub(crate) fn mark_refresh_required_in_write(
         .checked_add(1)
         .ok_or(PeerGovernanceStoreError::RevisionExhausted)?;
     let frontier = build_frontier(local_account, peer_account, revision, true, &union)?;
-    write
-        .open_table(schema::PEER_GOVERNANCE_FRONTIER)
-        .map_err(StoreError::from)?
-        .insert(
-            frontier_key(local_account, peer_account).as_slice(),
-            encode_canonical_body(&frontier)
-                .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?
-                .as_slice(),
-        )
-        .map_err(StoreError::from)?;
+    write.open_table(schema::PEER_GOVERNANCE_FRONTIER)?.insert(
+        frontier_key(local_account, peer_account).as_slice(),
+        encode_canonical_body(&frontier)
+            .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?
+            .as_slice(),
+    )?;
     crate::account_evidence::touch_for_pair_in_write(write, local_account, peer_account)?;
     Ok(Some(frontier))
 }
@@ -545,16 +529,12 @@ pub(crate) fn clear_refresh_required_in_write(
         .checked_add(1)
         .ok_or(PeerGovernanceStoreError::RevisionExhausted)?;
     let frontier = build_frontier(local_account, peer_account, revision, false, &union)?;
-    write
-        .open_table(schema::PEER_GOVERNANCE_FRONTIER)
-        .map_err(StoreError::from)?
-        .insert(
-            frontier_key(local_account, peer_account).as_slice(),
-            encode_canonical_body(&frontier)
-                .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?
-                .as_slice(),
-        )
-        .map_err(StoreError::from)?;
+    write.open_table(schema::PEER_GOVERNANCE_FRONTIER)?.insert(
+        frontier_key(local_account, peer_account).as_slice(),
+        encode_canonical_body(&frontier)
+            .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?
+            .as_slice(),
+    )?;
     crate::account_evidence::touch_for_pair_in_write(write, local_account, peer_account)?;
     Ok(true)
 }
@@ -564,12 +544,8 @@ pub(crate) fn pair_snapshot_in_read(
     local_account: AccountId,
     peer_account: AccountId,
 ) -> Result<Option<PeerGovernanceReadSnapshot>, PeerGovernanceStoreError> {
-    let frontiers = read
-        .open_table(schema::PEER_GOVERNANCE_FRONTIER)
-        .map_err(StoreError::from)?;
-    let evidence = read
-        .open_table(schema::PEER_GOVERNANCE_EVIDENCE)
-        .map_err(StoreError::from)?;
+    let frontiers = read.open_table(schema::PEER_GOVERNANCE_FRONTIER)?;
+    let evidence = read.open_table(schema::PEER_GOVERNANCE_EVIDENCE)?;
     pair_snapshot_from_tables(&frontiers, &evidence, local_account, peer_account)
 }
 
@@ -585,8 +561,7 @@ where
 {
     let operations = load_pair(evidence, local_account, peer_account)?;
     let frontier = frontiers
-        .get(frontier_key(local_account, peer_account).as_slice())
-        .map_err(StoreError::from)?
+        .get(frontier_key(local_account, peer_account).as_slice())?
         .map(|value| decode_canonical_body::<PeerGovernanceFrontier>(value.value()))
         .transpose()
         .map_err(|_| PeerGovernanceStoreError::Corrupt)?;
@@ -668,19 +643,12 @@ fn evict_room_overflow_within(
     let (mut records, mut bytes) = (0_u64, 0_u64);
     let mut candidates = Vec::new();
     {
-        let frontiers = write
-            .open_table(schema::PEER_GOVERNANCE_FRONTIER)
-            .map_err(StoreError::from)?;
-        let recency = write
-            .open_table(schema::PEER_GOVERNANCE_ROOM_RECENCY)
-            .map_err(StoreError::from)?;
+        let frontiers = write.open_table(schema::PEER_GOVERNANCE_FRONTIER)?;
+        let recency = write.open_table(schema::PEER_GOVERNANCE_ROOM_RECENCY)?;
         let start = frontier_key(local_account, AccountId::from_bytes([0; 32]));
         let end = frontier_key(local_account, AccountId::from_bytes([0xff; 32]));
-        for entry in frontiers
-            .range(start.as_slice()..=end.as_slice())
-            .map_err(StoreError::from)?
-        {
-            let (key, value) = entry.map_err(StoreError::from)?;
+        for entry in frontiers.range(start.as_slice()..=end.as_slice())? {
+            let (key, value) = entry?;
             let peer_account = AccountId::from_bytes(
                 key.value()
                     .get(AccountId::BYTE_LEN..)
@@ -699,10 +667,7 @@ fn evict_room_overflow_within(
                 .checked_add(frontier.canonical_bytes)
                 .ok_or(PeerGovernanceStoreError::Corrupt)?;
             if peer_account != keep_peer {
-                let tick = recency
-                    .get(key.value())
-                    .map_err(StoreError::from)?
-                    .map_or(0, |tick| tick.value());
+                let tick = recency.get(key.value())?.map_or(0, |tick| tick.value());
                 candidates.push((tick, peer_account, frontier));
             }
         }
@@ -746,32 +711,21 @@ fn remove_pair_in_write(
         return Err(PeerGovernanceStoreError::Corrupt);
     }
     {
-        let mut evidence = write
-            .open_table(schema::PEER_GOVERNANCE_EVIDENCE)
-            .map_err(StoreError::from)?;
+        let mut evidence = write.open_table(schema::PEER_GOVERNANCE_EVIDENCE)?;
         for operation_id in union.keys() {
-            evidence
-                .remove(evidence_key(local_account, peer_account, *operation_id).as_slice())
-                .map_err(StoreError::from)?;
+            evidence.remove(evidence_key(local_account, peer_account, *operation_id).as_slice())?;
         }
     }
     let key = frontier_key(local_account, peer_account);
     write
-        .open_table(schema::PEER_GOVERNANCE_FRONTIER)
-        .map_err(StoreError::from)?
-        .remove(key.as_slice())
-        .map_err(StoreError::from)?;
+        .open_table(schema::PEER_GOVERNANCE_FRONTIER)?
+        .remove(key.as_slice())?;
     write
-        .open_table(schema::PEER_GOVERNANCE_ROOM_RECENCY)
-        .map_err(StoreError::from)?
-        .remove(key.as_slice())
-        .map_err(StoreError::from)?;
-    let mut usage = write
-        .open_table(schema::PEER_GOVERNANCE_USAGE)
-        .map_err(StoreError::from)?;
+        .open_table(schema::PEER_GOVERNANCE_ROOM_RECENCY)?
+        .remove(key.as_slice())?;
+    let mut usage = write.open_table(schema::PEER_GOVERNANCE_USAGE)?;
     let mut account = usage
-        .get(local_account.as_bytes().as_slice())
-        .map_err(StoreError::from)?
+        .get(local_account.as_bytes().as_slice())?
         .map(|value| repository_usage::decode_peer_governance_usage(value.value()))
         .transpose()?
         .ok_or(PeerGovernanceStoreError::Corrupt)?;
@@ -783,19 +737,14 @@ fn remove_pair_in_write(
         .canonical_envelope_bytes
         .checked_sub(frontier.canonical_bytes)
         .ok_or(PeerGovernanceStoreError::Corrupt)?;
-    usage
-        .insert(
-            local_account.as_bytes().as_slice(),
-            repository_usage::encode_peer_governance_usage(&account)?.as_slice(),
-        )
-        .map_err(StoreError::from)?;
+    usage.insert(
+        local_account.as_bytes().as_slice(),
+        repository_usage::encode_peer_governance_usage(&account)?.as_slice(),
+    )?;
     drop(usage);
-    let mut directory_usage = write
-        .open_table(schema::PEER_GOVERNANCE_DIRECTORY_USAGE)
-        .map_err(StoreError::from)?;
+    let mut directory_usage = write.open_table(schema::PEER_GOVERNANCE_DIRECTORY_USAGE)?;
     let mut directory = directory_usage
-        .get(repository_usage::DIRECTORY_USAGE_KEY.as_slice())
-        .map_err(StoreError::from)?
+        .get(repository_usage::DIRECTORY_USAGE_KEY.as_slice())?
         .map(|value| repository_usage::decode_peer_governance_directory_usage(value.value()))
         .transpose()?
         .ok_or(PeerGovernanceStoreError::Corrupt)?;
@@ -807,12 +756,10 @@ fn remove_pair_in_write(
         .canonical_envelope_bytes
         .checked_sub(frontier.canonical_bytes)
         .ok_or(PeerGovernanceStoreError::Corrupt)?;
-    directory_usage
-        .insert(
-            repository_usage::DIRECTORY_USAGE_KEY.as_slice(),
-            repository_usage::encode_peer_governance_directory_usage(&directory)?.as_slice(),
-        )
-        .map_err(StoreError::from)?;
+    directory_usage.insert(
+        repository_usage::DIRECTORY_USAGE_KEY.as_slice(),
+        repository_usage::encode_peer_governance_directory_usage(&directory)?.as_slice(),
+    )?;
     Ok(())
 }
 
@@ -821,10 +768,8 @@ pub(crate) fn frontier_in_read(
     local_account: AccountId,
     peer_account: AccountId,
 ) -> Result<Option<PeerGovernanceFrontier>, PeerGovernanceStoreError> {
-    read.open_table(schema::PEER_GOVERNANCE_FRONTIER)
-        .map_err(StoreError::from)?
-        .get(frontier_key(local_account, peer_account).as_slice())
-        .map_err(StoreError::from)?
+    read.open_table(schema::PEER_GOVERNANCE_FRONTIER)?
+        .get(frontier_key(local_account, peer_account).as_slice())?
         .map(|value| decode_canonical_body::<PeerGovernanceFrontier>(value.value()))
         .transpose()
         .map_err(|_| PeerGovernanceStoreError::Corrupt)
@@ -934,9 +879,7 @@ fn load_pair_in_write(
 ) -> Result<BTreeMap<GovernanceOpId, GovernanceEnvelope>, PeerGovernanceStoreError> {
     #[cfg(test)]
     LOAD_PAIR_IN_WRITE_CALLS.set(LOAD_PAIR_IN_WRITE_CALLS.get() + 1);
-    let table = write
-        .open_table(schema::PEER_GOVERNANCE_EVIDENCE)
-        .map_err(StoreError::from)?;
+    let table = write.open_table(schema::PEER_GOVERNANCE_EVIDENCE)?;
     load_pair(&table, local_account, peer_account)
 }
 
@@ -952,11 +895,8 @@ where
     record_prepared_writer_closure_iteration();
     let (start, end) = evidence_range(local_account, peer_account);
     let mut result = BTreeMap::new();
-    for entry in table
-        .range(start.as_slice()..=end.as_slice())
-        .map_err(StoreError::from)?
-    {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in table.range(start.as_slice()..=end.as_slice())? {
+        let (key, value) = entry?;
         let (_, _, operation_id) = decode_evidence_key(key.value())?;
         #[cfg(test)]
         record_prepared_writer_closure_decode();
@@ -977,15 +917,14 @@ fn load_frontier_in_write(
     peer_account: AccountId,
 ) -> Result<Option<PeerGovernanceFrontier>, PeerGovernanceStoreError> {
     write
-        .open_table(schema::PEER_GOVERNANCE_FRONTIER)
-        .map_err(StoreError::from)?
-        .get(frontier_key(local_account, peer_account).as_slice())
-        .map_err(StoreError::from)?
+        .open_table(schema::PEER_GOVERNANCE_FRONTIER)?
+        .get(frontier_key(local_account, peer_account).as_slice())?
         .map(|value| decode_canonical_body::<PeerGovernanceFrontier>(value.value()))
         .transpose()
         .map_err(|_| PeerGovernanceStoreError::Corrupt)
 }
 
+#[cfg(test)]
 pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
     audit_inner(database).map_err(|error| match error {
         PeerGovernanceStoreError::Store(error) => error,
@@ -1000,10 +939,8 @@ pub(crate) fn get_in_read(
     operation_id: GovernanceOpId,
 ) -> Result<Option<GovernanceEnvelope>, PeerGovernanceStoreError> {
     let key = evidence_key(local_account, peer_account, operation_id);
-    read.open_table(schema::PEER_GOVERNANCE_EVIDENCE)
-        .map_err(StoreError::from)?
-        .get(key.as_slice())
-        .map_err(StoreError::from)?
+    read.open_table(schema::PEER_GOVERNANCE_EVIDENCE)?
+        .get(key.as_slice())?
         .map(|value| {
             let envelope = decode_canonical_body::<GovernanceEnvelope>(value.value())
                 .map_err(|_| PeerGovernanceStoreError::Corrupt)?;
@@ -1017,24 +954,19 @@ pub(crate) fn get_in_read(
         .transpose()
 }
 
+#[cfg(test)]
 fn audit_inner(database: &redb::Database) -> Result<(), PeerGovernanceStoreError> {
-    let read = database.begin_read().map_err(StoreError::from)?;
-    let evidence = read
-        .open_table(schema::PEER_GOVERNANCE_EVIDENCE)
-        .map_err(StoreError::from)?;
-    let frontiers = read
-        .open_table(schema::PEER_GOVERNANCE_FRONTIER)
-        .map_err(StoreError::from)?;
-    let manifests = read
-        .open_table(schema::MANIFESTS)
-        .map_err(StoreError::from)?;
-    if evidence.len().map_err(StoreError::from)? > MAX_RECORDS_PER_DIRECTORY {
+    let read = database.begin_read()?;
+    let evidence = read.open_table(schema::PEER_GOVERNANCE_EVIDENCE)?;
+    let frontiers = read.open_table(schema::PEER_GOVERNANCE_FRONTIER)?;
+    let manifests = read.open_table(schema::MANIFESTS)?;
+    if evidence.len()? > MAX_RECORDS_PER_DIRECTORY {
         return Err(PeerGovernanceStoreError::QuotaExceeded);
     }
     let mut pairs =
         BTreeMap::<(AccountId, AccountId), BTreeMap<GovernanceOpId, GovernanceEnvelope>>::new();
-    for entry in evidence.iter().map_err(StoreError::from)? {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in evidence.iter()? {
+        let (key, value) = entry?;
         let (local, peer, operation_id) = decode_evidence_key(key.value())?;
         let envelope = decode_canonical_body::<GovernanceEnvelope>(value.value())
             .map_err(|_| PeerGovernanceStoreError::Corrupt)?;
@@ -1064,15 +996,13 @@ fn audit_inner(database: &redb::Database) -> Result<(), PeerGovernanceStoreError
         let (manifest_key, manifest_value) = crate::manifest::trusted_record(&manifest)
             .map_err(|_| PeerGovernanceStoreError::Corrupt)?;
         let stored_manifest = manifests
-            .get(manifest_key.as_slice())
-            .map_err(StoreError::from)?
+            .get(manifest_key.as_slice())?
             .ok_or(PeerGovernanceStoreError::Corrupt)?;
         if stored_manifest.value() != manifest_value.as_slice() {
             return Err(PeerGovernanceStoreError::Corrupt);
         }
         let stored = frontiers
-            .get(frontier_key(*local, *peer).as_slice())
-            .map_err(StoreError::from)?
+            .get(frontier_key(*local, *peer).as_slice())?
             .ok_or(PeerGovernanceStoreError::Corrupt)?;
         let stored = decode_canonical_body::<PeerGovernanceFrontier>(stored.value())
             .map_err(|_| PeerGovernanceStoreError::Corrupt)?;
@@ -1097,15 +1027,13 @@ fn audit_inner(database: &redb::Database) -> Result<(), PeerGovernanceStoreError
             stored.canonical_bytes,
         )?;
     }
-    if frontiers.len().map_err(StoreError::from)? != pairs.len() as u64 {
+    if frontiers.len()? != pairs.len() as u64 {
         return Err(PeerGovernanceStoreError::Corrupt);
     }
-    let usage = read
-        .open_table(schema::PEER_GOVERNANCE_USAGE)
-        .map_err(StoreError::from)?;
+    let usage = read.open_table(schema::PEER_GOVERNANCE_USAGE)?;
     let mut observed = BTreeMap::new();
-    for entry in usage.iter().map_err(StoreError::from)? {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in usage.iter()? {
+        let (key, value) = entry?;
         if key.value().len() != 32 {
             return Err(PeerGovernanceStoreError::Corrupt);
         }
@@ -1127,10 +1055,8 @@ fn audit_inner(database: &redb::Database) -> Result<(), PeerGovernanceStoreError
         return Err(PeerGovernanceStoreError::Corrupt);
     }
     let directory = read
-        .open_table(schema::PEER_GOVERNANCE_DIRECTORY_USAGE)
-        .map_err(StoreError::from)?
-        .get(repository_usage::DIRECTORY_USAGE_KEY.as_slice())
-        .map_err(StoreError::from)?
+        .open_table(schema::PEER_GOVERNANCE_DIRECTORY_USAGE)?
+        .get(repository_usage::DIRECTORY_USAGE_KEY.as_slice())?
         .map(|value| repository_usage::decode_peer_governance_directory_usage(value.value()))
         .transpose()?
         .ok_or(PeerGovernanceStoreError::Corrupt)?;
@@ -1142,6 +1068,7 @@ fn audit_inner(database: &redb::Database) -> Result<(), PeerGovernanceStoreError
     Ok(())
 }
 
+#[cfg(test)]
 fn add_audited_usage(
     account: &mut repository_usage::PeerGovernanceUsage,
     directory: &mut repository_usage::PeerGovernanceDirectoryUsage,
@@ -1403,3 +1330,5 @@ pub enum PeerGovernanceStoreError {
     #[error("peer-governance repository is corrupt")]
     Corrupt,
 }
+
+store_error_from_redb!(PeerGovernanceStoreError);

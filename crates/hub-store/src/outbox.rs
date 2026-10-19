@@ -35,7 +35,6 @@ const MAX_REVISIONS_PER_DELIVERY: u32 = 8;
 const PAYLOAD_SOURCE_REVISION: u32 = u32::MAX;
 const MAX_PAYLOAD_SOURCE_BYTES: usize = hub_core::limits::INLINE_PLAINTEXT_PAYLOAD_BYTES + 256;
 const USAGE_KEY: &str = "pending";
-const EVIDENCE_USAGE_KEY: &str = "count";
 
 #[cfg(test)]
 thread_local! {
@@ -185,7 +184,9 @@ mod repository;
 mod support;
 mod terminal;
 
-pub(crate) use audit::{audit_delivery_history, audit_packet_evidence};
+#[cfg(test)]
+pub(crate) use audit::audit_delivery_history;
+pub(crate) use audit::audit_packet_allocators;
 use codec::*;
 pub use pending_index::{PendingRouteCursor, PendingRoutePeerPage};
 pub(crate) use pending_index::{
@@ -273,8 +274,6 @@ pub enum OutboxStoreError {
     PeerGovernanceGuardMismatch,
     #[error("peer-governance frontier changed before receipt commit")]
     PeerGovernanceFrontierChanged,
-    #[error("outbox nonce was already used by this sender generation")]
-    NonceReuse,
     #[error("outbox enqueue preflight changed before commit")]
     EnqueuePreflightChanged,
     #[error("outbox pending delivery count quota exceeded")]
@@ -286,6 +285,8 @@ pub enum OutboxStoreError {
     #[error("outbox storage is corrupt: {0}")]
     Corrupt(&'static str),
 }
+
+store_error_from_redb!(OutboxStoreError);
 
 #[cfg(test)]
 mod tests {
@@ -340,17 +341,8 @@ mod tests {
             next_packet_seq(u64::MAX),
             Err(OutboxStoreError::SequenceQuotaExceeded)
         ));
-        assert_eq!(next_evidence_count(1_000_000).unwrap(), 1_000_001);
-        assert!(matches!(
-            next_evidence_count(u64::MAX),
-            Err(OutboxStoreError::SequenceQuotaExceeded)
-        ));
         assert_eq!(
             decode_allocator(&encode_allocator(1_000_001)).unwrap(),
-            1_000_001
-        );
-        assert_eq!(
-            decode_evidence_usage(&encode_evidence_usage(1_000_001)).unwrap(),
             1_000_001
         );
     }
@@ -401,6 +393,24 @@ mod tests {
                 },
             )
             .unwrap();
+        assert_eq!(
+            store.outbox().earliest_pending_retry_at(local).unwrap(),
+            Some(1000)
+        );
+        assert_eq!(
+            store.outbox().earliest_pending_retry_at(peer).unwrap(),
+            None
+        );
+        // The due index is derived: a lost one is found by the audit and rebuilt.
+        {
+            let write = store.database().begin_write().unwrap();
+            write.delete_table(schema::OUTBOX_PENDING_DUE).unwrap();
+            write.open_table(schema::OUTBOX_PENDING_DUE).unwrap();
+            write.commit().unwrap();
+        }
+        assert!(audit_pending_index(&store.database()).is_err());
+        rebuild_pending_index(&store).unwrap();
+        audit_pending_index(&store.database()).unwrap();
         HISTORY_ROWS_READ.set(0);
         let due = store
             .outbox()
@@ -433,6 +443,11 @@ mod tests {
             reindex_pending_in_write(&write, target, &meta).unwrap();
         }
         write.commit().unwrap();
+        assert_eq!(
+            store.outbox().earliest_pending_retry_at(local).unwrap(),
+            Some(5000)
+        );
+        audit_pending_index(&store.database()).unwrap();
         assert!(
             store
                 .outbox()
@@ -467,6 +482,11 @@ mod tests {
                 .peers
                 .is_empty()
         );
+        assert_eq!(
+            store.outbox().earliest_pending_retry_at(local).unwrap(),
+            None
+        );
+        audit_pending_index(&store.database()).unwrap();
         store.outbox().audit(sender).unwrap();
     }
 
@@ -495,7 +515,7 @@ mod tests {
     fn terminal_history_prunes_oldest_at_exact_bound() {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(Some(temp.path())).unwrap();
-        let write = durable_write(&store.database()).unwrap();
+        let write = crate::durable_write(&store.database()).unwrap();
         let delivered_id = DeliveryId::from_bytes(1_u128.to_be_bytes());
         let sender = SenderSelector {
             account_id: AccountId::from_bytes([1; 32]),
@@ -608,8 +628,8 @@ mod tests {
         audit_terminal_index(&store.database()).unwrap();
     }
 
-    /// Adds `terminal_rows` cancelled deliveries older than any the test makes, and
-    /// `evidence_rows` packet allocations, to `sender`'s outbox history in one write.
+    /// Adds `terminal_rows` cancelled deliveries older than any the test makes, and moves
+    /// `sender`'s allocator `evidence_rows` sequences on, in one write.
     fn seed_history(
         store: &Store,
         sender: SenderSelector,
@@ -617,7 +637,7 @@ mod tests {
         terminal_rows: u64,
         evidence_rows: u64,
     ) {
-        let write = durable_write(&store.database()).unwrap();
+        let write = crate::durable_write(&store.database()).unwrap();
         {
             let mut outbox = write.open_table(schema::OUTBOX).unwrap();
             let mut terminal_index = write.open_table(schema::OUTBOX_TERMINAL_INDEX).unwrap();
@@ -633,44 +653,14 @@ mod tests {
                 insert_terminal_index(&mut terminal_index, row, delivery_id).unwrap();
             }
             let mut allocators = write.open_table(schema::PACKET_ALLOCATORS).unwrap();
-            let mut sequences = write.open_table(schema::PACKET_SEQUENCES).unwrap();
-            let mut nonces = write.open_table(schema::PACKET_NONCES).unwrap();
-            let mut evidence_usage = write.open_table(schema::PACKET_EVIDENCE_USAGE).unwrap();
             let last_seq = {
                 let allocator = allocators.get(sender_key(sender).as_slice()).unwrap();
                 decode_allocator(allocator.unwrap().value()).unwrap()
             };
-            let evidence_count = {
-                let usage = evidence_usage.get(EVIDENCE_USAGE_KEY).unwrap();
-                decode_evidence_usage(usage.unwrap().value()).unwrap()
-            };
-            let packet_id = PacketId::from_bytes([0xef; 32]);
-            for packet_seq in last_seq + 1..=last_seq + evidence_rows {
-                let mut nonce = [0xee_u8; 24];
-                nonce[16..].copy_from_slice(&packet_seq.to_be_bytes());
-                sequences
-                    .insert(
-                        sequence_key(sender, packet_seq).as_slice(),
-                        encode_sequence_evidence(&nonce, packet_id).as_slice(),
-                    )
-                    .unwrap();
-                nonces
-                    .insert(
-                        nonce_key(sender, &nonce).as_slice(),
-                        encode_nonce_evidence(packet_seq, packet_id).as_slice(),
-                    )
-                    .unwrap();
-            }
             allocators
                 .insert(
                     sender_key(sender).as_slice(),
                     encode_allocator(last_seq + evidence_rows).as_slice(),
-                )
-                .unwrap();
-            evidence_usage
-                .insert(
-                    EVIDENCE_USAGE_KEY,
-                    encode_evidence_usage(evidence_count + evidence_rows).as_slice(),
                 )
                 .unwrap();
         }
@@ -766,7 +756,7 @@ mod tests {
 
         audit_terminal_index(&store.database()).unwrap();
         audit_delivery_history(&store.database()).unwrap();
-        audit_packet_evidence(&store.database()).unwrap();
+        audit_packet_allocators(&store.database()).unwrap();
     }
 
     #[test]
@@ -863,7 +853,7 @@ mod tests {
             } else {
                 (1, MAX_PENDING_BYTES)
             };
-            let write = durable_write(&store.database()).unwrap();
+            let write = crate::durable_write(&store.database()).unwrap();
             {
                 let mut usage = write.open_table(schema::OUTBOX_USAGE).unwrap();
                 usage
@@ -1099,7 +1089,7 @@ mod tests {
             0,
         );
         let other_account = AccountId::from_bytes([7; 32]);
-        let write = durable_write(&store.database()).unwrap();
+        let write = crate::durable_write(&store.database()).unwrap();
         {
             let mut outbox = write.open_table(schema::OUTBOX).unwrap();
             for row in 0..1_000_u128 {
@@ -1133,7 +1123,7 @@ mod tests {
             device_id: DeviceId::from_bytes([2; 32]),
             device_generation: 1,
         };
-        let write = durable_write(&store.database()).unwrap();
+        let write = crate::durable_write(&store.database()).unwrap();
         {
             let mut outbox = write.open_table(schema::OUTBOX).unwrap();
             for &(id, terminal_at_ms) in rows {

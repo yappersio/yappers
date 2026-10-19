@@ -3,7 +3,6 @@ mod audit;
 mod codec;
 pub(crate) mod compaction_index;
 mod persistence;
-pub(crate) mod processing_index;
 pub(crate) mod replay_order;
 pub(crate) mod replay_usage;
 mod repository;
@@ -11,8 +10,8 @@ pub(crate) mod retention;
 pub(crate) mod usage;
 
 pub use repository::{
-    InboxProcessingClaim, InboxReceiveContext, InboxReceiveKind, InboxReceiveOutcome,
-    InboxRepository, InboxStoreError, ReplaySnapshot,
+    InboxReceiveContext, InboxReceiveKind, InboxReceiveOutcome, InboxRepository, InboxStoreError,
+    ReplaySnapshot,
 };
 
 pub(crate) use audit::{

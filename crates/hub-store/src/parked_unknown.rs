@@ -312,7 +312,7 @@ impl Store {
             )?;
             #[cfg(test)]
             run_parked_prepare_hook(self);
-            let write = self.database().begin_write().map_err(StoreError::from)?;
+            let write = self.database().begin_write()?;
             match crate::message_archive::apply_prepared_direct_message_in_write(&write, &prepared)
             {
                 Err(crate::MessageArchiveStoreError::PreparedStateChanged)
@@ -326,11 +326,9 @@ impl Store {
                 }
             }
             write
-                .open_table(schema::PARKED_UNKNOWN)
-                .map_err(StoreError::from)?
-                .remove(key.encode().as_slice())
-                .map_err(StoreError::from)?;
-            write.commit().map_err(StoreError::from)?;
+                .open_table(schema::PARKED_UNKNOWN)?
+                .remove(key.encode().as_slice())?;
+            write.commit()?;
             return Ok(());
         }
         Err(crate::MessageArchiveStoreError::PreparedStateChanged)

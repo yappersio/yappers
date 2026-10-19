@@ -20,7 +20,7 @@ use redb::ReadableDatabase;
 
 use super::super::bootstrap_snapshot_in_read;
 use super::*;
-use crate::{PairingCatchUpEvidence, Store, StoreError, schema};
+use crate::{PairingCatchUpEvidence, Store, schema};
 
 const MNEMONIC: &str =
     "legal winner thank year wave sausage worth useful legal winner thank yellow";
@@ -393,11 +393,19 @@ fn raw_row(store: &Store, account_id: AccountId) -> Option<Vec<u8>> {
     value.map(|value| value.value().to_vec())
 }
 
-fn raw_state(store: &Store) -> Vec<u8> {
+/// Every bootstrap row, in key order: what a rejected step must leave as it was.
+fn raw_state(store: &Store) -> Vec<(Vec<u8>, Vec<u8>)> {
+    use redb::ReadableTable;
     let read = store.database().begin_read().unwrap();
-    let table = read.open_table(schema::PAIRING_BOOTSTRAP_STATE).unwrap();
-    let value = table.get(&b"global"[..]).unwrap().unwrap();
-    value.value().to_vec()
+    let table = read.open_table(schema::PAIRING_BOOTSTRAPS).unwrap();
+    table
+        .iter()
+        .unwrap()
+        .map(|entry| {
+            let (key, value) = entry.unwrap();
+            (key.value().to_vec(), value.value().to_vec())
+        })
+        .collect()
 }
 
 fn authority(store: &Store, account_id: AccountId) -> PairingWriterAuthority {
@@ -553,14 +561,6 @@ fn outbox_rechecks_writer_disable_after_packet_preparation_without_durable_alloc
                 .unwrap()
                 .len()
                 .unwrap(),
-            read.open_table(schema::PACKET_NONCES)
-                .unwrap()
-                .len()
-                .unwrap(),
-            read.open_table(schema::PACKET_SEQUENCES)
-                .unwrap()
-                .len()
-                .unwrap(),
         ]
     };
     let before = counts();
@@ -667,33 +667,6 @@ fn stale_prepared_writer_manifest_row_and_state_races_have_no_effects() {
     drop(write);
     assert_eq!(raw_row(&row_store, fixture.account_id()), Some(raced_row));
     assert_eq!(raw_state(&row_store), raced_state);
-
-    let (_state_directory, state_store) = store_with_ready(&fixture);
-    let state_prepared = prepare(
-        &state_store,
-        &fixture,
-        fixture.current_manifest().manifest_id,
-        &target,
-    );
-    let raced_row = raw_row(&state_store, fixture.account_id());
-    let mut raced_state = raw_state(&state_store);
-    let last = raced_state.len() - 1;
-    raced_state[last] ^= 1;
-    let write = state_store.database().begin_write().unwrap();
-    write
-        .open_table(schema::PAIRING_BOOTSTRAP_STATE)
-        .unwrap()
-        .insert(&b"global"[..], raced_state.as_slice())
-        .unwrap();
-    write.commit().unwrap();
-    let write = state_store.database().begin_write().unwrap();
-    assert!(matches!(
-        check_prepared_writer_manifest_transition_in_write(&write, &state_prepared),
-        Err(PairingBootstrapStoreError::PreparedStateChanged)
-    ));
-    drop(write);
-    assert_eq!(raw_row(&state_store, fixture.account_id()), raced_row);
-    assert_eq!(raw_state(&state_store), raced_state);
 }
 
 #[test]
@@ -786,7 +759,7 @@ fn ready_disabled_after_writer_revoke_reopens_with_current_authority() {
 }
 
 #[test]
-fn ready_disabled_with_active_writer_fails_startup_audit() {
+fn ready_disabled_with_active_writer_is_reported_at_startup() {
     let fixture = Fixture::new();
     let (directory, store) = store_with_ready(&fixture);
     let target = fixture.disabled_manifest();
@@ -802,16 +775,14 @@ fn ready_disabled_with_active_writer_fails_startup_audit() {
     );
     drop(store);
 
-    assert!(matches!(
-        Store::open(Some(directory.path())),
-        Err(StoreError::Corrupt(
-            "pairing bootstrap startup audit failed"
-        ))
-    ));
+    let reopened = Store::open(Some(directory.path())).unwrap();
+    assert!(reopened.health().unwrap().tables.iter().any(|finding| {
+        finding.table == "pairing_bootstraps" && finding.state == crate::StoreTableState::Degraded
+    }));
 }
 
 #[test]
-fn ready_enabled_manifest_mismatch_fails_startup_audit() {
+fn ready_enabled_manifest_mismatch_is_reported_at_startup() {
     let fixture = Fixture::new();
     let (directory, store) = store_with_ready(&fixture);
     let target = fixture.advanced_manifest();
@@ -827,10 +798,8 @@ fn ready_enabled_manifest_mismatch_fails_startup_audit() {
     );
     drop(store);
 
-    assert!(matches!(
-        Store::open(Some(directory.path())),
-        Err(StoreError::Corrupt(
-            "pairing bootstrap startup audit failed"
-        ))
-    ));
+    let reopened = Store::open(Some(directory.path())).unwrap();
+    assert!(reopened.health().unwrap().tables.iter().any(|finding| {
+        finding.table == "pairing_bootstraps" && finding.state == crate::StoreTableState::Degraded
+    }));
 }

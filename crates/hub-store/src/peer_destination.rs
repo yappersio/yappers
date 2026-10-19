@@ -251,11 +251,7 @@ impl<'store> PeerDestinationRepository<'store> {
         peer_account: AccountId,
         required_card: Option<&HubCard>,
     ) -> Result<PreparedPeerDestinationAuthority, PeerDestinationStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         prepare_current_in_read(&read, local_account, peer_account, required_card, None)
     }
 
@@ -271,11 +267,7 @@ impl<'store> PeerDestinationRepository<'store> {
         if selector.account_id != peer_account {
             return Err(PeerDestinationStoreError::InvalidScope);
         }
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         prepare_current_in_read(&read, local_account, peer_account, None, Some(selector))
     }
 
@@ -290,11 +282,7 @@ impl<'store> PeerDestinationRepository<'store> {
         if local_account == peer_account || selector.account_id != peer_account {
             return Err(PeerDestinationStoreError::InvalidScope);
         }
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         let (snapshot, frontier_guard) =
             snapshot_with_guard_in_read(&read, local_account, peer_account)?;
         let snapshot = snapshot.ok_or(PeerDestinationStoreError::CurrentAuthorityUnavailable)?;
@@ -361,11 +349,7 @@ impl<'store> PeerDestinationRepository<'store> {
         prepared: &PreparedPeerDestinationAuthority,
     ) -> Result<(), PeerDestinationStoreError> {
         prepared.validate_seal()?;
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         let current = prepare_current_in_read(
             &read,
             prepared.local_account,
@@ -562,6 +546,8 @@ pub enum PeerDestinationStoreError {
     #[error("prepared peer destination authority changed")]
     PreparedStateChanged,
 }
+
+store_error_from_redb!(PeerDestinationStoreError);
 
 #[cfg(test)]
 mod tests {

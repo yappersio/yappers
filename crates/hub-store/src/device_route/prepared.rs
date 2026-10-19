@@ -12,8 +12,7 @@ use crate::{account_view, governance::AppliedGovernanceAuthority, peer_governanc
 
 use super::{
     DeviceRouteInstallOutcome, DeviceRouteSelector, DeviceRouteStoreError, decode_record,
-    encode_record, ensure_current_authority_in_write, route_is_expired, selector_key,
-    state::{self, DeviceRouteTableState},
+    encode_record, ensure_current_authority_in_write, route_is_expired, selector_key, state,
     transition, validate_authority_selector, validate_insert_usage, validate_replace_usage,
     validate_route_candidate, validate_stored_selection,
 };
@@ -46,8 +45,6 @@ pub(crate) struct PreparedRouteAdmission {
     selector: DeviceRouteSelector,
     expected_record: Option<Vec<u8>>,
     proposed_record: Vec<u8>,
-    expected_state: DeviceRouteTableState,
-    proposed_state: DeviceRouteTableState,
     report: RouteAdmissionReport,
     digest: [u8; 32],
     _seal: PreparedRouteAdmissionSeal,
@@ -59,7 +56,6 @@ pub(crate) struct PreparedScopedRouteSelection {
     endpoint_id: IrohEndpointId,
     route: DeviceRouteEnvelope,
     expected_record: Vec<u8>,
-    expected_state: DeviceRouteTableState,
     digest: [u8; 32],
 }
 
@@ -120,9 +116,7 @@ pub(crate) fn prepare_route_admission_in_read(
     route: &DeviceRouteEnvelope,
     observed_now_ms: u64,
 ) -> Result<PreparedRouteAdmission, DeviceRouteStoreError> {
-    let table = read
-        .open_table(crate::schema::DEVICE_ROUTES)
-        .map_err(crate::StoreError::from)?;
+    let table = read.open_table(crate::schema::DEVICE_ROUTES)?;
     prepare_route_admission_in_table(&table, authority, route, observed_now_ms)
 }
 
@@ -134,11 +128,10 @@ fn prepare_route_admission_in_table<T: ReadableTable<&'static [u8], &'static [u8
 ) -> Result<PreparedRouteAdmission, DeviceRouteStoreError> {
     let selector = validate_route_candidate(authority, route, observed_now_ms)?;
     let route_digest = derive_device_route_envelope_digest(route)?;
-    let (expected_state, usage) = state::audit_table(table)?;
+    let usage = state::usage(table)?;
     let key = selector_key(selector);
     let expected_record = table
-        .get(key.as_slice())
-        .map_err(crate::StoreError::from)?
+        .get(key.as_slice())?
         .map(|value| value.value().to_vec());
     let current = expected_record
         .as_deref()
@@ -159,15 +152,6 @@ fn prepare_route_admission_in_table<T: ReadableTable<&'static [u8], &'static [u8
             )?,
         }
     }
-    let proposed_state = if changed {
-        state::state_after_row_change(
-            &expected_state,
-            key.as_slice(),
-            Some(proposed_record.as_slice()),
-        )?
-    } else {
-        expected_state.clone()
-    };
     let report = RouteAdmissionReport {
         selector,
         outcome: if changed {
@@ -184,8 +168,6 @@ fn prepare_route_admission_in_table<T: ReadableTable<&'static [u8], &'static [u8
         selector,
         expected_record,
         proposed_record,
-        expected_state,
-        proposed_state,
         report,
         digest: [0; 32],
         _seal: PreparedRouteAdmissionSeal,
@@ -201,13 +183,9 @@ pub(crate) fn prepare_exact_route_admission_in_read(
     observed_now_ms: u64,
 ) -> Result<(PreparedRouteAdmission, PreparedExactRouteDisposition), DeviceRouteStoreError> {
     let selector = validate_route_candidate(authority, response_route, observed_now_ms)?;
-    let table = read
-        .open_table(crate::schema::DEVICE_ROUTES)
-        .map_err(crate::StoreError::from)?;
-    state::audit_table(&table)?;
+    let table = read.open_table(crate::schema::DEVICE_ROUTES)?;
     let current = table
-        .get(selector_key(selector).as_slice())
-        .map_err(crate::StoreError::from)?
+        .get(selector_key(selector).as_slice())?
         .map(|value| decode_record(value.value(), selector))
         .transpose()?;
     let Some(current) = current else {
@@ -260,13 +238,9 @@ pub(crate) fn prepare_scoped_route_selection_in_read(
     if active.iroh_endpoint_id != endpoint_id {
         return Err(DeviceRouteStoreError::AuthenticatedEndpointMismatch);
     }
-    let table = read
-        .open_table(crate::schema::DEVICE_ROUTES)
-        .map_err(crate::StoreError::from)?;
-    let (expected_state, _) = state::audit_table(&table)?;
+    let table = read.open_table(crate::schema::DEVICE_ROUTES)?;
     let expected_record = table
-        .get(selector_key(selector).as_slice())
-        .map_err(crate::StoreError::from)?
+        .get(selector_key(selector).as_slice())?
         .map(|value| value.value().to_vec())
         .ok_or(DeviceRouteStoreError::RouteUnavailable)?;
     let current = decode_record(&expected_record, selector)?;
@@ -292,7 +266,6 @@ pub(crate) fn prepare_scoped_route_selection_in_read(
         endpoint_id,
         route,
         expected_record,
-        expected_state,
         digest: [0; 32],
     };
     prepared.digest = scoped_selection_digest(&prepared)?;
@@ -307,8 +280,6 @@ fn scoped_selection_digest(
     hasher.update(prepared.selector.device_id.as_bytes());
     hasher.update(&prepared.selector.device_generation.to_be_bytes());
     hasher.update(prepared.endpoint_id.as_bytes());
-    hasher.update(&prepared.expected_state.revision().to_be_bytes());
-    hasher.update(&prepared.expected_state.fingerprint());
     hasher.update(&(prepared.expected_record.len() as u64).to_be_bytes());
     hasher.update(&prepared.expected_record);
     hasher.update(derive_device_route_envelope_digest(&prepared.route)?.as_bytes());
@@ -404,13 +375,9 @@ fn check_prepared_in_write<'prepared, 'write>(
             "prepared device route admission is invalid",
         ));
     }
-    let table = write
-        .open_table(crate::schema::DEVICE_ROUTES)
-        .map_err(crate::StoreError::from)?;
-    state::enforce_state(&table, &prepared.expected_state)?;
+    let table = write.open_table(crate::schema::DEVICE_ROUTES)?;
     let actual = table
-        .get(selector_key(prepared.selector).as_slice())
-        .map_err(crate::StoreError::from)?
+        .get(selector_key(prepared.selector).as_slice())?
         .map(|value| value.value().to_vec());
     if actual != prepared.expected_record {
         return Err(DeviceRouteStoreError::RouteChanged);
@@ -425,21 +392,12 @@ pub(crate) fn apply_checked_route_admission_in_write(
     if !prepared.report.changed {
         return Ok(prepared.report);
     }
-    let mut table = checked
-        .write
-        .open_table(crate::schema::DEVICE_ROUTES)
-        .map_err(crate::StoreError::from)?;
-    table
-        .insert(
-            selector_key(prepared.selector).as_slice(),
-            prepared.proposed_record.as_slice(),
-        )
-        .map_err(crate::StoreError::from)?;
-    state::write_state(
-        &mut table,
-        &prepared.expected_state,
-        &prepared.proposed_state,
+    let mut table = checked.write.open_table(crate::schema::DEVICE_ROUTES)?;
+    table.insert(
+        selector_key(prepared.selector).as_slice(),
+        prepared.proposed_record.as_slice(),
     )?;
+
     Ok(prepared.report)
 }
 
@@ -459,10 +417,6 @@ fn prepared_digest(prepared: &PreparedRouteAdmission) -> [u8; 32] {
     hasher.update(&prepared.selector.device_generation.to_be_bytes());
     update_optional_bytes(&mut hasher, prepared.expected_record.as_deref());
     update_bytes(&mut hasher, &prepared.proposed_record);
-    hasher.update(&prepared.expected_state.revision().to_be_bytes());
-    hasher.update(&prepared.expected_state.fingerprint());
-    hasher.update(&prepared.proposed_state.revision().to_be_bytes());
-    hasher.update(&prepared.proposed_state.fingerprint());
     hasher.update(&[match prepared.report.outcome {
         DeviceRouteInstallOutcome::Inserted => 1,
         DeviceRouteInstallOutcome::Updated => 2,

@@ -46,8 +46,7 @@ pub(super) fn insert_terminal_index(
 ) -> Result<(), OutboxStoreError> {
     let key = terminal_index_key(terminal_at_ms, delivery_id);
     if terminal_index
-        .insert(key.as_slice(), TERMINAL_INDEX_VALUE)
-        .map_err(StoreError::from)?
+        .insert(key.as_slice(), TERMINAL_INDEX_VALUE)?
         .is_some()
     {
         return Err(OutboxStoreError::Corrupt(
@@ -71,14 +70,12 @@ pub(crate) fn rebuild_terminal_index(store: &Store) -> Result<(), StoreError> {
 /// outbox row that decodes, under that row's terminal time. Outbox rows that
 /// do not decode are left to the delivery-history audit.
 pub(crate) fn audit_terminal_index(database: &redb::Database) -> Result<(), OutboxStoreError> {
-    let read = database.begin_read().map_err(StoreError::from)?;
-    let outbox = read.open_table(schema::OUTBOX).map_err(StoreError::from)?;
-    let terminal_index = read
-        .open_table(schema::OUTBOX_TERMINAL_INDEX)
-        .map_err(StoreError::from)?;
+    let read = database.begin_read()?;
+    let outbox = read.open_table(schema::OUTBOX)?;
+    let terminal_index = read.open_table(schema::OUTBOX_TERMINAL_INDEX)?;
     let mut terminal_count = 0_u64;
-    for entry in outbox.iter().map_err(StoreError::from)? {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in outbox.iter()? {
+        let (key, value) = entry?;
         let Some((delivery_id, terminal_at_ms)) =
             decodable_terminal_row(key.value(), value.value())
         else {
@@ -86,8 +83,7 @@ pub(crate) fn audit_terminal_index(database: &redb::Database) -> Result<(), Outb
         };
         terminal_count += 1;
         let row = terminal_index
-            .get(terminal_index_key(terminal_at_ms, delivery_id).as_slice())
-            .map_err(StoreError::from)?
+            .get(terminal_index_key(terminal_at_ms, delivery_id).as_slice())?
             .ok_or(OutboxStoreError::Corrupt(
                 "terminal delivery has no terminal index row",
             ))?;
@@ -97,7 +93,7 @@ pub(crate) fn audit_terminal_index(database: &redb::Database) -> Result<(), Outb
             ));
         }
     }
-    if terminal_index.len().map_err(StoreError::from)? != terminal_count {
+    if terminal_index.len()? != terminal_count {
         return Err(OutboxStoreError::Corrupt(
             "outbox terminal index holds a row of no terminal delivery",
         ));

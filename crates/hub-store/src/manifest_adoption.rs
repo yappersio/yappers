@@ -141,7 +141,7 @@ fn prepare_same_account_manifest_adoption(
     refresh: &AssembledManifestRefreshClosure,
     now_ms: u64,
 ) -> Result<PreparedSameAccountManifestAdoption, SameAccountManifestAdoptionError> {
-    let read = store.database().begin_read().map_err(StoreError::from)?;
+    let read = store.database().begin_read()?;
     let requester_authority = validate_requester_authority_in_read(&read, request)?;
     let governance = prepare_full_closure_in_read(
         &read,
@@ -264,8 +264,7 @@ fn apply_prepared_same_account_manifest_adoption(
     inject_fault: bool,
 ) -> Result<SameAccountManifestAdoption, SameAccountManifestAdoptionError> {
     verify_prepared_same_account_manifest_adoption(prepared)?;
-    let mut write = store.database().begin_write().map_err(StoreError::from)?;
-    configure_write(&mut write)?;
+    let write = crate::durable_write(&store.database())?;
 
     ensure_current_authority_in_write(&write, &prepared.requester_authority)?;
     let checked_manifest = check_prepared_trusted_in_write(&write, &prepared.manifest)?;
@@ -314,7 +313,7 @@ fn apply_prepared_same_account_manifest_adoption(
     if inject_fault {
         return Err(SameAccountManifestAdoptionError::InjectedWriteFault);
     }
-    write.commit().map_err(StoreError::from)?;
+    write.commit()?;
 
     Ok(SameAccountManifestAdoption {
         account_id: prepared.account_id,
@@ -460,15 +459,6 @@ fn writer_changed(outcome: PairingWriterManifestOutcome) -> bool {
     )
 }
 
-fn configure_write(write: &mut redb::WriteTransaction) -> Result<(), StoreError> {
-    write
-        .set_durability(redb::Durability::Immediate)
-        .map_err(StoreError::from)?;
-    write.set_two_phase_commit(true);
-    write.set_quick_repair(true);
-    Ok(())
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum SameAccountManifestAdoptionError {
     #[error("manifest refresh authority does not match its request and exact governance closure")]
@@ -506,6 +496,8 @@ pub enum SameAccountManifestAdoptionError {
     #[error(transparent)]
     Store(#[from] StoreError),
 }
+
+store_error_from_redb!(SameAccountManifestAdoptionError);
 
 #[cfg(test)]
 #[path = "manifest_adoption/tests.rs"]

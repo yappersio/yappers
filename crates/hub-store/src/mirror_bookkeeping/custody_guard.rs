@@ -115,32 +115,23 @@ impl MirrorCustodySourceSnapshot {
         write: &redb::WriteTransaction,
     ) -> Result<(), MirrorBookkeepingError> {
         self.governance_stamp.check_in_write(write)?;
-        let table = write
-            .open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)
-            .map_err(StoreError::from)?;
+        let table = write.open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)?;
         let revision = table
-            .get(self.target.room_id.as_bytes().as_slice())
-            .map_err(StoreError::from)?
+            .get(self.target.room_id.as_bytes().as_slice())?
             .map(|row| row.value())
             .unwrap_or(0);
         if revision != self.room_revision {
             return Err(MirrorBookkeepingError::SourceChanged);
         }
-        let state = write
-            .open_table(schema::MIRROR_ROOM_PROGRESS)
-            .map_err(StoreError::from)?;
+        let state = write.open_table(schema::MIRROR_ROOM_PROGRESS)?;
         if read_fence(&state)? != self.index_fence
             || read_room_fence(&state, self.target.room_id)? != self.room_index_fence
         {
             return Err(MirrorBookkeepingError::SourceChanged);
         }
         for expected in &self.rows {
-            let table = write
-                .open_table(expected.table.definition())
-                .map_err(StoreError::from)?;
-            let actual = table
-                .get(expected.key.as_slice())
-                .map_err(StoreError::from)?;
+            let table = write.open_table(expected.table.definition())?;
+            let actual = table.get(expected.key.as_slice())?;
             if actual.as_ref().map(|row| row.value()) != expected.value.as_deref() {
                 return Err(MirrorBookkeepingError::SourceChanged);
             }
@@ -180,17 +171,12 @@ impl MirrorCustodySourceSnapshot {
         &self,
         read: &ReadTransaction,
     ) -> Result<(), MirrorBookkeepingError> {
-        let revisions = read
-            .open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)
-            .map_err(StoreError::from)?;
+        let revisions = read.open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)?;
         let revision = revisions
-            .get(self.target.room_id.as_bytes().as_slice())
-            .map_err(StoreError::from)?
+            .get(self.target.room_id.as_bytes().as_slice())?
             .map(|row| row.value())
             .unwrap_or(0);
-        let states = read
-            .open_table(schema::MIRROR_ROOM_PROGRESS)
-            .map_err(StoreError::from)?;
+        let states = read.open_table(schema::MIRROR_ROOM_PROGRESS)?;
         if revision != self.room_revision
             || read_fence(&states)? != self.index_fence
             || read_room_fence(&states, self.target.room_id)? != self.room_index_fence
@@ -200,12 +186,8 @@ impl MirrorCustodySourceSnapshot {
             return Err(MirrorBookkeepingError::SourceChanged);
         }
         for expected in &self.rows {
-            let table = read
-                .open_table(expected.table.definition())
-                .map_err(StoreError::from)?;
-            let actual = table
-                .get(expected.key.as_slice())
-                .map_err(StoreError::from)?;
+            let table = read.open_table(expected.table.definition())?;
+            let actual = table.get(expected.key.as_slice())?;
             if actual.as_ref().map(|row| row.value()) != expected.value.as_deref() {
                 return Err(MirrorBookkeepingError::SourceChanged);
             }
@@ -268,17 +250,13 @@ impl Store {
             authority_grant_id: None,
         };
         let topic = derive_room_scope_id(&scope).map_err(|_| MirrorBookkeepingError::Conflict)?;
-        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let read = self.database().begin_read()?;
         let revision = read
-            .open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)
-            .map_err(StoreError::from)?
-            .get(target.room_id.as_bytes().as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)?
+            .get(target.room_id.as_bytes().as_slice())?
             .map(|row| row.value())
             .unwrap_or(0);
-        let states = read
-            .open_table(schema::MIRROR_ROOM_PROGRESS)
-            .map_err(StoreError::from)?;
+        let states = read.open_table(schema::MIRROR_ROOM_PROGRESS)?;
         let index_fence = read_fence(&states)?;
         let room_index_fence = read_room_fence(&states, target.room_id)?;
         let governance_stamp = governance_fence::capture_in_read(&read, target.room_id)?;
@@ -371,8 +349,7 @@ impl Store {
             return Err(MirrorBookkeepingError::SourceChanged);
         }
         let binding = source.binding;
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        durable(&mut write)?;
+        let write = crate::durable_write(&self.database())?;
         source.check_in_write(&write)?;
         self.put_mirror_interest_with_provenance_in_write(
             &write,
@@ -436,7 +413,7 @@ impl Store {
                 return Err(PhysicalBlobStoreError::OwnerConflict.into());
             }
         }
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(())
     }
 
@@ -452,11 +429,10 @@ impl Store {
         if room != source.target.room_id {
             return Err(MirrorBookkeepingError::SourceChanged);
         }
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        durable(&mut write)?;
+        let write = crate::durable_write(&self.database())?;
         source.check_in_write(&write)?;
         self.finish_mirror_reconcile_in_write(&write, room, epoch, expected)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(())
     }
 
@@ -474,27 +450,18 @@ impl Store {
             return Err(MirrorBookkeepingError::SourceChanged);
         }
         let binding = source.binding;
-        let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        durable(&mut write)?;
+        let write = crate::durable_write(&self.database())?;
         source.check_in_write(&write)?;
-        let states = write
-            .open_table(schema::MIRROR_ROOM_PROGRESS)
-            .map_err(StoreError::from)?;
+        let states = write.open_table(schema::MIRROR_ROOM_PROGRESS)?;
         require_epoch(&states, room, epoch)?;
         if pending(&states)? != 0 {
             return Err(MirrorBookkeepingError::Retained);
         }
         drop(states);
-        let contents = write
-            .open_table(schema::MIRROR_CONTENT_INTERESTS)
-            .map_err(StoreError::from)?;
+        let contents = write.open_table(schema::MIRROR_CONTENT_INTERESTS)?;
         let (start, end) = bounds(binding.content_id.as_bytes());
-        if let Some(row) = contents
-            .range(start.as_slice()..=end.as_slice())
-            .map_err(StoreError::from)?
-            .next()
-        {
-            row.map_err(StoreError::from)?;
+        if let Some(row) = contents.range(start.as_slice()..=end.as_slice())?.next() {
+            row?;
             return Err(MirrorBookkeepingError::Retained);
         }
         drop(contents);
@@ -508,7 +475,7 @@ impl Store {
             now_ms,
             self.content_lease_now_ms(),
         )?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(())
     }
 }
@@ -521,10 +488,8 @@ fn capture_row(
     bytes: &mut usize,
     cap: usize,
 ) -> Result<(), MirrorBookkeepingError> {
-    let table = read
-        .open_table(kind.definition())
-        .map_err(StoreError::from)?;
-    let value = table.get(key).map_err(StoreError::from)?;
+    let table = read.open_table(kind.definition())?;
+    let value = table.get(key)?;
     *bytes = bytes
         .checked_add(key.len())
         .and_then(|total| total.checked_add(value.as_ref().map_or(0, |row| row.value().len())))
@@ -548,9 +513,7 @@ fn require_existing_custody(
     revision: u64,
     now_ms: u64,
 ) -> Result<(), MirrorBookkeepingError> {
-    let records = write
-        .open_table(crate::physical_blobs::RECORDS)
-        .map_err(StoreError::from)?;
+    let records = write.open_table(crate::physical_blobs::RECORDS)?;
     let record = crate::physical_blobs::transaction::read_record(&records, binding.blob)?
         .ok_or(PhysicalBlobStoreError::RecordMissing)?;
     if record.exact_bytes != binding.exact_bytes
@@ -635,9 +598,7 @@ pub(super) fn bootstrap_room_fence(
         None => {
             bump_fence(table, INDEX_FENCE)?;
             let bytes = encode(&key, &0u64)?;
-            table
-                .insert(key.as_slice(), bytes.as_slice())
-                .map_err(StoreError::from)?;
+            table.insert(key.as_slice(), bytes.as_slice())?;
             Ok(true)
         }
     }

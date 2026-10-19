@@ -7,7 +7,7 @@ use hub_core::{
 };
 use redb::ReadableTable;
 
-use crate::{StoreError, schema};
+use crate::schema;
 
 use super::{
     codec::{
@@ -42,12 +42,7 @@ pub(super) fn durable_write(
 ) -> Result<redb::WriteTransaction, InboxStoreError> {
     #[cfg(test)]
     DURABLE_WRITES.set(DURABLE_WRITES.get() + 1);
-    let mut write = database.begin_write().map_err(StoreError::from)?;
-    write
-        .set_durability(redb::Durability::Immediate)
-        .map_err(StoreError::from)?;
-    write.set_two_phase_commit(true);
-    write.set_quick_repair(true);
+    let write = crate::durable_write(&database)?;
     Ok(write)
 }
 
@@ -73,10 +68,8 @@ pub(super) fn record_replay_in_write(
     let encoded = encode_packet_binding(binding);
     let binding_key = replay_binding_key(sender, envelope.packet_seq);
     write
-        .open_table(schema::REPLAY_BINDINGS)
-        .map_err(StoreError::from)?
-        .insert(binding_key.as_slice(), encoded.as_slice())
-        .map_err(StoreError::from)?;
+        .open_table(schema::REPLAY_BINDINGS)?
+        .insert(binding_key.as_slice(), encoded.as_slice())?;
     super::replay_order::append(write, &binding_key)?;
     super::retention::anchor(write, envelope.packet_id, binding_key.as_slice())?;
     state.highest_seen = highest_seen;
@@ -109,10 +102,8 @@ fn evict_oldest_bindings(
         };
         examined += 1;
         let binding = write
-            .open_table(schema::REPLAY_BINDINGS)
-            .map_err(StoreError::from)?
-            .get(binding_key.as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::REPLAY_BINDINGS)?
+            .get(binding_key.as_slice())?
             .map(|value| decode_packet_binding(value.value()))
             .transpose()?;
         let Some(binding) = binding else {
@@ -120,10 +111,8 @@ fn evict_oldest_bindings(
             continue;
         };
         let live = write
-            .open_table(schema::INBOX)
-            .map_err(StoreError::from)?
-            .get(packet_key(binding.packet_id).as_slice())
-            .map_err(StoreError::from)?
+            .open_table(schema::INBOX)?
+            .get(packet_key(binding.packet_id).as_slice())?
             .is_some();
         if live {
             super::replay_order::append(write, &binding_key)?;
@@ -197,10 +186,8 @@ fn drop_binding(
     }
     if state.binding_count == 0 {
         write
-            .open_table(schema::REPLAY)
-            .map_err(StoreError::from)?
-            .remove(state_key.as_slice())
-            .map_err(StoreError::from)?;
+            .open_table(schema::REPLAY)?
+            .remove(state_key.as_slice())?;
         usage.sender_rows = usage
             .sender_rows
             .checked_sub(1)
@@ -219,17 +206,13 @@ fn highest_binding_sequence(
     write: &redb::WriteTransaction,
     sender: SenderSelector,
 ) -> Result<u64, InboxStoreError> {
-    let bindings = write
-        .open_table(schema::REPLAY_BINDINGS)
-        .map_err(StoreError::from)?;
+    let bindings = write.open_table(schema::REPLAY_BINDINGS)?;
     let start = replay_binding_key(sender, 0);
     let end = replay_binding_key(sender, u64::MAX);
     let (last, _) = bindings
-        .range(start.as_slice()..=end.as_slice())
-        .map_err(StoreError::from)?
+        .range(start.as_slice()..=end.as_slice())?
         .next_back()
-        .ok_or(InboxStoreError::Corrupt("replay sender binding is missing"))?
-        .map_err(StoreError::from)?;
+        .ok_or(InboxStoreError::Corrupt("replay sender binding is missing"))??;
     binding_sequence(last.value())
 }
 
@@ -255,8 +238,8 @@ fn load_replay_state(
     write: &redb::WriteTransaction,
     state_key: &[u8],
 ) -> Result<(Option<ReplayState>, u64), InboxStoreError> {
-    let replay = write.open_table(schema::REPLAY).map_err(StoreError::from)?;
-    let Some(value) = replay.get(state_key).map_err(StoreError::from)? else {
+    let replay = write.open_table(schema::REPLAY)?;
+    let Some(value) = replay.get(state_key)? else {
         return Ok((None, 0));
     };
     Ok((
@@ -281,10 +264,8 @@ fn store_replay_state(
         encoded.len() as u64,
     )?;
     write
-        .open_table(schema::REPLAY)
-        .map_err(StoreError::from)?
-        .insert(state_key, encoded.as_slice())
-        .map_err(StoreError::from)?;
+        .open_table(schema::REPLAY)?
+        .insert(state_key, encoded.as_slice())?;
     Ok(())
 }
 
@@ -297,22 +278,16 @@ fn prune_compacted_bindings(
     usage: &mut ReplayUsage,
 ) -> Result<(), InboxStoreError> {
     let expired = {
-        let bindings = write
-            .open_table(schema::REPLAY_BINDINGS)
-            .map_err(StoreError::from)?;
-        let inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
+        let bindings = write.open_table(schema::REPLAY_BINDINGS)?;
+        let inbox = write.open_table(schema::INBOX)?;
         let start = replay_binding_key(sender, 0);
         let end = replay_binding_key(sender, floor);
         let mut expired = Vec::new();
-        for entry in bindings
-            .range(start.as_slice()..=end.as_slice())
-            .map_err(StoreError::from)?
-        {
-            let (key, value) = entry.map_err(StoreError::from)?;
+        for entry in bindings.range(start.as_slice()..=end.as_slice())? {
+            let (key, value) = entry?;
             let binding = decode_packet_binding(value.value())?;
             if inbox
-                .get(packet_key(binding.packet_id).as_slice())
-                .map_err(StoreError::from)?
+                .get(packet_key(binding.packet_id).as_slice())?
                 .is_none()
             {
                 expired.push(binding_sequence(key.value())?);
@@ -334,10 +309,8 @@ fn remove_binding(
     usage: &mut ReplayUsage,
 ) -> Result<bool, InboxStoreError> {
     let removed = write
-        .open_table(schema::REPLAY_BINDINGS)
-        .map_err(StoreError::from)?
-        .remove(replay_binding_key(sender, sequence).as_slice())
-        .map_err(StoreError::from)?
+        .open_table(schema::REPLAY_BINDINGS)?
+        .remove(replay_binding_key(sender, sequence).as_slice())?
         .map(|value| {
             Ok::<_, InboxStoreError>((
                 value.value().len() as u64,
@@ -386,12 +359,9 @@ pub(super) fn next_receipt_sequence(
 ) -> Result<u64, InboxStoreError> {
     let key = receiver_key(receiver);
     let current = {
-        let allocators = write
-            .open_table(schema::RECEIPT_ALLOCATORS)
-            .map_err(StoreError::from)?;
+        let allocators = write.open_table(schema::RECEIPT_ALLOCATORS)?;
         allocators
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
+            .get(key.as_slice())?
             .map(|value| decode_allocator(value.value()))
             .transpose()?
             .unwrap_or(0)
@@ -409,12 +379,8 @@ pub(super) fn persist_receipt_sequence(
 ) -> Result<(), InboxStoreError> {
     let key = receiver_key(receiver);
     let encoded = encode_allocator(receipt_seq);
-    let mut allocators = write
-        .open_table(schema::RECEIPT_ALLOCATORS)
-        .map_err(StoreError::from)?;
-    allocators
-        .insert(key.as_slice(), encoded.as_slice())
-        .map_err(StoreError::from)?;
+    let mut allocators = write.open_table(schema::RECEIPT_ALLOCATORS)?;
+    allocators.insert(key.as_slice(), encoded.as_slice())?;
     Ok(())
 }
 
@@ -430,30 +396,22 @@ pub(super) fn lookup_indexed_receipt_evidence(
     envelope: &PacketEnvelope,
 ) -> Result<Option<IndexedReceipt>, InboxStoreError> {
     let live = write
-        .open_table(schema::INBOX)
-        .map_err(StoreError::from)?
-        .get(packet_key(envelope.packet_id).as_slice())
-        .map_err(StoreError::from)?
+        .open_table(schema::INBOX)?
+        .get(packet_key(envelope.packet_id).as_slice())?
         .is_some();
     if !live && !super::retention::pinned_in_write(write, envelope.packet_id)? {
-        let bindings = write
-            .open_table(schema::REPLAY_BINDINGS)
-            .map_err(StoreError::from)?;
+        let bindings = write.open_table(schema::REPLAY_BINDINGS)?;
         let binding = bindings
-            .get(replay_binding_key(sender_selector(envelope), envelope.packet_seq).as_slice())
-            .map_err(StoreError::from)?
+            .get(replay_binding_key(sender_selector(envelope), envelope.packet_seq).as_slice())?
             .map(|value| decode_packet_binding(value.value()))
             .transpose()?;
         if binding != Some(packet_binding(envelope)) {
             return Ok(None);
         }
     }
-    let receipts = write
-        .open_table(schema::INBOX_RECEIPTS)
-        .map_err(StoreError::from)?;
+    let receipts = write.open_table(schema::INBOX_RECEIPTS)?;
     let indexed = receipts
-        .get(envelope.packet_id.as_bytes().as_slice())
-        .map_err(StoreError::from)?
+        .get(envelope.packet_id.as_bytes().as_slice())?
         .map(|value| decode_indexed_receipt(value.value()))
         .transpose()?;
     if let Some(indexed) = indexed.as_ref()
@@ -502,12 +460,8 @@ pub(super) fn persist_preaccounted_new_receipt_bytes(
     packet_id: PacketId,
     encoded: &[u8],
 ) -> Result<(), InboxStoreError> {
-    let mut receipts = write
-        .open_table(schema::INBOX_RECEIPTS)
-        .map_err(StoreError::from)?;
-    receipts
-        .insert(packet_id.as_bytes().as_slice(), encoded)
-        .map_err(StoreError::from)?;
+    let mut receipts = write.open_table(schema::INBOX_RECEIPTS)?;
+    receipts.insert(packet_id.as_bytes().as_slice(), encoded)?;
     drop(receipts);
     let receipt = decode_indexed_receipt(encoded)?.receipt;
     super::retention::register_receipt(write, &receipt, encoded.len())?;

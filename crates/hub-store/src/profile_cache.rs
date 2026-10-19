@@ -80,41 +80,25 @@ impl<'store> ProfileCacheRepository<'store> {
         let encoded = encode_value(card, cached_at_ms)?;
         let normalized = normalize(card.unsigned.display_name.as_str());
         let new_index_key = index_key(local_account, profile_account, &normalized)?;
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         let prepared_manifest = crate::manifest::prepare_trusted_in_read(&read, manifest)?;
         drop(read);
 
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
-        write.set_two_phase_commit(true);
-        write.set_quick_repair(true);
+        let write = crate::durable_write(&self.store.database())?;
         require_visible_contact(&write, local_account, profile_account)?;
         crate::manifest::apply_prepared_trusted_in_write(&write, &prepared_manifest)?;
 
         let existing = {
-            let table = write
-                .open_table(schema::PROFILE_CACHE)
-                .map_err(StoreError::from)?;
+            let table = write.open_table(schema::PROFILE_CACHE)?;
             audit_cache_table(&table)?;
             table
-                .get(key.as_slice())
-                .map_err(StoreError::from)?
+                .get(key.as_slice())?
                 .map(|value| decode_value(value.value(), local_account, profile_account))
                 .transpose()?
         };
         let outcome = classify_update(existing.as_ref(), card)?;
         if outcome == ProfileCachePutOutcome::AlreadyPresent {
-            write.commit().map_err(StoreError::from)?;
+            write.commit()?;
             return Ok(outcome);
         }
         enforce_quota(&write, local_account, existing.is_some())?;
@@ -123,22 +107,16 @@ impl<'store> ProfileCacheRepository<'store> {
             let old_normalized = normalize(existing.card.unsigned.display_name.as_str());
             let old_index_key = index_key(local_account, profile_account, &old_normalized)?;
             write
-                .open_table(schema::PROFILE_SEARCH_INDEX)
-                .map_err(StoreError::from)?
-                .remove(old_index_key.as_slice())
-                .map_err(StoreError::from)?;
+                .open_table(schema::PROFILE_SEARCH_INDEX)?
+                .remove(old_index_key.as_slice())?;
         }
         write
-            .open_table(schema::PROFILE_CACHE)
-            .map_err(StoreError::from)?
-            .insert(key.as_slice(), encoded.as_slice())
-            .map_err(StoreError::from)?;
+            .open_table(schema::PROFILE_CACHE)?
+            .insert(key.as_slice(), encoded.as_slice())?;
         write
-            .open_table(schema::PROFILE_SEARCH_INDEX)
-            .map_err(StoreError::from)?
-            .insert(new_index_key.as_slice(), INDEX_MARKER)
-            .map_err(StoreError::from)?;
-        write.commit().map_err(StoreError::from)?;
+            .open_table(schema::PROFILE_SEARCH_INDEX)?
+            .insert(new_index_key.as_slice(), INDEX_MARKER)?;
+        write.commit()?;
         Ok(outcome)
     }
 
@@ -150,17 +128,10 @@ impl<'store> ProfileCacheRepository<'store> {
         if !visible_accounts(self.store, local_account)?.contains(&profile_account) {
             return Ok(None);
         }
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::PROFILE_CACHE)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::PROFILE_CACHE)?;
         table
-            .get(cache_key(local_account, profile_account).as_slice())
-            .map_err(StoreError::from)?
+            .get(cache_key(local_account, profile_account).as_slice())?
             .map(|value| decode_value(value.value(), local_account, profile_account))
             .transpose()
     }
@@ -186,20 +157,12 @@ impl<'store> ProfileCacheRepository<'store> {
         prefix.extend_from_slice(local_account.as_bytes());
         prefix.extend_from_slice(normalized_query.as_bytes());
 
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let index = read
-            .open_table(schema::PROFILE_SEARCH_INDEX)
-            .map_err(StoreError::from)?;
-        let cache = read
-            .open_table(schema::PROFILE_CACHE)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let index = read.open_table(schema::PROFILE_SEARCH_INDEX)?;
+        let cache = read.open_table(schema::PROFILE_CACHE)?;
         let mut results = Vec::new();
-        for entry in index.iter().map_err(StoreError::from)? {
-            let (index_key, marker) = entry.map_err(StoreError::from)?;
+        for entry in index.iter()? {
+            let (index_key, marker) = entry?;
             if marker.value() != INDEX_MARKER || !index_key.value().starts_with(&prefix) {
                 continue;
             }
@@ -208,8 +171,7 @@ impl<'store> ProfileCacheRepository<'store> {
                 continue;
             }
             let value = cache
-                .get(cache_key(local_account, profile_account).as_slice())
-                .map_err(StoreError::from)?
+                .get(cache_key(local_account, profile_account).as_slice())?
                 .ok_or(ProfileCacheStoreError::Corrupt(
                     "profile index target is missing",
                 ))?;
@@ -223,16 +185,12 @@ impl<'store> ProfileCacheRepository<'store> {
 }
 
 pub(crate) fn audit(store: &Store) -> Result<(), StoreError> {
-    let read = store.database().begin_read().map_err(StoreError::from)?;
-    let cache = read
-        .open_table(schema::PROFILE_CACHE)
-        .map_err(StoreError::from)?;
-    let index = read
-        .open_table(schema::PROFILE_SEARCH_INDEX)
-        .map_err(StoreError::from)?;
+    let read = store.database().begin_read()?;
+    let cache = read.open_table(schema::PROFILE_CACHE)?;
+    let index = read.open_table(schema::PROFILE_SEARCH_INDEX)?;
     let entries =
         audit_cache_table(&cache).map_err(|_| StoreError::Corrupt("profile cache audit failed"))?;
-    if index.len().map_err(StoreError::from)? != cache.len().map_err(StoreError::from)? {
+    if index.len()? != cache.len()? {
         return Err(StoreError::Corrupt("profile search index count mismatch"));
     }
     for (local_account, profile_account, snapshot) in entries {
@@ -247,8 +205,7 @@ pub(crate) fn audit(store: &Store) -> Result<(), StoreError> {
         let expected = index_key(local_account, profile_account, &normalized)
             .map_err(|_| StoreError::Corrupt("profile index key is invalid"))?;
         let marker = index
-            .get(expected.as_slice())
-            .map_err(StoreError::from)?
+            .get(expected.as_slice())?
             .ok_or(StoreError::Corrupt("profile search index is missing"))?;
         if marker.value() != INDEX_MARKER {
             return Err(StoreError::Corrupt(
@@ -256,8 +213,8 @@ pub(crate) fn audit(store: &Store) -> Result<(), StoreError> {
             ));
         }
     }
-    for entry in index.iter().map_err(StoreError::from)? {
-        let (key, marker) = entry.map_err(StoreError::from)?;
+    for entry in index.iter()? {
+        let (key, marker) = entry?;
         if marker.value() != INDEX_MARKER {
             return Err(StoreError::Corrupt(
                 "profile search index marker is invalid",
@@ -266,8 +223,7 @@ pub(crate) fn audit(store: &Store) -> Result<(), StoreError> {
         let (local_account, profile_account, normalized) = decode_index_key(key.value())
             .map_err(|_| StoreError::Corrupt("profile search index key is invalid"))?;
         let value = cache
-            .get(cache_key(local_account, profile_account).as_slice())
-            .map_err(StoreError::from)?
+            .get(cache_key(local_account, profile_account).as_slice())?
             .ok_or(StoreError::Corrupt(
                 "profile search index target is missing",
             ))?;
@@ -342,12 +298,9 @@ fn require_visible_contact(
     if local_account == profile_account {
         return Ok(());
     }
-    let table = write
-        .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
-        .map_err(StoreError::from)?;
+    let table = write.open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)?;
     let checkpoint = table
-        .get(local_account.as_bytes().as_slice())
-        .map_err(StoreError::from)?
+        .get(local_account.as_bytes().as_slice())?
         .ok_or(ProfileCacheStoreError::ProfileNotVisible)?;
     let checkpoint =
         decode_canonical_body::<hub_core::account_view::AccountViewCheckpoint>(checkpoint.value())
@@ -439,18 +392,15 @@ fn enforce_quota(
     if replacing {
         return Ok(());
     }
-    let table = write
-        .open_table(schema::PROFILE_CACHE)
-        .map_err(StoreError::from)?;
-    if usize::try_from(table.len().map_err(StoreError::from)?)
-        .map_err(|_| ProfileCacheStoreError::QuotaExceeded)?
+    let table = write.open_table(schema::PROFILE_CACHE)?;
+    if usize::try_from(table.len()?).map_err(|_| ProfileCacheStoreError::QuotaExceeded)?
         >= MAX_PROFILE_CACHE_ENTRIES_TOTAL
     {
         return Err(ProfileCacheStoreError::QuotaExceeded);
     }
     let mut count = 0_usize;
-    for entry in table.iter().map_err(StoreError::from)? {
-        let (key, _) = entry.map_err(StoreError::from)?;
+    for entry in table.iter()? {
+        let (key, _) = entry?;
         if key.value().starts_with(local_account.as_bytes()) {
             count = count
                 .checked_add(1)
@@ -471,8 +421,8 @@ where
 {
     let mut per_account = BTreeMap::<AccountId, usize>::new();
     let mut entries = Vec::new();
-    for entry in table.iter().map_err(StoreError::from)? {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in table.iter()? {
+        let (key, value) = entry?;
         let (local_account, profile_account) = decode_cache_key(key.value())?;
         let snapshot = decode_value(value.value(), local_account, profile_account)?;
         let count = per_account.entry(local_account).or_default();
@@ -629,6 +579,8 @@ pub enum ProfileCacheStoreError {
     #[error("profile cache is corrupt: {0}")]
     Corrupt(&'static str),
 }
+
+store_error_from_redb!(ProfileCacheStoreError);
 
 #[cfg(test)]
 mod tests {

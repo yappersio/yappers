@@ -99,18 +99,18 @@ fn a_corrupt_setting_opens_and_is_repaired_after_open() {
 fn a_corrupt_authoritative_row_opens_degraded_and_is_kept() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
-    insert_raw(&store, schema::ROOM_SCOPED_READ_MARKERS, &[9; 3]);
+    insert_raw(&store, schema::ACCOUNT_BLOCKS, &[9; 3]);
     drop(store);
 
     let store = Store::open(Some(directory.path())).unwrap();
     store.run_deferred_audits();
 
     assert_eq!(
-        store.table_state("room_scoped_read_markers"),
+        store.table_state("account_blocks"),
         Some(StoreTableState::Degraded)
     );
     let read = store.database().begin_read().unwrap();
-    let table = read.open_table(schema::ROOM_SCOPED_READ_MARKERS).unwrap();
+    let table = read.open_table(schema::ACCOUNT_BLOCKS).unwrap();
     assert!(table.get([9_u8; 3].as_slice()).unwrap().is_some());
 }
 
@@ -120,13 +120,13 @@ fn a_corrupt_authoritative_row_opens_degraded_and_is_kept() {
 fn a_corrupt_bounded_table_is_reported_by_the_open_itself() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
-    insert_raw(&store, schema::ROOM_SUPPORT_MARKERS, &[9; 3]);
+    insert_raw(&store, schema::MAILBOX_RECEIPT_OBLIGATIONS, &[9; 3]);
     drop(store);
 
     let store = Store::open(Some(directory.path())).unwrap();
 
     assert_eq!(
-        store.table_state("room_support_staging"),
+        store.table_state("mailbox_receipt_obligations"),
         Some(StoreTableState::Degraded)
     );
     assert_eq!(store.store_health.deferred_runs.load(Ordering::Relaxed), 0);
@@ -658,19 +658,116 @@ fn a_corrupt_peer_governance_refresh_marker_opens_degraded_and_is_kept() {
     assert!(table.get([41_u8; 3].as_slice()).unwrap().is_some());
 }
 
-/// A peer's trusted manifest that does not decode never stops the open.
+/// One HubCard row that does not decode is dropped by the pass after open, and the check passes
+/// again; it never fails the open.
 #[test]
-fn a_corrupt_peer_manifest_opens_degraded() {
+fn an_unreadable_hub_card_row_is_dropped_after_open() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
-    insert_raw(&store, schema::MANIFESTS, &[42; 64]);
+    insert_raw(&store, schema::HUB_CARDS, &[5; 100]);
     drop(store);
 
     let store = Store::open(Some(directory.path())).unwrap();
     store.run_deferred_audits();
 
     assert_eq!(
-        store.table_state("trusted_manifests"),
+        store.table_state("hub_cards"),
+        Some(StoreTableState::Repaired)
+    );
+    let read = store.database().begin_read().unwrap();
+    let table = read.open_table(schema::HUB_CARDS).unwrap();
+    assert!(table.get([5_u8; 100].as_slice()).unwrap().is_none());
+}
+
+/// One route row that does not decode is dropped by the pass after open; it never fails the
+/// open or another account's dial.
+#[test]
+fn an_unreadable_device_route_row_is_dropped_after_open() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    insert_raw(&store, schema::DEVICE_ROUTES, &[5; 10]);
+    drop(store);
+
+    let store = Store::open(Some(directory.path())).unwrap();
+    store.run_deferred_audits();
+
+    assert_eq!(
+        store.table_state("device_routes"),
+        Some(StoreTableState::Repaired)
+    );
+    let read = store.database().begin_read().unwrap();
+    let table = read.open_table(schema::DEVICE_ROUTES).unwrap();
+    assert!(table.get([5_u8; 10].as_slice()).unwrap().is_none());
+}
+
+/// A pairing bootstrap row that does not check out is reported by the open, which succeeds, and
+/// the row is kept: it is signed install evidence.
+#[test]
+fn an_unreadable_pairing_bootstrap_row_opens_degraded_and_is_kept() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    insert_raw(&store, schema::PAIRING_BOOTSTRAPS, &[5; 32]);
+    drop(store);
+
+    let store = Store::open(Some(directory.path())).unwrap();
+
+    assert_eq!(
+        store.table_state("pairing_bootstraps"),
+        Some(StoreTableState::Degraded)
+    );
+    let read = store.database().begin_read().unwrap();
+    let table = read.open_table(schema::PAIRING_BOOTSTRAPS).unwrap();
+    assert!(table.get([5_u8; 32].as_slice()).unwrap().is_some());
+}
+
+fn set_last_full_audit(store: &Store, at_ms: u64) {
+    let write = store.database().begin_write().unwrap();
+    write
+        .open_table(schema::STORE_AUDIT_STATE)
+        .unwrap()
+        .insert(FULL_AUDIT_KEY, at_ms)
+        .unwrap();
+    write.commit().unwrap();
+}
+
+/// A clean store that ran the full pass lately skips it at the next launch; once the interval
+/// passed, it runs again and finds what changed meanwhile.
+#[test]
+fn the_full_pass_runs_again_only_after_its_interval_on_a_clean_store() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    assert!(store.run_deferred_audits().is_empty());
+    insert_raw(&store, schema::ACCOUNT_BLOCKS, &[9; 3]);
+    drop(store);
+
+    let store = Store::open(Some(directory.path())).unwrap();
+    assert!(store.run_deferred_audits().is_empty());
+    assert!(store.health().unwrap().deferred_audits_done);
+    let now = hub_core::time::unix_now_ms_saturating();
+    set_last_full_audit(&store, now - FULL_AUDIT_INTERVAL_MS);
+    drop(store);
+
+    let store = Store::open(Some(directory.path())).unwrap();
+    store.run_deferred_audits();
+    assert_eq!(
+        store.table_state("account_blocks"),
+        Some(StoreTableState::Degraded)
+    );
+}
+
+/// A last-pass time in the future (the clock went back) runs the pass.
+#[test]
+fn a_last_pass_time_in_the_future_runs_the_pass() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    insert_raw(&store, schema::ACCOUNT_BLOCKS, &[9; 3]);
+    set_last_full_audit(&store, u64::MAX);
+    drop(store);
+
+    let store = Store::open(Some(directory.path())).unwrap();
+    store.run_deferred_audits();
+    assert_eq!(
+        store.table_state("account_blocks"),
         Some(StoreTableState::Degraded)
     );
 }

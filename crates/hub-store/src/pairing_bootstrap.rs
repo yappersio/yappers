@@ -85,12 +85,9 @@ pub(crate) fn bootstrap_snapshot_in_read(
     read: &redb::ReadTransaction,
     account_id: AccountId,
 ) -> Result<Option<PairingBootstrapSnapshot>, PairingBootstrapStoreError> {
-    let table = read
-        .open_table(schema::PAIRING_BOOTSTRAPS)
-        .map_err(StoreError::from)?;
+    let table = read.open_table(schema::PAIRING_BOOTSTRAPS)?;
     table
-        .get(account_id.as_bytes().as_slice())
-        .map_err(StoreError::from)?
+        .get(account_id.as_bytes().as_slice())?
         .map(|value| decode_value(value.value(), account_id))
         .transpose()
 }
@@ -99,12 +96,9 @@ pub(crate) fn bootstrap_snapshot_in_write(
     write: &redb::WriteTransaction,
     account_id: AccountId,
 ) -> Result<Option<PairingBootstrapSnapshot>, PairingBootstrapStoreError> {
-    let table = write
-        .open_table(schema::PAIRING_BOOTSTRAPS)
-        .map_err(StoreError::from)?;
+    let table = write.open_table(schema::PAIRING_BOOTSTRAPS)?;
     table
-        .get(account_id.as_bytes().as_slice())
-        .map_err(StoreError::from)?
+        .get(account_id.as_bytes().as_slice())?
         .map(|value| decode_value(value.value(), account_id))
         .transpose()
 }
@@ -128,17 +122,10 @@ impl<'store> PairingBootstrapRepository<'store> {
         &self,
         account_id: AccountId,
     ) -> Result<Option<PairingBootstrapSnapshot>, PairingBootstrapStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::PAIRING_BOOTSTRAPS)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::PAIRING_BOOTSTRAPS)?;
         table
-            .get(account_id.as_bytes().as_slice())
-            .map_err(StoreError::from)?
+            .get(account_id.as_bytes().as_slice())?
             .map(|value| decode_value(value.value(), account_id))
             .transpose()
     }
@@ -175,11 +162,7 @@ impl<'store> PairingBootstrapRepository<'store> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         debug_assert!(stage.is_catching_up());
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         let mut snapshot = bootstrap_snapshot_in_read(&read, account_id)?
             .ok_or(PairingBootstrapStoreError::InvalidBootstrap)?;
         crate::identity_init::pairing_attempt::require_active(self.store, session_id)?;
@@ -194,10 +177,8 @@ impl<'store> PairingBootstrapRepository<'store> {
         }
         if stage == PairingBootstrapStage::HistoryUnavailable
             && read
-                .open_table(schema::PAIRING_CATCH_UP)
-                .map_err(StoreError::from)?
-                .get(account_id.as_bytes().as_slice())
-                .map_err(StoreError::from)?
+                .open_table(schema::PAIRING_CATCH_UP)?
+                .get(account_id.as_bytes().as_slice())?
                 .is_none()
         {
             return Err(PairingBootstrapStoreError::HistoryEvidenceMissing);
@@ -206,25 +187,18 @@ impl<'store> PairingBootstrapRepository<'store> {
         let encoded = encode_value(&snapshot)?;
         let prepared = state::prepare_mutation_in_read(&read, account_id, Some(encoded))?;
         drop(read);
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        configure_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         let checked = state::check_prepared_in_write(&write, &prepared)?;
         if stage == PairingBootstrapStage::HistoryUnavailable
             && write
-                .open_table(schema::PAIRING_CATCH_UP)
-                .map_err(StoreError::from)?
-                .get(account_id.as_bytes().as_slice())
-                .map_err(StoreError::from)?
+                .open_table(schema::PAIRING_CATCH_UP)?
+                .get(account_id.as_bytes().as_slice())?
                 .is_none()
         {
             return Err(PairingBootstrapStoreError::HistoryEvidenceMissing);
         }
         state::apply_checked_in_write(checked)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(())
     }
 
@@ -365,11 +339,7 @@ impl<'store> PairingBootstrapRepository<'store> {
         prepared: &PreparedBootstrap,
     ) -> Result<PairingBootstrapInstallOutcome, PairingBootstrapStoreError> {
         let account_id = bundle.manifest.id_body.account_id;
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
         let prepared_manifest = prepare_trusted_in_read(&read, &prepared.validated_manifest)?;
         let existing = bootstrap_snapshot_in_read(&read, account_id)?;
         let proposed = match existing.as_ref() {
@@ -386,18 +356,13 @@ impl<'store> PairingBootstrapRepository<'store> {
         let prepared_bootstrap =
             state::prepare_mutation_in_read(&read, account_id, Some(encode_value(&proposed)?))?;
         drop(read);
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        configure_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
 
         let checked_bootstrap = state::check_prepared_in_write(&write, &prepared_bootstrap)?;
         if existing.is_some() {
             verify_durable_install(&write, prepared)?;
             state::apply_checked_in_write(checked_bootstrap)?;
-            write.commit().map_err(StoreError::from)?;
+            write.commit()?;
             return Ok(PairingBootstrapInstallOutcome::AlreadyInstalled);
         }
 
@@ -408,7 +373,7 @@ impl<'store> PairingBootstrapRepository<'store> {
         )?;
         apply_prepared_trusted_in_write(&write, &prepared_manifest)?;
         state::apply_checked_in_write(checked_bootstrap)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(PairingBootstrapInstallOutcome::Installed)
     }
 
@@ -433,10 +398,7 @@ impl<'store> PairingBootstrapRepository<'store> {
         let prepared = state::prepare_mutation_in_read(&read, account_id, None)
             .map_err(|_| StoreError::IdentityInitCorrupt("invalid bootstrap disposal"))?;
         drop(read);
-        let mut write = self.store.database().begin_write()?;
-        write.set_durability(redb::Durability::Immediate)?;
-        write.set_two_phase_commit(true);
-        write.set_quick_repair(true);
+        let write = crate::durable_write(&self.store.database())?;
         let checked = state::check_prepared_in_write(&write, &prepared)
             .map_err(|_| StoreError::IdentityInitConflict)?;
         crate::pairing_catch_up::discard_pending_in_write(&write, paired)?;
@@ -514,14 +476,14 @@ fn audit_table<T>(table: &T) -> Result<TableUsage, PairingBootstrapStoreError>
 where
     T: ReadableTable<&'static [u8], &'static [u8]>,
 {
-    let rows = usize::try_from(table.len().map_err(StoreError::from)?)
+    let rows = usize::try_from(table.len()?)
         .map_err(|_| PairingBootstrapStoreError::InstallQuotaExceeded)?;
     if rows > MAX_PAIRING_BOOTSTRAPS_TOTAL {
         return Err(PairingBootstrapStoreError::InstallQuotaExceeded);
     }
     let mut usage = TableUsage::default();
-    for entry in table.iter().map_err(StoreError::from)? {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in table.iter()? {
+        let (key, value) = entry?;
         let account_bytes: [u8; AccountId::BYTE_LEN] = key
             .value()
             .try_into()
@@ -539,14 +501,12 @@ where
 }
 
 pub(crate) fn audit_pairing_bootstraps(database: &redb::Database) -> Result<(), StoreError> {
-    let read = database.begin_read().map_err(StoreError::from)?;
-    let table = read
-        .open_table(schema::PAIRING_BOOTSTRAPS)
-        .map_err(StoreError::from)?;
+    let read = database.begin_read()?;
+    let table = read.open_table(schema::PAIRING_BOOTSTRAPS)?;
     let result = (|| {
         audit_table(&table)?;
-        for entry in table.iter().map_err(StoreError::from)? {
-            let (key, value) = entry.map_err(StoreError::from)?;
+        for entry in table.iter()? {
+            let (key, value) = entry?;
             let account_bytes: [u8; AccountId::BYTE_LEN] =
                 key.value().try_into().map_err(|_| {
                     PairingBootstrapStoreError::Corrupt("pairing bootstrap key is invalid")
@@ -947,15 +907,6 @@ fn verify_durable_install(
     Ok(())
 }
 
-fn configure_write(write: &mut redb::WriteTransaction) -> Result<(), StoreError> {
-    write
-        .set_durability(redb::Durability::Immediate)
-        .map_err(StoreError::from)?;
-    write.set_two_phase_commit(true);
-    write.set_quick_repair(true);
-    Ok(())
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum PairingBootstrapStoreError {
     #[error("pairing bootstrap body is invalid")]
@@ -1003,3 +954,5 @@ pub enum PairingBootstrapStoreError {
     #[error(transparent)]
     Store(#[from] StoreError),
 }
+
+store_error_from_redb!(PairingBootstrapStoreError);

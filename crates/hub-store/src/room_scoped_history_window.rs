@@ -147,8 +147,7 @@ impl Store {
         window: RoomScopedHistoryWindow,
     ) -> StoreResult<()> {
         let canonical = RoomScopedHistoryWindow::at(window.choice, window.chosen_at_ms);
-        let mut write = self.database().begin_write()?;
-        write.set_durability(redb::Durability::Immediate)?;
+        let write = self.begin_durable_write()?;
         {
             let mut windows = write.open_table(schema::ROOM_SCOPED_HISTORY_WINDOW)?;
             let old = windows
@@ -177,7 +176,7 @@ impl Store {
                 }
             }
         }
-        write.commit()?;
+        self.commit_durable(write)?;
         Ok(())
     }
     pub fn room_scoped_backfill_cursor(
@@ -202,8 +201,7 @@ impl Store {
         expected_cursor: Option<RoomScopedBackfillCursor>,
         next: RoomScopedBackfillCursor,
     ) -> StoreResult<bool> {
-        let mut write = self.database().begin_write()?;
-        write.set_durability(redb::Durability::Immediate)?;
+        let write = self.begin_durable_write()?;
         if !compare_cursor_in_write(
             &write,
             room,
@@ -214,7 +212,7 @@ impl Store {
         )? {
             return Ok(false);
         }
-        write.commit()?;
+        self.commit_durable(write)?;
         Ok(true)
     }
 }

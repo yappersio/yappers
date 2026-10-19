@@ -509,90 +509,7 @@ fn corrupt_persisted_bootstrap_fails_startup_audit() {
 }
 
 #[test]
-fn missing_pairing_bootstrap_state_fails_startup() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(directory.path())).unwrap();
-    let path = store.database_path();
-    drop(store);
-
-    let database = redb::Database::open(path).unwrap();
-    let write = database.begin_write().unwrap();
-    assert!(
-        write
-            .open_table(TableDefinition::<&[u8], &[u8]>::new(
-                "pairing_bootstrap_state"
-            ))
-            .unwrap()
-            .remove(&b"global"[..])
-            .unwrap()
-            .is_some()
-    );
-    write.commit().unwrap();
-    drop(database);
-
-    assert!(matches!(
-        Store::open(Some(directory.path())),
-        Err(StoreError::Corrupt("pairing bootstrap state audit failed"))
-    ));
-}
-
-#[test]
-fn orphan_pairing_bootstrap_state_fails_startup() {
-    let fixture = Fixture::new();
-    let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(directory.path())).unwrap();
-    fixture.install(&store);
-    let path = store.database_path();
-    drop(store);
-
-    let database = redb::Database::open(path).unwrap();
-    let write = database.begin_write().unwrap();
-    assert!(
-        write
-            .open_table(TableDefinition::<&[u8], &[u8]>::new("pairing_bootstraps"))
-            .unwrap()
-            .remove(fixture.account_id().as_bytes().as_slice())
-            .unwrap()
-            .is_some()
-    );
-    write.commit().unwrap();
-    drop(database);
-
-    assert!(matches!(
-        Store::open(Some(directory.path())),
-        Err(StoreError::Corrupt(
-            "pairing bootstrap state mismatches rows"
-        ))
-    ));
-}
-
-#[test]
-fn oversized_pairing_bootstrap_state_fails_before_decode() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(directory.path())).unwrap();
-    let path = store.database_path();
-    drop(store);
-
-    let database = redb::Database::open(path).unwrap();
-    let write = database.begin_write().unwrap();
-    write
-        .open_table(TableDefinition::<&[u8], &[u8]>::new(
-            "pairing_bootstrap_state",
-        ))
-        .unwrap()
-        .insert(&b"global"[..], vec![0_u8; 8 * 1024].as_slice())
-        .unwrap();
-    write.commit().unwrap();
-    drop(database);
-
-    assert!(matches!(
-        Store::open(Some(directory.path())),
-        Err(StoreError::Corrupt("pairing bootstrap state audit failed"))
-    ));
-}
-
-#[test]
-fn missing_trusted_manifest_fails_bootstrap_cross_audit() {
+fn missing_trusted_manifest_is_reported_by_the_bootstrap_cross_audit() {
     let fixture = Fixture::new();
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
@@ -616,14 +533,23 @@ fn missing_trusted_manifest_fails_bootstrap_cross_audit() {
     write.commit().unwrap();
     drop(database);
 
-    // The staged identity cannot work without its manifest: still fatal, now through the
-    // bootstrap's own cross-check rather than the manifest table audit.
-    assert!(matches!(
-        Store::open(Some(directory.path())),
-        Err(StoreError::Corrupt(
-            "pairing bootstrap startup audit failed"
-        ))
-    ));
+    // The staged identity cannot work without its manifest: the bootstrap's own cross-check
+    // reports it, and the open goes on (every use of the bootstrap checks it again).
+    let store = Store::open(Some(directory.path())).unwrap();
+    assert_eq!(
+        finding(&store, "pairing_bootstraps"),
+        Some(hub_store::StoreTableState::Degraded)
+    );
+}
+
+fn finding(store: &Store, table: &str) -> Option<hub_store::StoreTableState> {
+    store
+        .health()
+        .unwrap()
+        .tables
+        .into_iter()
+        .find(|finding| finding.table == table)
+        .map(|finding| finding.state)
 }
 
 #[test]

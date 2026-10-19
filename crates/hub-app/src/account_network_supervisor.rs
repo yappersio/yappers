@@ -352,13 +352,6 @@ impl AccountNetworkSupervisor {
             .and_then(AccountNetworkRuntime::delivery_retry_snapshot)
     }
 
-    #[must_use]
-    pub fn inbox_processing_snapshot(&self) -> Option<crate::InboxProcessingRuntimeSnapshot> {
-        self.runtime
-            .as_ref()
-            .map(AccountNetworkRuntime::inbox_processing_snapshot)
-    }
-
     /// R-NET-4: the optional subsystems the running network runs without,
     /// for diagnostics; empty while none is missing or nothing runs.
     #[must_use]
@@ -1136,13 +1129,11 @@ mod tests {
     }
 
     /// Swarm spam run 3: a device restarting into a full mailbox takes in
-    /// peers' routes while its runtime prepares its own HubCard; each such
+    /// peers' routes while its runtime prepares its own HubCard. Such a
     /// commit to the route table between the card install's prepare and
-    /// apply failed the install with `RouteChanged`, the start with it, and
-    /// nothing started the network again. Here another writer commits before
-    /// more applies than the store's own retry takes, so both the store's
-    /// retry and the supervisor's start again are needed: the network comes
-    /// up.
+    /// apply once failed the install with `RouteChanged`; a prepared route
+    /// now checks only its own row, so the install applies at its first
+    /// attempt and the network comes up.
     #[cfg(windows)]
     #[tokio::test(flavor = "current_thread")]
     async fn a_route_commit_during_start_does_not_keep_the_network_down() {
@@ -1180,7 +1171,7 @@ mod tests {
         .expect("the network starts despite the concurrent route commits");
         assert_eq!(
             hub_store::local_route_install_hooks::remaining(account_id),
-            0
+            foreign_commits - 1
         );
         assert_eq!(
             supervisor.identity().map(|identity| identity.account_id()),

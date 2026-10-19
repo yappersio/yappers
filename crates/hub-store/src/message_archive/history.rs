@@ -31,7 +31,6 @@ use super::{
         LogMeta, MessageArchiveHistoryEntry, MessageArchiveHistoryPage, MessageArchiveRepository,
         MessageArchiveStoreError,
     },
-    usage::durable_write,
 };
 
 const LOG_META_KEY: &[u8] = b"log";
@@ -251,9 +250,11 @@ pub(super) fn initialize_log_in_write(
 pub(super) fn load_log_meta(
     table: &impl ReadableTable<&'static [u8], &'static [u8]>,
 ) -> Result<LogMeta, MessageArchiveStoreError> {
-    let value = table.get(LOG_META_KEY).map_err(StoreError::from)?.ok_or(
-        MessageArchiveStoreError::Corrupt("history log metadata is missing"),
-    )?;
+    let value = table
+        .get(LOG_META_KEY)?
+        .ok_or(MessageArchiveStoreError::Corrupt(
+            "history log metadata is missing",
+        ))?;
     decode_log_meta(value.value())
 }
 
@@ -262,10 +263,8 @@ pub(super) fn persist_log_meta(
     meta: LogMeta,
 ) -> Result<(), MessageArchiveStoreError> {
     write
-        .open_table(schema::MESSAGE_ARCHIVE_LOG_META)
-        .map_err(StoreError::from)?
-        .insert(LOG_META_KEY, encode_log_meta(meta).as_slice())
-        .map_err(StoreError::from)?;
+        .open_table(schema::MESSAGE_ARCHIVE_LOG_META)?
+        .insert(LOG_META_KEY, encode_log_meta(meta).as_slice())?;
     Ok(())
 }
 
@@ -274,30 +273,22 @@ pub(super) fn append_log_in_write(
     write: &redb::WriteTransaction,
     subject: LogSubject,
 ) -> Result<u64, MessageArchiveStoreError> {
-    let mut meta = load_log_meta(
-        &write
-            .open_table(schema::MESSAGE_ARCHIVE_LOG_META)
-            .map_err(StoreError::from)?,
-    )?;
+    let mut meta = load_log_meta(&write.open_table(schema::MESSAGE_ARCHIVE_LOG_META)?)?;
     let history_seq = meta.next_seq;
     meta.next_seq = history_seq
         .checked_add(1)
         .ok_or(MessageArchiveStoreError::SequenceExhausted)?;
     let encoded = subject.encode();
     let subject_key = log_subject_key(&encoded);
-    let mut log = write
-        .open_table(schema::MESSAGE_ARCHIVE_LOG)
-        .map_err(StoreError::from)?;
+    let mut log = write.open_table(schema::MESSAGE_ARCHIVE_LOG)?;
     let replaced = log
-        .insert(subject_key.as_slice(), history_seq.to_be_bytes().as_slice())
-        .map_err(StoreError::from)?
+        .insert(subject_key.as_slice(), history_seq.to_be_bytes().as_slice())?
         .map(|previous| decode_sequence(previous.value()))
         .transpose()?;
     if let Some(previous) = replaced {
         remove_row(&mut log, previous, &encoded)?;
     }
-    log.insert(log_row_key(history_seq).as_slice(), encoded.as_slice())
-        .map_err(StoreError::from)?;
+    log.insert(log_row_key(history_seq).as_slice(), encoded.as_slice())?;
     drop(log);
     persist_log_meta(write, meta)?;
     Ok(history_seq)
@@ -309,12 +300,9 @@ pub(super) fn remove_log_subject_in_write(
     subject: LogSubject,
 ) -> Result<(), MessageArchiveStoreError> {
     let encoded = subject.encode();
-    let mut log = write
-        .open_table(schema::MESSAGE_ARCHIVE_LOG)
-        .map_err(StoreError::from)?;
+    let mut log = write.open_table(schema::MESSAGE_ARCHIVE_LOG)?;
     let history_seq = log
-        .remove(log_subject_key(&encoded).as_slice())
-        .map_err(StoreError::from)?
+        .remove(log_subject_key(&encoded).as_slice())?
         .map(|previous| decode_sequence(previous.value()))
         .transpose()?
         .ok_or(MessageArchiveStoreError::Corrupt(
@@ -328,12 +316,9 @@ fn remove_row(
     history_seq: u64,
     expected_subject: &[u8],
 ) -> Result<(), MessageArchiveStoreError> {
-    let removed = log
-        .remove(log_row_key(history_seq).as_slice())
-        .map_err(StoreError::from)?
-        .ok_or(MessageArchiveStoreError::Corrupt(
-            "history log row of a subject is missing",
-        ))?;
+    let removed = log.remove(log_row_key(history_seq).as_slice())?.ok_or(
+        MessageArchiveStoreError::Corrupt("history log row of a subject is missing"),
+    )?;
     if removed.value() != expected_subject {
         return Err(MessageArchiveStoreError::Corrupt(
             "history log row does not match its subject",
@@ -395,13 +380,9 @@ impl HistoryEntryTables {
                     reactor,
                     index,
                 );
-                let value = self
-                    .reactions
-                    .get(key.as_slice())
-                    .map_err(StoreError::from)?
-                    .ok_or(MessageArchiveStoreError::Corrupt(
-                        "history log names a missing reaction",
-                    ))?;
+                let value = self.reactions.get(key.as_slice())?.ok_or(
+                    MessageArchiveStoreError::Corrupt("history log names a missing reaction"),
+                )?;
                 let subject = super::reactions::structural_subject(&key, value.value())?;
                 if !super::reactions::subject_matches_target(
                     subject,
@@ -428,16 +409,14 @@ impl HistoryEntryTables {
             } => {
                 let sequence = self
                     .deliveries
-                    .get(delivery_index_key(account_id, delivery_id).as_slice())
-                    .map_err(StoreError::from)?
+                    .get(delivery_index_key(account_id, delivery_id).as_slice())?
                     .ok_or(MessageArchiveStoreError::Corrupt(
                         "history log names a DM the archive does not hold",
                     ))?;
                 let archive_seq = decode_sequence(sequence.value())?;
                 let record = self
                     .records
-                    .get(record_key(account_id, archive_seq).as_slice())
-                    .map_err(StoreError::from)?
+                    .get(record_key(account_id, archive_seq).as_slice())?
                     .ok_or(MessageArchiveStoreError::Corrupt(
                         "delivery index record is missing",
                     ))?;
@@ -464,8 +443,7 @@ impl HistoryEntryTables {
             } => {
                 let value = self
                     .edits
-                    .get(delivery_index_key(account_id, target).as_slice())
-                    .map_err(StoreError::from)?
+                    .get(delivery_index_key(account_id, target).as_slice())?
                     .ok_or(MessageArchiveStoreError::Corrupt(
                         "history log names an edit the archive does not hold",
                     ))?;
@@ -487,8 +465,7 @@ impl HistoryEntryTables {
             } => {
                 let legacy = self
                     .tombstones
-                    .get(delivery_index_key(account_id, target).as_slice())
-                    .map_err(StoreError::from)?;
+                    .get(delivery_index_key(account_id, target).as_slice())?;
                 let (stored_peer, deleted_at_ms, entry_bytes) = if let Some(value) = legacy {
                     let tombstone = decode_tombstone(value.value())?;
                     (
@@ -499,8 +476,7 @@ impl HistoryEntryTables {
                 } else {
                     let value = self
                         .copied_tombstones
-                        .get(delivery_index_key(account_id, target).as_slice())
-                        .map_err(StoreError::from)?
+                        .get(delivery_index_key(account_id, target).as_slice())?
                         .ok_or(MessageArchiveStoreError::Corrupt(
                             "history log names a delete the archive does not hold",
                         ))?;
@@ -541,8 +517,7 @@ impl HistoryEntryTables {
                     &self.clear_watermarks
                 };
                 let through_created_at_ms = table
-                    .get(super::keys::conversation_key(account_id, peer_account_id).as_slice())
-                    .map_err(StoreError::from)?
+                    .get(super::keys::conversation_key(account_id, peer_account_id).as_slice())?
                     .map(|value| value.value())
                     .filter(|through| *through > 0)
                     .ok_or(MessageArchiveStoreError::Corrupt(
@@ -580,16 +555,8 @@ impl MessageArchiveRepository<'_> {
     /// This device's DM history log: its id and the newest sequence it allocated, 0 for a log
     /// that never held a row.
     pub fn history_log(&self) -> Result<(DmHistoryLogId, u64), MessageArchiveStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let meta = load_log_meta(
-            &read
-                .open_table(schema::MESSAGE_ARCHIVE_LOG_META)
-                .map_err(StoreError::from)?,
-        )?;
+        let read = self.store.database().begin_read()?;
+        let meta = load_log_meta(&read.open_table(schema::MESSAGE_ARCHIVE_LOG_META)?)?;
         Ok((meta.log_id, meta.head_seq()))
     }
 
@@ -626,16 +593,8 @@ impl MessageArchiveRepository<'_> {
         if !(1..=DM_HISTORY_PAGE_ENTRIES).contains(&max_entries) || max_bytes == 0 {
             return Err(MessageArchiveStoreError::InvalidHistoryRequest);
         }
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let meta = load_log_meta(
-            &read
-                .open_table(schema::MESSAGE_ARCHIVE_LOG_META)
-                .map_err(StoreError::from)?,
-        )?;
+        let read = self.store.database().begin_read()?;
+        let meta = load_log_meta(&read.open_table(schema::MESSAGE_ARCHIVE_LOG_META)?)?;
         let head_seq = meta.head_seq();
         let mut page = MessageArchiveHistoryPage {
             log_id: meta.log_id,
@@ -646,19 +605,14 @@ impl MessageArchiveRepository<'_> {
         if after_seq >= head_seq {
             return Ok(page);
         }
-        let log = read
-            .open_table(schema::MESSAGE_ARCHIVE_LOG)
-            .map_err(StoreError::from)?;
+        let log = read.open_table(schema::MESSAGE_ARCHIVE_LOG)?;
         let tables = HistoryEntryTables::open(&read)?;
         let start = log_row_key(after_seq + 1);
         let end = log_row_key(u64::MAX);
         let mut consumed = after_seq;
         let mut bytes = 0_usize;
-        for row in log
-            .range(start.as_slice()..=end.as_slice())
-            .map_err(StoreError::from)?
-        {
-            let (key, value) = row.map_err(StoreError::from)?;
+        for row in log.range(start.as_slice()..=end.as_slice())? {
+            let (key, value) = row?;
             let history_seq = decode_log_row_key(key.value())?;
             if history_seq > head_seq {
                 return Err(MessageArchiveStoreError::Corrupt(
@@ -698,17 +652,10 @@ impl MessageArchiveRepository<'_> {
         log_id: DmHistoryLogId,
     ) -> Result<u64, MessageArchiveStoreError> {
         validate_history_cursor(device_generation, log_id)?;
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let cursors = read
-            .open_table(schema::MESSAGE_ARCHIVE_CURSORS)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let cursors = read.open_table(schema::MESSAGE_ARCHIVE_CURSORS)?;
         let stored = cursors
-            .get(history_cursor_key(account_id, device_id).as_slice())
-            .map_err(StoreError::from)?
+            .get(history_cursor_key(account_id, device_id).as_slice())?
             .map(|value| decode_history_cursor(value.value()))
             .transpose()?;
         Ok(stored
@@ -730,12 +677,7 @@ impl MessageArchiveRepository<'_> {
         seq: u64,
     ) -> Result<u64, MessageArchiveStoreError> {
         validate_history_cursor(device_generation, log_id)?;
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
+        let write = crate::durable_write(&self.store.database())?;
         let seq = record_cursor_in_write(
             &write,
             account_id,
@@ -744,7 +686,7 @@ impl MessageArchiveRepository<'_> {
             log_id,
             seq,
         )?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(seq)
     }
 }
@@ -769,12 +711,9 @@ pub(crate) fn record_cursor_in_write(
 ) -> Result<u64, MessageArchiveStoreError> {
     validate_history_cursor(device_generation, log_id)?;
     let key = history_cursor_key(account_id, device_id);
-    let mut cursors = write
-        .open_table(schema::MESSAGE_ARCHIVE_CURSORS)
-        .map_err(StoreError::from)?;
+    let mut cursors = write.open_table(schema::MESSAGE_ARCHIVE_CURSORS)?;
     let stored = cursors
-        .get(key.as_slice())
-        .map_err(StoreError::from)?
+        .get(key.as_slice())?
         .map(|value| decode_history_cursor(value.value()))
         .transpose()?;
     let seq = match stored {
@@ -790,9 +729,7 @@ pub(crate) fn record_cursor_in_write(
         log_id,
         seq,
     };
-    cursors
-        .insert(key.as_slice(), encode_history_cursor(cursor).as_slice())
-        .map_err(StoreError::from)?;
+    cursors.insert(key.as_slice(), encode_history_cursor(cursor).as_slice())?;
     drop(cursors);
     Ok(seq)
 }

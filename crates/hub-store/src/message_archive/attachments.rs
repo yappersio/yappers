@@ -21,7 +21,7 @@ use super::{
         ArchivedAttachmentAudience, ArchivedAttachmentRef, ArchivedMessageBody,
         AttachmentIndexBackfill, MessageArchiveRepository, MessageArchiveStoreError,
     },
-    usage::{GLOBAL_USAGE_KEY, durable_write},
+    usage::GLOBAL_USAGE_KEY,
 };
 
 const AUDIENCE_TAG: u8 = 1;
@@ -164,9 +164,7 @@ pub(super) fn insert_attachment_rows_in_write(
     if attachments.is_empty() {
         return Ok(());
     }
-    let mut table = write
-        .open_table(schema::MESSAGE_ARCHIVE_ATTACHMENTS)
-        .map_err(StoreError::from)?;
+    let mut table = write.open_table(schema::MESSAGE_ARCHIVE_ATTACHMENTS)?;
     for attachment in attachments {
         let mut value = Vec::with_capacity(AUDIENCE_VALUE_BYTES);
         value.extend_from_slice(peer_account_id.as_bytes());
@@ -177,23 +175,19 @@ pub(super) fn insert_attachment_rows_in_write(
             LocalMessageDirection::Outgoing => 2,
         });
         let delivery = *delivery_id.as_bytes();
-        table
-            .insert(
-                audience_key(attachment.ciphertext_blob_hash, account_id, delivery).as_slice(),
-                value.as_slice(),
+        table.insert(
+            audience_key(attachment.ciphertext_blob_hash, account_id, delivery).as_slice(),
+            value.as_slice(),
+        )?;
+        table.insert(
+            reverse_key(
+                account_id,
+                delivery,
+                *attachment.ciphertext_blob_hash.as_bytes(),
             )
-            .map_err(StoreError::from)?;
-        table
-            .insert(
-                reverse_key(
-                    account_id,
-                    delivery,
-                    *attachment.ciphertext_blob_hash.as_bytes(),
-                )
-                .as_slice(),
-                b"".as_slice(),
-            )
-            .map_err(StoreError::from)?;
+            .as_slice(),
+            b"".as_slice(),
+        )?;
     }
     Ok(())
 }
@@ -205,31 +199,22 @@ pub(super) fn remove_attachment_rows_in_write(
     delivery_id: DeliveryId,
 ) -> Result<(), MessageArchiveStoreError> {
     let delivery = *delivery_id.as_bytes();
-    let mut table = write
-        .open_table(schema::MESSAGE_ARCHIVE_ATTACHMENTS)
-        .map_err(StoreError::from)?;
+    let mut table = write.open_table(schema::MESSAGE_ARCHIVE_ATTACHMENTS)?;
     let start = reverse_key(account_id, delivery, [0; HASH_BYTES]);
     let end = reverse_key(account_id, delivery, [u8::MAX; HASH_BYTES]);
     let mut hashes = Vec::new();
-    for row in table
-        .range(start.as_slice()..=end.as_slice())
-        .map_err(StoreError::from)?
-    {
-        let (key, _) = row.map_err(StoreError::from)?;
+    for row in table.range(start.as_slice()..=end.as_slice())? {
+        let (key, _) = row?;
         let hash: [u8; HASH_BYTES] = key.value()[1 + ACCOUNT_BYTES + DELIVERY_BYTES..]
             .try_into()
             .map_err(|_| MessageArchiveStoreError::InvalidRecord)?;
         hashes.push(hash);
     }
     for hash in hashes {
-        table
-            .remove(reverse_key(account_id, delivery, hash).as_slice())
-            .map_err(StoreError::from)?;
-        table
-            .remove(
-                audience_key(CiphertextBlobHash::from_bytes(hash), account_id, delivery).as_slice(),
-            )
-            .map_err(StoreError::from)?;
+        table.remove(reverse_key(account_id, delivery, hash).as_slice())?;
+        table.remove(
+            audience_key(CiphertextBlobHash::from_bytes(hash), account_id, delivery).as_slice(),
+        )?;
     }
     Ok(())
 }
@@ -237,7 +222,7 @@ pub(super) fn remove_attachment_rows_in_write(
 pub(super) fn load_backfill(
     table: &impl ReadableTable<&'static [u8], &'static [u8]>,
 ) -> Result<Option<AttachmentIndexBackfill>, MessageArchiveStoreError> {
-    let Some(value) = table.get(BACKFILL_KEY).map_err(StoreError::from)? else {
+    let Some(value) = table.get(BACKFILL_KEY)? else {
         return Ok(None);
     };
     let value = value.value();
@@ -267,20 +252,16 @@ pub(super) fn persist_backfill_in_write(
     write: &redb::WriteTransaction,
     backfill: Option<AttachmentIndexBackfill>,
 ) -> Result<(), MessageArchiveStoreError> {
-    let mut table = write
-        .open_table(schema::MESSAGE_ARCHIVE_ATTACHMENTS)
-        .map_err(StoreError::from)?;
+    let mut table = write.open_table(schema::MESSAGE_ARCHIVE_ATTACHMENTS)?;
     match backfill.filter(|backfill| backfill.after_seq < backfill.through_seq) {
         Some(backfill) => {
             let mut value = [0; 16];
             value[..8].copy_from_slice(&backfill.after_seq.to_be_bytes());
             value[8..].copy_from_slice(&backfill.through_seq.to_be_bytes());
-            table
-                .insert(BACKFILL_KEY, value.as_slice())
-                .map_err(StoreError::from)?;
+            table.insert(BACKFILL_KEY, value.as_slice())?;
         }
         None => {
-            table.remove(BACKFILL_KEY).map_err(StoreError::from)?;
+            table.remove(BACKFILL_KEY)?;
         }
     }
     Ok(())
@@ -318,22 +299,13 @@ impl MessageArchiveRepository<'_> {
         account_id: AccountId,
         hash: CiphertextBlobHash,
     ) -> Result<Vec<ArchivedAttachmentAudience>, MessageArchiveStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::MESSAGE_ARCHIVE_ATTACHMENTS)
-            .map_err(StoreError::from)?;
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::MESSAGE_ARCHIVE_ATTACHMENTS)?;
         let start = audience_key(hash, account_id, [0; DELIVERY_BYTES]);
         let end = audience_key(hash, account_id, [u8::MAX; DELIVERY_BYTES]);
         let mut audience = Vec::new();
-        for row in table
-            .range(start.as_slice()..=end.as_slice())
-            .map_err(StoreError::from)?
-        {
-            let (key, value) = row.map_err(StoreError::from)?;
+        for row in table.range(start.as_slice()..=end.as_slice())? {
+            let (key, value) = row?;
             if let Some(row) = decode_audience_row(key.value(), value.value())? {
                 audience.push(row.audience);
             }
@@ -346,16 +318,8 @@ impl MessageArchiveRepository<'_> {
     pub fn attachment_index_backfill(
         &self,
     ) -> Result<Option<AttachmentIndexBackfill>, MessageArchiveStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        load_backfill(
-            &read
-                .open_table(schema::MESSAGE_ARCHIVE_ATTACHMENTS)
-                .map_err(StoreError::from)?,
-        )
+        let read = self.store.database().begin_read()?;
+        load_backfill(&read.open_table(schema::MESSAGE_ARCHIVE_ATTACHMENTS)?)
     }
 
     /// Indexes the files of DMs a backfill page opened and moves the backfill from `from` to
@@ -372,38 +336,23 @@ impl MessageArchiveRepository<'_> {
         if scanned_through <= from.after_seq {
             return Err(MessageArchiveStoreError::InvalidCursor);
         }
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        durable_write(&mut write)?;
-        let current = load_backfill(
-            &write
-                .open_table(schema::MESSAGE_ARCHIVE_ATTACHMENTS)
-                .map_err(StoreError::from)?,
-        )?;
+        let write = crate::durable_write(&self.store.database())?;
+        let current = load_backfill(&write.open_table(schema::MESSAGE_ARCHIVE_ATTACHMENTS)?)?;
         if current != Some(from) {
             return Ok(current);
         }
         for (delivery_id, attachments) in messages {
             let archived = {
-                let deliveries = write
-                    .open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)
-                    .map_err(StoreError::from)?;
-                let Some(sequence) = deliveries
-                    .get(delivery_index_key(account_id, *delivery_id).as_slice())
-                    .map_err(StoreError::from)?
+                let deliveries = write.open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)?;
+                let Some(sequence) =
+                    deliveries.get(delivery_index_key(account_id, *delivery_id).as_slice())?
                 else {
                     continue;
                 };
                 let archive_seq = decode_sequence(sequence.value())?;
-                let records = write
-                    .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
-                    .map_err(StoreError::from)?;
+                let records = write.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?;
                 let record = records
-                    .get(record_key(account_id, archive_seq).as_slice())
-                    .map_err(StoreError::from)?
+                    .get(record_key(account_id, archive_seq).as_slice())?
                     .ok_or(MessageArchiveStoreError::Corrupt(
                         "delivery index record is missing",
                     ))?;
@@ -427,7 +376,7 @@ impl MessageArchiveRepository<'_> {
         };
         let next = (next.after_seq < next.through_seq).then_some(next);
         persist_backfill_in_write(&write, next)?;
-        write.commit().map_err(StoreError::from)?;
+        write.commit()?;
         Ok(next)
     }
 }

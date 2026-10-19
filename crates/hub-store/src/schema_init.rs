@@ -1,18 +1,17 @@
-use std::collections::BTreeSet;
-
-use redb::{ReadableDatabase, ReadableTableMetadata, TableHandle};
+use redb::{ReadableDatabase, ReadableTableMetadata};
 
 use crate::{StoreError, StoreResult, repository_usage, schema};
 
-/// The v1 baseline. A fresh (empty) store creates every table of [`schema::TABLE_NAMES`] and
-/// stamps this version. An existing store opens only with exactly that table set and exactly
-/// this version; any other store is refused (`TableSetMismatch`, `MissingSchema`,
-/// `UnsupportedSchema`) without touching the file. No pre-release build ever wrote 127, so a
-/// store of any earlier build is refused, never read by code that no longer decodes its rows.
-pub const CURRENT_SCHEMA_VERSION: u64 = 127;
+/// The v1 baseline. A fresh (empty) store creates every table `open_current_tables` names and
+/// stamps this version. An existing store opens only at exactly this version; any other store is
+/// refused (`MissingSchema`, `UnsupportedSchema`) without touching the file. The version changes
+/// only when a row format breaks. A table missing from an existing store is created empty, and a
+/// table this build does not know is left alone: a dropped table never refuses a store, and an
+/// older build never wipes a newer build's table.
+pub const CURRENT_SCHEMA_VERSION: u64 = 128;
 
 pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
-    let fresh = require_current_table_set(database)?;
+    let fresh = is_empty(database)?;
     if !fresh {
         let found = read_version(database)?;
         if found != CURRENT_SCHEMA_VERSION {
@@ -23,10 +22,7 @@ pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
         }
     }
 
-    let mut write = database.begin_write()?;
-    write.set_durability(redb::Durability::Immediate)?;
-    write.set_two_phase_commit(true);
-    write.set_quick_repair(true);
+    let write = crate::durable_write(&database)?;
     open_current_tables(&write)?;
 
     // R-STORE-3 phase 2: an existing store's derived inbox and source rows are checked, and
@@ -38,7 +34,6 @@ pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
     crate::inbox::retention::initialize_in_write(&write, fresh)?;
     crate::mailbox_receipt_obligation::initialize_in_write(&write, fresh)?;
     initialize_repository_usage(&write, fresh)?;
-    crate::pairing_bootstrap::state::initialize_in_write(&write, fresh)?;
     if fresh {
         crate::message_archive::initialize_in_write(&write)?;
         crate::mirror_bookkeeping::initialize_in_write(&write)?;
@@ -49,9 +44,6 @@ pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
             "pending",
             &[0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0][..],
         )?;
-        write
-            .open_table(schema::PACKET_EVIDENCE_USAGE)?
-            .insert("count", &[0, 1, 0, 0, 0, 0, 0, 0, 0, 0][..])?;
         write
             .open_table(schema::META)?
             .insert(schema::SCHEMA_VERSION_KEY, CURRENT_SCHEMA_VERSION)?;
@@ -87,13 +79,6 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::MIRROR_CONTENT_INTERESTS)?;
     write.open_table(schema::OWN_ACCOUNT_BACKUP_VERSIONS)?;
     write.open_table(schema::PENDING_ACCOUNT_RESTORE)?;
-    write.open_table(schema::ROOM_SUPPORT_MARKERS)?;
-    write.open_table(schema::ROOM_SUPPORT_PAGES)?;
-    write.open_table(schema::ROOM_SUPPORT_OPERATIONS)?;
-    write.open_table(schema::ROOM_SUPPORT_DOCUMENTS)?;
-    write.open_table(schema::ROOM_SUPPORT_SELECTORS)?;
-    write.open_table(schema::ROOM_SUPPORT_TREE_BRANCHES)?;
-    write.open_table(schema::ROOM_SUPPORT_TREE_LEAVES)?;
     write.open_table(schema::META)?;
     write.open_table(schema::LOCAL_SOURCE_LOG)?;
     write.open_table(schema::LOCAL_SOURCE_HEADS)?;
@@ -105,7 +90,6 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::MANIFESTS)?;
     write.open_table(schema::MANIFEST_CANDIDATES)?;
     write.open_table(schema::PAIRING_BOOTSTRAPS)?;
-    write.open_table(schema::PAIRING_BOOTSTRAP_STATE)?;
     write.open_table(schema::PAIRING_CATCH_UP)?;
     write.open_table(schema::OUTBOX)?;
     write.open_table(schema::OUTBOX_REVISIONS)?;
@@ -113,14 +97,12 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::OUTBOX_ATTEMPTS)?;
     write.open_table(schema::OUTBOX_TERMINAL_INDEX)?;
     write.open_table(schema::OUTBOX_PENDING_ROUTES)?;
+    write.open_table(schema::OUTBOX_PENDING_DUE)?;
+    write.open_table(schema::STORE_AUDIT_STATE)?;
     write.open_table(schema::PACKET_ALLOCATORS)?;
-    write.open_table(schema::PACKET_NONCES)?;
-    write.open_table(schema::PACKET_SEQUENCES)?;
-    write.open_table(schema::PACKET_EVIDENCE_USAGE)?;
     write.open_table(schema::INBOX)?;
     write.open_table(schema::INBOX_USAGE)?;
     write.open_table(schema::INBOX_RETENTION)?;
-    write.open_table(schema::INBOX_PROCESSING)?;
     write.open_table(schema::INBOX_COMPACTION)?;
     write.open_table(schema::REPLAY)?;
     write.open_table(schema::REPLAY_BINDINGS)?;
@@ -198,6 +180,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_DELIVERY_WATERMARKS)?;
     write.open_table(schema::ROOM_SCOPED_AUTHOR_CHAIN_TIPS)?;
     write.open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)?;
+    write.open_table(schema::ROOM_SCOPED_JOIN_DENIALS)?;
     write.open_table(schema::ROOM_SCOPED_LAST_SEEN)?;
     write.open_table(schema::ROOM_SCOPED_ROOM_ORIGIN)?;
     write.open_table(schema::ROOM_SCOPED_MEMBER_PROFILES)?;
@@ -220,7 +203,6 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_KEY_PARTS)?;
     write.open_table(schema::ROOM_SCOPED_KEY_BUNDLES)?;
     write.open_table(schema::ROOM_SCOPED_FINGERPRINTS)?;
-    write.open_table(schema::ROOM_SCOPED_SCOPE_REVISION)?;
     write.open_table(schema::ROOM_SCOPED_FALLOUT)?;
     write.open_table(schema::ROOM_SCOPED_INDEX_META)?;
     write.open_table(schema::ROOM_SCOPED_LOSS_SNAPSHOTS)?;
@@ -279,33 +261,8 @@ fn initialize_repository_usage(write: &redb::WriteTransaction, fresh: bool) -> S
     Ok(())
 }
 
-fn require_current_table_set(database: &redb::Database) -> StoreResult<bool> {
-    let read = database.begin_read()?;
-    let found = read
-        .list_tables()?
-        .map(|table| table.name().to_owned())
-        .collect::<BTreeSet<_>>();
-    if found.is_empty() {
-        return Ok(true);
-    }
-    let expected = schema::TABLE_NAMES
-        .into_iter()
-        .map(str::to_owned)
-        .collect::<BTreeSet<_>>();
-    // P6 replaces this: a retired table an older store holds is tolerated.
-    let found: BTreeSet<_> = found
-        .into_iter()
-        .filter(|name| !schema::RETIRED_TABLES.contains(&name.as_str()))
-        .collect();
-    // A table added after the baseline may be missing; `open_current_tables`
-    // creates it.
-    let added_only = expected
-        .difference(&found)
-        .all(|missing| schema::ADDED_TABLES.contains(&missing.as_str()));
-    if !found.is_subset(&expected) || !added_only {
-        return Err(StoreError::TableSetMismatch);
-    }
-    Ok(false)
+fn is_empty(database: &redb::Database) -> StoreResult<bool> {
+    Ok(database.begin_read()?.list_tables()?.next().is_none())
 }
 
 /// Rebuilds every row the inbox derives from its records: usage, replay usage, and the
@@ -317,7 +274,6 @@ pub(crate) fn rebuild_inbox_derived_rows_in_write(
     crate::inbox::usage::initialize_or_repair_usage_in_write(write, fresh)?;
     crate::inbox::replay_usage::initialize_or_repair_usage_in_write(write)?;
     crate::inbox::replay_order::initialize_or_repair_in_write(write)?;
-    crate::inbox::processing_index::initialize_or_repair_processing_index_in_write(write, fresh)?;
     crate::inbox::compaction_index::initialize_or_repair_compaction_index_in_write(write)
 }
 

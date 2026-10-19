@@ -165,35 +165,25 @@ pub(super) fn audit_error(error: RelationshipStoreError) -> StoreError {
 }
 
 fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> {
-    let read = database.begin_read().map_err(StoreError::from)?;
-    let events_table = read
-        .open_table(schema::RELATIONSHIP_EVENTS)
-        .map_err(StoreError::from)?;
-    let index_table = read
-        .open_table(schema::RELATIONSHIP_LANE_INDEX)
-        .map_err(StoreError::from)?;
-    let reduction_table = read
-        .open_table(schema::RELATIONSHIP_LANE_REDUCTION)
-        .map_err(StoreError::from)?;
-    let reservation_table = read
-        .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
-        .map_err(StoreError::from)?;
-    let usage_table = read
-        .open_table(schema::RELATIONSHIP_USAGE)
-        .map_err(StoreError::from)?;
+    let read = database.begin_read()?;
+    let events_table = read.open_table(schema::RELATIONSHIP_EVENTS)?;
+    let index_table = read.open_table(schema::RELATIONSHIP_LANE_INDEX)?;
+    let reduction_table = read.open_table(schema::RELATIONSHIP_LANE_REDUCTION)?;
+    let reservation_table = read.open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?;
+    let usage_table = read.open_table(schema::RELATIONSHIP_USAGE)?;
 
-    if events_table.len().map_err(StoreError::from)? > MAX_RELATIONSHIP_EVENTS_PER_DIRECTORY
-        || index_table.len().map_err(StoreError::from)? > MAX_RELATIONSHIP_EVENTS_PER_DIRECTORY
-        || reservation_table.len().map_err(StoreError::from)?
+    if events_table.len()? > MAX_RELATIONSHIP_EVENTS_PER_DIRECTORY
+        || index_table.len()? > MAX_RELATIONSHIP_EVENTS_PER_DIRECTORY
+        || reservation_table.len()?
             > MAX_RELATIONSHIP_PEERS_PER_DIRECTORY
                 + super::retirement::MAX_RETIRED_RELATIONSHIP_PEERS as u64
-        || reduction_table.len().map_err(StoreError::from)?
+        || reduction_table.len()?
             > (MAX_RELATIONSHIP_PEERS_PER_DIRECTORY
                 + super::retirement::MAX_RETIRED_RELATIONSHIP_PEERS as u64)
                 * 2
                 * u64::try_from(MAX_RELATIONSHIP_LANE_SELECTORS_PER_DIRECTION)
                     .expect("selector limit fits u64")
-        || usage_table.len().map_err(StoreError::from)?
+        || usage_table.len()?
             > MAX_RELATIONSHIP_PEERS_PER_DIRECTORY
                 + super::retirement::MAX_RETIRED_RELATIONSHIP_PEERS as u64
     {
@@ -212,8 +202,8 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
     let mut directory_event_count = 0_u64;
     let mut directory_event_bytes = 0_u64;
 
-    for entry in events_table.iter().map_err(StoreError::from)? {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in events_table.iter()? {
+        let (key, value) = entry?;
         let (local_account, event_id) = keys::decode_event_key(key.value())?;
         let event = decode_event(local_account, event_id, value.value())?;
         let body = &event.unsigned.id_body;
@@ -236,12 +226,12 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
             ));
         }
         let index_key = keys::lane_index_key(local_account, selector, body.lane_seq, event_id);
-        let marker = index_table
-            .get(index_key.as_slice())
-            .map_err(StoreError::from)?
-            .ok_or(RelationshipStoreError::Corrupt(
-                "relationship event is missing its lane index",
-            ))?;
+        let marker =
+            index_table
+                .get(index_key.as_slice())?
+                .ok_or(RelationshipStoreError::Corrupt(
+                    "relationship event is missing its lane index",
+                ))?;
         if !marker.value().is_empty() {
             return Err(RelationshipStoreError::Corrupt(
                 "relationship lane index marker is not empty",
@@ -304,9 +294,7 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
         ));
     }
 
-    if events_table.len().map_err(StoreError::from)?
-        != index_table.len().map_err(StoreError::from)?
-    {
+    if events_table.len()? != index_table.len()? {
         return Err(RelationshipStoreError::Corrupt(
             "relationship lane index count mismatches events",
         ));
@@ -318,8 +306,8 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
     )> = None;
     let mut lane_count = 0_u64;
     let mut direction_selectors = BTreeMap::<(AccountId, AccountId, AccountId), usize>::new();
-    for entry in index_table.iter().map_err(StoreError::from)? {
-        let (key, marker) = entry.map_err(StoreError::from)?;
+    for entry in index_table.iter()? {
+        let (key, marker) = entry?;
         if !marker.value().is_empty() {
             return Err(RelationshipStoreError::Corrupt(
                 "relationship lane index marker is not empty",
@@ -327,12 +315,12 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
         }
         let decoded = keys::decode_lane_index_key(key.value())?;
         let event_key = keys::event_key(decoded.0, decoded.3);
-        let event = events_table
-            .get(event_key.as_slice())
-            .map_err(StoreError::from)?
-            .ok_or(RelationshipStoreError::Corrupt(
-                "relationship lane index references a missing event",
-            ))?;
+        let event =
+            events_table
+                .get(event_key.as_slice())?
+                .ok_or(RelationshipStoreError::Corrupt(
+                    "relationship lane index references a missing event",
+                ))?;
         let event = decode_event(decoded.0, decoded.3, event.value())?;
         let body = &event.unsigned.id_body;
         if decoded.1.event_account != body.account_id
@@ -376,7 +364,7 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
             .checked_add(1)
             .ok_or(RelationshipStoreError::EventCountQuotaExceeded)?;
     }
-    if reduction_table.len().map_err(StoreError::from)? != lane_count {
+    if reduction_table.len()? != lane_count {
         return Err(RelationshipStoreError::Corrupt(
             "relationship reduction count mismatches lanes",
         ));
@@ -391,8 +379,8 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
     }
 
     let mut reservations = BTreeMap::new();
-    for entry in reservation_table.iter().map_err(StoreError::from)? {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in reservation_table.iter()? {
+        let (key, value) = entry?;
         let (local_account, document_id) = keys::decode_reservation_key(key.value())?;
         let reservation = reservation::decode(value.value())?;
         if reservation.local_account != local_account || reservation.document_id != document_id {
@@ -444,9 +432,7 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
             "relationship reservation quota exceeded",
         ));
     }
-    let documents = read
-        .open_table(schema::DOCUMENTS)
-        .map_err(StoreError::from)?;
+    let documents = read.open_table(schema::DOCUMENTS)?;
     let relationship_documents = relationship_document_inventory(&read)?;
     for ((local_account, document_id), document) in &relationship_documents {
         let reservation = reservations.get(&(*local_account, *document_id)).ok_or(
@@ -661,8 +647,8 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
     )?;
 
     let mut observed_usage = BTreeMap::new();
-    for entry in usage_table.iter().map_err(StoreError::from)? {
-        let (key, value) = entry.map_err(StoreError::from)?;
+    for entry in usage_table.iter()? {
+        let (key, value) = entry?;
         if key.value().len() != AccountId::BYTE_LEN {
             return Err(RelationshipStoreError::Corrupt(
                 "relationship usage key length is invalid",
@@ -684,17 +670,14 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
         ));
     }
 
-    let directory_table = read
-        .open_table(schema::RELATIONSHIP_DIRECTORY_USAGE)
-        .map_err(StoreError::from)?;
-    if directory_table.len().map_err(StoreError::from)? != 1 {
+    let directory_table = read.open_table(schema::RELATIONSHIP_DIRECTORY_USAGE)?;
+    if directory_table.len()? != 1 {
         return Err(RelationshipStoreError::Corrupt(
             "relationship directory usage row count is invalid",
         ));
     }
     let persisted_directory = directory_table
-        .get(repository_usage::DIRECTORY_USAGE_KEY.as_slice())
-        .map_err(StoreError::from)?
+        .get(repository_usage::DIRECTORY_USAGE_KEY.as_slice())?
         .ok_or(RelationshipStoreError::Corrupt(
             "relationship directory usage is missing",
         ))?;
@@ -773,8 +756,7 @@ where
 {
     let key = keys::lane_selector_key(local_account, selector);
     let value = reductions
-        .get(key.as_slice())
-        .map_err(StoreError::from)?
+        .get(key.as_slice())?
         .ok_or(RelationshipStoreError::Corrupt(
             "relationship lane is missing its reduction cache",
         ))?;

@@ -1,12 +1,9 @@
 use redb::ReadableTable;
 
-use crate::StoreError;
-
 use super::ManifestStoreError;
 
 const VALUE_VERSION: u16 = 1;
-const VALUE_BYTES: usize = 2 + 8 + 8 + 8 + 32;
-const DIGEST_DOMAIN: &str = "hub.manifest-candidate-state.v1";
+const VALUE_BYTES: usize = 2 + 8 + 8 + 8;
 
 pub(super) const GLOBAL_KEY: &[u8] = b"global";
 pub(super) const MAX_CANDIDATES_TOTAL: u64 = 200_000;
@@ -92,7 +89,7 @@ where
     T: ReadableTable<&'static [u8], &'static [u8]>,
 {
     validate_table_shape(table)?;
-    let expected = table.get(GLOBAL_KEY).map_err(StoreError::from)?;
+    let expected = table.get(GLOBAL_KEY)?;
     if expected
         .as_ref()
         .is_some_and(|value| value.value().len() != VALUE_BYTES)
@@ -120,7 +117,7 @@ pub(super) fn validate_table_shape<T>(table: &T) -> Result<(), ManifestStoreErro
 where
     T: ReadableTable<&'static [u8], &'static [u8]>,
 {
-    if table.len().map_err(StoreError::from)? > 1 {
+    if table.len()? > 1 {
         return Err(ManifestStoreError::Corrupt(
             "manifest candidate state row quota exceeded",
         ));
@@ -134,7 +131,6 @@ pub(super) fn encode(value: UsageState) -> Vec<u8> {
     bytes.extend_from_slice(&value.revision.to_be_bytes());
     bytes.extend_from_slice(&value.records.to_be_bytes());
     bytes.extend_from_slice(&value.stored_bytes.to_be_bytes());
-    bytes.extend_from_slice(&blake3::derive_key(DIGEST_DOMAIN, &bytes));
     bytes
 }
 
@@ -145,7 +141,6 @@ pub(super) fn decode(bytes: &[u8]) -> Result<UsageState, ManifestStoreError> {
                 .try_into()
                 .map_err(|_| ManifestStoreError::Corrupt("candidate state is truncated"))?,
         ) != VALUE_VERSION
-        || blake3::derive_key(DIGEST_DOMAIN, &bytes[..26]) != bytes[26..]
     {
         return Err(ManifestStoreError::Corrupt(
             "manifest candidate state is invalid",

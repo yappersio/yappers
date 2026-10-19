@@ -601,6 +601,7 @@ impl SessionMemberProfiles {
         let mut space: Option<Option<Arc<GovernanceState>>> = None;
         let mut stored = false;
         let mut forward = Vec::new();
+        let mut checked = Vec::new();
         for card in cards {
             let unsigned = &card.unsigned;
             if unsigned.room_id != self.room_id || unsigned.account_id == self.local_account_id {
@@ -615,7 +616,23 @@ impl SessionMemberProfiles {
             {
                 continue;
             }
-            match self.app.store().put_room_scoped_member_profile(&card) {
+            checked.push(card);
+        }
+        // The whole frame in one store write.
+        let outcomes = match self
+            .app
+            .store()
+            .put_room_scoped_member_profiles(&checked.iter().collect::<Vec<_>>())
+        {
+            Ok(outcomes) => outcomes,
+            Err(error) => {
+                tracing::debug!(?error, "scoped member profiles: the cards were not stored");
+                return;
+            }
+        };
+        for (card, outcome) in checked.into_iter().zip(outcomes) {
+            let unsigned = &card.unsigned;
+            match outcome {
                 Ok(RoomScopedMemberProfilePut::Stored) => {
                     stored = true;
                     profiles.note_stored(unsigned);
