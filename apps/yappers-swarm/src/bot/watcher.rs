@@ -431,3 +431,128 @@ async fn scan_channel(bot: &Bot, space: &str, channel: &str, via: &str) -> usize
     }
     found
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hub_desktop_lib::swarm_hooks::{self, ScopedChannelAccessChoice};
+    use std::{path::PathBuf, time::SystemTime};
+
+    struct Scratch(PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[tokio::test]
+    async fn long_offline_scan_reaches_older_messages_past_a_deleted_first_page() {
+        let unique = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = Scratch(std::env::temp_dir().join(format!(
+            "yappers-watcher-long-offline-{}-{unique}",
+            std::process::id()
+        )));
+        std::fs::create_dir(&directory.0).unwrap();
+        let state = swarm_hooks::open(directory.0.join("data"), None)
+            .await
+            .unwrap();
+        state.create_account().await.unwrap();
+        let space = view::to_json(
+            &state
+                .scoped_create_space("long offline observer".to_owned())
+                .await
+                .unwrap(),
+        )
+        .unwrap()["spaceId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let channel = view::to_json(
+            &state
+                .scoped_create_channel(
+                    space.clone(),
+                    "history".to_owned(),
+                    ScopedChannelAccessChoice::Open,
+                    None,
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap()["channelId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let voice = swarm_hooks::SyntheticVoice::install(&state, directory.0.join("voice.jsonl"));
+        let bot = Bot {
+            name: "long-offline-regression".to_owned(),
+            state,
+            out: super::super::Output::new(),
+            data_dir: directory.0.join("data"),
+            work_dir: directory.0.clone(),
+            watcher: Arc::new(Watcher::new(Duration::from_secs(15))),
+            quit: Notify::new(),
+            voice,
+        };
+
+        // Accumulate more than one page while the observer is offline.
+        // Do not spawn the background watcher or network services.
+        for index in 0..view::CHANNEL_PAGE + 2 {
+            bot.state
+                .scoped_send_text(
+                    space.clone(),
+                    channel.clone(),
+                    format!("[n:{index:012x}] missed while offline"),
+                    None,
+                    Vec::new(),
+                )
+                .await
+                .unwrap();
+        }
+        let (before, complete) = view::channel_pages(&bot, &space, &channel, 3, |_| false)
+            .await
+            .unwrap();
+        assert!(complete);
+        assert_eq!(before.len(), view::CHANNEL_PAGE + 2);
+        let oldest = nonce::item_of(message_text(before.last().unwrap()).unwrap()).unwrap();
+        bot.state
+            .scoped_delete_message(
+                space.clone(),
+                channel.clone(),
+                str_field(&before[0], "createOperationId")
+                    .unwrap()
+                    .to_owned(),
+            )
+            .await
+            .unwrap();
+        let (visible, complete) = view::channel_pages(&bot, &space, &channel, 3, |_| false)
+            .await
+            .unwrap();
+        assert!(complete);
+        assert_eq!(visible[0]["content"]["kind"], "deleted");
+        let available = visible
+            .iter()
+            .filter(|row| message_text(row).is_some())
+            .count();
+        assert_eq!(available, view::CHANNEL_PAGE + 1);
+
+        // A repeated real scan must reach the older available messages,
+        // even though the newest page contains a tombstone and known text.
+        scan_channel(&bot, &space, &channel, "event").await;
+        scan_channel(&bot, &space, &channel, "event").await;
+        let seen = bot.watcher.seen();
+        bot.state.shutdown_network().await;
+        assert!(
+            seen.contains_key(&oldest),
+            "the older page was never observed"
+        );
+        assert_eq!(
+            seen.len(),
+            available,
+            "every available marker must be observed"
+        );
+    }
+}
