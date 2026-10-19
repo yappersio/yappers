@@ -9634,6 +9634,15 @@ fn drive_ranged_history(
     queue: &WriterQueue,
     peer: &mut PeerKnowledge,
 ) -> Result<(), ScopedSyncError> {
+    crate::run_store_work(|| drive_ranged_history_store(app, room, queue, peer))
+}
+
+fn drive_ranged_history_store(
+    app: &Arc<HubApp>,
+    room: RoomId,
+    queue: &WriterQueue,
+    peer: &mut PeerKnowledge,
+) -> Result<(), ScopedSyncError> {
     let Some(id) = peer.history_session.as_ref().map(|session| session.id) else {
         return Ok(());
     };

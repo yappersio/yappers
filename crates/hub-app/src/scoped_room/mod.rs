@@ -4552,6 +4552,8 @@ impl ScopedRoomUseCases {
         else {
             return Ok(());
         };
+        // Malformed derived jobs are isolated by drain and replaced with scope repair.
+        // Storage/authority failures still stop this primary commit.
         index::drain(&self.app, room_id)?;
         let mut verified = Vec::with_capacity(operations.len());
         for operation in &operations {
