@@ -338,6 +338,9 @@ use hub_net::{
     endpoint_addr_from_device_route,
 };
 mod priority_runtime;
+#[path = "session_runtime/retirement.rs"]
+mod retirement;
+use retirement::{RuntimeSession, SessionRetirements};
 mod reconcile_book;
 use priority_runtime::PriorityRuntime;
 #[cfg(any(test, feature = "scale-lab"))]
@@ -2184,7 +2187,7 @@ type SharedDirectory = Arc<Mutex<Option<Arc<SpaceDirectoryReduction>>>>;
 /// session a rotation closes (see [`rotate_sessions`]) and when a session
 /// with a sibling has had its chance ([`stop_unproductive_sibling_sessions`]).
 struct SessionEntry {
-    handle: ScopedSyncHandle,
+    handle: RuntimeSession,
     outbound: bool,
     established: Instant,
     visit: bool,
@@ -2719,12 +2722,11 @@ async fn run(
     // installed a session with each pair, in either direction -- the
     // candidate order [`reconcile_targets`] prefers before falling back to
     // a random pick among the rest (owner decision 24: "preferring members
-    // it recently completed a session with"). Never pruned: a pair whose
-    // room this device is no longer a member of simply stops being a
-    // `reconcile_targets` candidate at all, so a stale entry here is
-    // harmless dead weight, not a correctness problem.
+    // it recently completed a session with"). Disconnected history is bounded per room;
+    // live pairs keep their preference until their last slot ends.
     let mut recent: BTreeMap<SessionKey, Instant> = BTreeMap::new();
 
+    let retirements = Arc::new(SessionRetirements::default());
     let mut sessions: BTreeMap<SessionSlot, SessionEntry> = BTreeMap::new();
     // Keyed by the spawned task's own id (not the pair it targets) so a
     // panicked attempt -- whose `JoinError` never carries this module's own
@@ -2972,6 +2974,7 @@ async fn run(
                 inbound_endpoints.invalidate_authority(local_account_id);
             }
             reap_finished_sessions(
+                fanout.outbound_target_per_room.saturating_mul(4),
                 &mut priorities,
                 local_account_id,
                 device.device_id(),
@@ -3113,6 +3116,7 @@ async fn run(
                 &mut active_sessions,
                 &in_flight,
                 &visit_attempts,
+                &retirements.visiting(),
                 Instant::now(),
             );
             let mut maintenance_busy = in_flight_keys.clone();
@@ -3175,7 +3179,7 @@ async fn run(
                 let budgeted = !introduced_keys.contains(&key);
                 let now = Instant::now();
                 let holding = holding_dials(now, dial_started.values());
-                if budgeted && !dial_budget.take(now, holding) {
+                if retirements.full() || (budgeted && !dial_budget.take(now, holding)) {
                     #[cfg(any(test, feature = "scale-lab"))]
                     super::metrics::record_session_event(
                         super::metrics::SessionEvent::DialDeferred,
@@ -3222,6 +3226,7 @@ async fn run(
                 &selected,
             );
             // ADR 0055 plan slice S37c: nothing is swept in a hidden Space.
+            recent.retain(|(room, _), _| !plan.hidden.contains(room));
             sweeps.unwatch(plan.hidden.iter().copied());
             decrypt_workers.unwatch(plan.hidden.iter().copied());
             let rooms = active_sessions
@@ -3280,6 +3285,11 @@ async fn run(
         tokio::select! {
             biased;
             _ = cancel.cancelled() => break,
+            retired = retirements.completed(), if retirements.len() > 0 => {
+                if let Some((Some(key), clean)) = retired { priorities.note_visit_end(key, clean, Instant::now()); }
+                for room in &deferred_rooms { room_work.mark(*room); }
+                reconcile_needed = true;
+            }
             // ADR 0055 plan slices S37c and S37d: the local account's own
             // membership changed -- the directory is due on the next pass.
             // A closed counter only disables this arm, which would otherwise
@@ -3380,7 +3390,7 @@ async fn run(
                 }
                 if blocks_changed {
                     let blocked = blocks::blocked_accounts(&app);
-                    if *blocked==*blocked_snapshot {continue;}
+                    if *blocked != *blocked_snapshot {
                     blocked_snapshot=Arc::clone(&blocked);
                     let affected:BTreeSet<_>=sessions.keys().map(|slot|slot.0).collect();
                     stop_blocked_member_sessions(
@@ -3394,6 +3404,7 @@ async fn run(
                     update_outbound_counts(&sessions,&affected,&mut outbound_counts);
                     for room in affected {room_work.mark(room);}
                     room_work.audit_after_lag();
+                    }
                 }
             }
             // ADR 0055 plan slice S37d: an account's authority changed; the
@@ -3440,6 +3451,8 @@ async fn run(
                     let key = (room_id, peer);
                     room_work.mark(room_id);reconcile_needed=true;
                     install_session(
+                        &retirements,
+                        fanout.outbound_target_per_room.saturating_mul(4),
                         &mut sessions,
                         &mut recent,
                         local_account_id,
@@ -3480,7 +3493,7 @@ async fn run(
                             "scoped session runtime: a full room gives an extra device's place \
                              to a member's device; ending its session"
                         );
-                        let _ = entry.handle.stop().await;
+                        entry.handle.retire(false, None);
                     }
                     // `tracked` counts the session from this refresh on, so
                     // only now may its admission slot go: releasing it first
@@ -3524,6 +3537,8 @@ async fn run(
                                         );
                                         let key = (room_id, peer);
                                         install_session(
+                                            &retirements,
+                                            fanout.outbound_target_per_room.saturating_mul(4),
                                             &mut sessions,
                                             &mut recent,
                                             local_account_id,
@@ -3596,10 +3611,12 @@ async fn run(
                                         "scoped session runtime: ending a session a dial just \
                                          established; the account's directory hides the Space"
                                     );
-                                    let _ = handle.stop().await;
+                                    retirements.retire(handle, false, None);
                                 } else {
                                     let reached = handle.peer_device_id();
                                     install_session(
+                                        &retirements,
+                                        fanout.outbound_target_per_room.saturating_mul(4),
                                         &mut sessions,
                                         &mut recent,
                                         local_account_id,
@@ -3661,6 +3678,8 @@ async fn run(
                                 );
                                 let installed = (key.0, peer);
                                 install_session(
+                                    &retirements,
+                                    fanout.outbound_target_per_room.saturating_mul(4),
                                     &mut sessions,
                                     &mut recent,
                                     local_account_id,
@@ -4092,6 +4111,10 @@ async fn run(
             maybe_link = accept_rx.recv(), if !listener_closed => {
                 match maybe_link {
                     Some(link) => {
+                        if retirements.full() {
+                            link.close(u32::from(RoomScopedCloseCode::BUSY.code()), b"session close capacity");
+                            continue;
+                        }
                         let known = inbound_endpoints.contains(
                             &app,
                             local_account_id,
@@ -4159,6 +4182,9 @@ async fn run(
         });
     }
     while shutdowns.join_next().await.is_some() {}
+    while retirements.len() > 0 {
+        retirements.completed().await;
+    }
     outbound_attempts.shutdown().await;
     inbound_accepts.shutdown().await;
     permit_request_tasks.shutdown().await;
@@ -4576,7 +4602,7 @@ async fn stop_hidden_space_sessions(
                 crate::lab_support::LabRotationSide::Local,
                 crate::lab_support::LabRotationReason::Other,
             );
-            let _ = entry.handle.stop().await;
+            entry.handle.retire(false, None);
         }
     }
 }
@@ -4680,7 +4706,7 @@ async fn stop_off_screen_excess_sessions(
                     crate::lab_support::LabRotationSide::Local,
                     crate::lab_support::LabRotationReason::Idle,
                 );
-                let _ = entry.handle.stop().await;
+                entry.handle.retire(false, None);
             }
         }
     }
@@ -4760,7 +4786,7 @@ async fn stop_inactive_device_sessions(
                 crate::lab_support::LabRotationSide::Local,
                 crate::lab_support::LabRotationReason::Other,
             );
-            let _ = entry.handle.stop_revoked().await;
+            entry.handle.retire(true, None);
         }
     }
 }
@@ -4815,7 +4841,7 @@ async fn stop_unproductive_sibling_sessions(
                 crate::lab_support::LabRotationSide::Local,
                 crate::lab_support::LabRotationReason::Other,
             );
-            let _ = entry.handle.stop().await;
+            entry.handle.retire(false, None);
             schedule_retry(retries, slot_key(&key), now, None);
         }
     }
@@ -4915,6 +4941,8 @@ fn report_bootstraps(
 /// the mark instead left the round's accounting without a live visit, so the
 /// round failed and its room retried, although the pair was connected.
 async fn install_session(
+    retirements: &Arc<SessionRetirements>,
+    recent_limit: usize,
     sessions: &mut BTreeMap<SessionSlot, SessionEntry>,
     recent: &mut BTreeMap<SessionKey, Instant>,
     local_account_id: AccountId,
@@ -4950,7 +4978,7 @@ async fn install_session(
             crate::lab_support::LabRotationReason::Other,
         );
         if !keep_new {
-            let _ = handle.stop().await;
+            retirements.retire(handle, false, None);
             return;
         }
     }
@@ -4958,7 +4986,7 @@ async fn install_session(
         .get(&slot)
         .is_some_and(|previous| previous.visit && !previous.handle.is_finished());
     let entry = SessionEntry {
-        handle,
+        handle: RuntimeSession::new(handle, retirements),
         outbound,
         established: Instant::now(),
         visit,
@@ -4982,7 +5010,7 @@ async fn install_session(
                 crate::lab_support::LabRotationReason::Other,
             );
         }
-        let _ = previous.handle.stop().await;
+        previous.handle.retire(false, None);
     }
     // Joiner visibility (2026-10-13): the start of each session, beside its
     // end above and in `reap_finished_sessions`, so a log tells which session
@@ -5003,6 +5031,30 @@ async fn install_session(
     // own doc), and every one of those should count equally. The caller
     // refreshes the inbound cap's own count ([`refresh_session_slots_for_rooms`]).
     recent.insert(key, Instant::now());
+    prune_recent_room(recent, key.0, recent_limit, sessions);
+}
+
+fn prune_recent_room(
+    recent: &mut BTreeMap<SessionKey, Instant>,
+    room: RoomId,
+    limit: usize,
+    sessions: &BTreeMap<SessionSlot, SessionEntry>,
+) {
+    let live: BTreeSet<_> = sessions
+        .iter()
+        .filter(|(slot, entry)| slot.0 == room && !entry.handle.is_finished())
+        .map(|(slot, _)| slot_key(slot))
+        .collect();
+    let mut idle: Vec<_> = recent
+        .iter()
+        .filter(|(key, _)| key.0 == room && !live.contains(key))
+        .map(|(key, at)| (*at, *key))
+        .collect();
+    idle.sort_unstable();
+    let excess = idle.len().saturating_sub(limit);
+    for (_, key) in idle.into_iter().take(excess) {
+        recent.remove(&key);
+    }
 }
 
 /// Whether this device's dial wins its pair with `peer` (see the module doc's
@@ -5063,6 +5115,7 @@ fn lab_note_session_end(
 /// waits at least [`REDIAL_YIELD`] (see the module doc's "Reconnect
 /// discipline").
 async fn reap_finished_sessions(
+    recent_limit: usize,
     priorities: &mut PriorityRuntime,
     local_account_id: AccountId,
     local_device_id: DeviceId,
@@ -5078,13 +5131,17 @@ async fn reap_finished_sessions(
         })
         .map(|(slot, _)| *slot)
         .collect();
+    let rooms: BTreeSet<_> = ended.iter().map(|slot| slot.0).collect();
     for slot in ended {
         let key = slot_key(&slot);
         if let Some(entry) = sessions.remove(&slot) {
             completed.remove(&entry.handle.task_id());
             let completion = entry.handle.opening_completion_guard();
             let result = entry.handle.stop().await;
-            if entry.visit {
+            let survivor = sessions
+                .iter()
+                .any(|(slot, entry)| slot_key(slot) == key && !entry.handle.is_finished());
+            if entry.visit && !survivor {
                 priorities.note_visit_end(
                     key,
                     result.is_ok() && completion.exchanged(),
@@ -5110,6 +5167,9 @@ async fn reap_finished_sessions(
                     | SessionEnd::Transport => crate::lab_support::LabRotationReason::Other,
                 },
             );
+            if survivor {
+                continue;
+            }
             let mut floor = end.floor(key.1.is_sibling());
             if !dials_first(local_account_id, local_device_id, key.1) {
                 floor = Some(floor.map_or(REDIAL_YIELD, |floor| floor.max(REDIAL_YIELD)));
@@ -5133,6 +5193,9 @@ async fn reap_finished_sessions(
             }
             schedule_retry(retries, key, Instant::now(), floor);
         }
+    }
+    for room in rooms {
+        prune_recent_room(recent, room, recent_limit, sessions);
     }
 }
 
@@ -5191,7 +5254,7 @@ async fn stop_removed_member_sessions(
                 crate::lab_support::LabRotationSide::Local,
                 crate::lab_support::LabRotationReason::Other,
             );
-            let _ = entry.handle.stop_revoked().await;
+            entry.handle.retire(true, None);
         }
     }
 }
@@ -5233,7 +5296,7 @@ async fn stop_blocked_member_sessions(
                 crate::lab_support::LabRotationSide::Local,
                 crate::lab_support::LabRotationReason::Other,
             );
-            let _ = entry.handle.stop().await;
+            entry.handle.retire(false, None);
         }
         recent.remove(&slot_key(&slot));
     }
@@ -5330,7 +5393,11 @@ fn reconcile_targets_with_budget(
             directory.is_some_and(|directory| room_needs_sync(directory, room_id, Some(&state)));
         let hidden =
             directory.is_some_and(|directory| room_hidden(directory, &state, local_account_id));
-        if hidden {
+        if hidden
+            || (state.has_joined(local_account_id)
+                && !state.is_member(local_account_id)
+                && !needs_sync)
+        {
             plan.hidden.insert(room_id);
             continue;
         }
@@ -5363,6 +5430,7 @@ fn reconcile_targets_with_budget(
             continue;
         }
         let mut candidates = Vec::new();
+        let mut candidate_set = BTreeSet::new();
         // Current members only (ADR 0055 plan slice S31b): an account a
         // kick, ban or leave removed is never dialed again, and neither is
         // a blocked one (plan slice S40).
@@ -5374,7 +5442,7 @@ fn reconcile_targets_with_budget(
                 continue;
             }
             let key = (room_id, SessionPeer::Member(peer_account_id));
-            if idle(&key) && !plan.targets.contains(&key) {
+            if idle(&key) && !plan.targets.contains(&key) && candidate_set.insert(key) {
                 candidates.push(key);
             }
         }
@@ -5398,7 +5466,7 @@ fn reconcile_targets_with_budget(
             if peer != local_account_id
                 && !blocked.contains(&peer)
                 && idle(&key)
-                && !candidates.contains(&key)
+                && candidate_set.insert(key)
             {
                 candidates.push(key);
             }
@@ -5413,7 +5481,7 @@ fn reconcile_targets_with_budget(
                 && state.is_member(peer)
                 && !blocked.contains(&peer)
                 && idle(&key)
-                && !candidates.contains(&key)
+                && candidate_set.insert(key)
             {
                 candidates.push(key);
             }
@@ -5863,7 +5931,7 @@ async fn rotate_sessions(
                     crate::lab_support::LabRotationSide::Local,
                     crate::lab_support::LabRotationReason::RotateSessions,
                 );
-                let _ = entry.handle.stop().await;
+                entry.handle.retire(false, None);
             }
         }
         recent.remove(&key);
@@ -7026,6 +7094,7 @@ mod canonical_visit_tests {
                 let key = (room, peer);
                 let device = |value| DeviceId::from_bytes([value; 32]);
                 let started = Instant::now();
+                let retirements = Arc::new(SessionRetirements::default());
                 let mut sessions = BTreeMap::new();
                 // Real live handles stand in for three of the peer's devices:
                 // an inbound session older than the dial, an outbound
@@ -7039,7 +7108,7 @@ mod canonical_visit_tests {
                     sessions.insert(
                         (room, peer, device(value)),
                         SessionEntry {
-                            handle,
+                            handle: RuntimeSession::new(handle, &retirements),
                             outbound,
                             established,
                             visit: false,
@@ -7105,17 +7174,20 @@ mod canonical_visit_tests {
         let local_device = DeviceId::from_bytes([0xd0; 32]);
         let key = (room, SessionPeer::Member(peer));
         let slot = (room, key.1, replacement.peer_device_id());
+        let retirements = Arc::new(SessionRetirements::default());
         let winner = dials_first(local, local_device, key.1);
         sessions.insert(
             slot,
             SessionEntry {
-                handle: existing,
+                handle: RuntimeSession::new(existing, &retirements),
                 outbound: !winner,
                 established: Instant::now(),
                 visit,
             },
         );
         install_session(
+            &retirements,
+            4,
             sessions,
             &mut BTreeMap::new(),
             local,
@@ -7130,7 +7202,10 @@ mod canonical_visit_tests {
             entry.outbound, winner,
             "the winning dial replaced the loser"
         );
-        (entry.handle, entry.visit)
+        while retirements.len() > 0 {
+            retirements.completed().await;
+        }
+        (entry.handle.inner, entry.visit)
     }
 
     #[tokio::test(start_paused = true)]

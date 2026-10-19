@@ -1399,7 +1399,25 @@ impl ScopedSyncHandle {
     /// this call simply returns that same result. One still running past the
     /// bound is aborted, and its writer task with it, so nothing it still
     /// holds reaches the peer later.
+    pub(super) fn begin_stop(&self, revoked: bool) {
+        if revoked {
+            self.writer.cut();
+        }
+        self.cancel.cancel();
+    }
+    pub(super) fn abort(self) {
+        self.begin_stop(true);
+        self.task.abort();
+    }
+
     pub async fn stop(mut self) -> Result<(), ScopedSyncError> {
+        struct AbortOnDrop(tokio::task::AbortHandle);
+        impl Drop for AbortOnDrop {
+            fn drop(&mut self) {
+                self.0.abort();
+            }
+        }
+        let _abort = AbortOnDrop(self.task.abort_handle());
         self.cancel.cancel();
         match tokio::time::timeout(SCOPED_SYNC_STOP_TIMEOUT, &mut self.task).await {
             Ok(Ok(result)) => result,
