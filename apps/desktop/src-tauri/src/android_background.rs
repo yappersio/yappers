@@ -9,18 +9,40 @@ use std::sync::OnceLock;
 use serde::Serialize;
 use serde_json::Value;
 use tauri::{
-    Runtime,
+    Manager, Runtime,
     plugin::{Builder, TauriPlugin},
+    tao::platform::android::prelude::{JNIEnv, JObject, jni::objects::JString},
 };
 
 use crate::background_notify::Notice;
 
 type Sink = Box<dyn Fn(&'static str, Value) + Send + Sync>;
 static SINK: OnceLock<Sink> = OnceLock::new();
+/// Declines a ringing DM call from the lock-screen call screen (`LockedCallActivity.kt`).
+/// `true` accepts, `false` declines; Rust acts only on a call that still rings with that id.
+type Answer = Box<dyn Fn(String, bool) + Send + Sync>;
+static ANSWER: OnceLock<Answer> = OnceLock::new();
 
 pub(crate) fn init<R: Runtime>() -> TauriPlugin<R> {
     Builder::new("android-background")
-        .setup(|_app, api| {
+        .setup(|app, api| {
+            let app = app.clone();
+            let _ = ANSWER.set(Box::new(move |call_id, accept| {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let Some(state) = app.try_state::<crate::state::DesktopState>() else {
+                        return;
+                    };
+                    let result = if accept {
+                        state.dm_call_accept_ringing(&call_id).await
+                    } else {
+                        state.dm_call_decline_ringing(&call_id).await
+                    };
+                    if let Err(error) = result {
+                        tracing::warn!(?error, accept, "the locked-screen answer failed");
+                    }
+                });
+            }));
             let native =
                 api.register_android_plugin("io.yappers.app", "AndroidBackgroundPlugin")?;
             let sink: Sink = Box::new(move |command, args| {
@@ -83,4 +105,37 @@ pub(crate) fn ring(account_id: &str, call_id: &str, notice: &Notice) {
 
 pub(crate) fn cancel_ring(call_id: String) {
     send("cancelRing", serde_json::json!({ "callId": call_id }));
+}
+
+fn answer(env: &mut JNIEnv<'_>, call_id: &JString<'_>, accept: bool) {
+    let Ok(call_id) = env.get_string(call_id).map(String::from) else {
+        return;
+    };
+    if call_id.is_empty() || call_id.len() > 128 {
+        return;
+    }
+    if let Some(answer) = ANSWER.get() {
+        answer(call_id, accept);
+    }
+}
+
+/// The lock-screen call screen's Decline (`LockedCallActivity.nativeDecline`).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_yappers_app_LockedCallActivity_nativeDecline(
+    mut env: JNIEnv<'_>,
+    _: JObject<'_>,
+    call_id: JString<'_>,
+) {
+    answer(&mut env, &call_id, false);
+}
+
+/// The lock-screen Accept, once the phone was unlocked (`MainActivity.nativeAcceptCall`). Only a
+/// call that still rings here with that id is accepted.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_yappers_app_MainActivity_nativeAcceptCall(
+    mut env: JNIEnv<'_>,
+    _: JObject<'_>,
+    call_id: JString<'_>,
+) {
+    answer(&mut env, &call_id, true);
 }

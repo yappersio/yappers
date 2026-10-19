@@ -55,6 +55,11 @@
             </intent-filter>
         </activity>
 
+        <!-- The only screen shown over the lock screen: an incoming call's controls (review F1). -->
+        <activity android:name=".LockedCallActivity" android:exported="false"
+            android:excludeFromRecents="true" android:taskAffinity="io.yappers.app.lockedcall"
+            android:launchMode="singleTask" android:theme="@style/Theme.hub_desktop" />
+
         <activity android:name=".QrScannerActivity" android:exported="false"
             android:screenOrientation="portrait"
             android:theme="@style/Theme.hub_desktop" />

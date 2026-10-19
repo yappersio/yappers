@@ -228,10 +228,16 @@ class MainActivity : TauriActivity() {
   /** The engine Rust's background notifications go through (`AndroidBackgroundPlugin`). */
   fun notifications(): AndroidNotificationEngine? = notificationEngine
 
+  /** A call accepted on the lock screen, accepted here once this Activity is resumed (audio needs it). */
+  private var pendingAnswer: String? = null
+  private external fun nativeAcceptCall(callId: String)
+
   private fun acceptNotificationIntent(source: Intent) {
-    // A ring's full-screen intent opens the app over the lock screen and wakes it (#3).
-    if (source.action == AndroidNotificationEngine.TAP_ACTION && source.getBooleanExtra(AndroidNotificationEngine.RING_EXTRA, false) && Build.VERSION.SDK_INT >= 27) {
-      setShowWhenLocked(true); setTurnScreenOn(true)
+    // Accept only that call, only while it still rings, only with its app-owned receipt; checked
+    // before the receipt is consumed below.
+    source.getStringExtra(LockedCallActivity.ANSWER)?.let { call ->
+      val token = source.getStringExtra(AndroidNotificationEngine.TOKEN_EXTRA) ?: ""
+      if (source.action == AndroidNotificationEngine.TAP_ACTION && AndroidNotificationEngine.ringStillValid(this, token, call)) pendingAnswer = call
     }
     if (notificationEngine?.acceptIntent(source) == true) {
       activeWebView?.evaluateJavascript("window.dispatchEvent(new Event('hub:notification-click'))", null)
@@ -280,12 +286,8 @@ class MainActivity : TauriActivity() {
 
   override fun onResume() {
     super.onResume()
+    pendingAnswer?.let { call -> pendingAnswer = null; try { nativeAcceptCall(call) } catch (_: Throwable) { /* The in-app card still offers Accept. */ } }
     notificationEngine?.foreground()
-  }
-
-  override fun onStop() {
-    if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(false); setTurnScreenOn(false) }
-    super.onStop()
   }
 
   override fun onConfigurationChanged(configuration: Configuration) {
