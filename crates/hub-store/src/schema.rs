@@ -107,8 +107,6 @@ pub(crate) const ROOM_SCOPED_KEY_BUNDLES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_key_bundles");
 pub(crate) const ROOM_SCOPED_FINGERPRINTS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::FINGERPRINTS;
-pub(crate) const ROOM_SCOPED_SCOPE_REVISION: TableDefinition<&[u8], u64> =
-    crate::room_scoped_index::SCOPE_REVISION;
 pub(crate) const ROOM_SCOPED_FALLOUT: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::FALLOUT;
 pub(crate) const ROOM_SCOPED_INDEX_META: TableDefinition<&[u8], &[u8]> =

@@ -57,6 +57,18 @@ pub const LANE_CHAIN_KEY_BYTES: usize = 68;
 
 type IndexRows = Vec<(Vec<u8>, Vec<u8>)>;
 
+/// The concatenation of `parts`, which make exactly `N` bytes: every index key is built this way.
+fn concat_key<const N: usize>(parts: &[&[u8]]) -> [u8; N] {
+    let mut key = [0_u8; N];
+    let mut at = 0;
+    for part in parts {
+        key[at..at + part.len()].copy_from_slice(part);
+        at += part.len();
+    }
+    assert_eq!(at, N, "a key's parts make its whole length");
+    key
+}
+
 /// `lane scope(32) ++ device(32) ++ generation(4, big-endian)`: the lane
 /// chain component shared by every table keyed in part by a writer-lane
 /// chain.
@@ -65,11 +77,7 @@ pub fn lane_chain_key(
     device: DeviceId,
     generation: u32,
 ) -> [u8; LANE_CHAIN_KEY_BYTES] {
-    let mut key = [0_u8; LANE_CHAIN_KEY_BYTES];
-    key[..32].copy_from_slice(lane_scope.as_bytes());
-    key[32..64].copy_from_slice(device.as_bytes());
-    key[64..].copy_from_slice(&generation.to_be_bytes());
-    key
+    concat_key(&[lane_scope.as_bytes(), device.as_bytes(), &generation.to_be_bytes()])
 }
 
 // ---------------------------------------------------------------------
@@ -91,11 +99,7 @@ pub fn chain_positions_key(
     seq: u64,
     op: RoomOperationId,
 ) -> [u8; CHAIN_POSITIONS_KEY_BYTES] {
-    let mut key = [0_u8; CHAIN_POSITIONS_KEY_BYTES];
-    key[..LANE_CHAIN_KEY_BYTES].copy_from_slice(&lane_chain_key(lane_scope, device, generation));
-    key[LANE_CHAIN_KEY_BYTES..LANE_CHAIN_KEY_BYTES + 8].copy_from_slice(&seq.to_be_bytes());
-    key[LANE_CHAIN_KEY_BYTES + 8..].copy_from_slice(op.as_bytes());
-    key
+    concat_key(&[&lane_chain_key(lane_scope, device, generation), &seq.to_be_bytes(), op.as_bytes()])
 }
 
 /// P-SPACE-AUTHZ (schema 84): each writer lane chain's `ANCHORED`
@@ -115,18 +119,6 @@ pub fn content_key(op: RoomOperationId) -> [u8; CONTENT_KEY_BYTES] {
 }
 
 pub(crate) const CHAINS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("room_scoped_chains");
-/// One [`CHAINS`] key's length: the lane chain alone.
-pub const CHAINS_KEY_BYTES: usize = LANE_CHAIN_KEY_BYTES;
-/// `lane chain(68)`. Written when a chain's first operation is stored, and
-/// on fallout; read by admission, fallout and overlays.
-pub fn chains_key(
-    lane_scope: RoomScopeId,
-    device: DeviceId,
-    generation: u32,
-) -> [u8; CHAINS_KEY_BYTES] {
-    lane_chain_key(lane_scope, device, generation)
-}
-
 pub(crate) const HELD_CHAINS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_held_chains");
 /// One [`HELD_CHAINS`] key's length: room(32) ++ topic(32) ++ chain(68).
@@ -140,11 +132,7 @@ pub fn held_chains_key(
     device: DeviceId,
     generation: u32,
 ) -> [u8; HELD_CHAINS_KEY_BYTES] {
-    let mut key = [0_u8; HELD_CHAINS_KEY_BYTES];
-    key[..32].copy_from_slice(room.as_bytes());
-    key[32..64].copy_from_slice(topic.as_bytes());
-    key[64..].copy_from_slice(&lane_chain_key(lane_scope, device, generation));
-    key
+    concat_key(&[room.as_bytes(), topic.as_bytes(), &lane_chain_key(lane_scope, device, generation)])
 }
 
 pub(crate) const LANES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("room_scoped_lanes");
@@ -159,11 +147,7 @@ pub fn lanes_key(
     account: AccountId,
     incarnation: RoomOperationId,
 ) -> [u8; LANES_KEY_BYTES] {
-    let mut key = [0_u8; LANES_KEY_BYTES];
-    key[..32].copy_from_slice(topic.as_bytes());
-    key[32..64].copy_from_slice(account.as_bytes());
-    key[64..].copy_from_slice(incarnation.as_bytes());
-    key
+    concat_key(&[topic.as_bytes(), account.as_bytes(), incarnation.as_bytes()])
 }
 
 pub(crate) const TIMELINE: TableDefinition<&[u8], &[u8]> =
@@ -178,11 +162,7 @@ pub fn timeline_key(
     created_at_ms: u64,
     op: RoomOperationId,
 ) -> [u8; TIMELINE_KEY_BYTES] {
-    let mut key = [0_u8; TIMELINE_KEY_BYTES];
-    key[..32].copy_from_slice(topic.as_bytes());
-    key[32..40].copy_from_slice(&created_at_ms.to_be_bytes());
-    key[40..].copy_from_slice(op.as_bytes());
-    key
+    concat_key(&[topic.as_bytes(), &created_at_ms.to_be_bytes(), op.as_bytes()])
 }
 
 pub(crate) const MESSAGES: TableDefinition<&[u8], &[u8]> =
@@ -230,11 +210,7 @@ pub fn chain_touches_key(
     seq: u64,
     op: RoomOperationId,
 ) -> [u8; CHAIN_TOUCHES_KEY_BYTES] {
-    let mut key = [0_u8; CHAIN_TOUCHES_KEY_BYTES];
-    key[..LANE_CHAIN_KEY_BYTES].copy_from_slice(&lane_chain_key(lane_scope, device, generation));
-    key[LANE_CHAIN_KEY_BYTES..LANE_CHAIN_KEY_BYTES + 8].copy_from_slice(&seq.to_be_bytes());
-    key[LANE_CHAIN_KEY_BYTES + 8..].copy_from_slice(op.as_bytes());
-    key
+    concat_key(&[&lane_chain_key(lane_scope, device, generation), &seq.to_be_bytes(), op.as_bytes()])
 }
 
 pub(crate) const MESSAGE_IDS: TableDefinition<&[u8], &[u8]> =
@@ -251,12 +227,7 @@ pub fn message_ids_key(
     created_at_ms: u64,
     op: RoomOperationId,
 ) -> [u8; MESSAGE_IDS_KEY_BYTES] {
-    let mut key = [0_u8; MESSAGE_IDS_KEY_BYTES];
-    key[..32].copy_from_slice(topic.as_bytes());
-    key[32..64].copy_from_slice(message_id.as_bytes());
-    key[64..72].copy_from_slice(&created_at_ms.to_be_bytes());
-    key[72..].copy_from_slice(op.as_bytes());
-    key
+    concat_key(&[topic.as_bytes(), message_id.as_bytes(), &created_at_ms.to_be_bytes(), op.as_bytes()])
 }
 
 pub(crate) const EPOCH_CONTENT: TableDefinition<&[u8], &[u8]> =
@@ -269,10 +240,7 @@ pub fn epoch_content_key(
     epoch: ChannelKeyEpochId,
     op: RoomOperationId,
 ) -> [u8; EPOCH_CONTENT_KEY_BYTES] {
-    let mut key = [0_u8; EPOCH_CONTENT_KEY_BYTES];
-    key[..32].copy_from_slice(epoch.as_bytes());
-    key[32..].copy_from_slice(op.as_bytes());
-    key
+    concat_key(&[epoch.as_bytes(), op.as_bytes()])
 }
 
 pub(crate) const KEY_GRANTS: TableDefinition<&[u8], &[u8]> =
@@ -288,12 +256,7 @@ pub fn key_grants_key(
     seal_op: RoomOperationId,
     index: u16,
 ) -> [u8; KEY_GRANTS_KEY_BYTES] {
-    let mut key = [0_u8; KEY_GRANTS_KEY_BYTES];
-    key[..32].copy_from_slice(epoch.as_bytes());
-    key[32..64].copy_from_slice(device.as_bytes());
-    key[64..96].copy_from_slice(seal_op.as_bytes());
-    key[96..].copy_from_slice(&index.to_be_bytes());
-    key
+    concat_key(&[epoch.as_bytes(), device.as_bytes(), seal_op.as_bytes(), &index.to_be_bytes()])
 }
 
 pub(crate) const SEAL_RECIPIENTS: TableDefinition<&[u8], &[u8]> =
@@ -313,10 +276,7 @@ pub fn seal_recipients_key(
     incarnation: RoomOperationId,
     seal_op: RoomOperationId,
 ) -> [u8; SEAL_RECIPIENTS_KEY_BYTES] {
-    let mut key = [0_u8; SEAL_RECIPIENTS_KEY_BYTES];
-    key[..32].copy_from_slice(incarnation.as_bytes());
-    key[32..].copy_from_slice(seal_op.as_bytes());
-    key
+    concat_key(&[incarnation.as_bytes(), seal_op.as_bytes()])
 }
 
 pub(crate) const FINGERPRINTS: TableDefinition<&[u8], &[u8]> =
@@ -331,24 +291,7 @@ pub fn fingerprints_key(
     topic: RoomScopeId,
     account: AccountId,
 ) -> [u8; FINGERPRINTS_KEY_BYTES] {
-    let mut key = [0_u8; FINGERPRINTS_KEY_BYTES];
-    key[..32].copy_from_slice(room.as_bytes());
-    key[32..64].copy_from_slice(topic.as_bytes());
-    key[64..].copy_from_slice(account.as_bytes());
-    key
-}
-
-/// `scope ++ rev`: every commit writes it; cache stamps read it. The value
-/// is a plain `u64`, unlike every byte-blob table above, matching
-/// `schema::ROOM_SCOPED_ADMISSION_REVISION`'s own convention for a single
-/// counter value.
-pub(crate) const SCOPE_REVISION: TableDefinition<&[u8], u64> =
-    TableDefinition::new("room_scoped_scope_revision");
-/// One [`SCOPE_REVISION`] key's length: the scope id alone.
-pub const SCOPE_REVISION_KEY_BYTES: usize = 32;
-/// `scope(32)`.
-pub fn scope_revision_key(scope: RoomScopeId) -> [u8; SCOPE_REVISION_KEY_BYTES] {
-    *scope.as_bytes()
+    concat_key(&[room.as_bytes(), topic.as_bytes(), account.as_bytes()])
 }
 
 pub(crate) const FALLOUT: TableDefinition<&[u8], &[u8]> =
@@ -358,11 +301,7 @@ pub const FALLOUT_KEY_BYTES: usize = 32 + 32 + 8;
 /// `room(32) ++ topic(32) ++ seqno(8, big-endian)`. Written for fallout;
 /// read to drain, and to build the overlay at open.
 pub fn fallout_key(room: RoomId, topic: RoomScopeId, seqno: u64) -> [u8; FALLOUT_KEY_BYTES] {
-    let mut key = [0_u8; FALLOUT_KEY_BYTES];
-    key[..32].copy_from_slice(room.as_bytes());
-    key[32..64].copy_from_slice(topic.as_bytes());
-    key[64..].copy_from_slice(&seqno.to_be_bytes());
-    key
+    concat_key(&[room.as_bytes(), topic.as_bytes(), &seqno.to_be_bytes()])
 }
 
 pub(crate) const INDEX_META: TableDefinition<&[u8], &[u8]> =
@@ -396,13 +335,7 @@ pub fn loss_snapshots_key(
     device: DeviceId,
     generation: u32,
 ) -> [u8; LOSS_SNAPSHOTS_KEY_BYTES] {
-    let mut key = [0_u8; LOSS_SNAPSHOTS_KEY_BYTES];
-    key[..32].copy_from_slice(room.as_bytes());
-    key[32..64].copy_from_slice(loss.as_bytes());
-    key[64..96].copy_from_slice(topic.as_bytes());
-    key[96..128].copy_from_slice(subject.as_bytes());
-    key[128..].copy_from_slice(&lane_chain_key(lane_scope, device, generation));
-    key
+    concat_key(&[room.as_bytes(), loss.as_bytes(), topic.as_bytes(), subject.as_bytes(), &lane_chain_key(lane_scope, device, generation)])
 }
 
 pub(crate) const REFUSALS: TableDefinition<&[u8], &[u8]> =
@@ -438,12 +371,7 @@ pub fn late_unread_key(
     channel: RoomChannelId,
     rev: u64,
 ) -> [u8; LATE_UNREAD_KEY_BYTES] {
-    let mut key = [0_u8; LATE_UNREAD_KEY_BYTES];
-    key[..32].copy_from_slice(account.as_bytes());
-    key[32..64].copy_from_slice(room.as_bytes());
-    key[64..96].copy_from_slice(channel.as_bytes());
-    key[96..].copy_from_slice(&rev.to_be_bytes());
-    key
+    concat_key(&[account.as_bytes(), room.as_bytes(), channel.as_bytes(), &rev.to_be_bytes()])
 }
 /// The first and last possible [`LATE_UNREAD`] keys of one (account, room,
 /// channel), spanning every `rev`.
@@ -508,14 +436,7 @@ pub fn reaction_cache_key(
     created_at_ms: u64,
     op: RoomOperationId,
 ) -> [u8; REACTION_CACHE_KEY_BYTES] {
-    let mut key = [0_u8; REACTION_CACHE_KEY_BYTES];
-    key[..32].copy_from_slice(topic.as_bytes());
-    key[32..64].copy_from_slice(target.as_bytes());
-    key[64..96].copy_from_slice(account.as_bytes());
-    key[96..112].copy_from_slice(&emoji_hash);
-    key[112..120].copy_from_slice(&created_at_ms.to_be_bytes());
-    key[120..].copy_from_slice(op.as_bytes());
-    key
+    concat_key(&[topic.as_bytes(), target.as_bytes(), account.as_bytes(), &emoji_hash, &created_at_ms.to_be_bytes(), op.as_bytes()])
 }
 
 pub(crate) const REACTION_WINNERS: TableDefinition<&[u8], &[u8]> =
@@ -532,12 +453,7 @@ pub fn reaction_winners_key(
     emoji_hash: [u8; EMOJI_HASH_BYTES],
     account: AccountId,
 ) -> [u8; REACTION_WINNERS_KEY_BYTES] {
-    let mut key = [0_u8; REACTION_WINNERS_KEY_BYTES];
-    key[..32].copy_from_slice(topic.as_bytes());
-    key[32..64].copy_from_slice(target.as_bytes());
-    key[64..80].copy_from_slice(&emoji_hash);
-    key[80..].copy_from_slice(account.as_bytes());
-    key
+    concat_key(&[topic.as_bytes(), target.as_bytes(), &emoji_hash, account.as_bytes()])
 }
 
 pub(crate) const REACTION_CHIPS: TableDefinition<&[u8], &[u8]> =
@@ -552,11 +468,7 @@ pub fn reaction_chips_key(
     target: RoomOperationId,
     emoji_hash: [u8; EMOJI_HASH_BYTES],
 ) -> [u8; REACTION_CHIPS_KEY_BYTES] {
-    let mut key = [0_u8; REACTION_CHIPS_KEY_BYTES];
-    key[..32].copy_from_slice(topic.as_bytes());
-    key[32..64].copy_from_slice(target.as_bytes());
-    key[64..].copy_from_slice(&emoji_hash);
-    key
+    concat_key(&[topic.as_bytes(), target.as_bytes(), &emoji_hash])
 }
 
 pub(crate) const ATTACHMENT_REFS: TableDefinition<&[u8], &[u8]> =
@@ -572,11 +484,7 @@ pub fn attachment_refs_key(
     origin: RoomOperationId,
     create: RoomOperationId,
 ) -> [u8; ATTACHMENT_REFS_KEY_BYTES] {
-    let mut key = [0_u8; ATTACHMENT_REFS_KEY_BYTES];
-    key[..32].copy_from_slice(topic.as_bytes());
-    key[32..64].copy_from_slice(origin.as_bytes());
-    key[64..].copy_from_slice(create.as_bytes());
-    key
+    concat_key(&[topic.as_bytes(), origin.as_bytes(), create.as_bytes()])
 }
 
 pub(crate) const MESSAGE_PAYLOAD_REFS: TableDefinition<&[u8], &[u8]> =
@@ -603,11 +511,7 @@ pub fn mentions_key(
     created_at_ms: u64,
     create: RoomOperationId,
 ) -> [u8; MENTIONS_KEY_BYTES] {
-    let mut key = [0_u8; MENTIONS_KEY_BYTES];
-    key[..32].copy_from_slice(topic.as_bytes());
-    key[32..40].copy_from_slice(&created_at_ms.to_be_bytes());
-    key[40..].copy_from_slice(create.as_bytes());
-    key
+    concat_key(&[topic.as_bytes(), &created_at_ms.to_be_bytes(), create.as_bytes()])
 }
 
 pub(crate) const UNREAD_COUNTERS: TableDefinition<&[u8], &[u8]> =
@@ -622,10 +526,7 @@ pub fn unread_counters_key(
     account: AccountId,
     topic: RoomScopeId,
 ) -> [u8; UNREAD_COUNTERS_KEY_BYTES] {
-    let mut key = [0_u8; UNREAD_COUNTERS_KEY_BYTES];
-    key[..32].copy_from_slice(account.as_bytes());
-    key[32..].copy_from_slice(topic.as_bytes());
-    key
+    concat_key(&[account.as_bytes(), topic.as_bytes()])
 }
 
 // ---------------------------------------------------------------------
@@ -651,12 +552,7 @@ pub fn objectless_key(
     created_at_ms: u64,
     op: RoomOperationId,
 ) -> [u8; OBJECTLESS_KEY_BYTES] {
-    let mut key = [0_u8; OBJECTLESS_KEY_BYTES];
-    key[..32].copy_from_slice(room.as_bytes());
-    key[32..64].copy_from_slice(topic.as_bytes());
-    key[64..72].copy_from_slice(&created_at_ms.to_be_bytes());
-    key[72..].copy_from_slice(op.as_bytes());
-    key
+    concat_key(&[room.as_bytes(), topic.as_bytes(), &created_at_ms.to_be_bytes(), op.as_bytes()])
 }
 
 // ---------------------------------------------------------------------
@@ -675,10 +571,7 @@ pub const GOV_RECORDS_KEY_BYTES: usize = 32 + 32;
 /// authored commit that stores it and whenever its standing moves; read
 /// when a room's governance is rebuilt at open.
 pub fn gov_records_key(room: RoomId, op: RoomOperationId) -> [u8; GOV_RECORDS_KEY_BYTES] {
-    let mut key = [0_u8; GOV_RECORDS_KEY_BYTES];
-    key[..32].copy_from_slice(room.as_bytes());
-    key[32..].copy_from_slice(op.as_bytes());
-    key
+    concat_key(&[room.as_bytes(), op.as_bytes()])
 }
 
 pub(crate) const GOV_POSITIONS: TableDefinition<&[u8], &[u8]> =
@@ -696,44 +589,13 @@ pub fn gov_positions_key(
     seq: u64,
     op: RoomOperationId,
 ) -> [u8; GOV_POSITIONS_KEY_BYTES] {
-    let mut key = [0_u8; GOV_POSITIONS_KEY_BYTES];
-    key[..32].copy_from_slice(topic.as_bytes());
-    key[32..64].copy_from_slice(chain.as_bytes());
-    key[64..72].copy_from_slice(&seq.to_be_bytes());
-    key[72..].copy_from_slice(op.as_bytes());
-    key
+    concat_key(&[topic.as_bytes(), chain.as_bytes(), &seq.to_be_bytes(), op.as_bytes()])
 }
 
 pub(crate) const GOV_SUBJECTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_gov_subjects");
-/// One [`GOV_SUBJECTS`] key's length: topic(32) ++ subject digest(32).
-pub const GOV_SUBJECTS_KEY_BYTES: usize = 32 + 32;
-/// `topic(32) ++ subject digest(32)`: one subject's heads, the digest of
-/// what they merge to and their joined clock. The digest is the writer's
-/// fixed-width name for the subject key.
-pub fn gov_subjects_key(topic: RoomScopeId, subject: [u8; 32]) -> [u8; GOV_SUBJECTS_KEY_BYTES] {
-    let mut key = [0_u8; GOV_SUBJECTS_KEY_BYTES];
-    key[..32].copy_from_slice(topic.as_bytes());
-    key[32..].copy_from_slice(&subject);
-    key
-}
-
 pub(crate) const GOV_DEPENDENTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_gov_dependents");
-/// One [`GOV_DEPENDENTS`] key's length: named op(32) ++ dependent op(32).
-pub const GOV_DEPENDENTS_KEY_BYTES: usize = 32 + 32;
-/// `named op(32) ++ dependent op(32)`: a stored record naming another, its
-/// value how it names it.
-pub fn gov_dependents_key(
-    named: RoomOperationId,
-    dependent: RoomOperationId,
-) -> [u8; GOV_DEPENDENTS_KEY_BYTES] {
-    let mut key = [0_u8; GOV_DEPENDENTS_KEY_BYTES];
-    key[..32].copy_from_slice(named.as_bytes());
-    key[32..].copy_from_slice(dependent.as_bytes());
-    key
-}
-
 pub(crate) const GOV_FRONTIERS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_gov_frontiers");
 /// One [`GOV_FRONTIERS`] key's length: loss or record op(32) ++ chain(32).
@@ -742,10 +604,7 @@ pub const GOV_FRONTIERS_KEY_BYTES: usize = 32 + 32;
 /// and maximal operations in the loss's or channel record's derived
 /// frontier.
 pub fn gov_frontiers_key(op: RoomOperationId, chain: ChainRef) -> [u8; GOV_FRONTIERS_KEY_BYTES] {
-    let mut key = [0_u8; GOV_FRONTIERS_KEY_BYTES];
-    key[..32].copy_from_slice(op.as_bytes());
-    key[32..].copy_from_slice(chain.as_bytes());
-    key
+    concat_key(&[op.as_bytes(), chain.as_bytes()])
 }
 
 /// P-SPACE-CHECKPOINTS (schema 90): each stored governance checkpoint's
@@ -761,10 +620,7 @@ pub fn gov_checkpoints_key(
     room_id: RoomId,
     checkpoint: RoomOperationId,
 ) -> [u8; GOV_CHECKPOINTS_KEY_BYTES] {
-    let mut key = [0_u8; GOV_CHECKPOINTS_KEY_BYTES];
-    key[..32].copy_from_slice(room_id.as_bytes());
-    key[32..].copy_from_slice(checkpoint.as_bytes());
-    key
+    concat_key(&[room_id.as_bytes(), checkpoint.as_bytes()])
 }
 
 /// Schema 100: optional local member-count summaries. Values are the room evaluator's
@@ -823,12 +679,7 @@ pub fn gov_attestations_key(
     account_id: AccountId,
     device_id: DeviceId,
 ) -> [u8; GOV_ATTESTATIONS_KEY_BYTES] {
-    let mut key = [0_u8; GOV_ATTESTATIONS_KEY_BYTES];
-    key[..32].copy_from_slice(room_id.as_bytes());
-    key[32..64].copy_from_slice(checkpoint.as_bytes());
-    key[64..96].copy_from_slice(account_id.as_bytes());
-    key[96..].copy_from_slice(device_id.as_bytes());
-    key
+    concat_key(&[room_id.as_bytes(), checkpoint.as_bytes(), account_id.as_bytes(), device_id.as_bytes()])
 }
 
 /// P-SPACE-CHECKPOINTS SC4b (schema 94): the stub of every governance
@@ -846,21 +697,11 @@ pub fn gov_stubs_key(
     scope_id: RoomScopeId,
     operation_id: RoomOperationId,
 ) -> [u8; GOV_STUBS_KEY_BYTES] {
-    let mut key = [0_u8; GOV_STUBS_KEY_BYTES];
-    key[..32].copy_from_slice(scope_id.as_bytes());
-    key[32..].copy_from_slice(operation_id.as_bytes());
-    key
+    concat_key(&[scope_id.as_bytes(), operation_id.as_bytes()])
 }
 
 pub(crate) const GOV_CHAINS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_gov_chains");
-/// One [`GOV_CHAINS`] key's length: the chain ref alone.
-pub const GOV_CHAINS_KEY_BYTES: usize = 32;
-/// `chain ref(32)`: a governance chain's tip sequence and fork floor.
-pub fn gov_chains_key(chain: ChainRef) -> [u8; GOV_CHAINS_KEY_BYTES] {
-    *chain.as_bytes()
-}
-
 /// One table of the content index an index writer outside this crate reads
 /// and writes (ADR 0055 plan slice S46d).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1796,7 +1637,6 @@ mod tests {
             108
         );
         assert_eq!(content_key(OP).len(), 32);
-        assert_eq!(chains_key(LANE, DEVICE, GENERATION).len(), 68);
         assert_eq!(
             held_chains_key(ROOM, TOPIC, LANE, DEVICE, GENERATION).len(),
             132
@@ -1814,7 +1654,6 @@ mod tests {
         assert_eq!(key_grants_key(EPOCH, DEVICE, OP, 0).len(), 98);
         assert_eq!(seal_recipients_key(OP, OP2).len(), 64);
         assert_eq!(fingerprints_key(ROOM, TOPIC, ACCOUNT).len(), 96);
-        assert_eq!(scope_revision_key(TOPIC).len(), 32);
         assert_eq!(fallout_key(ROOM, TOPIC, 1).len(), 72);
         assert_eq!(index_meta_key(ROOM).len(), 32);
         assert_eq!(
@@ -1837,10 +1676,7 @@ mod tests {
         let chain = ChainRef::from_bytes([13; 32]);
         assert_eq!(gov_records_key(ROOM, OP).len(), 64);
         assert_eq!(gov_positions_key(TOPIC, chain, 1, OP).len(), 104);
-        assert_eq!(gov_subjects_key(TOPIC, [14; 32]).len(), 64);
-        assert_eq!(gov_dependents_key(OP, OP2).len(), 64);
         assert_eq!(gov_frontiers_key(OP, chain).len(), 64);
-        assert_eq!(gov_chains_key(chain).len(), 32);
         assert_eq!(gov_checkpoints_key(ROOM, OP).len(), 64);
         assert_eq!(gov_attestations_key(ROOM, OP, ACCOUNT, DEVICE).len(), 128);
         assert_eq!(gov_stubs_key(TOPIC, OP).len(), 64);
@@ -2081,7 +1917,6 @@ mod tests {
             SEAL_RECIPIENTS.name().to_owned(),
             KEY_HISTORY_GRANTS.name().to_owned(),
             FINGERPRINTS.name().to_owned(),
-            SCOPE_REVISION.name().to_owned(),
             FALLOUT.name().to_owned(),
             INDEX_META.name().to_owned(),
             LOSS_SNAPSHOTS.name().to_owned(),

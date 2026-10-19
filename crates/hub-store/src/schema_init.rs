@@ -206,7 +206,6 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_KEY_PARTS)?;
     write.open_table(schema::ROOM_SCOPED_KEY_BUNDLES)?;
     write.open_table(schema::ROOM_SCOPED_FINGERPRINTS)?;
-    write.open_table(schema::ROOM_SCOPED_SCOPE_REVISION)?;
     write.open_table(schema::ROOM_SCOPED_FALLOUT)?;
     write.open_table(schema::ROOM_SCOPED_INDEX_META)?;
     write.open_table(schema::ROOM_SCOPED_LOSS_SNAPSHOTS)?;

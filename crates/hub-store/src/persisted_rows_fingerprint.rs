@@ -247,8 +247,7 @@ impl Store {
                 | "outbox_pending_due"
                 | "outbox_pending_routes"
                 | "peer_governance_room_recency"
-                | "room_scoped_admission_revision"
-                | "room_scoped_scope_revision" => {
+                | "room_scoped_admission_revision" => {
                     hash_table::<&[u8], u64>(&read, &mut hasher, name)?
                 }
                 known if BYTE_TABLE_NAMES.contains(&known) => {
@@ -315,7 +314,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(Some(dir.path())).unwrap();
         let first = store.persisted_rows_fingerprint().unwrap();
-        assert_eq!(first.table_count, 215);
+        assert_eq!(first.table_count, 214);
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();
         write

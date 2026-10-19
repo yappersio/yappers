@@ -5,7 +5,7 @@ use hub_core::room_scoped_operation::SignedRoomScopedOperation;
 use redb::ReadTransaction;
 use std::ops::Bound;
 const PAGE: usize = 64;
-const KEY_BYTES: usize = crate::KEY_GRANTS_KEY_BYTES;
+const KEY_BYTES: usize = crate::room_scoped_index::KEY_GRANTS_KEY_BYTES;
 const VALUE_BYTES: usize = 32 * 3 + 4 + 1;
 const CAP: usize = hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES;
 
