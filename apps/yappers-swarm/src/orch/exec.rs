@@ -554,16 +554,37 @@ impl Exec {
 
     // -- Startup ------------------------------------------------------------
 
+    /// Whether `account` is one the scenario starts later itself
+    /// ([`Plan::deferred_accounts`]).
+    fn deferred(&self, account: &str) -> bool {
+        self.plan
+            .deferred_accounts
+            .iter()
+            .any(|deferred| deferred == account)
+    }
+
     pub async fn start_all(self: &Arc<Self>) {
-        self.progress(&format!("starting {} bots", self.plan.devices.len()));
+        let devices: Vec<_> = self
+            .plan
+            .devices
+            .iter()
+            .filter(|device| !self.deferred(&device.account))
+            .cloned()
+            .collect();
+        self.progress(&format!("starting {} bots", devices.len()));
         let parallel = usize::try_from(self.config.activity.spawn_parallelism.max(1)).unwrap_or(4);
         let startup = Self::secs(self.config.timeouts.startup_s);
-        for chunk in self.plan.devices.chunks(parallel) {
+        // Bot starts this far apart (the operator's pkarr relay takes about
+        // one write a second); 0 starts a chunk at once.
+        let interval = Duration::from_millis(self.config.activity.spawn_interval_ms);
+        for chunk in devices.chunks(parallel) {
             let mut tasks = tokio::task::JoinSet::new();
-            for device in chunk {
+            for (index, device) in chunk.iter().enumerate() {
                 let exec = Arc::clone(self);
                 let id = device.id.clone();
+                let delay = interval * u32::try_from(index).unwrap_or(0);
                 tasks.spawn(async move {
+                    tokio::time::sleep(delay).await;
                     let slot = exec.fleet.slot(&id).expect("plan device");
                     if let Err(error) = exec.fleet.start(&slot).await {
                         exec.progress(&format!("{id} did not spawn: {error}"));
@@ -577,7 +598,7 @@ impl Exec {
             while tasks.join_next().await.is_some() {}
         }
         let online = self.fleet.slots().filter(|slot| slot.is_online()).count();
-        self.progress(&format!("{online}/{} bots online", self.plan.devices.len()));
+        self.progress(&format!("{online}/{} bots online", devices.len()));
     }
 
     // -- Accounts and pairing ----------------------------------------------
@@ -586,6 +607,9 @@ impl Exec {
         self.progress("creating accounts and pairing devices");
         let mut tasks = tokio::task::JoinSet::new();
         for account in self.plan.accounts.clone() {
+            if self.deferred(&account.id) {
+                continue;
+            }
             let exec = Arc::clone(self);
             tasks.spawn(async move { exec.account_setup(&account).await });
         }
@@ -597,11 +621,11 @@ impl Exec {
             .count();
         self.progress(&format!(
             "{ready}/{} accounts ready",
-            self.plan.accounts.len()
+            self.plan.accounts.len() - self.plan.deferred_accounts.len()
         ));
     }
 
-    async fn account_setup(&self, account: &PlanAccount) {
+    pub(super) async fn account_setup(&self, account: &PlanAccount) {
         let primary = &account.devices[0];
         let created = self
             .act(Act {

@@ -1394,6 +1394,7 @@ impl Faults {
             churn: Vec::new(),
             voice: Vec::new(),
             moderation: Vec::new(),
+            deferred_accounts: Vec::new(),
         };
         (ledger, plan)
     }

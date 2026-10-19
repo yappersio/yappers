@@ -6,10 +6,12 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub mod bloat;
 pub mod chaos;
 pub mod faults;
 pub mod moderation;
 pub mod spam;
+pub use bloat::BloatConfig;
 pub use chaos::ChaosConfig;
 pub use faults::FaultsConfig;
 pub use moderation::ModerationConfig;
@@ -46,6 +48,9 @@ pub struct Config {
     /// A Space's word filter and its review queue (`config::moderation`),
     /// on except in `--faults`.
     pub moderation: ModerationConfig,
+    /// The bloat scenario (`config::bloat`), off unless `--bloat` or
+    /// `--bloat-quick` turns it on.
+    pub bloat: BloatConfig,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -145,6 +150,9 @@ pub struct ActivityConfig {
     pub max_concurrent_actions: u32,
     /// Bots spawned at once at startup.
     pub spawn_parallelism: u32,
+    /// Pause between two of those spawns (0: all at once); the bloat
+    /// preset sets it on the operator's pkarr relay.
+    pub spawn_interval_ms: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -344,6 +352,7 @@ impl Default for Config {
             faults: FaultsConfig::default(),
             chaos: ChaosConfig::default(),
             moderation: ModerationConfig::default(),
+            bloat: BloatConfig::default(),
         }
     }
 }
@@ -421,6 +430,7 @@ impl Default for ActivityConfig {
             duration_s: 900,
             max_concurrent_actions: 16,
             spawn_parallelism: 6,
+            spawn_interval_ms: 0,
         }
     }
 }
@@ -611,6 +621,47 @@ impl Config {
         config.churn.enabled = false;
         config.voice.enabled = false;
         config.convergence.timeout_s = 300;
+        config
+    }
+
+    /// The bloat preset (`--bloat`, `--bloat-quick`) for `bloat`: its own
+    /// population and traffic (`orch::bloat::plan`), so the main plan's
+    /// counts, churn, voice and moderation are off; the run's own mailbox
+    /// (whose queue the report shows) and pkarr relay; action failures are
+    /// judged by the bloat section, not one by one.
+    #[must_use]
+    pub fn bloat(bloat: BloatConfig) -> Self {
+        let mut config = Self {
+            people: PeopleConfig {
+                multi_device: 0,
+                devices_per_multi: 2,
+                two_accounts: 0,
+                single: 0,
+            },
+            ..Self::default()
+        };
+        config.friends.per_account = bloat.friends_per_account;
+        config.friends.short_code_share = 0.0;
+        config.friends.permanent_code_share = 0.5;
+        config.friends.invite_share = 0.5;
+        config.friends.late_share = 0.0;
+        config.friends.declines = 0;
+        config.friends.block_unblock = false;
+        config.dms.messages = 0;
+        config.spaces.count = 0;
+        config.spaces.messages = 0;
+        config.activity.duration_s = bloat.duration_s;
+        config.activity.max_concurrent_actions = 64;
+        config.activity.spawn_parallelism = 6;
+        config.churn.enabled = false;
+        config.voice.enabled = false;
+        config.moderation.enabled = false;
+        config.network.mailbox = "local".to_owned();
+        config.verify.fail_on_action_errors = false;
+        config.convergence.timeout_s = bloat.digest_timeout_s;
+        config.convergence.poll_s = bloat.digest_poll_s;
+        config.resources.sample_interval_s = 10;
+        config.bloat = bloat;
         config
     }
 

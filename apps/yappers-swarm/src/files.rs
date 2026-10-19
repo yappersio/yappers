@@ -1,5 +1,8 @@
 //! Attachment payloads: random bytes from a seed, written and hashed in one
-//! pass, and the SHA-256 of a file a device saved.
+//! pass, and the SHA-256 of a file a device saved; [`kinds`] the typed text,
+//! JSON and JPEG payloads of the bloat scenario.
+
+pub mod kinds;
 
 use std::{
     fs::File,

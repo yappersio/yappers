@@ -33,6 +33,11 @@ pub struct Plan {
     /// word filter and its changes, the probe messages.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub moderation: Vec<PlanModeration>,
+    /// Accounts whose devices neither start nor create their account with
+    /// the others: the bloat scenario's replacements, which it starts itself
+    /// when their turn comes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deferred_accounts: Vec<String>,
 }
 
 /// Voice in one Space (see `config::VoiceConfig`): the voice channels in use
@@ -1073,6 +1078,7 @@ pub fn generate(config: &Config) -> Plan {
         churn,
         voice,
         moderation: Vec::new(),
+        deferred_accounts: Vec::new(),
     };
     plan.moderation = super::moderation::plan::generate(config, &plan);
     plan

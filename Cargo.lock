@@ -9512,6 +9512,7 @@ dependencies = [
  "hub-desktop",
  "hub-mailbox",
  "hub-net",
+ "image",
  "serde",
  "serde_json",
  "sha2 0.11.0",

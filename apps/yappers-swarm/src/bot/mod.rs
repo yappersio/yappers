@@ -8,6 +8,7 @@
 //! [`watcher`] reports every item marker the device reads for the first
 //! time. Everything else goes to the bot's own log file.
 
+mod bloat;
 mod commands;
 mod faults;
 mod moderation;
@@ -156,6 +157,8 @@ pub struct Bot {
     pub name: String,
     pub state: Arc<DesktopState>,
     pub out: Output,
+    /// The app's data directory (the bloat scenario measures it).
+    pub data_dir: PathBuf,
     pub work_dir: PathBuf,
     pub watcher: Arc<watcher::Watcher>,
     pub quit: Notify,
@@ -229,6 +232,7 @@ async fn run(args: BotArgs) -> ExitCode {
         name: args.name.clone(),
         state,
         out: out.clone(),
+        data_dir: args.data_dir.clone(),
         work_dir: args.work_dir.clone(),
         watcher: Arc::new(watcher::Watcher::new(Duration::from_millis(args.poll_ms))),
         quit: Notify::new(),
