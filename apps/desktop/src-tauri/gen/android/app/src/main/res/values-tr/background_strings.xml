@@ -5,4 +5,5 @@
   <string name="locked_call_title">Gelen arama</string>
   <string name="locked_call_decline">Reddet</string>
   <string name="locked_call_answer">Kabul et</string>
+  <string name="locked_call_speaker">Hoparlör</string>
 </resources>

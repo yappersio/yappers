@@ -43,6 +43,8 @@ class AndroidAudioPlugin(private val activity: Activity) : Plugin(activity) {
     fun serviceFailed(key:Long){current?.get()?.let{owner->owner.activity.runOnUiThread{owner.serviceReady(key,false)}}}
     fun serviceStopped(key:Long){current?.get()?.let{owner->owner.activity.runOnUiThread{if(key==owner.sessionKey){owner.serviceActive=false;owner.serviceOwned=false;owner.publish()}}}}
     fun action(key:Long,action:Int){current?.get()?.let{owner->owner.activity.runOnUiThread{owner.callAction(key,action)}}}
+    /** The lock-screen call screen's speaker switch, for the call it answered. */
+    fun speakerFromLockedCall(on:Boolean){current?.get()?.let{owner->owner.activity.runOnUiThread{if(owner.allowed()&&owner.focused&&owner.leases>0)owner.routing.setSpeaker(on){}}}}
   }
   private val audio = activity.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
   private val host = activity as LifecycleOwner
@@ -98,7 +100,8 @@ class AndroidAudioPlugin(private val activity: Activity) : Plugin(activity) {
   private external fun nativeAction(key:Long,action:Int)
 
   private fun permitted() = activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-  private fun allowed()=foreground || serviceActive
+  /** In front: the app, its call service, or the lock-screen call screen holding an answered call. */
+  private fun allowed()=foreground || serviceActive || LockedCallActivity.holdsAnsweredCall()
   private fun publish() { if (initialized) nativeState(allowed(), focused, permitted()) }
   private fun result(invoke: Invoke, status: String) = invoke.resolve(JSObject().apply { put("status", status) })
 
@@ -169,7 +172,7 @@ class AndroidAudioPlugin(private val activity: Activity) : Plugin(activity) {
       sessionKey = args.sessionKey; kind = args.kind
       routing.begin(sessionKey, kind)
       if(kind!="microphone_test" && !serviceActive){
-        if(!foreground || serviceInvoke!=null){releaseFocus();result(invoke,"device_unavailable");return}
+        if(!(foreground || LockedCallActivity.holdsAnsweredCall()) || serviceInvoke!=null){releaseFocus();result(invoke,"device_unavailable");return}
         serviceInvoke=invoke
         activity.startForegroundService(Intent(activity,AndroidVoiceService::class.java).putExtra("sessionKey",sessionKey).putExtra("kind",kind).putExtra("muted",muted))
         serviceOwned=true

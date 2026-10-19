@@ -5,4 +5,5 @@
   <string name="locked_call_title">Incoming call</string>
   <string name="locked_call_decline">Decline</string>
   <string name="locked_call_answer">Accept</string>
+  <string name="locked_call_speaker">Speaker</string>
 </resources>
