@@ -26,9 +26,10 @@ pub(crate) const LOG_CAPTURE_MAX_BYTES: usize = 5 * 1024 * 1024;
 const LOG_LINE_MAX_BYTES: usize = 16 * 1024;
 const LINE_CUT_MARK: &str = " ...[line cut]\n";
 /// What is kept unless `RUST_LOG` says otherwise.
-const KEPT_DIRECTIVES: &str = "warn,hub_app=info,hub_desktop_lib=info";
+const KEPT_DIRECTIVES: &str = "warn,hub_app=info,hub_desktop_lib=info,mainline=error";
 /// The same, with the latency trace's events.
-const TRACED_DIRECTIVES: &str = "warn,hub_app=info,hub_desktop_lib=info,hub_latency=info";
+const TRACED_DIRECTIVES: &str =
+    "warn,hub_app=info,hub_desktop_lib=info,hub_latency=info,mainline=error";
 
 /// A byte-bounded queue of log lines, oldest first: a push drops the oldest whole lines until
 /// what is kept fits `limit` again, so the text always starts at the start of a line.

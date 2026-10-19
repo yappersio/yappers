@@ -56,7 +56,7 @@ pub struct BotArgs {
     pub resource_dir: Option<PathBuf>,
     #[arg(long, default_value_t = 4)]
     pub worker_threads: usize,
-    #[arg(long, default_value = "info")]
+    #[arg(long, default_value = "info,mainline=error")]
     pub log_filter: String,
     /// How often the watcher rereads every conversation and channel even
     /// without an invalidation.
@@ -102,7 +102,7 @@ fn init_logging(args: &BotArgs) -> std::io::Result<()> {
         .append(true)
         .open(&args.log)?;
     let filter = tracing_subscriber::EnvFilter::try_new(&args.log_filter)
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,mainline=error"));
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(Mutex::new(file))
