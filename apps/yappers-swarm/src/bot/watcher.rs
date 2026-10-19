@@ -496,6 +496,7 @@ mod tests {
             work_dir: directory.0.clone(),
             watcher: Arc::new(Watcher::new(Duration::from_secs(15))),
             quit: Notify::new(),
+            stopping: tokio::sync::watch::Sender::new(false),
             voice,
         };
 
