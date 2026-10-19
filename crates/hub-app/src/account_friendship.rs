@@ -76,8 +76,10 @@ impl AccountNetworkSupervisor {
             // Wave R4: a mailbox that is gone does not stop the invite. The card it carries
             // names this device, which a friend reaches directly (address lookup, the DHT);
             // only offline delivery waits for the mailbox.
-            let (prepared, _) =
+            let (prepared, published) =
                 local_card_bounded(&app, identity, &endpoint, &device, &mailbox, now_ms)?;
+            // Within its bound, so the invite's card is on the mailbox before anyone holds it.
+            published.await;
             friend_invite_of_card(prepared.card(), &device)
         }
         .await;
@@ -104,19 +106,19 @@ impl AccountNetworkSupervisor {
                     .await?;
             let (_, published) =
                 local_card_bounded(&app, identity, &endpoint, &device, &mailbox, now_ms)?;
-            let (delivery, local_friend_code_published) = tokio::join!(
-                send_friend_request_on_endpoint(
-                    &app,
-                    &endpoint,
-                    &device,
-                    peer.imported().card(),
-                    display_name,
-                    work,
-                    now_ms,
-                ),
-                published,
-            );
-            let delivery = delivery.map_err(AccountFriendControlError::from)?;
+            // The card goes first, within its bound: a peer that answers at once fetches it.
+            let local_friend_code_published = published.await;
+            let delivery = send_friend_request_on_endpoint(
+                &app,
+                &endpoint,
+                &device,
+                peer.imported().card(),
+                display_name,
+                work,
+                now_ms,
+            )
+            .await
+            .map_err(AccountFriendControlError::from)?;
             Ok::<_, AccountFriendControlError>((delivery, local_friend_code_published))
         }
         .await;
@@ -166,19 +168,19 @@ impl AccountNetworkSupervisor {
             .await?;
             let (_, published) =
                 local_card_bounded(&app, identity, &endpoint, &device, &mailbox, now_ms)?;
-            let (delivery, local_friend_code_published) = tokio::join!(
-                send_friend_request_on_endpoint(
-                    &app,
-                    &endpoint,
-                    &device,
-                    peer.imported().card(),
-                    display_name,
-                    None,
-                    now_ms,
-                ),
-                published,
-            );
-            let delivery = delivery.map_err(AccountFriendControlError::from)?;
+            // The card goes first, within its bound: a peer that answers at once fetches it.
+            let local_friend_code_published = published.await;
+            let delivery = send_friend_request_on_endpoint(
+                &app,
+                &endpoint,
+                &device,
+                peer.imported().card(),
+                display_name,
+                None,
+                now_ms,
+            )
+            .await
+            .map_err(AccountFriendControlError::from)?;
             Ok::<_, AccountFriendControlError>((delivery, local_friend_code_published))
         }
         .await;
@@ -200,13 +202,13 @@ impl AccountNetworkSupervisor {
         let operation = async {
             let (_, published) =
                 local_card_bounded(&app, identity, &endpoint, &device, &mailbox, now_ms)?;
-            let (delivery, local_friend_code_published) = tokio::join!(
-                send_friend_accept_on_endpoint(
-                    &app, identity, &endpoint, &device, request_id, now_ms,
-                ),
-                published,
-            );
-            let delivery = delivery.map_err(AccountFriendControlError::from)?;
+            // The card goes first, within its bound: the requester fetches it on the accept.
+            let local_friend_code_published = published.await;
+            let delivery = send_friend_accept_on_endpoint(
+                &app, identity, &endpoint, &device, request_id, now_ms,
+            )
+            .await
+            .map_err(AccountFriendControlError::from)?;
             Ok::<_, AccountFriendControlError>((delivery, local_friend_code_published))
         }
         .await;
