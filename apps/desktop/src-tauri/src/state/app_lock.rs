@@ -436,6 +436,105 @@ pub(super) fn app_password_input(value: String) -> Result<VaultPassword, Desktop
     Ok(VaultPassword::new(std::mem::take(&mut *value)))
 }
 
+/// The phone's Lock settings beyond the password (`hub_app::lock_settings`) and the biometric
+/// unlock (`hub_app::biometric_unlock`). Every change takes the app password.
+impl DesktopState {
+    pub(crate) fn biometric_offer(&self) -> Result<hub_app::BiometricOffer, DesktopStateError> {
+        self.app
+            .biometric_unlock_offer()
+            .map_err(map_app_password_error)
+    }
+
+    #[must_use]
+    pub(crate) fn lock_calls_require_unlock(&self) -> bool {
+        self.app.lock_calls_require_unlock()
+    }
+
+    pub(crate) async fn set_lock_calls_require_unlock(
+        &self,
+        enabled: bool,
+        password: String,
+    ) -> Result<(), DesktopStateError> {
+        let password = app_password_input(password)?;
+        self.app
+            .set_lock_calls_require_unlock(enabled, password, now_ms()?)
+            .await
+            .map_err(map_app_password_error)
+    }
+
+    /// Turning the biometric unlock on, step one: the data key and what its wrap binds to.
+    pub(crate) async fn begin_biometric_unlock(
+        &self,
+        password: String,
+    ) -> Result<(Zeroizing<[u8; 32]>, [u8; 32]), DesktopStateError> {
+        let password = app_password_input(password)?;
+        self.app
+            .begin_biometric_unlock(password, now_ms()?)
+            .await
+            .map_err(map_app_password_error)
+    }
+
+    pub(crate) fn finish_biometric_unlock(
+        &self,
+        wrap: hub_app::BiometricWrap,
+    ) -> Result<(), DesktopStateError> {
+        self.app
+            .finish_biometric_unlock(wrap)
+            .map_err(map_app_password_error)
+    }
+
+    pub(crate) async fn disable_biometric_unlock(
+        &self,
+        password: String,
+    ) -> Result<(), DesktopStateError> {
+        let password = app_password_input(password)?;
+        self.app
+            .disable_biometric_unlock_with_password(password, now_ms()?)
+            .await
+            .map_err(map_app_password_error)
+    }
+
+    /// The wrap a biometric unlock opens, while the unlock is offered.
+    pub(crate) fn biometric_material(
+        &self,
+    ) -> Result<Option<hub_app::BiometricMaterial>, DesktopStateError> {
+        self.app
+            .biometric_unlock_material()
+            .map_err(map_app_password_error)
+    }
+
+    pub(crate) fn record_biometric_failures(&self, failures: u8) {
+        self.app.record_biometric_failures(failures);
+    }
+
+    /// The fingerprint changed: the wrap opens nothing any more.
+    pub(crate) fn forget_biometric_unlock(&self) {
+        self.app.disable_biometric_unlock();
+    }
+
+    /// Unlocks with the data key a biometric check released, as [`Self::app_unlock`] does with
+    /// the password (there is no duress path: no password was entered).
+    pub(crate) async fn app_unlock_biometric(
+        &self,
+        dek: Zeroizing<[u8; 32]>,
+    ) -> Result<AppUnlock, DesktopStateError> {
+        let keys_sealed = self.require_app_password()?.keys_sealed();
+        self.app
+            .unlock_app_with_biometric(dek, now_ms()?)
+            .await
+            .map_err(map_app_password_error)?;
+        self.app_lock.set_locked(false);
+        self.deadhand_wake();
+        if keys_sealed {
+            let _ = self.ensure_embedded_mailbox().await;
+        }
+        Ok(AppUnlock::Unlocked {
+            status: self.app_lock_status()?,
+            keys_opened: keys_sealed,
+        })
+    }
+}
+
 pub(super) fn map_app_password_error(error: AppPasswordError) -> DesktopStateError {
     DesktopStateError::AppLock(match error {
         AppPasswordError::AccountNotInitialized => AppLockErrorKind::NoAccount,

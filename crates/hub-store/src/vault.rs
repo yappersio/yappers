@@ -198,6 +198,29 @@ impl<'store> VaultRepository<'store> {
         result.map_err(VaultAccessError::Vault)
     }
 
+    /// The device vault's data key behind the app password, the attempt recorded in the vault's
+    /// durable throttle as an unlock's is (see `VaultRecord::device_dek_with_password`).
+    pub fn device_dek_with_password(
+        &self,
+        key: VaultKey,
+        password: &VaultPassword,
+        now_ms: u64,
+    ) -> Result<zeroize::Zeroizing<[u8; 32]>, VaultAccessError> {
+        let _guard = self
+            .store
+            .vault_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let path = self.path(key);
+        let current = load_bundle(&path, key)?;
+        let mut throttle = current.throttle;
+        let result = current
+            .record
+            .device_dek_with_password(password, &mut throttle, now_ms);
+        persist_throttle_transition(&path, key, &current, throttle)?;
+        result.map_err(VaultAccessError::Vault)
+    }
+
     pub async fn unlock_root_platform_user(
         &self,
         key: VaultKey,

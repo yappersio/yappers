@@ -10,7 +10,7 @@ import app.tauri.plugin.Plugin
 
 @InvokeArg internal class BackgroundNoticeArgs {
   var accountId: String = ""; var title: String = ""; var body: String = ""
-  var target: String? = null; var callId: String? = null
+  var target: String? = null; var callId: String? = null; var callerName: String? = null
 }
 
 /** What `background_notify.rs` decided while the webview is paused (#3); Rust calls only. */
@@ -26,12 +26,40 @@ class AndroidBackgroundPlugin(private val activity: Activity) : Plugin(activity)
 
   @Command fun ring(invoke: Invoke) = activity.runOnUiThread {
     val args = invoke.parseArgs(BackgroundNoticeArgs::class.java)
-    shown(invoke, engine()?.ring(args.accountId, args.callId ?: "", args.title, args.body, args.target) == true)
+    shown(invoke, engine()?.ring(args.accountId, args.callId ?: "", args.title, args.body, args.target, args.callerName) == true)
   }
 
   @Command fun cancelRing(invoke: Invoke) = activity.runOnUiThread {
     val args = invoke.parseArgs(BackgroundNoticeArgs::class.java)
     args.callId?.let { engine()?.cancelRing(it) }
     shown(invoke, false)
+  }
+  @Command fun callEnded(invoke: Invoke) = activity.runOnUiThread {
+    invoke.parseArgs(BackgroundNoticeArgs::class.java).callId?.let { LockedCallActivity.callEnded(it) }
+    shown(invoke, false)
+  }
+
+  /** Rust's Lock setting, mirrored for the call screen to read when a ring starts. */
+  @Command fun lockCalls(invoke: Invoke) {
+    LockedCallActivity.setCallsRequireUnlock(activity, invoke.getArgs().optBoolean("requireUnlock", true))
+    shown(invoke, false)
+  }
+
+  private val biometric by lazy { (activity as? androidx.fragment.app.FragmentActivity)?.let { AndroidBiometricEngine(it) } }
+  private fun answer(invoke: Invoke, value: org.json.JSONObject) = invoke.resolve(JSObject(value.toString()))
+
+  @Command fun biometricStatus(invoke: Invoke) = activity.runOnUiThread {
+    answer(invoke, org.json.JSONObject().put("available", biometric?.available() == true))
+  }
+  @Command fun biometricDelete(invoke: Invoke) = activity.runOnUiThread {
+    biometric?.delete(invoke.getArgs().optString("alias")); shown(invoke, false)
+  }
+  @Command fun biometricWrap(invoke: Invoke) = activity.runOnUiThread {
+    val engine = biometric ?: run { answer(invoke, org.json.JSONObject().put("error", "unavailable")); return@runOnUiThread }
+    engine.wrap(invoke.getArgs()) { answer(invoke, it) }
+  }
+  @Command fun biometricUnwrap(invoke: Invoke) = activity.runOnUiThread {
+    val engine = biometric ?: run { answer(invoke, org.json.JSONObject().put("error", "unavailable")); return@runOnUiThread }
+    engine.unwrap(invoke.getArgs()) { answer(invoke, it) }
   }
 }

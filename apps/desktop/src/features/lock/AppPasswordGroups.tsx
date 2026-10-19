@@ -19,7 +19,8 @@ import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { SettingsGroup, SettingsResult, SettingsRow } from "../settings/SettingsPage";
 import { useAppLockStore } from "./appLockStore";
-import { ChangePasswordForm, RemovePasswordForm, SetPasswordForm } from "./appPasswordForms";
+import { ChangePasswordForm } from "./appPasswordForms";
+import { LockGroup } from "./LockGroup";
 import { IDLE_LOCK_MINUTES, isIdleLockMinutes, type IdleLockMinutes } from "./lockModel";
 import { lockPreferencesStore, useLockPreferences } from "./lockPreferences";
 import { lockNow } from "./lockRuntime";
@@ -68,20 +69,10 @@ export function AppPasswordView({
     return (
       <>
         {done}
-        <SettingsGroup
-          title={text.settings.groupTitle}
-          description={text.settings.groupDescriptionOff}
-        >
-          <HubCallout tone="warning" title={text.fields.forgotTitle}>
-            {text.fields.forgot}
-          </HubCallout>
-          <SetPasswordForm onDone={onNotice} />
-          <p data-scope="settings-page" data-part="note" data-type="caption"
-            className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note"
-          >
-            {text.fields.deviceOnly}
-          </p>
-        </SettingsGroup>
+        <LockGroup passwordSet={false} />
+        <HubCallout tone="warning" title={text.fields.forgotTitle}>
+          {text.fields.forgot}
+        </HubCallout>
       </>
     );
   }
@@ -93,6 +84,7 @@ export function AppPasswordView({
   return (
     <>
       {done}
+      <LockGroup passwordSet revision={status.seq} />
       <SettingsGroup title={text.settings.groupTitle} description={text.settings.groupDescriptionOn}>
         <SettingsRow label={text.lockNow}>
           <HubButton
@@ -134,12 +126,6 @@ export function AppPasswordView({
       </SettingsGroup>
       <SettingsGroup title={text.settings.changeTitle}>
         <ChangePasswordForm onDone={onNotice} />
-      </SettingsGroup>
-      <SettingsGroup
-        title={text.settings.removeTitle}
-        description={text.settings.removeDescription}
-      >
-        <RemovePasswordForm onDone={onNotice} />
       </SettingsGroup>
     </>
   );

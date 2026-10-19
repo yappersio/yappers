@@ -874,6 +874,65 @@ impl VaultRecord {
         }
     }
 
+    /// The device vault's data key, behind the app password and its throttle exactly as
+    /// [`Self::unlock_device_password`] (the payload must open and decode with it). Used once, to
+    /// wrap the key a second time under a biometric-bound platform key; the caller never stores
+    /// it unwrapped.
+    pub fn device_dek_with_password(
+        &self,
+        password: &VaultPassword,
+        throttle: &mut UnlockThrottle,
+        now_ms: u64,
+    ) -> Result<Zeroizing<[u8; 32]>, VaultError> {
+        self.require_kind(VaultRecordKind::Device)?;
+        let dek = self.password_dek(password, throttle, now_ms)?;
+        match self.open_with_dek(&dek).and_then(|plaintext| {
+            decode_device_session(&plaintext).map_err(|_| VaultError::UnlockFailed)
+        }) {
+            Ok(_) => {
+                throttle.reset();
+                Ok(dek)
+            }
+            Err(_) => {
+                throttle.record_failure(now_ms);
+                Err(VaultError::UnlockFailed)
+            }
+        }
+    }
+
+    /// Opens a password-sealed device vault with its data key, as the biometric unlock hands it
+    /// back. A wrong key fails as a wrong password does, without touching the password throttle
+    /// (the platform's biometric lockout counts those attempts).
+    pub fn unlock_device_with_dek(&self, dek: &[u8; 32]) -> Result<DeviceVaultSession, VaultError> {
+        self.require_kind(VaultRecordKind::Device)?;
+        if !matches!(self.protector, ProtectorRecord::PasswordArgon2id { .. }) {
+            return Err(VaultError::ProtectorMismatch);
+        }
+        let plaintext = self.open_with_dek(dek)?;
+        decode_device_session(&plaintext)
+            .map_err(|_| VaultError::UnlockFailed)?
+            .bind_opened_record(self)
+    }
+
+    /// What a biometric wrap of this record's data key is bound to: any re-seal changes it.
+    pub fn biometric_binding(&self) -> Result<[u8; 32], VaultError> {
+        Ok(blake3::derive_key(
+            "hub.device-vault-biometric-binding.v1",
+            &self.encode()?,
+        ))
+    }
+
+    fn open_with_dek(&self, dek: &[u8; 32]) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+        open_payload(
+            dek,
+            &self.payload_nonce,
+            &self.payload_ciphertext,
+            &payload_aad(self.kind, self.account_id, self.protector_kind())?,
+        )
+        .map(Zeroizing::new)
+        .map_err(|_| VaultError::UnlockFailed)
+    }
+
     pub fn unlock_root_windows(&self) -> Result<RootVaultSession, VaultError> {
         self.require_kind(VaultRecordKind::Root)?;
         let plaintext = self.unlock_windows_raw()?;
@@ -1202,6 +1261,28 @@ impl VaultRecord {
         throttle: &mut UnlockThrottle,
         now_ms: u64,
     ) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+        let dek_bytes = self.password_dek(password, throttle, now_ms)?;
+        match open_payload(
+            &dek_bytes,
+            &self.payload_nonce,
+            &self.payload_ciphertext,
+            &payload_aad(self.kind, self.account_id, self.protector_kind())?,
+        ) {
+            Ok(value) => Ok(Zeroizing::new(value)),
+            Err(_) => {
+                throttle.record_failure(now_ms);
+                Err(VaultError::UnlockFailed)
+            }
+        }
+    }
+
+    /// The data key the app password wraps; a wrong password records a failure.
+    fn password_dek(
+        &self,
+        password: &VaultPassword,
+        throttle: &mut UnlockThrottle,
+        now_ms: u64,
+    ) -> Result<Zeroizing<[u8; 32]>, VaultError> {
         self.validate()?;
         throttle.ensure_allowed(now_ms)?;
         let ProtectorRecord::PasswordArgon2id {
@@ -1228,18 +1309,7 @@ impl VaultRecord {
         };
         let mut dek_bytes = Zeroizing::new([0_u8; 32]);
         dek_bytes.copy_from_slice(&dek);
-        match open_payload(
-            &dek_bytes,
-            &self.payload_nonce,
-            &self.payload_ciphertext,
-            &payload_aad(self.kind, self.account_id, self.protector_kind())?,
-        ) {
-            Ok(value) => Ok(Zeroizing::new(value)),
-            Err(_) => {
-                throttle.record_failure(now_ms);
-                Err(VaultError::UnlockFailed)
-            }
-        }
+        Ok(dek_bytes)
     }
 
     fn unlock_windows_raw(&self) -> Result<Zeroizing<Vec<u8>>, VaultError> {

@@ -539,8 +539,11 @@ mod watcher {
         let state = app.state::<DesktopState>();
         let mut invalidations = state.subscribe_state_invalidations();
         let mut calls = state.subscribe_dm_call();
+        // The Lock setting the lock-screen call screen reads; Rust holds the truth.
+        android_background::mirror_calls_require_unlock(state.lock_calls_require_unlock());
         tauri::async_runtime::spawn(async move {
             let mut ringing: Option<String> = None;
+            let mut current: Option<String> = None;
             loop {
                 tokio::select! {
                     received = invalidations.recv() => match received {
@@ -570,6 +573,13 @@ mod watcher {
                             return;
                         }
                         let view = *calls.borrow_and_update();
+                        let now = view.map(|view| encode_id(view.call_id.as_bytes()));
+                        if now != current {
+                            if let Some(ended) = current.take() {
+                                android_background::call_ended(ended);
+                            }
+                            current = now;
+                        }
                         let ring = view.filter(|view| {
                             view.direction == DmCallDirection::Incoming
                                 && view.phase == DmCallPhase::Ringing
@@ -674,8 +684,15 @@ mod watcher {
         if !direct_open(&policy, peer) {
             return false;
         }
-        let notice = call_notice(&policy, peer, locked(app));
-        android_background::ring(&policy.account_id, call, &notice);
+        let locked = locked(app);
+        let notice = call_notice(&policy, peer, locked);
+        // The same rule as the title: a name only while content shows and the app is unlocked.
+        let caller = policy
+            .contacts
+            .get(peer)
+            .filter(|_| policy.show_content && !locked)
+            .map(String::as_str);
+        android_background::ring(&policy.account_id, call, &notice, caller);
         true
     }
 }

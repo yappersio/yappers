@@ -194,12 +194,12 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
     !closed && post(accountId, title, body, target ?: "", false, null)
 
   /** An incoming call while the webview is paused: full screen where allowed, else heads-up. */
-  fun ring(accountId: String, callId: String, title: String, body: String, target: String?): Boolean =
-    !closed && callId.matches(Regex("[0-9A-Za-z_.:-]{1,128}")) && post(accountId, title, body, target ?: "", false, callId)
+  fun ring(accountId: String, callId: String, title: String, body: String, target: String?, caller: String? = null): Boolean =
+    !closed && callId.matches(Regex("[0-9A-Za-z_.:-]{1,128}")) && post(accountId, title, body, target ?: "", false, callId, caller)
 
   fun cancelRing(callId: String) { manager.cancel("ring:$callId", RING_ID); LockedCallActivity.endFor(callId) }
 
-  private fun post(accountId: String, rawTitle: String, rawBody: String, targetText: String, quiet: Boolean, call: String?): Boolean {
+  private fun post(accountId: String, rawTitle: String, rawBody: String, targetText: String, quiet: Boolean, call: String?, caller: String? = null): Boolean {
     if (accountId != context.optString("accountId") || context.optString("accountId").isEmpty() || !context.optBoolean("enabled", false) ||
       context.optBoolean("doNotDisturb", false) || !status().optBoolean("enabled")) return false
     val locked = context.optBoolean("locked", true)
@@ -225,6 +225,7 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
       data = Uri.parse("hub-notification://ring/$token")
       putExtra(LockedCallActivity.TOKEN, token); putExtra(LockedCallActivity.CALL, call)
       putExtra(LockedCallActivity.TITLE, title); putExtra(LockedCallActivity.BODY, body)
+      if (!locked && !caller.isNullOrBlank()) putExtra(LockedCallActivity.NAME, bounded(caller, 80))
       addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_USER_ACTION)
     } else Intent(activity, activity.javaClass).apply {
       action = TAP_ACTION; data = Uri.parse("hub-notification://tap/$token")

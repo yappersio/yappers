@@ -2911,6 +2911,7 @@ dependencies = [
  "iroh-blobs",
  "postcard",
  "redb",
+ "serde",
  "tempfile",
  "thiserror 2.0.18",
  "time",
@@ -3192,6 +3193,7 @@ dependencies = [
  "thiserror 2.0.18",
  "unicode-normalization",
  "windows 0.62.2",
+ "zeroize",
 ]
 
 [[package]]

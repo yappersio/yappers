@@ -109,6 +109,11 @@ pub(crate) fn emit_app_lock_status(app: &AppHandle) {
     }
 }
 
+/// Sends the lock status as the other unlocks do (`lock_settings_commands.rs`).
+pub(crate) fn emit_status(app: &AppHandle, status: AppLockStatusResponse) {
+    emit(app, status);
+}
+
 fn emit(app: &AppHandle, status: AppLockStatusResponse) {
     let _ = app.emit(APP_LOCK_CHANGED_EVENT, status);
 }

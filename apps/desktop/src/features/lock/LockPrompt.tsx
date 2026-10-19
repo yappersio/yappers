@@ -17,7 +17,10 @@ import {
   type Ref,
 } from "react";
 
+import { commandErrorCode } from "../../bridge/commandErrors";
+import { lockSettingsStatus, unlockWithBiometric } from "../../bridge/lockSettingsBridge";
 import { useI18n } from "../../i18n/I18nProvider";
+import { isAndroidRuntime } from "../../shared/platform/mobileRuntime";
 import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
@@ -66,6 +69,10 @@ export interface LockPromptViewProps {
   clock?: ReactNode;
   /** The calls a locked app still shows, above the card. */
   above?: ReactNode;
+  /** A second way in beside Unlock (the phone's fingerprint), when there is one. */
+  alternative?: ReactNode;
+  /** Why that second way just ended (the lock covers the toasts, so it is said here). */
+  alternativeNote?: string | null;
 }
 
 export function LockPromptView({
@@ -82,6 +89,8 @@ export function LockPromptView({
   inputRef,
   clock,
   above,
+  alternative,
+  alternativeNote = null,
 }: LockPromptViewProps) {
   const { messages } = useI18n();
   const text = messages.lock;
@@ -89,7 +98,7 @@ export function LockPromptView({
   // A paste over the limit is told at once, and nothing is sent; an empty field is answered by the
   // entry itself ("Enter a password"), so pressing Unlock is never a silent nothing.
   const tooLong = passwordProblem(password) === "too_long";
-  const error = tooLong ? text.refusal("app_password_too_long") : (notice?.text ?? null);
+  const error = tooLong ? text.refusal("app_password_too_long") : (notice?.text ?? alternativeNote);
   const canSubmit = !tooLong && !waiting && !pending;
   return (
     <>
@@ -105,16 +114,19 @@ export function LockPromptView({
           if (canSubmit) onSubmit();
         }}
         actions={
-          <HubButton
-            type="submit"
-            variant="primary"
-            size="lg"
-            busy={pending}
-            disabled={!canSubmit}
-            icon={<Lock aria-hidden="true" size={18} />}
-          >
-            {text.unlock}
-          </HubButton>
+          <>
+            <HubButton
+              type="submit"
+              variant="primary"
+              size="lg"
+              busy={pending}
+              disabled={!canSubmit}
+              icon={<Lock aria-hidden="true" size={18} />}
+            >
+              {text.unlock}
+            </HubButton>
+            {alternative}
+          </>
         }
       >
         <div data-scope="lock" data-part="identity" className="hub-has-scope hub-scope-lock hub-has-part hub-part-identity">
@@ -239,6 +251,39 @@ export function LockPrompt({ kind }: { kind: "sealed" | "locked" }) {
     if (outcome === "refused" || outcome === "unlocked") setPassword("");
   }
 
+  // The phone's fingerprint or face (Settings > Lock), offered once per lock and on demand.
+  const [biometric, setBiometric] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [biometricNote, setBiometricNote] = useState<string | null>(null);
+  const fingerprint = async () => {
+    if (checking) return;
+    setChecking(true);
+    try {
+      await unlockWithBiometric({ title: text.lockGroup.promptTitle, usePassword: text.lockGroup.promptUsePassword });
+    } catch (error) {
+      const code = commandErrorCode(error);
+      if (code === "biometric_invalidated" || code === "biometric_lockout") {
+        setBiometric(false);
+        const note = code === "biometric_invalidated" ? text.lockGroup.biometricChanged : text.lockGroup.biometricLockout;
+        setBiometricNote(note);
+        announce(note);
+        input.current?.focus();
+      } else if (code !== "biometric_cancelled") input.current?.focus();
+    } finally {
+      setChecking(false);
+    }
+  };
+  const asked = useRef(false);
+  useEffect(() => {
+    if (!isAndroidRuntime()) return;
+    void lockSettingsStatus().then((settings) => {
+      setBiometric(settings.biometricOffered);
+      if (settings.biometricOffered && !asked.current) { asked.current = true; void fingerprint(); }
+    }, () => undefined);
+    // Once per mount: a lock screen offers the fingerprint once by itself.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   return (
     <LockPromptView
       kind={kind}
@@ -246,6 +291,7 @@ export function LockPrompt({ kind }: { kind: "sealed" | "locked" }) {
       password={password}
       onPasswordChange={(value) => {
         setPassword(value);
+        setBiometricNote(null);
         unlockController.clearProblem();
       }}
       onSubmit={() => void submit()}
@@ -257,6 +303,12 @@ export function LockPrompt({ kind }: { kind: "sealed" | "locked" }) {
       inputRef={input}
       clock={<LockClock />}
       above={<LockCalls onAnswerRequested={() => input.current?.focus()} />}
+      alternative={biometric ? (
+        <HubButton type="button" variant="secondary" size="lg" busy={checking} onClick={() => void fingerprint()}>
+          {text.lockGroup.unlockWithBiometric}
+        </HubButton>
+      ) : null}
+      alternativeNote={biometricNote}
     />
   );
 }

@@ -135,6 +135,32 @@ export const lockMessages = {
     idleSaveFailed: "That choice could not be saved. It applies until Yappers restarts.",
   },
 
+  // Settings > Privacy > Lock: the three switches and their password check (phone; desktop shows
+  // the first only).
+  lockGroup: {
+    title: "Lock",
+    askOnOpen: "Ask for password when opening",
+    biometric: "Use fingerprint or face",
+    callsRequireUnlock: "Ask to unlock for incoming calls",
+    reauthTitle: "Enter your app password",
+    reauthAction: "Confirm",
+    passwordLabel: "App password",
+    needPassword: "Turn on “Ask for password when opening” first.",
+    wrong: "Wrong password. Nothing was changed.",
+    throttled: "Too many tries. Try again later.",
+    failed: "That could not be changed. Try again.",
+    biometricOn: "Fingerprint unlock is on.",
+    biometricOff: "Fingerprint unlock is off.",
+    biometricCancelled: "Nothing was changed.",
+    biometricChanged: "Fingerprints changed on this phone. Enter your app password and turn it on again.",
+    biometricLockout: "Too many tries. Enter your app password.",
+    callsOn: "Calls ask for the phone's unlock.",
+    callsOff: "Calls can be answered on the lock screen.",
+    promptTitle: "Unlock Yappers",
+    promptUsePassword: "Use app password",
+    unlockWithBiometric: "Use fingerprint",
+  },
+
   // Onboarding's optional password step (create and import).
   onboarding: {
     title: "Protect this app with a password",

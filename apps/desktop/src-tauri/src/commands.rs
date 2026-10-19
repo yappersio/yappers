@@ -34,6 +34,17 @@ pub struct RemoveSpaceAttachmentSelectionFileResponse {
     pub(crate) selection: Option<PickSpaceAttachmentsResponse>,
 }
 
+impl CommandError {
+    /// A refusal that carries only its code.
+    pub(crate) const fn from_code(code: &'static str) -> Self {
+        Self {
+            code,
+            entry: None,
+            retry_at_ms: None,
+        }
+    }
+}
+
 impl From<DesktopStateError> for CommandError {
     fn from(error: DesktopStateError) -> Self {
         if let Some(diagnostic) = error.account_projection_diagnostic() {
