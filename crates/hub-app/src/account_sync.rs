@@ -280,66 +280,15 @@ impl AccountSyncUseCases {
             .store()
             .account_views()
             .load_current_checkpoint(identity.account_id())?;
-        let mut authority = self.app.current_manifest_authority(identity.account_id())?;
-        let initial = self
-            .fetch_catalog(
+        let (fetched, manifest_refreshed, authority) = self
+            .fetch_sibling_catalog(
                 node,
-                destination.clone(),
-                &authority,
+                &destination,
                 peer_device_id,
                 peer_device_generation,
                 entropy,
             )
-            .await;
-        // A rejected/closed catalog stream can be a transient overlap with the
-        // reciprocal background preflight. Retry the authority-neutral read once
-        // before escalating to a manifest mutation protocol.
-        let initial = match initial {
-            Err(error) if error.permits_manifest_refresh_fallback() => {
-                tokio::task::yield_now().await;
-                self.fetch_catalog(
-                    node,
-                    destination.clone(),
-                    &authority,
-                    peer_device_id,
-                    peer_device_generation,
-                    entropy,
-                )
-                .await
-            }
-            result => result,
-        };
-        let (fetched, manifest_refreshed) = match initial {
-            Ok(fetched) => (fetched, false),
-            Err(error) if error.permits_manifest_refresh_fallback() => {
-                self.app
-                    .manifest_refresh()
-                    .refresh_same_account(
-                        node.endpoint(),
-                        destination.clone(),
-                        identity.account_id(),
-                        node.signing_device(),
-                        peer_device_id,
-                        peer_device_generation,
-                        entropy,
-                    )
-                    .await?;
-                authority = self.app.current_manifest_authority(identity.account_id())?;
-                (
-                    self.fetch_catalog(
-                        node,
-                        destination.clone(),
-                        &authority,
-                        peer_device_id,
-                        peer_device_generation,
-                        entropy,
-                    )
-                    .await?,
-                    true,
-                )
-            }
-            Err(error) => return Err(error),
-        };
+            .await?;
         let background_plan = if coordinate_background {
             self.classify_background_sync(&fetched)?
         } else {
@@ -425,8 +374,227 @@ impl AccountSyncUseCases {
         let (refreshed_peer_governance, peer_refresh_failure) = self
             .refresh_peer_governance(node, destination.clone(), &authority, &fetched, entropy)
             .await?;
+        let (reports, core_document_id, skipped_documents) = self
+            .sync_documents(
+                node,
+                destination,
+                peer_device_id,
+                peer_device_generation,
+                &authority,
+                &fetched,
+                growth_view.core_target_generation(),
+            )
+            .await?;
+        // Code review app-sync-dm #6: a pass that changed nothing keeps the current view.
+        let unchanged = reports.is_empty()
+            && !manifest_refreshed
+            && refreshed_peer_governance == 0
+            && self
+                .app
+                .store()
+                .account_views()
+                .evidence_revision(identity.account_id())?
+                == initial_revision;
+        let current = if unchanged {
+            self.app
+                .store()
+                .account_views()
+                .load_current_checkpoint(identity.account_id())?
+        } else {
+            None
+        };
+        let final_checkpoint = match current {
+            Some(checkpoint) => checkpoint,
+            None => {
+                let rebuilt = self.app.rebuild_account_view(identity.account_id())?;
+                if self
+                    .app
+                    .store()
+                    .account_views()
+                    .load_current_checkpoint(identity.account_id())?
+                    != Some(rebuilt.clone())
+                {
+                    return Err(AccountSyncError::FinalCheckpointNonCurrent { phase: "rebuild" });
+                }
+                rebuilt
+            }
+        };
+        let adoption = self.adopt_catalog_once(
+            identity.account_id(),
+            peer_device_id,
+            peer_device_generation,
+            &fetched,
+        )?;
+        // Test round #13: the contacts' profile cards the sibling sent, so names show at once.
+        if crate::device_catalog::adopt_catalog_profile_cards(
+            &self.app,
+            identity.account_id(),
+            fetched.profile_cards(),
+            observed_now_ms()?,
+        ) > 0
+        {
+            self.app
+                .notify_account_projection_changed(identity.account_id());
+        }
+        let mut scopes = aggregate_sync_invalidation_scopes(
+            initial_checkpoint.as_ref(),
+            &final_checkpoint,
+            manifest_refreshed,
+            refreshed_peer_governance,
+            adoption.governance_changed,
+            adoption.routes_changed(),
+        );
+        if !manifest_refreshed && reports.is_empty() {
+            scopes.retain(|scope| *scope != crate::StateInvalidationScope::NetworkRoutes);
+        }
+        if !scopes.is_empty() {
+            let _ = self
+                .app
+                .publish_state_invalidation(identity.account_id(), scopes);
+        }
+        // P-ACCOUNT-LOG AL5: a sibling may have brought activity to cover, or the checkpoint
+        // that lets this store prune its own; a failure leaves it for the next pass.
+        if let Err(error) = self
+            .app
+            .account_checkpoints()
+            .maintain(node.signing_device(), observed_now_ms()?)
+        {
+            tracing::warn!(
+                ?error,
+                "account sync: account checkpoint maintenance failed"
+            );
+        }
+        let manifest_id = authority.manifest().manifest_id;
+        if let Some(detail) = peer_refresh_failure {
+            return Err(AccountSyncError::PeerGovernanceRefreshFailed { detail });
+        }
+        let changed = pass_changed(
+            initial_revision,
+            self.app
+                .store()
+                .account_views()
+                .evidence_revision(identity.account_id())?,
+            manifest_refreshed,
+            refreshed_peer_governance,
+            &adoption,
+            &reports,
+        );
+        Ok(AccountSyncReport {
+            account_id: identity.account_id(),
+            manifest_id,
+            peer_device_id,
+            peer_device_generation,
+            catalog_id: fetched.catalog_id(),
+            refreshed_peer_governance,
+            manifest_refreshed,
+            documents: reports,
+            account_core_document_id: Some(core_document_id),
+            changed,
+            disposition: if skipped_documents == 0 {
+                AccountSyncDisposition::Converged
+            } else {
+                AccountSyncDisposition::PartiallyConverged
+            },
+            skipped_contacts: adoption.skipped_contacts,
+            superseded_contacts: adoption.superseded_contacts,
+            last_contact_skip: adoption.last_contact_skip,
+        })
+    }
+
+    /// Catalog phase: the sibling's catalog under this device's current authority; a stream
+    /// the sibling closed is read once more, then the own manifest is refreshed from the
+    /// sibling and the catalog read again (whether it was is the second value).
+    async fn fetch_sibling_catalog<E: EntropySource>(
+        &self,
+        node: &LocalDeviceNode,
+        destination: &IrohEndpointAddr,
+        peer_device_id: DeviceId,
+        peer_device_generation: u32,
+        entropy: &mut E,
+    ) -> Result<(FetchedDeviceCatalog, bool, crate::CurrentManifestAuthority), AccountSyncError>
+    {
+        let identity = node.identity();
+        let mut authority = self.app.current_manifest_authority(identity.account_id())?;
+        let initial = self
+            .fetch_catalog(
+                node,
+                destination.clone(),
+                &authority,
+                peer_device_id,
+                peer_device_generation,
+                entropy,
+            )
+            .await;
+        // A rejected/closed catalog stream can be a transient overlap with the
+        // reciprocal background preflight. Retry the authority-neutral read once
+        // before escalating to a manifest mutation protocol.
+        let initial = match initial {
+            Err(error) if error.permits_manifest_refresh_fallback() => {
+                tokio::task::yield_now().await;
+                self.fetch_catalog(
+                    node,
+                    destination.clone(),
+                    &authority,
+                    peer_device_id,
+                    peer_device_generation,
+                    entropy,
+                )
+                .await
+            }
+            result => result,
+        };
+        let (fetched, manifest_refreshed) = match initial {
+            Ok(fetched) => (fetched, false),
+            Err(error) if error.permits_manifest_refresh_fallback() => {
+                self.app
+                    .manifest_refresh()
+                    .refresh_same_account(
+                        node.endpoint(),
+                        destination.clone(),
+                        identity.account_id(),
+                        node.signing_device(),
+                        peer_device_id,
+                        peer_device_generation,
+                        entropy,
+                    )
+                    .await?;
+                authority = self.app.current_manifest_authority(identity.account_id())?;
+                (
+                    self.fetch_catalog(
+                        node,
+                        destination.clone(),
+                        &authority,
+                        peer_device_id,
+                        peer_device_generation,
+                        entropy,
+                    )
+                    .await?,
+                    true,
+                )
+            }
+            Err(error) => return Err(error),
+        };
+        Ok((fetched, manifest_refreshed, authority))
+    }
+
+    /// Documents phase: the account cores newest first, then the other account documents and
+    /// the relationships the catalogs disagree on. One account document or relationship that
+    /// cannot apply is skipped with its backoff (the third value counts them); a core fails the
+    /// pass.
+    #[allow(clippy::too_many_arguments)]
+    async fn sync_documents(
+        &self,
+        node: &LocalDeviceNode,
+        destination: IrohEndpointAddr,
+        peer_device_id: DeviceId,
+        peer_device_generation: u32,
+        authority: &crate::CurrentManifestAuthority,
+        fetched: &FetchedDeviceCatalog,
+        core_target_generation: u32,
+    ) -> Result<(Vec<AccountDocumentSyncReport>, DocumentId, u32), AccountSyncError> {
+        let identity = node.identity();
         let local_entries = self.local_catalog_entries(identity.account_id())?;
-        let mut entries = self.union_entries(&local_entries, &fetched)?;
+        let mut entries = self.union_entries(&local_entries, fetched)?;
         let target = DeviceSyncTarget::new(peer_device_id, peer_device_generation, destination)?;
         let mut reports = Vec::with_capacity(entries.len());
         let remote_entries: BTreeMap<_, _> = fetched
@@ -441,7 +609,7 @@ impl AccountSyncUseCases {
             &entries,
             &local_entries,
             &remote_entries,
-            growth_view.core_target_generation(),
+            core_target_generation,
         );
         let core_document_id = cores
             .first()
@@ -465,7 +633,7 @@ impl AccountSyncUseCases {
         // The core and peer authority may have committed since the catalog
         // fetch. Use fresh stored local heads, never the remote-preferred union.
         let local_entries = self.local_catalog_entries(identity.account_id())?;
-        entries = self.union_entries(&local_entries, &fetched)?;
+        entries = self.union_entries(&local_entries, fetched)?;
 
         let failures = &self.app.relationship_sync_failures;
         let mut skipped_documents = 0_u32;
@@ -637,120 +805,7 @@ impl AccountSyncUseCases {
         }) {
             return Err(AccountSyncError::InvalidCatalogEntry);
         }
-        // Code review app-sync-dm #6: a pass that changed nothing keeps the current view.
-        let unchanged = reports.is_empty()
-            && !manifest_refreshed
-            && refreshed_peer_governance == 0
-            && self
-                .app
-                .store()
-                .account_views()
-                .evidence_revision(identity.account_id())?
-                == initial_revision;
-        let current = if unchanged {
-            self.app
-                .store()
-                .account_views()
-                .load_current_checkpoint(identity.account_id())?
-        } else {
-            None
-        };
-        let final_checkpoint = match current {
-            Some(checkpoint) => checkpoint,
-            None => {
-                let rebuilt = self.app.rebuild_account_view(identity.account_id())?;
-                if self
-                    .app
-                    .store()
-                    .account_views()
-                    .load_current_checkpoint(identity.account_id())?
-                    != Some(rebuilt.clone())
-                {
-                    return Err(AccountSyncError::FinalCheckpointNonCurrent { phase: "rebuild" });
-                }
-                rebuilt
-            }
-        };
-        let adoption = self.adopt_catalog_once(
-            identity.account_id(),
-            peer_device_id,
-            peer_device_generation,
-            &fetched,
-        )?;
-        // Test round #13: the contacts' profile cards the sibling sent, so names show at once.
-        if crate::device_catalog::adopt_catalog_profile_cards(
-            &self.app,
-            identity.account_id(),
-            fetched.profile_cards(),
-            observed_now_ms()?,
-        ) > 0
-        {
-            self.app
-                .notify_account_projection_changed(identity.account_id());
-        }
-        let mut scopes = aggregate_sync_invalidation_scopes(
-            initial_checkpoint.as_ref(),
-            &final_checkpoint,
-            manifest_refreshed,
-            refreshed_peer_governance,
-            adoption.governance_changed,
-            adoption.routes_changed(),
-        );
-        if !manifest_refreshed && reports.is_empty() {
-            scopes.retain(|scope| *scope != crate::StateInvalidationScope::NetworkRoutes);
-        }
-        if !scopes.is_empty() {
-            let _ = self
-                .app
-                .publish_state_invalidation(identity.account_id(), scopes);
-        }
-        // P-ACCOUNT-LOG AL5: a sibling may have brought activity to cover, or the checkpoint
-        // that lets this store prune its own; a failure leaves it for the next pass.
-        if let Err(error) = self
-            .app
-            .account_checkpoints()
-            .maintain(node.signing_device(), observed_now_ms()?)
-        {
-            tracing::warn!(
-                ?error,
-                "account sync: account checkpoint maintenance failed"
-            );
-        }
-        let manifest_id = authority.manifest().manifest_id;
-        if let Some(detail) = peer_refresh_failure {
-            return Err(AccountSyncError::PeerGovernanceRefreshFailed { detail });
-        }
-        let changed = pass_changed(
-            initial_revision,
-            self.app
-                .store()
-                .account_views()
-                .evidence_revision(identity.account_id())?,
-            manifest_refreshed,
-            refreshed_peer_governance,
-            &adoption,
-            &reports,
-        );
-        Ok(AccountSyncReport {
-            account_id: identity.account_id(),
-            manifest_id,
-            peer_device_id,
-            peer_device_generation,
-            catalog_id: fetched.catalog_id(),
-            refreshed_peer_governance,
-            manifest_refreshed,
-            documents: reports,
-            account_core_document_id: Some(core_document_id),
-            changed,
-            disposition: if skipped_documents == 0 {
-                AccountSyncDisposition::Converged
-            } else {
-                AccountSyncDisposition::PartiallyConverged
-            },
-            skipped_contacts: adoption.skipped_contacts,
-            superseded_contacts: adoption.superseded_contacts,
-            last_contact_skip: adoption.last_contact_skip,
-        })
+        Ok((reports, core_document_id, skipped_documents))
     }
 
     fn classify_background_sync(
