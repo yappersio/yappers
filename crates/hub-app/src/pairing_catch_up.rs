@@ -70,28 +70,16 @@ impl<'app> PairingCatchUpUseCases<'app> {
             validated.manifest,
             validated.proof.governance_operations.into_inner(),
         )?;
-        let account_id = fetched.account_id();
-        let result = self
-            .complete_once(
-                session_id,
-                endpoint,
-                destination,
-                local_device,
-                &authority,
-                fetched,
-                entropy,
-            )
-            .await;
-        if result
-            .as_ref()
-            .is_err_and(|error| error.history_is_unavailable())
-        {
-            self.app
-                .store()
-                .pairing_bootstraps()
-                .mark_history_unavailable(session_id, account_id)?;
-        }
-        result
+        self.complete_with_authority(
+            session_id,
+            endpoint,
+            destination,
+            local_device,
+            &authority,
+            fetched,
+            entropy,
+        )
+        .await
     }
 
     // The authority-based entry preserves the same independent session and catalog bindings.

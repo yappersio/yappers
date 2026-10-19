@@ -287,7 +287,7 @@ impl PendingDevicePairing {
         let control = Duration::from_millis(PAIRING_SESSION_CONTROL_TTL_MS);
         let authorized = match tokio::time::timeout_at(
             stage_deadline(self.started, self.started, control),
-            self.wait_for_initial_stage(),
+            self.wait_for(true, true),
         )
         .await
         .map_err(|_| DevicePairingError::Timeout)??
@@ -296,7 +296,7 @@ impl PendingDevicePairing {
             // The approver's validation is bounded by the session control TTL from its start.
             PairingWait::ValidationStarted => match tokio::time::timeout_at(
                 stage_deadline(self.started, tokio::time::Instant::now(), control),
-                self.wait_for_validation_stage(),
+                self.wait_for(true, false),
             )
             .await
             .map_err(|_| DevicePairingError::Timeout)??
@@ -411,7 +411,7 @@ impl PendingDevicePairing {
         let wait = async {
             tokio::select! {
                 biased;
-                wait = self.wait_for_bootstrap_install() => {
+                wait = self.wait_for(false, false) => {
                     match wait.map_err(DevicePairingError::BootstrapEvent)? {
                         PairingWait::Bootstrap(installed) => {
                             Ok(AuthorizedBootstrap::Installed(installed))
@@ -432,7 +432,13 @@ impl PendingDevicePairing {
             .map_err(|_| DevicePairingError::Timeout)?
     }
 
-    async fn wait_for_initial_stage(&mut self) -> Result<PairingWait, broadcast::error::RecvError> {
+    /// The first event of this session among the bootstrap install, the approver's device-limit
+    /// refusal and, when asked for, the authorization staging and the validation start.
+    async fn wait_for(
+        &mut self,
+        staged: bool,
+        validation: bool,
+    ) -> Result<PairingWait, broadcast::error::RecvError> {
         loop {
             tokio::select! {
                 event = self.bootstrap_installs.recv() => {
@@ -441,62 +447,14 @@ impl PendingDevicePairing {
                         return Ok(PairingWait::Bootstrap(Box::new(event)));
                     }
                 }
-                event = self.authorization_staged.recv() => {
-                    let event = event?;
-                    if event.session_id == self.session_id {
+                event = self.authorization_staged.recv(), if staged => {
+                    if event?.session_id == self.session_id {
                         return Ok(PairingWait::AuthorizationStaged);
                     }
                 }
-                event = self.validation_started.recv() => {
-                    let event = event?;
-                    if event.session_id == self.session_id {
+                event = self.validation_started.recv(), if validation => {
+                    if event?.session_id == self.session_id {
                         return Ok(PairingWait::ValidationStarted);
-                    }
-                }
-                event = self.device_limit_refusals.recv() => {
-                    if event?.session_id == self.session_id {
-                        return Ok(PairingWait::DeviceLimitReached);
-                    }
-                }
-            }
-        }
-    }
-
-    async fn wait_for_validation_stage(
-        &mut self,
-    ) -> Result<PairingWait, broadcast::error::RecvError> {
-        loop {
-            tokio::select! {
-                event = self.bootstrap_installs.recv() => {
-                    let event = event?;
-                    if event.transcript.offer.session_id == self.session_id {
-                        return Ok(PairingWait::Bootstrap(Box::new(event)));
-                    }
-                }
-                event = self.authorization_staged.recv() => {
-                    let event = event?;
-                    if event.session_id == self.session_id {
-                        return Ok(PairingWait::AuthorizationStaged);
-                    }
-                }
-                event = self.device_limit_refusals.recv() => {
-                    if event?.session_id == self.session_id {
-                        return Ok(PairingWait::DeviceLimitReached);
-                    }
-                }
-            }
-        }
-    }
-
-    async fn wait_for_bootstrap_install(
-        &mut self,
-    ) -> Result<PairingWait, broadcast::error::RecvError> {
-        loop {
-            tokio::select! {
-                event = self.bootstrap_installs.recv() => {
-                    let event = event?;
-                    if event.transcript.offer.session_id == self.session_id {
-                        return Ok(PairingWait::Bootstrap(Box::new(event)));
                     }
                 }
                 event = self.device_limit_refusals.recv() => {
@@ -769,11 +727,10 @@ fn pairing_payload(
 }
 
 fn wall_time_ms() -> Result<u64, DevicePairingError> {
-    use hub_core::time::{ClockError, unix_now_ms};
-    unix_now_ms().map_err(|error| match error {
-        ClockError::BeforeEpoch => DevicePairingError::ClockUnavailable,
-        ClockError::Overflow => DevicePairingError::ClockOverflow,
-    })
+    crate::pairing_approval::wall_time_ms_or(
+        DevicePairingError::ClockUnavailable,
+        DevicePairingError::ClockOverflow,
+    )
 }
 
 #[derive(Debug, thiserror::Error)]
