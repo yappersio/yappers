@@ -158,7 +158,7 @@ pub(super) fn outbox(output: OutputMode) -> Result<(), FriendCommandError> {
     let app = HubApp::open(None)?;
     app.activate_local_account()?
         .ok_or(FriendCommandError::AccountNotInitialized)?;
-    let deliveries = app.deliveries().pending_due(u64::MAX, 100)?;
+    let deliveries = app.store().outbox().pending_due(u64::MAX, 100)?;
     let values = deliveries
         .iter()
         .map(|delivery| {

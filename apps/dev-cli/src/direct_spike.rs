@@ -630,7 +630,7 @@ fn prepare_node_dir(path: &Path) -> Result<()> {
 }
 
 fn pending_count(app: &HubApp) -> Result<usize> {
-    Ok(app.deliveries().pending_due(u64::MAX, 100)?.len())
+    Ok(app.store().outbox().pending_due(u64::MAX, 100)?.len())
 }
 
 /// The poll records a packet's receipt as a durable obligation and the poll runtime returns it

@@ -241,11 +241,13 @@ pub(crate) fn accept_pair(caller: &Identity, peer: &Identity, peer_low_card: &Hu
     .unwrap();
     caller
         .app
-        .deliveries()
+        .store()
+        .outbox()
         .cancel(requested.delivery.envelope.delivery_id, clock())
         .unwrap();
     peer.app
-        .deliveries()
+        .store()
+        .outbox()
         .cancel(accepted.delivery.envelope.delivery_id, clock())
         .unwrap();
 }

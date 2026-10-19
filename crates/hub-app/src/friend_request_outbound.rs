@@ -297,8 +297,9 @@ async fn deliver_friend_control(
             Err(ApplyReceiptError::RetryLater) => {
                 // A mailbox copy would meet the same full window; the retry sends it later.
                 let retry_failed = app
-                    .deliveries()
-                    .record_retry(
+                    .store()
+                    .outbox()
+                    .record_attempt(
                         envelope.delivery_id,
                         now_ms,
                         RetryPolicy::default().next_retry_at(now_ms, 0, envelope.delivery_id),
@@ -354,7 +355,8 @@ async fn deliver_friend_control(
     .is_ok_and(|response| response.outcome == MailboxOutcome::ACCEPTED);
     let acknowledgement_failed = mailbox_accepted
         && app
-            .deliveries()
+            .store()
+            .outbox()
             .record_mailbox_acknowledgement(
                 envelope.delivery_id,
                 OutboxMailboxCopyState {
@@ -370,8 +372,9 @@ async fn deliver_friend_control(
             )
             .is_err();
     let retry_failed = app
-        .deliveries()
-        .record_retry(
+        .store()
+        .outbox()
+        .record_attempt(
             envelope.delivery_id,
             now_ms,
             RetryPolicy::default().next_retry_at(now_ms, 0, envelope.delivery_id),

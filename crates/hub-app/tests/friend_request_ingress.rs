@@ -1524,7 +1524,8 @@ fn generic_friend_packet_authoring_requires_accepted_contact() {
     ));
     assert!(
         sender_app
-            .deliveries()
+            .store()
+            .outbox()
             .pending_due(u64::MAX, 10)
             .unwrap()
             .is_empty()
@@ -2201,7 +2202,8 @@ async fn stale_manifest_refresh_and_retrieve_scenario() {
         receiver_new_proof.manifest.manifest_id
     );
     reopened
-        .deliveries()
+        .store()
+        .outbox()
         .record_mailbox_acknowledgement(
             delivery_id,
             OutboxMailboxCopyState {
@@ -2384,7 +2386,8 @@ async fn private_ignore_is_idempotent_and_survives_restart() {
     assert_eq!(repeated.write, FriendPrivateDecisionWrite::AlreadyApplied);
     assert_eq!(repeated.operation_id, inserted.operation_id);
     assert!(
-        app.deliveries()
+        app.store()
+            .outbox()
             .pending_due(u64::MAX, 10)
             .unwrap()
             .is_empty()
@@ -2612,7 +2615,8 @@ fn full_pending_inbound_window_retires_oldest_local_admission_regardless_of_send
         reservations_before_refused
     );
     assert!(
-        app.deliveries()
+        app.store()
+            .outbox()
             .pending_due(u64::MAX, 10)
             .unwrap()
             .is_empty()
@@ -3038,7 +3042,8 @@ async fn private_block_is_idempotent_and_survives_restart() {
     assert_eq!(repeated.write, FriendPrivateDecisionWrite::AlreadyApplied);
     assert_eq!(repeated.operation_id, inserted.operation_id);
     assert!(
-        app.deliveries()
+        app.store()
+            .outbox()
             .pending_due(u64::MAX, 10)
             .unwrap()
             .is_empty()
@@ -3124,7 +3129,10 @@ async fn accept_publishes_relationship_and_decision_outbox_atomically() {
         hub_core::wire::ContactState::ACCEPTED
     );
     assert_eq!(accepted.delivery.envelope.kind, PacketKind::FRIEND_DECISION);
-    assert_eq!(app.deliveries().pending_due(2_500, 10).unwrap().len(), 1);
+    assert_eq!(
+        app.store().outbox().pending_due(2_500, 10).unwrap().len(),
+        1
+    );
     drop(ingress);
     drop(app);
 
@@ -3145,7 +3153,8 @@ async fn accept_publishes_relationship_and_decision_outbox_atomically() {
     );
     assert_eq!(
         reopened
-            .deliveries()
+            .store()
+            .outbox()
             .pending_due(u64::MAX, 10)
             .unwrap()
             .len(),
@@ -3245,7 +3254,8 @@ async fn authored_request_accept_then_outbound_origin_block_converges() {
         .unwrap();
     assert!(
         sender_app
-            .deliveries()
+            .store()
+            .outbox()
             .pending_due(u64::MAX, 10)
             .unwrap()
             .is_empty()
@@ -3302,7 +3312,8 @@ async fn authored_request_accept_then_outbound_origin_block_converges() {
         assert_eq!(contact.state, hub_core::wire::ContactState::ACCEPTED);
         assert_eq!(contact.request_id, Some(authored.request_id));
         assert!(
-            app.deliveries()
+            app.store()
+                .outbox()
                 .pending_due(u64::MAX, 10)
                 .unwrap()
                 .is_empty()
@@ -3725,7 +3736,8 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
     assert!(deferred.next_retry_at_ms >= attempted_at_ms + 48_000);
     assert_eq!(
         sender_app
-            .deliveries()
+            .store()
+            .outbox()
             .pending_due(u64::MAX, 10)
             .unwrap()
             .len(),
@@ -3781,7 +3793,8 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
                 })
         );
         assert!(
-            app.deliveries()
+            app.store()
+                .outbox()
                 .pending_due(u64::MAX, 10)
                 .unwrap()
                 .is_empty()
@@ -3909,7 +3922,8 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
     );
     assert!(
         sender_app
-            .deliveries()
+            .store()
+            .outbox()
             .pending_due(u64::MAX, 10)
             .unwrap()
             .is_empty()
