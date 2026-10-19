@@ -1,6 +1,6 @@
 import { BridgeValidationError } from "./commandErrors";
 import { assertSafeCount, assertScopedId, exactKeys, record, U32_MAX } from "./scopedValidation";
-import type { SessionIdentity } from "../state/session/currentSession";
+import type { SessionIdentity } from "../shared/session/identity";
 export interface NativeSessionBinding extends SessionIdentity { sessionId: string; networkGeneration: string }
 export function assertNativeCounter(value: unknown, field: string, nonzero = false): asserts value is string {
   if (typeof value !== "string" || !/^(0|[1-9][0-9]*)$/u.test(value) || value.length > 20 ||

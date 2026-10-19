@@ -1,19 +1,36 @@
+param(
+    [ValidateSet("workspace", "product", "swarm", "scale-lab")]
+    [string]$Selection = "workspace",
+    [switch]$Plan
+)
+
 $ErrorActionPreference = "Stop"
 
 Push-Location (Join-Path $PSScriptRoot "..")
 
 try {
+    $selectionArgs = switch ($Selection) {
+        "workspace" { @("--workspace") }
+        "product" { @("-p", "hub-desktop") }
+        "swarm" { @("-p", "yappers-swarm") }
+        "scale-lab" { @("-p", "hub-scale-lab") }
+    }
     $steps = @(
-        @{ Name = "format"; Command = { cargo fmt --all -- --check } },
-        @{ Name = "check"; Command = { cargo check --workspace --locked } },
-        @{ Name = "clippy"; Command = { cargo clippy --workspace --all-targets --locked -- -D warnings } },
-        @{ Name = "test"; Command = { cargo test --workspace --locked } },
-        @{ Name = "docs"; Command = { & "$PSScriptRoot\docs-checks.ps1" } }
+        @{ Name = "format"; Executable = "cargo"; Arguments = @("fmt", "--all", "--", "--check") },
+        @{ Name = "check"; Executable = "cargo"; Arguments = @("check") + $selectionArgs + @("--locked") },
+        @{ Name = "clippy"; Executable = "cargo"; Arguments = @("clippy") + $selectionArgs + @("--all-targets", "--locked", "--", "-D", "warnings") },
+        @{ Name = "test"; Executable = "cargo"; Arguments = @("test") + $selectionArgs + @("--locked") },
+        @{ Name = "docs"; Executable = "$PSScriptRoot\docs-checks.ps1"; Arguments = @() }
     )
 
     foreach ($step in $steps) {
         Write-Host "==> $($step.Name)"
-        & $step.Command
+        $stepArgs = $step.Arguments
+        if ($Plan) {
+            Write-Output ((@($step.Executable) + $stepArgs) -join " ")
+            continue
+        }
+        & $step.Executable @stepArgs
         if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
         }

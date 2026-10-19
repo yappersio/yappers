@@ -6,6 +6,7 @@
  */
 @import url("../features/spaces-channel.css") layer(hub.features);
 @import url("../skins/spaces.css") layer(hub.skins);
+@import url("../skins/spaces-reactions-dashboard.css") layer(hub.skins);
 /* Test round 1 (T29a to T29c, T40): managing a Space and its channels, and the unread circle. */
 @import url("../features/space-manage.css") layer(hub.features);
 @import url("../skins/space-manage.css") layer(hub.skins);
