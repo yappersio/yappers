@@ -48,8 +48,8 @@ async fn a_reconcile_pass_stays_flat_from_10_to_200_spaces() {
         settle().await;
         assert_eq!(
             runtime.reconcile_work(true).await,
-            (0, 8),
-            "the real runtime audits exactly eight rooms at {count} Spaces"
+            (0, 0),
+            "idle time must not audit rooms at {count} Spaces"
         );
         settle().await;
         assert_eq!(runtime.reconcile_work(false).await, (0, 0));

@@ -1467,7 +1467,7 @@ impl PriorityRuntime {
                     || self.maintenance.attempted(*room, peer)
                     || retries
                         .get(&(*room, SessionPeer::Member(peer)))
-                        .is_some_and(|retry| retry.next_attempt_at > now)
+                        .is_some_and(|retry| !retry.ready(now))
                 {
                     continue;
                 }

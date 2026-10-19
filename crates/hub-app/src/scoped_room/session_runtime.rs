@@ -358,7 +358,7 @@ use tokio::{
         mpsc, oneshot,
     },
     task::{JoinHandle, JoinSet},
-    time::{Instant, MissedTickBehavior},
+    time::Instant,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -423,12 +423,6 @@ impl HubApp {
     }
 }
 
-/// How often the reconciliation pass re-lists known rooms/members and
-/// re-checks every tracked session's own `is_finished` state. Short enough
-/// that a paused-clock test drives it with a couple of `wait_for` polls (see
-/// `session_runtime_tests`), matching `joined_space_lifecycle_runtime`'s own
-/// `RECONCILE_TICK` precedent value.
-const RECONCILE_TICK: Duration = Duration::from_secs(1);
 /// Bound on the inbound-link forwarding channel between [`spawn_accept_loop`]
 /// and the main reconciliation loop. One slot is enough: the main loop only
 /// ever does cheap work (spawn a task, loop back) before reading the next
@@ -1922,6 +1916,12 @@ struct RetryState {
     attempts: u32,
     next_attempt_at: Instant,
 }
+const MAX_REDIAL_FAILURES: u32 = 8;
+impl RetryState {
+    fn ready(&self, now: Instant) -> bool {
+        self.attempts < MAX_REDIAL_FAILURES && self.next_attempt_at <= now
+    }
+}
 
 /// SYNC-ROBUST (research recommendation 3): this device's budget for the
 /// dials its reconcile passes start: at most [`MAX_CONCURRENT_DIALS`]
@@ -1983,6 +1983,23 @@ impl DialBudget {
             self.credit -= DIAL_TOKEN_INTERVAL;
         }
         allowed
+    }
+    fn next_credit<'a>(
+        &self,
+        now: Instant,
+        started: impl IntoIterator<Item = &'a Instant>,
+    ) -> Instant {
+        let token = now + DIAL_TOKEN_INTERVAL.saturating_sub(self.credit);
+        let holding: Vec<_> = started
+            .into_iter()
+            .copied()
+            .filter(|at| now.saturating_duration_since(*at) < DIAL_HOLD)
+            .collect();
+        if holding.len() >= MAX_CONCURRENT_DIALS {
+            token.max(holding.into_iter().min().unwrap() + DIAL_HOLD)
+        } else {
+            token
+        }
     }
 }
 
@@ -2781,7 +2798,6 @@ async fn run(
     let mut runtime_events = app.scoped_room_runtime.runtime_events().subscribe();
     let mut runtime_events_closed = false;
     let mut blocked_snapshot = blocks::blocked_accounts(&app);
-    let mut audit_due = false;
     #[cfg(any(test, feature = "scale-lab"))]
     let mut reconcile_work = (0u64, 0u64);
     let mut deferred_rooms = BTreeSet::new();
@@ -2862,12 +2878,7 @@ async fn run(
     let mut bootstrap_failures: BTreeMap<RoomId, u32> = BTreeMap::new();
     let mut bootstraps: BTreeMap<RoomId, ScopedSyncingState> = BTreeMap::new();
 
-    // Run the first reconciliation pass immediately, before any tick has
-    // fired -- this codebase's own established convention for "act once
-    // immediately, then periodically" (see `sync.rs`'s own note on
-    // `send_all_heads`), never a consumed first `Interval` tick.
-    let mut tick = tokio::time::interval_at(Instant::now() + RECONCILE_TICK, RECONCILE_TICK);
-    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    // Start once; later work is driven by state changes and concrete deadlines.
     let mut reconcile_needed = true;
     // ADR 0055 plan slice S34f: introductions a pass found a dial to the same member in
     // flight for, by that member's key; one whose dial then brings no session is carried
@@ -2879,7 +2890,7 @@ async fn run(
     let mut introduction_attempts: BTreeSet<tokio::task::Id> = BTreeSet::new();
     // ADR 0055 plan slice M11h: when the next session rotation is due, and
     // whether the reconcile pass below runs one.
-    let mut rotate_at = Instant::now() + rotation_delay();
+    let mut rotate_at = None;
     let mut rotation_due = false;
 
     loop {
@@ -2960,7 +2971,7 @@ async fn run(
             }
             #[cfg(any(test, feature = "scale-lab"))]
             let dirty_count = room_work.dirty_len();
-            let (selected, _audited) = room_work.take_pass(std::mem::take(&mut audit_due));
+            let (selected, _audited) = room_work.take_pass(false);
             #[cfg(any(test, feature = "scale-lab"))]
             {
                 super::metrics::record_reconcile_work(dirty_count, _audited);
@@ -3185,7 +3196,10 @@ async fn run(
                         super::metrics::SessionEvent::DialDeferred,
                     );
                     deferred_rooms.insert(key.0);
-                    deferred_at = Some(Instant::now() + RECONCILE_TICK);
+                    if !retirements.full() {
+                        let at = dial_budget.next_credit(now, dial_started.values());
+                        deferred_at = Some(deferred_at.map_or(at, |old| old.min(at)));
+                    }
                     continue;
                 }
                 let abort_handle = outbound_attempts.spawn(ordinary_attempt_outcome(
@@ -3282,6 +3296,11 @@ async fn run(
             known.replace(hub_net::KnownPeerGroup::Spaces, members);
         }
 
+        if sessions.values().all(|entry| entry.handle.is_finished()) {
+            rotate_at = None;
+        } else if rotate_at.is_none() {
+            rotate_at = Some(Instant::now() + rotation_delay());
+        }
         tokio::select! {
             biased;
             _ = cancel.cancelled() => break,
@@ -3416,6 +3435,7 @@ async fn run(
                         inbound_endpoints.invalidate_authority(account_id);
                         reconcile_needed = true;
                         let affected: BTreeSet<_> = sessions.iter().filter(|(slot,_)| account_id == local_account_id || slot.1.member() == Some(account_id)).map(|(slot,_)|slot.0).collect();
+                        for room in retries.rearm(|key| account_id == local_account_id || key.1.member() == Some(account_id)) { room_work.mark(room); }
                         let changed = BTreeSet::from([account_id]);
                         stop_inactive_device_sessions(&app,local_account_id,account_id == local_account_id,Some(&changed),&mut sessions).await;
                         refresh_session_slots_for_rooms(&sessions,&in_flight,&session_slots,&affected);
@@ -3771,14 +3791,14 @@ async fn run(
                     }
                 }
             }
-            _ = tick.tick() => { audit_due=true; reconcile_needed=true; }
+            () = std::future::ready(()), if room_work.has_pending() => { reconcile_needed=true; }
             received=runtime_events.recv(),if !runtime_events_closed=>{
                 match received {
                     Ok(super::registry::ScopedRuntimeEvent::Room(room))=>{priorities.refresh(&app,room);room_work.mark(room);reconcile_needed=true;}
                     Ok(super::registry::ScopedRuntimeEvent::Priority(room))=>{priorities.refresh(&app,room);room_work.mark(room);reconcile_needed=true;},
                     Ok(super::registry::ScopedRuntimeEvent::Activity(room))=>{priorities.activity(&app,room);room_work.mark(room);reconcile_needed=true;},
                     Ok(super::registry::ScopedRuntimeEvent::MentionNotice{room_id,channel_id,operation_id})=>{priorities.notice(&app,room_id,channel_id,operation_id);room_work.mark(room_id);reconcile_needed=true;},
-                    Ok(super::registry::ScopedRuntimeEvent::Viewing{before,after,first_told})=>{if let Some(room)=after{priorities.activity(&app,room);}priorities.record_plan(&app);for room in before.into_iter().chain(after){room_work.mark(room);}if first_told{room_work.audit_after_lag();}reconcile_needed=true;}
+                    Ok(super::registry::ScopedRuntimeEvent::Viewing{before,after,first_told})=>{if let Some(room)=after{priorities.activity(&app,room);retries.rearm(|key|key.0==room);}priorities.record_plan(&app);for room in before.into_iter().chain(after){room_work.mark(room);}if first_told{room_work.audit_after_lag();}reconcile_needed=true;}
                     Ok(super::registry::ScopedRuntimeEvent::SessionFinished{room_id,task_id})=>{if completed_tasks.len()>=512{completed_tasks.pop_first();}completed_tasks.insert(task_id);room_work.mark(room_id);reconcile_needed=true;}
                     Err(RecvError::Lagged(_))=>{room_work.audit_after_lag();covers.clear();reconcile_needed=true;}
                     Err(RecvError::Closed)=>runtime_events_closed=true,
@@ -4152,11 +4172,10 @@ async fn run(
             () = introductions.requested() => {
                 reconcile_needed = true;
             }
-            () = tokio::time::sleep_until(rotate_at) => {
+            () = retry_due(rotate_at) => {
                 rotation_due = true;
-                if let Some(room)=room_work.next_rotation(){room_work.mark(room);}
                 reconcile_needed = true;
-                rotate_at = Instant::now() + rotation_delay();
+                rotate_at = Some(Instant::now() + rotation_delay());
             }
         }
     }
@@ -5203,7 +5222,7 @@ async fn reap_finished_sessions(
 /// kick, ban or leave removed from the session's Space (ADR 0055 plan slice
 /// S31b) -- an account that joined there
 /// (`hub_room::GovernanceState::has_joined`) and is no current member -- so a
-/// denied member stops receiving anything within one [`RECONCILE_TICK`] of
+/// denied member stops receiving anything on the admission event for
 /// this device admitting its denial; [`reconcile_targets`] never dials it
 /// again. The stop is the session's own `DONE` close, written next after
 /// the frame being written: whatever else its writer still held for the
@@ -5348,11 +5367,8 @@ fn reconcile_targets_with_budget(
     let idle = |key: &SessionKey| {
         !sessions.contains(key)
             && !in_flight.contains(key)
-            && retries
-                .get(key)
-                .is_none_or(|retry| retry.next_attempt_at <= now)
+            && retries.get(key).is_none_or(|retry| retry.ready(now))
     };
-    let mut ring: Option<Vec<DeviceId>> = None;
 
     for room_id in room_ids {
         let state = match governance::state(app, room_id) {
@@ -5365,10 +5381,10 @@ fn reconcile_targets_with_budget(
                     "scoped session runtime: reading space state failed; skipping this room"
                 );
                 if directory.is_some_and(|directory| room_needs_sync(directory, room_id, None)) {
-                    let siblings = sibling_ring(app, room_id, local_device, &mut ring);
+                    let siblings = sibling_ring(app, room_id, local_device);
                     plan.targets.extend(sibling_dial(
                         room_id,
-                        siblings,
+                        &siblings,
                         sessions,
                         outbound_sessions,
                         in_flight,
@@ -5403,10 +5419,10 @@ fn reconcile_targets_with_budget(
         }
         let member = state.is_member(local_account_id);
         if member || needs_sync {
-            let siblings = sibling_ring(app, room_id, local_device, &mut ring);
+            let siblings = sibling_ring(app, room_id, local_device);
             plan.targets.extend(sibling_dial(
                 room_id,
-                siblings,
+                &siblings,
                 sessions,
                 outbound_sessions,
                 in_flight,
@@ -5589,23 +5605,26 @@ fn reconcile_targets_with_budget(
 /// order every device of the account dials its siblings in, so each dials
 /// the next one along and together they form a ring rather than pairs.
 /// Read once per pass into `ring`; none when the authority cannot be read.
-fn sibling_ring<'a>(
+fn sibling_ring(
     app: &Arc<HubApp>,
     room_id: RoomId,
     local_device: (DeviceId, u32),
-    ring: &'a mut Option<Vec<DeviceId>>,
-) -> &'a [DeviceId] {
-    ring.get_or_insert_with(|| {
-        let siblings = app
-            .scoped_rooms()
-            .sibling_devices(room_id, local_device.0, local_device.1)
-            .unwrap_or_default();
-        let (before, after): (Vec<DeviceId>, Vec<DeviceId>) = siblings
-            .into_iter()
-            .map(|(device_id, _)| device_id)
-            .partition(|device_id| *device_id < local_device.0);
-        after.into_iter().chain(before).collect()
-    })
+) -> Vec<DeviceId> {
+    let siblings = match app
+        .scoped_rooms()
+        .sibling_devices(room_id, local_device.0, local_device.1)
+    {
+        Ok(siblings) => siblings,
+        Err(error) => {
+            tracing::debug!(?room_id, ?error, "sibling authority is not ready");
+            return Vec::new();
+        }
+    };
+    let (before, after): (Vec<DeviceId>, Vec<DeviceId>) = siblings
+        .into_iter()
+        .map(|(id, _)| id)
+        .partition(|id| *id < local_device.0);
+    after.into_iter().chain(before).collect()
 }
 
 /// ADR 0055 plan slice S37d: the sibling dial `room_id` needs this pass, if
@@ -5870,9 +5889,7 @@ async fn rotate_sessions(
                     && !blocked.contains(peer_account_id)
                     && live_session(&*sessions, key).is_none()
                     && !in_flight.contains(&key)
-                    && retries
-                        .get(&key)
-                        .is_none_or(|retry| retry.next_attempt_at <= now)
+                    && retries.get(&key).is_none_or(|retry| retry.ready(now))
             })
             .collect();
         shuffle_randomly(&mut newcomers);
