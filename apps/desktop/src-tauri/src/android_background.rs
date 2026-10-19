@@ -1,70 +1,99 @@
-//! Android's side of the background notifications (#3): the `AndroidBackgroundPlugin` Kotlin
-//! plugin shows what `background_notify.rs` decided, through the activity's notification engine
-//! (its channels, its tap receipts, one notification per conversation) and, for a ring, a
-//! full-screen call notification. Calls block on the main thread's answer, so they run on the
-//! blocking pool; a failure is logged and dropped, as a notification is never an app error.
+//! Android's native side for what runs without the webview: the background notifications (#3),
+//! the lock-screen call screen (`LockedCallActivity.kt`, security review F1) and the biometric
+//! unlock of the app lock (`AndroidBiometricEngine.kt`), all through the `AndroidBackgroundPlugin`
+//! Kotlin plugin. Notifications are fire-and-forget on the blocking pool; a failure is logged and
+//! dropped. The biometric calls wait for the user's answer, also on the blocking pool. The data
+//! key of a biometric unlock moves only between Rust and that native side, never the webview.
 
 use std::sync::OnceLock;
 
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tauri::{
     Manager, Runtime,
     plugin::{Builder, TauriPlugin},
     tao::platform::android::prelude::{JNIEnv, JObject, jni::objects::JString},
 };
+use zeroize::Zeroizing;
 
 use crate::background_notify::Notice;
+use crate::commands::CommandError;
+use crate::lock_settings_commands::BiometricPromptCopy;
 
-type Sink = Box<dyn Fn(&'static str, Value) + Send + Sync>;
-static SINK: OnceLock<Sink> = OnceLock::new();
-/// Declines a ringing DM call from the lock-screen call screen (`LockedCallActivity.kt`).
-/// `true` accepts, `false` declines; Rust acts only on a call that still rings with that id.
-type Answer = Box<dyn Fn(String, bool) + Send + Sync>;
-static ANSWER: OnceLock<Answer> = OnceLock::new();
+type Call = Box<dyn Fn(&'static str, Value) -> Result<Value, String> + Send + Sync>;
+/// Answers the native plugin, waiting for it: run on the blocking pool.
+static NATIVE: OnceLock<Call> = OnceLock::new();
+
+/// What the lock-screen call screen asks of a DM call; Rust acts only on that exact call, as the
+/// device that owns it.
+#[derive(Clone, Copy, Debug)]
+enum CallAction {
+    Accept,
+    Decline,
+    HangUp,
+    Mute(bool),
+}
+type Act = Box<dyn Fn(String, CallAction) + Send + Sync>;
+static ACT: OnceLock<Act> = OnceLock::new();
 
 pub(crate) fn init<R: Runtime>() -> TauriPlugin<R> {
     Builder::new("android-background")
         .setup(|app, api| {
             let app = app.clone();
-            let _ = ANSWER.set(Box::new(move |call_id, accept| {
+            let _ = ACT.set(Box::new(move |call_id, action| {
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {
                     let Some(state) = app.try_state::<crate::state::DesktopState>() else {
                         return;
                     };
-                    let result = if accept {
-                        state.dm_call_accept_ringing(&call_id).await
-                    } else {
-                        state.dm_call_decline_ringing(&call_id).await
+                    let result = match action {
+                        CallAction::Accept => state.dm_call_accept_ringing(&call_id).await,
+                        CallAction::Decline => state.dm_call_decline_ringing(&call_id).await,
+                        CallAction::HangUp => state.dm_call_hang_up_own(&call_id).await,
+                        CallAction::Mute(muted) => state.dm_call_mute_own(&call_id, muted).await,
                     };
                     if let Err(error) = result {
-                        tracing::warn!(?error, accept, "the locked-screen answer failed");
+                        tracing::warn!(?error, ?action, "a lock-screen call action failed");
                     }
                 });
             }));
             let native =
                 api.register_android_plugin("io.yappers.app", "AndroidBackgroundPlugin")?;
-            let sink: Sink = Box::new(move |command, args| {
-                let native = native.clone();
-                tauri::async_runtime::spawn_blocking(move || {
-                    if let Err(error) = native.run_mobile_plugin::<Value>(command, args) {
-                        tracing::warn!(%error, command, "a background notification was not shown");
-                    }
-                });
+            let call: Call = Box::new(move |command, args| {
+                native
+                    .run_mobile_plugin::<Value>(command, args)
+                    .map_err(|error| error.to_string())
             });
-            SINK.set(sink)
+            NATIVE
+                .set(call)
                 .map_err(|_| std::io::Error::other("Android background already registered"))?;
             Ok(())
         })
         .build()
 }
 
+fn call(command: &'static str, args: Value) -> Result<Value, String> {
+    NATIVE
+        .get()
+        .ok_or_else(|| "not registered".to_owned())
+        .and_then(|native| native(command, args))
+}
+
 fn send(command: &'static str, args: impl Serialize) {
-    let (Some(sink), Ok(args)) = (SINK.get(), serde_json::to_value(args)) else {
+    let Ok(args) = serde_json::to_value(args) else {
         return;
     };
-    sink(command, args);
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(error) = call(command, args) {
+            tracing::warn!(%error, command, "a native background call failed");
+        }
+    });
+}
+
+async fn wait(command: &'static str, args: Value) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || call(command, args))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[derive(Serialize)]
@@ -104,18 +133,144 @@ pub(crate) fn ring(account_id: &str, call_id: &str, notice: &Notice) {
 }
 
 pub(crate) fn cancel_ring(call_id: String) {
-    send("cancelRing", serde_json::json!({ "callId": call_id }));
+    send("cancelRing", json!({ "callId": call_id }));
 }
 
-fn answer(env: &mut JNIEnv<'_>, call_id: &JString<'_>, accept: bool) {
+/// The DM call `call_id` is over: an answered lock-screen call screen closes.
+pub(crate) fn call_ended(call_id: String) {
+    send("callEnded", json!({ "callId": call_id }));
+}
+
+/// Mirrors the Lock setting the call screen reads when a ring starts (Rust holds the truth).
+pub(crate) fn mirror_calls_require_unlock(enabled: bool) {
+    send("lockCalls", json!({ "requireUnlock": enabled }));
+}
+
+// -- The biometric unlock --
+
+pub(crate) enum Unwrapped {
+    Key {
+        key: Zeroizing<[u8; 32]>,
+        failures: u8,
+    },
+    Refused {
+        failures: u8,
+        code: &'static str,
+    },
+}
+
+pub(crate) fn biometric_available() -> bool {
+    call("biometricStatus", json!({}))
+        .ok()
+        .and_then(|value| value["available"].as_bool())
+        .unwrap_or(false)
+}
+
+pub(crate) fn biometric_delete(alias: String) {
+    send("biometricDelete", json!({ "alias": alias }));
+}
+
+fn hex(bytes: &[u8]) -> String {
+    data_encoding::HEXLOWER.encode(bytes)
+}
+
+fn unhex(value: &Value) -> Option<Vec<u8>> {
+    data_encoding::HEXLOWER
+        .decode(value.as_str()?.as_bytes())
+        .ok()
+}
+
+/// The platform's refusal codes, as the webview's copy knows them.
+fn refusal(code: &str) -> &'static str {
+    match code {
+        "cancelled" => "biometric_cancelled",
+        "lockout" => "biometric_lockout",
+        "invalidated" => "biometric_invalidated",
+        "unavailable" => "biometric_unavailable",
+        _ => "biometric_failed",
+    }
+}
+
+/// Wraps `dek` under a new biometric-bound platform key, after one biometric check.
+pub(crate) async fn biometric_wrap(
+    alias: String,
+    aad: [u8; 32],
+    dek: Zeroizing<[u8; 32]>,
+    copy: BiometricPromptCopy,
+) -> Result<hub_app::BiometricWrap, CommandError> {
+    let args = json!({ "alias": alias, "aad": hex(&aad), "dek": hex(&dek[..]), "copy": copy });
+    drop(dek);
+    let value = wait("biometricWrap", args)
+        .await
+        .map_err(|_| CommandError::from_code("biometric_failed"))?;
+    if let Some(code) = value["error"].as_str() {
+        return Err(CommandError::from_code(refusal(code)));
+    }
+    let nonce = unhex(&value["nonce"]).and_then(|nonce| <[u8; 12]>::try_from(nonce).ok());
+    let ciphertext = unhex(&value["ciphertext"]).filter(|bytes| bytes.len() == 48);
+    match (nonce, ciphertext) {
+        (Some(nonce), Some(ciphertext)) => Ok(hub_app::BiometricWrap { nonce, ciphertext }),
+        _ => Err(CommandError::from_code("biometric_failed")),
+    }
+}
+
+/// Unwraps the data key after a biometric check; failed touches are counted either way.
+pub(crate) async fn biometric_unwrap(
+    alias: String,
+    material: hub_app::BiometricMaterial,
+    copy: BiometricPromptCopy,
+) -> Unwrapped {
+    let args = json!({
+        "alias": alias,
+        "aad": hex(&material.aad),
+        "nonce": hex(&material.wrap.nonce),
+        "ciphertext": hex(&material.wrap.ciphertext),
+        "copy": copy,
+    });
+    let Ok(value) = wait("biometricUnwrap", args).await else {
+        return Unwrapped::Refused {
+            failures: 0,
+            code: "biometric_failed",
+        };
+    };
+    let failures = value["failures"].as_u64().map_or(0, |count| {
+        count.min(u64::from(hub_app::MAX_BIOMETRIC_FAILURES)) as u8
+    });
+    if let Some(code) = value["error"].as_str() {
+        return Unwrapped::Refused {
+            failures,
+            code: refusal(code),
+        };
+    }
+    let Some(bytes) = unhex(&value["key"]).map(Zeroizing::new) else {
+        return Unwrapped::Refused {
+            failures,
+            code: "biometric_failed",
+        };
+    };
+    let Ok(key) = <[u8; 32]>::try_from(bytes.as_slice()) else {
+        return Unwrapped::Refused {
+            failures,
+            code: "biometric_failed",
+        };
+    };
+    Unwrapped::Key {
+        key: Zeroizing::new(key),
+        failures,
+    }
+}
+
+// -- The lock-screen call screen --
+
+fn act(env: &mut JNIEnv<'_>, call_id: &JString<'_>, action: CallAction) {
     let Ok(call_id) = env.get_string(call_id).map(String::from) else {
         return;
     };
     if call_id.is_empty() || call_id.len() > 128 {
         return;
     }
-    if let Some(answer) = ANSWER.get() {
-        answer(call_id, accept);
+    if let Some(act) = ACT.get() {
+        act(call_id, action);
     }
 }
 
@@ -126,7 +281,38 @@ pub extern "system" fn Java_io_yappers_app_LockedCallActivity_nativeDecline(
     _: JObject<'_>,
     call_id: JString<'_>,
 ) {
-    answer(&mut env, &call_id, false);
+    act(&mut env, &call_id, CallAction::Decline);
+}
+
+/// Accept on the lock screen when calls do not ask for the phone's unlock.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_yappers_app_LockedCallActivity_nativeAccept(
+    mut env: JNIEnv<'_>,
+    _: JObject<'_>,
+    call_id: JString<'_>,
+) {
+    act(&mut env, &call_id, CallAction::Accept);
+}
+
+/// Hang up an answered call from the lock-screen call screen.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_yappers_app_LockedCallActivity_nativeHangUp(
+    mut env: JNIEnv<'_>,
+    _: JObject<'_>,
+    call_id: JString<'_>,
+) {
+    act(&mut env, &call_id, CallAction::HangUp);
+}
+
+/// Mute or unmute an answered call from the lock-screen call screen.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_yappers_app_LockedCallActivity_nativeMute(
+    mut env: JNIEnv<'_>,
+    _: JObject<'_>,
+    call_id: JString<'_>,
+    muted: tauri::tao::platform::android::prelude::jni::sys::jboolean,
+) {
+    act(&mut env, &call_id, CallAction::Mute(muted != 0));
 }
 
 /// The lock-screen Accept, once the phone was unlocked (`MainActivity.nativeAcceptCall`). Only a
@@ -137,5 +323,5 @@ pub extern "system" fn Java_io_yappers_app_MainActivity_nativeAcceptCall(
     _: JObject<'_>,
     call_id: JString<'_>,
 ) {
-    answer(&mut env, &call_id, true);
+    act(&mut env, &call_id, CallAction::Accept);
 }

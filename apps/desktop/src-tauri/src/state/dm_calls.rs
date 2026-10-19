@@ -807,6 +807,41 @@ impl DesktopState {
             .map(|_| ())
     }
 
+    /// The current call when it is `call_id`, with its owner: the lock-screen call screen acts
+    /// as the device that owns the call (it has no webview owner of its own).
+    #[cfg(target_os = "android")]
+    fn own_dm_call(&self, call_id: &str) -> Option<DmCallOwnerDto> {
+        let view = *self.subscribe_dm_call().borrow();
+        view.filter(|view| encode_id(view.call_id.as_bytes()) == call_id)
+            .map(|view| owner_dto(view.owner))
+    }
+
+    /// Hangs up `call_id` from the lock-screen call screen, if it is still the current call.
+    #[cfg(target_os = "android")]
+    pub(crate) async fn dm_call_hang_up_own(&self, call_id: &str) -> Result<(), DesktopStateError> {
+        let Some(owner) = self.own_dm_call(call_id) else {
+            return Ok(());
+        };
+        self.dm_call_hang_up(call_id.to_owned(), owner)
+            .await
+            .map(|_| ())
+    }
+
+    /// Mutes or unmutes `call_id` from the lock-screen call screen (never deafens).
+    #[cfg(target_os = "android")]
+    pub(crate) async fn dm_call_mute_own(
+        &self,
+        call_id: &str,
+        muted: bool,
+    ) -> Result<(), DesktopStateError> {
+        let Some(owner) = self.own_dm_call(call_id) else {
+            return Ok(());
+        };
+        self.dm_call_set_flags(call_id.to_owned(), owner, muted, false)
+            .await
+            .map(|_| ())
+    }
+
     /// Hangs up the current call, whatever its phase; nothing without one.
     pub async fn dm_call_hang_up(
         &self,

@@ -44,6 +44,7 @@ mod link_image;
 mod link_metadata;
 mod link_preview_commands;
 mod link_video_window;
+mod lock_settings_commands;
 mod log_capture;
 #[cfg(not(target_os = "ios"))]
 mod log_redaction;
@@ -318,6 +319,11 @@ pub fn run() {
             windows_startup::set_start_with_windows,
             mobile_audio_commands::mobile_audio_state,
             background_notify::set_background_notify_policy,
+            lock_settings_commands::lock_settings_status,
+            lock_settings_commands::set_lock_calls_require_unlock,
+            lock_settings_commands::biometric_unlock_enable,
+            lock_settings_commands::biometric_unlock_disable,
+            lock_settings_commands::app_unlock_biometric,
             mobile_audio_commands::mobile_audio_set_speaker,
             startup_notice_commands::get_startup_store_notice,
             startup_notice_commands::acknowledge_startup_store_notice,
