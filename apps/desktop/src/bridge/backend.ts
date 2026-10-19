@@ -7,10 +7,31 @@ export {
 
 import { BridgeValidationError } from "./commandErrors";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import type { NativeSessionBinding } from "./sessionBinding";
 import { parseContentResourceSettings, validateContentResourceInput } from "./contentResourceBridge";
 import { assertNativeCounter, parseNativeSessionBinding } from "./sessionBinding";
 import { assertBoolean, assertClosedValue, exactKeys as scopedExactKeys, record as scopedRecord } from "./scopedValidation";
+
+/** Subscribe before the initial read so a finishing compaction cannot leave a stale phase. */
+export function observeStartupPhase(onPhase: (optimizing: boolean) => void): () => void {
+  let disposed = false, events = 0;
+  let unlisten: (() => void) | undefined;
+  const accept = (value: unknown) => {
+    if (!disposed && (value === null || value === "optimizing_storage")) {
+      onPhase(value === "optimizing_storage");
+    }
+  };
+  void (async () => {
+    const stop = await listen<unknown>("startup-phase", ({ payload }) => { events++; accept(payload); });
+    if (disposed) { stop(); return; }
+    unlisten = stop;
+    const beforeRead = events;
+    const phase = await invoke<unknown>("get_startup_phase");
+    if (events === beforeRead) accept(phase);
+  })().catch(() => { /* Keep the ordinary opening screen when IPC is unavailable. */ });
+  return () => { disposed = true; unlisten?.(); };
+}
 
 /** Local restore progress; credentials and recovered history never cross this DTO. */
 export interface AccountRestoreStatus {

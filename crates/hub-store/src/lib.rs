@@ -190,6 +190,7 @@ mod room_account_authority_stamp;
 mod schema;
 mod schema_init;
 mod source_log;
+mod startup_compaction;
 mod store_health;
 mod stream_resume;
 mod stream_resume_ticket;

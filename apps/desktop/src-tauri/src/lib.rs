@@ -282,6 +282,7 @@ pub fn run() {
             let resource_dir = app.path().resource_dir().ok();
             #[cfg(any(target_os = "android", target_os = "ios"))]
             let startup_data_dir = Some(app.path().app_data_dir()?);
+            let _ = startup_recovery::PHASE_APP.set(app.handle().clone());
             let startup = startup_recovery::DesktopStartup::new(startup_data_dir, resource_dir);
             // R-DESK-3: a failed open never fails setup; the window opens on the startup error
             // screen, whose Retry opens the state again (`startup_recovery.rs`).
@@ -327,6 +328,7 @@ pub fn run() {
             startup_notice_commands::get_startup_store_notice,
             startup_notice_commands::acknowledge_startup_store_notice,
             startup_recovery::retry_startup_open,
+            startup_recovery::get_startup_phase,
             startup_recovery::move_data_aside_and_restart,
             commands::get_desktop_build_provenance,
             commands::get_app_snapshot,

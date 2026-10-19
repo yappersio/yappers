@@ -763,7 +763,15 @@ pub(crate) fn validated_sync_frontier_shared(
 
 impl HubApp {
     pub fn open(data_dir: Option<&Path>) -> StoreResult<Self> {
-        let store = Store::open(data_dir)?;
+        Self::open_with_compaction(data_dir, None)
+    }
+
+    /// Opens with optional exclusive startup optimization, before any app service starts.
+    pub fn open_with_compaction(
+        data_dir: Option<&Path>,
+        progress: Option<&dyn Fn(bool)>,
+    ) -> StoreResult<Self> {
+        let store = Store::open_with_compaction(data_dir, progress)?;
         // No peer-governance refresh is in flight before the app starts; a marker left by a
         // crash would otherwise keep that contact fail-closed with no expiry.
         match store.peer_governance_refresh().abort_leftover() {
