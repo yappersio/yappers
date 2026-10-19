@@ -30,8 +30,10 @@
 //! ([`RoomScopedJoinDenial`]) -- so a signed request of that account and link
 //! no later than it, relayed again, is refused by its signed time alone. A
 //! denial row is no pending request: no listing shows it. It counts toward
-//! the quotas, and a new row in a full book takes the place of the room's
-//! oldest denial: the one this book wrote first. The row keeps that order --
+//! the quotas. A new row in a full book takes the place of a pending request
+//! first (an expired one, else the oldest); only a book that holds no pending
+//! request of the room gives up the room's oldest denial: the one this book
+//! wrote first. The row keeps that order --
 //! the room's denials numbered as this book writes them -- since the signed
 //! time is the requester's to choose (LOW-6): a requester denied last could
 //! otherwise sign an early time to have its denial go first.
@@ -203,8 +205,9 @@ impl Store {
     /// book then holds so the same request, relayed again, is refused. A
     /// newer pending request stands, and a held denial of the same link
     /// covering as much stands as it is. Whether a pending request was
-    /// removed. In a full book the denial takes the place of the room's
-    /// denial this book wrote first, or is not kept when there is none.
+    /// removed. In a full book the denial takes the place of a pending request
+    /// of the room (an expired one, else the oldest), else of the room's denial
+    /// this book wrote first, or is not kept when there is neither.
     pub fn deny_room_scoped_join_request(
         &self,
         room_id: RoomId,
@@ -296,9 +299,10 @@ impl Store {
             // picks (LOW-6) -- and the last order a denial took.
             let mut first_denial: Option<(u64, Vec<u8>)> = None;
             let mut last_order: u64 = 0;
-            // A full book also makes room by a pending request: first one that expired, is
-            // dated in the future or does not decode, else the oldest one (code review
+            // A full book makes room by a pending request first: one that expired, is dated in
+            // the future or does not decode, else the oldest pending one (code review
             // store-room-scoped #11), so stale requests never lock a room's book for good.
+            // Age expiry and oldest-pending eviction never remove a denial.
             let now_ms = hub_core::time::unix_now_ms_saturating();
             let mut stale: Option<Vec<u8>> = None;
             let mut oldest_pending: Option<(u64, Vec<u8>)> = None;
@@ -343,9 +347,11 @@ impl Store {
                 let room_full = per_room >= MAX_ROOM_SCOPED_JOIN_REQUESTS_PER_ROOM as u64;
                 let store_full = total >= MAX_ROOM_SCOPED_JOIN_REQUESTS as u64;
                 if room_full || store_full {
+                    // Pending requests go before any denial: a live denial is evicted only
+                    // from a book that holds no pending request of the room.
                     let Some(evicted) = stale
-                        .or(first_denial.map(|(_, key)| key))
                         .or(oldest_pending.map(|(_, key)| key))
+                        .or(first_denial.map(|(_, key)| key))
                     else {
                         return Err(if room_full {
                             RoomScopedJoinRequestError::RoomQuotaExceeded { room_id }
@@ -839,6 +845,50 @@ mod tests {
             requests
                 .iter()
                 .any(|request| request.requester_account_id == nth_account(0))
+        );
+    }
+
+    /// A full room gives up a pending request, never a denial, while it holds one.
+    #[test]
+    fn a_full_room_keeps_its_denials_while_a_pending_request_can_go() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let room_id = RoomId::from_bytes([6; 32]);
+        let now = hub_core::time::unix_now_ms_saturating();
+        for index in 0..MAX_ROOM_SCOPED_JOIN_REQUESTS_PER_ROOM {
+            store
+                .put_signed_room_scoped_join_request(
+                    room_id,
+                    &signed(
+                        room_id,
+                        nth_account(index),
+                        now - 10_000 + index as u64,
+                        "Ada",
+                    ),
+                )
+                .unwrap();
+        }
+        store
+            .deny_room_scoped_join_request(room_id, nth_account(0), None, now)
+            .unwrap();
+        store
+            .put_signed_room_scoped_join_request(
+                room_id,
+                &signed(room_id, AccountId::from_bytes([0xAC; 32]), now - 100, "Ada"),
+            )
+            .unwrap();
+        assert!(
+            store
+                .room_scoped_join_denial(room_id, nth_account(0))
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            store
+                .room_scoped_join_requests(room_id)
+                .unwrap()
+                .iter()
+                .all(|request| request.requester_account_id != nth_account(1))
         );
     }
 
