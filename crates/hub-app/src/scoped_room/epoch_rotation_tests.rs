@@ -1695,3 +1695,43 @@ fn key_bundle_parts_are_served_to_current_members_only() {
         assert_eq!(index, expected);
     }
 }
+
+#[test]
+fn p8_complete_keys_are_reused_until_governance_or_seals_change() {
+    let owner = TestAccount::create("p8-complete-owner");
+    let member = TestAccount::create("p8-complete-member");
+    let (room, channel) = room_with_members(&owner, &[&member], 1000);
+    let cases = owner.app.scoped_rooms();
+    cases
+        .refresh_channel_epoch_under_room_lock(owner.device(), room, channel, 2000)
+        .unwrap();
+    let state = space_state(&owner, room);
+    assert!(
+        owner
+            .app
+            .scoped_room_runtime
+            .channel_keys_complete(room, channel, &state)
+    );
+    let before = super::epoch_rotation::key_refresh_reads();
+    for now in 2001..2006 {
+        cases
+            .refresh_channel_epoch_under_room_lock(owner.device(), room, channel, now)
+            .unwrap();
+    }
+    assert_eq!(super::epoch_rotation::key_refresh_reads(), before);
+    owner.app.scoped_room_runtime.note_seal_written(room);
+    assert!(
+        !owner
+            .app
+            .scoped_room_runtime
+            .channel_keys_complete(room, channel, &state)
+    );
+    cases
+        .refresh_channel_epoch_under_room_lock(owner.device(), room, channel, 2010)
+        .unwrap();
+    assert!(owner.app.scoped_room_runtime.channel_keys_complete(
+        room,
+        channel,
+        &space_state(&owner, room)
+    ));
+}

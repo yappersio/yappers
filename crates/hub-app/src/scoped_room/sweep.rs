@@ -1176,13 +1176,27 @@ impl ScopedRoomUseCases {
         // resolved once, for every channel; `None` checks every member's.
         // A sweep that checks every member's devices resolves them once, not
         // once per channel.
-        let devices = match &target.accounts {
-            Some(accounts) => Some(self.device_authorities(room_id, accounts.iter().copied())?),
-            None => {
-                let state = governance::state(&self.app, room_id)?;
-                let members: Vec<AccountId> =
-                    state.members().map(|(account_id, _)| account_id).collect();
-                Some(self.device_authorities(room_id, members)?)
+        let state = governance::state(&self.app, room_id)?;
+        let manager = state
+            .permission_of(author.account_id())
+            .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
+        let devices = if !manager {
+            // A reader may repair its own devices, never seal for other accounts.
+            Some(
+                target
+                    .accounts
+                    .as_ref()
+                    .is_none_or(|accounts| accounts.contains(&author.account_id()))
+                    .then(|| Arc::clone(&author))
+                    .into_iter()
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            match &target.accounts {
+                Some(accounts) => Some(self.device_authorities(room_id, accounts.iter().copied())?),
+                None => Some(
+                    self.device_authorities(room_id, state.members().map(|(account, _)| account))?,
+                ),
             }
         };
         let mut deferred = Vec::new();
@@ -1307,7 +1321,7 @@ impl ScopedRoomUseCases {
             .app
             .scoped_room_runtime
             .channel_keys_complete(room_id, channel_id, &state);
-        let unsealed = if complete {
+        let unsealed = if !manages_channels || complete {
             Vec::new()
         } else {
             epoch_rotation::unsealed_readers_with_bundles(&self.app, &state, channel_id)?
@@ -1326,7 +1340,11 @@ impl ScopedRoomUseCases {
                 state = governance::state(&self.app, room_id)?;
             }
         }
-        let recipients = epoch_rotation::history_readers(&state, channel_id);
+        let recipients = if manages_channels && !complete {
+            epoch_rotation::history_readers(&state, channel_id)
+        } else {
+            Vec::new()
+        };
         if manages_channels
             && !complete
             && epoch_rotation::history_lacking_with_bundles(
@@ -1393,21 +1411,28 @@ impl ScopedRoomUseCases {
         let manages_channels = state
             .permission_of(author.account_id())
             .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
-        let mut holders =
-            epoch_rotation::EpochDeviceHolders::of(self.app.store(), &state, channel_id)?;
+        if !manages_channels && !gate.unranked() {
+            return Ok(());
+        }
+        let mut holders = if manages_channels {
+            epoch_rotation::EpochDeviceHolders::of(self.app.store(), &state, channel_id)?
+        } else {
+            epoch_rotation::EpochDeviceHolders::own(self.app.store(), &state, channel_id, author)?
+        };
         // Only a bundle epoch can reach a revoked recipient that never
         // authored Room work (so has no Space device-loss Original), and only
         // this targeted account set is inspected. An inline epoch, all of them
         // while bundle rotations are off, asks no account: one ORIGINAL read.
-        let bundle_line = state
-            .line_key_epoch(channel_id)
-            .or_else(|| state.channel_key_epoch(channel_id))
-            .is_some_and(|epoch| {
-                !matches!(
-                    super::key_bundle::epoch_sealing(&self.app, &state, epoch),
-                    Ok(super::key_bundle::EpochSealing::Inline)
-                )
-            });
+        let bundle_line = manages_channels
+            && state
+                .line_key_epoch(channel_id)
+                .or_else(|| state.channel_key_epoch(channel_id))
+                .is_some_and(|epoch| {
+                    !matches!(
+                        super::key_bundle::epoch_sealing(&self.app, &state, epoch),
+                        Ok(super::key_bundle::EpochSealing::Inline)
+                    )
+                });
         let mut account_bundle_exposed = false;
         if bundle_line {
             for account in accounts {
@@ -1421,14 +1446,15 @@ impl ScopedRoomUseCases {
             || (bundle_line
                 && super::key_bundle::current_device_exposure(&self.app, &state, channel_id)?
                     .is_some());
-        let revoked = bundle_exposed
-            || accounts.iter().any(|account| {
-                let devices = epoch_rotation::AccountDevices::of(account);
-                let account_id = account.account_id();
-                epoch_rotation::reached_revoked_device(
-                    &state, channel_id, account_id, &devices, &holders,
-                )
-            });
+        let revoked = manages_channels
+            && (bundle_exposed
+                || accounts.iter().any(|account| {
+                    let devices = epoch_rotation::AccountDevices::of(account);
+                    let account_id = account.account_id();
+                    epoch_rotation::reached_revoked_device(
+                        &state, channel_id, account_id, &devices, &holders,
+                    )
+                }));
         let store = self.app.store();
         if manages_channels
             && revoked
@@ -1440,7 +1466,8 @@ impl ScopedRoomUseCases {
             state = governance::state(&self.app, room_id)?;
             holders = epoch_rotation::EpochDeviceHolders::of(store, &state, channel_id)?;
         }
-        let others_lacking = seal_others
+        let others_lacking = manages_channels
+            && seal_others
             && accounts.iter().any(|account| {
                 account.account_id() != author.account_id()
                     && !epoch_rotation::account_devices_lacking(

@@ -1193,3 +1193,55 @@ fn refresh_is_a_memo_hit_until_governance_or_a_seal_changes() {
     send(&owner, room_id, staff, "fourth", 2_500);
     assert!(complete(&space_state(&owner, room_id)));
 }
+
+#[test]
+fn p8_reader_sweep_skips_other_accounts_holder_scans() {
+    let owner = TestAccount::create("p8-reader-owner");
+    let reader = TestAccount::create("p8-reader-reader");
+    let room = space_with_members(&owner, &[&reader], 1000);
+    let channel = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room, "public", 2000)
+        .unwrap();
+    import_channel(&owner, &reader, room, channel);
+    import_lane(&owner, &reader, room, channel);
+    let before = super::epoch_rotation::key_refresh_reads();
+    reader
+        .app
+        .scoped_rooms()
+        .sweep_channels(
+            reader.device(),
+            room,
+            &SweepTarget {
+                channels: SweptChannels::Every,
+                losses: None,
+                accounts: None,
+                seal_others: true,
+            },
+            2100,
+        )
+        .unwrap();
+    assert_eq!(
+        super::epoch_rotation::key_refresh_reads(),
+        before,
+        "a reader does not scan whole reader sets"
+    );
+    let state = space_state(&reader, room);
+    let own = super::epoch_rotation::EpochDeviceHolders::own(
+        reader.app.store(),
+        &state,
+        channel,
+        &reader
+            .app
+            .scoped_rooms()
+            .local_account_authority(room)
+            .unwrap(),
+    )
+    .unwrap();
+    let epoch = state.channel_key_epoch(channel).unwrap().epoch_id;
+    assert!(
+        own.devices(epoch, reader.account_id())
+            .contains(&(reader.device().device_id(), reader.device().generation()))
+    );
+}
