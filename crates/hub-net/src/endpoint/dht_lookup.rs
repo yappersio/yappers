@@ -4,10 +4,11 @@
 //!
 //! - Publishing: the latest record goes out at once when it changes and again every
 //!   [`DHT_REPUBLISH_EVERY`], within the two hours DHT nodes keep an item. A put that fails
-//!   is tried again after a minute, twice as long each time up to a quarter of an hour.
+//!   is tried again after five seconds, twice as long each time up to a quarter of an hour:
+//!   a lost put must not keep a new home relay out of the DHT for long.
 //! - Resolving: the DHT is asked only after [`DHT_RESOLVE_DELAY`], so our pkarr servers, the
 //!   fast path, answer first; a dial that succeeds meanwhile drops the lookup before it
-//!   starts.
+//!   starts. A get that finds nothing is made once more ([`DHT_RESOLVE_ATTEMPTS`]).
 
 use std::{sync::Arc, time::Duration};
 
@@ -29,9 +30,13 @@ pub const DHT_REPUBLISH_EVERY: Duration = Duration::from_secs(60 * 60);
 /// How long a lookup waits before it asks the DHT.
 pub const DHT_RESOLVE_DELAY: Duration = Duration::from_secs(2);
 /// The first wait after a failed put.
-const FIRST_RETRY: Duration = Duration::from_secs(60);
+const FIRST_RETRY: Duration = Duration::from_secs(5);
 /// The longest wait after failed puts.
 const MAX_RETRY: Duration = Duration::from_secs(15 * 60);
+
+/// How many gets one lookup makes at most: a get that finds nothing is made once more, as
+/// a DHT query can miss a record when answers are lost.
+pub const DHT_RESOLVE_ATTEMPTS: usize = 2;
 
 /// The provenance a DHT answer carries in iroh's path sources.
 pub const DHT_PROVENANCE: &str = "hub-dht";
@@ -101,9 +106,14 @@ impl AddressLookup for DhtLookup {
         let local = self.secret_key_id;
         let lookup = async move {
             tokio::time::sleep(DHT_RESOLVE_DELAY).await;
-            let packet = node
-                .get(&endpoint_id)
-                .await
+            let mut found = Ok(None);
+            for _ in 0..DHT_RESOLVE_ATTEMPTS {
+                found = node.get(&endpoint_id).await;
+                if matches!(found, Ok(Some(_))) {
+                    break;
+                }
+            }
+            let packet = found
                 .map_err(|error| AddressLookupError::from_err(DHT_PROVENANCE, error))?
                 .ok_or_else(|| {
                     AddressLookupError::from_err(DHT_PROVENANCE, NoRecord(endpoint_id))

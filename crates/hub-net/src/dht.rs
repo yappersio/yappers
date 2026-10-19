@@ -141,20 +141,25 @@ impl DhtNode {
         })
     }
 
-    /// Puts `packet` on the DHT as its BEP44 item.
+    /// Puts `packet` on the DHT as its BEP44 item, once the node found other nodes: a put
+    /// from a node still bootstrapping reaches nobody, and the caller would wait out its
+    /// retry for nothing.
     pub async fn put(&self, packet: &SignedPacket) -> Result<(), DhtError> {
         let item = to_mutable_item(packet);
-        match tokio::time::timeout(DHT_PUT_TIMEOUT, self.dht.put_mutable(item, None)).await {
-            Ok(Ok(_)) => {
-                self.save_nodes().await;
-                Ok(())
+        let put = async {
+            if !self.dht.bootstrapped().await {
+                return Err(DhtError::Unreachable);
             }
-            Ok(Err(error)) => {
+            self.dht.put_mutable(item, None).await.map_err(|error| {
                 tracing::debug!(%error, "dht: a put was refused");
-                Err(DhtError::Refused)
-            }
-            Err(_) => Err(DhtError::Unreachable),
-        }
+                DhtError::Refused
+            })
+        };
+        tokio::time::timeout(DHT_PUT_TIMEOUT, put)
+            .await
+            .map_err(|_| DhtError::Unreachable)??;
+        self.save_nodes().await;
+        Ok(())
     }
 
     /// The newest record the DHT holds under `key`; `None` when the nodes
