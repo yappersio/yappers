@@ -266,14 +266,9 @@ impl DesktopState {
     ) -> Result<ScopedOperationsResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_ids = parse_channel_ids(channel_ids)?;
-        let (device, binding) = self
-            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
-        let _operation = self.operations.lock().await;
-        if !self.device_binding_is_current(&binding, &device) {
-            device.lock();
-            return Err(scoped_stale_binding());
-        }
         let result = now_ms().map(|now| {
             self.app.scoped_rooms().prune_content(
                 device.signing_device(),
@@ -284,7 +279,6 @@ impl DesktopState {
                 now,
             )
         });
-        device.lock();
         let operation_ids = result?.map_err(map_scoped_room_error)?;
         Ok(scoped_operations_response(operation_ids))
     }

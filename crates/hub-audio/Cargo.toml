@@ -8,7 +8,6 @@ rust-version.workspace = true
 
 [dependencies]
 nnnoiseless.workspace = true
-ogg.workspace = true
 ropus.workspace = true
 sonora.workspace = true
 thiserror.workspace = true

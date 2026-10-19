@@ -189,6 +189,63 @@ impl DesktopAudioBridge for HubDesktopAudioBridge {
 /// voice media.
 pub(crate) struct PlatformVoiceAudio;
 
+impl PlatformVoiceAudio {
+    /// Opens the devices for `purpose` under `session` (Android takes its audio session with
+    /// them; desktop needs neither).
+    fn open_for(
+        &self,
+        selection: &VoiceDeviceSelection,
+        media: Arc<LiveAudioMediaHandle>,
+        gate: Arc<VoiceTransmitGate>,
+        fault: VoiceStreamFault,
+        purpose: crate::voice_audio::VoiceAudioPurpose,
+        session: u64,
+    ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioError> {
+        #[cfg(not(target_os = "android"))]
+        let _ = (purpose, session);
+        #[cfg(target_os = "android")]
+        if media.is_stopped() {
+            return Err(VoiceAudioError::DeviceUnavailable);
+        }
+        #[cfg(target_os = "ios")]
+        if media.is_stopped() {
+            return Err(VoiceAudioError::DeviceUnavailable);
+        }
+        #[cfg(target_os = "android")]
+        let lease = crate::android_audio::acquire(media.is_muted(), purpose, session)?;
+        #[cfg(target_os = "android")]
+        if media.is_stopped() {
+            return Err(VoiceAudioError::DeviceUnavailable);
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let streams = DesktopAudioStreams::open(&AudioDeviceSelection {
+            input_device_id: selection.input_device_id.clone(),
+            output_device_id: selection.output_device_id.clone(),
+        })
+        .map_err(platform_voice_error)?;
+        #[cfg(target_os = "android")]
+        let streams =
+            crate::android_audio::AndroidNativeStreams::open(selection, lease.session_key())?;
+        #[cfg(target_os = "ios")]
+        let streams = crate::ios_audio::IosNativeStreams::open_for_current(
+            selection,
+            Arc::downgrade(&media),
+        )?;
+        let bridge = HubDesktopAudioBridge {
+            #[cfg(target_os = "android")]
+            idle: android_idle(&media, &gate, session)?,
+            media,
+            gate,
+            fault: Some(fault),
+        };
+        #[cfg(target_os = "android")]
+        let bridge = crate::android_audio::GuardedAudioBridge::new(bridge, lease);
+        let worker = DesktopAudioWorker::spawn(streams, bridge)
+            .map_err(|error| worker_voice_error(&error))?;
+        Ok(Box::new(PlatformVoiceStreams { worker }))
+    }
+}
+
 impl VoiceAudioBackend for PlatformVoiceAudio {
     fn open_with_purpose(
         &self,
@@ -199,19 +256,12 @@ impl VoiceAudioBackend for PlatformVoiceAudio {
         purpose: crate::voice_audio::VoiceAudioPurpose,
         session: u64,
     ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioError> {
-        #[cfg(target_os = "android")]
-        return crate::android_audio::with_purpose(purpose, session, || {
-            self.open(selection, media, gate, fault)
-        });
         #[cfg(target_os = "ios")]
         return crate::ios_audio::with_purpose(purpose, session, || {
-            self.open(selection, media, gate, fault)
+            self.open_for(selection, media, gate, fault, purpose, session)
         });
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        {
-            let _ = (purpose, session);
-            self.open(selection, media, gate, fault)
-        }
+        #[cfg(not(target_os = "ios"))]
+        self.open_for(selection, media, gate, fault, purpose, session)
     }
     fn devices(&self) -> Result<VoiceAudioDevices, VoiceAudioError> {
         #[cfg(target_os = "android")]
@@ -248,46 +298,14 @@ impl VoiceAudioBackend for PlatformVoiceAudio {
         gate: Arc<VoiceTransmitGate>,
         fault: VoiceStreamFault,
     ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioError> {
-        #[cfg(target_os = "android")]
-        if media.is_stopped() {
-            return Err(VoiceAudioError::DeviceUnavailable);
-        }
-        #[cfg(target_os = "ios")]
-        if media.is_stopped() {
-            return Err(VoiceAudioError::DeviceUnavailable);
-        }
-        #[cfg(target_os = "android")]
-        let lease = crate::android_audio::acquire(media.is_muted())?;
-        #[cfg(target_os = "android")]
-        if media.is_stopped() {
-            return Err(VoiceAudioError::DeviceUnavailable);
-        }
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        let streams = DesktopAudioStreams::open(&AudioDeviceSelection {
-            input_device_id: selection.input_device_id.clone(),
-            output_device_id: selection.output_device_id.clone(),
-        })
-        .map_err(platform_voice_error)?;
-        #[cfg(target_os = "android")]
-        let streams =
-            crate::android_audio::AndroidNativeStreams::open(selection, lease.session_key())?;
-        #[cfg(target_os = "ios")]
-        let streams = crate::ios_audio::IosNativeStreams::open_for_current(
+        self.open_for(
             selection,
-            Arc::downgrade(&media),
-        )?;
-        let bridge = HubDesktopAudioBridge {
-            #[cfg(target_os = "android")]
-            idle: android_idle(&media, &gate, crate::android_audio::current_session())?,
             media,
             gate,
-            fault: Some(fault),
-        };
-        #[cfg(target_os = "android")]
-        let bridge = crate::android_audio::GuardedAudioBridge::new(bridge, lease);
-        let worker = DesktopAudioWorker::spawn(streams, bridge)
-            .map_err(|error| worker_voice_error(&error))?;
-        Ok(Box::new(PlatformVoiceStreams { worker }))
+            fault,
+            crate::voice_audio::VoiceAudioPurpose::Space,
+            0,
+        )
     }
 
     fn open_mic_test(

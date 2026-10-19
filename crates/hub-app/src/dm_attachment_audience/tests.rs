@@ -755,11 +755,10 @@ async fn current_dm_audio_export_authenticates_all_bytes_keeps_manual_access_and
     accept_peer(&local, &peer);
     let account = local.root.account_id();
     let other = peer.root.account_id();
-    let samples = (0..hub_audio::FRAME_SAMPLES_PER_CHANNEL + 37)
-        .map(|index| ((index * 31) % 20000) as i16 - 10000)
+    // The bytes of an audio file: export authenticates and copies them as they are.
+    let encoded = (0..4_133_u32)
+        .map(|index| (index * 31 % 251) as u8)
         .collect::<Vec<_>>();
-    let encoded =
-        hub_audio::encode_recorded_audio(&samples, hub_audio::AudioChannels::Mono).unwrap();
     let source = local._directory.path().join("audio.ogg");
     std::fs::write(&source, &encoded).unwrap();
     let blobs = hub_net::FilesystemBlobStore::load(local._directory.path().join("blobs"))
@@ -774,7 +773,7 @@ async fn current_dm_audio_export_authenticates_all_bytes_keeps_manual_access_and
         vec![crate::DirectMessageOutgoingAttachment {
             source_path: source,
             file_name: ContentFileName::new("audio.ogg".to_owned()).unwrap(),
-            media_type: ContentType::new(hub_audio::RECORDED_AUDIO_MEDIA_TYPE.to_owned()).unwrap(),
+            media_type: ContentType::new("audio/ogg; codecs=opus".to_owned()).unwrap(),
         }],
         local._directory.path(),
         now_ms().unwrap(),
@@ -835,10 +834,6 @@ async fn current_dm_audio_export_authenticates_all_bytes_keeps_manual_access_and
     assert_eq!(result.file_bytes, encoded.len() as u64);
     let published = std::fs::read(&destination).unwrap();
     assert_eq!(published, encoded);
-    let decoded = hub_audio::decode_recorded_audio(&published).unwrap();
-    assert_eq!(decoded.info.channels, hub_audio::AudioChannels::Mono);
-    assert_eq!(decoded.info.samples_per_channel, samples.len() as u64);
-    assert_eq!(decoded.samples.len(), samples.len());
     assert!(matches!(
         crate::export_direct_message_attachment(
             &local.app,

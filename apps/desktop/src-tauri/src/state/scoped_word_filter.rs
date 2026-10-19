@@ -329,19 +329,13 @@ impl DesktopState {
         space_id: String,
     ) -> Result<ScopedHeldMessagesResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
-        let (device, binding) = self
-            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
-        let _operation = self.operations.lock().await;
-        if !self.device_binding_is_current(&binding, &device) {
-            device.lock();
-            return Err(scoped_stale_binding());
-        }
         let result = self
             .app
             .scoped_rooms()
             .held_messages(device.signing_device(), room_id);
-        device.lock();
         let held = result.map_err(map_scoped_projection_error)?;
         Ok(ScopedHeldMessagesResponse {
             messages: held.into_iter().map(scoped_held_message_dto).collect(),
@@ -373,17 +367,11 @@ impl DesktopState {
         &self,
         author: impl FnOnce(&DeviceKeyBundle, u64) -> Result<T, ScopedRoomError>,
     ) -> Result<T, DesktopStateError> {
-        let (device, binding) = self
-            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
-        let _operation = self.operations.lock().await;
-        if !self.device_binding_is_current(&binding, &device) {
-            device.lock();
-            return Err(scoped_stale_binding());
-        }
         let clock = now_ms();
         let result = clock.map(|now| author(device.signing_device(), now));
-        device.lock();
         result?.map_err(map_scoped_room_error)
     }
 }

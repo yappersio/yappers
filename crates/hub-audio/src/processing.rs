@@ -24,7 +24,23 @@ use sonora::config::{
 };
 use sonora::{AudioProcessing, StreamConfig};
 
-use crate::{AudioChannels, FRAME_SAMPLES_PER_CHANNEL};
+use crate::FRAME_SAMPLES_PER_CHANNEL;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioChannels {
+    Mono,
+    Stereo,
+}
+
+impl AudioChannels {
+    #[must_use]
+    pub const fn count(self) -> usize {
+        match self {
+            Self::Mono => 1,
+            Self::Stereo => 2,
+        }
+    }
+}
 
 /// Lowest sample rate Sonora's `AudioProcessing` accepts.
 const MIN_SAMPLE_RATE_HZ: u32 = 8_000;

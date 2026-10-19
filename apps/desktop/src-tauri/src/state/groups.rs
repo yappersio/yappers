@@ -140,14 +140,9 @@ impl DesktopState {
             .map(|id| parse_account_id(id))
             .collect::<Result<Vec<_>, _>>()?;
         let now = now_ms()?;
-        let (device, binding) = self
-            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
-        let _operation = self.operations.lock().await;
-        if !self.device_binding_is_current(&binding, &device) {
-            device.lock();
-            return Err(scoped_stale_binding());
-        }
         let result = self
             .app
             .scoped_rooms()
@@ -155,13 +150,12 @@ impl DesktopState {
         let created = match result {
             Ok(group) => group,
             Err(error) => {
-                device.lock();
                 return Err(map_scoped_room_error(error));
             }
         };
         let local = device.identity().account_id();
-        device.lock();
-        drop(_operation);
+        // Locks the device and releases `operations` before the invitations go out.
+        drop(device);
         let mut invitations = Vec::new();
         let mut unique = std::collections::BTreeSet::new();
         for target in targets {
@@ -196,14 +190,9 @@ impl DesktopState {
     ) -> Result<super::ScopedOperationResponse, DesktopStateError> {
         let room = parse_scoped_room_id(&group_id)?;
         let now = now_ms()?;
-        let (device, binding) = self
-            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
-        let _operation = self.operations.lock().await;
-        if !self.device_binding_is_current(&binding, &device) {
-            device.lock();
-            return Err(scoped_stale_binding());
-        }
         let result = self.app.scoped_rooms().update_group_info(
             device.signing_device(),
             room,
@@ -211,7 +200,6 @@ impl DesktopState {
             description.as_deref(),
             now,
         );
-        device.lock();
         Ok(super::ScopedOperationResponse::new(
             result.map_err(map_scoped_room_error)?,
         ))
@@ -331,21 +319,15 @@ impl DesktopState {
         let target = parse_account_id(&account_id)?;
         let (hint, display) = self.group_invite_hints(room).await?;
         let now = now_ms()?;
-        let (device, binding) = self
-            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
-        let _operation = self.operations.lock().await;
-        if !self.device_binding_is_current(&binding, &device) {
-            device.lock();
-            return Err(scoped_stale_binding());
-        }
         let result = self.app.scoped_rooms().request_group_invite(
             device.signing_device(),
             room,
             target,
             now,
         );
-        device.lock();
         let ticket = result.map_err(map_scoped_room_error)?;
         let id = ticket.invite_operation.unsigned.operation_id;
         let pending_approval = self
@@ -394,19 +376,13 @@ impl DesktopState {
     ) -> Result<(), DesktopStateError> {
         let room = parse_scoped_room_id(&group_id)?;
         let now = now_ms()?;
-        let (device, binding) = self
-            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
-        let _operation = self.operations.lock().await;
-        if !self.device_binding_is_current(&binding, &device) {
-            device.lock();
-            return Err(scoped_stale_binding());
-        }
         let rooms = self.app.scoped_rooms();
         let info = match rooms.group_info(room) {
             Ok(info) => info,
             Err(error) => {
-                device.lock();
                 return Err(map_scoped_room_error(error));
             }
         };
@@ -456,7 +432,6 @@ impl DesktopState {
             }
             Ok::<_, DesktopStateError>(())
         })();
-        device.lock();
         result
     }
 }
@@ -533,14 +508,9 @@ impl DesktopState {
             None
         };
         let now = now_ms()?;
-        let (device, binding) = self
-            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
-        let _operation = self.operations.lock().await;
-        if !self.device_binding_is_current(&binding, &device) {
-            device.lock();
-            return Err(scoped_stale_binding());
-        }
         let result = match kind.as_str() {
             "invite" => self
                 .app
@@ -553,11 +523,9 @@ impl DesktopState {
                 .approve_group_link(device.signing_device(), room, operation, now)
                 .map(|id| (id, None)),
             _ => {
-                device.lock();
                 return Err(super::scoped_spaces::scoped_invalid_input());
             }
         };
-        device.lock();
         let (id, ticket) = result.map_err(map_scoped_room_error)?;
         let link_text = match (ticket, hints) {
             (Some(ticket), Some((hint, display))) => {
@@ -611,21 +579,15 @@ impl DesktopState {
         let room = parse_scoped_room_id(&group_id)?;
         let operation = super::scoped_spaces::parse_scoped_operation_id(&operation_id)?;
         let now = now_ms()?;
-        let (device, binding) = self
-            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
-        let _operation = self.operations.lock().await;
-        if !self.device_binding_is_current(&binding, &device) {
-            device.lock();
-            return Err(scoped_stale_binding());
-        }
         let result = self.app.scoped_rooms().deny_group_request(
             device.signing_device(),
             room,
             operation,
             now,
         );
-        device.lock();
         Ok(super::ScopedOperationResponse::new(
             result.map_err(map_scoped_room_error)?,
         ))

@@ -653,19 +653,15 @@ impl DesktopState {
             .app
             .begin_content_operation()
             .map_err(|_| DesktopStateError::StateUnavailable)?;
-        let (device, binding) = self
-            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, || {
+                DesktopStateError::StateUnavailable
+            })
             .await?;
-        let _operation = self.operations.lock().await;
-        if !self.device_binding_is_current(&binding, &device) {
-            device.lock();
-            return Err(DesktopStateError::StateUnavailable);
-        }
         let path = crate::received_file_safety::saved_attachment_path(
             device.identity().account_id(),
             &destination,
         );
-        device.lock();
         let path = path?;
         tokio::task::spawn_blocking(move || {
             let metadata = std::fs::symlink_metadata(&path)

@@ -1374,14 +1374,11 @@ impl DesktopState {
         let kind = parse_shared_content_kind(&kind)?;
         let limit =
             usize::try_from(limit).map_err(|_| dm_error(DmAttachmentErrorKind::InvalidInput))?;
-        let (device, binding) = self
-            .unlock_device_outside_operations(DesktopStateError::FriendNetworkUnavailable)
+        let device = self
+            .bind_device_for_write(DesktopStateError::FriendNetworkUnavailable, || {
+                DesktopStateError::MessageHistory
+            })
             .await?;
-        let _operation = self.operations.lock().await;
-        if !self.device_binding_is_current(&binding, &device) {
-            device.lock();
-            return Err(DesktopStateError::MessageHistory);
-        }
         let page = self.app.message_history().shared_content(
             device.signing_device(),
             device.identity().account_id(),
@@ -1390,7 +1387,6 @@ impl DesktopState {
             before_seq.as_deref(),
             limit,
         );
-        device.lock();
         let page = page.map_err(map_dm_history_error)?;
         let transfers = self
             .dm_attachment_transfers
@@ -1418,14 +1414,9 @@ impl DesktopState {
             .map(parse_scoped_message_cursor)
             .transpose()?;
         let limit = usize::try_from(limit).map_err(|_| scoped_invalid_input())?;
-        let (device, binding) = self
-            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
-        let _operation = self.operations.lock().await;
-        if !self.device_binding_is_current(&binding, &device) {
-            device.lock();
-            return Err(scoped_stale_binding());
-        }
         let page = scoped_channel_shared_content(
             &self.app,
             device.signing_device(),
@@ -1435,7 +1426,6 @@ impl DesktopState {
             before,
             limit,
         );
-        device.lock();
         let page = page.map_err(|error| match error {
             SharedContentError::InvalidPage => scoped_invalid_input(),
             SharedContentError::Projection(error) => map_scoped_projection_error(error),

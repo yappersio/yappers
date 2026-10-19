@@ -15,13 +15,6 @@ mod app_lock_commands;
 mod attachment_image_preview_commands;
 mod attachment_safety_commands;
 mod attachment_thumbnail_commands;
-#[cfg(any(
-    target_os = "windows",
-    target_os = "macos",
-    target_os = "linux",
-    target_os = "android",
-    target_os = "ios"
-))]
 pub mod audio;
 mod background_notify;
 mod commands;

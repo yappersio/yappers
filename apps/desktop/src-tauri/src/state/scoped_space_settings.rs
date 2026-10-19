@@ -601,19 +601,13 @@ impl DesktopState {
     ) -> Result<ScopedCreateCategoryResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let now = now_ms()?;
-        let (device, binding) = self
-            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
-        let _operation = self.operations.lock().await;
-        if !self.device_binding_is_current(&binding, &device) {
-            device.lock();
-            return Err(scoped_stale_binding());
-        }
         let result =
             self.app
                 .scoped_rooms()
                 .create_category(device.signing_device(), room_id, &name, now);
-        device.lock();
         let category_id = result.map_err(map_scoped_room_error)?;
         Ok(ScopedCreateCategoryResponse {
             category_id: encode_id(category_id.as_bytes()),
@@ -630,14 +624,9 @@ impl DesktopState {
         let room_id = parse_scoped_room_id(&space_id)?;
         let category_id = parse_scoped_category_id(&category_id)?;
         let now = now_ms()?;
-        let (device, binding) = self
-            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
-        let _operation = self.operations.lock().await;
-        if !self.device_binding_is_current(&binding, &device) {
-            device.lock();
-            return Err(scoped_stale_binding());
-        }
         let result = self.app.scoped_rooms().rename_category(
             device.signing_device(),
             room_id,
@@ -645,7 +634,6 @@ impl DesktopState {
             &name,
             now,
         );
-        device.lock();
         let operation_id = result.map_err(map_scoped_room_error)?;
         Ok(ScopedOperationResponse {
             operation_id: encode_id(operation_id.as_bytes()),
@@ -661,21 +649,15 @@ impl DesktopState {
         let room_id = parse_scoped_room_id(&space_id)?;
         let category_id = parse_scoped_category_id(&category_id)?;
         let now = now_ms()?;
-        let (device, binding) = self
-            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
-        let _operation = self.operations.lock().await;
-        if !self.device_binding_is_current(&binding, &device) {
-            device.lock();
-            return Err(scoped_stale_binding());
-        }
         let result = self.app.scoped_rooms().archive_category(
             device.signing_device(),
             room_id,
             category_id,
             now,
         );
-        device.lock();
         let operation_id = result.map_err(map_scoped_room_error)?;
         Ok(ScopedOperationResponse {
             operation_id: encode_id(operation_id.as_bytes()),
@@ -710,14 +692,9 @@ impl DesktopState {
             .map(parse_scoped_channel_id)
             .transpose()?;
         let now = now_ms()?;
-        let (device, binding) = self
-            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
-        let _operation = self.operations.lock().await;
-        if !self.device_binding_is_current(&binding, &device) {
-            device.lock();
-            return Err(scoped_stale_binding());
-        }
         let result = self.app.scoped_rooms().move_channel(
             device.signing_device(),
             room_id,
@@ -726,7 +703,6 @@ impl DesktopState {
             ScopedChannelNeighbors { after, before },
             now,
         );
-        device.lock();
         let operation_id = result.map_err(map_scoped_room_error)?;
         Ok(ScopedOperationResponse {
             operation_id: encode_id(operation_id.as_bytes()),
@@ -756,14 +732,9 @@ impl DesktopState {
             Some(icon) => Some(Some(parse_scoped_icon_id(icon)?)),
         };
         let now = now_ms()?;
-        let (device, binding) = self
-            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
-        let _operation = self.operations.lock().await;
-        if !self.device_binding_is_current(&binding, &device) {
-            device.lock();
-            return Err(scoped_stale_binding());
-        }
         let result = self.app.scoped_rooms().update_channel(
             device.signing_device(),
             room_id,
@@ -774,7 +745,6 @@ impl DesktopState {
                 .map(|icon| icon.as_ref().map(RoomIconId::as_str)),
             now,
         );
-        device.lock();
         let operation_id = result.map_err(map_scoped_room_error)?;
         Ok(ScopedOperationResponse::new(operation_id))
     }
@@ -789,21 +759,15 @@ impl DesktopState {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         let now = now_ms()?;
-        let (device, binding) = self
-            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
-        let _operation = self.operations.lock().await;
-        if !self.device_binding_is_current(&binding, &device) {
-            device.lock();
-            return Err(scoped_stale_binding());
-        }
         let result = self.app.scoped_rooms().archive_channel(
             device.signing_device(),
             room_id,
             channel_id,
             now,
         );
-        device.lock();
         let operation_id = result.map_err(map_scoped_room_error)?;
         Ok(ScopedOperationResponse::new(operation_id))
     }
@@ -817,21 +781,15 @@ impl DesktopState {
     ) -> Result<ScopedOperationResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let now = now_ms()?;
-        let (device, binding) = self
-            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
-        let _operation = self.operations.lock().await;
-        if !self.device_binding_is_current(&binding, &device) {
-            device.lock();
-            return Err(scoped_stale_binding());
-        }
         let result = self.app.scoped_rooms().rename_space(
             device.signing_device(),
             room_id,
             name.trim(),
             now,
         );
-        device.lock();
         let operation_id = result.map_err(map_scoped_room_error)?;
         Ok(ScopedOperationResponse::new(operation_id))
     }
@@ -846,19 +804,13 @@ impl DesktopState {
     ) -> Result<ScopedOperationResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let now = now_ms()?;
-        let (device, binding) = self
-            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
-        let _operation = self.operations.lock().await;
-        if !self.device_binding_is_current(&binding, &device) {
-            device.lock();
-            return Err(scoped_stale_binding());
-        }
         let result = self
             .app
             .scoped_rooms()
             .archive_space(device.signing_device(), room_id, now);
-        device.lock();
         let operation_id = result.map_err(map_scoped_room_error)?;
         Ok(ScopedOperationResponse::new(operation_id))
     }
@@ -882,14 +834,9 @@ impl DesktopState {
             .as_deref()
             .map(parse_scoped_message_search_cursor)
             .transpose()?;
-        let (device, binding) = self
-            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
-        let _operation = self.operations.lock().await;
-        if !self.device_binding_is_current(&binding, &device) {
-            device.lock();
-            return Err(scoped_stale_binding());
-        }
         // R-DESK-1: a search walks and decrypts channel history on the store.
         let result = hub_app::run_store_work(|| {
             self.app.scoped_rooms().search_messages(
@@ -901,7 +848,6 @@ impl DesktopState {
                 limit,
             )
         });
-        device.lock();
         let page = result.map_err(map_scoped_message_search_error)?;
         Ok(ScopedMessageSearchResponse {
             results: page.results.into_iter().map(scoped_message_dto).collect(),
@@ -971,19 +917,13 @@ impl DesktopState {
     ) -> Result<ScopedOperationResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let now = now_ms()?;
-        let (device, binding) = self
-            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
-        let _operation = self.operations.lock().await;
-        if !self.device_binding_is_current(&binding, &device) {
-            device.lock();
-            return Err(scoped_stale_binding());
-        }
         let result =
             self.app
                 .scoped_rooms()
                 .clear_space_avatar(device.signing_device(), room_id, now);
-        device.lock();
         let operation_id = result.map_err(map_scoped_room_error)?;
         Ok(ScopedOperationResponse {
             operation_id: encode_id(operation_id.as_bytes()),
@@ -1122,19 +1062,13 @@ impl DesktopState {
         let room_id = parse_scoped_room_id(&space_id)?;
         let policy = parse_join_policy_wire_string(&policy)?;
         let now = now_ms()?;
-        let (device, binding) = self
-            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
-        let _operation = self.operations.lock().await;
-        if !self.device_binding_is_current(&binding, &device) {
-            device.lock();
-            return Err(scoped_stale_binding());
-        }
         let result =
             self.app
                 .scoped_rooms()
                 .set_join_policy(device.signing_device(), room_id, policy, now);
-        device.lock();
         let operation_id = result.map_err(map_scoped_join_request_error)?;
         Ok(ScopedOperationResponse {
             operation_id: encode_id(operation_id.as_bytes()),
@@ -1172,21 +1106,15 @@ impl DesktopState {
         let room_id = parse_scoped_room_id(&space_id)?;
         let policy = parse_history_policy_wire_string(&policy)?;
         let now = now_ms()?;
-        let (device, binding) = self
-            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
-        let _operation = self.operations.lock().await;
-        if !self.device_binding_is_current(&binding, &device) {
-            device.lock();
-            return Err(scoped_stale_binding());
-        }
         let result = self.app.scoped_rooms().set_history_policy(
             device.signing_device(),
             room_id,
             policy,
             now,
         );
-        device.lock();
         let operation_id = result.map_err(map_scoped_room_error)?;
         Ok(ScopedOperationResponse {
             operation_id: encode_id(operation_id.as_bytes()),
@@ -1281,16 +1209,10 @@ impl DesktopState {
             .map_err(map_scoped_endpoint_hint_network_error)?;
         drop(network);
         let now = now_ms()?;
-        let (device, binding) = self
-            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
-        let _operation = self.operations.lock().await;
-        if !self.device_binding_is_current(&binding, &device) {
-            device.lock();
-            return Err(scoped_stale_binding());
-        }
         let result = build(self.app.scoped_rooms(), device.signing_device(), hint, now);
-        device.lock();
         let link = result.map_err(map_scoped_join_link_create_error)?;
         let link_operation_id = link.link_operation_id();
         // The hint is signed by the key of the endpoint the link names, so it
@@ -1356,21 +1278,15 @@ impl DesktopState {
         let room_id = parse_scoped_room_id(&space_id)?;
         let link_operation_id = parse_scoped_operation_id(&link_operation_id)?;
         let now = now_ms()?;
-        let (device, binding) = self
-            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
-        let _operation = self.operations.lock().await;
-        if !self.device_binding_is_current(&binding, &device) {
-            device.lock();
-            return Err(scoped_stale_binding());
-        }
         let result = self.app.scoped_rooms().revoke_join_link(
             device.signing_device(),
             room_id,
             link_operation_id,
             now,
         );
-        device.lock();
         let operation_id = result.map_err(map_scoped_join_link_create_error)?;
         Ok(ScopedOperationResponse::new(operation_id))
     }
@@ -1519,21 +1435,15 @@ impl DesktopState {
         let room_id = parse_scoped_room_id(&space_id)?;
         let requester_account_id = parse_scoped_account_id(&requester_account_id)?;
         let now = now_ms()?;
-        let (device, binding) = self
-            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
-        let _operation = self.operations.lock().await;
-        if !self.device_binding_is_current(&binding, &device) {
-            device.lock();
-            return Err(scoped_stale_binding());
-        }
         let result = self.app.scoped_rooms().approve_join_request(
             device.signing_device(),
             room_id,
             requester_account_id,
             now,
         );
-        device.lock();
         let ticket = result.map_err(map_scoped_join_request_error)?;
         let invite_operation_id = ticket.invite_operation.unsigned.operation_id;
         Ok(ScopedApproveJoinRequestResponse {
