@@ -31,6 +31,7 @@ export const networkMessages: MessageCatalog["network"] = {
   statusLastResort: "Sunucularımız yanıt vermiyor; Yappers genel sunucuları kullanıyor.",
   toastLastResort: "Sunucularımız yanıt vermiyor; Yappers genel sunucuları kullanıyor.",
   toastLastResortEnded: "Sunucularımız yeniden yanıt veriyor ve kullanılıyor.",
+  toastReconnected: "Yedek relay üzerinden yeniden bağlanıldı.",
   statusApplying: "Uygulanıyor…",
   statusTesting: "Sunucuların deneniyor…",
   pkarrLabel: "Adres arama",

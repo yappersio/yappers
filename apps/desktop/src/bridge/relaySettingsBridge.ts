@@ -41,7 +41,13 @@ export type RelayStatusKind = (typeof RELAY_STATUS_KINDS)[number];
 /** The kinds that name the connected home relay. */
 const RELAY_STATUS_KINDS_WITH_HOME: readonly RelayStatusKind[] = ["custom", "fallen_back"];
 
-export const RELAY_NOTICES = ["fell_back", "recovered", "last_resort", "last_resort_ended"] as const;
+export const RELAY_NOTICES = [
+  "fell_back",
+  "recovered",
+  "last_resort",
+  "last_resort_ended",
+  "reconnected",
+] as const;
 
 export type RelayNotice = (typeof RELAY_NOTICES)[number];
 

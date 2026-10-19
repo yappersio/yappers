@@ -48,6 +48,7 @@ export function relayToastFor(
       };
     case "last_resort":
     case "last_resort_ended":
+    case "reconnected":
       return { notice: event.notice, host: null };
   }
 }
@@ -63,6 +64,8 @@ export function relayToastMessage(toast: RelayToast, text: MessageCatalog["netwo
       return text.toastLastResort;
     case "last_resort_ended":
       return text.toastLastResortEnded;
+    case "reconnected":
+      return text.toastReconnected;
   }
 }
 

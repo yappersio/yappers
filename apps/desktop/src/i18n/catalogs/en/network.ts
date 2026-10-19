@@ -34,6 +34,7 @@ export const networkMessages = {
   statusLastResort: "Our relays aren't answering, so Yappers is using public relays.",
   toastLastResort: "Our relays aren't answering, so Yappers is using public relays.",
   toastLastResortEnded: "Our relays are answering again. Yappers is using them.",
+  toastReconnected: "Reconnected through a backup relay.",
   statusApplying: "Applying...",
   statusTesting: "Testing your relays...",
   pkarrLabel: "Address lookup",
