@@ -35,7 +35,6 @@ import { StageHeaderSlot } from "../../app/shell/RegionSlots";
 import { placeOfSpace } from "../../app/shell/spaceTravel";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useDecor } from "../../shared/theme/decorSlots";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { GameIconWithFallback } from "../../shared/ui/icons/game/GameIconWithFallback";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
@@ -526,7 +525,7 @@ function VoiceNowSpeaking({
       <span
         data-scope="voice-stage"
         data-part="now-name"
-        lang={name === null ? undefined : userTextLang(name)}
+        data-user-text={name === null ? undefined : ""}
         className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-now-name"
       >
         {name}
@@ -809,7 +808,7 @@ export function ScopedVoiceStageView({
               data-scope="voice-stage"
               data-part="title"
               data-truncate=""
-              lang={userTextLang(channelName)}
+              data-user-text=""
               className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-title"
             >
               {channelName}
@@ -833,7 +832,7 @@ export function ScopedVoiceStageView({
                 <span
                   data-scope="voice-stage"
                   data-part="meta-space"
-                  lang={userTextLang(view.spaceName)}
+                  data-user-text=""
                   className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-meta-space"
                 >
                   {view.spaceName}

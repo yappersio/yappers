@@ -37,7 +37,6 @@ import { useSpaceIconUrl } from "../../../../features/scopedSpaces/spaceImages";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import { FolderArtGlyph, folderTintStyle } from "../../../../features/dock/FolderArt";
 import { useDecor, type SpaceSwitcherProps } from "../../../theme/decorSlots";
-import { titleTextLang } from "../../../theme/userTextLang";
 import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
 import { HubHoverCard } from "../../../ui/overlay/HubHoverCard";
 import { HubButton } from "../../../ui/primitive/HubButton";
@@ -131,7 +130,7 @@ function SpaceLens({ item }: { item: SwitcherSpaceItem }) {
   return (
     <span data-scope="horizon-beacon" data-part="lens" className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-lens">
       {picture === null ? (
-        <span data-scope="horizon-beacon" data-part="code" lang={titleTextLang(item.name)} className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-code">
+        <span data-scope="horizon-beacon" data-part="code" data-user-text="" className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-code">
           {item.code}
         </span>
       ) : (
@@ -167,7 +166,6 @@ function BeaconEntry({
   };
   if (item.kind !== "space" && item.kind !== "group") return null;
   const name = item.kind === "space" ? item.name : item.label;
-  const lang = titleTextLang(name);
   const beacon = (
     <button type="button" {...anatomyProps("button", {
 "data-scope": "switcher",
@@ -219,7 +217,7 @@ function BeaconEntry({
           <AudioLines size={10} />
         </span>
       )}
-      <span data-scope="horizon-beacon" data-part="label" aria-hidden="true" lang={lang} className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-label">
+      <span data-scope="horizon-beacon" data-part="label" aria-hidden="true" data-user-text="" className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-label">
         {/* The text is its own box, so a long name ends in an ellipsis while the label's pool
             (its ::before) keeps its soft edge (THEME2: no label runs into its neighbour's). */}
         <span data-scope="horizon-beacon" data-part="label-text" className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-label-text">

@@ -4,7 +4,6 @@ import { Folder } from "lucide-react";
 import { useEffect, useState, type CSSProperties } from "react";
 
 import type { ScopedSpaceAvatarSummary } from "../../bridge/scopedSpacesBridge";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { GameIconWithFallback } from "../../shared/ui/icons/game/GameIconWithFallback";
 import { useSpaceImage } from "../scopedSpaces/spaceImages";
 import { createFolderArtPhotoLease } from "./folderArtPhotoLease";
@@ -56,7 +55,7 @@ function GridCell({ space }: { space: FolderGridSpace }) {
       className="hub-has-scope hub-scope-folder-art hub-has-part hub-part-cell"
     >
       {url === null ? (
-        <span data-scope="folder-art" data-part="initial" lang={userTextLang(space.name)}
+        <span data-scope="folder-art" data-part="initial" data-user-text=""
           className="hub-has-scope hub-scope-folder-art hub-has-part hub-part-initial"
         >
           {Array.from(space.code || space.name)[0] ?? ""}

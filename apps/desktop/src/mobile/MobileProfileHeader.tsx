@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 import { ProfileBannerArt } from "../features/profile/ProfileBannerArt";
 import { HubAvatar } from "../shared/ui/primitive/HubAvatar";
-import { userTextLang } from "../shared/theme/userTextLang";
 import "./MobileProfile.css";
 
 export function MobileProfileHeader({ accountId, name, banner, label, about, status, aboutLabel, children }: {
@@ -14,7 +13,7 @@ export function MobileProfileHeader({ accountId, name, banner, label, about, sta
       <HubAvatar seed={accountId} name={name} size="2xl" standalone={false} />
       <div className="mobile-profile-photo-actions">{children}</div>
     </div>
-    <strong className="mobile-profile-name" lang={userTextLang(name)} title={name}>{name}</strong>
+    <strong className="mobile-profile-name" data-user-text="" title={name}>{name}</strong>
     {status.trim() && <p className="mobile-profile-status" dir="auto">{status}</p>}
     {about.trim() && <dl className="mobile-profile-about"><dt>{aboutLabel}</dt><dd dir="auto">{about}</dd></dl>}
   </section>;

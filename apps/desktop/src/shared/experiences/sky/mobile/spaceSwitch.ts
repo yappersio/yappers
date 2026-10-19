@@ -1,5 +1,4 @@
 import type { MobileSpaceSwitch, MobileSpaceSwitchContext } from "../../../theme/mobileKit";
-import { titleTextLang } from "../../../theme/userTextLang";
 import { cachedMobileWorld } from "../../../ui/portal/mobileSwitchArt";
 
 /** Cloud fly-through: two static cloud banks cover the route, then part around its place. */
@@ -8,7 +7,7 @@ export function spaceSwitch({ layer, to, arrived }: MobileSpaceSwitchContext): M
   const cover = doc.createElement("div"); cover.className = "mobile-sky-switch-cover";
   const art = cachedMobileWorld(doc, to.place); if (art) cover.append(art);
   const title = doc.createElement("div"); title.className = "mobile-sky-switch-title";
-  title.textContent = to.label; title.lang = titleTextLang(to.label);
+  title.textContent = to.label; title.dataset.userText = "";
   const clouds = ["left", "right"].map(side => {
     const bank = doc.createElement("div"); bank.className = `mobile-sky-switch-cloud mobile-sky-switch-${side}`; return bank;
   });

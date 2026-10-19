@@ -3,7 +3,6 @@ import { useEffect } from "react";
 
 import type { DmCall } from "../../../bridge/dmCallsBridge";
 import { useI18n } from "../../../i18n/I18nProvider";
-import { userTextLang } from "../../../shared/theme/userTextLang";
 import { HubAvatar } from "../../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../../shared/ui/primitive/HubButton";
 import { announceMessage } from "../../../shared/ui/primitive/liveAnnouncer";
@@ -104,7 +103,7 @@ export function DmCallIncomingCard({
           data-part="name"
           data-type="author"
           data-truncate=""
-          lang={userTextLang(name)}
+          data-user-text=""
           className="hub-has-scope hub-scope-dm-call-card hub-has-part hub-part-name"
         >
           {name}

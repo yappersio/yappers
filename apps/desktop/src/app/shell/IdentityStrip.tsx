@@ -16,7 +16,6 @@ import {
 } from "../../features/people/currentFriendCodeStore";
 import { friendCodeMasked, useFriendCodeMasked } from "../../features/people/friendCodeMask";
 import { useI18n } from "../../i18n/I18nProvider";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { toast } from "../../shared/ui/overlay/toast";
@@ -163,7 +162,7 @@ export function IdentityStrip({ accountId, profile, online }: IdentityStripProps
             data-part="name"
             data-type="author"
             data-truncate=""
-            lang={name === null ? undefined : userTextLang(name)}
+            data-user-text={name === null ? undefined : ""}
             className="hub-has-scope hub-scope-identity-strip hub-has-part hub-part-name"
           >
             {shownName}
@@ -173,7 +172,6 @@ export function IdentityStrip({ accountId, profile, online }: IdentityStripProps
             data-part="secondary"
             data-type="meta"
             data-truncate=""
-            lang={profile?.status == null ? undefined : userTextLang(secondary)}
             data-user-text={profile?.status == null ? undefined : ""}
             className="hub-has-scope hub-scope-identity-strip hub-has-part hub-part-secondary"
           >

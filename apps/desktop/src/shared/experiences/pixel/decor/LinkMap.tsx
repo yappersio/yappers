@@ -16,7 +16,6 @@ import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import type { DecorSlotProps } from "../../../theme/decorSlots";
 import { layoutLinkMap, type LinkMapFrame } from "../../../theme/linkMapLayout";
 import { linkLabel, linkMapFacts } from "../../../theme/linkMapModel";
-import { userTextLang } from "../../../theme/userTextLang";
 import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
 import { HubVisuallyHidden } from "../../../ui/primitive/HubVisuallyHidden";
 import { avatarSprite } from "../art/renderAvatar";
@@ -142,7 +141,7 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
               className="hub-has-scope hub-scope-link-map hub-has-part hub-part-node"
             >
               <PixelSprite sprite={sprite} />
-              <span data-scope="link-map" data-part="label" lang={userTextLang(node.node.label)}
+              <span data-scope="link-map" data-part="label" data-user-text=""
                 className="hub-has-scope hub-scope-link-map hub-has-part hub-part-label"
               >
                 {node.node.kind === "self" ? text.you : linkLabel(node.node, LABEL_CHARS)}
@@ -163,7 +162,7 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
       <HubVisuallyHidden as="ul">
         {linkMapFacts(nodes, edges, words).map((fact) => (
           <li key={fact.id}>
-            <span lang={userTextLang(fact.label)}>{fact.label}</span>
+            <span data-user-text="">{fact.label}</span>
             {fact.note !== "" && `, ${fact.note}`}
           </li>
         ))}

@@ -35,7 +35,6 @@ import {
   summariseLinkMap,
   type LinkMapStatus,
 } from "../../../theme/linkMapModel";
-import { userTextLang } from "../../../theme/userTextLang";
 import { fnv1a32 } from "../../../ui/art/seed";
 import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
 import { HubVisuallyHidden } from "../../../ui/primitive/HubVisuallyHidden";
@@ -348,7 +347,7 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
               <path d={`M${node.x - 5} ${node.y - 5}h10v10h-10Z`} data-part="square"
                 className="hub-has-part hub-part-square"
               />
-              <text x={node.x} y={node.y + 17} textAnchor="middle" data-part="label" lang={userTextLang(node.node.label)}
+              <text x={node.x} y={node.y + 17} textAnchor="middle" data-part="label" data-user-text=""
                 className="hub-has-part hub-part-label"
               >
                 {linkLabel(node.node, LABEL_CHARS)}
@@ -388,7 +387,7 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
       <HubVisuallyHidden as="ul">
         {linkMapFacts(nodes, edges, words).map((fact) => (
           <li key={fact.id}>
-            <span lang={userTextLang(fact.label)}>{fact.label}</span>
+            <span data-user-text="">{fact.label}</span>
             {fact.note !== "" && `, ${fact.note}`}
           </li>
         ))}

@@ -8,7 +8,6 @@ import { useId, useState } from "react";
 
 import { useI18n } from "../../../../i18n/I18nProvider";
 import { HubFormDialog } from "../../../ui/overlay/HubFormDialog";
-import { userTextLang } from "../../../theme/userTextLang";
 import { PIXEL_BUILDING_IDS, PIXEL_BUILDINGS, type PixelBuildingId } from "../art/buildings";
 import { buildingChoicesStore } from "../buildingChoices";
 import { PixelSprite } from "./PixelSprite";
@@ -62,7 +61,7 @@ export function BuildingPicker({ accountId, spaceId, spaceName, onClose }: {
     ? (buildingChoicesStore.getState().choices[spaceId] ?? AUTOMATIC) : AUTOMATIC;
   const [value, setValue] = useState<BuildingValue>(initial);
   return (
-    <HubFormDialog open onClose={onClose} title={<span lang={userTextLang(spaceName)}>{text.title(spaceName)}</span>}
+    <HubFormDialog open onClose={onClose} title={<span data-user-text="">{text.title(spaceName)}</span>}
       description={text.description} size="lg" submitLabel={text.use} dirty={value !== initial}
       onSubmit={() => {
         buildingChoicesStore.getState().activate(accountId);

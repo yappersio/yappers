@@ -6,7 +6,6 @@ import { buildSpaceChannelRoute, productLocationState } from "../../app/router/r
 import type { ScopedVoiceChannel } from "../../bridge/scopedVoiceBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { shortId } from "../../shared/format/shortId";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { fetchScopedSpaceChannels } from "../scopedSpaces/scopedSpaceQueries";
@@ -100,7 +99,7 @@ function ConnectedVoiceCard({ accountId, channel }: { accountId: string; channel
         >
           {messages.voice.connected}
         </p>
-        <p data-scope="home-voice" data-part="place" lang={userTextLang(place)}
+        <p data-scope="home-voice" data-part="place" data-user-text=""
           className="hub-has-scope hub-scope-home-voice hub-has-part hub-part-place"
         >
           {place}

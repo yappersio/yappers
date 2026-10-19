@@ -53,8 +53,8 @@ describe("ScopedChannelTopic", () => {
     expect(textContent(button!)).toBe("Where we go and when");
   });
 
-  it("keeps a topic's own language", () => {
-    expect(render("Sabah 09:00'da buluşuyoruz\nSaat 10'da kalkış")).toContain("lang=");
+  it("marks a topic as user text", () => {
+    expect(render("Sabah 09:00'da buluşuyoruz\nSaat 10'da kalkış")).toContain("data-user-text=");
   });
 
   it("speaks Turkish around the topic", () => {

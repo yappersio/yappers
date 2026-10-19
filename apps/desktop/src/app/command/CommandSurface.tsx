@@ -502,7 +502,7 @@ export function CommandSurface() {
                     <span data-scope="command" data-part="item-text"
                       className="hub-has-scope hub-scope-command hub-has-part hub-part-item-text"
                     >
-                      <span data-scope="command" data-part="item-title" data-type="nav-item" data-truncate="" lang={result.titleLang}
+                      <span data-scope="command" data-part="item-title" data-type="nav-item" data-truncate="" data-user-text={result.userTitle === true ? "" : undefined}
                         className="hub-has-scope hub-scope-command hub-has-part hub-part-item-title"
                       >
                         {result.title}

@@ -8,7 +8,6 @@ import { usePortalPrepare } from "../../app/shell/usePortalPrepare";
 import { useSpaceTravel } from "../../app/shell/spaceTravel";
 import type { ScopedDashboardChannel } from "../../bridge/scopedSpacesDashboardBridge";
 import { useI18n } from "../../i18n/I18nProvider";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { GameIconWithFallback } from "../../shared/ui/icons/game/GameIconWithFallback";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
@@ -56,11 +55,11 @@ export function ScopedSpacesDashboardNav({ accountId, spaces, voice, loading = t
           {rows.unread.map(({ space, channel }) => <li key={`${space.spaceId}:${channel.channelId}`}>
             <ScopedDashboardChannelLink accountId={accountId} spaceId={space.spaceId}
               spaceName={space.name} channel={channel}>
-              <span data-scope="spaces-dashboard-nav" data-part="channel-name" lang={userTextLang(channel.name)} className="hub-has-scope hub-scope-spaces-dashboard-nav hub-has-part hub-part-channel-name">
+              <span data-scope="spaces-dashboard-nav" data-part="channel-name" data-user-text="" className="hub-has-scope hub-scope-spaces-dashboard-nav hub-has-part hub-part-channel-name">
                 {channel.name}
               </span>
               <span data-scope="spaces-dashboard-nav" data-part="space-name" data-type="caption"
-                lang={userTextLang(space.name)} className="hub-has-scope hub-scope-spaces-dashboard-nav hub-has-part hub-part-space-name">{space.name}</span>
+                data-user-text="" className="hub-has-scope hub-scope-spaces-dashboard-nav hub-has-part hub-part-space-name">{space.name}</span>
               <ScopedDashboardCounts unread={channel.unreadCount} mentions={channel.mentionCount}
                 partial={channel.mentionsPartial} />
             </ScopedDashboardChannelLink>
@@ -82,8 +81,8 @@ export function ScopedSpacesDashboardNav({ accountId, spaces, voice, loading = t
                   messages.voice.joinChannel(text.dashboardChannelInSpace(channel.name, space.name))}
                 onClick={(event) => voice.onJoin(space.spaceId, channel.channelId, event)}>
                 <span data-scope="spaces-dashboard-nav" data-part="voice-copy" className="hub-has-scope hub-scope-spaces-dashboard-nav hub-has-part hub-part-voice-copy">
-                  <span lang={userTextLang(channel.name)}>{channel.name}</span>
-                  <span data-type="caption" lang={userTextLang(space.name)}>{space.name}</span>
+                  <span data-user-text="">{channel.name}</span>
+                  <span data-type="caption" data-user-text="">{space.name}</span>
                 </span>
                 <span id={`dashboard-nav-room-${space.spaceId}-${channel.channelId}-people`} data-numeric="">{text.dashboardVoicePeople(channel.participants.length,numbers.format(channel.participants.length))}</span>
               </HubButton>
@@ -114,7 +113,7 @@ function DashboardSpaceNavRow({ accountId, space }: { accountId: string; space: 
 })}>
       <HubListRow icon={<ScopedSpaceAvatar spaceId={space.spaceId} name={space.name}
         avatar={space.avatar} size="compact" />}
-        label={<span lang={userTextLang(space.name)}>{space.name}</span>} meta={online}
+        label={<span data-user-text="">{space.name}</span>} meta={online}
         end={<ScopedDashboardCounts unread={space.unreadCount} mentions={space.mentionCount}
           partial={space.mentionsPartial} />} />
     </Link>

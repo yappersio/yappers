@@ -5,7 +5,6 @@ import { useStore } from "zustand";
 
 import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { GameIcon } from "../../shared/ui/icons/game/GameIcon";
 import { useGameIconStatus } from "../../shared/ui/icons/game/GameIconWithFallback";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
@@ -81,7 +80,7 @@ export function ScopedRoleLabel({ role }: { role: Pick<ScopedRoleSummary, "name"
       <span
         data-scope="role-label"
         data-part="name"
-        lang={userTextLang(role.name)}
+        data-user-text=""
         style={roleNameStyle(color)}
         className="hub-has-scope hub-scope-role-label hub-has-part hub-part-name"
       >

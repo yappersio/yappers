@@ -26,7 +26,6 @@ import { usePeerTravel } from "../../app/shell/spaceTravel";
 import type { ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { shortId } from "../../shared/format/shortId";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { directMessageEntries, pinnedContactIds } from "./messagesNavModel";
@@ -166,7 +165,7 @@ export function MessagesNav({
                         <HubAvatar seed={entry.contact.accountId} name={entry.name} size="lg" standalone={false} presence={shown.dot} />
                       </span>
                       <span data-scope="nav-item" data-part="label" data-type="nav-item" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-label">
-                        <span data-scope="messages-nav" data-part="name" lang={userTextLang(entry.name)} className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-name">
+                        <span data-scope="messages-nav" data-part="name" data-user-text="" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-name">
                           {entry.name}
                         </span>
                         {status !== null && status.length > 0 && (
@@ -312,7 +311,7 @@ function CanvasSection({
                         <LayoutGrid focusable={false} />
                       </span>
                       <span data-scope="nav-item" data-part="label" data-type="nav-item" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-label">
-                        <span data-scope="messages-nav" data-part="name" lang={userTextLang(canvas.name)} className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-name">
+                        <span data-scope="messages-nav" data-part="name" data-user-text="" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-name">
                           {canvas.name}
                         </span>
                       </span>

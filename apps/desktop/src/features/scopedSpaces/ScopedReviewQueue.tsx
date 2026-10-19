@@ -13,7 +13,6 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "reac
 import { scopedHeldMessages, type ScopedHeldMessage } from "../../bridge/scopedWordFilterBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../i18n/types";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { toast } from "../../shared/ui/overlay/toast";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
@@ -186,7 +185,7 @@ export function ScopedReviewQueueView({
                   <p data-scope="review-queue" data-part="meta" data-type="caption"
                     className="hub-has-scope hub-scope-review-queue hub-has-part hub-part-meta"
                   >
-                    <b lang={userTextLang(row.authorName)}>{row.authorName}</b>
+                    <b data-user-text="">{row.authorName}</b>
                     <span>{row.channelLabel}</span>
                     <time dateTime={new Date(row.createdAtMs).toISOString()} data-numeric="">
                       {time.format(row.createdAtMs)}

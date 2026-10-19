@@ -2,4 +2,4 @@
  * Keep this blocking entry stylesheet in parity with src/styles/layers.css.
  */
 @layer hub.legacy, hub.reset, hub.tokens, hub.base, hub.components, hub.features, hub.skins, hub.mobile,
-  hub.mobile-skins, hub.a11y;
+  hub.mobile-skins, hub.user-text, hub.a11y;

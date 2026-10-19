@@ -13,7 +13,6 @@ import type { ScopedChannelGrantee } from "../../bridge/scopedValidation";
 import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
 import { scopedSearchSpaceMembers, type ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { foldForMatch } from "../../shared/ui/primitive/HubCombobox";
 
@@ -180,7 +179,7 @@ export function ScopedGranteePicker({
                   : <span data-scope="grantee-picker" data-part="icon" className="hub-has-scope hub-scope-grantee-picker hub-has-part hub-part-icon">
                     {option.grantee.kind === "everyone" ? <Users aria-hidden="true" size={16} /> : <Tags aria-hidden="true" size={16} />}
                   </span>}
-                <span data-scope="grantee-picker" data-part="name" lang={userTextLang(option.label)} dir="auto"
+                <span data-scope="grantee-picker" data-part="name" data-user-text="" dir="auto"
                   className="hub-has-scope hub-scope-grantee-picker hub-has-part hub-part-name">{option.label}</span>
                 {option.grantee.kind === "role" && <span data-scope="grantee-picker" data-part="kind" data-type="caption"
                   className="hub-has-scope hub-scope-grantee-picker hub-has-part hub-part-kind">{messages.spaceAdmin.granteeKinds.role}</span>}
@@ -215,7 +214,7 @@ export function ScopedGranteeChips({ items, disabled = false, onRemove }: {
           {item.grantee.kind === "member"
             ? <HubAvatar seed={item.grantee.accountId} name={item.label} size="xs" standalone={false} />
             : <Tags aria-hidden="true" size={14} />}
-          <span lang={userTextLang(item.label)} dir="auto">{item.label}</span>
+          <span data-user-text="" dir="auto">{item.label}</span>
           <button type="button" disabled={disabled} aria-label={messages.scopedSpaces.removeGrantee(item.label)}
             data-scope="grantee-chips" data-part="remove" className="hub-has-scope hub-scope-grantee-chips hub-has-part hub-part-remove"
             onClick={() => onRemove(item.grantee)}>

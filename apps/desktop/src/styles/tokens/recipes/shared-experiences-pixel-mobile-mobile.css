@@ -1,10 +1,8 @@
 /* Scoped recipes consumed by shared/experiences/pixel/mobile/mobile.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
   :root.hub-exp-pixel[data-mobile-runtime] {
-    .mobile-shell[data-platform="mobile"] .mobile-header-title {
-        --hub-shadow-shared-experiences-pixel-mobile-mobile-1: 0 0 0 var(--hub-px) var(--pixel-roof-900); }
-    .mobile-shell[data-platform="mobile"] .mobile-header > .hub-scope-icon-button {
-        --hub-shadow-shared-experiences-pixel-mobile-mobile-2: inset 0 0 0 var(--hub-px) var(--pixel-roof-900); }
-    .mobile-shell[data-platform="mobile"] .mobile-header-search:not([hidden]) {
+    /* The one sign-plate ring of every box in the header lane (title, buttons, search), drawn
+       inset so each plate's border sits inside its lane box and the plates line up edge to edge. */
+    .mobile-shell[data-platform="mobile"] .mobile-header {
         --hub-shadow-shared-experiences-pixel-mobile-mobile-2: inset 0 0 0 var(--hub-px) var(--pixel-roof-900); }
     .mobile-navigation-marker {
         --hub-shadow-shared-experiences-pixel-mobile-mobile-3: inset 0 -3px var(--hub-surface-sunken),0 3px var(--pixel-roof-900); }

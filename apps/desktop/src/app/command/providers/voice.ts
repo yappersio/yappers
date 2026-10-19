@@ -3,7 +3,6 @@
 // channel, "Leave voice" and "Mute" or "Unmute". Voice actions are never
 // recents.
 
-import { userTextLang } from "../../../shared/theme/userTextLang";
 import type { CommandProvider, CommandResult } from "../types";
 import { stableById } from "./shared";
 
@@ -50,7 +49,7 @@ export const voiceProvider: CommandProvider = {
             id: `voice:join:${list.spaceId}:${channel.channelId}`,
             group: "actions",
             title: copy.voice.join(channel.name),
-            titleLang: userTextLang(channel.name),
+            userTitle: true,
             subtitle: copy.voice.joinSubtitle(list.spaceName),
             keywords: [channel.name, list.spaceName, ...copy.voice.keywords],
             icon: "voice",

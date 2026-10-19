@@ -8,7 +8,6 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { useDecor } from "../../shared/theme/decorSlots";
 import { getThemePack } from "../../shared/theme/packRegistry";
 import type { VoiceContextMode } from "../../shared/theme/themePack";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
@@ -108,7 +107,7 @@ export const ScopedVoiceSession = memo(function ScopedVoiceSession({
           <p data-scope="voice-session" data-part="kicker" aria-hidden="true" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-kicker">
             <span>{text.kickerVoice}</span>
             <span data-scope="voice-session" data-part="kicker-sep" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-kicker-sep" />
-            <span lang={userTextLang(view.channel?.name ?? "")}>{view.channel?.name}</span>
+            <span data-user-text="">{view.channel?.name}</span>
           </p>
           <h2 data-scope="voice-session" data-part="title" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-title">
             <span data-scope="voice-session" data-part="title-session" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-title-session">
@@ -257,7 +256,7 @@ const VoiceSessionPeer = memo(function VoiceSessionPeer({
         standalone={false}
       />
       <span data-scope="voice-session" data-part="peer-name" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-peer-name">
-        <span data-truncate="" lang={userTextLang(tile.name)}>
+        <span data-truncate="" data-user-text="">
           {tile.name}
         </span>
         {tile.blocked && <ScopedVoiceBlockedTag />}

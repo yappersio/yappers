@@ -73,8 +73,8 @@ export interface CommandResult {
   intent: CommandIntent;
   sourceRevision: number;
   safeRecentDestination: boolean;
-  /** A user-written name in the title: its own language, for casing (design-system 3.6). */
-  titleLang?: "tr";
+  /** The title is a user-written name, drawn exactly as typed (no casing). */
+  userTitle?: boolean;
   /** A channel's own icon (a library id, test round 1, T19), drawn in place of `icon`'s glyph. */
   gameIcon?: string | null;
 }

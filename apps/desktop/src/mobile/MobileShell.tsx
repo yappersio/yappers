@@ -209,7 +209,7 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
     <MobileHeaderBackContext.Provider value={backControl}>
     <ScenePlacementContext.Provider value={placement}>
     <MobileVoiceContext.Provider value={voiceOwner}>
-      <div data-platform="mobile" data-mobile-shell="" data-channel={channelOpen ? "open" : "none"}
+      <div data-platform="mobile" data-mobile-shell="" data-channel={channelOpen ? "open" : "none"} data-group={path.startsWith("/messages/groups/") ? "" : undefined}
         data-page={page ? "open" : undefined} data-list={messagesList ? "messages" : spacesList ? "spaces" : undefined}
         data-overview={homeOpen || spacesList ? "" : undefined}
         data-drawer={drawer.side ?? "closed"} data-backdrop={backdrop ? "" : undefined} data-scope="shell" data-part="root"
@@ -259,7 +259,7 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
             {!lite && <HubIconButton label={messages.shell.routes.spaces} icon={<Users size={24} />} onClick={() => go(productRoutePaths.spaces)} />}
           </nav>
           <section className="mobile-nav">
-            <div className="mobile-drawer-heading"><span>{navLabel ?? copy.menu}</span><HubIconButton label={copy.close} icon={<CloseIcon size={22} />} onClick={() => drawer.setSide(null)} /></div>
+            <div className="mobile-drawer-heading"><span data-user-text={navLabel !== null && path.startsWith(`${productRoutePaths.spaces}/`) ? "" : undefined}>{navLabel ?? copy.menu}</span><HubIconButton label={copy.close} icon={<CloseIcon size={22} />} onClick={() => drawer.setSide(null)} /></div>
             <div ref={navHeader} className="hub-scope-shell hub-part-nav-header-host" />
             <div ref={nav} className="mobile-nav-body hub-scope-shell hub-part-nav-content-host" />
             {!navLabel && <div className="mobile-nav-fallback">{controls.map(({ id, path: destination, label, Icon }) => <button key={id} type="button" onClick={() => go(destination)}><Icon size={22} />{label}</button>)}</div>}

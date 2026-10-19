@@ -21,7 +21,6 @@ import { SpaceHeaderIcon } from "../../../../features/scopedSpaces/SpaceHeaderIc
 import { SpaceHeaderPhoto } from "../../../../features/scopedSpaces/SpaceHeaderPhoto";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import type { SpaceHeaderProps } from "../../../theme/decorSlots";
-import { titleTextLang } from "../../../theme/userTextLang";
 import { usePlaceArt } from "../../../ui/art/usePlaceArt";
 import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
 import { windowSizeStore } from "../../../ui/portal/worldBakeQueue";
@@ -68,7 +67,6 @@ export function SpaceHeader({ space, place, status, facts, onRetry, menu }: Spac
   const text = messages.experienceRelay.place;
   const encryption = messages.experienceRelay.encryption;
   const shellText = messages.shell.spaceHeader;
-  const lang = titleTextLang(space.name);
   const format = new Intl.NumberFormat(localeTag);
   const online = facts?.online ?? null;
   const members = facts?.members ?? null;
@@ -106,7 +104,7 @@ export function SpaceHeader({ space, place, status, facts, onRetry, menu }: Spac
         </div>
         <div data-scope="space-header" data-part="bottom" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-bottom">
           <SpaceHeaderIcon spaceId={space.id} />
-          <h2 data-scope="space-header" data-part="name" data-type="space-title" data-truncate="" lang={lang} className="hub-has-scope hub-scope-space-header hub-has-part hub-part-name">
+          <h2 data-scope="space-header" data-part="name" data-type="space-title" data-truncate="" data-user-text="" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-name">
             {space.name}
           </h2>
           <span data-scope="space-header" data-part="meta" data-numeric="" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-meta">

@@ -9,7 +9,6 @@
 
 import { useI18n } from "../../../../i18n/I18nProvider";
 import type { SpacePeekProps } from "../../../theme/decorSlots";
-import { titleTextLang } from "../../../theme/userTextLang";
 import { placeFramings } from "../art/renderPlace";
 import { Aperture } from "./aperture";
 import { RING_PX } from "./SpaceSwitcher";
@@ -46,7 +45,7 @@ export function SpacePeek({ item, anchor }: SpacePeekProps) {
       <span data-scope="space-peek" data-part="text"
         className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-text"
       >
-        <span data-scope="space-peek" data-part="name" data-truncate="" lang={titleTextLang(item.name)}
+        <span data-scope="space-peek" data-part="name" data-truncate="" data-user-text=""
           className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-name"
         >
           {item.name}

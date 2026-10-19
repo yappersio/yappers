@@ -8,7 +8,6 @@ import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { ChannelMuteToggle } from "../../app/notifications/ChannelMuteToggle";
 import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
-import { titleTextLang } from "../../shared/theme/userTextLang";
 import { useAppearance } from "../../shared/theme/useAppearance";
 import { GameIcon } from "../../shared/ui/icons/game/GameIcon";
 import { useGameIconStatus } from "../../shared/ui/icons/game/GameIconWithFallback";
@@ -86,7 +85,6 @@ export function ScopedChannelHeader({
   const Icon = channel.isPrivate ? Lock : readOnly ? Megaphone : Hash;
   // The channel's own icon (test round 1, T19), unless the library does not have it.
   const ownIcon = useGameIconStatus(channel.icon) === "unknown" ? null : channel.icon;
-  const lang = titleTextLang(channel.name);
 
   return (
     <div
@@ -99,7 +97,7 @@ export function ScopedChannelHeader({
         <p data-scope="channel-header" data-part="kicker" data-type="micro" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-kicker">
           {categoryName !== null && (
             <>
-              <span lang={titleTextLang(categoryName)} aria-hidden="true">
+              <span data-user-text="" aria-hidden="true">
                 {categoryName}
               </span>
               <span data-scope="channel-header" data-part="kicker-rule" aria-hidden="true" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-kicker-rule">
@@ -127,7 +125,7 @@ export function ScopedChannelHeader({
               #
             </span>
           )}
-          <h1 data-scope="channel-header" data-part="title" data-type="channel-title" data-truncate="" lang={lang} className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-title">
+          <h1 data-scope="channel-header" data-part="title" data-type="channel-title" data-truncate="" data-user-text="" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-title">
             {channel.name}
           </h1>
           {channel.isPrivate && (

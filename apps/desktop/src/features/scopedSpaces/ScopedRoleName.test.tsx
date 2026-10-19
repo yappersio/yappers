@@ -145,8 +145,8 @@ describe("ScopedRoleLabel", () => {
     expect(markup).toContain(">Moderators<");
   });
 
-  it("keeps a role's name in its own language", () => {
-    expect(html(<ScopedRoleLabel role={role({ name: "Şefler" })} />)).toContain('lang="tr"');
+  it("marks a role's name so no look recases it", () => {
+    expect(html(<ScopedRoleLabel role={role({ name: "Şefler" })} />)).toContain('data-user-text=""');
     expect(html(<ScopedRoleLabel role={role({ name: "Chiefs" })} />)).not.toContain("lang=");
   });
 });

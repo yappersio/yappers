@@ -26,7 +26,6 @@ import { memo, useCallback, useState, type KeyboardEvent, type MouseEvent } from
 import type { ScopedSpaceModeration } from "../../bridge/scopedModerationBridge";
 import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import {
@@ -185,7 +184,7 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
               data-scope="space-members"
               data-part="name-text"
               data-name-kind={view.nameKind}
-              lang={userTextLang(view.name)}
+              data-user-text=""
               style={roleNameStyle(nameColor)} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-name-text"
             >
               {view.name}
@@ -227,7 +226,7 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
                   data-scope="space-members"
                   data-part="role-chip"
                   data-role="role"
-                  lang={userTextLang(role.name)}
+                  data-user-text=""
                   title={role.name} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-chip"
                 >
                   {role.name}

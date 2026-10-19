@@ -3,7 +3,6 @@
 // channels of the Spaces whose channel lists are already cached -- the
 // palette never fetches to search.
 
-import { userTextLang } from "../../../shared/theme/userTextLang";
 import type { CommandProvider } from "../types";
 import { stableById } from "./shared";
 
@@ -15,7 +14,7 @@ export const spacesProvider: CommandProvider = {
         id: `space:${space.spaceId}`,
         group: "spaces" as const,
         title: space.name,
-        titleLang: userTextLang(space.name),
+        userTitle: true,
         subtitle: copy.spaceSubtitle,
         keywords: [space.spaceId],
         icon: "space" as const,
@@ -38,7 +37,7 @@ export const channelsProvider: CommandProvider = {
             id: `channel:${list.spaceId}:${channel.channelId}`,
             group: "channels" as const,
             title: channel.name,
-            titleLang: userTextLang(channel.name),
+            userTitle: true,
             subtitle: copy.channelSubtitle(list.spaceName),
             keywords: [list.spaceName],
             icon: "channel" as const,

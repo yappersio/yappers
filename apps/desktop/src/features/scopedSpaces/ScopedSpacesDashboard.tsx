@@ -15,7 +15,6 @@ import { useSpaceTravel } from "../../app/shell/spaceTravel";
 import type { ContactSnapshot } from "../../bridge/backend";
 import type { ScopedDashboardChannel, ScopedDashboardParticipant } from "../../bridge/scopedSpacesDashboardBridge";
 import { useI18n } from "../../i18n/I18nProvider";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubSelect } from "../../shared/ui/overlay/HubSelect";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
@@ -230,7 +229,7 @@ function DashboardSpaceCard({ accountId, space, contacts, localName, voice, load
         </span>
         <span data-scope="spaces-dashboard" data-part="identity" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-identity">
         <ScopedSpaceAvatar spaceId={space.spaceId} name={space.name} avatar={space.avatar} size="large" />
-        <HubTooltip kind="truncation" label={space.name}><h2 id={`dashboard-space-${space.spaceId}`} data-type="panel-title" lang={userTextLang(space.name)}>
+        <HubTooltip kind="truncation" label={space.name}><h2 id={`dashboard-space-${space.spaceId}`} data-type="panel-title" data-user-text="">
           {space.name}
         </h2></HubTooltip>
         <ScopedDashboardCounts unread={space.unreadCount} mentions={space.mentionCount}
@@ -258,7 +257,7 @@ function DashboardSpaceCard({ accountId, space, contacts, localName, voice, load
           <ul tabIndex={0} aria-label={text.dashboardRecentTitle}>{recent.map((channel) => <li key={channel.channelId}>
             <ScopedDashboardChannelLink accountId={accountId} spaceId={space.spaceId}
               spaceName={space.name} channel={channel}>
-              <span data-scope="spaces-dashboard" data-part="channel-name" lang={userTextLang(channel.name)} className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-channel-name">
+              <span data-scope="spaces-dashboard" data-part="channel-name" data-user-text="" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-channel-name">
                 {channel.name}
               </span>
               <ScopedDashboardCounts unread={channel.unreadCount} mentions={channel.mentionCount}
@@ -295,7 +294,7 @@ function DashboardVoiceChannel({ accountId, spaceId, channel, contacts, localNam
       return <li key={person.accountId}>
         <HubAvatar seed={person.accountId} name={name} size="sm" standalone={false}
           flags={{ muted: person.muted, deafened: person.deafened }} />
-        <span lang={userTextLang(name)}>{name}</span>
+        <span data-user-text="">{name}</span>
         {(person.muted || person.deafened) && <HubVisuallyHidden>
           {[person.muted ? messages.voice.muted : null, person.deafened ? messages.voice.deafened : null]
             .filter(Boolean).join(", ")}
@@ -310,7 +309,7 @@ function DashboardVoiceChannel({ accountId, spaceId, channel, contacts, localNam
     <HubButton type="button" variant="quiet" size="sm" icon={<Volume2 />} busy={joining}
       disabled={voice.busy && !connected} aria-describedby={channel.participants.length>0?`dashboard-room-${spaceId}-${channel.channelId}-people`:undefined} aria-label={connected ? messages.voice.connectedChannel(channel.name) :
         messages.voice.joinChannel(channel.name)} onClick={(event) => voice.onJoin(spaceId, channel.channelId, event)}>
-      <span lang={userTextLang(channel.name)}>{channel.name}</span>
+      <span data-user-text="">{channel.name}</span>
       {channel.participants.length>0&&<span id={`dashboard-room-${spaceId}-${channel.channelId}-people`} data-numeric="">{messages.scopedSpaces.dashboardVoicePeople(channel.participants.length,new Intl.NumberFormat(localeTag).format(channel.participants.length))}</span>}
     </HubButton>
     {channel.participants.length === 0 ? <p data-type="caption">{messages.scopedSpaces.dashboardVoiceEmpty}</p> :

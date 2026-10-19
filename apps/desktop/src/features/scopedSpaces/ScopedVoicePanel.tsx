@@ -23,7 +23,6 @@ import {
 } from "../../bridge/scopedVoiceBridge";
 import { buildSpaceChannelRoute, productLocationState } from "../../app/router/routeDescriptors";
 import { useI18n } from "../../i18n/I18nProvider";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubKbd } from "../../shared/ui/primitive/HubKbd";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
@@ -397,7 +396,7 @@ export function ScopedVoicePanel({
                     <b
                       data-scope="voice-panel"
                       data-part="channel"
-                      lang={userTextLang(channelName)}
+                      data-user-text=""
                       className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-channel"
                     >
                       {channelName}
@@ -428,7 +427,7 @@ export function ScopedVoicePanel({
                     </>
                   )}
                   {spaceName !== null && (
-                    <span data-scope="voice-panel" data-part="space" lang={userTextLang(spaceName)}
+                    <span data-scope="voice-panel" data-part="space" data-user-text=""
                       className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-space"
                     >
                       {spaceName}

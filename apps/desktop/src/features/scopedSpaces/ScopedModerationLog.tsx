@@ -6,7 +6,6 @@ import { formatDateTime } from "../../i18n/format";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { canonicalStore, useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { appLockStore } from "../lock/appLockStore";
 import { moderationLogAuthority, moderationLogBinding } from "./moderationLogAuthority";
@@ -49,7 +48,7 @@ function Id({ value }: { value: string }) {
 }
 function NamedId({ value, names }: { value: string; names: ReadonlyMap<string, string> }) {
   const name = names.get(value);
-  return <>{name !== undefined && <><span dir="auto" lang={userTextLang(name)}>{name}</span> · </>}<Id value={value} /></>;
+  return <>{name !== undefined && <><span dir="auto" data-user-text="">{name}</span> · </>}<Id value={value} /></>;
 }
 export function ScopedModerationLogView({ state, onRefresh, onNext, names = NO_NAMES }: {
   state: ModerationLogState; onRefresh(): void; onNext(): void; names?: ModerationLogNames;
@@ -95,7 +94,7 @@ export function ScopedModerationLogView({ state, onRefresh, onNext, names = NO_N
               className="hub-has-scope hub-scope-moderation-log hub-has-part hub-part-verdict"
             >{text.statuses[row.status]}</span>
           </div>
-          <p><span dir="auto" lang={row.actorDisplayName === null ? undefined : userTextLang(row.actorDisplayName)}>
+          <p><span dir="auto" data-user-text={row.actorDisplayName === null ? undefined : ""}>
             {row.actorDisplayName ?? text.account}</span> · <Id value={row.actorAccountId} /></p>
           <p data-type="caption">{text.authorTime}: {formatDateTime(row.createdAtMs, localeTag)}</p>
           {row.reason !== null && <p data-type="caption">{text.reasons[row.reason]}</p>}

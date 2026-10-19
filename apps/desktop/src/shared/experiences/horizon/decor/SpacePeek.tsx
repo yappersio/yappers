@@ -13,7 +13,6 @@ import { useLocation } from "react-router";
 import { spaceIdOfPath } from "../../../../app/shell/spaceTravel";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import type { SpacePeekProps } from "../../../theme/decorSlots";
-import { titleTextLang } from "../../../theme/userTextLang";
 import { useLens } from "./useLens";
 
 function Row({ tone, icon, children }: { tone?: "ember" | "voice"; icon: ReactNode; children: ReactNode }) {
@@ -31,7 +30,6 @@ export function SpacePeek({ item }: SpacePeekProps) {
   const { messages } = useI18n();
   const text = messages.experienceHorizon.peek;
   const lens = useLens(item.place);
-  const lang = titleTextLang(item.name);
   const { pathname } = useLocation();
   const current = spaceIdOfPath(pathname) === item.spaceId;
   const rows: ReactNode[] = [];
@@ -69,7 +67,7 @@ export function SpacePeek({ item }: SpacePeekProps) {
           {lens !== null && <img src={lens} alt="" draggable={false} />}
         </span>
         <div>
-          <p data-scope="space-peek" data-part="name" lang={lang}
+          <p data-scope="space-peek" data-part="name" data-user-text=""
             className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-name"
           >
             {item.name}

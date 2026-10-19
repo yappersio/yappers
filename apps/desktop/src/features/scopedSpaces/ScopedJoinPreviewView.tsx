@@ -2,7 +2,6 @@ import { Link2 } from "lucide-react";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { inviteCardFacts } from "../messageBody/inviteCardModel";
 import { inviteCardLines } from "../messageBody/SpaceInviteCard";
 import { scopedJoinPreviewIsFull, type JoinPreviewState } from "./scopedJoinPreview";
@@ -31,7 +30,7 @@ export function ScopedJoinPreviewView({ preview, onRetry, full = scopedJoinPrevi
       <div data-scope="space-join" data-part="preview-copy"
         className="hub-has-scope hub-scope-space-join hub-has-part hub-part-preview-copy"
       >
-        <strong dir="auto" lang={facts.name === null ? undefined : userTextLang(facts.name)}>{lines.title}</strong>
+        <strong dir="auto" data-user-text={facts.name === null ? undefined : ""}>{lines.title}</strong>
         {lines.lines.map((line, index) => <p key={index} data-type="caption">{line}</p>)}
         {full
           ? showFullNotice && <p data-type="caption" role="status">{messages.scopedSpaces.spaceFull}</p>

@@ -6,7 +6,6 @@ import { useStore } from "zustand";
 import { useI18n } from "../../i18n/I18nProvider";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
 import type { ExperienceId } from "../../shared/theme/experiences";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { ParticipantLiveBadge } from "../screenShare/ParticipantLiveBadge";
@@ -269,7 +268,7 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
           data-scope="voice-tile"
           data-part="name-full"
           data-truncate=""
-          lang={userTextLang(tile.name)}
+          data-user-text=""
           style={look.style} className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-name-full"
         >
           {tile.name}
@@ -278,7 +277,7 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
           data-scope="voice-tile"
           data-part="name-first"
           data-truncate=""
-          lang={userTextLang(tile.name)}
+          data-user-text=""
           style={look.style}
           aria-hidden="true" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-name-first"
         >
@@ -372,7 +371,7 @@ export const ScopedVoiceListRow = memo(function ScopedVoiceListRow({
         standalone={false}
       />
       <span data-scope="voice-list-row" data-part="name" className="hub-has-scope hub-scope-voice-list-row hub-has-part hub-part-name">
-        <span data-truncate="" lang={userTextLang(tile.name)} style={look.style}>
+        <span data-truncate="" data-user-text="" style={look.style}>
           {tile.name}
         </span>
         {look.badge}

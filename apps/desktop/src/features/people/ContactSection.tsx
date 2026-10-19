@@ -45,7 +45,6 @@ import {
 import { hubMotionTransitions } from "../../shared/ui/motion/motionConfig";
 import { INDICATOR_SLIDE_STYLE, useIndicatorSlide } from "../../shared/ui/primitive/useIndicatorSlide";
 import { LIST_ANIMATE_MAX } from "../../shared/theme/breakpoints";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { anatomyProps } from "../../shared/ui/anatomy";
 
 const MotionHubRow = motion.create(HubRow);
@@ -381,7 +380,7 @@ export function ContactSection({
           <span {...anatomyProps("span", {
         "data-scope": "person-row",
         "data-part": "name",
-        "lang": userTextLang(displayName),
+        "data-user-text": "",
       })} >
             <strong>{displayName}</strong>
             {duplicateNameAccountIds.has(contact.accountId) && <code>{shortId(contact.accountId)}</code>}

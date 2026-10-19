@@ -21,7 +21,6 @@ import { enCatalog } from "../../../../i18n/catalogs/en";
 import { trCatalog } from "../../../../i18n/catalogs/tr";
 import type { MessageCatalog } from "../../../../i18n/types";
 import type { PortalContext } from "../../../theme/themePack";
-import { titleTextLang } from "../../../theme/userTextLang";
 import { effects } from "../../../ui/portal/effectsClient";
 import { textures } from "../../../ui/portal/textureCache";
 import { PORTAL_LAYER_ATTRIBUTE } from "../../../ui/portal/types";
@@ -234,8 +233,7 @@ function layer(element: HTMLElement): HTMLElement {
 /** A text span in the language of the text itself (3.6). */
 function userText(doc: Document, text: string): HTMLElement {
   const span = doc.createElement("span");
-  const lang = titleTextLang(text);
-  if (lang !== undefined) span.lang = lang;
+  span.dataset.userText = "";
   span.textContent = text;
   return span;
 }

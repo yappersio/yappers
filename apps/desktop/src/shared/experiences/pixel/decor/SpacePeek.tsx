@@ -7,14 +7,12 @@
 
 import { useI18n } from "../../../../i18n/I18nProvider";
 import type { SpacePeekProps } from "../../../theme/decorSlots";
-import { titleTextLang } from "../../../theme/userTextLang";
 import { useSpaceBuildingSprite } from "./barBuildings";
 import { PixelSprite } from "./PixelSprite";
 
 export function SpacePeek({ item }: SpacePeekProps) {
   const { messages } = useI18n();
   const text = messages.experiencePixel.peek;
-  const lang = titleTextLang(item.name);
   const sprite = useSpaceBuildingSprite(item);
   const facts: string[] = [text.channels(item.channelCount)];
   if (item.unread !== null && item.unread > 0) facts.push(text.unread(item.unread));
@@ -29,7 +27,7 @@ export function SpacePeek({ item }: SpacePeekProps) {
       >
         <PixelSprite sprite={sprite} unit={2} />
       </span>
-      <p data-scope="space-peek" data-part="name" lang={lang}
+      <p data-scope="space-peek" data-part="name" data-user-text=""
         className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-name"
       >
         {item.name}

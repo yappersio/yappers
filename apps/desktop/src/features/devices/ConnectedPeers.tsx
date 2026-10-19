@@ -4,7 +4,6 @@ import { getConnectedPeers, type ConnectedPeerBinding } from "../../bridge/conne
 import { useI18n } from "../../i18n/I18nProvider";
 import { formatDateTime } from "../../i18n/format";
 import { useDecor } from "../../shared/theme/decorSlots";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubSkeleton, HubSkeletonGroup } from "../../shared/ui/primitive/HubSkeleton";
@@ -79,7 +78,7 @@ export function ConnectedPeersView({ state, onRefresh }: { state: ConnectedPeers
       {snapshot.partial && <p data-type="caption">{text.connectedPartial}</p>}
       {snapshot.peers.length === 0 ? !snapshot.partial && <p>{text.connectedEmpty}</p> :
         <ul className="connected-peers-list">{snapshot.peers.map((peer) => <li key={peer.endpointId}>
-          <strong lang={userTextLang(connectedPeerName(peer, text))}>{connectedPeerName(peer, text)}</strong>
+          <strong data-user-text="">{connectedPeerName(peer, text)}</strong>
           <span>{connectedPeerPath(peer, text)} · {text.connectedConnections(peer.connectionCount)}
             {peer.rttMs !== null && " · " + text.connectedRtt(peer.rttMs)}</span>
         </li>)}</ul>}

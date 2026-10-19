@@ -163,9 +163,10 @@ describe("default switcher", () => {
     expect(html).toMatch(/<ul[^>]*data-part="actions"/);
   });
 
-  it("keeps user-written names in their own language", () => {
+  it("marks user-written names so no look recases them", () => {
     const html = render(<SpaceSwitcher {...switcherProps(items, null)} />, "en");
-    expect(html).toContain('lang="tr"');
+    expect(html).toContain('data-user-text=""');
+    expect(html).not.toContain('lang="tr"');
   });
 
   it("shows skeleton items while loading and an alert with Retry on error", () => {

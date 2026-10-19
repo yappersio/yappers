@@ -9,14 +9,15 @@
     .mobile-sky-header-art, .mobile-sky-header-art canvas { position:absolute; inset:0; inline-size:100%; block-size:100%; object-fit:cover; }
     .mobile-sky-header-art::after { content:""; position:absolute; inset:0; background:color-mix(in srgb,var(--hub-surface-chrome-solid) 65%,transparent); }
     .mobile-shell[data-platform="mobile"] .mobile-header :is(.mobile-header-title,.mobile-header-search:not([hidden]),.mobile-header-action-space),
-    .mobile-shell[data-platform="mobile"] .mobile-header > button { block-size:var(--mobile-sky-lane); min-block-size:var(--mobile-sky-lane); max-block-size:var(--mobile-sky-lane); border-radius:var(--hub-radius-fixed-24); background:var(--hub-surface-chrome-solid); box-shadow:var(--sky-shadow-glass); }
+    .mobile-shell[data-platform="mobile"] .mobile-header > button,
+    .mobile-shell[data-platform="mobile"] .mobile-header-tools button { block-size:var(--mobile-sky-lane); min-block-size:var(--mobile-sky-lane); max-block-size:var(--mobile-sky-lane); border-radius:var(--hub-radius-fixed-24); background:var(--hub-surface-chrome-solid); box-shadow:var(--sky-shadow-glass); }
     .mobile-shell[data-platform="mobile"] .mobile-header-title { padding-inline:10px; box-sizing:border-box; display:flex; align-items:center; }
     .mobile-shell[data-platform="mobile"] .mobile-header .mobile-header-action-space:empty { background:transparent; box-shadow:none; }
     .mobile-shell[data-platform="mobile"] .mobile-header[data-search="open"] .mobile-header-title { display:none; }
     .mobile-shell[data-platform="mobile"] .mobile-header-primary,
     .mobile-shell[data-platform="mobile"] .mobile-header-primary > [data-mobile-host] { block-size:var(--mobile-sky-lane); }
     .mobile-shell[data-platform="mobile"] .mobile-header-title .mobile-title-fallback { font-family:var(--hub-font-display); font-weight:700; }
-    .mobile-shell[data-platform="mobile"] .mobile-header > button { display:grid; place-items:center; padding:0; }
+    .mobile-shell[data-platform="mobile"] :is(.mobile-header > button,.mobile-header-tools button) { display:grid; place-items:center; padding:0; }
     .mobile-shell[data-platform="mobile"] .mobile-header-search [data-mobile-host="mobileSearch"],
     .mobile-shell[data-platform="mobile"] .mobile-header-search :is(.hub-scope-space-search-field.hub-part-root,.hub-scope-space-search-field.hub-part-trigger,.hub-scope-space-search-field.hub-part-field,.hub-scope-search-field.hub-part-control,.hub-scope-search-field.hub-part-input) { block-size:var(--mobile-sky-lane); min-block-size:var(--mobile-sky-lane); max-block-size:var(--mobile-sky-lane); }
     .mobile-header-search { --hub-field-bg:var(--hub-surface-chrome-solid); --hub-field-bg-hover:var(--hub-surface-chrome-solid); }

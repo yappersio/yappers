@@ -20,7 +20,6 @@ import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../i18n/types";
 import { shortId } from "../../shared/format/shortId";
 import type { PlaceRef } from "../../state/appearance/spaceArtStore";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { placeOfSpace } from "../../app/shell/spaceTravel";
 import { usePlaceArt } from "../../shared/ui/art/usePlaceArt";
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
@@ -183,7 +182,7 @@ function HomeSpaceRow({
           <HomeSpaceThumb place={place} />
         </span>
         <span data-scope="nav-item" data-part="label" data-type="nav-item" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-label">
-          <span data-scope="home-nav" data-part="name" lang={userTextLang(name)} className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-name">
+          <span data-scope="home-nav" data-part="name" data-user-text="" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-name">
             {name}
           </span>
         </span>
@@ -324,7 +323,7 @@ function HomePeopleSection({
                   <HubAvatar seed={entry.contact.accountId} name={entry.name} size="lg" standalone={false} />
                 </span>
                 <span data-scope="nav-item" data-part="label" data-type="nav-item" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-label">
-                  <span data-scope="home-nav" data-part="name" lang={userTextLang(entry.name)} className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-name">
+                  <span data-scope="home-nav" data-part="name" data-user-text="" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-name">
                     {entry.name}
                   </span>
                 </span>

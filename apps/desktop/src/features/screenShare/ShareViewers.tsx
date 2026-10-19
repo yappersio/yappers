@@ -3,7 +3,6 @@ import { Users } from "lucide-react";
 
 import type { StreamPeer } from "../../bridge/screenShareBridge";
 import { useI18n } from "../../i18n/I18nProvider";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubPopover } from "../../shared/ui/primitive/HubPopover";
 
@@ -58,7 +57,7 @@ export function ShareViewers({
               return (
                 <li key={peerKey(viewer)} data-scope="share-viewers" data-part="item" className="hub-has-scope hub-scope-share-viewers hub-has-part hub-part-item">
                   <HubAvatar seed={viewer.accountId} name={name} size="sm" standalone={false} />
-                  <span data-truncate="" lang={userTextLang(name)}>
+                  <span data-truncate="" data-user-text="">
                     {name}
                   </span>
                 </li>

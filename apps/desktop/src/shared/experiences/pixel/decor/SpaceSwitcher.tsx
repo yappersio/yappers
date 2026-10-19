@@ -33,7 +33,6 @@ import { useI18n } from "../../../../i18n/I18nProvider";
 import { FolderArtGlyph, folderTintStyle } from "../../../../features/dock/FolderArt";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import { useDecor, type SpaceSwitcherProps } from "../../../theme/decorSlots";
-import { titleTextLang } from "../../../theme/userTextLang";
 import { derivePlace, placeKey } from "../../../ui/art/placeModel";
 import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
 import { HubHoverCard } from "../../../ui/overlay/HubHoverCard";
@@ -263,7 +262,7 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
             )}
             {item.voiceLive === true && <LiveBars />}
           </span>
-          <span data-scope="switcher" data-part="label" aria-hidden="true" lang={titleTextLang(item.name)} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-label">
+          <span data-scope="switcher" data-part="label" aria-hidden="true" data-user-text="" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-label">
             {unread && <i data-scope="switcher" data-part="dot" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-dot" />}
             <IconChip spaceId={item.spaceId} />
             <span data-scope="switcher" data-part="name" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-name">
@@ -280,7 +279,7 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
     }
     case "group":
       return (
-        <HubTooltip content={<span lang={titleTextLang(item.label)}>{item.label}</span>}>
+        <HubTooltip content={<span data-user-text="">{item.label}</span>}>
           <button type="button" {...anatomyProps("button", {
 "data-scope": "switcher",
 "data-part": "item",
@@ -293,7 +292,7 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
                 <FolderArtGlyph accountId={props.accountId} folderId={item.folderId} size={18} spaces={item.children} />
               </span>
             </span>
-            <span data-scope="switcher" data-part="label" aria-hidden="true" lang={titleTextLang(item.label)} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-label">
+            <span data-scope="switcher" data-part="label" aria-hidden="true" data-user-text="" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-label">
               <span data-scope="switcher" data-part="name" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-name">
                 {item.label}
               </span>

@@ -14,7 +14,6 @@
 
 import type { PortalContext } from "../../../theme/themePack";
 import type { LookId } from "../../../theme/experiences";
-import { titleTextLang } from "../../../theme/userTextLang";
 import type { PlaceRef } from "../../../../state/appearance/spaceArtStore";
 import { catalogBitmap,catalogCoverCrop } from "../../../ui/art/catalogImages";
 import { derivePlace, placeKey } from "../../../ui/art/placeModel";
@@ -220,8 +219,7 @@ function cardElement(doc: Document, text: CardText, to: PlaceRef, area: Area): {
   const kicker = layer(doc, "p", "kicker");
   const from = layer(doc, "span", "from");
   from.textContent = text.from;
-  const fromLang = titleTextLang(text.from);
-  if (fromLang !== undefined) from.lang = fromLang;
+  from.dataset.userText = "";
   const entering = layer(doc, "span", "entering");
   entering.textContent = text.entering;
   kicker.append(from, icon(doc, ARROW), entering);
@@ -239,8 +237,7 @@ function cardElement(doc: Document, text: CardText, to: PlaceRef, area: Area): {
   plate.append(svg);
   const name = layer(doc, "h3", "name");
   name.textContent = text.to;
-  const nameLang = titleTextLang(text.to);
-  if (nameLang !== undefined) name.lang = nameLang;
+  name.dataset.userText = "";
   title.append(plate, name);
   const meter = layer(doc, "div", "meter");
   for (let segment = 0; segment < METER_SEGMENTS; segment += 1) meter.append(layer(doc, "i", "segment"));

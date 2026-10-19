@@ -8,7 +8,6 @@ import { ChevronDown } from "lucide-react";
 
 import { useI18n } from "../../../i18n/I18nProvider";
 import type { SpaceHeaderProps } from "../../../shared/theme/decorSlots";
-import { titleTextLang } from "../../../shared/theme/userTextLang";
 import { HubButton } from "../../../shared/ui/primitive/HubButton";
 import { HubMenu } from "../../../shared/ui/primitive/HubMenu";
 import { HubSpinner } from "../../../shared/ui/primitive/HubSpinner";
@@ -16,7 +15,6 @@ import { HubSpinner } from "../../../shared/ui/primitive/HubSpinner";
 export function SpaceHeader({ space, status, facts, onRetry, menu }: SpaceHeaderProps) {
   const { localeTag, messages } = useI18n();
   const text = messages.shell.spaceHeader;
-  const lang = titleTextLang(space.name);
   const format = new Intl.NumberFormat(localeTag);
   const counts: string[] = [];
   if (facts?.syncing != null) counts.push(text.syncing[facts.syncing]);
@@ -26,12 +24,12 @@ export function SpaceHeader({ space, status, facts, onRetry, menu }: SpaceHeader
     <div data-scope="space-header" data-part="root" data-status={status}
       className="hub-has-scope hub-scope-space-header hub-has-part hub-part-root"
     >
-      <span data-scope="space-header" data-part="code" data-type="badge" aria-hidden="true" lang={lang}
+      <span data-scope="space-header" data-part="code" data-type="badge" aria-hidden="true" data-user-text=""
         className="hub-has-scope hub-scope-space-header hub-has-part hub-part-code"
       >
         {space.code}
       </span>
-      <h2 data-scope="space-header" data-part="name" data-type="space-title" data-truncate="" lang={lang}
+      <h2 data-scope="space-header" data-part="name" data-type="space-title" data-truncate="" data-user-text=""
         className="hub-has-scope hub-scope-space-header hub-has-part hub-part-name"
       >
         {space.name}

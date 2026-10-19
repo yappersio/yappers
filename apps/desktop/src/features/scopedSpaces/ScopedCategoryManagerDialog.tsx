@@ -3,7 +3,6 @@ import { useEffect, useState, type FormEvent } from "react";
 
 import type { ScopedCategorySummary, ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { HubPromptDialog } from "../../shared/ui/overlay/HubPromptDialog";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
@@ -192,7 +191,7 @@ function ScopedCategoryRow({
     <li data-scope="space-categories" data-part="row"
       className="hub-has-scope hub-scope-space-categories hub-has-part hub-part-row"
     >
-      <span data-scope="space-categories" data-part="name" lang={userTextLang(category.name)}
+      <span data-scope="space-categories" data-part="name" data-user-text=""
         className="hub-has-scope hub-scope-space-categories hub-has-part hub-part-name"
       >
         {category.name}

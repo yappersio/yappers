@@ -19,7 +19,6 @@ import { ChevronDown, Lock, RefreshCw, Waypoints } from "lucide-react";
 import { SpaceHeaderIcon } from "../../../../features/scopedSpaces/SpaceHeaderIcon";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import type { SpaceHeaderProps } from "../../../theme/decorSlots";
-import { titleTextLang } from "../../../theme/userTextLang";
 import { HubButton } from "../../../ui/primitive/HubButton";
 import { HubMenu } from "../../../ui/primitive/HubMenu";
 
@@ -27,7 +26,6 @@ export function SpaceHeader({ space, status, facts, onRetry, menu }: SpaceHeader
   const { localeTag, messages } = useI18n();
   const text = messages.experienceSky.header;
   const shellText = messages.shell.spaceHeader;
-  const lang = titleTextLang(space.name);
   const format = new Intl.NumberFormat(localeTag);
   const Glyph = status === "refreshing" ? RefreshCw : status === "error" ? Waypoints : Lock;
   const calm = status !== "refreshing" && status !== "error";
@@ -38,7 +36,7 @@ export function SpaceHeader({ space, status, facts, onRetry, menu }: SpaceHeader
   const title = (
     <>
       <SpaceHeaderIcon spaceId={space.id} />
-      <h2 data-scope="space-header" data-part="name" data-type="space-title" data-truncate="" lang={lang} className="hub-has-scope hub-scope-space-header hub-has-part hub-part-name">
+      <h2 data-scope="space-header" data-part="name" data-type="space-title" data-truncate="" data-user-text="" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-name">
         {space.name}
       </h2>
       {hasMenu && <ChevronDown aria-hidden="true" size={16} data-scope="space-header" data-part="chevron" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-chevron" />}

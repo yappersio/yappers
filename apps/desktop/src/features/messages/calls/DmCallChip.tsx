@@ -2,7 +2,6 @@ import { AudioLines, Mic, MicOff, PhoneOff } from "lucide-react";
 
 import { useShellDrawer } from "../../../app/shell/RegionSlots";
 import { useI18n } from "../../../i18n/I18nProvider";
-import { userTextLang } from "../../../shared/theme/userTextLang";
 import { HubIconButton } from "../../../shared/ui/primitive/HubButton";
 import { HubTooltip } from "../../../shared/ui/primitive/HubTooltip";
 
@@ -70,7 +69,7 @@ function ConnectedDmCallChip({
           onClick={() => drawer.setOpen(true, "voice")}
           className="hub-has-scope hub-scope-voice-chip hub-has-part hub-part-name"
         >
-          <span data-type="caption" data-truncate="" lang={userTextLang(name)}>
+          <span data-type="caption" data-truncate="" data-user-text="">
             {name}
           </span>
         </button>

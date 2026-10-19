@@ -10,7 +10,6 @@ import {
 import { placeOfSpace, useSpaceTravel } from "../../app/shell/spaceTravel";
 import { usePortalPrepare } from "../../app/shell/usePortalPrepare";
 import { useI18n } from "../../i18n/I18nProvider";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { ScopedSpaceAvatar } from "../scopedSpaces/ScopedSpaceAvatar";
@@ -114,13 +113,13 @@ function UnreadSpaceRow({ accountId, row }: { accountId: string; row: UnreadSpac
           )}
         </span>
         <span data-scope="home-unread" data-part="copy" aria-hidden="true" className="hub-has-scope hub-scope-home-unread hub-has-part hub-part-copy">
-          <span data-scope="home-unread" data-part="name" lang={userTextLang(row.name)} className="hub-has-scope hub-scope-home-unread hub-has-part hub-part-name">
+          <span data-scope="home-unread" data-part="name" data-user-text="" className="hub-has-scope hub-scope-home-unread hub-has-part hub-part-name">
             {row.name}
           </span>
           <span data-scope="home-unread" data-part="channels" data-type="caption" className="hub-has-scope hub-scope-home-unread hub-has-part hub-part-channels">
             {named.map((channel) => (
               <span key={channel.channelId} data-scope="home-unread" data-part="channel" className="hub-has-scope hub-scope-home-unread hub-has-part hub-part-channel">
-                <span lang={userTextLang(channel.name)}>#{channel.name}</span>
+                <span data-user-text="">#{channel.name}</span>
                 {" · "}
                 <span data-numeric="">{scopedUnreadDisplay(channel.unread, localeTag)}</span>
               </span>

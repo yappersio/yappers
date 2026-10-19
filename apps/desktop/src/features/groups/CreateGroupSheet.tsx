@@ -14,7 +14,6 @@ import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { inviteCandidates, personNameOf, searchCandidates } from "../scopedSpaces/inviteCandidates";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { Check, X } from "lucide-react";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { HubSearchField } from "../../shared/ui/primitive/HubSearchField";
@@ -82,7 +81,7 @@ export function CreateGroupSheet({ accountId, contacts, onClose }: { accountId:s
       {selected.length>0 && <ul className="group-picked">{selected.map(id=><li key={id}>
         <button type="button" className="group-picked-chip" aria-label={copy.removePerson(personName(id))} onClick={()=>toggle(id)}>
           <HubAvatar seed={id} name={personName(id)} size="sm" standalone={false} />
-          <span lang={userTextLang(personName(id))} dir="auto">{personName(id)}</span><X size={14} aria-hidden="true" />
+          <span data-user-text="" dir="auto">{personName(id)}</span><X size={14} aria-hidden="true" />
         </button></li>)}</ul>}
       <HubSearchField label={copy.searchPeople} placeholder={copy.searchPeople} clearLabel={copy.close} value={query} onValueChange={setQuery} />
       <p className="group-picked-count">{selected.length}/49</p>
@@ -91,7 +90,7 @@ export function CreateGroupSheet({ accountId, contacts, onClose }: { accountId:s
         return <button key={c.accountId} type="button" role="checkbox" aria-checked={checked} className="group-person-row"
           disabled={!checked&&selected.length>=49} onClick={()=>toggle(c.accountId)}>
           <HubAvatar seed={c.accountId} name={c.name} size="md" standalone={false} />
-          <span className="group-person-name" lang={userTextLang(c.label)} dir="auto">{c.label}</span>
+          <span className="group-person-name" data-user-text="" dir="auto">{c.label}</span>
           <span className="group-person-check" data-checked={checked || undefined} aria-hidden="true">{checked && <Check size={14} />}</span>
         </button>;
       })}</div></div>

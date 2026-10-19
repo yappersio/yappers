@@ -28,7 +28,6 @@ import {
   nodePath,
   truncateLinkLabel,
 } from "../../../theme/linkMapModel";
-import { userTextLang } from "../../../theme/userTextLang";
 import { layoutLinkMap, type LinkMapFrame } from "../../../theme/linkMapLayout";
 import { ambientMode, registerAmbientLoop } from "../../../ui/motion/ambientPolicy";
 import { HubVisuallyHidden } from "../../../ui/primitive/HubVisuallyHidden";
@@ -243,14 +242,14 @@ function CentreLinkMap({ nodes, edges, focusId }: DecorSlotProps["LinkMap"]) {
 "r": self ? 9 : 6
 })} />
           {self && <circle data-part="self-core" cx={at.x} cy={at.y} r="3.5" className="hub-has-part hub-part-self-core" />}
-          <text x={at.x} y={at.y + (self ? 25 : 22)} textAnchor="middle" lang={userTextLang(at.node.label)}>
+          <text x={at.x} y={at.y + (self ? 25 : 22)} textAnchor="middle" data-user-text="">
             {self ? text.you : stationSign(at.node)}
           </text>
         </g>;
       })}
     </svg>
     <HubVisuallyHidden as="ul">{linkMapFacts(nodes, edges, words).map((fact) =>
-      <li key={fact.id}><span lang={userTextLang(fact.label)}>{fact.label}</span>{fact.note !== "" && ", " + fact.note}</li>)}</HubVisuallyHidden>
+      <li key={fact.id}><span data-user-text="">{fact.label}</span>{fact.note !== "" && ", " + fact.note}</li>)}</HubVisuallyHidden>
   </figure>;
 }
 
@@ -322,7 +321,7 @@ function TransitLinkMap({ nodes, edges, focusId }: DecorSlotProps["LinkMap"]) {
                   x={station.x}
                   y={LANE_Y[lane.index] - 12}
                   textAnchor="middle"
-                  lang={userTextLang(station.node.label)}
+                  data-user-text=""
                 >
                   {stationSign(station.node)}
                 </text>
@@ -354,7 +353,7 @@ function TransitLinkMap({ nodes, edges, focusId }: DecorSlotProps["LinkMap"]) {
       <HubVisuallyHidden as="ul">
         {linkMapFacts(nodes, edges, words).map((fact) => (
           <li key={fact.id}>
-            <span lang={userTextLang(fact.label)}>{fact.label}</span>
+            <span data-user-text="">{fact.label}</span>
             {fact.note !== "" && `, ${fact.note}`}
           </li>
         ))}

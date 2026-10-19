@@ -7,7 +7,6 @@ import type { ScopedChannelGrantee } from "../../bridge/scopedChannelAccessBridg
 import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
 import type { ScopedCategorySummary, ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
-import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubFormDialog, type FormSubmitResult } from "../../shared/ui/overlay/HubFormDialog";
 import { HubSelect } from "../../shared/ui/overlay/HubSelect";
 import { HubChoiceCards } from "../../shared/ui/primitive/HubChoiceCards";
@@ -395,7 +394,7 @@ function ScopedCategorySelect({
         ...categories.map((category) => ({
           value: category.categoryId,
           label: category.name,
-          labelNode: <span lang={userTextLang(category.name)}>{category.name}</span>,
+          labelNode: <span data-user-text="">{category.name}</span>,
         })),
       ]}
     />
