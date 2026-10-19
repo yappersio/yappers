@@ -1,40 +1,22 @@
-//! Plan slice S47a: every accepted contact holds the local account's current
-//! signed profile card (`hub_core::profile_card`, ADR 0039's full card, about
-//! and status included), and plan slice S47b's Space members its redacted
-//! card for their Space.
+//! Plan slice S47a/S47b: every accepted contact holds the local account's current signed
+//! profile card, and Space members the redacted card for their Space.
 //!
-//! ## Friends
+//! [`ProfilePublication::publish`] queues the current card, as a friend packet under
+//! [`PROFILE_CARD_CONTENT_TYPE`], for every accepted contact whose last queued card
+//! (`hub_store::Store::profile_card_publications`) names another revision or manifest; the
+//! outbox carries it to an offline contact, so a card is queued once per revision. A contact
+//! no longer accepted is sent nothing and its row is forgotten.
 //!
-//! [`ProfilePublication::publish`] hands the current card to the outbox for
-//! every accepted contact whose last queued card
-//! (`hub_store::Store::profile_card_publications`) names another profile
-//! revision or manifest, as a friend packet under
-//! [`PROFILE_CARD_CONTENT_TYPE`]: the outbox's retry, direct delivery and
-//! mailbox copy carry it to a contact that is offline, so a card is queued
-//! once per revision, not once per reconnect. A contact no longer accepted
-//! -- blocked, removed or ignored -- is sent nothing and its row is
-//! forgotten, so a later acceptance sends the card again. The receiver
-//! (`crate::FriendPacketIngress`) verifies the card against the contact's
-//! current route and caches it (`ProfileSearchUseCases::cache_peer_profile_card`),
-//! still only for an accepted contact, ignoring a stale or repeated
-//! revision; its account projection names the contact from then on.
-//!
-//! ## The runtime
-//!
-//! [`ProfilePublicationRuntime`] runs beside the account's other network
-//! runtimes. It publishes once as it starts -- a reconnect catches up on
-//! whatever changed while the network was down -- and again on every
-//! `StateInvalidationScope::AccountProjection` of the local account, which
-//! a profile write, a local or remote acceptance, a block and a manifest
-//! refresh all publish; a lagging subscription publishes too. When the
-//! profile revision moved since the last pass, it also keeps the profile
-//! photo in the content store, where Space members fetch it by the hash
-//! their cards name (`crate::scoped_room::custody_own_member_photo`,
-//! P-PRESENCE-SCALE section 3), and announces the new redacted card to the
-//! Space sessions (`ScopedRoomUseCases::announce_member_profile`). Nothing
-//! polls.
+//! [`ProfilePublicationRuntime`] publishes as it starts and on every `AccountProjection`
+//! invalidation of the local account (a burst is one pass); when the profile revision moved,
+//! it also keeps the profile photo for Space members and announces the redacted card. A
+//! contact whose card did not queue backs off. Nothing polls.
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use hub_core::{
     codec::encode_canonical_body,
@@ -46,8 +28,9 @@ use hub_crypto::{DeviceKeyBundle, OsEntropy};
 use hub_net::FilesystemBlobStore;
 use hub_store::{OutboxDelivery, ProfileCardPublication};
 use tokio::{
-    sync::broadcast::error::RecvError,
+    sync::broadcast::error::{RecvError, TryRecvError},
     task::{JoinError, JoinHandle},
+    time::Instant,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -64,6 +47,12 @@ pub struct ProfilePublicationReport {
     pub queued: Vec<OutboxDelivery>,
     /// How many rows of contacts no longer accepted it forgot.
     pub forgotten: usize,
+    /// The contacts due the card whose delivery did not queue.
+    pub failed: Vec<AccountId>,
+    /// The contacts due the card that the caller's `skip` left for later.
+    pub skipped: Vec<AccountId>,
+    /// The card due contacts are sent; `None` without a profile.
+    pub card: Option<ProfileCardPublication>,
 }
 
 impl<'app> ProfilePublication<'app> {
@@ -80,6 +69,17 @@ impl<'app> ProfilePublication<'app> {
         &self,
         device: &DeviceKeyBundle,
         now_ms: u64,
+    ) -> Result<ProfilePublicationReport, ProfilePublicationError> {
+        self.publish_skipping(device, now_ms, |_, _| false)
+    }
+
+    /// [`Self::publish`], leaving out the due contacts `skip` names for the card, as
+    /// [`ProfilePublicationReport::skipped`].
+    pub(crate) fn publish_skipping(
+        &self,
+        device: &DeviceKeyBundle,
+        now_ms: u64,
+        mut skip: impl FnMut(AccountId, &ProfileCardPublication) -> bool,
     ) -> Result<ProfilePublicationReport, ProfilePublicationError> {
         let identity = self
             .app
@@ -119,10 +119,12 @@ impl<'app> ProfilePublication<'app> {
             profile_revision: profile.revision,
             manifest_id: checkpoint.snapshot.id_body.manifest.manifest_id,
         };
-        let due: Vec<AccountId> = accepted
+        report.card = Some(current);
+        let (skipped, due): (Vec<AccountId>, Vec<AccountId>) = accepted
             .into_iter()
             .filter(|peer| published.get(peer) != Some(&current))
-            .collect();
+            .partition(|peer| skip(*peer, &current));
+        report.skipped = skipped;
         if due.is_empty() {
             return Ok(report);
         }
@@ -164,6 +166,7 @@ impl<'app> ProfilePublication<'app> {
                 }
                 Err(error) => {
                     tracing::debug!(?error, "profile publication: a card did not queue");
+                    report.failed.push(peer);
                 }
             }
         }
@@ -209,28 +212,128 @@ async fn run(
 ) {
     // Subscribed before the first pass, so no change between them is missed.
     let mut invalidations = app.subscribe_state_invalidations();
-    let mut announced = profile_revision(&app, account_id);
+    let mut announced = crate::run_store_work(|| profile_revision(&app, account_id));
+    let mut backoff = PeerBackoff::default();
     // A photo kept before this start, or lost since, is kept now.
     keep_member_photo(&app, blobs.as_ref()).await;
-    publish_pass(&app, account_id, &device, blobs.as_ref(), &mut announced).await;
+    publish_pass(
+        &app,
+        account_id,
+        &device,
+        blobs.as_ref(),
+        &mut announced,
+        &mut backoff,
+    )
+    .await;
     loop {
+        let retry = backoff.next_due();
         let received = tokio::select! {
             () = cancel.cancelled() => return,
-            received = invalidations.recv() => received,
+            () = sleep_until(retry), if retry.is_some() => Ok(None),
+            received = invalidations.recv() => received.map(Some),
+        };
+        let relevant = |invalidation: &crate::StateInvalidation| {
+            invalidation.account_id == account_id
+                && invalidation
+                    .scopes
+                    .as_slice()
+                    .contains(&StateInvalidationScope::AccountProjection)
         };
         match received {
-            Ok(invalidation)
-                if invalidation.account_id != account_id
-                    || !invalidation
-                        .scopes
-                        .as_slice()
-                        .contains(&StateInvalidationScope::AccountProjection) => {}
-            Ok(_) | Err(RecvError::Lagged(_)) => {
-                publish_pass(&app, account_id, &device, blobs.as_ref(), &mut announced).await;
-            }
+            Ok(Some(invalidation)) if !relevant(&invalidation) => continue,
             // The app is gone; nothing will change again.
             Err(RecvError::Closed) => return,
+            Ok(_) | Err(RecvError::Lagged(_)) => {}
         }
+        // A burst of changes is one pass: the pass reads the state as it stands after it.
+        loop {
+            match invalidations.try_recv() {
+                Ok(_) | Err(TryRecvError::Lagged(_)) => {}
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Closed) => return,
+            }
+        }
+        publish_pass(
+            &app,
+            account_id,
+            &device,
+            blobs.as_ref(),
+            &mut announced,
+            &mut backoff,
+        )
+        .await;
+    }
+}
+
+async fn sleep_until(due: Option<Instant>) {
+    if let Some(due) = due {
+        tokio::time::sleep_until(due).await;
+    }
+}
+
+/// The first retry of a contact whose card did not queue; each failure doubles it.
+const RETRY_BASE: Duration = Duration::from_secs(30);
+/// The longest wait between two retries; a contact keeps being retried at this spacing until
+/// its card queues, it is no longer due one, or the card changes.
+const RETRY_MAX: Duration = Duration::from_secs(60 * 60);
+
+/// Contacts whose card did not queue, each left out until its retry is due.
+#[derive(Debug, Default)]
+struct PeerBackoff {
+    peers: BTreeMap<AccountId, PeerRetry>,
+}
+
+#[derive(Debug)]
+struct PeerRetry {
+    card: ProfileCardPublication,
+    failures: u32,
+    due: Instant,
+}
+
+impl PeerBackoff {
+    /// Whether `peer` waits for its retry of `card`. A changed card is tried at once.
+    fn waiting(&self, peer: AccountId, card: &ProfileCardPublication, now: Instant) -> bool {
+        self.peers
+            .get(&peer)
+            .is_some_and(|retry| retry.card == *card && retry.due > now)
+    }
+
+    /// Takes one pass's outcome: a failed contact backs off further, one still waiting keeps
+    /// its retry, and every other one -- queued, or no longer due a card -- is forgotten.
+    fn record(&mut self, report: &ProfilePublicationReport, now: Instant) {
+        let Some(card) = report.card else {
+            self.peers.clear();
+            return;
+        };
+        let mut peers = BTreeMap::new();
+        for peer in &report.skipped {
+            if let Some(retry) = self.peers.remove(peer) {
+                peers.insert(*peer, retry);
+            }
+        }
+        for peer in &report.failed {
+            let failures = self
+                .peers
+                .get(peer)
+                .filter(|retry| retry.card == card)
+                .map_or(1, |retry| retry.failures.saturating_add(1));
+            let delay = RETRY_BASE
+                .saturating_mul(1_u32 << (failures - 1).min(7))
+                .min(RETRY_MAX);
+            peers.insert(
+                *peer,
+                PeerRetry {
+                    card,
+                    failures,
+                    due: now + delay,
+                },
+            );
+        }
+        self.peers = peers;
+    }
+
+    fn next_due(&self) -> Option<Instant> {
+        self.peers.values().map(|retry| retry.due).min()
     }
 }
 
@@ -242,16 +345,26 @@ async fn publish_pass(
     device: &DeviceKeyBundle,
     blobs: Option<&FilesystemBlobStore>,
     announced: &mut Option<u64>,
+    backoff: &mut PeerBackoff,
 ) {
     match wall_clock_ms() {
         Some(now_ms) => {
-            if let Err(error) = app.profile_publication().publish(device, now_ms) {
-                tracing::debug!(?error, "profile publication: the pass failed");
+            let now = Instant::now();
+            // The account view, the queued rows and the governance it signs under: store work.
+            let published = crate::run_store_work(|| {
+                app.profile_publication()
+                    .publish_skipping(device, now_ms, |peer, card| {
+                        backoff.waiting(peer, card, now)
+                    })
+            });
+            match published {
+                Ok(report) => backoff.record(&report, now),
+                Err(error) => tracing::debug!(?error, "profile publication: the pass failed"),
             }
         }
         None => tracing::debug!("profile publication: the system clock is unavailable"),
     }
-    let revision = profile_revision(app, account_id);
+    let revision = crate::run_store_work(|| profile_revision(app, account_id));
     if revision != *announced {
         *announced = revision;
         app.scoped_rooms().announce_member_profile(device);

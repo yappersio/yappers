@@ -466,15 +466,6 @@ impl HubApp {
         envelope: &PacketEnvelope,
         local_device: &DeviceKeyBundle,
     ) -> Result<PacketRetryAuthority, PacketRetryAuthorityError> {
-        self.packet_retry_authority_inner(envelope, local_device, || {})
-    }
-
-    fn packet_retry_authority_inner(
-        &self,
-        envelope: &PacketEnvelope,
-        local_device: &DeviceKeyBundle,
-        before_final_check: impl FnOnce(),
-    ) -> Result<PacketRetryAuthority, PacketRetryAuthorityError> {
         envelope
             .validate_integrity()
             .map_err(|_| PacketRetryAuthorityError::InvalidEnvelope)?;
@@ -522,17 +513,9 @@ impl HubApp {
         {
             return Err(PacketRetryAuthorityError::LocalAuthorKeyMismatch);
         }
-
-        let _current_entry = active_entry(
-            current.manifest(),
-            envelope.from_device,
-            envelope.from_device_generation,
-        )
-        .expect("compatibility evaluation requires current author entry");
+        // `evaluate_historical_packet_author` already refused an author the current manifest
+        // no longer holds active.
         let expected_frontier = current.governance().reduction().governance_heads.as_slice();
-
-        before_final_check();
-
         if self
             .store()
             .governance()

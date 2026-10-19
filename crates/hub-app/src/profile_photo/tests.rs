@@ -875,6 +875,19 @@ async fn unresolved_own_reference_recovers_on_the_same_selected_operation_withou
             .operation_id,
         written.operation_id
     );
+    // App-content #5: every photo is present; the one thing left due is the own-photo custody
+    // retry that the first pass's unresolved reference backed off. The runtime sleeps until
+    // that deadline or the next change, never on a fixed tick.
+    let idle_due = bounded(recover_photos(
+        &sibling.app,
+        node.endpoint(),
+        account,
+        &node.shared_signing_device(),
+        None,
+        &mut state,
+    ))
+    .await;
+    assert_eq!(idle_due, state.own_custody_due());
     bounded(node.shutdown()).await;
     bounded(server.shutdown()).await.unwrap();
     mailbox_endpoint.close().await;

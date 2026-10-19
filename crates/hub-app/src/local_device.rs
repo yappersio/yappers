@@ -791,72 +791,9 @@ pub enum LocalDeviceRouteEnvelopeError {
 }
 
 #[cfg(test)]
-type AfterLocalDeviceRoutePrepareHook = Box<dyn FnOnce() + Send + 'static>;
-
+mod test_hooks;
 #[cfg(test)]
-type BeforeLocalDeviceRouteOperationHook = Box<dyn FnOnce() + Send + 'static>;
-
-#[cfg(test)]
-static BEFORE_LOCAL_DEVICE_ROUTE_OPERATION_HOOKS: std::sync::OnceLock<
-    std::sync::Mutex<
-        std::collections::BTreeMap<hub_core::ids::AccountId, BeforeLocalDeviceRouteOperationHook>,
-    >,
-> = std::sync::OnceLock::new();
-
-#[cfg(test)]
-static AFTER_LOCAL_DEVICE_ROUTE_PREPARE_HOOKS: std::sync::OnceLock<
-    std::sync::Mutex<
-        std::collections::BTreeMap<hub_core::ids::AccountId, AfterLocalDeviceRoutePrepareHook>,
-    >,
-> = std::sync::OnceLock::new();
-
-#[cfg(test)]
-fn set_before_local_device_route_operation_hook(
-    account_id: hub_core::ids::AccountId,
-    hook: BeforeLocalDeviceRouteOperationHook,
-) {
-    BEFORE_LOCAL_DEVICE_ROUTE_OPERATION_HOOKS
-        .get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()))
-        .lock()
-        .expect("local device route operation hook lock")
-        .insert(account_id, hook);
-}
-
-#[cfg(test)]
-pub(crate) fn run_before_local_device_route_operation_hook(account_id: hub_core::ids::AccountId) {
-    let hook = BEFORE_LOCAL_DEVICE_ROUTE_OPERATION_HOOKS
-        .get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()))
-        .lock()
-        .expect("local device route operation hook lock")
-        .remove(&account_id);
-    if let Some(hook) = hook {
-        hook();
-    }
-}
-
-#[cfg(test)]
-fn set_after_local_device_route_prepare_hook(
-    account_id: hub_core::ids::AccountId,
-    hook: AfterLocalDeviceRoutePrepareHook,
-) {
-    AFTER_LOCAL_DEVICE_ROUTE_PREPARE_HOOKS
-        .get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()))
-        .lock()
-        .expect("local device route prepare hook lock")
-        .insert(account_id, hook);
-}
-
-#[cfg(test)]
-fn run_after_local_device_route_prepare_hook(account_id: hub_core::ids::AccountId) {
-    let hook = AFTER_LOCAL_DEVICE_ROUTE_PREPARE_HOOKS
-        .get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()))
-        .lock()
-        .expect("local device route prepare hook lock")
-        .remove(&account_id);
-    if let Some(hook) = hook {
-        hook();
-    }
-}
+pub(crate) use test_hooks::*;
 
 #[cfg(not(test))]
 fn run_after_local_device_route_prepare_hook(_account_id: hub_core::ids::AccountId) {}

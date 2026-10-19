@@ -390,6 +390,19 @@ impl ScopedRoomUseCases {
                 epoch_id,
             })?;
         let writer = authoring::writer_scope(room_id, channel_id, account_id, membership);
+        // A send the commit would refuse as paced, or as a newcomer's files, is refused before
+        // anything is encrypted and imported: each retry would otherwise leave one more copy
+        // of every file behind for collection. The commit checks both again.
+        let stamp = index::message_stamp(&self.app, room_id, channel_id, now_ms);
+        let lane_now_ms = self.lane_time(&context_state, writer, account_id, device, stamp)?;
+        self.refuse_paced_send(
+            &context_state,
+            channel_id,
+            account_id,
+            membership,
+            lane_now_ms,
+        )?;
+        self.refuse_newcomer_attachments(&context_state, account_id, lane_now_ms)?;
 
         // Off the room lock and off the async executor: encrypt, hash,
         // import and temporarily hold every attachment's ciphertext. See

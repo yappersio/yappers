@@ -259,11 +259,12 @@ impl HubApp {
 
     /// Plan slice S47: `account_id`'s view as it stands now -- the stored
     /// checkpoint while it matches the current evidence, else one rebuilt and
-    /// published here. Evidence moves without a rebuild whenever a peer's
-    /// governance is stored, as every Space session's handshake does, so a
-    /// reader that presents the account -- its projection, its contacts, its
-    /// own profile -- reads it through this rather than through the stored
-    /// checkpoint alone. Concurrent readers of a stale view share one
+    /// published here. Evidence moves without a rebuild whenever a
+    /// relationship peer's governance is stored (a Space member's or a
+    /// stranger's leaves the view current, R-SYNC-4), so a reader that
+    /// presents the account -- its projection, its contacts, its own profile
+    /// -- reads it through this rather than through the stored checkpoint
+    /// alone. Concurrent readers of a stale view share one
     /// rebuild: each waits behind the account's gate, and every one after the
     /// first finds the view the first published.
     pub(crate) fn current_account_view(
@@ -614,65 +615,9 @@ impl HubApp {
 }
 
 #[cfg(test)]
-type RebuiltViewPrePublishHook = Box<dyn FnOnce(&HubApp) + Send + 'static>;
-
+mod test_hooks;
 #[cfg(test)]
-static REBUILT_VIEW_PRE_PUBLISH_HOOKS: std::sync::OnceLock<
-    std::sync::Mutex<BTreeMap<AccountId, RebuiltViewPrePublishHook>>,
-> = std::sync::OnceLock::new();
-
-#[cfg(test)]
-pub(crate) fn set_rebuilt_view_pre_publish_hook(
-    account_id: AccountId,
-    hook: RebuiltViewPrePublishHook,
-) {
-    REBUILT_VIEW_PRE_PUBLISH_HOOKS
-        .get_or_init(|| std::sync::Mutex::new(BTreeMap::new()))
-        .lock()
-        .expect("rebuilt view test hook lock")
-        .insert(account_id, hook);
-}
-
-/// Test-only: hooks keyed by the app they run in, for tests whose fixed test account other tests
-/// running at the same time share.
-#[cfg(test)]
-static REBUILT_VIEW_PRE_PUBLISH_APP_HOOKS: std::sync::OnceLock<
-    std::sync::Mutex<BTreeMap<usize, RebuiltViewPrePublishHook>>,
-> = std::sync::OnceLock::new();
-
-/// Test-only: runs `hook` in the next account-view rebuild `app` publishes, just before it
-/// publishes.
-#[cfg(test)]
-pub(crate) fn set_rebuilt_view_pre_publish_hook_for_app(
-    app: &HubApp,
-    hook: RebuiltViewPrePublishHook,
-) {
-    REBUILT_VIEW_PRE_PUBLISH_APP_HOOKS
-        .get_or_init(|| std::sync::Mutex::new(BTreeMap::new()))
-        .lock()
-        .expect("rebuilt view test hook lock")
-        .insert(std::ptr::from_ref(app) as usize, hook);
-}
-
-#[cfg(test)]
-fn run_rebuilt_view_pre_publish_hook(app: &HubApp, account_id: AccountId) {
-    let hook = REBUILT_VIEW_PRE_PUBLISH_APP_HOOKS
-        .get_or_init(|| std::sync::Mutex::new(BTreeMap::new()))
-        .lock()
-        .expect("rebuilt view test hook lock")
-        .remove(&(std::ptr::from_ref(app) as usize));
-    if let Some(hook) = hook {
-        hook(app);
-    }
-    let hook = REBUILT_VIEW_PRE_PUBLISH_HOOKS
-        .get_or_init(|| std::sync::Mutex::new(BTreeMap::new()))
-        .lock()
-        .expect("rebuilt view test hook lock")
-        .remove(&account_id);
-    if let Some(hook) = hook {
-        hook(app);
-    }
-}
+pub(crate) use test_hooks::*;
 
 #[cfg(not(test))]
 fn run_rebuilt_view_pre_publish_hook(_app: &HubApp, _account_id: AccountId) {}

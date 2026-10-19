@@ -6,6 +6,7 @@ use tokio::{
 };
 
 const MAX_FETCHES: usize = 4;
+/// The first retry's spacing; each failure doubles it up to [`MAX_BACKOFF`].
 const RECOVERY_TICK: Duration = Duration::from_secs(30);
 const MAX_BACKOFF: Duration = Duration::from_secs(60 * 60);
 
@@ -90,8 +91,6 @@ impl ProfilePhotoRuntime {
         let cancellation = cancel.clone();
         let join = tokio::spawn(async move {
             let mut events = app.subscribe_state_invalidations();
-            let mut tick = tokio::time::interval(RECOVERY_TICK);
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut state = PhotoRecoveryState::default();
             loop {
                 let next = tokio::select! {
@@ -109,7 +108,6 @@ impl ProfilePhotoRuntime {
                 loop {
                     tokio::select! {
                         () = cancellation.cancelled() => return,
-                        _ = tick.tick() => break,
                         _ = wait_due(next) => break,
                         event = events.recv() => match event {
                             Ok(event) if relevant(&event, account) => break,
@@ -191,23 +189,35 @@ async fn wait_due(due: Option<Instant>) {
     }
 }
 
-pub(super) async fn recover_photos(
+/// What one recovery pass's store and disk half found.
+enum Planned {
+    /// The local identity is not this runtime's: nothing to do until it restarts.
+    Stop,
+    /// The account view is unreadable now.
+    Retry,
+    Ready {
+        ready: Vec<(Instant, AccountId, ProfileAvatarBlobRef)>,
+        operation: Option<hub_core::ids::OperationId>,
+        unresolved: bool,
+    },
+}
+
+fn plan_recovery(
     app: &Arc<HubApp>,
     endpoint: &IrohEndpoint,
     local: AccountId,
-    device: &hub_crypto::DeviceKeyBundle,
-    blobs: Option<&hub_net::FilesystemBlobStore>,
     state: &mut PhotoRecoveryState,
-) -> Option<Instant> {
-    let identity = app.store().local_identity().ok().flatten()?;
+) -> Planned {
+    let Some(identity) = app.store().local_identity().ok().flatten() else {
+        return Planned::Stop;
+    };
     if identity.account_id() != local
         || identity.iroh_endpoint_id().as_bytes() != endpoint.id().as_bytes()
     {
-        return None;
+        return Planned::Stop;
     }
-    let view = match app.current_account_view(local) {
-        Ok(view) => view,
-        Err(_) => return Some(Instant::now() + RECOVERY_TICK),
+    let Ok(view) = app.current_account_view(local) else {
+        return Planned::Retry;
     };
     let operation = view
         .snapshot
@@ -318,6 +328,32 @@ pub(super) async fn recover_photos(
             ready.push((tracker.due, owner, reference));
         }
     }
+    Planned::Ready {
+        ready,
+        operation,
+        unresolved,
+    }
+}
+
+pub(super) async fn recover_photos(
+    app: &Arc<HubApp>,
+    endpoint: &IrohEndpoint,
+    local: AccountId,
+    device: &hub_crypto::DeviceKeyBundle,
+    blobs: Option<&hub_net::FilesystemBlobStore>,
+    state: &mut PhotoRecoveryState,
+) -> Option<Instant> {
+    // The account view, every owner's cache row, route and file checks: store and disk work.
+    let (mut ready, operation, unresolved) =
+        match crate::run_store_work(|| plan_recovery(app, endpoint, local, state)) {
+            Planned::Stop => return None,
+            Planned::Retry => return Some(Instant::now() + RECOVERY_TICK),
+            Planned::Ready {
+                ready,
+                operation,
+                unresolved,
+            } => (ready, operation, unresolved),
+        };
     ready.sort_by_key(|(due, owner, _)| (*due, *owner));
     ready.truncate(MAX_FETCHES);
     for (_, owner, _) in &ready {
@@ -331,7 +367,7 @@ pub(super) async fn recover_photos(
         async move { fetch_profile_photo(&app, &endpoint, owner, &reference).await }
     })
     .await;
-    for (owner, reference, result) in results {
+    for (owner, _reference, result) in results {
         match result {
             Ok(Some(_)) => {
                 if let Some(tracker) = state.owners.get_mut(&owner) {
@@ -349,19 +385,23 @@ pub(super) async fn recover_photos(
                 }
             }
         }
-        let _ = reference;
     }
     state.prepare_own_custody(operation);
     if state.own_due.is_some_and(|due| due <= Instant::now()) {
-        let success = match app.profile_avatar(local) {
-            Ok(Some(photo)) if store_photo(app, local, &photo).is_ok() => match blobs {
+        let stored = crate::run_store_work(|| match app.profile_avatar(local) {
+            Ok(Some(photo)) => store_photo(app, local, &photo).is_ok().then_some(true),
+            Ok(None) => Some(false),
+            Err(_) => None,
+        });
+        let success = match stored {
+            Some(true) => match blobs {
                 Some(blobs) => crate::scoped_room::custody_own_member_photo(app, blobs)
                     .await
                     .is_ok(),
                 None => true,
             },
-            Ok(None) => true,
-            _ => false,
+            Some(false) => true,
+            None => false,
         };
         state.finish_own_custody(success);
     }
@@ -374,6 +414,7 @@ pub(super) async fn recover_photos(
         })
         .map(|(_, tracker)| tracker.due)
         .chain(state.own_due)
+        .chain(state.next_retention)
         .chain(unresolved.then(|| Instant::now() + RECOVERY_TICK))
         .min()
 }

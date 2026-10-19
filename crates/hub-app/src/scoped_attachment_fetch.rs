@@ -1,173 +1,24 @@
-//! Recipient-side scoped attachment ciphertext fetch (ADR 0055 plan slice
-//! S23c2b, owner decision 21): the piece S23c1/S23c2a left missing --
-//! nothing before this module ever GETs a scoped `ATTACHMENT` blob, stores
-//! it or tells the local projection about it. [`fetch_scoped_attachment_ciphertext`]
-//! downloads exactly one attachment a member has not fetched yet, turning
-//! [`crate::ScopedAttachmentState::NotDownloaded`] into
-//! [`crate::ScopedAttachmentState::Available`] the next time the projection
-//! is read.
+//! Recipient-side fetch of a Space attachment's ciphertext (ADR 0055 S23c2b), and of the
+//! Space avatar and member photos the same way. Reached only through
+//! [`crate::AccountAttachmentFetcher`], whose runtime owns the one shared
+//! [`ScopedAttachmentFetchGuards`] (one fetch per content id at a time).
 //!
-//! Reached through [`crate::AccountAttachmentFetcher::fetch_scoped_attachment`]
-//! -- the layer that already owns the three things this needs: the account's
-//! own [`hub_net::IrohEndpoint`], its content blob store
-//! (`crate::AccountContentRuntimeConfig::blobs`), and its
-//! [`crate::scoped_room::ScopedRoomSessionRuntime`]. This module's own
-//! entry point is `pub(crate)`, not `pub`: its per-content-id concurrency
-//! guard ([`ScopedAttachmentFetchGuards`], see its own doc) only actually
-//! protects callers that share one instance of it -- exactly the guard
-//! `AccountNetworkRuntime` holds for its whole lifetime -- so the only
-//! sanctioned way in is through that runtime's own method.
-//!
-//! # The current reference and immutable origin authorize the fetch
-//!
-//! [`resolve_not_downloaded_reference`] is the first thing every fetch does,
-//! and it never trusts the network for it: it resolves `create_operation_id`'s
-//! current view through [`crate::ScopedRoomUseCases::scoped_message_view`]
-//! (the same decrypted-payload projection [`crate::ScopedRoomUseCases::messages`]
-//! itself builds from), finds `origin_operation_id` among that message's own
-//! claimed [`crate::ScopedMessageAttachmentReference`]s, and requires its
-//! resolved [`crate::ScopedAttachmentState`] to be exactly `NotDownloaded`.
-//! Every other outcome -- the message not yet known, deleted, its content
-//! not yet resolvable, the reference simply absent, or the attachment
-//! already `Available`/`Pending`/`Invalid` -- is refused before this module
-//! ever asks a peer for anything (see [`ScopedAttachmentFetchError`]'s own
-//! variants). The resolved reference's own `content_id`/`ciphertext_blob_hash`/
-//! `ciphertext_bytes` are then the *only* values this module ever downloads
-//! against or verifies a GET's completion by -- never a peer's own grant,
-//! which [`fetch_from_a_connected_peer`] cross-checks against this exact
-//! reference and refuses outright, before any Blob GET, the moment it
-//! disagrees (see [`ScopedAttachmentTransferError::GrantMismatch`]).
-//! A caller also binds its purpose to the three metadata fields it reviewed.
-//! Fresh resolution checks them before local availability and again after
-//! waiting for the content guard. Every ciphertext binding and plaintext size
-//! must match the admitted immutable origin; an automatic fetch additionally
-//! requires a positive plaintext count within the 8 MiB budget. A message
-//! reference cannot underreport a larger origin to bypass that budget.
-//!
-//! # Several holders at once
-//!
-//! [`fetch_from_a_connected_peer`] lists this account's currently live
-//! scoped sessions in the attachment's own room
-//! ([`crate::scoped_room::ScopedRoomSessionClient::connected_attachment_providers`]),
-//! the peers that announced the attachment first, then the author's devices
-//! ([`holder_order`]), and fetches from up to four
-//! of them at once (P-ATTACHMENT-SWARM, [`swarm`]): the missing ciphertext
-//! is planned as 256 KiB ranges, and each holder asks for a permit
-//! ([`crate::scoped_room::ScopedRoomSessionClient::request_attachment_permit_from_provider`])
-//! naming exactly one range's chunk ranges before running that range's GET:
-//! the provider reserves a permit for one exact intent, so the GET redeems
-//! only a permit reserved for those very ranges. A holder that refuses,
-//! cannot be reached, grants a permit that disagrees with the local
-//! reference or is slow is dropped, and the next holder takes its place;
-//! whatever it did not deliver is planned again. Only once every holder is
-//! dropped does this return a typed [`ScopedAttachmentFetchError`] saying
-//! which of three things happened: no peer was connected at all
-//! ([`ScopedAttachmentFetchError::NoConnectedPeer`]), every holder's own
-//! permit request failed or was refused and no transfer was ever attempted
-//! ([`ScopedAttachmentFetchError::EveryPeerRefused`], carrying the *last*
-//! such failure), or at least one transfer was attempted and failed
-//! ([`ScopedAttachmentFetchError::EveryTransferFailed`], carrying the last
-//! [`ScopedAttachmentTransferError`]).
-//!
-//! # The GET itself: reused machinery, not a new transfer path
-//!
-//! [`attempt_scoped_attachment_range`] never speaks a bespoke protocol: it
-//! runs [`hub_net::FilesystemBlobStore::execute_space_blob_range`], one part
-//! [`hub_net::FilesystemBlobStore::prepare_space_blob_ranges`] planned, and
-//! Iroh verifies every chunk group against the local reference's own root
-//! hash as it arrives, never a peer's claim (see above). The fetch is whole
-//! once planning again finds the ciphertext complete at exactly the
-//! reference's own size. The prepared GET runs unchanged once its permit is
-//! granted, so the intent the permit was reserved for and the GET that
-//! redeems it are the same one. If the blob is
-//! already locally complete (a rare edge -- this device once held it but
-//! lost only its durable custody row, or an unrelated path already pulled
-//! the identical ciphertext), `prepare_space_blob_fetch` reports that
-//! without ever touching the network, and this module installs custody for
-//! it with no peer involved at all -- [`crate::ScopedAttachmentFetchOutcome::provider_account_id`]
-//! is `None` exactly then.
-//!
-//! **Addressing, and what iroh actually does with a bare endpoint id.** A
-//! granted permit only ever names the provider's endpoint id
-//! ([`crate::ScopedAttachmentPermitGrant::provider_endpoint_id`]), so the
-//! Blob GET dials [`hub_net::endpoint_addr_from_device_route`] with no route
-//! hint, exactly `crate::scoped_room::session_runtime`'s own outbound scoped-
-//! session dial already does for the identical reason (this slice has no
-//! address book of its own to consult). That bare address is unresolvable in
-//! `EndpointMode::LocalOnly` *from a cold start* -- that mode binds
-//! `presets::Minimal`, wired up with no discovery service at all, per
-//! `crate::scoped_room::real_iroh_tests`'s own module doc. But the requester
-//! reaches this module only after a *live* scoped session with that exact
-//! peer already exists (`connected_peers`/`request_attachment_permit` both
-//! require one) -- and Iroh's own per-remote path state
-//! (`iroh::Endpoint`'s internal `RemoteStateActor`/`RemotePathState`, read
-//! directly from the vendored `iroh` 1.1.0 source since this is not a
-//! `hub-net`-documented guarantee: `socket/remote_map/remote_state.rs`'s
-//! `handle_msg_resolve_remote`, `socket/remote_map/remote_state/path_state.rs`'s
-//! `resolve_remote`) is keyed *only* by the remote's endpoint id, shared
-//! across every ALPN and every connection to that same id on one `Endpoint`.
-//! Once any connection to a remote -- the scoped session's own, on
-//! `hub_core::ALPN_ROOM_SCOPED_SESSION` -- has been established, that
-//! remote's path set is non-empty, and `resolve_remote` for a *second*
-//! dial to the same bare id, on a *different* ALPN
-//! ([`iroh_blobs::ALPN`]), returns immediately from that already-known path
-//! with no discovery involved at all. So: **iroh does reuse a live
-//! connection's own known paths across ALPNs, keyed by endpoint id alone**,
-//! and that is exactly why a bare-id dial for the Blob GET works here even
-//! in `LocalOnly` -- no separate address needs to be derived from the
-//! session link; the link having been established at all already left
-//! behind everything a same-process, same-remote-id second dial needs.
-//!
-//! # Custody: install, then own -- and unwind only the pin on failure
-//!
-//! [`install_scoped_attachment_custody`] mirrors exactly how this crate's
-//! own `scoped_room::attachment_authoring` installs custody for an
-//! attachment this device *authors*: a durable
-//! [`hub_net::ScopedAttachmentPin`] (`FilesystemBlobStore::install_verified_scoped_attachment_pin`,
-//! new in this slice) plus a durable
-//! `hub_store::PhysicalBlobOwnerKind::ScopedAttachment(content_id)` owner
-//! row -- the exact row [`crate::ScopedAttachmentState`]'s own resolution
-//! (`scoped_attachment_blob_is_local`) already reads to decide `Available`
-//! versus `NotDownloaded`, so nothing else needs to change for the
-//! projection to flip once this commits. `add_owner` is idempotent for the
-//! identical owner (`hub_store::transaction::add_owner_in_write` returns
-//! `PhysicalBlobApply::Duplicate` rather than erroring), so only the *pin*
-//! install can ever leave something to unwind: if recording ownership fails
-//! after a fresh pin was just inserted, this removes that exact pin
-//! (`FilesystemBlobStore::remove_scoped_attachment_pin_if_hash`, also new in
-//! this slice) before returning the error: install, then unpin alone on a
-//! later failure.
-//!
-//! # Concurrency: one fetch per content id at a time
-//!
-//! See [`ScopedAttachmentFetchGuards`]'s own doc for the full shape: a
-//! per-[`hub_core::ids::ContentId`] async mutex, held for one call's entire
-//! duration, that a second concurrent call for the identical attachment
-//! waits on rather than races -- the guard that keeps two fetches from both
-//! downloading and both trying to own the same blob at once. Cheap for the
-//! overwhelmingly common case (every other content id proceeds
-//! unblocked) and self-cleaning (an entry is dropped from the registry the
-//! moment nothing references it any more).
-//!
-//! # Announcing the copy
-//!
-//! Once a downloaded attachment's custody lands, and this device serves it
-//! -- its own upload, or a copy while the contribution settings let it
-//! reshare -- it tells the Space's session peers that read the channel
-//! (P-ATTACHMENT-SWARM, `ObjectHave`), so their fetches ask it first: every
-//! viewer that downloads becomes a holder.
-//!
-//! # Waking the projection
-//!
-//! [`wake_projection`] publishes the same [`crate::StateInvalidationScope::Space`]/
-//! [`crate::StateInvalidationScope::SpaceChannel`] pair ADR 0055 plan slice
-//! S18 already publishes for an ordinary channel write (see
-//! `crate::scoped_room::ScopedRoomUseCases::commit_one`'s own doc), so a
-//! desktop's already-wired invalidation subscription re-reads the channel
-//! the moment custody lands -- best-effort, exactly like every other
-//! `publish_state_invalidation` call site in this crate: a discarded error
-//! here must never turn an otherwise-successful fetch into a reported
-//! failure.
+//! - **Authority.** [`resolve_not_downloaded_reference`] resolves the current message view
+//!   and requires the reference to be exactly `NotDownloaded`; its content id, hash and size
+//!   are the only values downloaded against. A peer's grant that disagrees is refused before
+//!   any GET ([`ScopedAttachmentTransferError::GrantMismatch`]), and the caller's reviewed
+//!   metadata must match the admitted origin.
+//! - **Holders.** [`fetch_from_a_connected_peer`] asks the live session peers that announced
+//!   the file, then the author's devices ([`holder_order`]), up to four at once in 256 KiB
+//!   ranges ([`swarm`]), each range under its own permit. A failing holder is replaced; the
+//!   typed error says whether no peer was connected, every peer refused, or every transfer
+//!   failed.
+//! - **The GET** is the blob store's verified range fetch. A bare endpoint-id dial works even
+//!   in `LocalOnly` because iroh reuses the live session's known paths for that id across
+//!   ALPNs. A blob already complete locally is installed with no peer.
+//! - **Custody** ([`install_scoped_attachment_custody`]): pin, then owner row; only a fresh
+//!   pin is unwound if the owner write fails. A held copy is announced to the channel's
+//!   session peers, and [`wake_projection`] re-reads the channel (best effort).
 
 mod swarm;
 
@@ -452,16 +303,8 @@ pub enum ScopedSpaceAvatarFetchError {
     Stalled(AttachmentFetchPhase),
 }
 
-/// Shared by [`fetch_scoped_attachment_ciphertext`] and
-/// [`fetch_scoped_space_avatar_ciphertext`]: every way the machinery both
-/// entry points reuse -- trying every connected peer
-/// ([`fetch_from_a_connected_peer`]) and installing custody for whatever
-/// ciphertext that (or an already-local blob) produced
-/// ([`install_scoped_attachment_custody`]) -- can fail once each function's
-/// own resolution-against-local-state has already succeeded. Not itself
-/// returned by either public entry point: each converts it into its own
-/// honest variant set (`From` below) at its own call sites, so a caller of
-/// either public function only ever sees that function's own error type.
+/// How the shared holder swarm and custody install fail, once an entry point's own resolution
+/// succeeded; each entry point maps it into its own error type (`From` below).
 #[derive(Debug, thiserror::Error)]
 enum ScopedCiphertextFetchError {
     #[error("this account holds no live scoped session with any peer in this room")]
@@ -512,16 +355,8 @@ impl From<ScopedCiphertextFetchError> for ScopedSpaceAvatarFetchError {
     }
 }
 
-/// The ciphertext identity [`fetch_from_a_connected_peer`]/
-/// [`attempt_scoped_attachment_range`]/[`grant_matches_expected`] download
-/// and verify against -- shared by the attachment and Space-avatar fetch
-/// entry points (ADR 0055 plan slice S24b), since neither the holder swarm
-/// nor the transfer itself cares whether this identity came from a message's
-/// own attachment reference or from the Space's own current avatar. Built by
-/// each entry point from its own, differently-shaped local resolution
-/// ([`ScopedMessageAttachmentReference`] for an attachment,
-/// [`crate::scoped_room::ScopedSpaceAvatarReference`] for the avatar) right
-/// before calling into this shared machinery.
+/// The ciphertext identity the holder swarm downloads and verifies against, built by each entry
+/// point from its own resolution (a message's reference, the Space avatar, a member photo).
 #[derive(Clone, Copy)]
 struct ExpectedScopedCiphertext {
     content_id: ContentId,
@@ -529,35 +364,11 @@ struct ExpectedScopedCiphertext {
     ciphertext_bytes: u64,
 }
 
-/// ADR 0055 plan slice S23c2b: per-[`ContentId`] in-process mutual exclusion
-/// for [`fetch_scoped_attachment_ciphertext`]. Two concurrent fetches for
-/// the *same* attachment would otherwise both try to import, pin and own
-/// the identical ciphertext blob at once -- harmless for the durable owner
-/// row itself (`add_owner` is idempotent for an identical owner) but wasteful
-/// (two full downloads) and racy for the pin (`install_verified_scoped_attachment_pin`
-/// would have one caller observe the other's freshly-inserted pin as
-/// `Existing` and skip installing its own, which is correct, but only by
-/// accident of ordering rather than by design). One instance lives on
-/// [`crate::AccountNetworkRuntime`] for that account's whole process
-/// lifetime, so every fetch this account ever runs shares the same
-/// registry.
-///
-/// A caller waits for any fetch already in flight for the same content id
-/// rather than racing it. [`fetch_scoped_attachment_ciphertext`] re-resolves
-/// the reference fresh immediately after acquiring the guard -- the same
-/// [`resolve_not_downloaded_reference`] call it makes before ever waiting --
-/// so a waiter sees exactly what the holder left behind: `Available` if the
-/// holder succeeded (this waiter's own attempt then fails fast with
-/// [`ScopedAttachmentFetchError::AlreadyAvailable`] rather than downloading
-/// a second time), or still `NotDownloaded` if the holder failed (this
-/// waiter simply becomes the next attempt). A failed fetch therefore never
-/// wedges every later retry behind it.
-///
-/// The registry entry for a content id is removed the moment nothing
-/// references it any more (checked, under the same lock that would let a
-/// new waiter observe or miss it, immediately after a holder's own guard
-/// drops) so this never grows unboundedly across a long process lifetime
-/// for attachments that are only ever fetched once.
+/// One fetch per [`ContentId`] at a time, shared by every fetch of the account (one instance
+/// lives on [`crate::AccountNetworkRuntime`]): a second fetch of the same file waits rather
+/// than downloading and pinning it twice, then re-resolves, so it ends `AlreadyAvailable` after
+/// a success and becomes the next attempt after a failure. An entry is dropped as soon as
+/// nothing holds it.
 #[derive(Default)]
 pub(crate) struct ScopedAttachmentFetchGuards {
     locks: std::sync::Mutex<HashMap<ContentId, Arc<tokio::sync::Mutex<()>>>>,
@@ -656,78 +467,65 @@ pub(crate) async fn fetch_scoped_attachment_ciphertext(
     origin_operation_id: RoomOperationId,
     intent: &AttachmentFetchIntent,
 ) -> Result<ScopedAttachmentFetchOutcome, ScopedAttachmentFetchError> {
-    let reference = resolve_not_downloaded_reference(
-        &app,
-        device,
-        room_id,
-        channel_id,
-        create_operation_id,
-        origin_operation_id,
-        intent,
-    )?;
+    let reference = crate::run_store_work(|| {
+        resolve_not_downloaded_reference(
+            &app,
+            device,
+            room_id,
+            channel_id,
+            create_operation_id,
+            origin_operation_id,
+            intent,
+        )
+    })?;
     let content_id = reference.content_id;
     let _guard = guards.acquire(content_id).await;
     // Re-resolve after the wait: see `ScopedAttachmentFetchGuards`'s own
     // doc -- a sibling fetch for this exact content id may have already
     // finished, successfully or not, while this call was waiting for it.
-    let reference = resolve_not_downloaded_reference(
-        &app,
-        device,
-        room_id,
-        channel_id,
-        create_operation_id,
-        origin_operation_id,
-        intent,
-    )?;
+    let reference = crate::run_store_work(|| {
+        resolve_not_downloaded_reference(
+            &app,
+            device,
+            room_id,
+            channel_id,
+            create_operation_id,
+            origin_operation_id,
+            intent,
+        )
+    })?;
 
     let expected = ExpectedScopedCiphertext {
         content_id: reference.content_id,
         ciphertext_blob_hash: reference.ciphertext_blob_hash,
         ciphertext_bytes: reference.ciphertext_bytes,
     };
-    let prepared = prepare_within_deadline(blobs, &expected).await?;
-    let (verified, provider_account_id) = match prepared {
-        SpaceBlobFetchPreparation::Local(verified) => (verified, None),
-        SpaceBlobFetchPreparation::Remote(_) => {
-            // SW-4b: the device that uploaded it, asked first; only an
-            // order, so an unreadable one asks in the ordinary order.
-            let uploader_device_id = app
-                .scoped_rooms()
-                .attachment_origin_device(origin_operation_id)
-                .ok()
-                .flatten();
-            fetch_with_targeted_retry(
-                &app,
-                endpoint,
-                blobs,
-                scoped_room_sessions,
-                room_id,
-                origin_operation_id,
-                &expected,
-                reference.origin_account_id,
-                uploader_device_id,
-            )
-            .await?
-        }
-    };
-
-    let custody = fetched_custody(&app, content_id, reference.origin_account_id);
+    let (custody, provider_account_id) = fetch_and_keep(
+        &app,
+        endpoint,
+        blobs,
+        scoped_room_sessions,
+        room_id,
+        origin_operation_id,
+        &expected,
+        reference.origin_account_id,
+        // SW-4b: the device that uploaded it, asked first; only an order, so an unreadable
+        // one asks in the ordinary order.
+        || {
+            crate::run_store_work(|| {
+                app.scoped_rooms()
+                    .attachment_origin_device(origin_operation_id)
+            })
+            .ok()
+            .flatten()
+        },
+    )
+    .await?;
     let own = matches!(
-        custody.kind,
+        custody,
         PhysicalBlobOwnerKind::ScopedAttachment(_)
             | PhysicalBlobOwnerKind::ScopedAttachmentMirror(_)
     );
-    install_scoped_attachment_custody(
-        &app,
-        blobs,
-        content_id,
-        custody,
-        expected.ciphertext_blob_hash,
-        expected.ciphertext_bytes,
-        &verified,
-    )
-    .await?;
-
     if provider_account_id.is_some() && (own || reshares_copies(&app)) {
         app.scoped_rooms()
             .announce_attachment_held(room_id, channel_id, content_id);
@@ -880,49 +678,31 @@ pub(crate) async fn fetch_scoped_space_avatar_ciphertext(
     guards: &ScopedAttachmentFetchGuards,
     room_id: RoomId,
 ) -> Result<ScopedSpaceAvatarFetchOutcome, ScopedSpaceAvatarFetchError> {
-    let reference = resolve_undownloaded_space_avatar(&app, room_id)?;
+    let reference = crate::run_store_work(|| resolve_undownloaded_space_avatar(&app, room_id))?;
     let content_id = reference.content_id;
     let _guard = guards.acquire(content_id).await;
     // Re-resolve after the wait: see `ScopedAttachmentFetchGuards`'s own
     // doc -- a sibling fetch for this exact content id may have already
     // finished, successfully or not, while this call was waiting for it.
-    let reference = resolve_undownloaded_space_avatar(&app, room_id)?;
+    let reference = crate::run_store_work(|| resolve_undownloaded_space_avatar(&app, room_id))?;
 
     let expected = ExpectedScopedCiphertext {
         content_id: reference.content_id,
         ciphertext_blob_hash: reference.ciphertext_blob_hash,
         ciphertext_bytes: reference.ciphertext_bytes,
     };
-    let prepared = prepare_within_deadline(blobs, &expected).await?;
-    let (verified, provider_account_id) = match prepared {
-        SpaceBlobFetchPreparation::Local(verified) => (verified, None),
-        SpaceBlobFetchPreparation::Remote(_) => {
-            fetch_with_targeted_retry(
-                &app,
-                endpoint,
-                blobs,
-                scoped_room_sessions,
-                room_id,
-                reference.avatar_operation_id,
-                &expected,
-                reference.author_account_id,
-                None,
-            )
-            .await?
-        }
-    };
-
-    install_scoped_attachment_custody(
+    let (_, provider_account_id) = fetch_and_keep(
         &app,
+        endpoint,
         blobs,
-        content_id,
-        fetched_custody(&app, content_id, reference.author_account_id),
-        expected.ciphertext_blob_hash,
-        expected.ciphertext_bytes,
-        &verified,
+        scoped_room_sessions,
+        room_id,
+        reference.avatar_operation_id,
+        &expected,
+        reference.author_account_id,
+        || None,
     )
     .await?;
-
     wake_space_projection(&app, room_id);
 
     Ok(ScopedSpaceAvatarFetchOutcome {
@@ -952,42 +732,27 @@ pub(crate) async fn fetch_scoped_member_photo_ciphertext(
     room_id: RoomId,
     account_id: AccountId,
 ) -> Result<(), ScopedSpaceAvatarFetchError> {
-    let reference = resolve_undownloaded_member_photo(&app, room_id, account_id)?;
+    let reference =
+        crate::run_store_work(|| resolve_undownloaded_member_photo(&app, room_id, account_id))?;
     let _guard = guards.acquire(reference.content_id).await;
     // Re-resolved after the wait, as for the Space avatar.
-    let reference = resolve_undownloaded_member_photo(&app, room_id, account_id)?;
+    let reference =
+        crate::run_store_work(|| resolve_undownloaded_member_photo(&app, room_id, account_id))?;
     let expected = ExpectedScopedCiphertext {
         content_id: reference.content_id,
         ciphertext_blob_hash: reference.photo.hash,
         ciphertext_bytes: u64::from(reference.photo.bytes),
     };
-    let prepared = prepare_within_deadline(blobs, &expected).await?;
-    let verified = match prepared {
-        SpaceBlobFetchPreparation::Local(verified) => verified,
-        SpaceBlobFetchPreparation::Remote(_) => {
-            fetch_with_targeted_retry(
-                &app,
-                endpoint,
-                blobs,
-                scoped_room_sessions,
-                room_id,
-                reference.origin_operation_id(),
-                &expected,
-                Some(account_id),
-                None,
-            )
-            .await?
-            .0
-        }
-    };
-    install_scoped_attachment_custody(
+    fetch_and_keep(
         &app,
+        endpoint,
         blobs,
-        reference.content_id,
-        fetched_custody(&app, reference.content_id, Some(account_id)),
-        expected.ciphertext_blob_hash,
-        expected.ciphertext_bytes,
-        &verified,
+        scoped_room_sessions,
+        room_id,
+        reference.origin_operation_id(),
+        &expected,
+        Some(account_id),
+        || None,
     )
     .await?;
     wake_space_projection(&app, room_id);
@@ -1035,48 +800,14 @@ fn resolve_undownloaded_space_avatar(
     Ok(reference)
 }
 
-/// ADR 0055 plan slice S27, owner decision 24: runs
-/// [`fetch_from_a_connected_peer`], and if it failed because no connected
-/// peer ever granted a permit at all
-/// ([`ScopedCiphertextFetchError::NoConnectedPeer`]/`EveryPeerRefused` --
-/// deliberately never `EveryTransferFailed`, where some peer *did* grant a
-/// permit but the transfer itself then failed: a different, unrelated
-/// problem a second peer would not fix), dials `holder_account_id` -- if
-/// this call's own caller could resolve one -- and retries through the
-/// ordinary holder swarm, which, once that session is live, asks it first,
-/// before whichever peers were already connected. A bounded device (this
-/// slice's own fan-out cap, `ScopedSessionFanout::outbound_target_per_room`)
-/// may simply not have dialed the one member actually holding this content;
-/// this is what closes that gap for a person actively waiting on this exact
-/// fetch, without changing what an ordinary, unattended reconcile pass dials
-/// on its own.
-///
-/// SW-4b: a member's file lives only on the device that uploaded it -- no
-/// device mirrors its siblings' uploads -- so a session with the holder
-/// account is not enough when it runs with another of its devices; nor, for
-/// the local account's own file, is the one session a device keeps with a
-/// sibling per Space when it runs with another sibling. The holder's
-/// devices -- for the local account, its other devices, never this one --
-/// are dialed one at a time, by device
-/// ([`ScopedRoomSessionClient::ensure_session_with_device`]):
-/// `uploader_device_id`, the device that authored the content, first, then
-/// the account's other active devices in its manifest's order
-/// ([`crate::ScopedRoomUseCases::content_author_devices`]), skipping every
-/// device already asked. Each live one is asked, ahead of its account's
-/// other devices, in one more swarm over every connected holder not yet
-/// asked. The dials share
-/// [`TARGETED_DIAL_DEADLINE`], each device but the last waited on for its
-/// even share of what is left; at most one swarm per device, so the whole
-/// retry is bounded by the manifest's device bound. When this device knows
-/// none of the account's devices, the account itself is dialed, as before
-/// SW-4b ([`ScopedRoomSessionClient::ensure_session_with`]).
-///
-/// `holder_account_id: None` (this call's own caller could not resolve one)
-/// or every retry still failing the same way returns the *original* error
-/// unchanged, exactly as if this whole retry had never been attempted --
-/// this never turns one honest failure into a different, less honest one.
-/// A retry that got further (a device granted a permit, then its transfer
-/// failed or stalled) answers with that.
+/// Runs [`fetch_from_a_connected_peer`]; when no connected peer granted a permit
+/// (`NoConnectedPeer`/`EveryPeerRefused`, never a failed transfer), dials the holder and asks
+/// it first in one more swarm (ADR 0055 S27). A file lives only on the device that uploaded it
+/// (SW-4b), so the holder account is dialed by device: `uploader_device_id` first, then its
+/// other active devices in manifest order, each asked once, all within
+/// [`TARGETED_DIAL_DEADLINE`]; with no device known, the account itself. Without a holder, or
+/// when every retry fails the same way, the original error is returned unchanged; a retry that
+/// got further answers with its own error.
 // Every parameter is a distinct piece the fetch threads through.
 #[allow(clippy::too_many_arguments)]
 async fn fetch_with_targeted_retry(
@@ -1300,6 +1031,54 @@ async fn fetch_from_a_connected_peer(
 
 /// What the store already holds of `expected`, within the plan deadline
 /// (`crate::attachment_fetch_deadline`).
+/// What every entry point does once its own resolution succeeded: takes `expected` from the
+/// blob store when it is complete here, else from the holders (`holder_account_id` and its
+/// devices, `uploader` first), then keeps it. Returns the custody kept and the account that
+/// served it, `None` when it was already here.
+#[allow(clippy::too_many_arguments)]
+async fn fetch_and_keep(
+    app: &Arc<HubApp>,
+    endpoint: &IrohEndpoint,
+    blobs: &FilesystemBlobStore,
+    scoped_room_sessions: &ScopedRoomSessionClient,
+    room_id: RoomId,
+    origin_operation_id: RoomOperationId,
+    expected: &ExpectedScopedCiphertext,
+    holder_account_id: Option<AccountId>,
+    uploader: impl FnOnce() -> Option<DeviceId>,
+) -> Result<(PhysicalBlobOwnerKind, Option<AccountId>), ScopedCiphertextFetchError> {
+    let (verified, provider_account_id) = match prepare_within_deadline(blobs, expected).await? {
+        SpaceBlobFetchPreparation::Local(verified) => (verified, None),
+        SpaceBlobFetchPreparation::Remote(_) => {
+            fetch_with_targeted_retry(
+                app,
+                endpoint,
+                blobs,
+                scoped_room_sessions,
+                room_id,
+                origin_operation_id,
+                expected,
+                holder_account_id,
+                uploader(),
+            )
+            .await?
+        }
+    };
+    let custody = fetched_custody(app, expected.content_id, holder_account_id);
+    let kind = custody.kind.clone();
+    install_scoped_attachment_custody(
+        app,
+        blobs,
+        expected.content_id,
+        custody,
+        expected.ciphertext_blob_hash,
+        expected.ciphertext_bytes,
+        &verified,
+    )
+    .await?;
+    Ok((kind, provider_account_id))
+}
+
 async fn prepare_within_deadline(
     blobs: &FilesystemBlobStore,
     expected: &ExpectedScopedCiphertext,

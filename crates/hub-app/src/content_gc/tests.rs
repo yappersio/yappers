@@ -54,6 +54,24 @@ fn recovery_claim_batches_are_bounded_and_rotate_after_cursor() {
     assert_eq!(next[0].key, PhysicalBlobKey::from_bytes(expected));
 }
 
+/// App-content #8: a pass skips a blob whose own pins conflict and goes on with the next one;
+/// content in use or another collection running holds the whole store and stops it.
+#[test]
+fn only_a_blob_s_own_pin_conflicts_are_skipped_within_a_pass() {
+    let error = |inner| ContentGcError::BlobStore(inner);
+    assert!(
+        error(hub_net::BlobStoreError::ContentPinChanged(
+            ContentId::from_bytes([1; 32])
+        ))
+        .concerns_one_blob()
+    );
+    assert!(error(hub_net::BlobStoreError::PhysicalPinSetIncomplete).concerns_one_blob());
+    assert!(error(hub_net::BlobStoreError::GcTargetStillPresent).concerns_one_blob());
+    assert!(!error(hub_net::BlobStoreError::GcContentInUse).concerns_one_blob());
+    assert!(!error(hub_net::BlobStoreError::GcBusy).concerns_one_blob());
+    assert!(!ContentGcError::StateUnavailable.concerns_one_blob());
+}
+
 #[test]
 fn only_proven_physical_preflight_or_retry_errors_are_nonterminal() {
     for error in [

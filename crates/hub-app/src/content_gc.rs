@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use hub_crypto::{EntropySource, OsEntropy};
 use hub_net::{FilesystemBlobStore, PhysicalBlobHash, PhysicalBlobPin};
 use hub_store::{PhysicalBlobGcClaim, PhysicalBlobGcClaimToken, PhysicalBlobKey, PhysicalBlobTag};
@@ -27,7 +29,7 @@ pub struct ContentGcRecoveryFailure {
 }
 
 /// What one collection pass ([`collect_content_gc_pass`]) collected, and the
-/// error it stopped at, if any.
+/// error it stopped at, or else the first one it gave way to, if any.
 #[derive(Debug)]
 pub struct ContentGcPassReport {
     pub completed: Vec<ContentGcReport>,
@@ -45,8 +47,9 @@ pub async fn collect_next_content_gc(
 
 /// One collection pass (BE-02): refreshes eligibility once, then collects up to
 /// `limit` blobs, the earliest collectable first, each under its own hold of the
-/// physical blob barrier so content operations run between them, and stops at
-/// the first error. Every store read and write runs off the async worker
+/// physical blob barrier so content operations run between them. A blob whose
+/// own pins conflict is skipped for the rest of the pass; any other error stops
+/// it. Every store read and write runs off the async worker
 /// ([`crate::run_store_work`]) and reads only the rows it concerns.
 pub async fn collect_content_gc_pass(
     app: &HubApp,
@@ -67,15 +70,23 @@ pub async fn collect_content_gc_pass(
             return report;
         }
     }
+    // A blob whose own pins changed under the collection is skipped for the rest of the pass,
+    // so the next candidate is still collected; the next pass tries it again. Content in use
+    // holds the whole store, so it still stops the pass.
+    let mut skipped = BTreeSet::new();
     for _ in 0..limit {
         let collected = match random_claim_token() {
-            Ok(token) => collect_one(app, blobs, now_ms, token).await,
-            Err(error) => Err(error.into()),
+            Ok(token) => collect_one(app, blobs, now_ms, token, &skipped).await,
+            Err(error) => Err((None, error.into())),
         };
         match collected {
             Ok(Some(collected)) => report.completed.push(collected),
             Ok(None) => break,
-            Err(error) => {
+            Err((Some(key), error)) if error.concerns_one_blob() => {
+                skipped.insert(key);
+                report.stopped.get_or_insert(error);
+            }
+            Err((_, error)) => {
                 report.stopped = Some(error);
                 break;
             }
@@ -155,27 +166,49 @@ async fn collect_next_content_gc_with_token(
         let _operation = app.acquire_physical_blob_operation().await;
         crate::run_store_work(|| app.store().content_gc().refresh_eligibility(now_ms))?;
     }
-    collect_one(app, blobs, now_ms, token).await
+    collect_one(app, blobs, now_ms, token, &BTreeSet::new())
+        .await
+        .map_err(|(_, error)| error)
 }
 
-/// Claims and collects the earliest collectable blob, under one hold of the
-/// physical blob barrier: the claim revalidates the candidate's revision,
-/// owners and leases in its own write, so nothing changed between selection and
-/// claim goes.
+/// Claims and collects the earliest collectable blob not in `skipped`, under
+/// one hold of the physical blob barrier: the claim revalidates the
+/// candidate's revision, owners and leases in its own write, so nothing changed
+/// between selection and claim goes. An error names the blob it concerns, when
+/// one was selected.
 async fn collect_one(
     app: &HubApp,
     blobs: &FilesystemBlobStore,
     now_ms: u64,
     token: PhysicalBlobGcClaimToken,
-) -> Result<Option<ContentGcReport>, ContentGcError> {
+    skipped: &BTreeSet<PhysicalBlobKey>,
+) -> Result<Option<ContentGcReport>, (Option<PhysicalBlobKey>, ContentGcError)> {
     let _operation = app.acquire_physical_blob_operation().await;
-    let Some(candidate) =
-        crate::run_store_work(|| app.store().physical_blobs().candidates(now_ms, 1))?
-            .into_iter()
-            .next()
-    else {
+    let Some(candidate) = crate::run_store_work(|| {
+        app.store().physical_blobs().candidates(
+            now_ms,
+            (1 + skipped.len()).min(hub_store::MAX_PHYSICAL_BLOB_GC_CANDIDATES),
+        )
+    })
+    .map_err(|error| (None, error.into()))?
+    .into_iter()
+    .find(|candidate| !skipped.contains(&candidate.key)) else {
         return Ok(None);
     };
+    let key = candidate.key;
+    claim_and_collect(app, blobs, now_ms, token, candidate)
+        .await
+        .map(Some)
+        .map_err(|error| (Some(key), error))
+}
+
+async fn claim_and_collect(
+    app: &HubApp,
+    blobs: &FilesystemBlobStore,
+    now_ms: u64,
+    token: PhysicalBlobGcClaimToken,
+    candidate: hub_store::PhysicalBlobRecord,
+) -> Result<ContentGcReport, ContentGcError> {
     let target = PhysicalBlobHash::from_bytes(*candidate.key.as_bytes());
     let expected_tags = blobs
         .physical_pins_for_hash(target)
@@ -193,9 +226,7 @@ async fn collect_one(
             now_ms,
         )
     })?;
-    execute_claim(app, blobs, claim, now_ms, false)
-        .await
-        .map(Some)
+    execute_claim(app, blobs, claim, now_ms, false).await
 }
 
 async fn execute_claim(
@@ -243,12 +274,7 @@ async fn execute_claim(
 fn store_tag(pin: PhysicalBlobPin) -> PhysicalBlobTag {
     match pin {
         PhysicalBlobPin::Content(content_id) => PhysicalBlobTag::Content(content_id),
-        // ADR 0055 plan slice S23b2: a scoped attachment's own owner row is
-        // added directly by its authoring use case
-        // (`hub_app::scoped_room::attachment_authoring`), never through this
-        // generic GC-candidate reconciliation path, so this arm is not
-        // reachable today -- kept so this exhaustive match stays total over
-        // `PhysicalBlobPin` rather than silently excluding the new variant.
+        // Not reached today: a scoped attachment's owner row comes from its authoring.
         PhysicalBlobPin::ScopedAttachment(content_id) => {
             PhysicalBlobTag::ScopedAttachment(content_id)
         }
@@ -297,6 +323,21 @@ impl ContentGcError {
                     | hub_net::BlobStoreError::PhysicalPinSetIncomplete
                     | hub_net::BlobStoreError::GcBusy
                     | hub_net::BlobStoreError::GcContentInUse
+                    | hub_net::BlobStoreError::GcTargetStillPresent
+            )
+        )
+    }
+
+    /// Whether the collection refused for its one blob alone -- the blob's pins
+    /// changed or were incomplete, or it was still present -- so another blob
+    /// may still be collected in the same pass.
+    #[must_use]
+    pub const fn concerns_one_blob(&self) -> bool {
+        matches!(
+            self,
+            Self::BlobStore(
+                hub_net::BlobStoreError::ContentPinChanged(_)
+                    | hub_net::BlobStoreError::PhysicalPinSetIncomplete
                     | hub_net::BlobStoreError::GcTargetStillPresent
             )
         )

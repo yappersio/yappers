@@ -228,22 +228,29 @@ fn next_scheme(lower: &str, mut from: usize) -> Option<(usize, usize)> {
 }
 
 /// `link` without the punctuation a sentence puts after it, nor a closing
-/// bracket it does not open itself.
+/// bracket it does not open itself. Each bracket pair is counted once, so a
+/// long run of closers trims in linear time.
 fn trim_link(mut link: &str) -> &str {
+    const PAIRS: [(char, char); 3] = [('(', ')'), ('[', ']'), ('{', '}')];
+    let mut counts =
+        PAIRS.map(|(open, close)| (link.matches(open).count(), link.matches(close).count()));
     loop {
         let Some(last) = link.chars().next_back() else {
             return link;
         };
-        let unbalanced = |open: char| link.matches(open).count() < link.matches(last).count();
-        let trailing = match last {
-            '.' | ',' | ':' | ';' | '!' | '?' | '\'' | '*' | '_' | '~' => true,
-            ')' => unbalanced('('),
-            ']' => unbalanced('['),
-            '}' => unbalanced('{'),
-            _ => false,
+        let bracket = PAIRS.iter().position(|(_, close)| *close == last);
+        let trailing = match bracket {
+            Some(index) => counts[index].0 < counts[index].1,
+            None => matches!(
+                last,
+                '.' | ',' | ':' | ';' | '!' | '?' | '\'' | '*' | '_' | '~'
+            ),
         };
         if !trailing {
             return link;
+        }
+        if let Some(index) = bracket {
+            counts[index].1 -= 1;
         }
         link = &link[..link.len() - last.len_utf8()];
     }
@@ -306,6 +313,20 @@ mod tests {
         assert_eq!(
             message_links("\u{ff} https://\u{e4}.example \u{fc}"),
             ["https://\u{e4}.example"]
+        );
+    }
+
+    /// App-content #4: a message of one link and thousands of closing brackets trims in
+    /// linear time, to the link as before.
+    #[test]
+    fn a_long_run_of_closing_brackets_trims_quickly() {
+        let text = format!("http://a.example/x{}", ")".repeat(16 * 1024));
+        let started = std::time::Instant::now();
+        assert_eq!(message_links(&text), ["http://a.example/x"]);
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        assert_eq!(
+            message_links("https://a.example/(x)]. https://b.example/{y}}"),
+            ["https://a.example/(x)", "https://b.example/{y}"]
         );
     }
 

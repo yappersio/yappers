@@ -103,25 +103,19 @@ pub async fn reconcile_content_pins(
     for pin in pins_by_content.into_values() {
         admit_complete_unowned(
             app,
-            PhysicalBlobKey::from_bytes(*pin.hash.as_bytes()),
-            blobs.ciphertext_status(pin.hash).await?,
+            blobs,
+            pin.hash,
             &durable_keys,
             &mut admitted_keys,
             now_ms,
-        )?;
+        )
+        .await?;
         if blobs.remove_content_pin_if_hash(pin).await? {
             removed_orphans += 1;
         }
     }
     for hash in blobs.list_ciphertext_hashes().await? {
-        admit_complete_unowned(
-            app,
-            PhysicalBlobKey::from_bytes(*hash.as_bytes()),
-            blobs.ciphertext_status(hash).await?,
-            &durable_keys,
-            &mut admitted_keys,
-            now_ms,
-        )?;
+        admit_complete_unowned(app, blobs, hash, &durable_keys, &mut admitted_keys, now_ms).await?;
     }
     Ok(ContentPinReconciliationReport {
         scanned_pins: pins.len(),
@@ -175,21 +169,27 @@ async fn drop_unbacked(
     Ok(())
 }
 
-fn admit_complete_unowned(
+/// Admits `hash`'s blob as unowned when no durable pin keeps it and it is complete. A blob
+/// a pin keeps, or one already admitted, is not probed at all, so a pass under the blob
+/// barrier probes only the blobs nothing names.
+async fn admit_complete_unowned(
     app: &HubApp,
-    key: PhysicalBlobKey,
-    status: CiphertextBlobStatus,
+    blobs: &FilesystemBlobStore,
+    hash: hub_core::ids::CiphertextBlobHash,
     durable_keys: &BTreeSet<PhysicalBlobKey>,
     admitted_keys: &mut BTreeSet<PhysicalBlobKey>,
     now_ms: u64,
 ) -> Result<(), ContentPinReconciliationError> {
+    let key = PhysicalBlobKey::from_bytes(*hash.as_bytes());
     if durable_keys.contains(&key) || admitted_keys.contains(&key) {
         return Ok(());
     }
-    if let CiphertextBlobStatus::Complete { size } = status {
-        app.store()
-            .physical_blobs()
-            .admit_unowned(key, size, now_ms)?;
+    if let CiphertextBlobStatus::Complete { size } = blobs.ciphertext_status(hash).await? {
+        crate::run_store_work(|| {
+            app.store()
+                .physical_blobs()
+                .admit_unowned(key, size, now_ms)
+        })?;
         admitted_keys.insert(key);
     }
     Ok(())
@@ -217,10 +217,6 @@ pub enum ContentPinReconciliationError {
     ClockUnavailable,
     #[error("content pin list contains a duplicate content id")]
     DuplicatePin,
-    #[error("durable pinned content has no Iroh pin: {0:?}")]
-    MissingPin(ContentId),
-    #[error("durable content and Iroh pin hashes disagree: {0:?}")]
-    PinHashMismatch(ContentId),
     #[error("durable pin references missing or partial Iroh ciphertext: {0:?}")]
     PinnedBlobIncomplete(ContentId),
     #[error("durable pin and complete Iroh ciphertext size disagree: {0:?}")]
