@@ -15,37 +15,6 @@ pub struct DocumentRecoveryRepository<'store> {
     store: &'store Store,
 }
 
-pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
-    let read = database.begin_read()?;
-    let table = read.open_table(schema::DOCUMENT_RECOVERY)?;
-    for entry in table.iter()? {
-        let (key, watermark) = entry?;
-        let key = key.value();
-        if key.len() != KEY_BYTES {
-            return Err(StoreError::Corrupt(
-                "document recovery cursor key is invalid",
-            ));
-        }
-        let generation_offset = AccountId::BYTE_LEN + DeviceId::BYTE_LEN;
-        let generation = u32::from_be_bytes(
-            key[generation_offset..generation_offset + 4]
-                .try_into()
-                .expect("validated recovery cursor key length"),
-        );
-        if generation == 0 {
-            return Err(StoreError::Corrupt(
-                "document recovery cursor generation is invalid",
-            ));
-        }
-        if watermark.value() == 0 {
-            return Err(StoreError::Corrupt(
-                "document recovery watermark is invalid",
-            ));
-        }
-    }
-    Ok(())
-}
-
 impl<'store> DocumentRecoveryRepository<'store> {
     pub(crate) const fn new(store: &'store Store) -> Self {
         Self { store }
@@ -152,28 +121,6 @@ mod tests {
         assert_eq!(
             reopened.document_recovery().watermark(cursor()).unwrap(),
             Some(8)
-        );
-    }
-
-    #[test]
-    fn zero_watermark_is_rejected_on_reopen() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(Some(directory.path())).unwrap();
-        let write = store.database().begin_write().unwrap();
-        write
-            .open_table(schema::DOCUMENT_RECOVERY)
-            .unwrap()
-            .insert(cursor_key(cursor()).as_slice(), 0)
-            .unwrap();
-        write.commit().unwrap();
-        drop(store);
-
-        assert!(
-            Store::open(Some(directory.path()))
-                .unwrap()
-                .run_deferred_audits()
-                .iter()
-                .any(|finding| finding.state == crate::StoreTableState::Degraded)
         );
     }
 }

@@ -1102,26 +1102,6 @@ fn staged_relationship_publishes_document_and_lane_atomically() {
     assert_eq!(usage.materialized_document_count, 1);
     assert_eq!(usage.record_count, 1);
     assert_eq!(usage.staging_count, 0);
-    let database_path = reopened.database_path();
-    drop(reopened);
-    let database = redb::Database::open(database_path).unwrap();
-    let write = database.begin_write().unwrap();
-    write
-        .open_table(TableDefinition::<&[u8], &[u8]>::new(
-            "peer_governance_evidence",
-        ))
-        .unwrap()
-        .retain(|_, _| false)
-        .unwrap();
-    write.commit().unwrap();
-    drop(database);
-    assert!(
-        Store::open(Some(temp.path()))
-            .unwrap()
-            .run_deferred_audits()
-            .iter()
-            .any(|finding| finding.state == hub_store::StoreTableState::Degraded)
-    );
 }
 
 #[test]

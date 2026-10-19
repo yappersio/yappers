@@ -17,9 +17,9 @@ use hub_core::{
 };
 use hub_crypto::{verify_governance_operation_crypto, verify_manifest_governance_proof};
 use hub_viewbase::{ManifestCatalog, validate_complete_governance};
-use redb::{
-    ReadTransaction, ReadableDatabase, ReadableTable, ReadableTableMetadata, WriteTransaction,
-};
+#[cfg(test)]
+use redb::ReadableTableMetadata;
+use redb::{ReadTransaction, ReadableDatabase, ReadableTable, WriteTransaction};
 
 use crate::{Store, StoreError, repository_usage, schema};
 
@@ -924,6 +924,7 @@ fn load_frontier_in_write(
         .map_err(|_| PeerGovernanceStoreError::Corrupt)
 }
 
+#[cfg(test)]
 pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
     audit_inner(database).map_err(|error| match error {
         PeerGovernanceStoreError::Store(error) => error,
@@ -953,6 +954,7 @@ pub(crate) fn get_in_read(
         .transpose()
 }
 
+#[cfg(test)]
 fn audit_inner(database: &redb::Database) -> Result<(), PeerGovernanceStoreError> {
     let read = database.begin_read()?;
     let evidence = read.open_table(schema::PEER_GOVERNANCE_EVIDENCE)?;
@@ -1066,6 +1068,7 @@ fn audit_inner(database: &redb::Database) -> Result<(), PeerGovernanceStoreError
     Ok(())
 }
 
+#[cfg(test)]
 fn add_audited_usage(
     account: &mut repository_usage::PeerGovernanceUsage,
     directory: &mut repository_usage::PeerGovernanceDirectoryUsage,

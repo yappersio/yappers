@@ -99,18 +99,18 @@ fn a_corrupt_setting_opens_and_is_repaired_after_open() {
 fn a_corrupt_authoritative_row_opens_degraded_and_is_kept() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
-    insert_raw(&store, schema::ROOM_SCOPED_READ_MARKERS, &[9; 3]);
+    insert_raw(&store, schema::ACCOUNT_BLOCKS, &[9; 3]);
     drop(store);
 
     let store = Store::open(Some(directory.path())).unwrap();
     store.run_deferred_audits();
 
     assert_eq!(
-        store.table_state("room_scoped_read_markers"),
+        store.table_state("account_blocks"),
         Some(StoreTableState::Degraded)
     );
     let read = store.database().begin_read().unwrap();
-    let table = read.open_table(schema::ROOM_SCOPED_READ_MARKERS).unwrap();
+    let table = read.open_table(schema::ACCOUNT_BLOCKS).unwrap();
     assert!(table.get([9_u8; 3].as_slice()).unwrap().is_some());
 }
 
@@ -658,23 +658,6 @@ fn a_corrupt_peer_governance_refresh_marker_opens_degraded_and_is_kept() {
     assert!(table.get([41_u8; 3].as_slice()).unwrap().is_some());
 }
 
-/// A peer's trusted manifest that does not decode never stops the open.
-#[test]
-fn a_corrupt_peer_manifest_opens_degraded() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(directory.path())).unwrap();
-    insert_raw(&store, schema::MANIFESTS, &[42; 64]);
-    drop(store);
-
-    let store = Store::open(Some(directory.path())).unwrap();
-    store.run_deferred_audits();
-
-    assert_eq!(
-        store.table_state("trusted_manifests"),
-        Some(StoreTableState::Degraded)
-    );
-}
-
 /// One HubCard row that does not decode is dropped by the pass after open, and the check passes
 /// again; it never fails the open.
 #[test]
@@ -754,7 +737,7 @@ fn the_full_pass_runs_again_only_after_its_interval_on_a_clean_store() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
     assert!(store.run_deferred_audits().is_empty());
-    insert_raw(&store, schema::ROOM_SCOPED_READ_MARKERS, &[9; 3]);
+    insert_raw(&store, schema::ACCOUNT_BLOCKS, &[9; 3]);
     drop(store);
 
     let store = Store::open(Some(directory.path())).unwrap();
@@ -767,7 +750,7 @@ fn the_full_pass_runs_again_only_after_its_interval_on_a_clean_store() {
     let store = Store::open(Some(directory.path())).unwrap();
     store.run_deferred_audits();
     assert_eq!(
-        store.table_state("room_scoped_read_markers"),
+        store.table_state("account_blocks"),
         Some(StoreTableState::Degraded)
     );
 }
@@ -777,14 +760,14 @@ fn the_full_pass_runs_again_only_after_its_interval_on_a_clean_store() {
 fn a_last_pass_time_in_the_future_runs_the_pass() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
-    insert_raw(&store, schema::ROOM_SCOPED_READ_MARKERS, &[9; 3]);
+    insert_raw(&store, schema::ACCOUNT_BLOCKS, &[9; 3]);
     set_last_full_audit(&store, u64::MAX);
     drop(store);
 
     let store = Store::open(Some(directory.path())).unwrap();
     store.run_deferred_audits();
     assert_eq!(
-        store.table_state("room_scoped_read_markers"),
+        store.table_state("account_blocks"),
         Some(StoreTableState::Degraded)
     );
 }

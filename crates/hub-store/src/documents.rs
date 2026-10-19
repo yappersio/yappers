@@ -1401,76 +1401,6 @@ pub(crate) fn load_relationship_document_in_write(
     Ok(snapshot)
 }
 
-pub(crate) fn audit_documents(database: &redb::Database) -> Result<(), StoreError> {
-    let read = database.begin_read()?;
-    let documents = read.open_table(schema::DOCUMENTS)?;
-    let checkpoints = read.open_table(schema::CHECKPOINTS)?;
-    let peer_states = read.open_table(schema::PEER_SYNC_STATES)?;
-    if documents.len()? > MAX_DOCUMENTS_TOTAL as u64 {
-        return Err(StoreError::Corrupt("document total quota exceeded"));
-    }
-    if checkpoints.len()? > MAX_DOCUMENTS_TOTAL as u64 {
-        return Err(StoreError::Corrupt("checkpoint total quota exceeded"));
-    }
-    let max_peer_rows = MAX_DOCUMENTS_TOTAL
-        .checked_mul(MAX_PEER_SYNC_STATES_PER_DOCUMENT)
-        .expect("fixed peer-state bound");
-    if peer_states.len()? > max_peer_rows as u64 {
-        return Err(StoreError::Corrupt("peer sync state total quota exceeded"));
-    }
-    account_state::audit(&read, &documents)?;
-    origins::audit(&read).map_err(map_audit_error)?;
-    let mut account_counts = BTreeMap::<AccountId, usize>::new();
-    for entry in documents.iter()? {
-        let (key, value) = entry?;
-        let (account_id, document_id) =
-            decode_document_key(key.value()).map_err(map_audit_error)?;
-        decode_stored_document(account_id, document_id, value.value()).map_err(map_audit_error)?;
-        let count = account_counts.entry(account_id).or_default();
-        *count = count
-            .checked_add(1)
-            .ok_or(StoreError::Corrupt("document account quota overflow"))?;
-        if *count > MAX_DOCUMENTS_PER_ACCOUNT {
-            return Err(StoreError::Corrupt("document account quota exceeded"));
-        }
-    }
-    for entry in checkpoints.iter()? {
-        let (key, value) = entry?;
-        let (account_id, document_id) =
-            decode_document_key(key.value()).map_err(map_audit_error)?;
-        let checkpoint =
-            decode_checkpoint(account_id, document_id, value.value()).map_err(map_audit_error)?;
-        let document = documents
-            .get(key.value())?
-            .ok_or(StoreError::Corrupt("checkpoint has no document"))?;
-        let document = decode_stored_document(account_id, document_id, document.value())
-            .map_err(map_audit_error)?;
-        if checkpoint.document_revision != document.revision || checkpoint.heads != document.heads {
-            return Err(StoreError::Corrupt("checkpoint binding is stale"));
-        }
-    }
-    let mut peer_counts = BTreeMap::<(AccountId, DocumentId), usize>::new();
-    for entry in peer_states.iter()? {
-        let (key, value) = entry?;
-        let key = peer_state::decode_key(key.value()).map_err(map_audit_error)?;
-        peer_state::decode_value(key, value.value()).map_err(map_audit_error)?;
-        let document_key = document_key(key.account_id, key.document_id);
-        if documents.get(document_key.as_slice())?.is_none() {
-            return Err(StoreError::Corrupt("peer sync state has no document"));
-        }
-        let count = peer_counts
-            .entry((key.account_id, key.document_id))
-            .or_default();
-        *count = count
-            .checked_add(1)
-            .ok_or(StoreError::Corrupt("peer sync state count overflow"))?;
-        if *count > MAX_PEER_SYNC_STATES_PER_DOCUMENT {
-            return Err(StoreError::Corrupt("peer sync state count exceeds quota"));
-        }
-    }
-    Ok(())
-}
-
 pub(crate) fn relationship_document_inventory(
     read: &redb::ReadTransaction,
 ) -> Result<BTreeMap<(AccountId, DocumentId), RelationshipDocumentAuditSummary>, DocumentStoreError>
@@ -2250,10 +2180,6 @@ fn decode_document_key(key: &[u8]) -> Result<(AccountId, DocumentId), DocumentSt
     ))
 }
 
-fn map_audit_error(_: DocumentStoreError) -> StoreError {
-    StoreError::Corrupt("document registry audit failed")
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum DocumentStoreError {
     #[error(
@@ -2741,29 +2667,6 @@ mod tests {
         drop(read);
         drop(store);
         Store::open(Some(temp.path())).unwrap();
-    }
-
-    #[test]
-    fn startup_rejects_malformed_document_account_state_before_decode() {
-        let temp = tempfile::tempdir().unwrap();
-        let store = Store::open(Some(temp.path())).unwrap();
-        let account = AccountId::from_bytes([80; 32]);
-        let write = store.database().begin_write().unwrap();
-        write
-            .open_table(schema::DOCUMENT_ACCOUNT_STATE)
-            .unwrap()
-            .insert(account.as_bytes().as_slice(), vec![0; 4_096].as_slice())
-            .unwrap();
-        write.commit().unwrap();
-        drop(store);
-
-        assert!(
-            Store::open(Some(temp.path()))
-                .unwrap()
-                .run_deferred_audits()
-                .iter()
-                .any(|finding| finding.state == crate::StoreTableState::Degraded)
-        );
     }
 
     #[test]

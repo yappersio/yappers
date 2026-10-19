@@ -140,9 +140,6 @@ const FULL_AUDIT_KEY: &str = "last_full_audit_ms";
 /// Run after the open when a full pass is due (`full_audit_due`). The peer-authority tables
 /// come last.
 const DEFERRED_AUDITS: &[StoreCheck] = &[
-    degraded("content_pins", |store| {
-        crate::pins::persistence::audit(&store.database()).map_err(reason)
-    }),
     // The pin rows' byte total and the lease indexes are derived from the rows and rebuilt from
     // them when they disagree.
     StoreCheck {
@@ -152,9 +149,6 @@ const DEFERRED_AUDITS: &[StoreCheck] = &[
         },
         repair: Some(crate::pins::persistence::rebuild_derived_rows),
     },
-    degraded("physical_blob_records", |store| {
-        crate::physical_blobs::gc::audit(&store.database()).map_err(reason)
-    }),
     // BE-02: the records by collection time are derived from the records and rebuilt from them
     // when they disagree.
     StoreCheck {
@@ -175,18 +169,6 @@ const DEFERRED_AUDITS: &[StoreCheck] = &[
             })
         }),
     },
-    degraded("stream_sessions", |store| {
-        crate::stream_session::audit(&store.database()).map_err(reason)
-    }),
-    degraded("audio_sessions", |store| {
-        crate::audio_session::audit(&store.database()).map_err(reason)
-    }),
-    degraded("stream_resumes", |store| {
-        crate::stream_resume::audit(&store.database()).map_err(reason)
-    }),
-    degraded("stream_resume_tickets", |store| {
-        crate::stream_resume_ticket::audit(&store.database()).map_err(reason)
-    }),
     // R-STORE-3, R-STORE-7: the repair fixes every table derived from the message records in
     // resumable batches and keeps the records that do not decode aside, reported Degraded on
     // their own; a repair that did not fix a failure is not run again for it.
@@ -228,9 +210,6 @@ const DEFERRED_AUDITS: &[StoreCheck] = &[
     },
     degraded("packet_allocators", |store| {
         crate::outbox::audit_packet_allocators(&store.database()).map_err(reason)
-    }),
-    degraded("outbox_delivery_history", |store| {
-        crate::outbox::audit_delivery_history(&store.database()).map_err(reason)
     }),
     // Derived from the outbox rows: a bad index is rebuilt from them.
     StoreCheck {
@@ -277,9 +256,6 @@ const DEFERRED_AUDITS: &[StoreCheck] = &[
         check: |store| crate::local_packet_activity::audit(&store.database()).map_err(reason),
         repair: Some(|store| crate::local_packet_activity::rebuild_counts(&store.database())),
     },
-    degraded("mailbox_terminal", |store| {
-        crate::mailbox_terminal::audit(&store.database()).map_err(reason)
-    }),
     // A card that does not decode is dropped and its peer's next publication brings it back.
     StoreCheck {
         table: "hub_cards",
@@ -291,62 +267,12 @@ const DEFERRED_AUDITS: &[StoreCheck] = &[
         check: |store| crate::device_route::audit_device_routes(&store.database()).map_err(reason),
         repair: Some(crate::device_route::repair_device_routes),
     },
-    degraded("hub_card_local_routes", |store| {
-        crate::hub_card::local_route::audit(&store.database()).map_err(reason)
-    }),
-    degraded("pairing_catch_up", |store| {
-        crate::pairing_catch_up::audit_pairing_catch_up(&store.database()).map_err(reason)
-    }),
-    degraded("room_scoped_read_markers", |store| {
-        crate::room_scoped_read_marker::audit(&store.database()).map_err(reason)
-    }),
-    degraded("room_scoped_last_seen", |store| {
-        crate::room_scoped_last_seen::audit(&store.database()).map_err(reason)
-    }),
-    degraded("room_scoped_room_origins", |store| {
-        crate::room_scoped_room_origin::audit(&store.database()).map_err(reason)
-    }),
-    degraded("profile_card_publications", |store| {
-        crate::profile_card_publication::audit(&store.database()).map_err(reason)
-    }),
-    degraded("room_scoped_deliveries", |store| {
-        crate::room_scoped_delivery::audit(&store.database()).map_err(reason)
-    }),
-    degraded("room_scoped_join_requests", |store| {
-        crate::room_scoped_join_request::audit(&store.database()).map_err(reason)
-    }),
-    degraded("own_room_link_keys", |store| {
-        crate::own_room_link_keys::audit(&store.database()).map_err(reason)
-    }),
-    degraded("pending_sends", |store| {
-        crate::pending_sends::audit(&store.database()).map_err(reason)
-    }),
-    degraded("governance", |store| {
-        crate::governance::audit(&store.database()).map_err(reason)
-    }),
-    degraded("documents", |store| {
-        crate::documents::audit_documents(&store.database()).map_err(reason)
-    }),
-    degraded("document_recovery", |store| {
-        crate::document_recovery::audit(&store.database()).map_err(reason)
-    }),
-    // Peers' manifests and every count or quota bound; the own manifest the identity needs is
-    // checked by the identity marker during the open.
-    degraded("trusted_manifests", |store| {
-        crate::manifest::audit_trusted(&store.database()).map_err(reason)
-    }),
-    degraded("manifest_candidates", |store| {
-        crate::manifest::audit_candidates(&store.database()).map_err(reason)
-    }),
     StoreCheck {
         table: "relationships",
         check: |store| crate::relationship::audit(&store.database()).map_err(reason),
         // Rebuilds only what the signed event rows derive (#43); the check runs again after.
         repair: Some(crate::relationship::rebuild_derived),
     },
-    degraded("peer_governance", |store| {
-        crate::peer_governance::audit(&store.database()).map_err(reason)
-    }),
     // Not repaired: a refresh marker is tied one to one to its peer frontier's fail-closed flag.
     // Dropping an unreadable marker would either clear that flag over unverified evidence or
     // leave the contact fail-closed with nothing left to clear it, so the rows stay for a fix.

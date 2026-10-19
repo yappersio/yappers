@@ -522,40 +522,6 @@ pub(crate) fn get_operation_in_read(
         .transpose()
 }
 
-/// Startup audit of every account's stored governance: each account's
-/// operations, frontier rows and referenced index load as one snapshot, and
-/// its operations validate as one complete governance history (ids, root
-/// signatures, parents and the reduction), so a store whose governance rows
-/// were corrupted or tampered with refuses to open.
-pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
-    let read = database.begin_read()?;
-    let table = read.open_table(schema::GOVERNANCE)?;
-    let mut accounts = std::collections::BTreeSet::new();
-    for row in table.iter()? {
-        let (key, _) = row?;
-        let key = key.value();
-        if key.len() != 64 {
-            return Err(governance_audit_failed());
-        }
-        let account: [u8; 32] = key[..32]
-            .try_into()
-            .map_err(|_| governance_audit_failed())?;
-        accounts.insert(AccountId::from_bytes(account));
-    }
-    drop(table);
-    for account_id in accounts {
-        let snapshot =
-            snapshot_in_read(&read, account_id).map_err(|_| governance_audit_failed())?;
-        validate_complete_governance(account_id, &snapshot.operations)
-            .map_err(|_| governance_audit_failed())?;
-    }
-    Ok(())
-}
-
-fn governance_audit_failed() -> StoreError {
-    StoreError::Corrupt("governance audit failed")
-}
-
 pub(crate) fn snapshot_in_read(
     read: &redb::ReadTransaction,
     account_id: AccountId,

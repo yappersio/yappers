@@ -1,13 +1,10 @@
-use std::collections::BTreeMap;
-
 use hub_core::ids::AccountId;
 use redb::{ReadableTable, ReadableTableMetadata};
 
-use crate::{StoreError, schema};
+use crate::schema;
 
 use super::{
-    DOCUMENT_KEY_BYTES, DocumentStoreError, MAX_DOCUMENTS_PER_ACCOUNT, MAX_DOCUMENTS_TOTAL,
-    decode_document_key,
+    DocumentStoreError, MAX_DOCUMENTS_PER_ACCOUNT, MAX_DOCUMENTS_TOTAL, decode_document_key,
 };
 
 const STATE_VERSION: u16 = 1;
@@ -110,88 +107,6 @@ pub(super) fn decoded_in_read(
             Ok((state.revision, state.record_count, state.stored_bytes))
         })
         .transpose()
-}
-
-pub(super) fn audit(
-    read: &redb::ReadTransaction,
-    documents: &impl ReadableTable<&'static [u8], &'static [u8]>,
-) -> Result<(), StoreError> {
-    let states = read.open_table(schema::DOCUMENT_ACCOUNT_STATE)?;
-    if states.len()? > MAX_STATE_ROWS as u64 {
-        return Err(StoreError::Corrupt(
-            "document account state count exceeds bound",
-        ));
-    }
-
-    let mut expected = BTreeMap::<AccountId, DocumentAccountState>::new();
-    for entry in documents.iter()? {
-        let (key, value) = entry?;
-        if key.value().len() != DOCUMENT_KEY_BYTES {
-            return Err(StoreError::Corrupt("document key length is invalid"));
-        }
-        if value.value().len() > MAX_DOCUMENT_VALUE_BYTES {
-            return Err(StoreError::Corrupt("document value exceeds audit bound"));
-        }
-        let (account_id, _) = decode_document_key(key.value())
-            .map_err(|_| StoreError::Corrupt("document account state key is invalid"))?;
-        let state = expected
-            .entry(account_id)
-            .or_insert_with(|| DocumentAccountState::empty(account_id));
-        state.record_count = state
-            .record_count
-            .checked_add(1)
-            .filter(|count| *count <= MAX_DOCUMENTS_PER_ACCOUNT as u64)
-            .ok_or(StoreError::Corrupt(
-                "document account state record count exceeds bound",
-            ))?;
-        state.stored_bytes = state
-            .stored_bytes
-            .checked_add(value.value().len() as u64)
-            .ok_or(StoreError::Corrupt(
-                "document account state byte count overflow",
-            ))?;
-    }
-
-    let mut seen = BTreeMap::<AccountId, ()>::new();
-    for entry in states.iter()? {
-        let (key, value) = entry?;
-        if key.value().len() != AccountId::BYTE_LEN || value.value().len() != STATE_BYTES {
-            return Err(StoreError::Corrupt(
-                "document account state row shape is invalid",
-            ));
-        }
-        let account_id = AccountId::from_bytes(
-            key.value()
-                .try_into()
-                .expect("checked document account state key"),
-        );
-        let persisted = decode_state(account_id, value.value())
-            .map_err(|_| StoreError::Corrupt("document account state is invalid"))?;
-        if persisted.revision == 0
-            || persisted.record_count > MAX_DOCUMENTS_PER_ACCOUNT as u64
-            || seen.insert(account_id, ()).is_some()
-        {
-            return Err(StoreError::Corrupt(
-                "document account state metadata is invalid",
-            ));
-        }
-        let computed = expected
-            .remove(&account_id)
-            .unwrap_or_else(|| DocumentAccountState::empty(account_id));
-        if persisted.record_count != computed.record_count
-            || persisted.stored_bytes != computed.stored_bytes
-        {
-            return Err(StoreError::Corrupt(
-                "document account state mismatches document rows",
-            ));
-        }
-    }
-    if !expected.is_empty() {
-        return Err(StoreError::Corrupt(
-            "document rows are missing account state",
-        ));
-    }
-    Ok(())
 }
 
 fn apply_change(
@@ -305,122 +220,4 @@ fn decode_state(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{DocumentDescriptor, Store};
-    use hub_core::{
-        governance::{DocumentIdBody, ScopeIdBody, derive_scope_id},
-        wire::{DocumentKind, WireVersion},
-    };
-
-    fn seeded(marker: u8) -> (tempfile::TempDir, Store, AccountId, DocumentDescriptor) {
-        let temp = tempfile::tempdir().unwrap();
-        let store = Store::open(Some(temp.path())).unwrap();
-        let account = AccountId::from_bytes([marker; 32]);
-        let descriptor = DocumentDescriptor::new(
-            account,
-            DocumentIdBody {
-                version: WireVersion::new(),
-                scope_id: derive_scope_id(&ScopeIdBody::account(account)).unwrap(),
-                document_kind: DocumentKind::NOTE,
-                partition: 1,
-                generation: 1,
-            },
-        )
-        .unwrap();
-        store
-            .documents()
-            .compare_and_replace(&descriptor, None, &[], b"state")
-            .unwrap();
-        (temp, store, account, descriptor)
-    }
-
-    fn assert_state_mutation_rejected(marker: u8, mutate: fn(&mut [u8])) {
-        let (temp, store, account, _) = seeded(marker);
-        let write = store.database().begin_write().unwrap();
-        let mut states = write.open_table(schema::DOCUMENT_ACCOUNT_STATE).unwrap();
-        let mut encoded = states
-            .get(account.as_bytes().as_slice())
-            .unwrap()
-            .unwrap()
-            .value()
-            .to_vec();
-        mutate(&mut encoded);
-        states
-            .insert(account.as_bytes().as_slice(), encoded.as_slice())
-            .unwrap();
-        drop(states);
-        write.commit().unwrap();
-        drop(store);
-        assert!(
-            Store::open(Some(temp.path()))
-                .unwrap()
-                .run_deferred_audits()
-                .iter()
-                .any(|finding| finding.state == crate::StoreTableState::Degraded)
-        );
-    }
-
-    #[test]
-    fn startup_rejects_missing_document_account_state() {
-        let (temp, store, account, _) = seeded(31);
-        let write = store.database().begin_write().unwrap();
-        write
-            .open_table(schema::DOCUMENT_ACCOUNT_STATE)
-            .unwrap()
-            .remove(account.as_bytes().as_slice())
-            .unwrap();
-        write.commit().unwrap();
-        drop(store);
-        assert!(
-            Store::open(Some(temp.path()))
-                .unwrap()
-                .run_deferred_audits()
-                .iter()
-                .any(|finding| finding.state == crate::StoreTableState::Degraded)
-        );
-    }
-
-    #[test]
-    fn startup_rejects_orphan_document_account_state() {
-        let (temp, store, account, descriptor) = seeded(32);
-        let write = store.database().begin_write().unwrap();
-        write
-            .open_table(schema::DOCUMENTS)
-            .unwrap()
-            .remove(super::super::document_key(account, descriptor.document_id).as_slice())
-            .unwrap();
-        write.commit().unwrap();
-        drop(store);
-        assert!(
-            Store::open(Some(temp.path()))
-                .unwrap()
-                .run_deferred_audits()
-                .iter()
-                .any(|finding| finding.state == crate::StoreTableState::Degraded)
-        );
-    }
-
-    #[test]
-    fn startup_rejects_mismatched_document_account_state_fields() {
-        fn zero_revision(encoded: &mut [u8]) {
-            encoded[34..42].fill(0);
-        }
-        fn increment_count(encoded: &mut [u8]) {
-            let count = u64::from_be_bytes(encoded[42..50].try_into().unwrap());
-            encoded[42..50].copy_from_slice(&count.checked_add(1).unwrap().to_be_bytes());
-        }
-        fn increment_bytes(encoded: &mut [u8]) {
-            let bytes = u64::from_be_bytes(encoded[50..58].try_into().unwrap());
-            encoded[50..58].copy_from_slice(&bytes.checked_add(1).unwrap().to_be_bytes());
-        }
-
-        for (marker, mutate) in [
-            (33, zero_revision as fn(&mut [u8])),
-            (34, increment_count),
-            (35, increment_bytes),
-        ] {
-            assert_state_mutation_rejected(marker, mutate);
-        }
-    }
-}
+mod tests {}

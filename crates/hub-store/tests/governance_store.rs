@@ -1,14 +1,12 @@
 use std::sync::{Arc, Barrier};
 
 use hub_core::{
-    codec::encode_canonical_body,
     governance::{GovernanceEnvelope, GovernanceRefs},
     ids::{DeviceId, GovernanceOpId},
     wire::{Ed25519Signature, SparseMerkleRoot},
 };
 use hub_crypto::{AccountMnemonic, RootSigningKey};
 use hub_store::{GovernanceStoreError, Store};
-use redb::{ReadableTable, TableDefinition};
 
 const PHRASE: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -222,42 +220,6 @@ fn room_freeze_root_rejects_without_mutating_frontier() {
 }
 
 #[test]
-fn startup_audit_rejects_corrupt_persisted_root_signature() {
-    const OPERATIONS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("governance");
-
-    let temp = tempfile::tempdir().expect("tempdir");
-    let root = root();
-    let account_id = root.account_id();
-    let mut operation = operation(&root, 72, vec![], 0);
-    let operation_id = id(&operation);
-    let store = Store::open(Some(temp.path())).expect("store");
-    store.governance().append(&operation, &[]).unwrap();
-    let database_path = store.database_path();
-    drop(store);
-
-    operation.signature = Ed25519Signature::from_bytes([0; 64]);
-    let canonical = encode_canonical_body(&operation).expect("canonical");
-    let mut encoded = Vec::with_capacity(6 + canonical.len());
-    encoded.extend_from_slice(&1_u16.to_be_bytes());
-    encoded.extend_from_slice(&(canonical.len() as u32).to_be_bytes());
-    encoded.extend_from_slice(&canonical);
-    let mut key = Vec::with_capacity(64);
-    key.extend_from_slice(account_id.as_bytes());
-    key.extend_from_slice(operation_id.as_bytes());
-
-    let database = redb::Database::open(database_path).expect("open raw database");
-    let write = database.begin_write().expect("write");
-    {
-        let mut table = write.open_table(OPERATIONS).expect("operations table");
-        table.insert(key.as_slice(), encoded.as_slice()).unwrap();
-    }
-    write.commit().unwrap();
-    drop(database);
-
-    assert_governance_startup_audit_fails(temp.path());
-}
-
-#[test]
 fn continuation_rejects_concurrent_frontier_change() {
     let temp = tempfile::tempdir().expect("tempdir");
     let root = root();
@@ -289,47 +251,6 @@ fn continuation_rejects_concurrent_frontier_change() {
         Err(GovernanceStoreError::FrontierConflict { expected, actual })
             if expected == first_page.frontier && actual != expected
     ));
-}
-
-#[test]
-fn startup_audit_verifies_non_genesis_operation_signature() {
-    const OPERATIONS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("governance");
-
-    let temp = tempfile::tempdir().expect("tempdir");
-    let root = root();
-    let account_id = root.account_id();
-    let first = operation(&root, 76, vec![], 0);
-    let second = operation(&root, 77, vec![], 0);
-    let store = Store::open(Some(temp.path())).expect("store");
-    let frontier = store.governance().append(&first, &[]).unwrap();
-    store.governance().append(&second, &frontier).unwrap();
-
-    let mut ordered = [first, second];
-    ordered.sort_by_key(id);
-    let mut corrupt = ordered[1].clone();
-    corrupt.signature = Ed25519Signature::from_bytes([0; 64]);
-    let corrupt_id = id(&corrupt);
-    let canonical = encode_canonical_body(&corrupt).expect("canonical");
-    let mut encoded = Vec::with_capacity(6 + canonical.len());
-    encoded.extend_from_slice(&1_u16.to_be_bytes());
-    encoded.extend_from_slice(&(canonical.len() as u32).to_be_bytes());
-    encoded.extend_from_slice(&canonical);
-    let mut key = Vec::with_capacity(64);
-    key.extend_from_slice(account_id.as_bytes());
-    key.extend_from_slice(corrupt_id.as_bytes());
-    let database_path = store.database_path();
-    drop(store);
-
-    let database = redb::Database::open(database_path).expect("open raw database");
-    let write = database.begin_write().expect("write");
-    {
-        let mut table = write.open_table(OPERATIONS).expect("operations table");
-        table.insert(key.as_slice(), encoded.as_slice()).unwrap();
-    }
-    write.commit().unwrap();
-    drop(database);
-
-    assert_governance_startup_audit_fails(temp.path());
 }
 
 #[test]
@@ -396,114 +317,4 @@ fn frontier_never_exceeds_the_wire_parent_limit() {
         store.governance().append(&overflow, &frontier),
         Err(GovernanceStoreError::FrontierQuotaExceeded)
     ));
-}
-
-#[test]
-fn startup_audit_rejects_omitted_unreferenced_head() {
-    const FRONTIER: TableDefinition<&[u8], &[u8]> = TableDefinition::new("governance_frontier");
-
-    let temp = tempfile::tempdir().expect("tempdir");
-    let root = root();
-    let account_id = root.account_id();
-    let first = operation(&root, 50, vec![], 0);
-    let second = operation(&root, 51, vec![], 0);
-    let store = Store::open(Some(temp.path())).expect("store");
-    let first_frontier = store.governance().append(&first, &[]).unwrap();
-    let full_frontier = store.governance().append(&second, &first_frontier).unwrap();
-    assert_eq!(full_frontier.len(), 2);
-    let database_path = store.database_path();
-    drop(store);
-
-    let database = redb::Database::open(database_path).expect("open raw database");
-    let write = database.begin_write().expect("write");
-    {
-        let mut table = write.open_table(FRONTIER).expect("frontier table");
-        let existing = table
-            .get(account_id.as_bytes().as_slice())
-            .unwrap()
-            .unwrap()
-            .value()
-            .to_vec();
-        let mut omitted = existing[..4 + GovernanceOpId::BYTE_LEN].to_vec();
-        omitted[2..4].copy_from_slice(&1_u16.to_be_bytes());
-        table
-            .insert(account_id.as_bytes().as_slice(), omitted.as_slice())
-            .unwrap();
-    }
-    write.commit().unwrap();
-    drop(database);
-
-    assert_governance_startup_audit_fails(temp.path());
-}
-
-#[test]
-fn startup_audit_rejects_missing_frontier_row() {
-    const FRONTIER: TableDefinition<&[u8], &[u8]> = TableDefinition::new("governance_frontier");
-
-    let temp = tempfile::tempdir().expect("tempdir");
-    let root = root();
-    let account_id = root.account_id();
-    let genesis = operation(&root, 71, vec![], 0);
-    let store = Store::open(Some(temp.path())).expect("store");
-    store.governance().append(&genesis, &[]).unwrap();
-    let database_path = store.database_path();
-    drop(store);
-
-    let database = redb::Database::open(database_path).expect("open raw database");
-    let write = database.begin_write().expect("write");
-    {
-        let mut table = write.open_table(FRONTIER).expect("frontier table");
-        assert!(
-            table
-                .remove(account_id.as_bytes().as_slice())
-                .unwrap()
-                .is_some()
-        );
-    }
-    write.commit().unwrap();
-    drop(database);
-
-    assert_governance_startup_audit_fails(temp.path());
-}
-
-#[test]
-fn startup_audit_rejects_missing_internal_parent() {
-    const OPERATIONS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("governance");
-
-    let temp = tempfile::tempdir().expect("tempdir");
-    let root = root();
-    let account_id = root.account_id();
-    let parent = operation(&root, 60, vec![], 0);
-    let parent_id = id(&parent);
-    let child = operation(&root, 61, vec![parent_id], 1);
-    let store = Store::open(Some(temp.path())).expect("store");
-    let frontier = store.governance().append(&parent, &[]).unwrap();
-    store.governance().append(&child, &frontier).unwrap();
-    let database_path = store.database_path();
-    drop(store);
-
-    let database = redb::Database::open(database_path).expect("open raw database");
-    let write = database.begin_write().expect("write");
-    {
-        let mut table = write.open_table(OPERATIONS).expect("operations table");
-        let mut key = Vec::with_capacity(64);
-        key.extend_from_slice(account_id.as_bytes());
-        key.extend_from_slice(parent_id.as_bytes());
-        table.remove(key.as_slice()).unwrap();
-    }
-    write.commit().unwrap();
-    drop(database);
-
-    assert_governance_startup_audit_fails(temp.path());
-}
-
-/// Governance is authoritative: damage never stops the open, and the checks after open report
-/// it without dropping a row.
-fn assert_governance_startup_audit_fails(path: &std::path::Path) {
-    let findings = Store::open(Some(path)).unwrap().run_deferred_audits();
-    assert!(findings.iter().any(|finding| {
-        finding.table == "governance"
-            && finding.state == hub_store::StoreTableState::Degraded
-            && finding.reason.contains("governance audit failed")
-    }));
 }

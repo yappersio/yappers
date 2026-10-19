@@ -339,27 +339,6 @@ fn decode_value(encoded: &[u8]) -> Result<RoomScopedReadMarkerPosition, RoomScop
     Ok(position)
 }
 
-pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
-    let read = database.begin_read()?;
-    let table = read.open_table(schema::ROOM_SCOPED_READ_MARKERS)?;
-    if table.len()? > MAX_ROOM_SCOPED_READ_MARKERS as u64 {
-        return Err(StoreError::Corrupt(
-            "room-scoped read-marker table exceeds its bound",
-        ));
-    }
-    for row in table.iter()? {
-        let (key, value) = row?;
-        if key.value().len() != KEY_BYTES {
-            return Err(StoreError::Corrupt(
-                "room-scoped read-marker key is invalid",
-            ));
-        }
-        decode_value(value.value())
-            .map_err(|_| StoreError::Corrupt("room-scoped read-marker value is invalid"))?;
-    }
-    Ok(())
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum RoomScopedReadMarkerError {
     #[error("room-scoped read-marker position is invalid")]

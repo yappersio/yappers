@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-use hub_core::ids::ContentId;
 use redb::{ReadableTable, ReadableTableMetadata};
 
 use super::{
@@ -120,28 +119,6 @@ pub(crate) fn touch_in_write(
     Ok(true)
 }
 
-pub(crate) fn content_owner_bindings_in_read(
-    read: &redb::ReadTransaction,
-) -> Result<Vec<(ContentId, PhysicalBlobKey, u64)>, PhysicalBlobStoreError> {
-    let owners = read.open_table(OWNERS)?;
-    let records = read.open_table(RECORDS)?;
-    let mut bindings = Vec::new();
-    for row in owners.iter()? {
-        let (stored_key, value) = row?;
-        let (key, _) = decode_owner_key(stored_key.value())?;
-        let owner = decode_owner(key, value.value())?;
-        if owner_key(key, &owner)? != stored_key.value() {
-            return Err(PhysicalBlobStoreError::InvalidRecord);
-        }
-        if let PhysicalBlobOwnerKind::Content(content_id) = owner.kind {
-            let record =
-                read_record(&records, key)?.ok_or(PhysicalBlobStoreError::InvalidRecord)?;
-            bindings.push((content_id, key, record.exact_bytes));
-        }
-    }
-    bindings.sort_by_key(|(content_id, _, _)| *content_id);
-    Ok(bindings)
-}
 pub(crate) fn effective_now_in_write(
     write: &redb::WriteTransaction,
     key: PhysicalBlobKey,

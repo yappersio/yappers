@@ -417,6 +417,7 @@ pub(crate) fn complete_pending_send_in_write(
     Ok(())
 }
 
+#[cfg(test)]
 /// Every row decodes, every owner stays within its bounds, and every unsent
 /// row's request names it.
 pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {

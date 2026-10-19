@@ -667,30 +667,6 @@ fn decode_value(
     decode_signed_value(requester_account_id, body)
 }
 
-pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
-    let read = database.begin_read()?;
-    let requests = read.open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)?;
-    let denials = read.open_table(schema::ROOM_SCOPED_JOIN_DENIALS)?;
-    if requests.len()? + denials.len()? > MAX_ROOM_SCOPED_JOIN_REQUESTS as u64 {
-        return Err(StoreError::Corrupt(
-            "room-scoped join-request table exceeds its bound",
-        ));
-    }
-    for row in requests.iter()? {
-        let (key, value) = row?;
-        let requester_account_id = account_id_from_key(key.value())
-            .map_err(|_| StoreError::Corrupt("room-scoped join-request key is invalid"))?;
-        decode_value(requester_account_id, value.value())
-            .map_err(|_| StoreError::Corrupt("room-scoped join-request value is invalid"))?;
-    }
-    for row in denials.iter()? {
-        let (key, value) = row?;
-        decode_denial(key.value(), value.value())
-            .map_err(|_| StoreError::Corrupt("room-scoped join denial is invalid"))?;
-    }
-    Ok(())
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum RoomScopedJoinRequestError {
     /// TH-36: a signed request of another room, or of no request's shape.

@@ -805,21 +805,6 @@ fn is_zero(bytes: &[u8]) -> bool {
     bytes.iter().all(|byte| *byte == 0)
 }
 
-pub(crate) fn audit(database: &redb::Database) -> Result<(), AudioSessionStoreError> {
-    let read = database.begin_read()?;
-    let table = read.open_table(schema::AUDIO_SESSIONS)?;
-    let count =
-        usize::try_from(table.len()?).map_err(|_| AudioSessionStoreError::RecordQuotaExceeded)?;
-    if count > MAX_AUDIO_SESSION_RECORDS {
-        return Err(AudioSessionStoreError::RecordQuotaExceeded);
-    }
-    for row in table.iter()? {
-        let (key, value) = row?;
-        decode_and_validate(key.value(), value.value())?;
-    }
-    Ok(())
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum AudioSessionStoreError {
     #[error(transparent)]

@@ -99,16 +99,3 @@ pub(crate) fn snapshot_in_read(
     }
     Ok(bodies)
 }
-
-pub(super) fn audit(read: &redb::ReadTransaction) -> Result<(), DocumentStoreError> {
-    let table = read.open_table(schema::DOCUMENT_ORIGIN_DESCRIPTORS)?;
-    if table.len()? > MAX_ORIGIN_ROWS as u64 {
-        return Err(DocumentStoreError::OriginDescriptorQuotaExceeded);
-    }
-    for row in table.iter()? {
-        let (key, value) = row?;
-        let (account, id) = decode_document_key(key.value())?;
-        decode_origin(account, id, value.value())?;
-    }
-    Ok(())
-}

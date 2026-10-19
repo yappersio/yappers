@@ -43,6 +43,7 @@ pub(crate) fn audit_packet_allocators(database: &redb::Database) -> Result<(), O
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn audit_delivery_history(database: &redb::Database) -> Result<(), OutboxStoreError> {
     let read = database.begin_read()?;
     let outbox = read.open_table(schema::OUTBOX)?;
@@ -160,12 +161,14 @@ fn decode_delivery_id_key(key: &[u8]) -> Result<DeliveryId, OutboxStoreError> {
     })?))
 }
 
+#[cfg(test)]
 fn retained_attempt_range(attempt_count: u32) -> std::ops::RangeInclusive<u32> {
     attempt_count
         .saturating_sub(MAX_ATTEMPTS_PER_DELIVERY - 1)
         .max(1)..=attempt_count
 }
 
+#[cfg(test)]
 fn audit_delivery_attempts(
     attempts: &impl ReadableTable<&'static [u8], &'static [u8]>,
     delivery_id: DeliveryId,
@@ -188,6 +191,7 @@ fn audit_delivery_attempts(
     Ok(())
 }
 
+#[cfg(test)]
 fn audit_delivery_receipts(
     receipts: &impl ReadableTable<&'static [u8], &'static [u8]>,
     delivery_id: DeliveryId,
@@ -215,6 +219,7 @@ fn audit_delivery_receipts(
     Ok(())
 }
 
+#[cfg(test)]
 fn validate_archived_receipt(
     key: &[u8],
     value: &[u8],
@@ -242,6 +247,7 @@ fn validate_archived_receipt(
     Ok(())
 }
 
+#[cfg(test)]
 fn audit_revision_rows(
     outbox: &impl ReadableTable<&'static [u8], &'static [u8]>,
     revisions: &impl ReadableTable<&'static [u8], &'static [u8]>,
@@ -279,6 +285,7 @@ fn audit_revision_rows(
     Ok(())
 }
 
+#[cfg(test)]
 fn audit_attempt_rows(
     outbox: &impl ReadableTable<&'static [u8], &'static [u8]>,
     attempts: &impl ReadableTable<&'static [u8], &'static [u8]>,
@@ -312,6 +319,7 @@ fn audit_attempt_rows(
     Ok(())
 }
 
+#[cfg(test)]
 fn audit_receipt_rows(
     outbox: &impl ReadableTable<&'static [u8], &'static [u8]>,
     receipts: &impl ReadableTable<&'static [u8], &'static [u8]>,

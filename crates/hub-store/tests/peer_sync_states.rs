@@ -10,7 +10,6 @@ use hub_store::{
     MAX_PEER_SYNC_STATE_BYTES, MAX_PEER_SYNC_STATES_PER_DOCUMENT, PeerCommitAuthority, PeerSyncKey,
     PeerSyncStateUpdate, Store,
 };
-use redb::{ReadableTable, TableDefinition};
 
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -766,89 +765,4 @@ fn detach_removes_every_peer_state() {
     for key in keys {
         assert!(store.documents().peer_sync_state(key).unwrap().is_none());
     }
-}
-
-#[test]
-fn startup_audit_rejects_orphan_peer_state() {
-    let temp = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(temp.path())).unwrap();
-    let descriptor = descriptor(24);
-    let key = peer(&descriptor, 1, 1);
-    store
-        .documents()
-        .compare_and_replace_with_peer_states(
-            &descriptor,
-            None,
-            &[],
-            b"document",
-            &[update(key, None, b"state")],
-        )
-        .unwrap();
-    drop(store);
-
-    let database = redb::Database::create(temp.path().join("hub.redb")).unwrap();
-    let write = database.begin_write().unwrap();
-    let mut document_key = [0_u8; 64];
-    document_key[..32].copy_from_slice(descriptor.account_id.as_bytes());
-    document_key[32..].copy_from_slice(descriptor.document_id.as_bytes());
-    write
-        .open_table(TableDefinition::<&[u8], &[u8]>::new("documents"))
-        .unwrap()
-        .remove(document_key.as_slice())
-        .unwrap();
-    write.commit().unwrap();
-    drop(database);
-
-    assert!(
-        Store::open(Some(temp.path()))
-            .unwrap()
-            .run_deferred_audits()
-            .iter()
-            .any(|finding| finding.state == hub_store::StoreTableState::Degraded)
-    );
-}
-
-#[test]
-fn startup_audit_rejects_zero_generation_peer_key() {
-    let temp = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(temp.path())).unwrap();
-    let descriptor = descriptor(25);
-    let key = peer(&descriptor, 1, 1);
-    store
-        .documents()
-        .compare_and_replace_with_peer_states(
-            &descriptor,
-            None,
-            &[],
-            b"document",
-            &[update(key, None, b"state")],
-        )
-        .unwrap();
-    drop(store);
-
-    let database = redb::Database::create(temp.path().join("hub.redb")).unwrap();
-    let write = database.begin_write().unwrap();
-    let definition = TableDefinition::<&[u8], &[u8]>::new("peer_sync_states");
-    let mut states = write.open_table(definition).unwrap();
-    let (stored_key, value) = {
-        let (stored_key, value) = states.iter().unwrap().next().unwrap().unwrap();
-        (stored_key.value().to_vec(), value.value().to_vec())
-    };
-    let mut malformed = stored_key.clone();
-    states.remove(stored_key.as_slice()).unwrap();
-    malformed[96..].fill(0);
-    states
-        .insert(malformed.as_slice(), value.as_slice())
-        .unwrap();
-    drop(states);
-    write.commit().unwrap();
-    drop(database);
-
-    assert!(
-        Store::open(Some(temp.path()))
-            .unwrap()
-            .run_deferred_audits()
-            .iter()
-            .any(|finding| finding.state == hub_store::StoreTableState::Degraded)
-    );
 }

@@ -383,17 +383,6 @@ fn decode_row(key: &[u8], value: &[u8]) -> Result<RoomScopedLastSeen, RoomScoped
     Ok(entry)
 }
 
-pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
-    let read = database.begin_read()?;
-    let table = read.open_table(schema::ROOM_SCOPED_LAST_SEEN)?;
-    for row in table.iter()? {
-        let (key, value) = row?;
-        decode_row(key.value(), value.value())
-            .map_err(|_| StoreError::Corrupt("room-scoped last-seen row is invalid"))?;
-    }
-    Ok(())
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum RoomScopedLastSeenError {
     #[error("room-scoped last-seen entry is malformed or later than its state")]

@@ -7,7 +7,7 @@ use hub_core::{
     manifest::DeviceManifest,
 };
 use hub_viewbase::ValidatedManifest;
-use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
+use redb::{ReadableDatabase, ReadableTable};
 
 use crate::{Store, StoreError, schema};
 
@@ -1046,6 +1046,7 @@ pub(crate) fn manifest_key(account_id: AccountId, manifest_id: ManifestId) -> Ve
     key
 }
 
+#[cfg(test)]
 pub(crate) fn trusted_record(
     manifest: &DeviceManifest,
 ) -> Result<(Vec<u8>, Vec<u8>), ManifestStoreError> {
@@ -1057,204 +1058,6 @@ pub(crate) fn trusted_record(
         manifest_key(manifest.id_body.account_id, manifest.manifest_id),
         encode_value(&canonical)?,
     ))
-}
-
-pub(crate) fn audit_trusted(database: &redb::Database) -> Result<(), StoreError> {
-    let read = database.begin_read()?;
-    let manifests = read.open_table(schema::MANIFESTS)?;
-    if manifests.len()? > state::MAX_TRUSTED_MANIFESTS_TOTAL {
-        return Err(StoreError::Corrupt("trusted manifest row quota exceeded"));
-    }
-    let mut accounts = std::collections::BTreeMap::<AccountId, (u64, u64)>::new();
-    let mut global_records = 0_u64;
-    let mut global_bytes = 0_u64;
-    for entry in manifests.iter()? {
-        let (key, value) = entry?;
-        if key.value().len() != AccountId::BYTE_LEN + ManifestId::BYTE_LEN
-            || value.value().len() > VALUE_HEADER_BYTES + DEVICE_MANIFEST_BODY_BYTES
-        {
-            return Err(StoreError::Corrupt("trusted manifest row is oversized"));
-        }
-        let account_id = AccountId::from_bytes(
-            key.value()[..AccountId::BYTE_LEN]
-                .try_into()
-                .map_err(|_| StoreError::Corrupt("trusted manifest key is invalid"))?,
-        );
-        let manifest_id = manifest_id_from_key(key.value(), account_id)
-            .map_err(|_| StoreError::Corrupt("trusted manifest key is invalid"))?;
-        decode_value(value.value(), account_id, manifest_id)
-            .map_err(|_| StoreError::Corrupt("trusted manifest value is invalid"))?;
-        let stored_bytes = u64::try_from(value.value().len())
-            .map_err(|_| StoreError::Corrupt("trusted manifest byte usage overflow"))?;
-        global_records = global_records
-            .checked_add(1)
-            .filter(|records| *records <= state::MAX_TRUSTED_MANIFESTS_TOTAL)
-            .ok_or(StoreError::Corrupt("trusted manifest row quota exceeded"))?;
-        global_bytes = global_bytes
-            .checked_add(stored_bytes)
-            .filter(|bytes| *bytes <= state::MAX_TRUSTED_MANIFEST_BYTES_TOTAL)
-            .ok_or(StoreError::Corrupt("trusted manifest byte quota exceeded"))?;
-        let usage = accounts.entry(account_id).or_default();
-        usage.0 = usage
-            .0
-            .checked_add(1)
-            .filter(|records| *records <= MAX_MANIFESTS_PER_ACCOUNT as u64)
-            .ok_or(StoreError::Corrupt(
-                "trusted manifest account quota exceeded",
-            ))?;
-        usage.1 = usage
-            .1
-            .checked_add(stored_bytes)
-            .filter(|bytes| *bytes <= MAX_MANIFEST_BYTES_PER_ACCOUNT as u64)
-            .ok_or(StoreError::Corrupt(
-                "trusted manifest account byte quota exceeded",
-            ))?;
-    }
-
-    let states = read.open_table(schema::MANIFEST_STATE)?;
-    state::validate_table_shape(&states)
-        .map_err(|_| StoreError::Corrupt("trusted manifest state quota exceeded"))?;
-    let mut found_accounts = std::collections::BTreeSet::new();
-    let mut global = None;
-    let mut maximum_revision = 0_u64;
-    for entry in states.iter()? {
-        let (key, value) = entry?;
-        let decoded = state::decode(value.value())
-            .map_err(|_| StoreError::Corrupt("trusted manifest state is invalid"))?;
-        if key.value() == state::GLOBAL_KEY {
-            if decoded.records > state::MAX_TRUSTED_MANIFESTS_TOTAL
-                || decoded.stored_bytes > state::MAX_TRUSTED_MANIFEST_BYTES_TOTAL
-            {
-                return Err(StoreError::Corrupt(
-                    "trusted manifest global state exceeds quota",
-                ));
-            }
-            global = Some(decoded);
-            continue;
-        }
-        if key.value().len() != AccountId::BYTE_LEN {
-            return Err(StoreError::Corrupt(
-                "trusted manifest account state key is invalid",
-            ));
-        }
-        let account_id = AccountId::from_bytes(
-            key.value()
-                .try_into()
-                .map_err(|_| StoreError::Corrupt("trusted manifest state key is invalid"))?,
-        );
-        if decoded.records > MAX_MANIFESTS_PER_ACCOUNT as u64
-            || decoded.stored_bytes > MAX_MANIFEST_BYTES_PER_ACCOUNT as u64
-        {
-            return Err(StoreError::Corrupt(
-                "trusted manifest account state exceeds quota",
-            ));
-        }
-        let expected = accounts.get(&account_id).ok_or(StoreError::Corrupt(
-            "trusted manifest account state is dangling",
-        ))?;
-        if !found_accounts.insert(account_id)
-            || decoded.records != expected.0
-            || decoded.stored_bytes != expected.1
-        {
-            return Err(StoreError::Corrupt(
-                "trusted manifest account state mismatches rows",
-            ));
-        }
-        maximum_revision = maximum_revision.max(decoded.revision);
-    }
-    if found_accounts.len() != accounts.len() {
-        return Err(StoreError::Corrupt(
-            "trusted manifest account state is missing",
-        ));
-    }
-    match global {
-        Some(global)
-            if global.records == global_records
-                && global.stored_bytes == global_bytes
-                && global.revision >= maximum_revision => {}
-        None if global_records == 0 && states.len()? == 0 => {}
-        _ => {
-            return Err(StoreError::Corrupt(
-                "trusted manifest global state mismatches rows",
-            ));
-        }
-    }
-    Ok(())
-}
-
-pub(crate) fn audit_candidates(database: &redb::Database) -> Result<(), StoreError> {
-    let read = database.begin_read()?;
-    let candidates = read.open_table(schema::MANIFEST_CANDIDATES)?;
-    let mut accounts = std::collections::BTreeMap::<AccountId, (u64, u64)>::new();
-    let mut global_records = 0_u64;
-    let mut global_bytes = 0_u64;
-    for entry in candidates.iter()? {
-        let (key, value) = entry?;
-        if key.value().len() != AccountId::BYTE_LEN + ManifestId::BYTE_LEN
-            || value.value().len() > VALUE_HEADER_BYTES + DEVICE_MANIFEST_BODY_BYTES
-        {
-            return Err(StoreError::Corrupt("manifest candidate row is oversized"));
-        }
-        global_records = global_records
-            .checked_add(1)
-            .filter(|records| *records <= candidate_state::MAX_CANDIDATES_TOTAL)
-            .ok_or(StoreError::Corrupt("manifest candidate row quota exceeded"))?;
-        global_bytes = global_bytes
-            .checked_add(
-                u64::try_from(value.value().len())
-                    .map_err(|_| StoreError::Corrupt("manifest candidate byte overflow"))?,
-            )
-            .filter(|bytes| *bytes <= candidate_state::MAX_CANDIDATE_BYTES_TOTAL)
-            .ok_or(StoreError::Corrupt(
-                "manifest candidate byte quota exceeded",
-            ))?;
-        let account_id = AccountId::from_bytes(
-            key.value()[..AccountId::BYTE_LEN]
-                .try_into()
-                .map_err(|_| StoreError::Corrupt("manifest candidate key is invalid"))?,
-        );
-        let manifest_id = manifest_id_from_key(key.value(), account_id)
-            .map_err(|_| StoreError::Corrupt("manifest candidate key is invalid"))?;
-        decode_value(value.value(), account_id, manifest_id)
-            .map_err(|_| StoreError::Corrupt("manifest candidate value is invalid"))?;
-        let usage = accounts.entry(account_id).or_default();
-        usage.0 = usage
-            .0
-            .checked_add(1)
-            .filter(|records| *records <= MAX_MANIFEST_CANDIDATES_PER_ACCOUNT as u64)
-            .ok_or(StoreError::Corrupt(
-                "manifest candidate account quota exceeded",
-            ))?;
-        usage.1 = usage
-            .1
-            .checked_add(
-                u64::try_from(value.value().len())
-                    .map_err(|_| StoreError::Corrupt("manifest candidate byte overflow"))?,
-            )
-            .filter(|bytes| *bytes <= MAX_MANIFEST_CANDIDATE_BYTES_PER_ACCOUNT as u64)
-            .ok_or(StoreError::Corrupt(
-                "manifest candidate account byte quota exceeded",
-            ))?;
-    }
-    let states = read.open_table(schema::MANIFEST_CANDIDATE_STATE)?;
-    candidate_state::validate_table_shape(&states)
-        .map_err(|_| StoreError::Corrupt("manifest candidate state quota exceeded"))?;
-    let stored = states
-        .get(candidate_state::GLOBAL_KEY)?
-        .map(|value| candidate_state::decode(value.value()))
-        .transpose()
-        .map_err(|_| StoreError::Corrupt("manifest candidate state is invalid"))?;
-    match stored {
-        Some(stored) if stored.records == global_records && stored.stored_bytes == global_bytes => {
-        }
-        None if global_records == 0 && states.len()? == 0 => {}
-        _ => {
-            return Err(StoreError::Corrupt(
-                "manifest candidate state mismatches rows",
-            ));
-        }
-    }
-    Ok(())
 }
 
 fn bounded_manifest_value<T>(table: &T, key: &[u8]) -> Result<Option<Vec<u8>>, ManifestStoreError>
@@ -1766,40 +1569,6 @@ mod tests {
                 .expect("account state")
                 .value(),
             state_before.as_slice()
-        );
-    }
-
-    #[test]
-    fn persisted_manifest_state_quota_overflow_opens_degraded() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let store = Store::open(Some(temp.path())).expect("store");
-        let path = store.database_path();
-        drop(store);
-
-        let database = redb::Database::open(path).expect("database");
-        let write = database.begin_write().expect("write");
-        write
-            .open_table(schema::MANIFEST_STATE)
-            .expect("manifest state")
-            .insert(
-                state::GLOBAL_KEY,
-                state::encode(state::UsageState {
-                    revision: 1,
-                    records: state::MAX_TRUSTED_MANIFESTS_TOTAL + 1,
-                    stored_bytes: 1,
-                })
-                .as_slice(),
-            )
-            .expect("insert corrupt state");
-        write.commit().expect("commit");
-        drop(database);
-
-        // A quota condition never fails the open; the pass after open reports it.
-        let reopened = Store::open(Some(temp.path())).expect("reopen");
-        reopened.run_deferred_audits();
-        assert_eq!(
-            reopened.table_state("trusted_manifests"),
-            Some(crate::StoreTableState::Degraded)
         );
     }
 

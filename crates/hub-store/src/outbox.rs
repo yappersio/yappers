@@ -184,7 +184,9 @@ mod repository;
 mod support;
 mod terminal;
 
-pub(crate) use audit::{audit_delivery_history, audit_packet_allocators};
+#[cfg(test)]
+pub(crate) use audit::audit_delivery_history;
+pub(crate) use audit::audit_packet_allocators;
 use codec::*;
 pub use pending_index::{PendingRouteCursor, PendingRoutePeerPage};
 pub(crate) use pending_index::{

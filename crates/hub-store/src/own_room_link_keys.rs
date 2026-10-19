@@ -214,6 +214,7 @@ fn decode_value(value: &[u8]) -> Result<OwnRoomLinkKey, OwnRoomLinkKeyError> {
     })
 }
 
+#[cfg(test)]
 pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
     let read = database.begin_read()?;
     let table = read.open_table(schema::OWN_ROOM_LINK_KEYS)?;

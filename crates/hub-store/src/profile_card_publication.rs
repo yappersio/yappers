@@ -135,22 +135,6 @@ fn decode_row(
     ))
 }
 
-pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
-    let read = database.begin_read()?;
-    let table = read.open_table(schema::PROFILE_CARD_PUBLICATIONS)?;
-    if table.len()? > MAX_PROFILE_CARD_PUBLICATIONS as u64 {
-        return Err(StoreError::Corrupt(
-            "profile card publication table exceeds its bound",
-        ));
-    }
-    for row in table.iter()? {
-        let (key, value) = row?;
-        decode_row(key.value(), value.value())
-            .map_err(|_| StoreError::Corrupt("profile card publication row is invalid"))?;
-    }
-    Ok(())
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum ProfileCardPublicationError {
     #[error("profile card publication names no profile revision")]

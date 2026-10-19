@@ -1,4 +1,6 @@
-use std::collections::{BTreeMap, BTreeSet};
+#[cfg(test)]
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 
@@ -6,21 +8,27 @@ use super::{
     ELIGIBLE, GC_CLAIMS, LEASES, OWNERS, RECORDS,
     codec::{
         claim_key, decode_claim, decode_lease, decode_lease_key, decode_owner, decode_owner_key,
-        decode_record, decode_record_key, encode_claim, encode_record, lease_key, owner_key,
+        decode_record, decode_record_key, encode_claim, encode_record, lease_key,
         validate_expected_tags,
     },
     model::{
-        MAX_PHYSICAL_BLOB_CLAIMS_PAGE, MAX_PHYSICAL_BLOB_GC_CANDIDATES, MAX_PHYSICAL_BLOB_LEASES,
-        MAX_PHYSICAL_BLOB_LEASES_PER_BLOB, MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM,
-        MAX_PHYSICAL_BLOB_TAGS_TOTAL, PhysicalBlobApply, PhysicalBlobGcClaim,
-        PhysicalBlobGcClaimToken, PhysicalBlobKey, PhysicalBlobLease, PhysicalBlobStoreError,
+        MAX_PHYSICAL_BLOB_CLAIMS_PAGE, MAX_PHYSICAL_BLOB_GC_CANDIDATES,
+        MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM, MAX_PHYSICAL_BLOB_TAGS_TOTAL, PhysicalBlobApply,
+        PhysicalBlobGcClaim, PhysicalBlobGcClaimToken, PhysicalBlobKey, PhysicalBlobStoreError,
         PhysicalBlobTag,
     },
     transaction::{
         active_lease_count, all_lease_tokens, decode_eligible_key, eligible_key, grace_after,
-        next_revision, owner_count, owner_serve_class, physical_lease_set_is_compatible,
-        put_record_row, read_record, remove_record_row, validate_binding, validate_lease,
-        validate_owner, validate_record, validate_time,
+        next_revision, owner_count, put_record_row, read_record, remove_record_row,
+        validate_binding, validate_record, validate_time,
+    },
+};
+#[cfg(test)]
+use super::{
+    codec::owner_key,
+    model::{MAX_PHYSICAL_BLOB_LEASES, MAX_PHYSICAL_BLOB_LEASES_PER_BLOB, PhysicalBlobLease},
+    transaction::{
+        owner_serve_class, physical_lease_set_is_compatible, validate_lease, validate_owner,
     },
 };
 use crate::StoreError;
@@ -538,6 +546,7 @@ pub(crate) fn recover_process_leases(
     Ok(undecodable)
 }
 
+#[cfg(test)]
 /// Checks that the rows agree with each other. Neither the record count nor
 /// the bytes they hold are capped: the content storage budget bounds them
 /// without failing a check (R-STORE-2).

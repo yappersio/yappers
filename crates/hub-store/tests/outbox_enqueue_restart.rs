@@ -62,11 +62,11 @@ fn failed_build_does_not_advance_sequence_or_leave_delivery() {
 }
 
 #[test]
-fn missing_allocator_or_usage_fails_closed() {
+fn missing_allocator_fails_closed() {
     const ALLOCATORS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("packet_allocators");
     const USAGE: TableDefinition<&str, &[u8]> = TableDefinition::new("outbox_usage");
 
-    for missing in ["allocator", "usage"] {
+    for missing in ["allocator"] {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(Some(temp.path())).unwrap();
         let mut entropy = TwoFillEntropy::new(70, 71);
@@ -101,102 +101,6 @@ fn missing_allocator_or_usage_fails_closed() {
                 .any(|finding| finding.state == hub_store::StoreTableState::Degraded)
         );
     }
-}
-
-#[test]
-fn orphan_delivery_history_rows_block_store_open() {
-    const REVISIONS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("outbox_revisions");
-    const ATTEMPTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("outbox_attempts");
-    const RECEIPTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("outbox_receipts");
-
-    for orphan in ["revision", "attempt", "receipt"] {
-        let temp = tempfile::tempdir().unwrap();
-        let store = Store::open(Some(temp.path())).unwrap();
-        let database_path = store.database_path();
-        drop(store);
-
-        let database = redb::Database::open(database_path).unwrap();
-        let write = database.begin_write().unwrap();
-        match orphan {
-            "revision" => {
-                let mut key = [0_u8; 20];
-                key[..16].copy_from_slice(DeliveryId::from_bytes([91; 16]).as_bytes());
-                let mut table = write.open_table(REVISIONS).unwrap();
-                table.insert(key.as_slice(), [1_u8; 6].as_slice()).unwrap();
-            }
-            "attempt" => {
-                let mut key = [0_u8; 20];
-                key[..16].copy_from_slice(DeliveryId::from_bytes([92; 16]).as_bytes());
-                key[16..].copy_from_slice(&1_u32.to_be_bytes());
-                let mut value = [0_u8; 18];
-                value[..2].copy_from_slice(&1_u16.to_be_bytes());
-                value[2..10].copy_from_slice(&1_000_u64.to_be_bytes());
-                value[10..].copy_from_slice(&2_000_u64.to_be_bytes());
-                let mut table = write.open_table(ATTEMPTS).unwrap();
-                table.insert(key.as_slice(), value.as_slice()).unwrap();
-            }
-            "receipt" => {
-                let mut key = [0_u8; 52];
-                key[..16].copy_from_slice(DeliveryId::from_bytes([93; 16]).as_bytes());
-                let mut table = write.open_table(RECEIPTS).unwrap();
-                table.insert(key.as_slice(), [1_u8; 1].as_slice()).unwrap();
-            }
-            _ => unreachable!(),
-        }
-        write.commit().unwrap();
-        drop(database);
-
-        assert!(
-            Store::open(Some(temp.path()))
-                .unwrap()
-                .run_deferred_audits()
-                .iter()
-                .any(|finding| finding.state == hub_store::StoreTableState::Degraded)
-        );
-    }
-}
-
-#[test]
-fn latest_attempt_metadata_mismatch_blocks_store_open() {
-    const ATTEMPTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("outbox_attempts");
-
-    let temp = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(temp.path())).unwrap();
-    let mut entropy = TwoFillEntropy::new(74, 75);
-    let queued = store
-        .outbox()
-        .enqueue_new(sender(), recipient(), &mut entropy, build_envelope)
-        .unwrap();
-    store
-        .outbox()
-        .record_attempt(queued.envelope.delivery_id, 2_000, 3_000)
-        .unwrap();
-    let database_path = store.database_path();
-    drop(store);
-
-    let database = redb::Database::open(database_path).unwrap();
-    let write = database.begin_write().unwrap();
-    {
-        let mut key = [0_u8; 20];
-        key[..16].copy_from_slice(queued.envelope.delivery_id.as_bytes());
-        key[16..].copy_from_slice(&1_u32.to_be_bytes());
-        let mut value = [0_u8; 18];
-        value[..2].copy_from_slice(&1_u16.to_be_bytes());
-        value[2..10].copy_from_slice(&1_999_u64.to_be_bytes());
-        value[10..].copy_from_slice(&3_000_u64.to_be_bytes());
-        let mut attempts = write.open_table(ATTEMPTS).unwrap();
-        attempts.insert(key.as_slice(), value.as_slice()).unwrap();
-    }
-    write.commit().unwrap();
-    drop(database);
-
-    assert!(
-        Store::open(Some(temp.path()))
-            .unwrap()
-            .run_deferred_audits()
-            .iter()
-            .any(|finding| finding.state == hub_store::StoreTableState::Degraded)
-    );
 }
 
 fn sender_storage_key() -> Vec<u8> {

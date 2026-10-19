@@ -10,9 +10,13 @@ use hub_core::{
     wire::WireVersion,
 };
 use hub_viewbase::{ValidatedManifest, validate_complete_governance};
-use redb::{ReadableDatabase, ReadableTable, TableDefinition};
+use redb::{ReadableTable, TableDefinition};
 
-use crate::{StoreError, governance, manifest, schema};
+#[cfg(test)]
+use crate::StoreError;
+use crate::{governance, manifest, schema};
+#[cfg(test)]
+use redb::ReadableDatabase;
 
 use super::{
     CURRENT_DESCRIPTOR_REVISION_KEY, HubCardPutOutcome, HubCardStoreError,
@@ -1276,6 +1280,7 @@ fn exact_authority_in_read(
     authority_from_governance(manifest, &governance.operations)
 }
 
+#[cfg(test)]
 /// The startup audit's view of a stored card's authority: the exact current one, or (SW-17) a
 /// stale one, which names a trusted manifest the account's current manifest descends from. A
 /// governance change the device had no time to follow with its card leaves one -- an approver
@@ -1482,6 +1487,7 @@ fn decode_grace(
     })
 }
 
+#[cfg(test)]
 pub(crate) fn audit(database: &redb::Database) -> Result<(), crate::StoreError> {
     let read = database.begin_read()?;
     let routes = {
