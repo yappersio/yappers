@@ -97,14 +97,14 @@ impl ScopedRoomUseCases {
                 continue;
             }
             let device = devices[0];
-            let room_names = names.entry(room).or_insert_with(|| {
-                member_profiles::member_display_names(&self.app, room, state, local)
+            let name = names.entry((room, account)).or_insert_with(|| {
+                member_profiles::member_display_name(&self.app, room, state, local, account)
             });
             let identity = ScopedConnectedPeerIdentity {
                 account_id: account,
                 device_id: device.device_id,
                 device_generation: device.device_generation,
-                display_name: room_names.get(&account).cloned(),
+                display_name: name.clone(),
             };
             if result.identities.get(&endpoint).is_some_and(|old| {
                 old.account_id != account

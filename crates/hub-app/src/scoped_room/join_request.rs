@@ -34,6 +34,40 @@ use super::{
 };
 use crate::StateInvalidationScope;
 
+/// Pending request lifetime is independent of any future store pruning/eviction policy.
+pub(super) fn request_fresh(requested_at: u64, now: u64) -> bool {
+    requested_at <= now.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS)
+        && now.saturating_sub(requested_at) < hub_store::OUTGOING_JOIN_LIFETIME_MS
+}
+
+pub(super) fn pending_current(
+    state: &GovernanceState,
+    request: &hub_store::RoomScopedJoinRequest,
+    now: u64,
+) -> bool {
+    request_fresh(request.requested_at_ms, now)
+        && request_fresh(request.signed.statement.requested_at_ms, now)
+        && !join_request_relay::resolved(state, request.requester_account_id, now)
+        && request
+            .link_operation_id
+            .is_none_or(|id| link_current(state, id, now))
+}
+
+// An invite holder may have a request before it has the link's governance. That
+// pending evidence grants nothing; known expired/revoked links must not be replayed.
+pub(super) fn link_current(state: &GovernanceState, id: RoomOperationId, now: u64) -> bool {
+    state
+        .join_link(id)
+        .is_none_or(|_| state.join_link_admits(id, now))
+}
+
+pub(super) fn denied_link(
+    denial: &hub_store::RoomScopedJoinDenial,
+    link: Option<RoomOperationId>,
+) -> bool {
+    denial.link_operation_id == link
+}
+
 /// Typed errors for this module's use cases. Mirrors
 /// `read_marker::ScopedReadMarkerError`'s own shape: `Room` and `Store`
 /// cover every failure the wrapped [`ScopedRoomError`]/durable join-request
@@ -248,6 +282,12 @@ impl ScopedRoomUseCases {
         now_ms: u64,
         pending_since_ms: Option<u64>,
     ) -> Result<ScopedJoinRequestRecorded, ScopedJoinRequestError> {
+        if request.statement.room_id != room_id
+            || !request_fresh(request.statement.requested_at_ms, now_ms)
+            || link.expires_at_ms.is_some_and(|until| now_ms >= until)
+        {
+            return Err(ScopedJoinRequestError::PolicyDoesNotAcceptRequests { room_id });
+        }
         self.record_join_request_with(
             room_id,
             request.statement.requester_account_id,
@@ -296,6 +336,8 @@ impl ScopedRoomUseCases {
             hub_store::RoomScopedJoinRequestError,
         >,
     ) -> Result<ScopedJoinRequestRecorded, ScopedJoinRequestError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
         let store = self.app.store();
         let state = governance::state(&self.app, room_id)?;
         if state.is_member(requester_account_id) {
@@ -315,6 +357,12 @@ impl ScopedRoomUseCases {
         // no join request, whatever its policy said.
         if state.is_archived() {
             return Err(ScopedJoinRequestError::PolicyDoesNotAcceptRequests { room_id });
+        }
+        if store
+            .room_scoped_join_denial(room_id, requester_account_id)?
+            .is_some_and(|denial| denied_link(&denial, Some(link.operation_id)))
+        {
+            return Err(hub_store::RoomScopedJoinRequestError::Denied.into());
         }
         self.require_member_capacity(&state)?;
         if state.space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP)
@@ -428,7 +476,7 @@ impl ScopedRoomUseCases {
     /// [`RoomPermissions::INVITE`] -- a member who may not invite has no
     /// standing to see who is asking to join either. A request another
     /// device resolved -- its requester now a member, banned, or holding an
-    /// open invite -- is dropped from the book as it is read.
+    /// open invite -- is omitted without changing the book.
     pub fn pending_join_requests(
         &self,
         room_id: RoomId,
@@ -440,8 +488,7 @@ impl ScopedRoomUseCases {
         require_invite_permission(&state, room_id, local_account_id)?;
         let mut pending = Vec::new();
         for request in store.room_scoped_join_requests(room_id)? {
-            if join_request_relay::resolved(&state, request.requester_account_id, now_ms) {
-                store.remove_room_scoped_join_request(room_id, request.requester_account_id)?;
+            if !pending_current(&state, &request, now_ms) {
                 continue;
             }
             pending.push(ScopedJoinRequestSummary {
@@ -484,9 +531,26 @@ impl ScopedRoomUseCases {
                 account_id: requester_account_id,
             });
         };
+        if !request_fresh(request.requested_at_ms, now_ms)
+            || !request_fresh(request.signed.statement.requested_at_ms, now_ms)
+        {
+            return Err(ScopedJoinRequestError::RequestNotFound {
+                room_id,
+                account_id: requester_account_id,
+            });
+        }
         let ticket = match self.open_invite_ticket(room_id, requester_account_id, now_ms)? {
             Some(ticket) => ticket,
             None => {
+                if request
+                    .link_operation_id
+                    .is_some_and(|id| !link_current(&state, id, now_ms))
+                {
+                    return Err(ScopedJoinRequestError::RequestNotFound {
+                        room_id,
+                        account_id: requester_account_id,
+                    });
+                }
                 let link = request
                     .link_operation_id
                     .filter(|link| state.join_link_admits(*link, now_ms));
@@ -526,6 +590,8 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
         requester_account_id: AccountId,
     ) -> Result<bool, ScopedJoinRequestError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
         let local_account_id = self.local_account_id()?;
         let store = self.app.store();
         let state = governance::state(&self.app, room_id)?;
@@ -577,9 +643,7 @@ impl ScopedRoomUseCases {
             let waiting = store
                 .room_scoped_join_requests(room_id)?
                 .iter()
-                .filter(|request| {
-                    !join_request_relay::resolved(&state, request.requester_account_id, now_ms)
-                })
+                .filter(|request| pending_current(&state, request, now_ms))
                 .count();
             if waiting > 0 {
                 counts.push((room_id, waiting));

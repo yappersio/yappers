@@ -1019,7 +1019,7 @@ pub(super) fn committed_state(
 }
 
 /// Runs `f` on `room_id`'s evaluator, loading it first when it is not in
-/// memory. An error drops it, so the next use reloads it from the store --
+/// memory. Routine Pending/Rejected results keep it; other errors reload it --
 /// save a reopen of the store under this thread's changes that did not land
 /// ([`current`]): they stay, so every later use of this writer's is refused
 /// too, until it lets go of the room's lock ([`RoomLock`]), never loaded
@@ -1044,10 +1044,14 @@ fn with<T>(
         }
         result
     });
-    if result
-        .as_ref()
-        .is_err_and(|error| !matches!(error, ScopedRoomError::StoreReopened))
-    {
+    if result.as_ref().is_err_and(|error| {
+        !matches!(
+            error,
+            ScopedRoomError::StoreReopened
+                | ScopedRoomError::Pending { .. }
+                | ScopedRoomError::Rejected(_)
+        )
+    }) {
         *guard = None;
     }
     result
@@ -2489,4 +2493,43 @@ pub(super) fn sign_group_request(
     now_ms: u64,
 ) -> Result<SignedRoomScopedOperation, ScopedRoomError> {
     sign_with_pending(app, device, scope, author, control, batch, now_ms, true)
+}
+
+#[cfg(test)]
+mod cache_resilience_tests {
+    use super::*;
+
+    #[test]
+    fn routine_refusals_keep_the_committed_evaluator_but_store_faults_drop_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(dir.path())).unwrap());
+        let password = hub_crypto::VaultPassword::new("p8-governance");
+        app.create_account(crate::InitialVaultProtector::Password(&password))
+            .unwrap();
+        let unlocked = app.unlock_local_device_password(&password, 1).unwrap();
+        let room = app
+            .scoped_rooms()
+            .create_space(unlocked.signing_device(), "cache", 1000)
+            .unwrap()
+            .room_id;
+        let before = committed_state(&app, room).unwrap();
+        for refusal in [
+            ScopedRoomError::Pending { missing: 1 },
+            ScopedRoomError::Rejected(ScopedRejectReason::InvalidPayload),
+        ] {
+            assert!(with::<()>(&app, room, |_| Err(refusal)).is_err());
+            assert!(Arc::ptr_eq(&before, &committed_state(&app, room).unwrap()));
+        }
+        assert!(
+            with::<()>(&app, room, |_| Err(hub_store::StoreError::Corrupt(
+                "p8 read failure"
+            )
+            .into()))
+            .is_err()
+        );
+        let slot = app.scoped_room_runtime.governances().slot(room);
+        assert!(slot.lock().unwrap().is_none());
+        let reopened = committed_state(&app, room).unwrap();
+        assert!(!Arc::ptr_eq(&before, &reopened));
+    }
 }

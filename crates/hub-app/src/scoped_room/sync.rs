@@ -1399,7 +1399,25 @@ impl ScopedSyncHandle {
     /// this call simply returns that same result. One still running past the
     /// bound is aborted, and its writer task with it, so nothing it still
     /// holds reaches the peer later.
+    pub(super) fn begin_stop(&self, revoked: bool) {
+        if revoked {
+            self.writer.cut();
+        }
+        self.cancel.cancel();
+    }
+    pub(super) fn abort(self) {
+        self.begin_stop(true);
+        self.task.abort();
+    }
+
     pub async fn stop(mut self) -> Result<(), ScopedSyncError> {
+        struct AbortOnDrop(tokio::task::AbortHandle);
+        impl Drop for AbortOnDrop {
+            fn drop(&mut self) {
+                self.0.abort();
+            }
+        }
+        let _abort = AbortOnDrop(self.task.abort_handle());
         self.cancel.cancel();
         match tokio::time::timeout(SCOPED_SYNC_STOP_TIMEOUT, &mut self.task).await {
             Ok(Ok(result)) => result,
@@ -1417,6 +1435,7 @@ impl ScopedSyncHandle {
     /// holds, whatever its class, so the close is the next frame the peer
     /// reads after the one being written (`super::writer`'s module doc,
     /// "Authority loss").
+    #[cfg(test)]
     pub(super) async fn stop_revoked(self) -> Result<(), ScopedSyncError> {
         self.writer.cut();
         self.stop().await
@@ -9629,6 +9648,15 @@ async fn wait_history_due(due: Option<tokio::time::Instant>) {
 }
 
 fn drive_ranged_history(
+    app: &Arc<HubApp>,
+    room: RoomId,
+    queue: &WriterQueue,
+    peer: &mut PeerKnowledge,
+) -> Result<(), ScopedSyncError> {
+    crate::run_store_work(|| drive_ranged_history_store(app, room, queue, peer))
+}
+
+fn drive_ranged_history_store(
     app: &Arc<HubApp>,
     room: RoomId,
     queue: &WriterQueue,

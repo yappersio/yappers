@@ -6,8 +6,6 @@ use std::{collections::BTreeSet, sync::Mutex};
 /// before #8 shortened that to 30 s.
 const GROUP_CALL_RING_TIMEOUT_MS: u64 = 45_000;
 
-const MAX_ACTIVE_GROUP_CALLS: usize = 64;
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedGroupCall {
     pub room_id: RoomId,
@@ -60,6 +58,13 @@ impl GroupCalls {
                 .unwrap_or_else(PoisonError::into_inner)
                 .groups
                 .insert(room);
+        } else {
+            self.book
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .groups
+                .remove(&room);
+            self.clear(room);
         }
     }
     fn is_group(&self, room: RoomId) -> bool {
@@ -95,23 +100,21 @@ impl GroupCalls {
         let joined = participants.contains(&local);
         let quiet = book.dnd || book.muted.contains(&room);
         let timeout = GROUP_CALL_RING_TIMEOUT_MS;
-        book.episodes
-            .retain(|_, episode| episode.empty_until.is_none_or(|until| now < until));
+        // Each known group owns its expiry wake; never scan all other groups.
+        if book
+            .episodes
+            .get(&room)
+            .is_some_and(|episode| episode.empty_until.is_some_and(|until| now >= until))
+        {
+            book.episodes.remove(&room);
+        }
         if participants.is_empty() {
             if let Some(episode) = book.episodes.get_mut(&room) {
                 episode
                     .empty_until
                     .get_or_insert(now.saturating_add(timeout));
             }
-        } else if !book.episodes.contains_key(&room)
-            && book.episodes.len()
-                + book
-                    .dirty
-                    .iter()
-                    .filter(|room| !book.episodes.contains_key(room))
-                    .count()
-                < MAX_ACTIVE_GROUP_CALLS
-        {
+        } else if !book.episodes.contains_key(&room) {
             book.episodes.insert(
                 room,
                 Episode {
@@ -196,37 +199,53 @@ impl GroupCalls {
         if !self.is_group(room) {
             return None;
         }
-        let state = match governance::committed_state(app, room) {
-            Ok(state) => state,
-            Err(_) => {
-                self.clear(room);
-                return None;
+        match self.refresh_result(app, room) {
+            Ok(view) => Some(view),
+            Err(error) => {
+                tracing::debug!(?room, ?error, "group call attention could not refresh");
+                None
             }
-        };
-        let local = match app.scoped_room_runtime.local_account_id(app.store()) {
-            Ok(account) => account,
-            _ => {
-                self.clear(room);
-                return None;
-            }
-        };
-        if state.space_kind() != Some(hub_core::room_scoped_control::SpaceKind::GROUP)
-            || !state.is_member(local)
-            || state.is_archived()
-        {
-            self.clear(room);
-            return None;
         }
-        let slots = state.group_channels()?;
+    }
+    fn refresh_result(
+        &self,
+        app: &HubApp,
+        room: RoomId,
+    ) -> Result<ScopedGroupCall, ScopedRoomError> {
+        let result = self.refresh_current(app, room);
+        if result.is_err() {
+            self.clear(room);
+        }
+        result
+    }
+    fn refresh_current(
+        &self,
+        app: &HubApp,
+        room: RoomId,
+    ) -> Result<ScopedGroupCall, ScopedRoomError> {
+        let state = governance::committed_state(app, room)?;
+        let local = app.scoped_room_runtime.local_account_id(app.store())?;
+        authoring::require_space_member(&state, room, local)?;
+        if state.space_kind() != Some(hub_core::room_scoped_control::SpaceKind::GROUP) {
+            return Err(ScopedRoomError::NotGroup { room_id: room });
+        }
+        if state.is_archived() {
+            return Err(ScopedRoomError::SpaceArchived { room_id: room });
+        }
+        let slots = state
+            .group_channels()
+            .ok_or(ScopedRoomError::Pending { missing: 1 })?;
         let voice = derive_room_channel_id(&RoomChannelIdBody {
             version: WireVersion::new(),
             room_id: room,
             nonce: slots.voice_nonce,
-        })
-        .ok()?;
+        })?;
         if state.voice_standing(local, voice).is_none() {
-            self.clear(room);
-            return None;
+            return Err(ScopedRoomError::NoVoiceStanding {
+                room_id: room,
+                channel_id: voice,
+                account_id: local,
+            });
         }
         let participants: Vec<_> = app
             .scoped_room_runtime
@@ -252,9 +271,9 @@ impl GroupCalls {
                 .map(|peer| peer.account_id)
                 .collect(),
             earliest,
-            super::voice_presence::presence_now_ms()?,
+            super::voice_presence::presence_now_ms().ok_or(ScopedRoomError::ClockUnavailable)?,
         );
-        Some(view)
+        Ok(view)
     }
     pub(super) fn next_due(&self, room: RoomId) -> Option<u64> {
         let book = self.book.lock().unwrap_or_else(PoisonError::into_inner);
@@ -287,17 +306,14 @@ impl GroupCalls {
 
 impl ScopedRoomUseCases {
     pub fn group_call(&self, room: RoomId) -> Result<ScopedGroupCall, ScopedRoomError> {
-        self.require_group(room)?;
         self.app
             .scoped_room_runtime
             .group_calls()
-            .refresh(&self.app, room)
-            .ok_or(ScopedRoomError::Rejected(
-                ScopedRejectReason::InvalidPayload,
-            ))
+            .refresh_result(&self.app, room)
     }
+
     pub fn decline_group_call(&self, room: RoomId) -> Result<(), ScopedRoomError> {
-        self.require_group(room)?;
+        self.group_call(room)?;
         self.app.scoped_room_runtime.group_calls().decline(room);
         self.app
             .scoped_room_runtime
@@ -358,9 +374,7 @@ impl ScopedRoomUseCases {
             .is_some_and(|voice| voice != (room, info.voice_channel_id))
             || self.app.dm_calls().current().is_some()
         {
-            return Err(ScopedRoomError::Rejected(
-                ScopedRejectReason::VoiceChannelContent,
-            ));
+            return Err(ScopedRoomError::AlreadyInCall);
         }
         self.join_voice(device, room, info.voice_channel_id)?;
         self.app.scoped_room_runtime.group_calls().decline(room);
@@ -427,24 +441,39 @@ mod tests {
         assert_eq!(calls.take_dirty(), BTreeSet::from([room]));
     }
     #[test]
-    fn group_call_resource_cap_is_independent_of_member_count() {
+    fn group_call_every_known_group_rings_even_with_pending_dirty_notifications() {
         let calls = GroupCalls::default();
         let (_, voice, local, peer) = ids();
-        for n in 0..MAX_ACTIVE_GROUP_CALLS + 1 {
-            let room = RoomId::from_bytes([n as u8; 32]);
-            assert_eq!(
-                calls.sample(room, voice, local, vec![peer], 1_000).ringing,
-                n < MAX_ACTIVE_GROUP_CALLS
-            );
+        for n in 0..100 {
+            let room = RoomId::from_bytes([n; 32]);
+            calls.observe_kind(room, Some(hub_core::room_scoped_control::SpaceKind::GROUP));
+            calls.changed(room);
         }
-        assert_eq!(
-            calls.book.lock().unwrap().episodes.len(),
-            MAX_ACTIVE_GROUP_CALLS
-        );
-        assert_eq!(
-            calls.book.lock().unwrap().last.len(),
-            MAX_ACTIVE_GROUP_CALLS
-        );
+        for n in 0..100 {
+            let room = RoomId::from_bytes([n; 32]);
+            let view = calls.sample(room, voice, local, vec![peer, peer], 1_000);
+            assert!(view.ringing);
+            assert_eq!(view.participants, vec![peer]);
+            assert_eq!(calls.next_due(room), Some(46_000));
+            assert_eq!(calls.book.lock().unwrap().last.get(&room), Some(&view));
+        }
+        assert_eq!(calls.book.lock().unwrap().episodes.len(), 100);
+        assert_eq!(calls.take_dirty().len(), 100);
+        for n in 0..100 {
+            let room = RoomId::from_bytes([n; 32]);
+            calls.sample(room, voice, local, vec![], 2_000);
+            assert_eq!(calls.next_due(room), Some(47_000));
+            calls.sample(room, voice, local, vec![], 47_000);
+            assert_eq!(calls.next_due(room), None);
+        }
+        assert!(calls.book.lock().unwrap().episodes.is_empty());
+        assert!(calls.book.lock().unwrap().last.is_empty());
+        let room = RoomId::from_bytes([99; 32]);
+        assert!(calls.sample(room, voice, local, vec![peer], 48_000).ringing);
+        calls.observe_kind(room, None);
+        assert!(!calls.is_group(room));
+        assert!(!calls.active(room));
+        assert!(calls.book.lock().unwrap().last.is_empty());
     }
     #[test]
     fn group_call_dnd_and_group_mute_suppress_ring_without_hiding_activity() {

@@ -24,7 +24,7 @@ use hub_core::{ids::RoomId, room_scoped_session::RoomScopedJoinLinkRefusal};
 use hub_store::{OUTGOING_JOIN_LIFETIME_MS, RoomScopedOutgoingJoin};
 use tokio::{
     sync::broadcast,
-    task::JoinHandle,
+    task::{JoinHandle, JoinSet},
     time::{Instant, sleep_until},
 };
 use tokio_util::sync::CancellationToken;
@@ -86,6 +86,10 @@ impl ScopedRoomUseCases {
     /// only this device forgets it; a later approval is not joined through.
     /// Whether there was one.
     pub fn cancel_pending_join(&self, room_id: RoomId) -> Result<bool, ScopedRoomError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let removed = self.app.store().remove_outgoing_join(room_id)?;
         if removed {
             tracing::info!(room = ?room_id, "scoped join: a pending join request was cancelled");
@@ -96,45 +100,61 @@ impl ScopedRoomUseCases {
 }
 
 /// Whether this device waits on a request for `room_id`.
-pub(super) fn waiting(app: &HubApp, room_id: RoomId) -> bool {
-    matches!(app.store().outgoing_join(room_id), Ok(Some(join)) if !join.declined)
+pub(super) fn waiting_for(
+    app: &HubApp,
+    room: RoomId,
+    link: hub_core::ids::RoomOperationId,
+    since: u64,
+) -> bool {
+    matches!(app.store().outgoing_join(room), Ok(Some(join)) if !join.declined && join.requested_at_ms == since
+        && current_time_ms().is_some_and(|now| !expired(&join, now))
+        && ScopedJoinLink::parse(&join.link).is_ok_and(|held| held.link_operation_id() == link))
 }
 
 /// Notes what a redemption of `link`, asked at `asked_at_ms`, came to: a
 /// stored request is waited on, a join ends any wait.
 pub(super) fn note_redeemed(
-    app: &HubApp,
+    app: &Arc<HubApp>,
     link: &ScopedJoinLink,
     display_name: Option<String>,
     note: Option<String>,
     asked_at_ms: Option<u64>,
     redemption: ScopedJoinLinkRedemption,
 ) {
-    match redemption {
-        ScopedJoinLinkRedemption::Joined(room_id) => {
-            if matches!(app.store().remove_outgoing_join(room_id), Ok(true)) {
+    crate::run_store_work(|| {
+        let Ok(owner) = app.scoped_rooms().room_owner(link.room_id()) else {
+            return;
+        };
+        let _guard = owner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match redemption {
+            ScopedJoinLinkRedemption::Joined(room_id) => {
+                if matches!(app.store().remove_outgoing_join(room_id), Ok(true)) {
+                    changed(app);
+                }
+            }
+            ScopedJoinLinkRedemption::RequestPending(room_id) => {
+                let (Some(requested_at_ms), Ok(text)) = (asked_at_ms, link.clone().into_text())
+                else {
+                    tracing::warn!(room = ?room_id, "scoped join: a pending request is not kept");
+                    return;
+                };
+                let join = RoomScopedOutgoingJoin {
+                    link: text,
+                    display_name,
+                    note,
+                    requested_at_ms,
+                    declined: false,
+                };
+                if let Err(error) = app.store().put_outgoing_join(room_id, &join) {
+                    tracing::warn!(room = ?room_id, ?error, "scoped join: a pending request is not kept");
+                    return;
+                }
                 changed(app);
             }
         }
-        ScopedJoinLinkRedemption::RequestPending(room_id) => {
-            let (Some(requested_at_ms), Ok(text)) = (asked_at_ms, link.clone().into_text()) else {
-                tracing::warn!(room = ?room_id, "scoped join: a pending request is not kept");
-                return;
-            };
-            let join = RoomScopedOutgoingJoin {
-                link: text,
-                display_name,
-                note,
-                requested_at_ms,
-                declined: false,
-            };
-            if let Err(error) = app.store().put_outgoing_join(room_id, &join) {
-                tracing::warn!(room = ?room_id, ?error, "scoped join: a pending request is not kept");
-                return;
-            }
-            changed(app);
-        }
-    }
+    });
 }
 
 fn expired(join: &RoomScopedOutgoingJoin, now_ms: u64) -> bool {
@@ -145,6 +165,10 @@ fn expired(join: &RoomScopedOutgoingJoin, now_ms: u64) -> bool {
 /// looks at its rows again.
 fn changed(app: &HubApp) {
     app.scoped_room_runtime.outgoing_join_wake().notify_one();
+    publish_changed(app);
+}
+
+fn publish_changed(app: &HubApp) {
     if let Ok(Some(identity)) = app.store().local_identity() {
         let _ = app
             .publish_state_invalidation(identity.account_id(), [StateInvalidationScope::SpaceList]);
@@ -158,97 +182,181 @@ pub(super) fn spawn(
     client: ScopedRoomSessionClient,
     cancel: CancellationToken,
 ) -> JoinHandle<()> {
-    tokio::spawn(run(app, client, cancel))
+    tokio::spawn(run(
+        app,
+        move |join| {
+            let client = client.clone();
+            async move { ask_again(&client, &join).await }
+        },
+        cancel,
+    ))
 }
 
-async fn run(app: Arc<HubApp>, client: ScopedRoomSessionClient, cancel: CancellationToken) {
+const MAX_CONCURRENT_ASKS: usize = 4;
+
+async fn run<Ask, Work>(app: Arc<HubApp>, ask: Ask, cancel: CancellationToken)
+where
+    Ask: Fn(RoomScopedOutgoingJoin) -> Work + Send,
+    Work: std::future::Future<Output = Asked> + Send + 'static,
+{
     let mut invalidations = app.subscribe_state_invalidations();
     let mut invalidations_open = true;
-    // Per waiting room: the asks that changed nothing, and when the next is.
     let mut due: BTreeMap<RoomId, (usize, Instant)> = BTreeMap::new();
+    let mut tasks = JoinSet::new();
+    let mut active: BTreeMap<RoomId, (RoomScopedOutgoingJoin, tokio::task::AbortHandle)> =
+        BTreeMap::new();
     let mut started = true;
     let mut last_wake: Option<Instant> = None;
     loop {
         let now = Instant::now();
-        let rows = app.store().outgoing_joins().unwrap_or_else(|error| {
-            tracing::warn!(?error, "scoped join: the pending requests are unreadable");
-            Vec::new()
+        let wall = current_time_ms();
+        let rows = match crate::run_store_work(|| app.store().outgoing_joins()) {
+            Ok(rows) => rows,
+            Err(error) => {
+                tracing::warn!(?error, "pending join store is unavailable");
+                tasks.shutdown().await;
+                return;
+            }
+        };
+        active.retain(|room, (held, task)| {
+            let current = rows.iter().any(|(id, join)| {
+                id == room
+                    && join == held
+                    && !join.declined
+                    && wall.is_none_or(|now| !expired(join, now))
+            });
+            if !current {
+                task.abort();
+                due.remove(room);
+            }
+            current
         });
-        due.retain(|room_id, _| {
-            rows.iter()
-                .any(|(room, join)| room == room_id && !join.declined)
-        });
+        due.retain(|room, _| rows.iter().any(|(id, join)| id == room && !join.declined));
         let mut next: Option<Instant> = None;
-        for (room_id, join) in rows {
-            if current_time_ms().is_some_and(|now_ms| expired(&join, now_ms)) {
-                if matches!(app.store().remove_outgoing_join(room_id), Ok(true)) {
-                    tracing::info!(room = ?room_id, "scoped join: a pending request expired");
-                    changed(&app);
-                }
+        for (room, join) in rows {
+            let Some(wall) = wall else {
                 continue;
-            }
-            if join.declined {
-                continue;
-            }
-            let first = if started { now } else { now + BACKOFF[0] };
-            let entry = due.entry(room_id).or_insert((0, first));
-            if entry.1 > now {
-                next = Some(next.map_or(entry.1, |next| next.min(entry.1)));
-                continue;
-            }
-            let outcome = tokio::select! {
-                () = cancel.cancelled() => return,
-                outcome = ask_again(&client, &join) => outcome,
             };
-            match outcome {
-                Asked::Joined => {
-                    let _ = app.store().remove_outgoing_join(room_id);
-                    due.remove(&room_id);
-                    changed(&app);
-                    continue;
-                }
-                Asked::Declined => {
-                    if waiting(&app, room_id) {
-                        let declined = RoomScopedOutgoingJoin {
-                            declined: true,
-                            ..join
-                        };
-                        if let Err(error) = app.store().put_outgoing_join(room_id, &declined) {
-                            tracing::warn!(room = ?room_id, ?error, "scoped join: a refusal is not kept");
-                        }
-                        changed(&app);
-                    }
-                    due.remove(&room_id);
-                    continue;
-                }
-                Asked::Unchanged => {
-                    entry.0 = entry.0.saturating_add(1);
-                    entry.1 = Instant::now() + BACKOFF[(entry.0 - 1).min(BACKOFF.len() - 1)];
-                }
+            if expired(&join, wall) {
+                finish_ask(&app, room, &join, Asked::Joined);
+                due.remove(&room);
+                continue;
             }
-            next = Some(next.map_or(entry.1, |next| next.min(entry.1)));
+            let expires = now
+                + Duration::from_millis(
+                    join.requested_at_ms
+                        .saturating_add(OUTGOING_JOIN_LIFETIME_MS)
+                        .saturating_sub(wall),
+                );
+            next = Some(next.map_or(expires, |held| held.min(expires)));
+            if join.declined || active.contains_key(&room) {
+                continue;
+            }
+            let entry = due
+                .entry(room)
+                .or_insert((0, if started { now } else { now + BACKOFF[0] }));
+            if entry.1 > now {
+                next = Some(next.map_or(entry.1, |held| held.min(entry.1)));
+            } else if tasks.len() < MAX_CONCURRENT_ASKS {
+                let work = ask(join.clone());
+                let captured = join.clone();
+                let task = tasks.spawn(async move { (room, captured, work.await) });
+                active.insert(room, (join, task));
+            }
         }
         started = false;
         let wake = app.scoped_room_runtime.outgoing_join_wake();
         tokio::select! {
-            () = cancel.cancelled() => return,
-            () = wake.notified() => {}
-            () = sleep_until(next.unwrap_or(now)), if next.is_some() => {}
-            event = invalidations.recv(), if invalidations_open && next.is_some() => {
-                match event {
-                    Ok(event) if routes_changed(&event) => {
-                        let spaced = last_wake.is_none_or(|last| last.elapsed() >= WAKE_SPACING);
-                        if spaced {
-                            last_wake = Some(Instant::now());
-                            for entry in due.values_mut() {
-                                entry.1 = Instant::now();
-                            }
-                        }
+            () = cancel.cancelled() => { tasks.shutdown().await; return; }
+            outcome = tasks.join_next_with_id(), if !tasks.is_empty() => {
+                let completed = match outcome {
+                    Some(Ok((id, (room, join, outcome)))) if active.get(&room).is_some_and(|(_, task)| task.id() == id) => Some((room, join, outcome)),
+                    Some(Err(error)) => {
+                        tracing::debug!(?error, "pending join attempt ended");
+                        active.iter().find(|(_, (_, task))| task.id() == error.id()).map(|(room, (join, _))| (*room, join.clone(), Asked::Unchanged))
                     }
-                    Err(broadcast::error::RecvError::Closed) => invalidations_open = false,
-                    _ => {}
+                    _ => None,
+                };
+                if let Some((room, join, outcome)) = completed {
+                    active.remove(&room);
+                    match finish_ask(&app, room, &join, outcome) {
+                        Some(Asked::Unchanged) => {
+                            let entry = due.entry(room).or_insert((0, Instant::now()));
+                            entry.0 = entry.0.saturating_add(1);
+                            entry.1 = Instant::now() + BACKOFF[(entry.0 - 1).min(BACKOFF.len() - 1)];
+                        }
+                        _ => { due.remove(&room); }
+                    }
                 }
             }
+            () = wake.notified() => {}
+            () = sleep_until(next.unwrap_or(now)), if next.is_some() => {}
+            routes = route_event(&mut invalidations), if invalidations_open => {
+                if !routes { invalidations_open = false; }
+                else if last_wake.is_none_or(|last| last.elapsed() >= WAKE_SPACING) {
+                    last_wake = Some(Instant::now());
+                    for entry in due.values_mut() { entry.1 = Instant::now(); }
+                }
+            }
+        }
+    }
+}
+
+// The caller owns this exact request, not any later request in the same room.
+fn finish_ask(
+    app: &Arc<HubApp>,
+    room: RoomId,
+    captured: &RoomScopedOutgoingJoin,
+    outcome: Asked,
+) -> Option<Asked> {
+    crate::run_store_work(|| {
+        let owner = app.scoped_rooms().room_owner(room).ok()?;
+        let _guard = owner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match app.store().outgoing_join(room) {
+            Ok(held) if held.as_ref() == Some(captured) => {}
+            Ok(_) => return None,
+            Err(error) => {
+                tracing::warn!(?error, "pending join result could not read its owner");
+                return Some(Asked::Unchanged);
+            }
+        }
+        let changed = match outcome {
+            Asked::Joined => match app.store().remove_outgoing_join(room) {
+                Ok(changed) => changed,
+                Err(error) => {
+                    tracing::warn!(?error, "pending join completion was not saved");
+                    return Some(Asked::Unchanged);
+                }
+            },
+            Asked::Declined => {
+                let declined = RoomScopedOutgoingJoin {
+                    declined: true,
+                    ..captured.clone()
+                };
+                if let Err(error) = app.store().put_outgoing_join(room, &declined) {
+                    tracing::warn!(?error, "pending join refusal was not saved");
+                    return Some(Asked::Unchanged);
+                }
+                true
+            }
+            Asked::Unchanged => false,
+        };
+        if changed {
+            publish_changed(app);
+        }
+        Some(outcome)
+    })
+}
+
+async fn route_event(events: &mut broadcast::Receiver<StateInvalidation>) -> bool {
+    loop {
+        match events.recv().await {
+            Ok(event) if routes_changed(&event) => return true,
+            Err(broadcast::error::RecvError::Lagged(_)) => return true,
+            Err(broadcast::error::RecvError::Closed) => return false,
+            _ => {}
         }
     }
 }
@@ -261,6 +369,7 @@ fn routes_changed(event: &StateInvalidation) -> bool {
 }
 
 /// What one ask came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Asked {
     Joined,
     Declined,
@@ -294,5 +403,132 @@ async fn ask_again(client: &ScopedRoomSessionClient, join: &RoomScopedOutgoingJo
             tracing::debug!(room = ?room_id, ?error, "scoped join: asking about a pending request failed");
             Asked::Unchanged
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn fixture() -> (tempfile::TempDir, Arc<HubApp>) {
+        let dir = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(dir.path())).unwrap());
+        let password = hub_crypto::VaultPassword::new("p8-outgoing");
+        app.create_account(crate::InitialVaultProtector::Password(&password))
+            .unwrap();
+        (dir, app)
+    }
+    fn room(id: u8) -> RoomId {
+        RoomId::from_bytes([id; 32])
+    }
+    fn row(id: u8, at: u64) -> RoomScopedOutgoingJoin {
+        RoomScopedOutgoingJoin {
+            link: id.to_string(),
+            display_name: None,
+            note: None,
+            requested_at_ms: at,
+            declined: false,
+        }
+    }
+    #[test]
+    fn p8_an_old_outcome_cannot_remove_or_decline_a_replacement_request() {
+        let (_dir, app) = fixture();
+        let old = row(1, 10);
+        let fresh = row(2, 11);
+        app.store().put_outgoing_join(room(1), &fresh).unwrap();
+        for result in [Asked::Joined, Asked::Declined] {
+            assert_eq!(finish_ask(&app, room(1), &old, result), None);
+            assert_eq!(
+                app.store().outgoing_join(room(1)).unwrap(),
+                Some(fresh.clone())
+            );
+        }
+    }
+    #[tokio::test]
+    async fn p8_four_asks_fill_available_slots_and_a_fast_issuer_is_not_blocked() {
+        let (_dir, app) = fixture();
+        let now = current_time_ms().unwrap();
+        for id in 0..6 {
+            app.store()
+                .put_outgoing_join(room(id), &row(id, now))
+                .unwrap();
+        }
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let (started, mut starts) = tokio::sync::mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let work = tokio::spawn(run(
+            Arc::clone(&app),
+            move |join| {
+                let gate = Arc::clone(&gate);
+                let started = started.clone();
+                async move {
+                    let id: u8 = join.link.parse().unwrap();
+                    started.send(id).unwrap();
+                    if id != 2 {
+                        gate.acquire().await.unwrap().forget();
+                    }
+                    Asked::Joined
+                }
+            },
+            cancel.clone(),
+        ));
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..5 {
+            seen.insert(
+                tokio::time::timeout(Duration::from_secs(2), starts.recv())
+                    .await
+                    .unwrap()
+                    .unwrap(),
+            );
+        }
+        assert!(seen.contains(&2));
+        assert!(app.store().outgoing_join(room(2)).unwrap().is_none());
+        assert!(
+            starts.try_recv().is_err(),
+            "four blocked asks exhaust the concurrency budget"
+        );
+        cancel.cancel();
+        work.await.unwrap();
+        assert_eq!(
+            app.store().outgoing_joins().unwrap().len(),
+            5,
+            "cancellation preserves pending intent"
+        );
+    }
+    #[tokio::test]
+    async fn p8_expiry_cancels_an_inflight_ask_without_waiting_for_another_event() {
+        let (_dir, app) = fixture();
+        let now = current_time_ms().unwrap();
+        app.store()
+            .put_outgoing_join(room(1), &row(1, now - OUTGOING_JOIN_LIFETIME_MS + 100))
+            .unwrap();
+        let cancel = CancellationToken::new();
+        let work = tokio::spawn(run(
+            Arc::clone(&app),
+            |_| std::future::pending::<Asked>(),
+            cancel.clone(),
+        ));
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while app.store().outgoing_join(room(1)).unwrap().is_some() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        cancel.cancel();
+        work.await.unwrap();
+    }
+    #[tokio::test]
+    async fn p8_view_invalidations_do_not_rearm_join_work() {
+        let (_dir, app) = fixture();
+        let mut events = app.subscribe_state_invalidations();
+        let account = app.store().local_identity().unwrap().unwrap().account_id();
+        let waiter = tokio::spawn(async move { route_event(&mut events).await });
+        app.publish_state_invalidation(account, [StateInvalidationScope::SpaceList])
+            .unwrap();
+        tokio::task::yield_now().await;
+        assert!(!waiter.is_finished());
+        app.publish_state_invalidation(account, [StateInvalidationScope::NetworkRoutes])
+            .unwrap();
+        assert!(waiter.await.unwrap());
     }
 }

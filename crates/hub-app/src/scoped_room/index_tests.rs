@@ -3431,3 +3431,58 @@ fn a_cut_winning_edit_falls_back_to_the_last_kept_edit() {
         drop(unlocked);
     }
 }
+
+#[test]
+fn p8_malformed_fallout_parks_its_scope_without_aborting_an_unrelated_send() {
+    let owner = TestAccount::create("p8-fallout-owner");
+    let member = TestAccount::create("p8-fallout-member");
+    let (room, affected) = room_with_member(&owner, &member, &[]);
+    let original = send(&owner, room, affected, "kept signed source", 1100);
+    let clean = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room, "clean", 1200)
+        .unwrap();
+    let topic = index::channel_topic(room, affected).unwrap();
+    let key = hub_store::fallout_key(room, topic, 123);
+    let mut delta = hub_store::RoomScopedIndexDelta::for_room(room);
+    delta.put(RoomScopedIndexTable::Fallout, &key, &[255]);
+    owner.app.store().commit_room_scoped_index(&delta).unwrap();
+    let written = send(&owner, room, clean, "independent send", 1300);
+    assert!(
+        owner
+            .app
+            .store()
+            .room_scoped_index_get(RoomScopedIndexTable::Fallout, &key)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        index::listed_message(&owner.app, room, clean, written.message_id)
+            .unwrap()
+            .is_some()
+    );
+    assert!(matches!(
+        index::listed_message(&owner.app, room, affected, original.message_id),
+        Err(super::ScopedRoomError::Pending { .. })
+    ));
+    let lock = owner.app.scoped_rooms().room_owner(room).unwrap();
+    let _guard = lock.lock().unwrap();
+    let mut finished = false;
+    for _ in 0..100 {
+        if !index::reconcile_permission_chunk(&owner.app, room)
+            .unwrap()
+            .pending
+        {
+            finished = true;
+            break;
+        }
+    }
+    assert!(finished, "repair has a finite cursor");
+    assert!(
+        index::listed_message(&owner.app, room, affected, original.message_id)
+            .unwrap()
+            .is_some()
+    );
+    assert_index_rebuilds(&owner, room, "bad fallout repaired from signed sources");
+}

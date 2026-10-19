@@ -16,6 +16,7 @@ pub(super) struct RoomWork {
     audit_cursor: Option<RoomId>,
     rotation_cursor: Option<RoomId>,
     overflow_audit: bool,
+    audit_remaining: usize,
 }
 impl RoomWork {
     pub(super) fn replace_known(&mut self, rooms: impl IntoIterator<Item = RoomId>) {
@@ -60,7 +61,10 @@ impl RoomWork {
     pub(super) fn take_pass(&mut self, audit: bool) -> (BTreeSet<RoomId>, usize) {
         let mut rooms = std::mem::take(&mut self.dirty);
         let overflow = std::mem::take(&mut self.overflow_audit);
-        let auditing = audit || overflow;
+        if audit || overflow {
+            self.audit_remaining = self.known.len();
+        }
+        let auditing = self.audit_remaining > 0;
         let mut audited = 0;
         if auditing {
             let selected: Vec<_> = match self.audit_cursor {
@@ -68,13 +72,13 @@ impl RoomWork {
                     .known
                     .range((Excluded(cursor), Unbounded))
                     .chain(self.known.range(..=cursor))
-                    .take(AUDIT_ROOMS_PER_PASS)
+                    .take(AUDIT_ROOMS_PER_PASS.min(self.audit_remaining))
                     .copied()
                     .collect(),
                 None => self
                     .known
                     .iter()
-                    .take(AUDIT_ROOMS_PER_PASS)
+                    .take(AUDIT_ROOMS_PER_PASS.min(self.audit_remaining))
                     .copied()
                     .collect(),
             };
@@ -84,7 +88,11 @@ impl RoomWork {
                 audited += 1;
             }
         }
+        self.audit_remaining = self.audit_remaining.saturating_sub(audited);
         (rooms, audited)
+    }
+    pub(super) fn has_pending(&self) -> bool {
+        !self.dirty.is_empty() || self.overflow_audit || self.audit_remaining > 0
     }
     pub(super) fn next_rotation(&mut self) -> Option<RoomId> {
         let next = self
@@ -159,14 +167,18 @@ impl RetryStore for RetryBook {
         {
             *self.route_rooms.entry(key.0).or_default() += 1;
         }
-        self.deadlines
-            .insert((self.states[&key].next_attempt_at, key));
+        if state.attempts < super::MAX_REDIAL_FAILURES {
+            self.deadlines.insert((state.next_attempt_at, key));
+        }
     }
 }
 impl RetryBook {
     pub(super) fn note_connected(&mut self, key: SessionKey) {
-        if let Some(state) = self.states.get(&key) {
+        if let Some(state) = self.states.get_mut(&key) {
             self.deadlines.remove(&(state.next_attempt_at, key));
+            if state.attempts >= super::MAX_REDIAL_FAILURES {
+                state.attempts = 0;
+            }
         }
         if !self.route_keys.remove(&key) {
             return;
@@ -179,6 +191,21 @@ impl RetryBook {
         }
     }
 
+    pub(super) fn rearm(
+        &mut self,
+        mut matches: impl FnMut(&SessionKey) -> bool,
+    ) -> BTreeSet<RoomId> {
+        let mut rooms = BTreeSet::new();
+        for (key, state) in &mut self.states {
+            if state.attempts >= super::MAX_REDIAL_FAILURES && matches(key) {
+                state.attempts = 0;
+                state.next_attempt_at = Instant::now();
+                self.deadlines.insert((state.next_attempt_at, *key));
+                rooms.insert(key.0);
+            }
+        }
+        rooms
+    }
     pub(super) fn route_changed_rooms(&mut self) -> Vec<RoomId> {
         let rooms: Vec<_> = match self.route_cursor {
             Some(cursor) => self
@@ -198,6 +225,9 @@ impl RetryBook {
         if let Some(last) = rooms.last() {
             self.route_cursor = Some(*last);
         }
+        let selected: BTreeSet<_> = rooms.iter().copied().collect();
+        self.rearm(|key| selected.contains(&key.0));
+        self.overflow_floor = None;
         rooms
     }
 
@@ -209,6 +239,7 @@ impl RetryBook {
             .chain(
                 self.overflow_floor
                     .as_ref()
+                    .filter(|state| state.attempts < super::MAX_REDIAL_FAILURES)
                     .map(|state| state.next_attempt_at),
             )
             .min()
@@ -451,9 +482,20 @@ mod tests {
             book.replace_known((0..count).map(room));
             assert_eq!(book.take_pass(false).0.len(), count as usize);
             assert!(book.take_pass(false).0.is_empty());
-            let (selected, audited) = book.take_pass(true);
+            let (mut selected, audited) = book.take_pass(true);
             assert_eq!(selected.len(), 8);
             assert_eq!(audited, 8);
+            for _ in 0..100 {
+                if !book.has_pending() {
+                    break;
+                }
+                let (next, audited) = book.take_pass(false);
+                assert!(audited <= AUDIT_ROOMS_PER_PASS);
+                selected.extend(next);
+            }
+            assert_eq!(selected.len(), count as usize);
+            assert!(!book.has_pending());
+            assert!(book.take_pass(false).0.is_empty());
         }
     }
     #[test]
@@ -481,7 +523,8 @@ mod tests {
             book.insert(
                 key,
                 RetryState {
-                    attempts: millis as u32,
+                    // Reschedule one failure; retry exhaustion is a separate case.
+                    attempts: 1,
                     next_attempt_at: now + Duration::from_millis(millis),
                 },
             );
@@ -527,6 +570,18 @@ mod tests {
         assert!(book.overflow_audit);
         book.take_pass(true);
         assert!(!book.overflow_audit);
+        let mut covered = BTreeSet::new();
+        for _ in 0..100 {
+            if !book.has_pending() {
+                break;
+            }
+            covered.extend(book.take_pass(false).0);
+        }
+        assert!(!book.has_pending());
+        assert!(
+            covered.contains(&room(513)),
+            "overflow cannot rely on a periodic tick"
+        );
         assert!(book.take_pass(false).0.is_empty());
     }
     #[test]
@@ -619,5 +674,44 @@ mod tests {
         let state = book.state.lock().unwrap();
         assert_eq!(state.pairs.len(), SERVING_KEYS_CAP);
         assert_eq!(state.deadlines.len(), SERVING_KEYS_CAP);
+    }
+    #[test]
+    fn p8_failed_pairs_park_without_timers_and_only_meaningful_changes_rearm() {
+        let mut book = RetryBook::default();
+        let now = Instant::now();
+        let key = (room(1), SessionPeer::Member(AccountId::from_bytes([2; 32])));
+        for _ in 0..super::super::MAX_REDIAL_FAILURES {
+            super::super::schedule_retry(&mut book, key, now, None);
+        }
+        assert_eq!(book.next_due(), None);
+        assert!(
+            !book
+                .get(&key)
+                .unwrap()
+                .ready(now + Duration::from_secs(86400))
+        );
+        assert!(book.rearm(|_| false).is_empty());
+        assert_eq!(book.next_due(), None);
+        assert_eq!(book.route_changed_rooms(), vec![room(1)]);
+        assert!(book.get(&key).unwrap().ready(Instant::now()));
+        assert!(book.next_due().is_some());
+        book.note_connected(key);
+        assert_eq!(book.next_due(), None);
+    }
+
+    #[test]
+    fn p8_dial_deferral_uses_the_token_and_held_slot_deadlines() {
+        let now = Instant::now();
+        let mut budget = super::super::DialBudget::new(1, now);
+        assert!(budget.take(now, 0));
+        assert_eq!(
+            budget.next_credit(now, [].iter()),
+            now + super::super::DIAL_TOKEN_INTERVAL
+        );
+        let held = vec![now; super::super::MAX_CONCURRENT_DIALS];
+        assert_eq!(
+            budget.next_credit(now, held.iter()),
+            (now + super::super::DIAL_HOLD).max(now + super::super::DIAL_TOKEN_INTERVAL)
+        );
     }
 }

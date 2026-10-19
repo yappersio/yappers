@@ -42,6 +42,20 @@ fn key(epoch: ChannelKeyEpochId, device: DeviceId, generation: u32) -> Vec<u8> {
 
 /// The (device, generation, seal) whose keys of `epoch` this device stopped
 /// counting ([`received`]).
+pub(super) fn is_disowned(
+    store: &Store,
+    epoch: ChannelKeyEpochId,
+    device: DeviceId,
+    generation: u32,
+    seal: RoomOperationId,
+) -> Result<bool, ScopedRoomError> {
+    let mut row = key(epoch, device, generation);
+    row.extend_from_slice(seal.as_bytes());
+    Ok(store
+        .room_scoped_index_get(RoomScopedIndexTable::IndexMeta, &row)?
+        .is_some())
+}
+
 pub(super) fn disowned(
     store: &Store,
     epoch: ChannelKeyEpochId,

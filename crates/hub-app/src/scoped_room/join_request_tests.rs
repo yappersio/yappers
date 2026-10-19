@@ -801,3 +801,120 @@ fn approving_through_a_live_link_names_it_and_an_open_invite_is_reused() {
             .is_empty()
     );
 }
+
+#[test]
+fn p8_pending_reads_are_pure_and_expiry_agrees_with_the_badge() {
+    let owner = TestAccount::create("p8-request-reader");
+    let rooms = owner.app.scoped_rooms();
+    let room = rooms
+        .create_space(owner.device(), "pending", 1000)
+        .unwrap()
+        .room_id;
+    rooms
+        .set_join_policy(owner.device(), room, RoomScopedJoinPolicy::APPROVAL, 1010)
+        .unwrap();
+    let requester = AccountId::from_bytes([80; 32]);
+    rooms
+        .record_join_request(
+            room,
+            requester,
+            None,
+            None,
+            &super::join_request::test_link(),
+            1020,
+        )
+        .unwrap();
+    let before = owner.app.store().room_scoped_join_requests(room).unwrap();
+    for now in [
+        1020,
+        1020 + hub_store::OUTGOING_JOIN_LIFETIME_MS - 1,
+        1020 + hub_store::OUTGOING_JOIN_LIFETIME_MS,
+    ] {
+        let list = rooms.pending_join_requests(room, now).unwrap();
+        let counts = rooms.pending_join_request_counts(now).unwrap();
+        assert_eq!(
+            counts
+                .iter()
+                .find(|(id, _)| *id == room)
+                .map_or(0, |(_, count)| *count),
+            list.len()
+        );
+        assert_eq!(
+            list.len(),
+            usize::from(now < 1020 + hub_store::OUTGOING_JOIN_LIFETIME_MS)
+        );
+        assert_eq!(
+            owner.app.store().room_scoped_join_requests(room).unwrap(),
+            before
+        );
+    }
+    assert!(matches!(
+        rooms.approve_join_request(
+            owner.device(),
+            room,
+            requester,
+            1020 + hub_store::OUTGOING_JOIN_LIFETIME_MS
+        ),
+        Err(ScopedJoinRequestError::RequestNotFound { .. })
+    ));
+    owner
+        .app
+        .store()
+        .remove_room_scoped_join_request(room, requester)
+        .unwrap();
+    assert!(rooms.pending_join_requests(room, 1030).unwrap().is_empty());
+    assert!(!rooms.deny_join_request(room, requester).unwrap());
+}
+
+#[test]
+fn p8_a_retained_denial_rejects_fresh_signed_times_and_missing_pending_since() {
+    let owner = TestAccount::create("p8-denial-owner");
+    let requester = TestAccount::create("p8-denial-requester");
+    let rooms = owner.app.scoped_rooms();
+    let room = rooms
+        .create_space(owner.device(), "denial", 1000)
+        .unwrap()
+        .room_id;
+    rooms
+        .set_join_policy(owner.device(), room, RoomScopedJoinPolicy::APPROVAL, 1010)
+        .unwrap();
+    let link = super::join_request::test_link();
+    let sign = |at| {
+        super::join::sign_link_request(
+            &requester.app,
+            requester.device(),
+            room,
+            link.operation_id,
+            None,
+            None,
+            at,
+        )
+        .unwrap()
+    };
+    rooms
+        .record_signed_join_request(room, &sign(1020), &link, 1020, None)
+        .unwrap();
+    assert!(
+        rooms
+            .deny_join_request(room, requester.account_id())
+            .unwrap()
+    );
+    for since in [None, Some(1020), Some(1040)] {
+        assert!(matches!(
+            rooms.record_signed_join_request(room, &sign(1040), &link, 1040, since),
+            Err(ScopedJoinRequestError::Store(
+                hub_store::RoomScopedJoinRequestError::Denied
+            ))
+        ));
+    }
+    rooms
+        .set_join_policy(owner.device(), room, RoomScopedJoinPolicy::OPEN, 1050)
+        .unwrap();
+    assert!(matches!(
+        rooms.record_signed_join_request(room, &sign(1060), &link, 1060, None),
+        Err(ScopedJoinRequestError::Store(
+            hub_store::RoomScopedJoinRequestError::Denied
+        ))
+    ));
+    assert!(rooms.pending_join_requests(room, 1060).unwrap().is_empty());
+}

@@ -30,8 +30,9 @@ use hub_core::{
     room_permissions::RoomPermissions,
 };
 use hub_room::{
-    MODERATION_EXEMPT, ModerationCover, lane_holds_at, lane_role_holds_at, over_rate_limit,
-    within_new_member_wait, within_newcomer_probation, within_slow_mode,
+    LanePosition, MODERATION_EXEMPT, ModerationCover, NEWCOMER_PROBATION_MS, lane_holds_at,
+    lane_role_holds_at, over_rate_limit, within_new_member_wait, within_newcomer_probation,
+    within_slow_mode,
 };
 use hub_store::message_payload_refs_key;
 
@@ -108,6 +109,29 @@ pub(in crate::scoped_room) fn content_created_at(
         .map(|row| row.created_at_ms))
 }
 
+/// The same signed-position probation used by readers, also before authoring content.
+pub(in crate::scoped_room) fn newcomer_until_at(
+    app: &HubApp,
+    room_id: RoomId,
+    position: LanePosition,
+    created_at_ms: u64,
+) -> Result<Option<u64>, ScopedRoomError> {
+    IndexBatch::new(app, room_id).newcomer_until_at(position, created_at_ms)
+}
+
+/// Edits retain the original create's reader-visible newcomer judgment.
+pub(in crate::scoped_room) fn newcomer_until_for_create(
+    app: &HubApp,
+    room_id: RoomId,
+    create: RoomOperationId,
+) -> Result<Option<u64>, ScopedRoomError> {
+    let mut batch = IndexBatch::new(app, room_id);
+    let row = batch
+        .content(create)?
+        .ok_or(ScopedRoomError::Pending { missing: 1 })?;
+    batch.newcomer_until_at(row.chain.lane.at(row.seq), row.created_at_ms)
+}
+
 impl IndexBatch<'_> {
     /// Puts or drops `row`'s author row beside its timeline row in `topic`,
     /// for the create `operation_id` (see the module doc).
@@ -159,10 +183,16 @@ impl IndexBatch<'_> {
     /// The anchor in force at `row`'s lane position, if any: its chain's
     /// latest `ANCHORED` or `OPENED` anchor at or below it.
     fn anchor_at(&self, row: &ContentRow) -> Result<Option<RoomScopedAnchor>, ScopedRoomError> {
-        let (start, _) = row.chain.positions(0, 0);
-        let end = row
-            .chain
-            .position_key(row.seq, RoomOperationId::from_bytes(MAX_ID));
+        self.anchor_for(row.chain.lane.at(row.seq))
+    }
+
+    fn anchor_for(
+        &self,
+        position: LanePosition,
+    ) -> Result<Option<RoomScopedAnchor>, ScopedRoomError> {
+        let chain = IndexChain::of(self.room_id, position.chain)?;
+        let (start, _) = chain.positions(0, 0);
+        let end = chain.position_key(position.author_seq, RoomOperationId::from_bytes(MAX_ID));
         self.rows
             .last(Table::LaneAnchors, &start, &end)?
             .map(|(_, value)| decode_canonical_body::<RoomScopedAnchor>(&value))
@@ -184,7 +214,14 @@ impl IndexBatch<'_> {
         anchor: Option<&RoomScopedAnchor>,
         state: &GovernanceState,
     ) -> Result<bool, ScopedRoomError> {
-        self.held_at(row, anchor, state, MODERATION_EXEMPT, false)
+        self.held_at(
+            row.chain.lane.at(row.seq),
+            row.created_at_ms,
+            anchor,
+            state,
+            MODERATION_EXEMPT,
+            false,
+        )
     }
 
     /// Whether the author of the create stored as `row` held any of `bits`
@@ -193,13 +230,14 @@ impl IndexBatch<'_> {
     /// `hub_room::lane_role_holds_at`).
     fn held_at(
         &mut self,
-        row: &ContentRow,
+        position: LanePosition,
+        created_at_ms: u64,
         anchor: Option<&RoomScopedAnchor>,
         state: &GovernanceState,
         bits: RoomPermissions,
         roles_only: bool,
     ) -> Result<bool, ScopedRoomError> {
-        let lane = &row.chain.lane;
+        let lane = &position.chain;
         let owner = state.owner() == Some((lane.account_id, lane.membership));
         let ever = |had: RoomPermissions| had.intersection(bits) != RoomPermissions::NONE;
         let held_ever = (!roles_only && (owner || ever(state.everyone_permissions().had)))
@@ -209,7 +247,7 @@ impl IndexBatch<'_> {
         if !held_ever {
             return Ok(false);
         }
-        let anchors = self.chain_anchors(&row.chain, state)?;
+        let anchors = self.chain_anchors(&IndexChain::of(self.room_id, *lane)?, state)?;
         let heads = anchor.map(anchor_heads);
         let failure = RefCell::new(None);
         let (app, room_id) = (self.app, self.room_id);
@@ -221,10 +259,9 @@ impl IndexBatch<'_> {
                 })
             }
             None => state.created_at(source).is_some_and(|signed| {
-                signed <= row.created_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS)
+                signed <= created_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS)
             }),
         };
-        let position = lane.at(row.seq);
         let held = if roles_only {
             lane_role_holds_at(state, &anchors, &position, bits, source_held)
         } else {
@@ -268,30 +305,45 @@ impl IndexBatch<'_> {
         if self.rows.mirror.is_some() {
             return Ok(false);
         }
+        Ok(self
+            .newcomer_until_at(row.chain.lane.at(row.seq), row.created_at_ms)?
+            .is_some())
+    }
+
+    fn newcomer_until_at(
+        &mut self,
+        position: LanePosition,
+        created_at_ms: u64,
+    ) -> Result<Option<u64>, ScopedRoomError> {
         let state = self.state()?;
-        let lane = &row.chain.lane;
-        let minutes = state
-            .moderation()
-            .new_member_wait_minutes_at(row.created_at_ms);
-        let within = state
-            .joined_at(lane.membership)
-            .is_some_and(|joined_at_ms| {
-                within_newcomer_probation(row.created_at_ms, joined_at_ms, minutes)
-            });
-        if !within {
-            return Ok(false);
+        let minutes = state.moderation().new_member_wait_minutes_at(created_at_ms);
+        let Some(joined) = state.joined_at(position.chain.membership) else {
+            return Ok(None);
+        };
+        if !within_newcomer_probation(created_at_ms, joined, minutes) {
+            return Ok(None);
         }
-        let anchor = self.anchor_at(row)?;
-        // #56: an explicitly assigned role that gives `attach_files` where
-        // the create rests vouches for its author; the Everyone mask never.
-        Ok(!self.exempt_at(row, anchor.as_ref(), &state)?
-            && !self.held_at(
-                row,
-                anchor.as_ref(),
-                &state,
-                RoomPermissions::ATTACH_FILES,
-                true,
-            )?)
+        let anchor = self.anchor_for(position)?;
+        if self.held_at(
+            position,
+            created_at_ms,
+            anchor.as_ref(),
+            &state,
+            MODERATION_EXEMPT,
+            false,
+        )? {
+            return Ok(None);
+        }
+        // Explicit attach_files roles vouch only where this lane position holds them.
+        let vouched = self.held_at(
+            position,
+            created_at_ms,
+            anchor.as_ref(),
+            &state,
+            RoomPermissions::ATTACH_FILES,
+            true,
+        )?;
+        Ok((!vouched).then_some(joined.saturating_add(NEWCOMER_PROBATION_MS)))
     }
 
     /// Why the listed create `operation_id`, stored as `row`, has no effect

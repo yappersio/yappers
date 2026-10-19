@@ -283,7 +283,7 @@ impl PriorityRuntime {
                 if let Some(entry) = sessions.remove(&slot).or_else(|| selected.remove(&slot)) {
                     // This is an interrupted attempt, never completed evidence.
                     self.note_visit_end(slot_key(&slot), false, Instant::now());
-                    let _ = entry.handle.stop().await;
+                    entry.handle.retire(false, None);
                     self.budget_slots.remove(&slot);
                 }
             }
@@ -577,14 +577,9 @@ impl PriorityRuntime {
         victims.dedup();
         for slot in victims {
             if let Some(entry) = sessions.remove(&slot) {
-                let completion = entry.handle.opening_completion_guard();
-                let clean = entry.handle.stop().await.is_ok();
-                if entry.visit {
-                    self.note_visit_end(
-                        slot_key(&slot),
-                        clean && completion.exchanged(),
-                        Instant::now(),
-                    );
+                let visit = entry.visit.then_some(slot_key(&slot));
+                if !entry.handle.retire(false, visit) && entry.visit {
+                    self.note_visit_end(slot_key(&slot), false, Instant::now());
                 }
                 changed.insert(slot.0);
                 self.budget_slots.remove(&slot);
@@ -1359,6 +1354,7 @@ impl PriorityRuntime {
         selected: &mut BTreeMap<SessionSlot, SessionEntry>,
         flights: &HashMap<tokio::task::Id, SessionKey>,
         visiting: &BTreeSet<tokio::task::Id>,
+        retiring: &BTreeSet<SessionKey>,
         now: Instant,
     ) {
         let on_screen = app.scoped_room_runtime.viewing().planning_state().1;
@@ -1396,7 +1392,7 @@ impl PriorityRuntime {
                 }
                 live |= entry.visit && !entry.handle.is_finished();
             }
-            if !flight && !live {
+            if !flight && !live && !retiring.contains(&key) {
                 // Policy removals bypass reap. Consume their interrupted round
                 // accounting; never credit a completed authenticated opening.
                 self.note_visit_end(key, false, now);
@@ -1471,7 +1467,7 @@ impl PriorityRuntime {
                     || self.maintenance.attempted(*room, peer)
                     || retries
                         .get(&(*room, SessionPeer::Member(peer)))
-                        .is_some_and(|retry| retry.next_attempt_at > now)
+                        .is_some_and(|retry| !retry.ready(now))
                 {
                     continue;
                 }
@@ -1812,6 +1808,9 @@ mod maintenance_accounting_tests {
                             &state,
                         )
                         .unwrap();
+                    let retirements = Arc::new(
+                        crate::scoped_room::session_runtime::SessionRetirements::default(),
+                    );
                     let mut sessions = BTreeMap::new();
                     let mut slots = Vec::new();
                     for (peer, handle) in handles {
@@ -1820,7 +1819,10 @@ mod maintenance_accounting_tests {
                         sessions.insert(
                             slot,
                             SessionEntry {
-                                handle,
+                                handle: crate::scoped_room::session_runtime::RuntimeSession::new(
+                                    handle,
+                                    &retirements,
+                                ),
                                 outbound: true,
                                 established: now - Duration::from_secs(61),
                                 visit: false,

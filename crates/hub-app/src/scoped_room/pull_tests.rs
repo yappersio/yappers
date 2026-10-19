@@ -5044,3 +5044,50 @@ async fn windowed_joiners_converge_across_arrival_orders_and_judge_as_a_full_hol
     assert_eq!(message_texts(&early, room_id, channel_id), owner_view);
     assert_eq!(message_texts(&late, room_id, channel_id), owner_view);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn p8_history_admission_waits_without_holding_the_only_async_worker() {
+    let owner = TestAccount::create("p8-history-owner").await;
+    let member = TestAccount::create("p8-history-reader").await;
+    let (room, channel) = space_written_over_days(&owner, &[&member]);
+    member
+        .app
+        .scoped_rooms()
+        .set_device_history_window(
+            room,
+            hub_store::RoomScopedHistoryChoice::Last7Days,
+            10 * DAY_MS,
+        )
+        .unwrap();
+    let mut reader = sync::HistoryReadProbe::new(&member.app, room, owner.account_id());
+    let (_, page) = requested_page(&owner, &member, room, channel, &mut reader);
+    let (queue, _requests) = sync::WriterQueue::new_for_test();
+    let room_owner = member.app.scoped_rooms().room_owner(room).unwrap();
+    let (held_tx, held_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let blocker = std::thread::spawn(move || {
+        let _guard = room_owner.lock().unwrap();
+        held_tx.send(()).unwrap();
+        // A timeout keeps a regression from hanging the test process.
+        release_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+    });
+    held_rx.await.unwrap();
+    let app = Arc::clone(&member.app);
+    let admission = tokio::spawn(async move { reader.receive(&app, room, &queue, page) });
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    assert!(!admission.is_finished());
+    release_tx.send(()).unwrap();
+    assert!(admission.await.unwrap().unwrap());
+    blocker.join().unwrap();
+    assert!(
+        member
+            .app
+            .store()
+            .room_scoped_backfill_cursor(room, channel)
+            .unwrap()
+            .unwrap()
+            .done
+    );
+}

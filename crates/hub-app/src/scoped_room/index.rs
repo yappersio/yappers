@@ -150,7 +150,7 @@ use super::{
 };
 use crate::HubApp;
 
-mod moderation;
+pub(super) mod moderation;
 mod own_read;
 pub(super) use moderation::{
     CoveredRows, author_creates_before, content_created_at, count_covered, covered_objects_page,
@@ -1279,6 +1279,9 @@ fn reach_changes(old: &LaneProfile, new: &LaneProfile) -> Option<(u64, u64, u8)>
 }
 
 /// Every need, as a mask.
+// Reserved local repair revision: re-judge every chain even if its fingerprint is unchanged.
+const REPAIR_REVISION: u64 = u64::MAX;
+
 const ALL_NEEDS: u8 = (1 << ContentNeed::COUNT) - 1;
 
 /// A writer-lane operation's content decoded from its payload.
@@ -4529,19 +4532,42 @@ impl<'a> IndexBatch<'a> {
         &mut self,
         operation: &SignedRoomScopedOperation,
     ) -> Result<(), ScopedRoomError> {
-        let channel = operation.unsigned.id_body.scope.channel_id;
+        self.defer_permission_scope(operation.unsigned.id_body.scope.channel_id, false)?;
+        self.app
+            .scoped_room_runtime
+            .capture_permission_receipt(self.room_id, operation.unsigned.operation_id);
+        Ok(())
+    }
+
+    fn defer_permission_scope(
+        &mut self,
+        channel: Option<RoomChannelId>,
+        repair: bool,
+    ) -> Result<(), ScopedRoomError> {
         let meta_key = index_meta_key(self.room_id);
         let meta = match self.rows.get(Table::IndexMeta, &meta_key)? {
             Some(raw) => IndexMeta::decode(&raw).unwrap_or(IndexMeta::stale(0)),
             None if empty_index_source(self.app.store(), self.room_id)? => IndexMeta::ready(0),
             None => IndexMeta::stale(0),
         };
-        let revision = meta.fallout_seqno.checked_add(1).ok_or_else(corrupt)?;
+        let seqno = meta
+            .fallout_seqno
+            .checked_add(1)
+            .filter(|value| *value < REPAIR_REVISION)
+            .ok_or_else(corrupt)?;
+        let marker = permission_marker_key(self.room_id, channel);
+        let repairing = self.rows.get(Table::IndexMeta, &marker)?.as_deref()
+            == Some(REPAIR_REVISION.to_be_bytes().as_slice());
+        let revision = if repair || repairing {
+            REPAIR_REVISION
+        } else {
+            seqno
+        };
         self.rows.put(
             Table::IndexMeta,
             &meta_key,
             IndexMeta {
-                fallout_seqno: revision,
+                fallout_seqno: seqno,
                 ..meta
             }
             .encode(),
@@ -4566,9 +4592,6 @@ impl<'a> IndexBatch<'a> {
             }
             .encode(),
         );
-        self.app
-            .scoped_room_runtime
-            .capture_permission_receipt(self.room_id, operation.unsigned.operation_id);
         Ok(())
     }
     fn snapshot_loss_subject(
@@ -4767,8 +4790,20 @@ impl<'a> IndexBatch<'a> {
                         }
                     }
                     let current = content_fingerprint(&*state, actual_channel, account);
-                    if old_fingerprint.as_slice() != current.as_slice() {
+                    if revision == REPAIR_REVISION
+                        || old_fingerprint.as_slice() != current.as_slice()
+                    {
                         self.recompute_chain(chain, &old, old.clone(), &state)?;
+                        if revision == REPAIR_REVISION {
+                            self.enqueue_chain(&chain, 0, u64::MAX, ALL_NEEDS)?;
+                            self.counter_stale(actual_channel);
+                            super::reaction_states::recount(
+                                &mut self.rows,
+                                self.room_id,
+                                topic,
+                                None,
+                            );
+                        }
                         if self
                             .rows
                             .get(
@@ -4935,7 +4970,29 @@ impl<'a> IndexBatch<'a> {
             if spent > 0 && spent.saturating_add(MAX_RECOMPUTE_ROWS) > budget {
                 return Ok(false);
             }
-            let task = FalloutTask::decode(&value)?;
+            let task = match FalloutTask::decode(&value) {
+                Ok(task) => task,
+                Err(error) => {
+                    // Only this derived job is lost. Its signed sources remain untouched;
+                    // the scope stays unreadable until the owned repair has re-judged them.
+                    tracing::warn!(room = ?self.room_id, ?error, "malformed fallout job replaced by scope repair");
+                    let topic = key
+                        .get(32..64)
+                        .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+                        .map(RoomScopeId::from_bytes);
+                    let channel = match topic {
+                        Some(topic) => self
+                            .app
+                            .store()
+                            .room_scoped_known_scope(self.room_id, topic)?
+                            .and_then(|scope| scope.channel_id),
+                        None => None,
+                    };
+                    self.rows.delete(Table::Fallout, &key);
+                    self.defer_permission_scope(channel, true)?;
+                    continue;
+                }
+            };
             if !self.run_task(&key, task, spent_before, budget)? {
                 return Ok(false);
             }

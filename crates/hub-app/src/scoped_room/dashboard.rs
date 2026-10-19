@@ -55,15 +55,9 @@ impl ScopedRoomUseCases {
                 continue;
             }
             let state = governance::state(&self.app, space.room_id)?;
-            let member_count = state.members().count().min(u32::MAX as usize) as u32;
+            let member_count = state.member_count().min(u32::MAX as usize) as u32;
             let online_count = if self.presence_sharing() {
-                Some(
-                    self.space_presence(space.room_id)?
-                        .iter()
-                        .filter(|member| member.online)
-                        .count()
-                        .min(u32::MAX as usize) as u32,
-                )
+                self.space_online_count(space.room_id)?
             } else {
                 None
             };

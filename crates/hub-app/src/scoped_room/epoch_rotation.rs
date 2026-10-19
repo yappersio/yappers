@@ -379,6 +379,55 @@ impl EpochDeviceHolders {
         })
     }
 
+    /// A reader only needs its own bounded device set; other accounts' holder rows are irrelevant.
+    pub(super) fn own(
+        store: &Store,
+        state: &GovernanceState,
+        channel: RoomChannelId,
+        author: &AcceptedRoomAccountAuthority,
+    ) -> Result<Self, ScopedRoomError> {
+        let mut holders = BTreeMap::new();
+        let account = author.account_id();
+        for epoch in state.channel_key_epochs(channel) {
+            for device in served_devices(author) {
+                for grant in
+                    index::counted_key_grants(store, state, epoch.epoch_id, Some(device.device_id))?
+                {
+                    let grantor = grant.grant.grantor_account_id();
+                    let seal = grant
+                        .key
+                        .get(64..96)
+                        .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+                        .map(RoomOperationId::from_bytes)
+                        .ok_or(hub_store::StoreError::Corrupt("scoped own grant key"))?;
+                    if grant.target_account_id == account
+                        && grant.target_device_generation == device.device_generation
+                        && (grantor == account
+                            || state.permission_of(grantor).is_some_and(|held| {
+                                held.contains(RoomPermissions::MANAGE_CHANNELS)
+                            }))
+                        && !super::key_wanted::is_disowned(
+                            store,
+                            epoch.epoch_id,
+                            device.device_id,
+                            device.device_generation,
+                            seal,
+                        )?
+                    {
+                        holders
+                            .entry((epoch.epoch_id, account))
+                            .or_insert_with(BTreeSet::new)
+                            .insert((device.device_id, device.device_generation));
+                    }
+                }
+            }
+        }
+        Ok(Self {
+            holders,
+            none: BTreeSet::new(),
+        })
+    }
+
     /// Every device of `account_id` a sealed key of `epoch_id` targets.
     pub(super) fn devices(
         &self,
@@ -640,25 +689,29 @@ impl ScopedRoomUseCases {
         if !manages_channels || deleted {
             return Ok(());
         }
-        // A record this device cannot write leaves the channel waiting for
-        // another device's, never the send it precedes (P-SPACE-AUTHZ slice
-        // AZ0).
-        match self.complete_loss_records(device, room_id, channel_id, None, now_ms) {
-            Ok(true) => state = governance::state(&self.app, room_id)?,
-            Ok(false) => {}
-            Err(error) => tracing::warn!(
-                room = ?room_id,
-                channel = ?channel_id,
-                %error,
-                "scoped epoch refresh: the channel's loss records could not be written"
-            ),
-        }
         // P-SPACE-SCALE SS5: a channel found complete under this governance and these seals
         // costs nothing more.
         let runtime = &self.app.scoped_room_runtime;
         if runtime.channel_keys_complete(room_id, channel_id, &state) {
             return Ok(());
         }
+        // A record this device cannot write leaves the channel waiting for
+        // another device's, never the send it precedes (P-SPACE-AUTHZ slice
+        // AZ0).
+        let losses_complete =
+            match self.complete_loss_records(device, room_id, channel_id, None, now_ms) {
+                Ok(changed) => {
+                    if changed {
+                        state = governance::state(&self.app, room_id)?;
+                    }
+                    true
+                }
+                Err(error) => {
+                    tracing::warn!(room = ?room_id, channel = ?channel_id, %error,
+                    "scoped epoch refresh: the channel's loss records could not be written");
+                    false
+                }
+            };
         let seal_generation = runtime.seal_generation(room_id);
         let mut fresh = true;
         match epoch_refresh_with_bundles(&self.app, &state, channel_id)? {
@@ -675,7 +728,7 @@ impl ScopedRoomUseCases {
             }
         }
         let history_complete = self.reseal_channel_history(device, &state, channel_id, now_ms)?;
-        if fresh && history_complete {
+        if losses_complete && fresh && history_complete {
             runtime.note_channel_keys_complete(room_id, channel_id, &state, seal_generation);
         }
         Ok(())

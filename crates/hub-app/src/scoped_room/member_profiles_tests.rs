@@ -636,6 +636,32 @@ async fn a_joiner_and_the_owner_see_each_other_s_names() {
         Some("Joiner")
     );
 
+    let state = super::governance::state(&owner.app, room_id).unwrap();
+    let selected = super::member_profiles::member_display_names(
+        &owner.app,
+        room_id,
+        &state,
+        owner_id,
+        [joiner_id, joiner_id, AccountId::from_bytes([99; 32])],
+    );
+    assert_eq!(
+        selected.len(),
+        1,
+        "only requested current members are copied"
+    );
+    assert_eq!(selected.get(&joiner_id).map(String::as_str), Some("Joiner"));
+    assert!(
+        !selected.contains_key(&owner_id),
+        "local profile is not added unless requested"
+    );
+    assert_eq!(
+        super::member_profiles::member_display_name(
+            &owner.app, room_id, &state, owner_id, owner_id
+        )
+        .as_deref(),
+        Some("Owner")
+    );
+
     let _ = joiner_session.stop().await;
     let _ = owner_session.stop().await;
 }
