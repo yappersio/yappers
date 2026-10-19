@@ -323,6 +323,26 @@ impl<'store> HubCardRepository<'store> {
         Ok(outcome)
     }
 
+    /// Test seam: another writer's HubCard commit (a peer's card taken in from the mailbox)
+    /// moves the current-descriptor revision, which every own route install checks, so an
+    /// install prepared before it fails as a concurrent change and is prepared again.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn commit_foreign_card_change_for_test(&self) -> Result<(), HubCardStoreError> {
+        let write = crate::durable_write(&self.store.database())?;
+        {
+            let mut table = write.open_table(schema::HUB_CARD_CURRENT)?;
+            let current = table
+                .get(CURRENT_DESCRIPTOR_REVISION_KEY)?
+                .map(|value| decode_current_revision(value.value()))
+                .transpose()?
+                .unwrap_or(0);
+            let next = encode_current_revision(current + 1)?;
+            table.insert(CURRENT_DESCRIPTOR_REVISION_KEY, next.as_slice())?;
+        }
+        write.commit()?;
+        Ok(())
+    }
+
     /// Installs this device's own HubCard with its device route in one write.
     ///
     /// The install is prepared from a read and applied in a later write that

@@ -800,9 +800,10 @@ async fn content_storage_start_after_shutdown_begins_does_not_mark_degraded() {
 /// routes -- while its network started; the route table changing under its
 /// HubCard install failed the start, `start_network` marked the network
 /// failed and nothing started it again, so the device stayed offline. Here
-/// the route table changes before every install apply of the whole first
-/// start (every store retry of every supervisor attempt): the start is
-/// tried again after a backoff and the network comes up.
+/// another writer's HubCard commit (a peer's card taken in) lands before
+/// every install apply of the whole first start (every store retry of every
+/// supervisor attempt): the start is tried again after a backoff and the
+/// network comes up.
 #[cfg(windows)]
 #[tokio::test]
 async fn a_transient_network_start_failure_is_tried_again_until_the_network_runs() {
@@ -842,9 +843,9 @@ async fn a_transient_network_start_failure_is_tried_again_until_the_network_runs
         Box::new(move |store: &hub_store::Store| {
             counted.fetch_add(1, Ordering::SeqCst);
             store
-                .device_routes()
-                .commit_foreign_change_for_test()
-                .expect("another writer's route commit");
+                .hub_cards()
+                .commit_foreign_card_change_for_test()
+                .expect("another writer's card commit");
         }),
     );
 
