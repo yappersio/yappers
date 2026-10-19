@@ -16,7 +16,10 @@ use hub_store::{
 use super::{
     AuthorizedPeerContext, DocumentOwnerError, DocumentSyncSessionError,
     RelationshipDocumentRegistry, RelationshipDocumentRegistryError,
-    session::{OwnedDocumentContext, decode_message_exact, encode_state_checked, load_peer_state},
+    session::{
+        BudgetExceeded, OwnedDocumentContext, SessionBudget, decode_message_exact,
+        encode_state_checked, load_peer_state,
+    },
 };
 use crate::{HubApp, RelationshipCloseIntent, RelationshipDeliveryKey, SyncAuthorityStateError};
 
@@ -34,11 +37,7 @@ struct RelationshipSyncCore {
     peer_key: PeerSyncKey,
     peer_state: State,
     peer_state_revision: Option<u64>,
-    budget: SyncBudget,
-    started_at: Instant,
-    transferred_bytes: u64,
-    processed_changes: u32,
-    terminal: bool,
+    budget: SessionBudget,
     // Held for the session. A later rebuild may happen after drop; the
     // invalidated account checkpoint keeps delivery closed until then.
     close_intent: Option<RelationshipCloseIntent>,
@@ -82,11 +81,7 @@ impl RelationshipSyncSession {
             peer_key,
             peer_state,
             peer_state_revision,
-            budget,
-            started_at: Instant::now(),
-            transferred_bytes: 0,
-            processed_changes: 0,
-            terminal: false,
+            budget: SessionBudget::new(budget, Instant::now()),
             close_intent: None,
         };
         Ok(Self { core: Some(core) })
@@ -134,9 +129,8 @@ impl RelationshipSyncSession {
         + 'static,
     ) -> Result<R, RelationshipSyncSessionError> {
         let core = self.core_mut()?;
-        core.ensure_active()?;
-        let deadline =
-            core.started_at + std::time::Duration::from_millis(core.budget.max_session_duration_ms);
+        core.budget.ensure_active()?;
+        let deadline = core.budget.deadline();
         let lane = core.app.cpu_lane();
         let admission = lane
             .admit(deadline)
@@ -162,8 +156,8 @@ impl RelationshipSyncCore {
     fn next_message(
         &mut self,
     ) -> Result<Option<AutomergeSyncMessage>, RelationshipSyncSessionError> {
-        self.ensure_active()?;
-        self.ensure_time_budget()?;
+        self.budget.ensure_active()?;
+        self.budget.ensure_time()?;
         let owner = Arc::clone(&self.owner);
         let _guard = owner
             .lock()
@@ -189,7 +183,8 @@ impl RelationshipSyncCore {
         }
         let sent_changes = candidate_state.sent_hashes.difference(&sent_before).count();
         let encoded = message.encode();
-        self.charge(encoded.len(), sent_changes)?;
+        let next = self.budget.next(encoded.len(), sent_changes)?;
+        self.budget.commit(next);
         let message = AutomergeMessageBytes::new(encoded)
             .map_err(|_| RelationshipSyncSessionError::MessageBytesExceeded)?;
         self.peer_state = candidate_state;
@@ -203,15 +198,16 @@ impl RelationshipSyncCore {
         &mut self,
         incoming: &AutomergeSyncMessage,
     ) -> Result<u32, RelationshipSyncSessionError> {
-        self.ensure_active()?;
-        self.ensure_time_budget()?;
+        self.budget.ensure_active()?;
+        self.budget.ensure_time()?;
         self.app.revalidate_sync_peer(&self.context)?;
         let encoded = incoming.message.as_slice();
-        self.charge_bytes(encoded.len())?;
-        let message = decode_message_exact(encoded, self.budget.max_session_changes as usize)
-            .map_err(RelationshipSyncSessionError::from)?;
+        self.budget.charge_bytes(encoded.len())?;
+        let message =
+            decode_message_exact(encoded, self.budget.limits.max_session_changes as usize)
+                .map_err(RelationshipSyncSessionError::from)?;
         let wire_changes = message.changes.len();
-        self.ensure_change_capacity(wire_changes)?;
+        self.budget.ensure_change_capacity(wire_changes)?;
         let owner = Arc::clone(&self.owner);
         let _guard = owner
             .lock()
@@ -228,11 +224,13 @@ impl RelationshipSyncCore {
         let received = match candidate.receive_sync_message(&mut candidate_state, message) {
             Ok(received) => received,
             Err(error) => {
-                self.charge_changes(wire_changes.max(error.processed_changes))?;
+                self.budget
+                    .charge_changes(wire_changes.max(error.processed_changes))?;
                 return Err(RelationshipSyncSessionError::Document(*error.error));
             }
         };
-        self.charge_changes(wire_changes.max(received.processed_changes))?;
+        self.budget
+            .charge_changes(wire_changes.max(received.processed_changes))?;
         candidate_state.their_capabilities = Some(vec![Capability::MessageV1]);
         // A turn that brings no changes to a document this device holds none of -- the
         // opener's first turn only names its heads -- leaves nothing to commit. The peer state
@@ -243,7 +241,7 @@ impl RelationshipSyncCore {
         }
         let state_bytes =
             encode_state_checked(&candidate_state).map_err(RelationshipSyncSessionError::from)?;
-        self.ensure_time_budget()?;
+        self.budget.ensure_time()?;
         let expected_authority = self.app.validated_sync_frontier(&self.context)?;
         let close_intent =
             (received.processed_changes != 0 && self.close_intent.is_none()).then(|| {
@@ -284,74 +282,6 @@ impl RelationshipSyncCore {
             });
         }
         Ok(())
-    }
-
-    fn charge(&mut self, bytes: usize, changes: usize) -> Result<(), RelationshipSyncSessionError> {
-        self.charge_bytes(bytes)?;
-        self.charge_changes(changes)
-    }
-
-    fn charge_bytes(&mut self, bytes: usize) -> Result<(), RelationshipSyncSessionError> {
-        if bytes > self.budget.max_message_bytes as usize {
-            self.terminal = true;
-            return Err(RelationshipSyncSessionError::MessageBytesExceeded);
-        }
-        let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
-        self.transferred_bytes = self
-            .transferred_bytes
-            .checked_add(bytes)
-            .filter(|total| *total <= self.budget.max_session_bytes)
-            .ok_or_else(|| {
-                self.terminal = true;
-                RelationshipSyncSessionError::SessionBytesExceeded
-            })?;
-        Ok(())
-    }
-
-    fn charge_changes(&mut self, changes: usize) -> Result<(), RelationshipSyncSessionError> {
-        let changes = u32::try_from(changes).unwrap_or(u32::MAX);
-        self.processed_changes = self
-            .processed_changes
-            .checked_add(changes)
-            .filter(|total| *total <= self.budget.max_session_changes)
-            .ok_or_else(|| {
-                self.terminal = true;
-                RelationshipSyncSessionError::SessionChangesExceeded
-            })?;
-        Ok(())
-    }
-
-    fn ensure_change_capacity(
-        &mut self,
-        changes: usize,
-    ) -> Result<(), RelationshipSyncSessionError> {
-        if changes
-            > self
-                .budget
-                .max_session_changes
-                .saturating_sub(self.processed_changes) as usize
-        {
-            self.terminal = true;
-            return Err(RelationshipSyncSessionError::SessionChangesExceeded);
-        }
-        Ok(())
-    }
-
-    fn ensure_active(&self) -> Result<(), RelationshipSyncSessionError> {
-        if self.terminal {
-            Err(RelationshipSyncSessionError::SessionTerminated)
-        } else {
-            Ok(())
-        }
-    }
-
-    fn ensure_time_budget(&self) -> Result<(), RelationshipSyncSessionError> {
-        let elapsed = u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
-        if elapsed > self.budget.max_session_duration_ms {
-            Err(RelationshipSyncSessionError::SessionExpired)
-        } else {
-            Ok(())
-        }
     }
 }
 
@@ -395,6 +325,18 @@ pub enum RelationshipSyncSessionError {
     Document(#[from] hub_viewbase::RelationshipDocumentError),
     #[error(transparent)]
     Store(#[from] hub_store::DocumentStoreError),
+}
+
+impl From<BudgetExceeded> for RelationshipSyncSessionError {
+    fn from(exceeded: BudgetExceeded) -> Self {
+        match exceeded {
+            BudgetExceeded::MessageBytes => Self::MessageBytesExceeded,
+            BudgetExceeded::SessionBytes => Self::SessionBytesExceeded,
+            BudgetExceeded::SessionChanges => Self::SessionChangesExceeded,
+            BudgetExceeded::Expired => Self::SessionExpired,
+            BudgetExceeded::Terminated => Self::SessionTerminated,
+        }
+    }
 }
 
 impl From<DocumentOwnerError> for RelationshipSyncSessionError {

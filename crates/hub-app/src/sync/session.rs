@@ -189,8 +189,7 @@ impl DocumentSyncSession {
     ) -> Result<R, DocumentSyncSessionError> {
         self.core_mut()?.revalidate_turn()?;
         let core = self.core.as_ref().unwrap();
-        let deadline =
-            core.started_at + std::time::Duration::from_millis(core.budget.max_session_duration_ms);
+        let deadline = core.budget.deadline();
         let lane = Arc::clone(&core.app.cpu_lane);
         let admission = lane.admit(deadline).await.map_err(cpu_error)?;
         self.core_mut()?.revalidate_turn()?;
@@ -241,12 +240,8 @@ struct OwnedDocumentSyncSession {
     peer_key: PeerSyncKey,
     peer_state: State,
     peer_state_revision: Option<u64>,
-    budget: SyncBudget,
-    started_at: Instant,
-    transferred_bytes: u64,
-    processed_changes: u32,
+    budget: SessionBudget,
     schema_rejected_messages: u32,
-    terminal: bool,
     // Held for the session. If caller rebuilds after session drop, atomic
     // checkpoint invalidation keeps generic delivery closed in that gap.
     account_close_intent: Option<RelationshipAccountCloseIntent>,
@@ -258,7 +253,7 @@ struct OwnedDocumentSyncSession {
 impl OwnedDocumentSyncSession {
     pub(super) fn revalidate_turn(&mut self) -> Result<(), DocumentSyncSessionError> {
         self.ensure_active()?;
-        self.ensure_time_budget()?;
+        self.budget.ensure_time()?;
         self.app.revalidate_sync_peer(&self.context)?;
         Ok(())
     }
@@ -307,12 +302,8 @@ impl OwnedDocumentSyncSession {
             peer_key,
             peer_state,
             peer_state_revision,
-            budget,
-            started_at,
-            transferred_bytes: 0,
-            processed_changes: 0,
+            budget: SessionBudget::new(budget, started_at),
             schema_rejected_messages: 0,
-            terminal: false,
             account_close_intent: None,
             worker_control: None,
             #[cfg(test)]
@@ -323,8 +314,8 @@ impl OwnedDocumentSyncSession {
     #[must_use]
     pub const fn progress(&self) -> DocumentSyncProgress {
         DocumentSyncProgress {
-            transferred_bytes: self.transferred_bytes,
-            processed_changes: self.processed_changes,
+            transferred_bytes: self.budget.transferred_bytes,
+            processed_changes: self.budget.processed_changes,
             schema_rejected_messages: self.schema_rejected_messages,
         }
     }
@@ -333,7 +324,7 @@ impl OwnedDocumentSyncSession {
         &mut self,
     ) -> Result<Option<AutomergeSyncMessage>, DocumentSyncSessionError> {
         self.ensure_active()?;
-        self.ensure_time_budget()?;
+        self.budget.ensure_time()?;
         let owner = Arc::clone(&self.owner);
         let _guard = owner
             .lock()
@@ -364,13 +355,12 @@ impl OwnedDocumentSyncSession {
         }
         let sent_changes = candidate_state.sent_hashes.difference(&sent_before).count();
         let encoded = message.encode();
-        let (next_bytes, next_changes) = self.next_accounting(encoded.len(), sent_changes)?;
-        self.ensure_time_budget()?;
+        let next = self.budget.next(encoded.len(), sent_changes)?;
+        self.budget.ensure_time()?;
         let message = AutomergeMessageBytes::new(encoded)
             .map_err(|_| DocumentSyncSessionError::MessageBytesExceeded)?;
         self.peer_state = candidate_state;
-        self.transferred_bytes = next_bytes;
-        self.processed_changes = next_changes;
+        self.budget.commit(next);
         Ok(Some(AutomergeSyncMessage {
             version: WireVersion::new(),
             message,
@@ -407,13 +397,14 @@ impl OwnedDocumentSyncSession {
         incoming: &AutomergeSyncMessage,
     ) -> Result<PreparedDocumentReceive, DocumentSyncSessionError> {
         self.ensure_active()?;
-        self.ensure_time_budget()?;
+        self.budget.ensure_time()?;
         self.app.revalidate_sync_peer(&self.context)?;
         let encoded = incoming.message.as_slice();
-        self.charge_incoming_bytes(encoded.len())?;
-        let message = decode_message_exact(encoded, self.budget.max_session_changes as usize)?;
+        self.budget.charge_bytes(encoded.len())?;
+        let message =
+            decode_message_exact(encoded, self.budget.limits.max_session_changes as usize)?;
         let wire_changes = message.changes.len();
-        self.ensure_incoming_change_capacity(wire_changes)?;
+        self.budget.ensure_change_capacity(wire_changes)?;
 
         self.app.revalidate_sync_peer(&self.context)?;
         let registry = DocumentRegistry::cached(self.app.store(), &self.app.document_cache);
@@ -429,7 +420,7 @@ impl OwnedDocumentSyncSession {
             self.ensure_peer_revision(stored_state.as_ref())?;
             state_only.their_capabilities = Some(vec![Capability::MessageV1]);
             let bytes = encode_state_checked(&state_only)?;
-            self.ensure_time_budget()?;
+            self.budget.ensure_time()?;
             return Ok(PreparedDocumentReceive::StateOnly {
                 summary,
                 metrics,
@@ -439,7 +430,7 @@ impl OwnedDocumentSyncSession {
         }
         let preloaded =
             registry.preload(&self.descriptor, &self.actor, self.limits, self.peer_key)?;
-        self.ensure_time_budget()?;
+        self.budget.ensure_time()?;
         Ok(PreparedDocumentReceive::Changes {
             message,
             wire_changes,
@@ -542,7 +533,9 @@ impl OwnedDocumentSyncSession {
                     .candidate_validation_work(error.validation_work);
                 self.schema_rejected_messages = self.schema_rejected_messages.saturating_add(1);
                 let result = self
-                    .charge_incoming_changes(wire_changes.max(error.processed_changes))
+                    .budget
+                    .charge_changes(wire_changes.max(error.processed_changes))
+                    .map_err(DocumentSyncSessionError::from)
                     .and(Err(DocumentSyncSessionError::Document(*error.error)));
                 return (result, CachedUpdate::Discard);
             }
@@ -582,10 +575,11 @@ impl OwnedDocumentSyncSession {
         expected_authority: &hub_store::PeerCommitAuthority,
     ) -> Result<(DocumentSyncReceive, CachedUpdate), DocumentSyncSessionError> {
         let applied_changes = received.processed_changes;
-        self.charge_incoming_changes(wire_changes.max(applied_changes))?;
+        self.budget
+            .charge_changes(wire_changes.max(applied_changes))?;
         candidate_state.their_capabilities = Some(vec![Capability::MessageV1]);
         let state_bytes = encode_state_checked(&candidate_state)?;
-        self.ensure_time_budget()?;
+        self.budget.ensure_time()?;
         let _commit_admission = self.admit_commit()?;
         let peer_update = PeerSyncStateUpdate {
             key: self.peer_key,
@@ -653,90 +647,6 @@ impl OwnedDocumentSyncSession {
         Ok(())
     }
 
-    fn next_accounting(
-        &mut self,
-        bytes: usize,
-        changes: usize,
-    ) -> Result<(u64, u32), DocumentSyncSessionError> {
-        let result = (|| {
-            if bytes > self.budget.max_message_bytes as usize {
-                return Err(DocumentSyncSessionError::MessageBytesExceeded);
-            }
-            let bytes =
-                u64::try_from(bytes).map_err(|_| DocumentSyncSessionError::SessionBytesExceeded)?;
-            let next_bytes = self
-                .transferred_bytes
-                .checked_add(bytes)
-                .filter(|total| *total <= self.budget.max_session_bytes)
-                .ok_or(DocumentSyncSessionError::SessionBytesExceeded)?;
-            let changes = u32::try_from(changes)
-                .map_err(|_| DocumentSyncSessionError::SessionChangesExceeded)?;
-            let next_changes = self
-                .processed_changes
-                .checked_add(changes)
-                .filter(|total| *total <= self.budget.max_session_changes)
-                .ok_or(DocumentSyncSessionError::SessionChangesExceeded)?;
-            Ok((next_bytes, next_changes))
-        })();
-        if result.is_err() {
-            self.terminal = true;
-        }
-        result
-    }
-
-    fn charge_incoming_bytes(&mut self, bytes: usize) -> Result<(), DocumentSyncSessionError> {
-        if bytes > self.budget.max_message_bytes as usize {
-            self.terminal = true;
-            self.transferred_bytes = self.budget.max_session_bytes;
-            return Err(DocumentSyncSessionError::MessageBytesExceeded);
-        }
-        let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
-        let Some(next) = self.transferred_bytes.checked_add(bytes) else {
-            self.terminal = true;
-            self.transferred_bytes = self.budget.max_session_bytes;
-            return Err(DocumentSyncSessionError::SessionBytesExceeded);
-        };
-        if next > self.budget.max_session_bytes {
-            self.terminal = true;
-            self.transferred_bytes = self.budget.max_session_bytes;
-            return Err(DocumentSyncSessionError::SessionBytesExceeded);
-        }
-        self.transferred_bytes = next;
-        Ok(())
-    }
-
-    fn charge_incoming_changes(&mut self, changes: usize) -> Result<(), DocumentSyncSessionError> {
-        let changes = u32::try_from(changes).unwrap_or(u32::MAX);
-        let Some(next) = self.processed_changes.checked_add(changes) else {
-            self.terminal = true;
-            self.processed_changes = self.budget.max_session_changes;
-            return Err(DocumentSyncSessionError::SessionChangesExceeded);
-        };
-        if next > self.budget.max_session_changes {
-            self.terminal = true;
-            self.processed_changes = self.budget.max_session_changes;
-            return Err(DocumentSyncSessionError::SessionChangesExceeded);
-        }
-        self.processed_changes = next;
-        Ok(())
-    }
-
-    fn ensure_incoming_change_capacity(
-        &mut self,
-        minimum_changes: usize,
-    ) -> Result<(), DocumentSyncSessionError> {
-        let remaining = self
-            .budget
-            .max_session_changes
-            .saturating_sub(self.processed_changes) as usize;
-        if minimum_changes > remaining {
-            self.terminal = true;
-            self.processed_changes = self.budget.max_session_changes;
-            return Err(DocumentSyncSessionError::SessionChangesExceeded);
-        }
-        Ok(())
-    }
-
     fn ensure_active(&self) -> Result<(), DocumentSyncSessionError> {
         if self
             .worker_control
@@ -745,18 +655,151 @@ impl OwnedDocumentSyncSession {
         {
             return Err(DocumentSyncSessionError::CpuUnavailable);
         }
+        Ok(self.budget.ensure_active()?)
+    }
+}
+
+/// One sync session's negotiated budget and what it used so far, shared by the account and
+/// relationship sessions (code review app-sync-dm #16). A violation leaves the session terminal
+/// with the exceeded total at its limit.
+pub(super) struct SessionBudget {
+    pub(super) limits: SyncBudget,
+    started_at: Instant,
+    pub(super) transferred_bytes: u64,
+    pub(super) processed_changes: u32,
+    terminal: bool,
+}
+
+/// Which part of a [`SessionBudget`] a session ran out of.
+#[derive(Debug)]
+pub(super) enum BudgetExceeded {
+    MessageBytes,
+    SessionBytes,
+    SessionChanges,
+    Expired,
+    Terminated,
+}
+
+impl SessionBudget {
+    pub(super) const fn new(limits: SyncBudget, started_at: Instant) -> Self {
+        Self {
+            limits,
+            started_at,
+            transferred_bytes: 0,
+            processed_changes: 0,
+            terminal: false,
+        }
+    }
+
+    pub(super) fn deadline(&self) -> Instant {
+        self.started_at + std::time::Duration::from_millis(self.limits.max_session_duration_ms)
+    }
+
+    pub(super) const fn ensure_active(&self) -> Result<(), BudgetExceeded> {
         if self.terminal {
-            return Err(DocumentSyncSessionError::SessionTerminated);
+            return Err(BudgetExceeded::Terminated);
         }
         Ok(())
     }
 
-    fn ensure_time_budget(&self) -> Result<(), DocumentSyncSessionError> {
+    pub(super) fn ensure_time(&self) -> Result<(), BudgetExceeded> {
         let elapsed_ms = u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
-        if elapsed_ms > self.budget.max_session_duration_ms {
-            return Err(DocumentSyncSessionError::SessionExpired);
+        if elapsed_ms > self.limits.max_session_duration_ms {
+            return Err(BudgetExceeded::Expired);
         }
         Ok(())
+    }
+
+    /// The totals after sending `bytes` and `changes`, charged only by [`Self::commit`].
+    pub(super) fn next(
+        &mut self,
+        bytes: usize,
+        changes: usize,
+    ) -> Result<(u64, u32), BudgetExceeded> {
+        let next = (|| {
+            if bytes > self.limits.max_message_bytes as usize {
+                return Err(BudgetExceeded::MessageBytes);
+            }
+            let next_bytes = u64::try_from(bytes)
+                .ok()
+                .and_then(|bytes| self.transferred_bytes.checked_add(bytes))
+                .filter(|total| *total <= self.limits.max_session_bytes)
+                .ok_or(BudgetExceeded::SessionBytes)?;
+            let next_changes = u32::try_from(changes)
+                .ok()
+                .and_then(|changes| self.processed_changes.checked_add(changes))
+                .filter(|total| *total <= self.limits.max_session_changes)
+                .ok_or(BudgetExceeded::SessionChanges)?;
+            Ok((next_bytes, next_changes))
+        })();
+        self.terminal |= next.is_err();
+        next
+    }
+
+    pub(super) const fn commit(&mut self, (bytes, changes): (u64, u32)) {
+        self.transferred_bytes = bytes;
+        self.processed_changes = changes;
+    }
+
+    pub(super) fn charge_bytes(&mut self, bytes: usize) -> Result<(), BudgetExceeded> {
+        let next = u64::try_from(bytes)
+            .ok()
+            .and_then(|bytes| self.transferred_bytes.checked_add(bytes))
+            .filter(|total| *total <= self.limits.max_session_bytes);
+        match next {
+            Some(next) if bytes <= self.limits.max_message_bytes as usize => {
+                self.transferred_bytes = next;
+                Ok(())
+            }
+            _ => {
+                self.terminal = true;
+                self.transferred_bytes = self.limits.max_session_bytes;
+                Err(if bytes > self.limits.max_message_bytes as usize {
+                    BudgetExceeded::MessageBytes
+                } else {
+                    BudgetExceeded::SessionBytes
+                })
+            }
+        }
+    }
+
+    pub(super) fn charge_changes(&mut self, changes: usize) -> Result<(), BudgetExceeded> {
+        let next = u32::try_from(changes)
+            .ok()
+            .and_then(|changes| self.processed_changes.checked_add(changes))
+            .filter(|total| *total <= self.limits.max_session_changes);
+        let Some(next) = next else {
+            self.terminal = true;
+            self.processed_changes = self.limits.max_session_changes;
+            return Err(BudgetExceeded::SessionChanges);
+        };
+        self.processed_changes = next;
+        Ok(())
+    }
+
+    pub(super) fn ensure_change_capacity(&mut self, changes: usize) -> Result<(), BudgetExceeded> {
+        let remaining = self
+            .limits
+            .max_session_changes
+            .saturating_sub(self.processed_changes) as usize;
+        if changes > remaining {
+            self.terminal = true;
+            self.processed_changes = self.limits.max_session_changes;
+            return Err(BudgetExceeded::SessionChanges);
+        }
+        Ok(())
+    }
+}
+
+impl From<BudgetExceeded> for DocumentSyncSessionError {
+    fn from(exceeded: BudgetExceeded) -> Self {
+        match exceeded {
+            BudgetExceeded::MessageBytes => Self::MessageBytesExceeded,
+            BudgetExceeded::SessionBytes => Self::SessionBytesExceeded,
+            BudgetExceeded::SessionChanges => Self::SessionChangesExceeded,
+            BudgetExceeded::Expired => Self::SessionExpired,
+            BudgetExceeded::Terminated => Self::SessionTerminated,
+        }
     }
 }
 
