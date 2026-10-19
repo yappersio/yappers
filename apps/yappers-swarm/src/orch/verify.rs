@@ -157,11 +157,22 @@ fn final_texts(item: &ItemRecord) -> Vec<String> {
 }
 
 /// `emoji -> accounts that reacted` (certain) and the emojis whose outcome
-/// is unknown.
-fn expected_reactions(item: &ItemRecord) -> (BTreeMap<String, BTreeSet<String>>, BTreeSet<String>) {
+/// is unknown. In a Space (`space`), a reaction counts only while its
+/// reactor is a member at the end: a leave, kick or ban removes its
+/// reactions everywhere (owner decision 2026-10-19, #51), and one who
+/// rejoined is counted for what it reacted after the rejoin.
+fn expected_reactions(
+    item: &ItemRecord,
+    space: Option<&SpaceRecord>,
+) -> (BTreeMap<String, BTreeSet<String>>, BTreeSet<String>) {
     let mut certain: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut unsure = BTreeSet::new();
-    for change in item.changes.iter().filter(|change| change.kind == "react") {
+    for change in item
+        .changes
+        .iter()
+        .filter(|change| change.kind == "react")
+        .filter(|change| space.is_none_or(|space| reaction_stands(space, change)))
+    {
         let emoji = change.emoji.clone().unwrap_or_default();
         if ok(change) {
             certain.entry(emoji).or_default().insert(change.by.clone());
@@ -170,6 +181,20 @@ fn expected_reactions(item: &ItemRecord) -> (BTreeMap<String, BTreeSet<String>>,
         }
     }
     (certain, unsure)
+}
+
+/// Whether a Space reaction `change` still stands at the end: its reactor is
+/// a member then and, if it was ever removed, rejoined before reacting.
+fn reaction_stands(space: &SpaceRecord, change: &ChangeRecord) -> bool {
+    let joined = space
+        .members
+        .get(&change.by)
+        .and_then(|member| member.joined_at);
+    match space.removed.get(&change.by) {
+        None => space.owner == change.by || joined.is_some(),
+        Some((_, removed_at)) => joined
+            .is_some_and(|joined| joined > *removed_at && change.at.is_some_and(|at| at >= joined)),
+    }
 }
 
 fn deletion(item: &ItemRecord) -> Option<bool> {
@@ -1140,7 +1165,7 @@ fn judge_dm(
                 );
             }
             check_text(result, device, account, item, message);
-            check_reactions(result, device, account, item, message, ledger, "dm");
+            check_reactions(result, device, account, item, message, None, "dm");
             check_files(result, device, account, item, &message["attachments"], "dm");
         }
         Expect::Absent | Expect::Deleted => {
@@ -1268,7 +1293,7 @@ fn judge_space(
                     format!("edited flag {} (expected {edited})", message["edited"]),
                 );
             }
-            check_reactions(result, device, account, item, message, ledger, "space");
+            check_reactions(result, device, account, item, message, Some(space), "space");
             if let Some(pinned) = pin(item) {
                 result.check("space_pin");
                 if message["pinned"] != pinned {
@@ -1979,10 +2004,10 @@ fn check_reactions(
     account: &str,
     item: &ItemRecord,
     message: &Value,
-    _ledger: &Ledger,
+    space: Option<&SpaceRecord>,
     kind: &str,
 ) {
-    let (certain, unsure) = expected_reactions(item);
+    let (certain, unsure) = expected_reactions(item, space);
     if certain.is_empty()
         && unsure.is_empty()
         && message["reactions"].as_array().is_none_or(Vec::is_empty)
@@ -2163,5 +2188,52 @@ mod tests {
         // An all_retained Space shows its whole history to every member.
         space.history = "all_retained".to_owned();
         assert!(history_entitles(&config, &space, "a00", 20_000));
+    }
+
+    /// #51, owner decision 2026-10-19: a departed reactor's reactions are
+    /// expected nowhere; one who rejoined is expected for what followed.
+    #[test]
+    fn a_departed_reactors_reactions_are_not_expected() {
+        let react = |by: &str, at: u64| ChangeRecord {
+            kind: "react".to_owned(),
+            by: by.to_owned(),
+            at: Some(at),
+            outcome: "ok".to_owned(),
+            emoji: Some("\u{1f44d}".to_owned()),
+            ..ChangeRecord::default()
+        };
+        let member = |account: &str, joined: u64| MemberRecord {
+            account: account.to_owned(),
+            joined_at: Some(joined),
+            ..MemberRecord::default()
+        };
+        let mut space = SpaceRecord {
+            owner: "a00".to_owned(),
+            ..SpaceRecord::default()
+        };
+        space.members.insert("a01".to_owned(), member("a01", 10));
+        space.members.insert("a02".to_owned(), member("a02", 10));
+        space.members.insert("a03".to_owned(), member("a03", 500));
+        space
+            .removed
+            .insert("a02".to_owned(), ("kick".to_owned(), 300));
+        space
+            .removed
+            .insert("a03".to_owned(), ("leave".to_owned(), 300));
+        assert!(reaction_stands(&space, &react("a00", 100)));
+        assert!(reaction_stands(&space, &react("a01", 100)));
+        assert!(!reaction_stands(&space, &react("a02", 100)), "kicked");
+        assert!(
+            !reaction_stands(&space, &react("a03", 100)),
+            "before the rejoin"
+        );
+        assert!(
+            reaction_stands(&space, &react("a03", 600)),
+            "after the rejoin"
+        );
+        assert!(
+            !reaction_stands(&space, &react("a09", 100)),
+            "never a member"
+        );
     }
 }

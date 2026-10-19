@@ -1863,3 +1863,126 @@ fn a_sessions_answers_stop_at_its_budget() {
     let much_later = later + std::time::Duration::from_secs(3_600);
     assert_eq!(budget.take(10_000, much_later), 512, "never past the burst");
 }
+
+/// Owner decision 2026-10-19: a reactor who leaves or is kicked loses its
+/// reactions on every device, in either arrival order -- the owner held the
+/// state before the departure and drops it, the observer learns of the
+/// departure first and refuses the state -- and both end with equal
+/// summaries. Rejoined, its new reaction shows again.
+fn a_departed_reactors_reactions_go_everywhere(leave: bool) {
+    let name = if leave { "leave" } else { "kick" };
+    let owner = TestAccount::create(&format!("r51-{name}-owner"));
+    let member = TestAccount::create(&format!("r51-{name}-member"));
+    let observer = TestAccount::create(&format!("r51-{name}-observer"));
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    register_each_other(&owner, &member, room_id);
+    register_each_other(&owner, &observer, room_id);
+    join(&owner, &member, room_id, 1_010);
+    register_each_other(&member, &observer, room_id);
+    join(&owner, &observer, room_id, 1_040);
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_100)
+        .expect("create channel");
+    let message = send(&owner, room_id, channel_id, "react, then go", 1_200);
+    catch_up(&owner, &member, room_id, channel_id);
+    catch_up(&owner, &observer, room_id, channel_id);
+    react(&member, message, THUMBS_UP, true, 1_300);
+    react(&owner, message, THUMBS_UP, true, 1_310);
+    move_states(&member, &owner, room_id, channel_id);
+    assert_eq!(
+        view_of(&owner, message).reactions,
+        vec![chip(THUMBS_UP, 2, true)]
+    );
+
+    if leave {
+        member
+            .app
+            .scoped_rooms()
+            .leave_space(member.device(), room_id, 1_400)
+            .expect("the member leaves");
+        import_scope(&member, &owner, room_id, authoring::space_scope(room_id));
+    } else {
+        owner
+            .app
+            .scoped_rooms()
+            .kick_member(owner.device(), room_id, member.account_id(), 1_400)
+            .expect("kick the member");
+    }
+    // The observer holds the departure before any state.
+    import_scope(&owner, &observer, room_id, authoring::space_scope(room_id));
+    move_states(&member, &observer, room_id, channel_id);
+    move_states(&owner, &observer, room_id, channel_id);
+    let topic = index::channel_topic(room_id, channel_id).expect("the channel's topic");
+    let summary = |account: &TestAccount| {
+        reaction_states::summary(account.app.store(), topic, message.create_operation_id)
+            .expect("read the summary")
+    };
+    for account in [&owner, &observer] {
+        assert_eq!(
+            view_of(account, message).reactions,
+            vec![chip(
+                THUMBS_UP,
+                1,
+                account.account_id() == owner.account_id()
+            )],
+            "{name}: the departed reaction is gone and the chip recounted"
+        );
+        assert!(
+            reaction_states::stored(
+                account.app.store(),
+                topic,
+                message.create_operation_id,
+                member.account_id(),
+            )
+            .expect("read the state")
+            .is_none()
+        );
+    }
+    assert_eq!(
+        summary(&owner),
+        summary(&observer),
+        "{name}: summaries match"
+    );
+    assert_eq!(summary(&owner).0, 1);
+
+    // Back through a fresh invite, a new reaction shows again.
+    join(&owner, &member, room_id, 1_500);
+    import_scope(&owner, &observer, room_id, authoring::space_scope(room_id));
+    assert!(
+        view_of(&member, message)
+            .reactions
+            .iter()
+            .all(|chip| !chip.reacted_by_me)
+    );
+    react(&member, message, HEART, true, 1_600);
+    move_states(&member, &owner, room_id, channel_id);
+    move_states(&member, &observer, room_id, channel_id);
+    for account in [&owner, &observer] {
+        assert_eq!(
+            view_of(account, message).reactions,
+            vec![
+                chip(THUMBS_UP, 1, account.account_id() == owner.account_id()),
+                chip(HEART, 1, false)
+            ],
+            "{name}: the rejoined member's new reaction shows"
+        );
+    }
+    assert_eq!(summary(&owner), summary(&observer));
+}
+
+#[test]
+fn a_kicked_reactors_reactions_go_everywhere_and_come_back_after_a_rejoin() {
+    a_departed_reactors_reactions_go_everywhere(false);
+}
+
+#[test]
+fn a_leaving_reactors_reactions_go_everywhere_and_come_back_after_a_rejoin() {
+    a_departed_reactors_reactions_go_everywhere(true);
+}

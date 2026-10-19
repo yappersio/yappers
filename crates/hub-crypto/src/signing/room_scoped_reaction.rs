@@ -159,6 +159,7 @@ mod tests {
             channel_id: HEADER.channel_id,
             target_create_operation_id: HEADER.target_create_operation_id,
             reactor_account_id: ACCOUNT,
+            membership_operation_id: RoomOperationId::from_bytes([10; 32]),
             device_id: author.device_id(),
             device_generation: author.generation(),
             revision,

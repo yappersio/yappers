@@ -380,7 +380,7 @@ pub(super) fn put(
     Ok(())
 }
 
-fn delete(
+pub(super) fn delete(
     rows: &mut Rows<'_>,
     topic: RoomScopeId,
     target: RoomOperationId,
@@ -892,6 +892,8 @@ impl ScopedRoomUseCases {
             if unsigned.room_id != room_id
                 || record.validate_shape().is_err()
                 || !reacts(&state, unsigned.channel_id, unsigned.reactor_account_id)
+                || state.membership(unsigned.reactor_account_id)
+                    != Some(unsigned.membership_operation_id)
             {
                 continue;
             }
@@ -922,10 +924,12 @@ impl ScopedRoomUseCases {
                 continue;
             }
             let held = get(batch.rows(), topic, target, reactor)?;
-            if held
-                .as_ref()
-                .is_some_and(|held| held.record.unsigned.order() >= unsigned.order())
-            {
+            // A held state of an earlier incarnation gives way to any of
+            // the current one.
+            if held.as_ref().is_some_and(|held| {
+                held.record.unsigned.membership_operation_id == unsigned.membership_operation_id
+                    && held.record.unsigned.order() >= unsigned.order()
+            }) {
                 continue;
             }
             let (counted, set) = held.map_or((0, Vec::new()), |held| (held.counted, held.set));
@@ -1021,6 +1025,7 @@ mod tests {
                     channel_id: RoomChannelId::from_bytes([2; 32]),
                     target_create_operation_id: RoomOperationId::from_bytes([3; 32]),
                     reactor_account_id: AccountId::from_bytes([4; 32]),
+                    membership_operation_id: RoomOperationId::from_bytes([9; 32]),
                     device_id: DeviceId::from_bytes([5; 32]),
                     device_generation: 1,
                     revision: 2,

@@ -609,7 +609,11 @@ impl Worker<'_> {
                 }
                 for (key, value) in rows {
                     if state == reaction_states::STATE_QUEUED {
-                        self.derive_state(&key)?;
+                        // One bad row never stops the others.
+                        if let Err(error) = self.derive_state(&key) {
+                            tracing::warn!(room = ?self.room_id, ?error, "decrypt worker: a reaction state failed");
+                            self.batch.rows().delete(Table::DecryptQueue, &key);
+                        }
                         self.items += 1;
                     } else {
                         let left = budget.saturating_sub(self.items).max(1);
@@ -652,6 +656,26 @@ impl Worker<'_> {
             return Ok(());
         };
         let old = stored.counted_entries();
+        let governance = self.governance()?;
+        if governance.membership(reactor) != Some(stored.record.unsigned.membership_operation_id) {
+            // Owner decision 2026-10-19: a reactor who left, was kicked or
+            // was banned loses its reactions on every device -- the state's
+            // incarnation is no longer the reactor's current one, rejoined
+            // or not -- and a device that gets the state later refuses it,
+            // so all end alike.
+            reaction_states::count(
+                self.batch.rows(),
+                topic,
+                target,
+                reactor,
+                &old,
+                &stored.set,
+                &[],
+            )?;
+            reaction_states::delete(self.batch.rows(), topic, target, reactor)?;
+            self.channels.insert(found.channel_id);
+            return Ok(());
+        }
         if stored.pending {
             let Some(epoch_key) = self.epoch_key(found.channel_id, found.epoch)? else {
                 // Its message's epoch key does not open here yet: it waits
@@ -670,7 +694,6 @@ impl Worker<'_> {
                 .unwrap_or_default();
             stored.pending = false;
         }
-        let governance = self.governance()?;
         let counts = found.marks && reaction_states::reacts(&governance, found.channel_id, reactor);
         let new = if counts {
             stored.set.clone()

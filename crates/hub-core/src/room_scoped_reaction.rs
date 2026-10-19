@@ -52,11 +52,11 @@ pub const REACTION_SET_CIPHERTEXT_BYTES: usize =
     REACTION_SET_PAYLOAD_BYTES + REACTION_SET_TAG_BYTES;
 
 /// Exact maximum canonical [`RoomScopedReactionStateUnsigned`]: V1 byte +
-/// five 32-byte ids (room, channel, target, reactor, device) + five-byte
+/// six 32-byte ids (room, channel, target, reactor, membership, device) + five-byte
 /// generation + ten-byte revision + the sealed set (24-byte nonce, two-byte
 /// length prefix, ciphertext) + its extension region.
 pub const ROOM_SCOPED_REACTION_STATE_UNSIGNED_BYTES: usize = 1
-    + 5 * 32
+    + 6 * 32
     + 5
     + 10
     + REACTION_SET_NONCE_BYTES
@@ -146,6 +146,10 @@ pub struct RoomScopedReactionStateUnsigned {
     pub channel_id: RoomChannelId,
     pub target_create_operation_id: RoomOperationId,
     pub reactor_account_id: AccountId,
+    /// The reactor's membership incarnation the state was made under: a
+    /// state counts only while it is the reactor's current one, so a leave,
+    /// kick or ban ends it on every device, and a rejoin starts afresh.
+    pub membership_operation_id: RoomOperationId,
     pub device_id: DeviceId,
     pub device_generation: u32,
     /// One more than the greatest revision of this key its device had seen.
@@ -164,6 +168,7 @@ impl RoomScopedReactionStateUnsigned {
             self.channel_id.as_bytes(),
             self.target_create_operation_id.as_bytes(),
             self.reactor_account_id.as_bytes(),
+            self.membership_operation_id.as_bytes(),
             self.device_id.as_bytes(),
         ]
         .iter()
@@ -353,6 +358,7 @@ mod tests {
                 channel_id: RoomChannelId::from_bytes([2; 32]),
                 target_create_operation_id: RoomOperationId::from_bytes([3; 32]),
                 reactor_account_id: AccountId::from_bytes([4; 32]),
+                membership_operation_id: RoomOperationId::from_bytes([9; 32]),
                 device_id: DeviceId::from_bytes([5; 32]),
                 device_generation: 1,
                 revision: 7,
@@ -372,7 +378,7 @@ mod tests {
         let state = state();
         let bytes = encode_canonical_body(&state).unwrap();
         let mut expected = vec![1, 1];
-        for byte in 1..=5_u8 {
+        for byte in [1, 2, 3, 4, 9, 5_u8] {
             expected.extend([byte; 32]);
         }
         expected.extend([1, 7]);
@@ -382,7 +388,7 @@ mod tests {
         expected.push(0);
         expected.extend([8; 64]);
         assert_eq!(bytes, expected);
-        assert_eq!(bytes.len(), 2 + 160 + 2 + 24 + 31 + 1 + 64);
+        assert_eq!(bytes.len(), 2 + 192 + 2 + 24 + 31 + 1 + 64);
         assert_eq!(
             decode_canonical_body::<RoomScopedReactionState>(&bytes).unwrap(),
             state

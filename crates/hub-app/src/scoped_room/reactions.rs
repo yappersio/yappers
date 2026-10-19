@@ -109,14 +109,21 @@ impl ScopedRoomUseCases {
         let guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
         let mut batch = index::IndexBatch::new(&self.app, room_id);
         let held = reaction_states::get(batch.rows(), topic, target_id, account_id)?;
-        let mut set = held
+        let membership = state
+            .membership(account_id)
+            .ok_or(ScopedRoomError::Rejected(
+                ScopedRejectReason::ReactionPermissionDenied,
+            ))?;
+        // A state of an earlier incarnation counts for nothing: a rejoined
+        // member starts afresh.
+        let current = held
             .as_ref()
-            .map(|held| held.set.clone())
-            .unwrap_or_default();
+            .filter(|held| held.record.unsigned.membership_operation_id == membership);
+        let mut set = current.map(|held| held.set.clone()).unwrap_or_default();
         let mut before: Vec<String> = set.iter().map(|(name, _)| name.clone()).collect();
         before.sort();
         let has = set.iter().any(|(name, _)| name == emoji.as_str());
-        match (&held, has, present) {
+        match (current, has, present) {
             (Some(held), true, true) | (Some(held), false, false) => {
                 return state_id(&held.record);
             }
@@ -190,6 +197,7 @@ impl ScopedRoomUseCases {
             channel_id,
             target_create_operation_id: target_id,
             reactor_account_id: account_id,
+            membership_operation_id: membership,
             device_id: device.device_id(),
             device_generation: device.generation(),
             revision,
