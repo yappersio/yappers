@@ -18,6 +18,29 @@ use crate::state::{
 };
 
 #[tauri::command]
+pub async fn scoped_space_relays(
+    space_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<crate::state::ScopedSpaceRelaysResponse, CommandError> {
+    state
+        .scoped_space_relays(space_id)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_set_space_relays(
+    space_id: String,
+    relays: Vec<String>,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_set_space_relays(space_id, relays)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
 pub async fn scoped_create_category(
     space_id: String,
     name: String,

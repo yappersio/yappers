@@ -292,6 +292,7 @@ mod space_avatar_tests;
 // ADR 0055 plan slices S37c and S37d, owner decisions 61, 62 and 67: the
 // account's Space directory this device keeps, the Spaces a LEFT from a
 // sibling hides, and how this device came to hold each Space.
+mod infrastructure;
 mod space_directory;
 #[cfg(test)]
 mod space_message_budget_tests;
@@ -437,6 +438,7 @@ pub(crate) use session_runtime::{
 };
 // `pub(crate)`: account sync (`crate::sync::network`, outside this module)
 // holds only a `&HubApp` and compares the Space directory around a sync.
+pub(crate) use infrastructure::{space_relay_choice, space_relay_wakes};
 pub(crate) use space_directory::local_space_directory;
 // `ScopedInviteRedemptionError` (unlike the runtime itself) is `pub`: ADR
 // 0055 plan slice S15's `ScopedRoomSessionRuntime::redeem_invite` has no

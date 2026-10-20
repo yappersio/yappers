@@ -419,6 +419,7 @@ fn replaceable(action: &Action) -> bool {
         Action::SpaceUpdated(_)
             | Action::SpaceAvatarSet(_)
             | Action::SpaceJoinPolicySet(_)
+            | Action::SpaceInfrastructureSet(_)
             | Action::SpaceHistoryPolicySet(_)
             | Action::CategoryUpdated(_)
             | Action::ChannelUpdated(_)

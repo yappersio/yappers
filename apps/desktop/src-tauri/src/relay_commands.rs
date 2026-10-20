@@ -92,15 +92,32 @@ fn relay_notice(
     status: &RelayRouteStatus,
 ) -> (Option<RelayChoice>, Option<RelayNotice>) {
     let pending = pending.filter(|fell_back| fell_back == current);
+    if matches!(status, RelayRouteStatus::Space { .. })
+        && matches!(
+            current,
+            RelayChoice::Space {
+                custom: Some(_),
+                ..
+            }
+        )
+    {
+        return match pending {
+            Some(pending) => (Some(pending), None),
+            None => (Some(current.clone()), Some(RelayNotice::FellBack)),
+        };
+    }
     match status {
         RelayRouteStatus::FallenBack { .. } => match pending {
             Some(pending) => (Some(pending), None),
             None => (Some(current.clone()), Some(RelayNotice::FellBack)),
         },
-        RelayRouteStatus::Custom { .. } => (None, pending.map(|_| RelayNotice::Recovered)),
+        RelayRouteStatus::Custom { .. } | RelayRouteStatus::Space { .. } => {
+            (None, pending.map(|_| RelayNotice::Recovered))
+        }
         RelayRouteStatus::Default => (None, None),
         RelayRouteStatus::Off
         | RelayRouteStatus::CustomConnecting
+        | RelayRouteStatus::SpaceConnecting
         | RelayRouteStatus::FallbackConnecting => (pending, None),
     }
 }

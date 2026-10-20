@@ -818,6 +818,148 @@ fn woken_by(account: &TestAccount, step: impl FnOnce()) -> Vec<StateInvalidation
 }
 
 #[test]
+fn space_relay_pins_keep_raw_text_and_wake_only_for_effective_changes() {
+    let owner = TestAccount::create("relay-owner");
+    let member = TestAccount::create("relay-member");
+    let room = space_with_member(&owner, &member, 1_000);
+    let rooms = owner.app.scoped_rooms();
+    let mut wakes = owner
+        .app
+        .scoped_room_runtime
+        .relay_pin_changes()
+        .subscribe();
+    let urls = vec!["https://Case.Example.org".to_owned()];
+    rooms
+        .set_space_relays(owner.device(), room, &urls, 2_000)
+        .unwrap();
+    assert!(wakes.has_changed().unwrap());
+    let first = *wakes.borrow_and_update();
+    assert_eq!(rooms.space_relays(room).unwrap(), urls);
+    rooms
+        .set_space_relays(owner.device(), room, &urls, 2_001)
+        .unwrap();
+    assert!(!wakes.has_changed().unwrap());
+    import_scope(&owner, &member, room, authoring::space_scope(room));
+    assert_eq!(member.app.scoped_rooms().space_relays(room).unwrap(), urls);
+    assert!(
+        member
+            .app
+            .scoped_rooms()
+            .set_space_relays(member.device(), room, &[], 2_002)
+            .is_err()
+    );
+    let before =
+        authoring::fetch_scope_operations(owner.app.store(), authoring::space_scope(room)).unwrap();
+    assert!(
+        rooms
+            .set_space_relays(owner.device(), room, &["http://bad.example".into()], 2_003)
+            .is_err()
+    );
+    assert_eq!(
+        authoring::fetch_scope_operations(owner.app.store(), authoring::space_scope(room)).unwrap(),
+        before
+    );
+    assert!(!wakes.has_changed().unwrap());
+    rooms
+        .set_space_relays(owner.device(), room, &[], 2_004)
+        .unwrap();
+    assert_eq!(*wakes.borrow_and_update(), first + 1);
+    assert!(rooms.space_relays(room).unwrap().is_empty());
+}
+
+#[test]
+fn space_relay_selection_uses_join_order_skips_bad_rooms_and_removes_cleared_or_archived_pins() {
+    let owner = TestAccount::create("relay-selection");
+    let rooms = owner.app.scoped_rooms();
+    let mut ids = Vec::new();
+    for (index, urls) in [
+        [
+            "https://own.example/",
+            "https://Same.Example",
+            "https://a.example/",
+        ],
+        [
+            "https://same.example/",
+            "https://b.example/",
+            "https://c.example/",
+        ],
+        [
+            "https://d.example/",
+            "https://e.example/",
+            "https://f.example/",
+        ],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let now = 1_000 + index as u64 * 100;
+        let room = rooms
+            .create_space(owner.device(), &format!("Relays {index}"), now)
+            .unwrap()
+            .room_id;
+        rooms
+            .set_space_relays(owner.device(), room, &urls.map(str::to_owned), now + 1)
+            .unwrap();
+        rooms
+            .reconcile_space_directory(
+                owner.device(),
+                now + 10,
+                |_| Vec::new(),
+                &mut Default::default(),
+            )
+            .unwrap();
+        ids.push(room);
+    }
+    let custom = hub_net::RelayChoice::Custom(
+        hub_net::CustomRelays::parse(&["https://own.example/"]).unwrap(),
+    );
+    let choice = super::infrastructure::space_relay_choice(&owner.app, &custom).unwrap();
+    let urls = |choice: &hub_net::RelayChoice| {
+        choice
+            .space_urls()
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+    };
+    let expected = |hosts: &[&str]| {
+        hosts
+            .iter()
+            .map(|host| format!("https://{host}.example/"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(urls(&choice), expected(&["same", "a", "b", "c", "d", "e"]));
+    assert_eq!(choice.configured(), custom);
+    let skipped = super::infrastructure::space_relay_choice_with(&owner.app, &custom, |room| {
+        if room == ids[0] {
+            Err(ScopedRoomError::SpaceNotFound { room_id: room })
+        } else {
+            governance::committed_state(&owner.app, room)
+        }
+    })
+    .unwrap();
+    assert_eq!(urls(&skipped), expected(&["same", "b", "c", "d", "e", "f"]));
+    rooms
+        .set_space_relays(owner.device(), ids[0], &[], 3_000)
+        .unwrap();
+    assert_eq!(
+        super::infrastructure::space_relay_choice(&owner.app, &custom).unwrap(),
+        skipped
+    );
+    let mut wakes = owner
+        .app
+        .scoped_room_runtime
+        .relay_pin_changes()
+        .subscribe();
+    rooms.archive_space(owner.device(), ids[1], 3_001).unwrap();
+    assert!(wakes.has_changed().unwrap());
+    assert_eq!(
+        urls(&super::infrastructure::space_relay_choice(&owner.app, &custom).unwrap()),
+        expected(&["d", "e", "f"])
+    );
+    wakes.borrow_and_update();
+}
+
+#[test]
 fn a_channel_created_or_granted_from_a_peer_wakes_the_space_list() {
     let owner = TestAccount::create("s41c-remote-create-owner");
     let member = TestAccount::create("s41c-remote-create-member");

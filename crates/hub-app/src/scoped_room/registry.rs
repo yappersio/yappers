@@ -583,6 +583,7 @@ pub(crate) struct ScopedRoomRuntime {
     history_backfill: super::history_backfill::Book,
     /// ADR 0055 plan slices S37c and S37d: see [`Self::membership_changes`].
     membership_changes: ScopedMembershipChanges,
+    relay_pin_changes: watch::Sender<u64>,
     /// #35: see [`Self::outgoing_join_wake`].
     outgoing_join_wake: tokio::sync::Notify,
     /// Review finding 2: see [`Self::note_key_wanted`].
@@ -1956,6 +1957,10 @@ impl ScopedRoomRuntime {
 
     pub(super) const fn membership_changes(&self) -> &ScopedMembershipChanges {
         &self.membership_changes
+    }
+
+    pub(super) const fn relay_pin_changes(&self) -> &watch::Sender<u64> {
+        &self.relay_pin_changes
     }
 
     /// #51: the debounce, forward budget and wants of reaction states

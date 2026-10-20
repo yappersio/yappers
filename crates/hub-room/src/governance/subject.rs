@@ -279,6 +279,7 @@ pub(crate) fn action_references(action: &DecodedRoomScopedControlAction) -> Vec<
         | Action::ChannelPlacementSet(_)
         | Action::SpaceAvatarSet(_)
         | Action::SpaceJoinPolicySet(_)
+        | Action::SpaceInfrastructureSet(_)
         | Action::RoleDefined(_)
         | Action::SpaceMailboxRoute(_)
         | Action::SpaceHistoryPolicySet(_)
@@ -381,6 +382,9 @@ pub(crate) fn implied_subject_keys<'a>(
         Action::ChannelPlacementSet(_) => vec![field_of(ChannelField::Placement)?],
         Action::SpaceAvatarSet(_) => vec![SubjectKey::SpaceField(SpaceField::Avatar)],
         Action::SpaceJoinPolicySet(_) => vec![SubjectKey::SpaceField(SpaceField::JoinPolicy)],
+        Action::SpaceInfrastructureSet(_) => {
+            vec![SubjectKey::SpaceField(SpaceField::Infrastructure)]
+        }
         Action::SpaceHistoryPolicySet(_) => {
             vec![SubjectKey::SpaceField(SpaceField::HistoryPolicy)]
         }

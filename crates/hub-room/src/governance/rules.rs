@@ -2802,6 +2802,11 @@ impl<'a> Ctx<'a> {
                 RoomPermissions::MANAGE_SPACE,
                 Reason::SpaceJoinPolicyPermissionDenied,
             ),
+            Action::SpaceInfrastructureSet(_) => self.require(
+                node,
+                RoomPermissions::MANAGE_SPACE,
+                Reason::SpaceInfrastructurePermissionDenied,
+            ),
             Action::SpaceHistoryPolicySet(_) => self.require(
                 node,
                 RoomPermissions::MANAGE_SPACE,

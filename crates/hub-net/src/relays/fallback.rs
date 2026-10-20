@@ -66,14 +66,14 @@ use super::{
 /// task is aborted when dropped.
 pub fn spawn_relay_fallback(
     endpoint: Endpoint,
-    custom: CustomRelays,
+    choice: RelayChoice,
     defaults: RelayMap,
     timings: RelayFallbackTimings,
     status: RelayStatusPublisher,
-) -> RelayFallbackTask {
+) -> Option<RelayFallbackTask> {
     spawn_with_tls(
         endpoint,
-        custom,
+        choice,
         defaults,
         timings,
         status,
@@ -83,27 +83,18 @@ pub fn spawn_relay_fallback(
 
 fn spawn_with_tls(
     endpoint: Endpoint,
-    custom: CustomRelays,
+    choice: RelayChoice,
     defaults: RelayMap,
     timings: RelayFallbackTimings,
     status: RelayStatusPublisher,
     tls: RelayTls,
-) -> RelayFallbackTask {
+) -> Option<RelayFallbackTask> {
+    let driver = Driver::new(endpoint, choice, defaults, timings, status, tls)?;
     let (stop, stopped) = oneshot::channel();
-    let driver = Driver {
-        endpoint,
-        custom_map: custom.relay_map(),
-        choice: RelayChoice::Custom(custom.clone()),
-        custom,
-        defaults,
-        timings,
-        status,
-        tls,
-    };
-    RelayFallbackTask {
+    Some(RelayFallbackTask {
         stop: Some(stop),
         task: Some(tokio::spawn(driver.run(stopped))),
-    }
+    })
 }
 
 /// Keeps the endpoint `local` off the custom relays `dropped` from now on
@@ -165,6 +156,8 @@ impl Drop for RelayFallbackTask {
 struct Driver {
     endpoint: Endpoint,
     custom: CustomRelays,
+    space: Vec<RelayUrl>,
+    dropped: BTreeSet<RelayUrl>,
     /// The custom relays' configs, as the endpoint was bound with them.
     custom_map: RelayMap,
     /// The choice every status is published with.
@@ -178,19 +171,72 @@ struct Driver {
 /// A probe of the custom relays the driver runs for the machine.
 struct RunningProbe {
     id: ProbeId,
-    answered: Pin<Box<dyn Future<Output = bool> + Send>>,
+    answered: Pin<Box<dyn Future<Output = Option<PreferredTier>> + Send>>,
 }
 
 impl Driver {
-    async fn run(self, mut stopped: oneshot::Receiver<()>) {
+    fn new(
+        endpoint: Endpoint,
+        choice: RelayChoice,
+        defaults: RelayMap,
+        timings: RelayFallbackTimings,
+        status: RelayStatusPublisher,
+        tls: RelayTls,
+    ) -> Option<Self> {
+        let custom = choice.primary()?;
+        let preferred = choice.preferred_urls();
+        let mut dropped =
+            super::unreachable::known_dead(endpoint.id(), super::unreachable::DeadBy::Fallback);
+        dropped.retain(|url| preferred.contains(url));
+        avoid_dead_custom_relays(
+            endpoint.id(),
+            &dropped.iter().cloned().collect::<Vec<_>>(),
+            &defaults,
+        );
+        let space = if matches!(
+            &choice,
+            RelayChoice::Space {
+                custom: Some(_),
+                ..
+            }
+        ) {
+            choice.space_urls().to_vec()
+        } else {
+            Vec::new()
+        };
+        Some(Self {
+            endpoint,
+            custom_map: preferred.into_iter().collect(),
+            choice,
+            custom,
+            space,
+            dropped,
+            defaults,
+            timings,
+            status,
+            tls,
+        })
+    }
+
+    async fn run(mut self, mut stopped: oneshot::Receiver<()>) {
         let mut machine = FallbackMachine::new(
             self.custom.urls().iter().cloned().collect(),
             self.defaults.urls::<Vec<_>>(),
             self.timings,
             Instant::now(),
         );
+        if !self.space.is_empty() {
+            machine = FallbackMachine::with_space(
+                self.custom.urls().iter().cloned().collect(),
+                self.space.clone(),
+                self.defaults.urls::<Vec<_>>(),
+                self.timings,
+                Instant::now(),
+            );
+        }
         let mut watcher = self.endpoint.home_relay_status();
-        let closed = self.endpoint.closed();
+        let closing_endpoint = self.endpoint.clone();
+        let closed = closing_endpoint.closed();
         tokio::pin!(closed);
         let mut probe = None;
         let mut actions = {
@@ -210,7 +256,21 @@ impl Driver {
             {
                 probe = None;
             }
-            self.status.publish(&self.choice, machine.status());
+            let status = machine.status();
+            if matches!(status, RelayRouteStatus::Custom { .. }) && !self.dropped.is_empty() {
+                self.dropped.clear();
+                avoid_dead_custom_relays(self.endpoint.id(), &[], &self.defaults);
+            }
+            let status = match (&self.choice, status) {
+                (RelayChoice::Space { custom: None, .. }, RelayRouteStatus::CustomConnecting) => {
+                    RelayRouteStatus::SpaceConnecting
+                }
+                (RelayChoice::Space { custom: None, .. }, RelayRouteStatus::Custom { home }) => {
+                    RelayRouteStatus::Space { home }
+                }
+                (_, status) => status,
+            };
+            self.status.publish(&self.choice, status);
             let deadline = machine.deadline();
             // Every arm either ends the loop or changes what it waits for:
             // the stop signal and the endpoint's close resolve once, a
@@ -239,23 +299,28 @@ impl Driver {
                         .take()
                         .map(|running| running.id)
                         .expect("the probe arm runs only while a probe runs");
-                    machine.probe_finished(Instant::now(), id, answered)
+                    machine.preferred_probe_finished(Instant::now(), id, answered)
                 }
             };
         }
     }
 
-    async fn apply(&self, actions: Vec<FallbackAction>, probe: &mut Option<RunningProbe>) {
+    async fn apply(&mut self, actions: Vec<FallbackAction>, probe: &mut Option<RunningProbe>) {
         for action in actions {
             match action {
                 FallbackAction::InsertRelays(urls) => {
-                    // The custom relays come back: a probe answered.
-                    if urls.iter().any(|url| self.custom.urls().contains(url)) {
-                        super::unreachable::clear_unreachable(
-                            self.endpoint.id(),
-                            super::unreachable::DeadBy::Fallback,
-                        );
+                    if urls.iter().any(|url| self.custom.contains(url)) {
+                        self.dropped.clear();
+                    } else {
+                        for url in &urls {
+                            self.dropped.remove(url);
+                        }
                     }
+                    avoid_dead_custom_relays(
+                        self.endpoint.id(),
+                        &self.dropped.iter().cloned().collect::<Vec<_>>(),
+                        &self.defaults,
+                    );
                     for url in urls {
                         let config = self
                             .defaults
@@ -267,29 +332,41 @@ impl Driver {
                     }
                 }
                 FallbackAction::RemoveRelays(urls) => {
-                    // The custom relays leave because none connected: no dial or lookup
-                    // of this endpoint names them while they are out
-                    // (`super::unreachable`).
-                    let dropped: Vec<_> = urls
-                        .iter()
-                        .filter(|url| self.custom.urls().contains(url))
-                        .cloned()
-                        .collect();
-                    if !dropped.is_empty() {
-                        avoid_dead_custom_relays(self.endpoint.id(), &dropped, &self.defaults);
-                    }
+                    self.dropped
+                        .extend(urls.iter().filter(|url| self.custom.contains(url)).cloned());
+                    avoid_dead_custom_relays(
+                        self.endpoint.id(),
+                        &self.dropped.iter().cloned().collect::<Vec<_>>(),
+                        &self.defaults,
+                    );
                     for url in urls {
                         self.endpoint.remove_relay(&url).await;
                     }
                 }
+                FallbackAction::MarkDeadRelays(urls) => {
+                    self.dropped.extend(urls);
+                    avoid_dead_custom_relays(
+                        self.endpoint.id(),
+                        &self.dropped.iter().cloned().collect::<Vec<_>>(),
+                        &self.defaults,
+                    );
+                }
                 FallbackAction::StartProbe(id) => {
+                    let primary = self.custom.urls().to_vec();
+                    let space = self.space.clone();
+                    let timeout = self.timings.probe_timeout;
+                    let tls = self.tls;
                     *probe = Some(RunningProbe {
                         id,
-                        answered: Box::pin(probe_any(
-                            self.custom.urls().to_vec(),
-                            self.timings.probe_timeout,
-                            self.tls,
-                        )),
+                        answered: Box::pin(async move {
+                            if probe_any(primary, timeout, tls).await {
+                                Some(PreferredTier::Primary)
+                            } else if !space.is_empty() && probe_any(space, timeout, tls).await {
+                                Some(PreferredTier::Space)
+                            } else {
+                                None
+                            }
+                        }),
                     });
                 }
             }
@@ -297,11 +374,24 @@ impl Driver {
     }
 }
 
-async fn answer(probe: &mut Option<RunningProbe>) -> bool {
+async fn answer(probe: &mut Option<RunningProbe>) -> Option<PreferredTier> {
     match probe {
         Some(running) => running.answered.as_mut().await,
         None => std::future::pending().await,
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PreferredTier {
+    Primary,
+    Space,
+}
+
+struct SpaceFallback {
+    urls: Vec<RelayUrl>,
+    terminal: Vec<RelayUrl>,
+    active: bool,
+    grace_ends: Option<Instant>,
 }
 
 /// Names one probe of the custom relays, so a result that arrives after the
@@ -316,6 +406,8 @@ enum FallbackAction {
     InsertRelays(Vec<RelayUrl>),
     /// Remove these relays from it.
     RemoveRelays(Vec<RelayUrl>),
+    /// A lower preferred tier failed, rather than merely yielding to a better tier.
+    MarkDeadRelays(Vec<RelayUrl>),
     /// Probe every custom relay at once and report the result as this probe.
     StartProbe(ProbeId),
 }
@@ -367,6 +459,7 @@ enum Phase {
 /// The fallback rules of the module doc, with no I/O and no clock of its own:
 /// every input carries the time it happened at.
 struct FallbackMachine {
+    space: Option<SpaceFallback>,
     custom: BTreeSet<RelayUrl>,
     /// The default relays that are not also custom ones.
     defaults: Vec<RelayUrl>,
@@ -405,6 +498,7 @@ impl FallbackMachine {
             .filter(|url| !custom.contains(url))
             .collect();
         Self {
+            space: None,
             custom,
             defaults,
             custom_only,
@@ -421,10 +515,44 @@ impl FallbackMachine {
         }
     }
 
+    fn with_space(
+        custom: BTreeSet<RelayUrl>,
+        space: Vec<RelayUrl>,
+        defaults: Vec<RelayUrl>,
+        timings: RelayFallbackTimings,
+        now: Instant,
+    ) -> Self {
+        let mut machine = Self::new(custom, space, timings, now);
+        let terminal = defaults
+            .into_iter()
+            .filter(|url| !machine.custom.contains(url) && !machine.defaults.contains(url))
+            .collect();
+        machine.space = Some(SpaceFallback {
+            urls: machine.defaults.clone(),
+            terminal,
+            active: true,
+            grace_ends: None,
+        });
+        machine
+    }
+
     fn status(&self) -> RelayRouteStatus {
         match &self.phase {
             Phase::CustomConnecting { .. } => RelayRouteStatus::CustomConnecting,
             Phase::Custom { home, .. } => RelayRouteStatus::Custom { home: home.clone() },
+            Phase::FallbackConnecting { .. }
+                if self.space.as_ref().is_some_and(|space| space.active) =>
+            {
+                RelayRouteStatus::SpaceConnecting
+            }
+            Phase::FallenBack { home, .. }
+                if self
+                    .space
+                    .as_ref()
+                    .is_some_and(|space| space.active && space.urls.contains(home)) =>
+            {
+                RelayRouteStatus::Space { home: home.clone() }
+            }
             Phase::FallbackConnecting { .. } => RelayRouteStatus::FallbackConnecting,
             Phase::FallenBack { home, .. } => RelayRouteStatus::FallenBack { home: home.clone() },
         }
@@ -432,7 +560,7 @@ impl FallbackMachine {
 
     /// When [`Self::tick`] next has something to do.
     fn deadline(&self) -> Option<Instant> {
-        match self.phase {
+        let existing = match self.phase {
             Phase::CustomConnecting { grace_ends } => Some(grace_ends),
             Phase::FallbackConnecting { next_probe } | Phase::FallenBack { next_probe, .. }
                 if self.probe.is_none() =>
@@ -442,7 +570,11 @@ impl FallbackMachine {
             Phase::Custom { .. } | Phase::FallbackConnecting { .. } | Phase::FallenBack { .. } => {
                 None
             }
-        }
+        };
+        existing
+            .into_iter()
+            .chain(self.space.as_ref().and_then(|space| space.grace_ends))
+            .min()
     }
 
     /// The probe the machine waits for.
@@ -465,11 +597,18 @@ impl FallbackMachine {
 
     /// The deadline passed.
     fn tick(&mut self, now: Instant) -> Vec<FallbackAction> {
+        if self
+            .space
+            .as_ref()
+            .is_some_and(|space| space.grace_ends.is_some_and(|due| now >= due))
+        {
+            return self.switch_fallback(false, now);
+        }
         let mut actions = Vec::new();
         let idle = self.probe.is_none();
         match &mut self.phase {
             Phase::CustomConnecting { grace_ends } if now >= *grace_ends => {
-                self.swap_relays(true, &mut actions);
+                self.swap_relays(true, now, &mut actions);
                 self.connect_wait = self.timings.probe_initial;
                 let wait = self.next_connect_wait();
                 self.phase = Phase::FallbackConnecting {
@@ -488,6 +627,54 @@ impl FallbackMachine {
         actions
     }
 
+    fn preferred_probe_finished(
+        &mut self,
+        now: Instant,
+        probe: ProbeId,
+        answer: Option<PreferredTier>,
+    ) -> Vec<FallbackAction> {
+        if self.probe != Some(probe) {
+            return Vec::new();
+        }
+        if answer == Some(PreferredTier::Space)
+            && self.space.as_ref().is_some_and(|space| !space.active)
+        {
+            return self.switch_fallback(true, now);
+        }
+        self.probe_finished(now, probe, answer == Some(PreferredTier::Primary))
+    }
+
+    fn switch_fallback(&mut self, to_space: bool, now: Instant) -> Vec<FallbackAction> {
+        let Some(space) = self.space.as_mut() else {
+            return Vec::new();
+        };
+        let incoming = if to_space {
+            &space.urls
+        } else {
+            &space.terminal
+        };
+        if space.active == to_space || incoming.is_empty() {
+            space.grace_ends = None;
+            return Vec::new();
+        }
+        let outgoing = std::mem::replace(&mut self.defaults, incoming.clone());
+        space.active = to_space;
+        space.grace_ends =
+            (to_space && !space.terminal.is_empty()).then_some(now + self.timings.grace);
+        self.home = HomeRelay::Unconnected;
+        self.probe = None;
+        let wait = self.next_connect_wait();
+        self.phase = Phase::FallbackConnecting {
+            next_probe: Some(now + wait),
+        };
+        let mut actions = vec![FallbackAction::InsertRelays(self.defaults.clone())];
+        if !to_space {
+            actions.push(FallbackAction::MarkDeadRelays(outgoing.clone()));
+        }
+        actions.push(FallbackAction::RemoveRelays(outgoing));
+        actions
+    }
+
     /// `probe` finished; `answered` when a custom relay answered it.
     fn probe_finished(
         &mut self,
@@ -501,7 +688,7 @@ impl FallbackMachine {
         }
         self.probe = None;
         if answered {
-            self.swap_relays(false, &mut actions);
+            self.swap_relays(false, now, &mut actions);
             self.phase = Phase::CustomConnecting {
                 grace_ends: now + self.timings.grace,
             };
@@ -601,12 +788,29 @@ impl FallbackMachine {
                 None => *home_lost = true,
             },
         }
+        if let Some(space) = &mut self.space {
+            if !space.active
+                || space.terminal.is_empty()
+                || !matches!(
+                    self.phase,
+                    Phase::FallbackConnecting { .. } | Phase::FallenBack { .. }
+                )
+                || self
+                    .home
+                    .connected()
+                    .is_some_and(|url| space.urls.contains(url))
+            {
+                space.grace_ends = None;
+            } else {
+                space.grace_ends.get_or_insert(now + self.timings.grace);
+            }
+        }
     }
 
     /// Puts the default relays in the custom ones' place (`to_defaults`), or
     /// the custom relays back in the defaults' place: the incoming relays are
     /// added before the outgoing ones leave, so the map never runs empty.
-    fn swap_relays(&self, to_defaults: bool, actions: &mut Vec<FallbackAction>) {
+    fn swap_relays(&mut self, to_defaults: bool, now: Instant, actions: &mut Vec<FallbackAction>) {
         // Without default relays the custom ones never leave: the map never
         // runs empty.
         if !self.has_defaults {
@@ -622,6 +826,15 @@ impl FallbackMachine {
         }
         if !outgoing.is_empty() {
             actions.push(FallbackAction::RemoveRelays(outgoing.clone()));
+        }
+        if let Some(space) = &mut self.space {
+            if to_defaults {
+                space.grace_ends = (!space.terminal.is_empty()).then_some(now + self.timings.grace);
+            } else {
+                self.defaults = space.urls.clone();
+                space.active = true;
+                space.grace_ends = None;
+            }
         }
     }
 

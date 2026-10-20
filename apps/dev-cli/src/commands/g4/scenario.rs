@@ -210,6 +210,7 @@ impl RunPlan {
         match &self.relays {
             RelayChoice::Default => 0,
             RelayChoice::Custom(custom) => custom.urls().len(),
+            RelayChoice::Space { .. } => self.relays.preferred_urls().len(),
         }
     }
 }

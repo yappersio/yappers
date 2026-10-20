@@ -140,6 +140,8 @@ impl G4Node {
             RelayRouteStatus::Default => "default",
             RelayRouteStatus::CustomConnecting => "custom-connecting",
             RelayRouteStatus::Custom { .. } => "custom",
+            RelayRouteStatus::SpaceConnecting => "space-connecting",
+            RelayRouteStatus::Space { .. } => "space",
             RelayRouteStatus::FallbackConnecting => "fallback-connecting",
             RelayRouteStatus::FallenBack { .. } => "fallen-back",
         }

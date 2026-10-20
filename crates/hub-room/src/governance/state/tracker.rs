@@ -449,6 +449,11 @@ impl Book {
                 _ => None,
             },
         );
+        state.infrastructure = current(ctx, space_field(SpaceField::Infrastructure), |_| true)
+            .and_then(|node| match &graph.nodes[node].action {
+                Action::SpaceInfrastructureSet(set) => Some((graph.nodes[node].id(), set.clone())),
+                _ => None,
+            });
         state.history_policy = current(ctx, space_field(SpaceField::HistoryPolicy), |_| true)
             .and_then(|node| match &graph.nodes[node].action {
                 Action::SpaceHistoryPolicySet(set) => Some((graph.nodes[node].id(), set.history)),

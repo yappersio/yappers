@@ -1,6 +1,8 @@
 //! Access, invitation and denial controls carried by scoped signed operations.
 //! These checks bind canonical shape and partition, not effective authority.
 
+pub use crate::space_infrastructure::RoomSpaceInfrastructureSetAction;
+
 use crate::codec::canonical_body;
 pub use crate::room_join_link::{RoomJoinLinkCreatedAction, RoomJoinLinkRevokedAction};
 pub use crate::room_moderation_controls::{
@@ -251,6 +253,7 @@ open_kind!(
     MEMBER_PURGED = 45,
     CONTENT_PRUNED = 47,
     CHANNEL_SLOW_MODE_SET = 49,
+    SPACE_INFRASTRUCTURE_SET = 50,
     NEW_MEMBER_WAIT_SET = 51
 );
 // Test round 1, T34: how a word-filter entry matches -- a whole word, or a
@@ -1964,6 +1967,7 @@ pub enum DecodedRoomScopedControlAction {
     ChannelPlacementSet(RoomChannelPlacementSetAction),
     SpaceAvatarSet(RoomSpaceAvatarSetAction),
     SpaceJoinPolicySet(RoomSpaceJoinPolicySetAction),
+    SpaceInfrastructureSet(RoomSpaceInfrastructureSetAction),
     RoleDefined(RoomRoleDefinedAction),
     RoleUpdated(RoomRoleUpdatedAction),
     RoleDeleted(RoomRoleDeletedAction),
@@ -2221,6 +2225,11 @@ impl RoomScopedControlAction {
     ) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::SPACE_JOIN_POLICY_SET, body)
     }
+    pub fn space_infrastructure_set(
+        body: &RoomSpaceInfrastructureSetAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::SPACE_INFRASTRUCTURE_SET, body)
+    }
     pub fn role_defined(body: &RoomRoleDefinedAction) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::ROLE_DEFINED, body)
     }
@@ -2389,6 +2398,10 @@ impl RoomScopedControlAction {
                 decode_canonical_body(self.body.as_slice())
                     .map(DecodedRoomScopedControlAction::SpaceJoinPolicySet)
             }
+            RoomScopedControlKind::SPACE_INFRASTRUCTURE_SET => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::SpaceInfrastructureSet)
+            }
             RoomScopedControlKind::ROLE_DEFINED => decode_canonical_body(self.body.as_slice())
                 .map(DecodedRoomScopedControlAction::RoleDefined),
             RoomScopedControlKind::ROLE_UPDATED => decode_canonical_body(self.body.as_slice())
@@ -2551,7 +2564,8 @@ pub fn decode_room_scoped_control_action(
         // Space-governance only (ADR 0055 plan slice S25a, owner decision
         // 23): the join policy is Space-wide governance, like the category
         // and avatar actions above, not a channel-scoped concern.
-        DecodedRoomScopedControlAction::SpaceJoinPolicySet(_) => public,
+        DecodedRoomScopedControlAction::SpaceJoinPolicySet(_)
+        | DecodedRoomScopedControlAction::SpaceInfrastructureSet(_) => public,
         // ADR 0055 plan slice S33a, owner decision 30: roles and the Admin
         // class are Space-wide governance and name no channel.
         DecodedRoomScopedControlAction::RoleDefined(_)

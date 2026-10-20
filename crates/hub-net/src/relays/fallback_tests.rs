@@ -87,6 +87,134 @@ fn custom_status() -> RelayRouteStatus {
     RelayRouteStatus::Custom { home: custom() }
 }
 
+#[test]
+fn space_is_tried_before_ours_and_recovery_keeps_tier_priority() {
+    let now = start();
+    let space = url("https://space.example.org");
+    let mut machine = FallbackMachine::with_space(
+        customs().into_iter().collect(),
+        vec![space.clone()],
+        defaults(),
+        RelayFallbackTimings::default(),
+        now,
+    );
+    assert_eq!(
+        machine.tick(now + GRACE),
+        vec![
+            FallbackAction::InsertRelays(vec![space.clone()]),
+            FallbackAction::RemoveRelays(customs()),
+        ]
+    );
+    assert_eq!(machine.status(), RelayRouteStatus::SpaceConnecting);
+    let later = now + 2 * GRACE;
+    assert_eq!(
+        machine.tick(later),
+        vec![
+            FallbackAction::InsertRelays(defaults()),
+            FallbackAction::MarkDeadRelays(vec![space.clone()]),
+            FallbackAction::RemoveRelays(vec![space.clone()]),
+        ]
+    );
+    let probe = started_probe(&machine.observe(later, [(&default_a(), true)]));
+    assert_eq!(
+        machine.preferred_probe_finished(later, probe, Some(PreferredTier::Space)),
+        vec![
+            FallbackAction::InsertRelays(vec![space.clone()]),
+            FallbackAction::RemoveRelays(defaults())
+        ]
+    );
+    assert!(
+        machine
+            .preferred_probe_finished(later, probe, Some(PreferredTier::Primary))
+            .is_empty()
+    );
+    let probe = started_probe(&machine.observe(later, [(&space, true)]));
+    assert!(
+        machine
+            .preferred_probe_finished(later, probe, None)
+            .is_empty()
+    );
+    assert_eq!(
+        machine.status(),
+        RelayRouteStatus::Space {
+            home: space.clone()
+        }
+    );
+    let due = machine.deadline().unwrap();
+    let probe = started_probe(&machine.tick(due));
+    assert_eq!(
+        machine.preferred_probe_finished(due, probe, Some(PreferredTier::Primary)),
+        vec![
+            FallbackAction::InsertRelays(customs()),
+            FallbackAction::RemoveRelays(vec![space.clone()])
+        ]
+    );
+    machine.observe(due, [(&custom(), true)]);
+    assert_eq!(machine.status(), custom_status());
+    // Losing a recovered primary starts again with Space, not the terminal tier.
+    machine.observe(due, [(&custom(), false)]);
+    assert_eq!(
+        machine.tick(due + GRACE)[0],
+        FallbackAction::InsertRelays(vec![space])
+    );
+}
+
+#[tokio::test]
+async fn space_recovery_does_not_release_dead_custom_routes_or_block_healthy_standby_routes() {
+    let custom = CustomRelays::parse(&["http://127.0.0.1:1"]).unwrap();
+    let space = url("http://127.0.0.1:2");
+    let choice = RelayChoice::Custom(custom.clone()).with_space_relays([space.clone()]);
+    let endpoint = Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::custom(custom.urls().iter().cloned()))
+        .clear_ip_transports()
+        .portmapper_config(PortmapperConfig::Disabled)
+        .bind()
+        .await
+        .unwrap();
+    avoid_dead_custom_relays(endpoint.id(), custom.urls(), &RelayMap::empty());
+    let mut driver = Driver::new(
+        endpoint.clone(),
+        choice,
+        [url("http://127.0.0.1:3")].into_iter().collect(),
+        RelayFallbackTimings::default(),
+        RelayStatusPublisher::default(),
+        RelayTls::PLATFORM,
+    )
+    .unwrap();
+    let mut probe = None;
+    driver
+        .apply(
+            vec![
+                FallbackAction::MarkDeadRelays(vec![space.clone()]),
+                FallbackAction::RemoveRelays(vec![space.clone()]),
+            ],
+            &mut probe,
+        )
+        .await;
+    driver
+        .apply(
+            vec![FallbackAction::InsertRelays(vec![space.clone()])],
+            &mut probe,
+        )
+        .await;
+    let dead = |url| crate::relays::unreachable::is_unreachable(endpoint.id(), url);
+    assert!(dead(&custom.urls()[0]));
+    assert!(!dead(&space));
+    driver
+        .apply(
+            vec![
+                FallbackAction::InsertRelays(custom.urls().to_vec()),
+                FallbackAction::RemoveRelays(vec![space.clone()]),
+            ],
+            &mut probe,
+        )
+        .await;
+    assert!(!dead(&custom.urls()[0]));
+    assert!(!dead(&space));
+    endpoint.close().await;
+    crate::relays::unreachable::forget_endpoint(endpoint.id());
+}
+
 fn fallen_back_status() -> RelayRouteStatus {
     RelayRouteStatus::FallenBack { home: default_a() }
 }
@@ -642,12 +770,13 @@ async fn the_monitor_falls_back_when_the_custom_relay_goes_down() {
     let mut statuses = publisher.subscribe();
     let monitor = spawn_with_tls(
         endpoint.clone(),
-        custom,
+        RelayChoice::Custom(custom),
         default_map,
         LIVE_TIMINGS,
         publisher,
         RelayTls::insecure_for_tests(),
-    );
+    )
+    .expect("preferred relay choice has a monitor");
 
     tokio::time::timeout(
         Duration::from_secs(20),
@@ -707,11 +836,12 @@ async fn the_monitor_ends_when_its_endpoint_closes() {
     let mut statuses = publisher.subscribe();
     let monitor = spawn_relay_fallback(
         endpoint.clone(),
-        custom,
+        RelayChoice::Custom(custom),
         RelayMap::empty(),
         RelayFallbackTimings::default(),
         publisher,
-    );
+    )
+    .expect("preferred relay choice has a monitor");
     tokio::time::timeout(
         Duration::from_secs(10),
         statuses.wait_for(|update| update.status == RelayRouteStatus::CustomConnecting),

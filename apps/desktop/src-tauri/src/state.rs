@@ -232,7 +232,7 @@ pub use scoped_space_settings::{
     ScopedJoinLinkResponse, ScopedJoinLinksResponse, ScopedJoinPolicyResponse,
     ScopedJoinRequestCountsResponse, ScopedMessageSearchResponse, ScopedOperationResponse,
     ScopedPendingJoinRequestsResponse, ScopedPendingJoinsResponse, ScopedRedeemJoinLinkResponse,
-    ScopedSpaceAvatarImageResponse,
+    ScopedSpaceAvatarImageResponse, ScopedSpaceRelaysResponse,
 };
 pub(crate) use scoped_spaces::ScopedErrorKind;
 pub use scoped_spaces::{

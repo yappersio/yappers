@@ -84,6 +84,11 @@ pub struct ScopedOperationResponse {
     operation_id: String,
 }
 
+#[derive(Debug, Serialize)]
+pub struct ScopedSpaceRelaysResponse {
+    relays: Vec<String>,
+}
+
 impl ScopedOperationResponse {
     /// For `scoped_moderation.rs`'s kick, ban, unban and leave (ADR 0055 plan
     /// slice S36a), whose results share this shape.
@@ -578,6 +583,39 @@ pub(super) fn map_scoped_space_avatar_fetch_network_error(
 }
 
 impl DesktopState {
+    pub async fn scoped_space_relays(
+        &self,
+        space_id: String,
+    ) -> Result<ScopedSpaceRelaysResponse, DesktopStateError> {
+        let room = parse_scoped_room_id(&space_id)?;
+        let _operation = self.operations.lock().await;
+        self.ready_account()?;
+        let relays = self
+            .app
+            .scoped_rooms()
+            .space_relays(room)
+            .map_err(map_scoped_room_error)?;
+        Ok(ScopedSpaceRelaysResponse { relays })
+    }
+
+    pub async fn scoped_set_space_relays(
+        &self,
+        space_id: String,
+        relays: Vec<String>,
+    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+        let room = parse_scoped_room_id(&space_id)?;
+        let now = now_ms()?;
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
+            .await?;
+        let operation = self
+            .app
+            .scoped_rooms()
+            .set_space_relays(device.signing_device(), room, &relays, now)
+            .map_err(map_scoped_room_error)?;
+        Ok(ScopedOperationResponse::new(operation))
+    }
+
     /// [`SCOPED_CONTENT_STAGING_DIRECTORY`], created on first use. Shared by
     /// every scoped command that encrypts content before importing it.
     pub(super) fn scoped_content_staging_directory(

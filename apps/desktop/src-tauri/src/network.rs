@@ -161,6 +161,7 @@ pub struct DesktopNetwork {
     start_on_last_resort: bool,
     /// Wave R3: the same for a rebind while the custom relays' fallback had dropped them.
     start_off_custom_relays: bool,
+    start_off_space_relays: Vec<hub_net::IrohRelayUrl>,
 }
 
 enum DesktopNetworkOwner {
@@ -441,6 +442,7 @@ impl DesktopNetwork {
             dm_history_lifecycle: tokio::sync::watch::channel(()).0,
             start_on_last_resort: false,
             start_off_custom_relays: false,
+            start_off_space_relays: Vec::new(),
         }
     }
 
@@ -497,6 +499,11 @@ impl DesktopNetwork {
     /// fallback dropped, until one connects again; the starts after it as usual.
     pub(crate) fn start_next_off_custom_relays(&mut self) {
         self.start_off_custom_relays = true;
+    }
+
+    pub(crate) fn start_next_off_preferred_relays(&mut self, space: Vec<hub_net::IrohRelayUrl>) {
+        self.start_off_custom_relays = true;
+        self.start_off_space_relays = space;
     }
 
     /// How the running network's latest start settled the account's HubCard
@@ -813,6 +820,7 @@ impl DesktopNetwork {
         // resort.
         let start_on_last_resort = std::mem::take(&mut self.start_on_last_resort);
         let start_off_custom_relays = std::mem::take(&mut self.start_off_custom_relays);
+        let start_off_space_relays = std::mem::take(&mut self.start_off_space_relays);
         let Some(config) = self.config.as_ref() else {
             return Ok(false);
         };
@@ -905,6 +913,7 @@ impl DesktopNetwork {
                                 relay_status: config.relay_status.clone(),
                                 start_on_last_resort,
                                 start_off_custom_relays,
+                                start_off_space_relays,
                                 ..AccountNetworkRuntimeConfig::default()
                             },
                             content,
@@ -918,6 +927,7 @@ impl DesktopNetwork {
                             relay_status: config.relay_status.clone(),
                             start_on_last_resort,
                             start_off_custom_relays,
+                            start_off_space_relays,
                             ..AccountNetworkRuntimeConfig::default()
                         };
                         match content {

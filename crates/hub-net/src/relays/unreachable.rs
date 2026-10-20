@@ -63,6 +63,16 @@ pub(crate) fn clear_unreachable(local: EndpointId, by: DeadBy) {
     with_table(|table| remove(table, local, by));
 }
 
+pub(crate) fn known_dead(local: EndpointId, by: DeadBy) -> BTreeSet<RelayUrl> {
+    with_table(|table| {
+        table
+            .get(&local)
+            .and_then(|sets| sets.get(&by))
+            .cloned()
+            .unwrap_or_default()
+    })
+}
+
 /// `local` was bound again: it avoids nothing until a monitor says so.
 pub(crate) fn forget_endpoint(local: EndpointId) {
     with_table(|table| table.remove(&local));

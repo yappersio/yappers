@@ -7677,3 +7677,6 @@ mod group_tests;
 
 #[path = "group_approval_tests.rs"]
 mod group_approval_tests;
+
+#[path = "infrastructure_tests.rs"]
+mod infrastructure_tests;

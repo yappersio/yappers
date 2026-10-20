@@ -137,6 +137,9 @@ fn draft_writes(
         }],
         Action::SpaceAvatarSet(_) => vec![SubjectKey::SpaceField(SpaceField::Avatar)],
         Action::SpaceJoinPolicySet(_) => vec![SubjectKey::SpaceField(SpaceField::JoinPolicy)],
+        Action::SpaceInfrastructureSet(_) => {
+            vec![SubjectKey::SpaceField(SpaceField::Infrastructure)]
+        }
         Action::SpaceHistoryPolicySet(_) => {
             vec![SubjectKey::SpaceField(SpaceField::HistoryPolicy)]
         }

@@ -98,8 +98,12 @@ impl RelaySetting {
     /// `choice` as the file holds it, with canonical URLs.
     fn of(choice: &RelayChoice) -> Self {
         match choice {
-            RelayChoice::Default => Self::Default,
-            RelayChoice::Custom(custom) => Self::Custom {
+            RelayChoice::Default | RelayChoice::Space { custom: None, .. } => Self::Default,
+            RelayChoice::Custom(custom)
+            | RelayChoice::Space {
+                custom: Some(custom),
+                ..
+            } => Self::Custom {
                 urls: relay_urls(custom),
                 pkarr: custom.pkarr().map(ToString::to_string),
             },
@@ -345,6 +349,8 @@ impl From<&RelayStatusUpdate> for RelayStatusDto {
             RelayRouteStatus::Default => ("default", None),
             RelayRouteStatus::CustomConnecting => ("custom_connecting", None),
             RelayRouteStatus::Custom { home } => ("custom", Some(home.to_string())),
+            RelayRouteStatus::SpaceConnecting => ("space_connecting", None),
+            RelayRouteStatus::Space { home } => ("space", Some(home.to_string())),
             RelayRouteStatus::FallbackConnecting => ("fallback_connecting", None),
             RelayRouteStatus::FallenBack { home } => ("fallen_back", Some(home.to_string())),
         };
@@ -375,8 +381,14 @@ pub struct RelaySettingsResponse {
 impl RelaySettingsResponse {
     fn new(choice: &RelayChoice, status: &RelayStatusUpdate, applies: bool) -> Self {
         let (choice, urls, pkarr) = match choice {
-            RelayChoice::Default => ("default", Vec::new(), None),
-            RelayChoice::Custom(custom) => (
+            RelayChoice::Default | RelayChoice::Space { custom: None, .. } => {
+                ("default", Vec::new(), None)
+            }
+            RelayChoice::Custom(custom)
+            | RelayChoice::Space {
+                custom: Some(custom),
+                ..
+            } => (
                 "custom",
                 relay_urls(custom),
                 custom.pkarr().map(ToString::to_string),

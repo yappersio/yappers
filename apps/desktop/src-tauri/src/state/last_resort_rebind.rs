@@ -39,6 +39,8 @@ pub(crate) enum DeadRelays {
     Ours,
     /// The custom relays' fallback dropped them for the defaults.
     Custom,
+    /// Both preferred tiers failed; the operator's relays are in use.
+    Preferred,
 }
 
 impl DeadRelays {
@@ -47,6 +49,22 @@ impl DeadRelays {
         if update.last_resort {
             Some(Self::Ours)
         } else if matches!(update.status, RelayRouteStatus::FallenBack { .. }) {
+            Some(
+                if matches!(update.choice, hub_net::RelayChoice::Space { .. }) {
+                    Self::Preferred
+                } else {
+                    Self::Custom
+                },
+            )
+        } else if matches!(update.status, RelayRouteStatus::Space { .. })
+            && matches!(
+                update.choice,
+                hub_net::RelayChoice::Space {
+                    custom: Some(_),
+                    ..
+                }
+            )
+        {
             Some(Self::Custom)
         } else {
             None
@@ -77,7 +95,12 @@ impl RebindPolicy {
                 self.gap_passed(now).then_some(dead)
             }
             // A stopping network clears the status; only a running one ends the stretch.
-            (Some(_), None) if update.status != RelayRouteStatus::Off => {
+            (Some(_), None)
+                if !matches!(
+                    update.status,
+                    RelayRouteStatus::Off | RelayRouteStatus::SpaceConnecting
+                ) =>
+            {
                 self.dead = None;
                 None
             }
@@ -178,6 +201,9 @@ impl DesktopState {
             match dead {
                 DeadRelays::Ours => network.start_next_on_last_resort(),
                 DeadRelays::Custom => network.start_next_off_custom_relays(),
+                DeadRelays::Preferred => network.start_next_off_preferred_relays(
+                    self.relay_status.current().choice.space_urls().to_vec(),
+                ),
             }
             let restarted = self
                 .restart_network_for_settings(&mut network, generation)
@@ -288,6 +314,22 @@ mod tests {
         );
         assert_eq!(policy.observe(&update(fallen_back(), true), start), None);
         assert_eq!(policy.dead(), Some(DeadRelays::Ours));
+    }
+
+    #[test]
+    fn space_relay_fallback_rebinds_only_the_failed_tiers() {
+        let mut state = update(fallen_back(), false);
+        state.choice =
+            RelayChoice::Default.with_space_relays(["https://space.example/".parse().unwrap()]);
+        assert_eq!(DeadRelays::of(&state), Some(DeadRelays::Preferred));
+        state.status = RelayRouteStatus::Space {
+            home: state.choice.space_urls()[0].clone(),
+        };
+        assert_eq!(DeadRelays::of(&state), None);
+        state.choice =
+            RelayChoice::Custom(hub_net::CustomRelays::parse(&["https://own.example/"]).unwrap())
+                .with_space_relays(state.choice.space_urls().to_vec());
+        assert_eq!(DeadRelays::of(&state), Some(DeadRelays::Custom));
     }
 
     /// A new stretch of dead relays rebinds again only once the gap has passed.

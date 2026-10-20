@@ -25,6 +25,9 @@ use hub_net::{
 use hub_store::{DeviceRouteSelector, LocalIdentity};
 use tokio::{sync::mpsc, time::Instant};
 
+mod relay_plan;
+use relay_plan::RelayRouteTasks;
+
 use crate::account_attachment_fetcher::AccountAttachmentFetcher;
 use crate::account_recovery_discovery::AccountRecoveryDiscoveryRuntime;
 use crate::account_restore::service::AccountRestoreServiceRuntime;
@@ -136,6 +139,8 @@ pub struct AccountNetworkRuntimeConfig {
     /// replaces was rebound, so the account endpoint stays off them from its bind on until
     /// one connects again (`hub_net::avoid_dead_custom_relays`).
     pub start_off_custom_relays: bool,
+    /// Previously failed Space URLs, retained only while still selected on this start.
+    pub start_off_space_relays: Vec<iroh::RelayUrl>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -314,7 +319,7 @@ impl AccountNetworkRuntime {
         app: Arc<HubApp>,
         mode: EndpointMode,
         mailbox: &DefaultMailboxRoute,
-        config: AccountNetworkRuntimeConfig,
+        mut config: AccountNetworkRuntimeConfig,
         content: Option<AccountContentRuntimeConfig>,
     ) -> Result<Self, AccountNetworkRuntimeError> {
         let local_account = app
@@ -348,6 +353,13 @@ impl AccountNetworkRuntime {
                 error,
             )
             .await);
+        }
+        if mode != EndpointMode::LocalOnly {
+            config.relays = crate::scoped_room::space_relay_choice(&app, &config.relays)
+                .unwrap_or_else(|error| {
+                    tracing::warn!(?error, "Space relay selection unavailable at startup");
+                    config.relays.configured()
+                });
         }
         let mut degradations = Degradations::default();
         let (server, content) = match content {
@@ -420,13 +432,21 @@ impl AccountNetworkRuntime {
                 &last_resort_relay_map(),
             );
         }
-        if let RelayChoice::Custom(custom) = &config.relays
+        let mut dropped = config
+            .start_off_space_relays
+            .iter()
+            .filter(|url| config.relays.space_urls().contains(url))
+            .cloned()
+            .collect::<Vec<_>>();
+        if let RelayChoice::Custom(custom) = config.relays.configured()
             && config.start_off_custom_relays
-            && mode != EndpointMode::LocalOnly
         {
+            dropped.extend_from_slice(custom.urls());
+        }
+        if !dropped.is_empty() && mode != EndpointMode::LocalOnly {
             hub_net::avoid_dead_custom_relays(
                 server.endpoint().id(),
-                custom.urls(),
+                &dropped,
                 &default_relay_map(),
             );
         }
@@ -454,7 +474,12 @@ impl AccountNetworkRuntime {
         };
         // P-FORWARD-COMPAT D9: what an older build parked runs again once.
         crate::parked_replay::replay_parked_unknown(&app, &server.signing_device());
-        let relay_fallback = start_relay_route(server.endpoint(), mode, &config);
+        let relay_fallback = RelayRouteTasks::start(
+            Arc::clone(&app),
+            server.endpoint().clone(),
+            mode,
+            config.clone(),
+        );
         let message_clock = crate::message_clock::spawn(
             &app,
             server.endpoint().clone(),
@@ -1461,12 +1486,12 @@ impl AccountNetworkRuntime {
 /// The relay monitors of one runtime: the custom choice's fallback (plan
 /// slice N1), and the last resort (Wave R3), which adds n0's public relays
 /// only while none of ours connects.
-struct RelayRouteTasks {
+struct RelayMonitors {
     fallback: Option<RelayFallbackTask>,
     last_resort: LastResortTask,
 }
 
-impl RelayRouteTasks {
+impl RelayMonitors {
     /// Stops both monitors; an error means one panicked.
     async fn shutdown(self) -> Result<(), tokio::task::JoinError> {
         let last_resort = self.last_resort.shutdown().await;
@@ -1484,11 +1509,11 @@ impl RelayRouteTasks {
 /// on its new endpoint. Wave R3: every public network also runs the last
 /// resort, over the custom relays and the defaults. The local-only transport
 /// has no relays.
-fn start_relay_route(
+fn start_relay_monitors(
     endpoint: &IrohEndpoint,
     mode: EndpointMode,
     config: &AccountNetworkRuntimeConfig,
-) -> Option<RelayRouteTasks> {
+) -> Option<RelayMonitors> {
     let fallback = start_relay_fallback(endpoint, mode, config);
     if mode == EndpointMode::LocalOnly {
         return None;
@@ -1501,7 +1526,7 @@ fn start_relay_route(
         config.relay_status.clone().unwrap_or_default(),
         config.start_on_last_resort,
     );
-    Some(RelayRouteTasks {
+    Some(RelayMonitors {
         fallback,
         last_resort,
     })
@@ -1510,11 +1535,9 @@ fn start_relay_route(
 /// Our relays, which the last resort stands in for: the defaults and the custom ones.
 fn our_relays(config: &AccountNetworkRuntimeConfig) -> Vec<iroh::RelayUrl> {
     let mut ours = default_relay_map().urls::<Vec<_>>();
-    if let RelayChoice::Custom(custom) = &config.relays {
-        for url in custom.urls() {
-            if !ours.contains(url) {
-                ours.push(url.clone());
-            }
+    for url in config.relays.preferred_urls() {
+        if !ours.contains(&url) {
+            ours.push(url);
         }
     }
     ours
@@ -1540,15 +1563,13 @@ fn start_relay_fallback(
             publish(RelayRouteStatus::Default);
             None
         }
-        (RelayChoice::Custom(custom), EndpointMode::Public | EndpointMode::RelayOnly) => {
-            Some(spawn_relay_fallback(
-                endpoint.clone(),
-                custom.clone(),
-                default_relay_map(),
-                RelayFallbackTimings::default(),
-                config.relay_status.clone().unwrap_or_default(),
-            ))
-        }
+        (_, EndpointMode::Public | EndpointMode::RelayOnly) => spawn_relay_fallback(
+            endpoint.clone(),
+            config.relays.clone(),
+            default_relay_map(),
+            RelayFallbackTimings::default(),
+            config.relay_status.clone().unwrap_or_default(),
+        ),
     }
 }
 

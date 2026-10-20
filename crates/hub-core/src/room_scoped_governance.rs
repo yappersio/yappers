@@ -125,6 +125,7 @@ pub enum SpaceField {
     Checkpoint,
     NewMemberWait,
     Description,
+    Infrastructure,
     /// A field this build does not know, by its code.
     Unknown(u16),
 }
@@ -140,6 +141,7 @@ open_field!(
     Checkpoint = 6,
     NewMemberWait = 7,
     Description = 8,
+    Infrastructure = 10,
 );
 
 /// The channel setting a [`SubjectKey::ChannelField`] subject names (ADR

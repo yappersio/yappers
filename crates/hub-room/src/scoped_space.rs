@@ -486,6 +486,8 @@ pub enum ScopedRejectReason {
     SpaceAvatarPermissionDenied,
     #[error("issuer lacks manage_space permission for the Space join policy")]
     SpaceJoinPolicyPermissionDenied,
+    #[error("issuer lacks manage_space permission for Space infrastructure")]
+    SpaceInfrastructurePermissionDenied,
     #[error("issuer lacks manage_space permission for the Space history policy")]
     SpaceHistoryPolicyPermissionDenied,
     #[error("message edit does not bind its exact original create, or the create is not a message")]
@@ -680,6 +682,7 @@ impl ScopedRejectReason {
                 | Self::ChannelPlacementPermissionDenied
                 | Self::SpaceAvatarPermissionDenied
                 | Self::SpaceJoinPolicyPermissionDenied
+                | Self::SpaceInfrastructurePermissionDenied
                 | Self::SpaceHistoryPolicyPermissionDenied
                 | Self::MessageDeletePermissionDenied
                 | Self::SendMessagePermissionDenied

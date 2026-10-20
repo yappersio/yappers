@@ -221,10 +221,16 @@ impl RoomGovernance {
     }
 
     /// Records that the writer's changes landed.
-    fn land(&mut self) {
+    fn land(&mut self) -> bool {
+        let relay_changed = self.uncommitted.as_ref().is_some_and(|pending| {
+            let after = self.evaluator.current_state();
+            pending.before.infrastructure() != after.infrastructure()
+                || pending.before.is_archived() != after.is_archived()
+        });
         self.uncommitted = None;
         self.authored.clear();
         self.authored_changed.clear();
+        relay_changed
     }
 
     /// Moves the evaluator's clock to `now_ms` if that is later, returning
@@ -1535,8 +1541,10 @@ pub(super) fn committed(app: &HubApp, room_id: RoomId, operations: &[SignedRoomS
     for operation in operations {
         governance.authored.remove(&operation.unsigned.operation_id);
     }
-    if governance.authored.is_empty() {
-        governance.land();
+    if governance.authored.is_empty() && governance.land() {
+        app.scoped_room_runtime
+            .relay_pin_changes()
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
     }
 }
 
@@ -1545,8 +1553,12 @@ pub(super) fn committed(app: &HubApp, room_id: RoomId, operations: &[SignedRoomS
 pub(super) fn landed(app: &HubApp, room_id: RoomId) {
     let slot = app.scoped_room_runtime.governances().slot(room_id);
     let mut guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(governance) = guard.as_mut() {
-        governance.land();
+    if let Some(governance) = guard.as_mut()
+        && governance.land()
+    {
+        app.scoped_room_runtime
+            .relay_pin_changes()
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
     }
 }
 

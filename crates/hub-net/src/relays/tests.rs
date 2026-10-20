@@ -233,3 +233,31 @@ fn attended_endpoints_add_the_default_relays_to_custom_ones() {
     );
     assert_eq!(RelayChoice::Default.pkarr(), None);
 }
+
+#[test]
+fn space_relays_are_bounded_ordered_and_secondary_to_the_stored_choice() {
+    let custom = CustomRelays::parse(&["https://own.example/"])
+        .unwrap()
+        .with_pkarr(Some("https://own.example/pkarr".parse().unwrap()));
+    let stored = RelayChoice::Custom(custom.clone());
+    let pins = std::iter::once(custom.urls()[0].clone()).chain((0..10).flat_map(|n| {
+        let url: RelayUrl = format!("https://space-{n}.example/").parse().unwrap();
+        [url.clone(), url]
+    }));
+    let choice = stored.with_space_relays(pins);
+    assert_eq!(choice.configured(), stored);
+    assert_eq!(choice.space_urls().len(), MAX_SPACE_RELAYS);
+    assert_eq!(choice.space_urls()[0].as_str(), "https://space-0.example/");
+    assert_eq!(choice.space_urls()[5].as_str(), "https://space-5.example/");
+    assert_eq!(choice.preferred_urls()[0], custom.urls()[0]);
+    assert_eq!(choice.primary().unwrap(), custom);
+    assert_eq!(choice.pkarr(), stored.pkarr());
+    assert_eq!(choice.with_space_relays([]), stored);
+    let space_only = RelayChoice::Default.with_space_relays(choice.space_urls().to_vec());
+    assert_eq!(space_only.configured(), RelayChoice::Default);
+    assert_eq!(space_only.primary().unwrap().urls(), choice.space_urls());
+    assert_eq!(
+        space_only.with_space_relays(choice.space_urls().to_vec()),
+        space_only
+    );
+}

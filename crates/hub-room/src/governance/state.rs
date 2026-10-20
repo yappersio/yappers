@@ -39,6 +39,7 @@
 //! effective revocations and effective invites name it, each record giving
 //! its own count, so a join through a link touches only that link.
 
+use hub_core::space_infrastructure::RoomSpaceInfrastructureSetAction;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -244,6 +245,7 @@ pub struct GovernanceState {
     update_required: bool,
     avatar: Option<ScopedSpaceAvatarState>,
     join_policy: Option<(RoomOperationId, RoomScopedJoinPolicy)>,
+    infrastructure: Option<(RoomOperationId, RoomSpaceInfrastructureSetAction)>,
     history_policy: Option<(RoomOperationId, RoomHistoryEntitlement)>,
     /// The word filter's current settings and pages (test round 1, T34).
     word_filter_settings: Option<GovernanceWordFilterVersion>,
@@ -337,6 +339,7 @@ impl GovernanceState {
             update_required: false,
             avatar: None,
             join_policy: None,
+            infrastructure: None,
             history_policy: None,
             word_filter_settings: None,
             word_filter_pages: BTreeMap::new(),
@@ -411,6 +414,7 @@ impl GovernanceState {
             update_required,
             avatar,
             join_policy,
+            infrastructure,
             history_policy,
             word_filter_settings,
             word_filter_pages,
@@ -476,6 +480,7 @@ mod row {
     pub(super) const ROUTE: u8 = 18;
     pub(super) const EVERYONE: u8 = 19;
     pub(super) const DESCRIPTION: u8 = 21;
+    pub(super) const INFRASTRUCTURE: u8 = 22;
     pub(super) const JOIN_LINK: u8 = 20;
     // A channel checkpoint's rows (slice SC5).
     pub(super) const CHANNEL: u8 = 32;
@@ -568,6 +573,9 @@ impl GovernanceState {
                     .id(operation_id.as_bytes())
                     .u32(u32::from(policy.code())),
             );
+        }
+        if let Some((operation_id, _)) = &self.infrastructure {
+            push(CheckpointEntry::new(row::INFRASTRUCTURE).id(operation_id.as_bytes()));
         }
         if let Some((operation_id, history)) = self.history_policy {
             push(
@@ -1953,6 +1961,12 @@ impl GovernanceState {
     #[must_use]
     pub fn space_avatar(&self) -> Option<&ScopedSpaceAvatarState> {
         self.avatar.as_ref()
+    }
+
+    /// The latest authorized relay pin; an empty list explicitly clears it.
+    #[must_use]
+    pub fn infrastructure(&self) -> Option<&RoomSpaceInfrastructureSetAction> {
+        self.infrastructure.as_ref().map(|(_, value)| value)
     }
 
     /// The Space's current join policy, `INVITE_ONLY` until one is set.

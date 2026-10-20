@@ -44,6 +44,11 @@ pub use last_resort::{LastResortTask, LastResortTimings, avoid_dead_relays, spaw
 
 /// The most custom relays one device names.
 pub const MAX_CUSTOM_RELAYS: usize = 3;
+/// The bounded union of joined Spaces, ordered by the account's persisted join order.
+pub const MAX_SPACE_RELAYS: usize = 6;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpaceRelays(Vec<RelayUrl>);
 
 /// The longest entry parsed at all; its canonical URL must then fit
 /// [`RELAY_URL_BYTES`].
@@ -196,6 +201,11 @@ pub enum RelayChoice {
     Default,
     /// The user's own relays, with the default ones as a fallback.
     Custom(CustomRelays),
+    /// Account preference first, then signed pins of joined Spaces, then ours.
+    Space {
+        custom: Option<CustomRelays>,
+        pinned: SpaceRelays,
+    },
 }
 
 impl RelayChoice {
@@ -212,20 +222,91 @@ impl RelayChoice {
     /// place.
     #[must_use]
     pub fn with_relays_after(&self, defaults: &[RelayUrl]) -> Self {
-        match self {
-            Self::Default => Self::Default,
-            Self::Custom(custom) => {
-                let mut urls = custom.urls.clone();
-                for url in defaults.iter().cloned() {
-                    if !urls.contains(&url) {
-                        urls.push(url);
-                    }
-                }
-                Self::Custom(CustomRelays {
-                    urls,
-                    pkarr: custom.pkarr.clone(),
-                })
+        if matches!(self, Self::Default) {
+            return Self::Default;
+        }
+        let mut urls = self.preferred_urls();
+        for url in defaults {
+            if !urls.contains(url) {
+                urls.push(url.clone());
             }
+        }
+        Self::Custom(CustomRelays {
+            urls,
+            pkarr: self.pkarr().cloned(),
+        })
+    }
+
+    /// The user's stored choice, without the derived Space tier.
+    #[must_use]
+    pub fn configured(&self) -> Self {
+        match self {
+            Self::Space { custom, .. } => custom.clone().map_or(Self::Default, Self::Custom),
+            _ => self.clone(),
+        }
+    }
+
+    /// Bounded, first-wins Space pins; the caller validates signed records before selecting them.
+    #[must_use]
+    pub fn with_space_relays(&self, urls: impl IntoIterator<Item = RelayUrl>) -> Self {
+        let custom = match self.configured() {
+            Self::Custom(custom) => Some(custom),
+            _ => None,
+        };
+        let mut pinned = Vec::new();
+        for url in urls {
+            if custom.as_ref().is_some_and(|own| own.contains(&url)) || pinned.contains(&url) {
+                continue;
+            }
+            pinned.push(url);
+            if pinned.len() == MAX_SPACE_RELAYS {
+                break;
+            }
+        }
+        if pinned.is_empty() {
+            return custom.map_or(Self::Default, Self::Custom);
+        }
+        Self::Space {
+            custom,
+            pinned: SpaceRelays(pinned),
+        }
+    }
+
+    #[must_use]
+    pub fn space_urls(&self) -> &[RelayUrl] {
+        match self {
+            Self::Space { pinned, .. } => &pinned.0,
+            _ => &[],
+        }
+    }
+
+    /// All preferred URLs, in tier order, for last-resort and dead-address accounting.
+    #[must_use]
+    pub fn preferred_urls(&self) -> Vec<RelayUrl> {
+        let mut urls = self.primary().map_or_else(Vec::new, |primary| primary.urls);
+        for url in self.space_urls() {
+            if !urls.contains(url) {
+                urls.push(url.clone());
+            }
+        }
+        urls
+    }
+
+    pub(crate) fn primary(&self) -> Option<CustomRelays> {
+        match self {
+            Self::Default => None,
+            Self::Custom(custom)
+            | Self::Space {
+                custom: Some(custom),
+                ..
+            } => Some(custom.clone()),
+            Self::Space {
+                custom: None,
+                pinned,
+            } => Some(CustomRelays {
+                urls: pinned.0.clone(),
+                pkarr: None,
+            }),
         }
     }
 
@@ -235,6 +316,7 @@ impl RelayChoice {
         match self {
             Self::Default => None,
             Self::Custom(custom) => custom.pkarr(),
+            Self::Space { custom, .. } => custom.as_ref().and_then(CustomRelays::pkarr),
         }
     }
 
@@ -244,6 +326,9 @@ impl RelayChoice {
         match self {
             Self::Default => Some(RelayMode::Custom(default_relay_map())),
             Self::Custom(custom) => Some(RelayMode::Custom(custom.relay_map())),
+            Self::Space { .. } => self
+                .primary()
+                .map(|primary| RelayMode::Custom(primary.relay_map())),
         }
     }
 }
@@ -335,6 +420,10 @@ pub enum RelayRouteStatus {
     CustomConnecting,
     /// A custom relay is the connected home relay.
     Custom { home: RelayUrl },
+    /// Waiting for the selected Space relay tier.
+    SpaceConnecting,
+    /// A relay pinned by a joined Space is connected.
+    Space { home: RelayUrl },
     /// No custom relay answered for the grace: the default relays took their
     /// place and no default relay is connected yet, or a probe decides
     /// whether the custom relays are really down.

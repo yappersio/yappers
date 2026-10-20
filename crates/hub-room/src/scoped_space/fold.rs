@@ -497,6 +497,7 @@
 //! judgment is the judge's in the fold's reading.
 
 use hub_core::room_permission_controls::RoomPermissionOverrideTarget;
+use hub_core::space_infrastructure::RoomSpaceInfrastructureSetAction;
 
 use std::{
     fmt,
@@ -1201,6 +1202,7 @@ pub struct ScopedSpaceState {
     /// owner decision 23). `None` means the implicit `INVITE_ONLY` default
     /// still holds -- see [`ScopedSpaceState::join_policy`].
     join_policy: Option<ScopedSpaceJoinPolicyState>,
+    infrastructure: Option<(RoomOperationId, RoomSpaceInfrastructureSetAction)>,
     /// Every admitted `SPACE_HISTORY_POLICY_SET` with effect, keyed by its own
     /// operation id, to the position the fold applied it at and the history
     /// it sets (ADR 0055 plan slice S35): the one applied last is the Space's
@@ -1337,6 +1339,7 @@ impl ScopedSpaceState {
             channel_placements: BTreeMap::new(),
             space_avatar: None,
             join_policy: None,
+            infrastructure: None,
             history_policies: BTreeMap::new(),
             join_histories: BTreeMap::new(),
             mailbox_routes: BTreeMap::new(),
@@ -2773,6 +2776,12 @@ impl ScopedSpaceState {
         self.space_avatar.as_ref()
     }
 
+    /// The relay pin selected by canonical governance order.
+    #[must_use]
+    pub fn infrastructure(&self) -> Option<&RoomSpaceInfrastructureSetAction> {
+        self.infrastructure.as_ref().map(|(_, value)| value)
+    }
+
     /// The Space's current join policy (ADR 0055 plan slice S25a, owner
     /// decision 23): `INVITE_ONLY` until at least one `SPACE_JOIN_POLICY_SET`
     /// has been admitted -- a Space is invite-only until its owner opens it
@@ -3586,6 +3595,12 @@ fn authorize_governance(
         DecodedRoomScopedControlAction::SpaceJoinPolicySet(_) => {
             authorize_space_join_policy_set(state, operation)
         }
+        DecodedRoomScopedControlAction::SpaceInfrastructureSet(_) => require_permission(
+            state,
+            operation,
+            RoomPermissions::MANAGE_SPACE,
+            ScopedRejectReason::SpaceInfrastructurePermissionDenied,
+        ),
         DecodedRoomScopedControlAction::Denial(action) => {
             authorize_denial(state, operation, &action)
         }
@@ -8464,6 +8479,9 @@ fn apply_admitted_governance(
                 operation_id,
                 policy: action.policy,
             });
+        }
+        DecodedRoomScopedControlAction::SpaceInfrastructureSet(action) => {
+            state.infrastructure = Some((operation_id, action.clone()));
         }
         // The same plain overwrite, kept as the order the fold applied each
         // setting in, since a join reads the last one of those in its own
