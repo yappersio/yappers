@@ -278,6 +278,7 @@ pub(super) async fn establish_responder<A: AudioSessionResponderAuth>(
         write_wire_body(
             control.send_mut(),
             &AudioSessionReady {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 transcript_id: transcript_id(transcript)?,
             },

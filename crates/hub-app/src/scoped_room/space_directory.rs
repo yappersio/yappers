@@ -147,6 +147,7 @@ impl DirectoryRecord {
             ),
         };
         Ok(AccountOperationPayload {
+            ext: Default::default(),
             version: WireVersion::new(),
             operation_kind,
             // The directory fold reads no causal parents (ADR 0055 owner

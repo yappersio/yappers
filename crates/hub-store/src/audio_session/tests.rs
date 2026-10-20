@@ -45,6 +45,7 @@ impl Fixture {
             max_duration_ms: 20_000,
         };
         let offer = AudioOffer {
+            ext: Default::default(),
             version: WireVersion::new(),
             context,
             created_at_ms: 1_000,
@@ -67,6 +68,7 @@ impl Fixture {
 
     fn accept(&self, marker: u8, secret: [u8; 32]) -> (PacketEnvelope, AudioAccept) {
         let value = AudioAccept {
+            ext: Default::default(),
             version: WireVersion::new(),
             context: self.context,
             offer_packet_id: self.offer_envelope.packet_id,
@@ -90,6 +92,7 @@ impl Fixture {
 
     fn reject(&self, marker: u8) -> (PacketEnvelope, AudioReject) {
         let value = AudioReject {
+            ext: Default::default(),
             version: WireVersion::new(),
             context: self.context,
             offer_packet_id: self.offer_envelope.packet_id,
@@ -113,6 +116,7 @@ impl Fixture {
 
     fn stop(&self, marker: u8, created_at_ms: u64) -> (PacketEnvelope, AudioStop) {
         let value = AudioStop {
+            ext: Default::default(),
             version: WireVersion::new(),
             context: self.context,
             offer_packet_id: self.offer_envelope.packet_id,

@@ -107,6 +107,7 @@ impl Fixture {
             .clone();
         let catalog_id = derive_catalog_id(&empty_catalog(root.account_id())).unwrap();
         let bundle = PairingBootstrapBundle {
+            ext: Default::default(),
             version: WireVersion::new(),
             session_id: PairingSessionId::from_bytes([50; 16]),
             transcript_digest: PairingTranscriptDigest::from_bytes([51; 32]),

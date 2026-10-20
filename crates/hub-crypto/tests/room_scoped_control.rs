@@ -559,6 +559,7 @@ fn generate_invite_accept_vectors() {
         },
     };
     let id_body = hub_core::room_scoped_operation::RoomScopedOperationIdBody {
+        ext: Default::default(),
         version: hub_core::wire::WireVersion::new(),
         scope,
         author_account_id: AccountId::from_bytes([12; 32]),

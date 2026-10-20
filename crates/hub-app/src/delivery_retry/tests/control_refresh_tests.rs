@@ -213,6 +213,7 @@ async fn queued_friend_request_reaches_a_recipient_that_added_a_device() {
     .unwrap()
     .receive_from_mailbox_with_finalized_authority(
         FriendControlBody::Request(FriendRequestBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             authority: authority.carrier,
             packet: refreshed.envelope,

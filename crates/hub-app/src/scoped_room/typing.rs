@@ -638,6 +638,7 @@ impl ScopedRoomUseCases {
                 TypingFlags::STOPPED
             };
             let signal = device.sign_typing_signal(TypingSignalUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 room_id,
                 channel_id,
@@ -811,6 +812,7 @@ mod tests {
         created_at_ms: u64,
     ) -> TypingSignalUnsigned {
         TypingSignalUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             room_id: RoomId::from_bytes([9; RoomId::BYTE_LEN]),
             channel_id: channel(),

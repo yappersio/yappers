@@ -1496,6 +1496,7 @@ async fn direct_historical_packet_and_delayed_receipt_survive_restart_and_revoke
         .prepare_packet_authority(&pending.envelope, sender_device.as_ref())
         .unwrap();
     let retried_body = FriendPacketBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         authority: retry_authority.carrier,
         packet: pending.envelope.clone(),
@@ -2100,6 +2101,7 @@ fn packet_body(
         })
         .unwrap();
     FriendPacketBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         authority: prepare_packet_authority(&packet, source.clone(), Some((current, source)))
             .unwrap()

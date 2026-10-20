@@ -136,7 +136,7 @@ pub const VOICE_LINK_CLOSE_RETRY_AFTER_MS: std::ops::RangeInclusive<u32> = 250..
 
 /// One side's opening of a voice link: who it is and which participation it
 /// links from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VoiceLinkHello {
     pub version: WireVersion,
     pub room_id: RoomId,
@@ -151,6 +151,7 @@ pub struct VoiceLinkHello {
     pub nonce: VoiceLinkNonce,
     pub issued_at_ms: u64,
     pub expires_at_ms: u64,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 impl VoiceLinkHello {
@@ -315,12 +316,13 @@ fn derive_session_id(context: &str, digest: &VoiceLinkTranscriptDigest) -> Audio
     AudioSessionId::from_bytes(session_id)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VoiceLinkProofUnsigned {
     pub version: WireVersion,
     pub role: VoiceLinkRole,
     pub transcript_digest: VoiceLinkTranscriptDigest,
     pub exporter_binding: VoiceLinkExporterBinding,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 impl VoiceLinkProofUnsigned {
@@ -353,10 +355,11 @@ impl SignedVoiceLinkProof {
 }
 
 /// The responder's last handshake message: the link is open.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VoiceLinkReady {
     pub version: WireVersion,
     pub transcript_digest: VoiceLinkTranscriptDigest,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 impl VoiceLinkReady {
@@ -822,35 +825,50 @@ canonical_body!(
     VoiceLinkHello,
     "voice-link-hello-v1",
     VOICE_LINK_HELLO_BYTES,
-    VoiceLinkHello::validate_shape
+    VoiceLinkHello::validate_shape;
+    ext = crate::limits::FRAME_EXTENSION_BYTES
 );
 canonical_body!(
     VoiceLinkTranscript,
     "voice-link-transcript-v1",
     VOICE_LINK_TRANSCRIPT_BYTES,
-    VoiceLinkTranscript::validate_shape
+    VoiceLinkTranscript::validate_shape;
+    nested = |value: &VoiceLinkTranscript| {
+crate::codec::validate_nested_body(&value.initiator)?;
+crate::codec::validate_nested_body(&value.responder)?;
+Ok(())
+}
 );
 canonical_body!(
     VoiceLinkProofUnsigned,
     "voice-link-proof-unsigned-v1",
     VOICE_LINK_PROOF_UNSIGNED_BYTES,
-    VoiceLinkProofUnsigned::validate_shape
+    VoiceLinkProofUnsigned::validate_shape;
+    ext = crate::limits::FRAME_EXTENSION_BYTES
 );
 canonical_body!(
     SignedVoiceLinkProof,
     "voice-link-proof-v1",
     VOICE_LINK_PROOF_BYTES,
-    SignedVoiceLinkProof::validate_shape
+    SignedVoiceLinkProof::validate_shape;
+    nested = |value: &SignedVoiceLinkProof| crate::codec::validate_nested_body(&value.unsigned)
 );
 canonical_body!(
     VoiceLinkReady,
     "voice-link-ready-v1",
     VOICE_LINK_READY_BYTES,
-    VoiceLinkReady::validate_shape
+    VoiceLinkReady::validate_shape;
+    ext = crate::limits::FRAME_EXTENSION_BYTES
 );
 
 impl private::Sealed for VoiceLinkFrame {}
 impl CanonicalBody for VoiceLinkFrame {
+    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        let value = self;
+        (&value.kind).validate_nested_regions()?;
+        Ok(())
+    }
+
     const BODY_NAME: &'static str = "voice-link-frame-v1";
     const MAX_BODY_BYTES: usize = VOICE_LINK_FRAME_BYTES;
     const MAX_EXTENSION_BYTES: usize = VOICE_LINK_FRAME_EXTENSION_BYTES;
@@ -945,4 +963,20 @@ pub enum VoiceLinkShapeError {
     InvalidUnsupportedTag,
     #[error("voice link frame tag {0} is unknown to this build")]
     UnknownFrameKind(u16),
+}
+
+impl VoiceLinkFrameKind {
+    pub(crate) fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        let value = self;
+        match value {
+            Self::MediaKeyGrant(nested_field_0) => {
+                crate::codec::validate_nested_body(nested_field_0)?;
+            }
+            Self::Stream(nested_field_0) => {
+                crate::codec::validate_nested_body(nested_field_0)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
 }

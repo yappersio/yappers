@@ -119,6 +119,7 @@ impl PreparedPairingRecoveryRequest {
         exporter_digest: PairingRecoveryExporterDigest,
     ) -> PairingRecoveryRequestUnsigned {
         PairingRecoveryRequestUnsigned {
+            ext: Default::default(),
             activation: self.activation.clone(),
             version: WireVersion::new(),
             purpose: PairingRecoveryPurpose::POST_AUTHORIZATION,
@@ -337,6 +338,7 @@ pub fn seal_pairing_recovery_bootstrap(
         HpkeEncapsulation::from_bytes(encapsulation),
     );
     let unsigned = PairingRecoveryBootstrapUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         metadata,
         ciphertext: BoundedBytes::new(ciphertext)
@@ -425,6 +427,7 @@ pub fn create_pairing_recovery_installed(
     let metadata = &opened.metadata;
     requester
         .sign_pairing_recovery_installed(PairingRecoveryInstalledUnsigned {
+            ext: Default::default(),
             activation: activation.clone(),
             version: WireVersion::new(),
             purpose: PairingRecoveryPurpose::POST_AUTHORIZATION,

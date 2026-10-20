@@ -14,8 +14,9 @@ use crate::{
 
 pub const CHANNEL_OBJECT_KEY_GRANT_INFO: &[u8] = b"hub.channel-object-key-grant.v1";
 pub const CHANNEL_OBJECT_KEY_GRANT_AAD_BYTES: usize = 373;
-pub const CHANNEL_OBJECT_KEY_GRANT_UNSIGNED_BYTES: usize = 454;
-pub const CHANNEL_OBJECT_KEY_GRANT_BYTES: usize = 519;
+pub const CHANNEL_OBJECT_KEY_GRANT_UNSIGNED_BYTES: usize =
+    454 + crate::limits::SMALL_EXTENSION_BYTES;
+pub const CHANNEL_OBJECT_KEY_GRANT_BYTES: usize = 519 + crate::limits::SMALL_EXTENSION_BYTES + 1;
 pub const CHANNEL_OBJECT_KEY_GRANT_PAGE_ITEMS: usize = 32;
 pub const CHANNEL_OBJECT_KEY_GRANT_PAGE_BYTES: usize = 64 * 1_024;
 
@@ -44,6 +45,7 @@ pub struct ChannelObjectKeyGrantUnsigned {
     pub aad: ChannelObjectKeyGrantAad,
     pub hpke_enc: HpkeEncapsulation,
     pub wrapped_content_key: ContentKeyCiphertext,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,6 +60,7 @@ pub struct ChannelObjectKeyGrant {
 pub struct ChannelObjectKeyGrantPage {
     pub version: WireVersion,
     pub grants: BoundedVec<ChannelObjectKeyGrant, CHANNEL_OBJECT_KEY_GRANT_PAGE_ITEMS>,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 impl ChannelObjectKeyGrantAad {
@@ -125,19 +128,28 @@ canonical_body!(
     ChannelObjectKeyGrantUnsigned,
     "channel-object-key-grant-unsigned-v1",
     CHANNEL_OBJECT_KEY_GRANT_UNSIGNED_BYTES,
-    ChannelObjectKeyGrantUnsigned::validate_shape
+    ChannelObjectKeyGrantUnsigned::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     ChannelObjectKeyGrant,
     "channel-object-key-grant-v1",
     CHANNEL_OBJECT_KEY_GRANT_BYTES,
-    ChannelObjectKeyGrant::validate_shape
+    ChannelObjectKeyGrant::validate_shape;
+    nested = |value: &ChannelObjectKeyGrant| crate::codec::validate_nested_body(&value.unsigned)
 );
 canonical_body!(
     ChannelObjectKeyGrantPage,
     "channel-object-key-grant-page-v1",
     CHANNEL_OBJECT_KEY_GRANT_PAGE_BYTES,
-    ChannelObjectKeyGrantPage::validate_shape
+    ChannelObjectKeyGrantPage::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES;
+    nested = |value: &ChannelObjectKeyGrantPage| {
+for nested_0 in (&value.grants).as_slice() {
+crate::codec::validate_nested_body(nested_0)?;
+}
+Ok(())
+}
 );
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

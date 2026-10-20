@@ -1,9 +1,9 @@
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use hub_core::{
-    bounded::BoundedVec,
-    channel_object_grant::*,
-    codec::{decode_canonical_body, encode_canonical_body},
-    ids::*,
-    wire::*,
+    bounded::BoundedVec, channel_object_grant::*, codec::decode_canonical_body, ids::*, wire::*,
 };
 
 fn vector(name: &str) -> Vec<u8> {
@@ -23,6 +23,7 @@ fn grant(generation: u32, sequence: u64) -> ChannelObjectKeyGrant {
     ChannelObjectKeyGrant {
         version: WireVersion::new(),
         unsigned: ChannelObjectKeyGrantUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             aad: ChannelObjectKeyGrantAad {
                 version: WireVersion::new(),
@@ -144,6 +145,7 @@ fn channel_grant_nested_versions_and_noncanonical_bytes_fail_closed() {
 fn channel_grant_pages_allow_32_and_reject_33_without_completeness_claim() {
     let value = grant(u32::MAX, u64::MAX);
     let page = ChannelObjectKeyGrantPage {
+        ext: Default::default(),
         version: WireVersion::new(),
         grants: BoundedVec::new(vec![value.clone(); 32]).unwrap(),
     };

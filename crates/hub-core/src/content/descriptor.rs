@@ -90,6 +90,7 @@ pub struct ContentOffer {
     pub recipient_manifest_id: ManifestId,
     pub descriptor: ContentDescriptor,
     pub content_key_slots: ContentKeySlots,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,6 +109,7 @@ pub struct ContentPrivateMetadata {
     pub media_type: Option<ContentType>,
     pub plaintext_blake3: [u8; 32],
     pub plaintext_bytes: u64,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 impl fmt::Debug for ContentPrivateMetadata {
@@ -296,7 +298,9 @@ canonical_body!(
     ContentOffer,
     "content-offer-v1",
     CONTENT_CONTROL_BODY_BYTES,
-    ContentOffer::validate_shape
+    ContentOffer::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES;
+    nested = |value: &ContentOffer| (&value.descriptor).validate_nested_regions()
 );
 canonical_body!(
     ContentVerifiedReceipt,
@@ -308,7 +312,8 @@ canonical_body!(
     ContentPrivateMetadata,
     "content-private-metadata-v1",
     CONTENT_METADATA_PLAINTEXT_BYTES,
-    ContentPrivateMetadata::validate_shape
+    ContentPrivateMetadata::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -343,4 +348,14 @@ pub enum ContentShapeError {
     InvalidPlaintextSize,
     #[error("content verification time must be nonzero")]
     ZeroVerifiedAt,
+}
+
+impl ContentDescriptor {
+    pub(crate) fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        let value = self;
+        for nested_0 in (&value.provider_hints).as_slice() {
+            crate::codec::validate_nested_body(nested_0)?;
+        }
+        Ok(())
+    }
 }

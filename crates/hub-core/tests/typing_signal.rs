@@ -1,5 +1,9 @@
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use hub_core::{
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::decode_canonical_body,
     domains::{SignatureDomain, signature_preimage},
     ids::{AccountId, DeviceId, RoomChannelId, RoomId},
     limits::{
@@ -42,6 +46,7 @@ const FLAGS_AT: usize = GENERATION_AT + 1;
 /// The vector's signal: the user types.
 fn unsigned() -> TypingSignalUnsigned {
     TypingSignalUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         room_id: RoomId::from_bytes([1; 32]),
         channel_id: RoomChannelId::from_bytes([2; 32]),

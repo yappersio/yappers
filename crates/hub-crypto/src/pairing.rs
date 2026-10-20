@@ -82,6 +82,7 @@ pub fn create_pairing_authorization_proposal(
         .map_err(|_| CryptoError::CanonicalTranscriptFailed)?;
     let stable_device_proof =
         initiator.sign_pairing_stable_device_proof(PairingStableDeviceProofUnsigned {
+            ext: Default::default(),
             version: hub_core::wire::WireVersion::new(),
             session_id: offer.session_id,
             requested_account_id: transcript.challenge.requested_account_id,
@@ -213,6 +214,7 @@ pub fn seal_pairing_confirmation(
     )?;
 
     Ok(PairingConfirmation {
+        ext: Default::default(),
         version: hub_core::wire::WireVersion::new(),
         role,
         encapsulation: HpkeEncapsulation::from_bytes(encapsulation),

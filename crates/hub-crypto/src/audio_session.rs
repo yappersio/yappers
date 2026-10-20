@@ -97,6 +97,7 @@ pub fn create_audio_session_proof(
         .transcript_id()
         .map_err(|_| CryptoError::CanonicalTranscriptFailed)?;
     device.sign_audio_session_proof(AudioSessionProofUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         role,
         transcript_id,

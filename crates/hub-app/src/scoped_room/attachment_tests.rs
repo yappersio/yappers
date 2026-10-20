@@ -1470,6 +1470,7 @@ fn build_message_revision_with_attachment_reference(
         media_type: ContentType::new(foreign_reference.media_type.clone()).unwrap(),
     };
     let payload = ChannelMessagePayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         text: None,
         attachments: BoundedVec::new(vec![reference]).unwrap(),
@@ -1573,6 +1574,7 @@ fn build_message_revision(
     .unwrap();
 
     let publication = ChannelObjectPublication {
+        ext: Default::default(),
         version: WireVersion::new(),
         kind: if original_create_operation_id.is_some() {
             ChannelPublicationKind::MESSAGE_EDITED
@@ -1585,6 +1587,7 @@ fn build_message_revision(
     };
     let authority = authoring::writer_authority(room_id, channel_id, membership).unwrap();
     let id_body = RoomScopedOperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         scope: writer,
         author_account_id: account_id,
@@ -2052,6 +2055,7 @@ async fn a_stored_text_only_edit_still_shows_the_creates_attachments() {
     );
 
     let payload = ChannelMessagePayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         text: Some(ChannelMessageText::new("caption".to_owned()).unwrap()),
         attachments: BoundedVec::new(Vec::new()).unwrap(),
@@ -2188,6 +2192,7 @@ fn the_smallest_payload_naming_an_attachment_meets_the_derive_bound() {
         media_type: ContentType::new("a".to_owned()).unwrap(),
     };
     let payload = ChannelMessagePayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         text: None,
         attachments: BoundedVec::new(vec![reference]).unwrap(),

@@ -16,7 +16,7 @@ use crate::{
     wire::{Ed25519Signature, WireVersion},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomTargetJoinRequestUnsigned {
     pub version: WireVersion,
     pub room_id: RoomId,
@@ -27,6 +27,7 @@ pub struct RoomTargetJoinRequestUnsigned {
     pub requester_manifest_id: ManifestId,
     pub request_nonce: [u8; 32],
     pub requested_at_ms: u64,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 impl RoomTargetJoinRequestUnsigned {
@@ -86,6 +87,11 @@ pub fn derive_room_target_join_request_digest(
 
 impl private::Sealed for RoomTargetJoinRequestUnsigned {}
 impl CanonicalBody for RoomTargetJoinRequestUnsigned {
+    const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
+        Some(&self.ext)
+    }
+
     const BODY_NAME: &'static str = "room-target-join-request-unsigned-v1";
     const MAX_BODY_BYTES: usize = ROOM_TARGET_JOIN_REQUEST_UNSIGNED_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -96,6 +102,12 @@ impl CanonicalBody for RoomTargetJoinRequestUnsigned {
 
 impl private::Sealed for SignedRoomTargetJoinRequest {}
 impl CanonicalBody for SignedRoomTargetJoinRequest {
+    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        let value = self;
+        crate::codec::validate_nested_body(&value.unsigned)?;
+        Ok(())
+    }
+
     const BODY_NAME: &'static str = "signed-room-target-join-request-v1";
     const MAX_BODY_BYTES: usize = ROOM_TARGET_JOIN_REQUEST_SIGNED_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {

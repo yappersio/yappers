@@ -101,6 +101,7 @@ pub struct RoomScopedOperationIdBody {
     pub created_at_ms: u64,
     pub operation_kind: RoomOperationKind,
     pub operation_body: RoomOperationBody,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -313,19 +314,22 @@ canonical_body!(
     RoomScopedOperationIdBody,
     "room-scoped-operation-id-body-v1",
     SIGNED_ROOM_OPERATION_BYTES,
-    RoomScopedOperationIdBody::validate_shape
+    RoomScopedOperationIdBody::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     RoomScopedOperationUnsigned,
     "room-scoped-operation-unsigned-v1",
     SIGNED_ROOM_OPERATION_BYTES,
-    RoomScopedOperationUnsigned::validate_integrity
+    RoomScopedOperationUnsigned::validate_integrity;
+    forward_ext = id_body, crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     SignedRoomScopedOperation,
     "signed-room-scoped-operation-v1",
     SIGNED_ROOM_OPERATION_BYTES,
-    SignedRoomScopedOperation::validate_integrity
+    SignedRoomScopedOperation::validate_integrity;
+    nested = |value: &SignedRoomScopedOperation| crate::codec::validate_nested_body(&value.unsigned)
 );
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

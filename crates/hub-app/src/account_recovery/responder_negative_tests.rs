@@ -240,6 +240,7 @@ fn probe_with(
     capability: RecoveryCapability,
 ) -> RecoveryProbe {
     let body = RecoveryProbeBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         topic_id: context.material.topic_id(),
         endpoint_id: endpoint,

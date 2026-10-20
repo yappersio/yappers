@@ -668,7 +668,7 @@ impl<'de> Deserialize<'de> for StreamControl {
 
 /// What the sharer signs for one frame: which share and frame, its capture
 /// time, its flags and codec, and its payload's digest.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VideoFrameOrigin {
     pub version: WireVersion,
     pub room_id: RoomId,
@@ -683,6 +683,7 @@ pub struct VideoFrameOrigin {
     pub flags: VideoFrameFlags,
     pub codec: AudioCodecProfile,
     pub payload_digest: VideoPayloadDigest,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 impl VideoFrameOrigin {
@@ -790,7 +791,7 @@ impl SignedVideoFrame {
 
 /// A signed frame's origin and signature, read from its plaintext, and where
 /// its payload starts there ([`SignedVideoFrame::parse`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SignedVideoFrameParts {
     pub origin: VideoFrameOrigin,
     pub signature: Ed25519Signature,
@@ -908,6 +909,17 @@ fn all_zero(bytes: &[u8]) -> bool {
 
 impl private::Sealed for StreamControl {}
 impl CanonicalBody for StreamControl {
+    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        let value = self;
+        match value {
+            Self::KeyGrant(nested_field_0) => {
+                crate::codec::validate_nested_body(nested_field_0)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     const BODY_NAME: &'static str = "stream-control-v1";
     const MAX_BODY_BYTES: usize = STREAM_CONTROL_BYTES;
     const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
@@ -924,6 +936,11 @@ impl CanonicalBody for StreamControl {
 
 impl private::Sealed for VideoFrameOrigin {}
 impl CanonicalBody for VideoFrameOrigin {
+    const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
+        Some(&self.ext)
+    }
+
     const BODY_NAME: &'static str = "video-frame-origin-v1";
     const MAX_BODY_BYTES: usize = VIDEO_FRAME_ORIGIN_BYTES;
 

@@ -1,7 +1,10 @@
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use data_encoding::{Encoding, Specification};
 use hub_core::{
     bounded::BoundedString,
-    codec::encode_canonical_body,
     ids::{DeviceId, IrohEndpointId, PairingSessionId},
     limits::{PAIRING_QR_PAYLOAD_BYTES, PAIRING_QR_VISIBLE_CHARS},
     pairing::{
@@ -144,6 +147,7 @@ fn pairing_qr_errors_and_payload_debug_do_not_disclose_secret() {
 
 fn qr_payload() -> PairingQrPayload {
     PairingQrPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         offer: PairingSessionOffer {
             version: WireVersion::new(),

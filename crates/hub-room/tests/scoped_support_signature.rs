@@ -142,6 +142,7 @@ impl Fixture {
             authority_grant_id: None,
         };
         let body = RoomScopedOperationIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             scope,
             author_account_id: self.root.account_id(),

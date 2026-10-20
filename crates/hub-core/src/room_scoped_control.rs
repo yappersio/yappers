@@ -3141,7 +3141,7 @@ fn control_shape_error(
 
 /// A governance action: its own core, then its extension region.
 macro_rules! canonical {
-    ($body:ty, $name:literal, $limit:ident $(, $reason:literal)?) => {
+    ($body:ty, $name:literal, $limit:ident $(, $reason:literal)? $(; nested = $nested:expr)?) => {
         canonical_body!(
             $body,
             $name,
@@ -3150,6 +3150,7 @@ macro_rules! canonical {
                 control_shape_error(error, control_reason!($($reason)?))
             };
             ext = SMALL_EXTENSION_BYTES
+            $(; nested = $nested)?
         );
     };
 }
@@ -3203,7 +3204,8 @@ canonical!(
     RoomTargetInviteAcceptanceAction,
     "room-target-invite-acceptance-v1",
     ROOM_TARGET_INVITE_ACCEPTANCE_BODY_BYTES,
-    "invalid target invite acceptance"
+    "invalid target invite acceptance";
+    nested = |value: &RoomTargetInviteAcceptanceAction| crate::codec::validate_nested_body(&value.request)
 );
 canonical!(
     RoomTargetInviteCancellationAction,

@@ -331,6 +331,7 @@ mod tests {
 
     fn possession(digest: u8) -> RoomJoinLinkPossession {
         RoomJoinLinkPossession {
+            ext: Default::default(),
             version: WireVersion::new(),
             room_id: RoomId::from_bytes([1; 32]),
             link_operation_id: RoomOperationId::from_bytes([2; 32]),

@@ -742,6 +742,7 @@ impl ScopedRoomUseCases {
                 .map(|attachment| attachment.reference(UNSIGNED_ORIGIN_PLACEHOLDER))
                 .collect(),
             reply_to.map(|target_operation_id| ChannelMessageReplyReference {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 target_operation_id,
             }),
@@ -848,6 +849,7 @@ impl ScopedRoomUseCases {
             )?;
             let causal_parents = authoring::causal_parents_excluding(store, writer, previous)?;
             let publication = ChannelObjectPublication {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 kind: ChannelPublicationKind::ATTACHMENT,
                 commitment: attachment.commitment.clone(),
@@ -856,6 +858,7 @@ impl ScopedRoomUseCases {
             };
             let operation_authority = authoring::writer_authority(room_id, channel_id, membership)?;
             let id_body = RoomScopedOperationIdBody {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 scope: writer,
                 author_account_id: account_id,
@@ -934,6 +937,7 @@ impl ScopedRoomUseCases {
         )?;
 
         let publication = ChannelObjectPublication {
+            ext: Default::default(),
             version: WireVersion::new(),
             kind: ChannelPublicationKind::MESSAGE_CREATED,
             commitment: encrypted.commitment.clone(),
@@ -942,6 +946,7 @@ impl ScopedRoomUseCases {
         };
         let message_authority = authoring::writer_authority(room_id, channel_id, membership)?;
         let id_body = RoomScopedOperationIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             scope: writer,
             author_account_id: account_id,
@@ -1017,6 +1022,7 @@ fn attachment_message_body(
     reply_to: Option<ChannelMessageReplyReference>,
 ) -> Result<Vec<u8>, ScopedRoomError> {
     let payload = ChannelMessagePayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         text: caption,
         attachments: BoundedVec::new(references)?,

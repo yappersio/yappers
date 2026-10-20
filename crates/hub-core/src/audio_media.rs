@@ -58,6 +58,7 @@ pub struct MediaKeyGrantUnsigned {
     pub aad: MediaKeyGrantAad,
     pub hpke_enc: HpkeEncapsulation,
     pub wrapped_key: ContentKeyCiphertext,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 /// One device-signed live-audio media-frame key grant.
@@ -158,13 +159,15 @@ canonical_body!(
     MediaKeyGrantUnsigned,
     "media-key-grant-unsigned-v1",
     MEDIA_KEY_GRANT_UNSIGNED_BYTES,
-    MediaKeyGrantUnsigned::validate_shape
+    MediaKeyGrantUnsigned::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     SignedMediaKeyGrant,
     "signed-media-key-grant-v1",
     MEDIA_KEY_GRANT_SIGNED_BYTES,
-    SignedMediaKeyGrant::validate_shape
+    SignedMediaKeyGrant::validate_shape;
+    nested = |value: &SignedMediaKeyGrant| crate::codec::validate_nested_body(&value.unsigned)
 );
 canonical_body!(
     MediaFrameAad,
@@ -382,6 +385,20 @@ pub enum MediaControlMessage {
 impl private::Sealed for MediaControlMessage {}
 
 impl CanonicalBody for MediaControlMessage {
+    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        let value = self;
+        match value {
+            Self::MediaKeyGrant(nested_field_0) => {
+                crate::codec::validate_nested_body(nested_field_0)?;
+            }
+            Self::Stream(nested_field_0) => {
+                crate::codec::validate_nested_body(nested_field_0)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     const BODY_NAME: &'static str = "media-control-message-v1";
     const MAX_BODY_BYTES: usize = AUDIO_SESSION_BODY_BYTES;
     const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;

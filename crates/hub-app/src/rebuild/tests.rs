@@ -506,6 +506,7 @@ fn profile_operation(
         ext: Default::default(),
     };
     let payload = AccountOperationPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         operation_kind: AccountOperationKind::PROFILE_SET,
         causal_parents: OperationCausalParents::new(parents).expect("causal parents"),

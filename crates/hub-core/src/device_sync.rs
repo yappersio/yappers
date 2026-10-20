@@ -71,17 +71,20 @@ pub struct SyncOpen {
     pub device_generation: u32,
     pub advertised_heads: SyncHeads,
     pub budget: SyncBudget,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AutomergeSyncMessage {
     pub version: WireVersion,
     pub message: AutomergeMessageBytes,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncSessionClose {
     pub version: WireVersion,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,6 +92,7 @@ pub struct SyncSessionError {
     pub version: WireVersion,
     pub error_code: DeviceSyncErrorCode,
     pub detail: SyncErrorDetail,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,6 +101,7 @@ pub struct DeviceSyncRecord {
     pub record_kind: DeviceSyncRecordKind,
     pub schema_version: u16,
     pub payload: DeviceSyncRecordPayload,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,6 +110,7 @@ pub struct DeviceSyncBody {
     pub control_kind: DeviceSyncCarrierKind,
     pub schema_version: u16,
     pub payload: DeviceSyncPayload,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 impl SyncOpen {
@@ -187,6 +193,7 @@ impl DeviceSyncRecord {
         body: &T,
     ) -> Result<Self, DeviceSyncError> {
         Ok(Self {
+            ext: Default::default(),
             version: WireVersion::new(),
             record_kind,
             schema_version: 1,
@@ -240,6 +247,7 @@ impl DeviceSyncRecord {
 impl DeviceSyncBody {
     pub fn from_record(record: &DeviceSyncRecord) -> Result<Self, DeviceSyncError> {
         Ok(Self {
+            ext: Default::default(),
             version: WireVersion::new(),
             control_kind: DeviceSyncCarrierKind::OPAQUE_PAYLOAD,
             schema_version: 1,
@@ -268,36 +276,42 @@ canonical_body!(
     "sync-open-v1",
     CONTROL_PAYLOAD_BYTES,
     SyncOpen::validate_shape
+; ext = crate::limits::FRAME_EXTENSION_BYTES
 );
 canonical_body!(
     AutomergeSyncMessage,
     "automerge-sync-message-v1",
     DEVICE_SYNC_RECORD_PAYLOAD_BYTES,
     |_| Ok::<(), DeviceSyncShapeError>(())
+; ext = crate::limits::FRAME_EXTENSION_BYTES
 );
 canonical_body!(
     SyncSessionClose,
     "sync-session-close-v1",
     DEVICE_SYNC_RECORD_PAYLOAD_BYTES,
     |_| Ok::<(), DeviceSyncShapeError>(())
+; ext = crate::limits::FRAME_EXTENSION_BYTES
 );
 canonical_body!(
     SyncSessionError,
     "sync-session-error-v1",
     DEVICE_SYNC_RECORD_PAYLOAD_BYTES,
     |_| Ok::<(), DeviceSyncShapeError>(())
+; ext = crate::limits::FRAME_EXTENSION_BYTES
 );
 canonical_body!(
     DeviceSyncRecord,
     "device-sync-record-v1",
     CONTROL_PAYLOAD_BYTES,
     DeviceSyncRecord::validate_shape
+; ext = crate::limits::FRAME_EXTENSION_BYTES
 );
 canonical_body!(
     DeviceSyncBody,
     "device-sync-body-v1",
     DEVICE_SYNC_CONTROL_BODY_BYTES,
     DeviceSyncBody::validate_shape
+; ext = crate::limits::FRAME_EXTENSION_BYTES
 );
 
 impl WireBody for DeviceSyncBody {

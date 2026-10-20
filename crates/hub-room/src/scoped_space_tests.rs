@@ -386,6 +386,7 @@ fn publication_payload(
         },
     };
     encode_canonical_body(&ChannelObjectPublication {
+        ext: Default::default(),
         version: WireVersion::new(),
         kind,
         commitment,
@@ -433,6 +434,7 @@ fn governance_payload(control: &RoomScopedControlAction) -> Vec<u8> {
 
 fn tombstone_payload(message: ModelMessage) -> Vec<u8> {
     encode_canonical_body(&ChannelMessageTombstone {
+        ext: Default::default(),
         version: WireVersion::new(),
         message: message.identity,
         original_create_operation_id: message.create_operation_id,
@@ -671,6 +673,7 @@ impl HistoryBuilder<'_> {
         let cast = self.cast;
         let signer = &cast[author];
         let body = RoomScopedOperationIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             scope: draft.scope,
             author_account_id: signer.account,
@@ -866,6 +869,7 @@ impl HistoryBuilder<'_> {
         let request = requester
             .key
             .sign_room_target_join_request(RoomTargetJoinRequestUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 room_id: self.room,
                 invite_operation_id: invite_id,
@@ -2340,6 +2344,7 @@ fn role_reader_history(cast: &[Author]) -> (RoomId, Vec<SignedRoomScopedOperatio
     let request = requester
         .key
         .sign_room_target_join_request(RoomTargetJoinRequestUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             room_id: room,
             invite_operation_id: invite,

@@ -120,6 +120,7 @@ fn request_body(sender: &AccountFixture, receiver: &AccountFixture) -> FriendReq
         .unwrap()
         .into_parts();
     FriendRequestBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         authority,
         packet,
@@ -132,6 +133,7 @@ fn friend_packet_body(sender: &AccountFixture, receiver: &AccountFixture) -> Fri
         .unwrap()
         .into_parts();
     FriendPacketBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         authority,
         packet,

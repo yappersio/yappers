@@ -129,12 +129,13 @@ impl RoomJoinLinkRevokedAction {
 /// with the device it asks. The digest binds both sides' accounts, devices
 /// and fresh handshake nonces, so a proof holds for that one session only
 /// and no other device can replay it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomJoinLinkPossession {
     pub version: WireVersion,
     pub room_id: RoomId,
     pub link_operation_id: RoomOperationId,
     pub transcript_digest: RoomScopedSessionTranscriptDigest,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 impl RoomJoinLinkPossession {
@@ -319,6 +320,12 @@ impl CanonicalBody for RoomJoinLinkRequestStatement {
 
 impl private::Sealed for SignedRoomJoinLinkRequest {}
 impl CanonicalBody for SignedRoomJoinLinkRequest {
+    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        let value = self;
+        crate::codec::validate_nested_body(&value.device_authorization)?;
+        Ok(())
+    }
+
     const BODY_NAME: &'static str = "room-join-link-request-v1";
     const MAX_BODY_BYTES: usize = ROOM_JOIN_LINK_REQUEST_BYTES;
     const MAX_EXTENSION_BYTES: usize = ROOM_JOIN_LINK_REQUEST_EXTENSION_BYTES;
@@ -381,6 +388,11 @@ canonical_body!(
 
 impl private::Sealed for RoomJoinLinkPossession {}
 impl CanonicalBody for RoomJoinLinkPossession {
+    const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
+        Some(&self.ext)
+    }
+
     const BODY_NAME: &'static str = "room-join-link-possession-v1";
     const MAX_BODY_BYTES: usize = ROOM_JOIN_LINK_POSSESSION_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {

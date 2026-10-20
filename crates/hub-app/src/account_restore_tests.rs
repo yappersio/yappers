@@ -612,6 +612,7 @@ fn friend_hint(
     let grant = secrets.grant_for(holder).unwrap();
     let issued_at_ms = hub_core::time::unix_now_ms_saturating();
     let locator = hub_core::restore_locator::RestoreLocatorBody {
+        ext: Default::default(),
         version: hub_core::wire::WireVersion::new(),
         account_id: secrets.account_id(),
         claimant_endpoint_id: claimant,

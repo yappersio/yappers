@@ -1,6 +1,10 @@
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use hub_core::{
     audio_media::{MediaFrameAad, MediaKeyGrantAad, MediaKeyGrantUnsigned, SignedMediaKeyGrant},
-    codec::{CanonicalBody, CanonicalWireError, decode_canonical_body, encode_canonical_body},
+    codec::{CanonicalBody, CanonicalWireError, decode_canonical_body},
     ids::{AccountId, AudioSessionId, DeviceId, EncryptionKeyId, RoomChannelId, RoomId},
     limits::{
         MEDIA_FRAME_AAD_BYTES, MEDIA_KEY_GRANT_AAD_BYTES, MEDIA_KEY_GRANT_LIFETIME_MS,
@@ -33,6 +37,7 @@ fn aad_fixture() -> MediaKeyGrantAad {
 
 fn unsigned_fixture() -> MediaKeyGrantUnsigned {
     MediaKeyGrantUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         aad: aad_fixture(),
         hpke_enc: HpkeEncapsulation::from_bytes([9; 32]),

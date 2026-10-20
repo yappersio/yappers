@@ -82,6 +82,7 @@ pub struct PairingRecoveryRequestUnsigned {
     pub requester_nonce: PairingRecoveryNonce,
     pub exporter_digest: PairingRecoveryExporterDigest,
     pub activation: Option<crate::governance::GovernanceEnvelope>,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,6 +116,7 @@ pub struct PairingRecoveryBootstrapUnsigned {
     pub version: WireVersion,
     pub metadata: PairingRecoveryBootstrapEnvelopeMetadata,
     pub ciphertext: PairingRecoveryCiphertext,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,6 +143,7 @@ pub struct PairingRecoveryInstalledUnsigned {
     pub authorization_operation_id: GovernanceOpId,
     pub bootstrap_hash: PairingBootstrapHash,
     pub activation: crate::governance::GovernanceEnvelope,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -507,13 +510,23 @@ canonical_body!(
     PairingRecoveryRequestUnsigned,
     "pairing-recovery-request-unsigned-v1",
     PAIRING_RECOVERY_REQUEST_UNSIGNED_BYTES,
-    PairingRecoveryRequestUnsigned::validate_shape
+    PairingRecoveryRequestUnsigned::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES;
+    nested = |value: &PairingRecoveryRequestUnsigned| {
+crate::codec::validate_nested_body(&value.transcript)?;
+crate::codec::validate_nested_body(&value.authorization_proposal)?;
+if let Some(nested_0) = &value.activation {
+crate::codec::validate_nested_body(nested_0)?;
+}
+Ok(())
+}
 );
 canonical_body!(
     PairingRecoveryRequest,
     "pairing-recovery-request-v1",
     PAIRING_RECOVERY_REQUEST_BYTES,
-    PairingRecoveryRequest::validate_shape
+    PairingRecoveryRequest::validate_shape;
+    nested = |value: &PairingRecoveryRequest| crate::codec::validate_nested_body(&value.unsigned)
 );
 canonical_body!(
     PairingRecoveryBootstrapEnvelopeMetadata,
@@ -525,23 +538,28 @@ canonical_body!(
     PairingRecoveryBootstrapUnsigned,
     "pairing-recovery-bootstrap-unsigned-v1",
     PAIRING_RECOVERY_BOOTSTRAP_UNSIGNED_BYTES,
-    PairingRecoveryBootstrapUnsigned::validate_shape
+    PairingRecoveryBootstrapUnsigned::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     PairingRecoveryBootstrap,
     "pairing-recovery-bootstrap-v1",
     PAIRING_RECOVERY_BOOTSTRAP_BYTES,
-    PairingRecoveryBootstrap::validate_shape
+    PairingRecoveryBootstrap::validate_shape;
+    nested = |value: &PairingRecoveryBootstrap| crate::codec::validate_nested_body(&value.unsigned)
 );
 canonical_body!(
     PairingRecoveryInstalledUnsigned,
     "pairing-recovery-installed-unsigned-v1",
     PAIRING_RECOVERY_INSTALLED_UNSIGNED_BYTES,
-    PairingRecoveryInstalledUnsigned::validate_shape
+    PairingRecoveryInstalledUnsigned::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES;
+    nested = |value: &PairingRecoveryInstalledUnsigned| crate::codec::validate_nested_body(&value.activation)
 );
 canonical_body!(
     PairingRecoveryInstalled,
     "pairing-recovery-installed-v1",
     PAIRING_RECOVERY_INSTALLED_BYTES,
-    PairingRecoveryInstalled::validate_shape
+    PairingRecoveryInstalled::validate_shape;
+    nested = |value: &PairingRecoveryInstalled| crate::codec::validate_nested_body(&value.unsigned)
 );

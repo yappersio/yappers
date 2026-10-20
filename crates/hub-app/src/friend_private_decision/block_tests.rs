@@ -369,6 +369,7 @@ fn deliver_dm(
         .prepare_packet_authority(&delivery.envelope, &from.device)
         .unwrap();
     let body = FriendPacketBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         authority: authority.carrier,
         packet: delivery.envelope.clone(),

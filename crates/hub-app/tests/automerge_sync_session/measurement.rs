@@ -745,6 +745,7 @@ fn r03_signed_history_operation(
         .id_body;
     body.payload = BoundedBytes::new(
         encode_canonical_body(&hub_core::domain::AccountOperationPayload {
+            ext: Default::default(),
             version: WireVersion::new(),
             operation_kind: hub_core::wire::AccountOperationKind::SPACE_DIRECTORY_LEFT,
             causal_parents: hub_core::domain::OperationCausalParents::new(Vec::new()).unwrap(),

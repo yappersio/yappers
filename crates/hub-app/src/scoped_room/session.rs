@@ -840,6 +840,7 @@ async fn scoped_session_accept_inner(
     }
 
     let ready = RoomScopedReady {
+        ext: Default::default(),
         version: WireVersion::new(),
         transcript_digest: derive_room_scoped_session_transcript_digest(&transcript)?,
     };
@@ -1094,6 +1095,7 @@ fn build_hello(
         .checked_add(SCOPED_SESSION_HELLO_TTL_MS)
         .ok_or(ScopedSessionError::Protocol("hello expiry overflowed"))?;
     Ok(RoomScopedHello {
+        ext: Default::default(),
         version: WireVersion::new(),
         room_id,
         account_id,

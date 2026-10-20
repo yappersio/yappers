@@ -453,6 +453,7 @@ impl DmSender<'_> {
         .lab("encrypt a DM")?;
         let (authority, plan) = self.peer.packet_authority(&packet)?;
         let body = FriendPacketBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             authority,
             packet,
@@ -589,6 +590,7 @@ fn friend_request(
     let (authority, plan) = sender.packet_authority(&packet)?;
     Ok((
         FriendRequestBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             authority,
             packet,

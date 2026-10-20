@@ -1,3 +1,7 @@
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use data_encoding::HEXLOWER;
 use hub_core::{
     audio::{
@@ -7,7 +11,7 @@ use hub_core::{
         AudioScope, AudioScopeKind, AudioSessionContext, AudioStop, AudioStopReason,
         derive_audio_admission_capability_id, is_audio_control_content_type,
     },
-    codec::{CanonicalBody, decode_canonical_body, encode_canonical_body},
+    codec::{CanonicalBody, decode_canonical_body},
     ids::{AccountId, AudioSessionId, DeviceId, ManifestId, PacketId, RoomId, RoomOperationId},
     limits::{
         AUDIO_CHANNELS, AUDIO_CONTROL_BODY_BYTES, AUDIO_CONTROL_TTL_MS, AUDIO_FRAME_DURATION_MS,
@@ -371,6 +375,7 @@ fn context() -> AudioSessionContext {
 
 fn offer() -> AudioOffer {
     AudioOffer {
+        ext: Default::default(),
         version: WireVersion::new(),
         context: context(),
         created_at_ms: CREATED_AT_MS,
@@ -380,6 +385,7 @@ fn offer() -> AudioOffer {
 
 fn accept() -> AudioAccept {
     AudioAccept {
+        ext: Default::default(),
         version: WireVersion::new(),
         context: context(),
         offer_packet_id: PacketId::from_bytes([10; 32]),
@@ -392,6 +398,7 @@ fn accept() -> AudioAccept {
 
 fn reject() -> AudioReject {
     AudioReject {
+        ext: Default::default(),
         version: WireVersion::new(),
         context: context(),
         offer_packet_id: PacketId::from_bytes([10; 32]),
@@ -404,6 +411,7 @@ fn reject() -> AudioReject {
 
 fn stop() -> AudioStop {
     AudioStop {
+        ext: Default::default(),
         version: WireVersion::new(),
         context: context(),
         offer_packet_id: PacketId::from_bytes([10; 32]),

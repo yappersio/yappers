@@ -472,6 +472,7 @@ fn emit_audio_session_vectors() {
 
 fn hello_transcript(parameters: AudioSessionParameters) -> AudioSessionHelloTranscript {
     let hello = |role, nonce| AudioSessionHello {
+        ext: Default::default(),
         version: WireVersion::new(),
         role,
         parameters,

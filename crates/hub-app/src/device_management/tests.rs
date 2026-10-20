@@ -237,6 +237,7 @@ fn stale_revoke_ceremony_cannot_freeze_newly_accepted_target_source() {
         ext: Default::default(),
     };
     let payload = AccountOperationPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         operation_kind: AccountOperationKind::PROFILE_SET,
         causal_parents: OperationCausalParents::new(Vec::new()).unwrap(),

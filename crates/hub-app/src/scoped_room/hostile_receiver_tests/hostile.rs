@@ -70,6 +70,7 @@ fn another_authors_tombstone_cannot_delete_but_an_admins_can() {
     let raw = raw_sign(
         actor.device(),
         RoomScopedOperationIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             scope,
             author_account_id: actor.id(),
@@ -84,6 +85,7 @@ fn another_authors_tombstone_cannot_delete_but_an_admins_can() {
             operation_kind: RoomOperationKind::MODERATION,
             operation_body: BoundedBytes::new(
                 encode_canonical_body(&ChannelMessageTombstone {
+                    ext: Default::default(),
                     version: WireVersion::new(),
                     message: target_identity,
                     original_create_operation_id: target,

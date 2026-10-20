@@ -133,6 +133,7 @@ impl Joiner {
 
     fn qr_payload(&self) -> PairingQrPayload {
         PairingQrPayload {
+            ext: Default::default(),
             version: WireVersion::new(),
             offer: self.transcript.offer.clone(),
             session_secret: self.secret(),

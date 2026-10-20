@@ -634,6 +634,7 @@ pub(crate) async fn prepare_ring(
     let parameters = ring_parameters(snapshot.local(), snapshot.peer(), terms)
         .ok_or(AudioRuntimeError::ClockUnavailable)?;
     let hello = AudioSessionHello {
+        ext: Default::default(),
         version: WireVersion::new(),
         role: HandshakeRole::INITIATOR,
         parameters,
@@ -769,6 +770,7 @@ pub(super) async fn ring_responder(
         return Err(AudioHandshakeError::EndpointOrRoleMismatch);
     }
     let responder = AudioSessionHello {
+        ext: Default::default(),
         version: WireVersion::new(),
         role: HandshakeRole::RESPONDER,
         parameters: initiator.parameters,

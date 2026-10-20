@@ -54,6 +54,7 @@ impl PairingApproverServer {
             let preparing_endpoint = node.endpoint().clone();
             let preparing_device = node.shared_signing_device();
             let preparing_qr = PairingQrPayload {
+                ext: Default::default(),
                 version: qr.version,
                 offer: qr.offer.clone(),
                 session_secret: hub_core::pairing::PairingSessionSecret::from_bytes(

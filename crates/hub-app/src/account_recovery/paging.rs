@@ -154,6 +154,7 @@ async fn send_fragment(
         }
         offset += page.len();
         let page = RecoveryClaimPageBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: body.account_id,
             topic_id: body.topic_id,
@@ -357,6 +358,7 @@ pub(super) async fn request_ancestry(
             .take(64)
             .collect::<Vec<_>>();
         let request = RecoveryAncestryRequestBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: context.account_id,
             topic_id: context.material.topic_id(),

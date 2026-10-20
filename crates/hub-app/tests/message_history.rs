@@ -226,6 +226,7 @@ impl Fixture {
         let packet_id = packet.packet_id;
         let (authority, authority_plan) = content_friend::packet_authority(sender, &packet);
         let body = FriendPacketBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             authority,
             packet,
@@ -1674,6 +1675,7 @@ async fn reaction_wrong_payload_class_is_refused_before_receipt_or_archive_mutat
     let (authority, plan) = content_friend::packet_authority(&fixture.peer, &packet);
     let evidence = content_friend::finalize_authority(&authority, &plan);
     let wire = FriendPacketBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         authority,
         packet,

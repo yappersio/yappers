@@ -2507,6 +2507,7 @@ impl<'a> Story<'a> {
         let request = requester
             .key
             .sign_room_target_join_request(RoomTargetJoinRequestUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 room_id: self.builder.room,
                 invite_operation_id: invite,
@@ -6705,6 +6706,7 @@ fn bundle_membership_proof_rejects_a_signed_same_sequence_alternate_branch() {
     let request = requester
         .key
         .sign_room_target_join_request(RoomTargetJoinRequestUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             room_id: story.room(),
             invite_operation_id: alternate_invite,
@@ -6913,6 +6915,7 @@ impl<'a> SignedPermissionStory<'a> {
         let request = key
             .key
             .sign_room_target_join_request(RoomTargetJoinRequestUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 room_id: self.story.room(),
                 invite_operation_id: invite,

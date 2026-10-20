@@ -382,6 +382,7 @@ pub(crate) fn holder_hint(
 ) -> RecoveryHolderHint {
     let (direct_addresses, relay_urls) = routes;
     let mut hint = RecoveryHolderHint {
+        ext: Default::default(),
         version: WireVersion::new(),
         recovered_account_id: grant.owner,
         holder_account_id: grant.holder,

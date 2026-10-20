@@ -174,6 +174,7 @@ impl ScopedRoomUseCases {
             })
             .collect::<Result<Vec<_>, ScopedRoomError>>()?;
         let payload = ReactionSetPayload {
+            ext: Default::default(),
             version: WireVersion::new(),
             reactions: BoundedVec::new(reactions)?,
         };

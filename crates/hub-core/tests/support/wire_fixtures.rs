@@ -346,6 +346,7 @@ fn domain_body_and_payload<T: CanonicalBody>(
 ) {
     body(vectors, body_name, value);
     let payload = AccountOperationPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         operation_kind,
         causal_parents,

@@ -412,6 +412,7 @@ impl Fixture {
             vec![entry(&source, source_endpoint_id)],
         );
         let bundle = PairingBootstrapBundle {
+            ext: Default::default(),
             version: WireVersion::new(),
             session_id: proposal.session_id,
             transcript_digest: derive_pairing_transcript_digest(&transcript).unwrap(),

@@ -807,6 +807,7 @@ fn sign_writer_control(
     };
     let (author_seq, previous_operation_id, causal_parents) = step;
     let id_body = RoomScopedOperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         scope: writer,
         author_account_id: author.account_id(),

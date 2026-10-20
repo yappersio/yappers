@@ -934,6 +934,7 @@ impl Fixture {
         let governance_heads = current_manifest.id_body.governance_heads.clone();
         let governance = vec![authorize_approver.clone(), authorization.clone()];
         let bundle = PairingBootstrapBundle {
+            ext: Default::default(),
             version: WireVersion::new(),
             session_id: transcript.offer.session_id,
             transcript_digest: derive_pairing_transcript_digest(&transcript).unwrap(),

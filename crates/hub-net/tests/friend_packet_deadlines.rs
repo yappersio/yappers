@@ -158,6 +158,7 @@ fn packet_body(
             .into_parts();
     (
         FriendPacketBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             authority,
             packet,

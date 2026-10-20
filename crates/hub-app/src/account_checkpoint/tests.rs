@@ -1536,6 +1536,7 @@ fn source_inert_operation(
     )
     .unwrap();
     let payload = AccountOperationPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         operation_kind: AccountOperationKind::PROFILE_SET,
         causal_parents: OperationCausalParents::new(Vec::new()).unwrap(),

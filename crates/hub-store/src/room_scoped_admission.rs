@@ -2218,6 +2218,7 @@ mod tests {
             marker: u8,
         ) -> SignedRoomScopedOperation {
             let body = RoomScopedOperationIdBody {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 scope: scope_log_scope(room_id),
                 author_account_id: self.root.account_id(),
@@ -3725,6 +3726,7 @@ mod tests {
             )
             .unwrap();
             let publication = ChannelObjectPublication {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 kind: ChannelPublicationKind::ATTACHMENT,
                 commitment: encrypted.commitment,
@@ -3750,6 +3752,7 @@ mod tests {
                 operation_id: Some(membership),
             };
             let body = RoomScopedOperationIdBody {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 scope,
                 author_account_id: account.root.account_id(),

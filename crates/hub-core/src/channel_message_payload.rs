@@ -107,8 +107,7 @@ pub const CHANNEL_MESSAGE_PAYLOAD_BYTES: usize = CHANNEL_OBJECT_PLAINTEXT_BYTES;
 /// 16384 - 1 - 1 - 2 - 1 - 3952 = 12427.
 pub const CHANNEL_MESSAGE_TEXT_BYTES: usize = 12_427;
 
-/// One encoded [`ChannelMessageReplyReference`]'s exact size: `version` (1,
-/// a fixed `WireVersion`) + `target_operation_id` (32, fixed array) = 33.
+/// A reply reference's core size with its empty region omitted: version and target.
 pub const CHANNEL_MESSAGE_REPLY_REFERENCE_BYTES: usize = 33;
 
 /// [`ChannelMessageBody`]'s own name in a [`CanonicalWireError`].
@@ -137,6 +136,7 @@ pub struct ChannelMessagePayload {
     pub version: WireVersion,
     pub text: Option<ChannelMessageText>,
     pub attachments: ChannelMessageAttachmentRefs,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 /// One attachment's binding from inside a message's encrypted payload (owner
@@ -177,10 +177,11 @@ pub struct ChannelMessageAttachmentReference {
 /// message for good -- an edit's operation id changes with every edit -- so
 /// a reply always points at the create, and a reader shows whatever that
 /// message's current revision is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChannelMessageReplyReference {
     pub version: WireVersion,
     pub target_operation_id: RoomOperationId,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 /// A message's whole framed plaintext after the identity prefix (test round
@@ -230,8 +231,20 @@ impl ChannelMessageBody {
                 max: CHANNEL_MESSAGE_PAYLOAD_BYTES,
             });
         }
-        let (_, rest) = postcard::take_from_bytes::<ChannelMessagePayload>(bytes)
-            .map_err(CanonicalWireError::Decode)?;
+        // Find the core boundary first: a canonical empty region is absent.
+        // A reply starts with V1 (1); a nonempty region needs at least two
+        // entry bytes, so a length prefix of 1 cannot name a valid region.
+        let (_, mut rest) = postcard::take_from_bytes::<(
+            WireVersion,
+            Option<ChannelMessageText>,
+            ChannelMessageAttachmentRefs,
+        )>(bytes)
+        .map_err(CanonicalWireError::Decode)?;
+        if !rest.is_empty() && rest[0] != 1 {
+            let (_, after) = postcard::take_from_bytes::<crate::codec::OpaqueExtensions>(rest)
+                .map_err(CanonicalWireError::Decode)?;
+            rest = after;
+        }
         let (payload_bytes, reply_bytes) = bytes.split_at(bytes.len() - rest.len());
         let payload = decode_canonical_body::<ChannelMessagePayload>(payload_bytes)?;
         let reply_to = match reply_bytes {
@@ -312,6 +325,11 @@ impl ChannelMessageAttachmentReference {
 
 impl private::Sealed for ChannelMessagePayload {}
 impl CanonicalBody for ChannelMessagePayload {
+    const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
+        Some(&self.ext)
+    }
+
     const BODY_NAME: &'static str = "channel-message-payload-v1";
     const MAX_BODY_BYTES: usize = CHANNEL_MESSAGE_PAYLOAD_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -332,8 +350,14 @@ impl CanonicalBody for ChannelMessageAttachmentReference {
 
 impl private::Sealed for ChannelMessageReplyReference {}
 impl CanonicalBody for ChannelMessageReplyReference {
+    const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
+        Some(&self.ext)
+    }
+
     const BODY_NAME: &'static str = "channel-message-reply-reference-v1";
-    const MAX_BODY_BYTES: usize = CHANNEL_MESSAGE_REPLY_REFERENCE_BYTES;
+    const MAX_BODY_BYTES: usize =
+        CHANNEL_MESSAGE_REPLY_REFERENCE_BYTES + crate::limits::SMALL_EXTENSION_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_shape()
             .map_err(|_| CanonicalShapeError::new("invalid channel message reply reference"))

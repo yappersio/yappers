@@ -385,6 +385,7 @@ mod tests {
     fn frame(sequence: u64) -> ShareFrame {
         let payload = vec![0x42; 64];
         let origin = VideoFrameOrigin {
+            ext: Default::default(),
             version: WireVersion::new(),
             room_id: RoomId::from_bytes([1; 32]),
             channel_id: RoomChannelId::from_bytes([2; 32]),

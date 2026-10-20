@@ -27,6 +27,7 @@ pub struct RoomScopeFrontierPage {
     pub total_heads: u32,
     pub page_index: u16,
     pub heads: BoundedVec<RoomOperationId, ROOM_SCOPE_FRONTIER_PAGE_HEADS>,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +37,7 @@ pub struct RoomScopeFrontierManifest {
     pub total_heads: u32,
     /// Page hashes in page-index order, never hash order.
     pub pages: BoundedVec<[u8; 32], ROOM_SCOPE_FRONTIER_PAGES>,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 fn page_count(scope_id: RoomScopeId, total_heads: u32) -> Result<usize, RoomScopeFrontierError> {
@@ -89,12 +91,14 @@ canonical_body!(
     "room-scope-frontier-page-v1",
     ROOM_SCOPE_FRONTIER_PAGE_BYTES,
     RoomScopeFrontierPage::validate_shape
+; ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     RoomScopeFrontierManifest,
     "room-scope-frontier-manifest-v1",
     ROOM_SCOPE_FRONTIER_MANIFEST_BYTES,
     RoomScopeFrontierManifest::validate_shape
+; ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 
 pub fn derive_room_scope_frontier_page_hash(
@@ -133,6 +137,7 @@ pub fn build_room_scope_frontier(
     let mut hashes = Vec::new();
     for (index, chunk) in sorted.chunks(ROOM_SCOPE_FRONTIER_PAGE_HEADS).enumerate() {
         let page = RoomScopeFrontierPage {
+            ext: Default::default(),
             version: WireVersion::new(),
             scope_id,
             total_heads,
@@ -144,6 +149,7 @@ pub fn build_room_scope_frontier(
         pages.push(page);
     }
     let manifest = RoomScopeFrontierManifest {
+        ext: Default::default(),
         version: WireVersion::new(),
         scope_id,
         total_heads,

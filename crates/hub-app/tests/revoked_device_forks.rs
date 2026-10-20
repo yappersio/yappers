@@ -667,6 +667,7 @@ fn profile_operation(
         ext: Default::default(),
     };
     let payload = hub_core::domain::AccountOperationPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         operation_kind: AccountOperationKind::PROFILE_SET,
         causal_parents: hub_core::domain::OperationCausalParents::new(profile_parents.to_vec())

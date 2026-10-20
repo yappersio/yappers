@@ -601,6 +601,7 @@ async fn expired_iroh_session_leaves_endpoints_clean_for_fresh_qr_retry() {
     retry_transcript.challenge.manifest_authority = fixture.manifest_authority(retry_session);
     service
         .create_local(PairingQrPayload {
+            ext: Default::default(),
             version: WireVersion::new(),
             offer: retry_transcript.offer.clone(),
             session_secret: PairingSessionSecret::from_bytes([93; 32]),
@@ -976,6 +977,7 @@ impl Fixture {
 
     pub(crate) fn qr_payload(&self) -> PairingQrPayload {
         PairingQrPayload {
+            ext: Default::default(),
             version: WireVersion::new(),
             offer: self.transcript.offer.clone(),
             session_secret: self.session_secret(),

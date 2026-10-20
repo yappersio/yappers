@@ -186,6 +186,7 @@ impl Account {
         marker: u8,
     ) -> SignedRoomScopedOperation {
         let body = RoomScopedOperationIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             scope: scope_log_scope(room_id),
             author_account_id: self.root.account_id(),
@@ -669,6 +670,7 @@ fn operation_in_scope(
     marker: u8,
 ) -> SignedRoomScopedOperation {
     let body = RoomScopedOperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         scope,
         author_account_id: account.root.account_id(),

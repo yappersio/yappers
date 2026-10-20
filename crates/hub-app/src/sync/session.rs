@@ -362,6 +362,7 @@ impl OwnedDocumentSyncSession {
         self.peer_state = candidate_state;
         self.budget.commit(next);
         Ok(Some(AutomergeSyncMessage {
+            ext: Default::default(),
             version: WireVersion::new(),
             message,
         }))

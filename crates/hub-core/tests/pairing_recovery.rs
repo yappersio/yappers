@@ -1,10 +1,14 @@
+#[path = "support/region_growth.rs"]
+mod region_growth;
 #[path = "support/wire_pairing_activation.rs"]
 mod wire_pairing_activation;
+use region_growth::encode_canonical_body;
+
 use std::{collections::BTreeMap, fmt::Write as _};
 
 use hub_core::{
     bounded::{BoundedBytes, LimitError},
-    codec::{CanonicalBody, CanonicalWireError, decode_canonical_body, encode_canonical_body},
+    codec::{CanonicalBody, CanonicalWireError, decode_canonical_body},
     ids::{DeviceId, GovernanceOpId, IrohEndpointId},
     limits::{PAIRING_RECOVERY_BOOTSTRAP_BYTES, PAIRING_RECOVERY_CIPHERTEXT_BYTES},
     pairing::{PairingAuthorizationProposal, PairingPreAuthorizationTranscript},
@@ -169,6 +173,7 @@ fn request() -> PairingRecoveryRequest {
     PairingRecoveryRequest {
         version: WireVersion::new(),
         unsigned: PairingRecoveryRequestUnsigned {
+            ext: Default::default(),
             activation: None,
             version: WireVersion::new(),
             purpose: PairingRecoveryPurpose::POST_AUTHORIZATION,
@@ -198,6 +203,7 @@ fn bootstrap(request: &PairingRecoveryRequest) -> PairingRecoveryBootstrap {
     PairingRecoveryBootstrap {
         version: WireVersion::new(),
         unsigned: PairingRecoveryBootstrapUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             metadata: PairingRecoveryBootstrapEnvelopeMetadata {
                 version: WireVersion::new(),
@@ -230,6 +236,7 @@ fn installed(bootstrap: &PairingRecoveryBootstrap) -> PairingRecoveryInstalled {
     PairingRecoveryInstalled {
         version: WireVersion::new(),
         unsigned: PairingRecoveryInstalledUnsigned {
+            ext: Default::default(),
             activation: wire_pairing_activation::wire_activation(
                 metadata.requester,
                 metadata.authorization_operation_id,

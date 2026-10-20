@@ -515,6 +515,7 @@ fn build_bogus_message(
     let encrypted = hub_crypto::encrypt_channel_object(&identity, b"forged", &mut entropy)
         .expect("encrypt forged channel object");
     let publication = ChannelObjectPublication {
+        ext: Default::default(),
         version: WireVersion::new(),
         kind: ChannelPublicationKind::MESSAGE_CREATED,
         commitment: encrypted.commitment,
@@ -524,6 +525,7 @@ fn build_bogus_message(
     let authority = authoring::writer_authority(room_id, channel_id, membership)
         .expect("build writer authority");
     let id_body = RoomScopedOperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         scope: writer,
         author_account_id,

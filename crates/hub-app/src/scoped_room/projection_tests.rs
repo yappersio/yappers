@@ -2350,6 +2350,7 @@ fn build_edit_bypassing_edit_text(
         .expect("encrypt the late edit's object");
 
     let publication = ChannelObjectPublication {
+        ext: Default::default(),
         version: WireVersion::new(),
         kind: ChannelPublicationKind::MESSAGE_EDITED,
         commitment: encrypted.commitment.clone(),
@@ -2358,6 +2359,7 @@ fn build_edit_bypassing_edit_text(
     };
     let authority = authoring::writer_authority(room_id, channel_id, lane).unwrap();
     let id_body = RoomScopedOperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         scope: writer,
         author_account_id: account_id,
@@ -2484,6 +2486,7 @@ fn build_message_with_raw_plaintext(
     .expect("encrypt deliberately malformed plaintext");
 
     let publication = ChannelObjectPublication {
+        ext: Default::default(),
         version: WireVersion::new(),
         kind: ChannelPublicationKind::MESSAGE_CREATED,
         commitment: encrypted.commitment.clone(),
@@ -2492,6 +2495,7 @@ fn build_message_with_raw_plaintext(
     };
     let authority = authoring::writer_authority(room_id, channel_id, lane).unwrap();
     let id_body = RoomScopedOperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         scope: writer,
         author_account_id: account_id,
@@ -2640,6 +2644,7 @@ fn build_attachment_origin(
             .expect("encrypt attachment origin object");
 
     let publication = ChannelObjectPublication {
+        ext: Default::default(),
         version: WireVersion::new(),
         kind: ChannelPublicationKind::ATTACHMENT,
         commitment: encrypted.commitment.clone(),
@@ -2648,6 +2653,7 @@ fn build_attachment_origin(
     };
     let authority = authoring::writer_authority(room_id, channel_id, lane).unwrap();
     let id_body = RoomScopedOperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         scope: writer,
         author_account_id: account_id,

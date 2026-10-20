@@ -76,6 +76,7 @@ pub struct PairingQrPayload {
     pub version: WireVersion,
     pub offer: PairingSessionOffer,
     pub session_secret: PairingSessionSecret,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,6 +108,7 @@ pub struct PairingConfirmation {
     pub role: PairingConfirmationRole,
     pub encapsulation: HpkeEncapsulation,
     pub ciphertext: PairingConfirmationCiphertext,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,6 +116,7 @@ pub struct PairingCompletion {
     pub version: WireVersion,
     pub session_id: PairingSessionId,
     pub initiator_confirmation_digest: PairingConfirmationDigest,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,6 +144,7 @@ pub struct PairingStableDeviceProofUnsigned {
     pub signing_public_key: Ed25519PublicKey,
     pub encryption_public_key: X25519PublicKey,
     pub iroh_endpoint_id: IrohEndpointId,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,6 +160,7 @@ pub struct PairingAuthorizationRequest {
     pub session_id: PairingSessionId,
     pub expires_at_ms: u64,
     pub transcript_digest: PairingTranscriptDigest,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 impl std::fmt::Debug for PairingSessionOffer {
@@ -443,6 +448,7 @@ impl PairingCompletion {
     ) -> Result<Self, CanonicalWireError> {
         let canonical = crate::codec::encode_canonical_body(confirmation)?;
         Ok(Self {
+            ext: Default::default(),
             version: WireVersion::new(),
             session_id,
             initiator_confirmation_digest: PairingConfirmationDigest::from_bytes(
@@ -477,6 +483,7 @@ impl PairingAuthorizationRequest {
         transcript: &PairingPreAuthorizationTranscript,
     ) -> Result<Self, CanonicalWireError> {
         Ok(Self {
+            ext: Default::default(),
             version: WireVersion::new(),
             session_id: transcript.offer.session_id,
             expires_at_ms: transcript.offer.expires_at_ms,
@@ -761,6 +768,11 @@ impl CanonicalBody for PairingSessionOffer {
 impl private::Sealed for PairingQrPayload {}
 
 impl CanonicalBody for PairingQrPayload {
+    const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
+        Some(&self.ext)
+    }
+
     const BODY_NAME: &'static str = "pairing-qr-payload-v1";
     const MAX_BODY_BYTES: usize = PAIRING_QR_PAYLOAD_BYTES;
 
@@ -773,6 +785,15 @@ impl CanonicalBody for PairingQrPayload {
 impl private::Sealed for PairingApproverChallenge {}
 
 impl CanonicalBody for PairingApproverChallenge {
+    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        let value = self;
+        if let Some(nested_0) = &value.approver_route {
+            crate::codec::validate_nested_body(nested_0)?;
+        }
+        crate::codec::validate_nested_body(&value.manifest_authority)?;
+        Ok(())
+    }
+
     const BODY_NAME: &'static str = "pairing-approver-challenge-v1";
     const MAX_BODY_BYTES: usize = PAIRING_APPROVER_CHALLENGE_BYTES;
 
@@ -785,6 +806,12 @@ impl CanonicalBody for PairingApproverChallenge {
 impl private::Sealed for PairingPreAuthorizationTranscript {}
 
 impl CanonicalBody for PairingPreAuthorizationTranscript {
+    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        let value = self;
+        crate::codec::validate_nested_body(&value.challenge)?;
+        Ok(())
+    }
+
     const BODY_NAME: &'static str = "pairing-pre-authorization-transcript-v1";
     const MAX_BODY_BYTES: usize = PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES;
 
@@ -797,6 +824,11 @@ impl CanonicalBody for PairingPreAuthorizationTranscript {
 impl private::Sealed for PairingConfirmation {}
 
 impl CanonicalBody for PairingConfirmation {
+    const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
+        Some(&self.ext)
+    }
+
     const BODY_NAME: &'static str = "pairing-confirmation-v1";
     const MAX_BODY_BYTES: usize = PAIRING_CONFIRMATION_BYTES;
 
@@ -809,6 +841,11 @@ impl CanonicalBody for PairingConfirmation {
 impl private::Sealed for PairingCompletion {}
 
 impl CanonicalBody for PairingCompletion {
+    const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
+        Some(&self.ext)
+    }
+
     const BODY_NAME: &'static str = "pairing-completion-v1";
     const MAX_BODY_BYTES: usize = PAIRING_COMPLETION_BYTES;
 
@@ -821,6 +858,15 @@ impl CanonicalBody for PairingCompletion {
 impl private::Sealed for PairingAuthorizationProposal {}
 
 impl CanonicalBody for PairingAuthorizationProposal {
+    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        let value = self;
+        (&value.stable_device_proof).validate_nested_regions()?;
+        if let Some(nested_0) = &value.initial_route {
+            crate::codec::validate_nested_body(nested_0)?;
+        }
+        Ok(())
+    }
+
     const BODY_NAME: &'static str = "pairing-authorization-proposal-v1";
     const MAX_BODY_BYTES: usize = PAIRING_AUTHORIZATION_PROPOSAL_BYTES;
 
@@ -857,6 +903,11 @@ impl PairingStableDeviceProof {
 }
 impl private::Sealed for PairingStableDeviceProofUnsigned {}
 impl CanonicalBody for PairingStableDeviceProofUnsigned {
+    const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
+        Some(&self.ext)
+    }
+
     const BODY_NAME: &'static str = "pairing-stable-device-proof-unsigned-v1";
     const MAX_BODY_BYTES: usize = PAIRING_AUTHORIZATION_PROPOSAL_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -868,6 +919,11 @@ impl CanonicalBody for PairingStableDeviceProofUnsigned {
 impl private::Sealed for PairingAuthorizationRequest {}
 
 impl CanonicalBody for PairingAuthorizationRequest {
+    const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
+        Some(&self.ext)
+    }
+
     const BODY_NAME: &'static str = "pairing-authorization-request-v1";
     const MAX_BODY_BYTES: usize = PAIRING_AUTHORIZATION_REQUEST_BYTES;
 
@@ -892,5 +948,13 @@ mod relay_url_tests {
         assert!(!canonical_relay_url("http://relay.example.org/"));
         assert!(!canonical_relay_url("http://192.168.1.2:3340/"));
         assert!(!canonical_relay_url("https://relay.example.org"));
+    }
+}
+
+impl PairingStableDeviceProof {
+    pub(crate) fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        let value = self;
+        crate::codec::validate_nested_body(&value.unsigned)?;
+        Ok(())
     }
 }

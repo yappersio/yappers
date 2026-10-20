@@ -126,6 +126,7 @@ mod tests {
 
     fn set() -> Vec<u8> {
         encode_canonical_body(&ReactionSetPayload {
+            ext: Default::default(),
             version: WireVersion::new(),
             reactions: BoundedVec::new(vec![ReactedEmoji {
                 emoji: ChannelReactionEmoji::new("\u{1F44D}".to_owned()).unwrap(),

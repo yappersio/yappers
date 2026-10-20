@@ -908,6 +908,7 @@ fn build_operation(
     created_at_ms: u64,
 ) -> Result<SignedOp, AccountCheckpointError> {
     let payload = AccountOperationPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         operation_kind: kind,
         causal_parents: OperationCausalParents::new(Vec::new())?,

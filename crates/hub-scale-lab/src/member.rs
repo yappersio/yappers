@@ -116,6 +116,7 @@ impl PoolMember {
         let request = self
             .device
             .sign_room_target_join_request(RoomTargetJoinRequestUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 room_id,
                 invite_operation_id,
@@ -159,6 +160,7 @@ impl PoolMember {
             action: control,
         };
         let id_body = RoomScopedOperationIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             scope: space,
             author_account_id: self.account_id,

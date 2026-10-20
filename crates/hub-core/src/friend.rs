@@ -56,6 +56,7 @@ pub struct FriendRequestBody {
     pub version: WireVersion,
     pub authority: ArtifactAuthorityCarrier,
     pub packet: PacketEnvelope,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,6 +64,7 @@ pub struct FriendDecisionBody {
     pub version: WireVersion,
     pub authority: ArtifactAuthorityCarrier,
     pub packet: PacketEnvelope,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +72,7 @@ pub struct FriendPacketBody {
     pub version: WireVersion,
     pub authority: ArtifactAuthorityCarrier,
     pub packet: PacketEnvelope,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -455,27 +458,51 @@ canonical_body!(
     FriendRequestBody,
     "friend-request-body-v1",
     FRIEND_REQUEST_BODY_BYTES,
-    FriendRequestBody::validate_shape;
-    wire = MessageType::FriendRequest
+    FriendRequestBody::validate_shape; nested = |value: &FriendRequestBody| {
+crate::codec::validate_nested_body(&value.authority)?;
+crate::codec::validate_nested_body(&value.packet)?;
+Ok(())
+}
+;
+    wire = MessageType::FriendRequest;
+    ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     FriendDecisionBody,
     "friend-decision-body-v1",
     FRIEND_DECISION_BODY_BYTES,
-    FriendDecisionBody::validate_shape;
-    wire = MessageType::FriendDecision
+    FriendDecisionBody::validate_shape; nested = |value: &FriendDecisionBody| {
+crate::codec::validate_nested_body(&value.authority)?;
+crate::codec::validate_nested_body(&value.packet)?;
+Ok(())
+}
+;
+    wire = MessageType::FriendDecision;
+    ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     FriendPacketBody,
     "friend-packet-body-v1",
     PACKET_BODY_BYTES,
-    FriendPacketBody::validate_shape;
-    wire = MessageType::Packet
+    FriendPacketBody::validate_shape; nested = |value: &FriendPacketBody| {
+crate::codec::validate_nested_body(&value.authority)?;
+crate::codec::validate_nested_body(&value.packet)?;
+Ok(())
+}
+;
+    wire = MessageType::Packet;
+    ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 
 // The receipt ends the carrier, so its extension region ends the carrier too.
 impl private::Sealed for ReceiptBody {}
 impl CanonicalBody for ReceiptBody {
+    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        let value = self;
+        crate::codec::validate_nested_body(&value.authority)?;
+        Ok(())
+    }
+
     const BODY_NAME: &'static str = "receipt-body-v1";
     const MAX_BODY_BYTES: usize = RECEIPT_CARRIER_BODY_BYTES;
     const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
@@ -496,6 +523,13 @@ impl WireBody for ReceiptBody {
 // The extension region ends the payload; a payload written before it existed reads as empty.
 impl private::Sealed for FriendRequestPayload {}
 impl CanonicalBody for FriendRequestPayload {
+    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        let value = self;
+        crate::codec::validate_nested_body(&value.proof)?;
+        crate::codec::validate_nested_body(&value.return_hub_card)?;
+        Ok(())
+    }
+
     const BODY_NAME: &'static str = "friend-request-payload-v1";
     const MAX_BODY_BYTES: usize = INLINE_PLAINTEXT_PAYLOAD_BYTES;
     const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
@@ -511,6 +545,13 @@ impl CanonicalBody for FriendRequestPayload {
 }
 impl private::Sealed for FriendDecisionPayload {}
 impl CanonicalBody for FriendDecisionPayload {
+    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        let value = self;
+        crate::codec::validate_nested_body(&value.proof)?;
+        crate::codec::validate_nested_body(&value.return_hub_card)?;
+        Ok(())
+    }
+
     const BODY_NAME: &'static str = "friend-decision-payload-v1";
     const MAX_BODY_BYTES: usize = INLINE_PLAINTEXT_PAYLOAD_BYTES;
     const MAX_EXTENSION_BYTES: usize = FRIEND_DECISION_EXTENSION_BYTES;

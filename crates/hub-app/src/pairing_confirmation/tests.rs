@@ -220,6 +220,7 @@ impl Fixture {
         registry
             .create_local(
                 PairingQrPayload {
+                    ext: Default::default(),
                     version: WireVersion::new(),
                     offer: self.transcript.offer.clone(),
                     session_secret: self.session_secret(),

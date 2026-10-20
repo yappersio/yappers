@@ -319,6 +319,7 @@ pub(super) fn expected_hello(
     transport_epoch: u32,
 ) -> AudioSessionHello {
     AudioSessionHello {
+        ext: Default::default(),
         version: WireVersion::new(),
         role,
         parameters: expected_parameters(snapshot, transport_epoch),

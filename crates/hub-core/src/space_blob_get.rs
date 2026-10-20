@@ -12,7 +12,7 @@ use crate::{
     wire::WireVersion,
 };
 
-pub const SPACE_BLOB_GET_INTENT_BYTES: usize = 2 * 1_024;
+pub const SPACE_BLOB_GET_INTENT_BYTES: usize = 2 * 1_024 + crate::limits::SMALL_EXTENSION_BYTES;
 pub const SPACE_BLOB_GET_INTERVALS: usize = 64;
 
 pub type SpaceBlobChunkRanges = BoundedVec<SpaceBlobChunkRange, SPACE_BLOB_GET_INTERVALS>;
@@ -87,6 +87,7 @@ pub struct SpaceBlobGetIntentV1 {
     pub format: SpaceBlobFormat,
     pub ciphertext_blob_hash: CiphertextBlobHash,
     pub chunk_ranges: SpaceBlobChunkRanges,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 impl<'de> Deserialize<'de> for SpaceBlobGetIntentV1 {
@@ -100,10 +101,12 @@ impl<'de> Deserialize<'de> for SpaceBlobGetIntentV1 {
             format: SpaceBlobFormat,
             ciphertext_blob_hash: CiphertextBlobHash,
             chunk_ranges: SpaceBlobChunkRanges,
+            ext: crate::codec::OpaqueExtensions,
         }
 
         let repr = Repr::deserialize(deserializer)?;
         let intent = Self {
+            ext: repr.ext,
             version: repr.version,
             format: repr.format,
             ciphertext_blob_hash: repr.ciphertext_blob_hash,
@@ -120,6 +123,7 @@ impl SpaceBlobGetIntentV1 {
         chunk_ranges: Vec<SpaceBlobChunkRange>,
     ) -> Result<Self, SpaceBlobGetIntentShapeError> {
         let intent = Self {
+            ext: Default::default(),
             version: WireVersion::new(),
             format: SpaceBlobFormat::RAW,
             ciphertext_blob_hash,
@@ -178,6 +182,11 @@ pub(crate) fn validate_chunk_ranges(
 
 impl private::Sealed for SpaceBlobGetIntentV1 {}
 impl CanonicalBody for SpaceBlobGetIntentV1 {
+    const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
+        Some(&self.ext)
+    }
+
     const BODY_NAME: &'static str = "space-blob-get-intent-v1";
     const MAX_BODY_BYTES: usize = SPACE_BLOB_GET_INTENT_BYTES;
 

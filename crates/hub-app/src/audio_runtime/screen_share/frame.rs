@@ -33,6 +33,7 @@ impl ShareFrame {
         frame: EncodedVideoFrame,
     ) -> Result<Self, ShareFrameError> {
         let origin = VideoFrameOrigin {
+            ext: Default::default(),
             version: WireVersion::new(),
             room_id,
             channel_id,

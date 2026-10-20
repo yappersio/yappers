@@ -31,8 +31,8 @@ pub const ROOM_SCOPED_SUPPORT_OPERATION_BYTES: usize = 166;
 pub const ROOM_SCOPED_SUPPORT_DOCUMENT_BYTES: usize = 449;
 pub const ROOM_SCOPED_SUPPORT_RECORD_BYTES: usize = 450;
 pub const ROOM_SCOPED_SUPPORT_PAGE_BYTES: usize = 57_856;
-pub const ROOM_SCOPED_SUPPORT_MANIFEST_BYTES: usize = 284;
-pub const ROOM_SCOPED_SUPPORT_CURSOR_BYTES: usize = 274;
+pub const ROOM_SCOPED_SUPPORT_MANIFEST_BYTES: usize = 284 + crate::limits::SMALL_EXTENSION_BYTES;
+pub const ROOM_SCOPED_SUPPORT_CURSOR_BYTES: usize = 274 + crate::limits::SMALL_EXTENSION_BYTES;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomScopedSupportOperation {
@@ -198,24 +198,27 @@ pub struct RoomScopedSupportPage {
     pub total_records: u64,
     pub page_index: u64,
     pub records: BoundedVec<RoomScopedSupportRecord, ROOM_SCOPED_SUPPORT_PAGE_RECORDS>,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 /// No flat page-hash list: retained history is not limited by a manifest vector.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomScopedSupportManifest {
     pub version: WireVersion,
     pub target: RoomScopedRecoveryTarget,
     pub total_records: u64,
     pub page_count: u64,
     pub page_tree_root: SparseMerkleRoot,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomScopedSupportCursor {
     pub version: WireVersion,
     pub target: RoomScopedRecoveryTarget,
     pub manifest_digest: [u8; 32],
     pub next_page_index: u64,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 pub fn room_scoped_support_page_count(total: u64) -> Result<u64, RoomScopedSupportError> {
@@ -357,18 +360,21 @@ canonical_body!(
     "room-scoped-support-page-v1",
     ROOM_SCOPED_SUPPORT_PAGE_BYTES,
     RoomScopedSupportPage::validate_shape
+; ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     RoomScopedSupportManifest,
     "room-scoped-support-manifest-v1",
     ROOM_SCOPED_SUPPORT_MANIFEST_BYTES,
     RoomScopedSupportManifest::validate_shape
+; ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     RoomScopedSupportCursor,
     "room-scoped-support-cursor-v1",
     ROOM_SCOPED_SUPPORT_CURSOR_BYTES,
     RoomScopedSupportCursor::validate_shape
+; ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 
 #[derive(Debug, thiserror::Error)]

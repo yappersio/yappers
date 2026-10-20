@@ -707,6 +707,7 @@ fn pairing_payload(
     }
 
     Ok(PairingQrPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         offer: PairingSessionOffer {
             version: WireVersion::new(),

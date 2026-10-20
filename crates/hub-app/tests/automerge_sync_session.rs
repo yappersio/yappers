@@ -709,6 +709,7 @@ fn causal_overwrite_sync_rolls_back_document_and_peer_state() {
         .unwrap()
         .encode();
     let initial = AutomergeSyncMessage {
+        ext: Default::default(),
         version: WireVersion::new(),
         message: AutomergeMessageBytes::new(initial).unwrap(),
     };
@@ -729,6 +730,7 @@ fn causal_overwrite_sync_rolls_back_document_and_peer_state() {
         .unwrap()
         .encode();
     let hostile = AutomergeSyncMessage {
+        ext: Default::default(),
         version: WireVersion::new(),
         message: AutomergeMessageBytes::new(hostile).unwrap(),
     };
@@ -752,6 +754,7 @@ fn causal_overwrite_sync_rolls_back_document_and_peer_state() {
         .unwrap()
         .encode();
     let overwrite = AutomergeSyncMessage {
+        ext: Default::default(),
         version: WireVersion::new(),
         message: AutomergeMessageBytes::new(overwrite).unwrap(),
     };
@@ -827,6 +830,7 @@ fn message_and_duration_budgets_fail_without_durable_state() {
         .unwrap()
         .encode();
     let incoming = AutomergeSyncMessage {
+        ext: Default::default(),
         version: WireVersion::new(),
         message: AutomergeMessageBytes::new(encoded).unwrap(),
     };
@@ -899,6 +903,7 @@ fn rejected_change_consumes_change_budget() {
         .unwrap()
         .encode();
     let initial = AutomergeSyncMessage {
+        ext: Default::default(),
         version: WireVersion::new(),
         message: AutomergeMessageBytes::new(initial).unwrap(),
     };
@@ -921,6 +926,7 @@ fn rejected_change_consumes_change_budget() {
         .unwrap()
         .encode();
     let rejected = AutomergeSyncMessage {
+        ext: Default::default(),
         version: WireVersion::new(),
         message: AutomergeMessageBytes::new(rejected).unwrap(),
     };
@@ -1073,6 +1079,7 @@ fn concurrent_same_peer_session_rejects_stale_peer_revision() {
         .unwrap()
         .encode();
     let incoming = AutomergeSyncMessage {
+        ext: Default::default(),
         version: WireVersion::new(),
         message: AutomergeMessageBytes::new(initial).unwrap(),
     };
@@ -1248,6 +1255,7 @@ fn raw_sync_message(document: &mut AutoCommit, changes: Vec<Vec<u8>>) -> Automer
         version: MessageVersion::V1,
     };
     AutomergeSyncMessage {
+        ext: Default::default(),
         version: WireVersion::new(),
         message: AutomergeMessageBytes::new(message.encode()).unwrap(),
     }
@@ -1454,6 +1462,7 @@ fn sync_open(
     device_generation: u32,
 ) -> SyncOpen {
     SyncOpen {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: descriptor.account_id,
         document_id: descriptor.document_id,

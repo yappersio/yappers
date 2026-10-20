@@ -65,6 +65,7 @@ mod tests {
 
     fn origin(device: &DeviceKeyBundle) -> VideoFrameOrigin {
         VideoFrameOrigin {
+            ext: Default::default(),
             version: WireVersion::new(),
             room_id: RoomId::from_bytes([0x21; 32]),
             channel_id: RoomChannelId::from_bytes([0x22; 32]),

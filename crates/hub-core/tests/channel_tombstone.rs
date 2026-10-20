@@ -1,8 +1,12 @@
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use hub_core::{
     bounded::BoundedBytes,
     channel_publication::*,
     channel_tombstone::*,
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::decode_canonical_body,
     ids::*,
     room_operation::RoomOperationKind,
     room_scope::{RoomScopeKind, derive_room_scope_id},
@@ -40,6 +44,7 @@ fn original() -> SignedRoomScopedOperation {
 fn target() -> ChannelMessageTombstone {
     let op = original();
     ChannelMessageTombstone {
+        ext: Default::default(),
         version: WireVersion::new(),
         message: decode_scoped_channel_publication(&op)
             .unwrap()

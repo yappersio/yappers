@@ -91,6 +91,7 @@ impl AccountRecoveryContext {
         nonce: [u8; 32],
     ) -> Result<RecoveryProbe, AccountRecoveryError> {
         let body = RecoveryProbeBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             topic_id: self.material.topic_id(),
             endpoint_id,

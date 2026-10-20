@@ -32,8 +32,10 @@ pub const DM_HISTORY_WANT_BODY_BYTES: usize = 28 + FRAME_EXTENSION_BYTES;
 pub const FRIEND_REQUEST_ATTEMPT_BODY_BYTES: usize = 139 + SMALL_EXTENSION_BYTES;
 pub const FRIEND_REQUEST_CONTROL_UNSIGNED_BYTES: usize = 293 + SMALL_EXTENSION_BYTES;
 pub const FRIEND_REQUEST_CONTROL_SIGNED_BYTES: usize = 358 + SMALL_EXTENSION_BYTES + 1;
-pub const ROOM_TARGET_JOIN_REQUEST_UNSIGNED_BYTES: usize = 208;
-pub const ROOM_TARGET_JOIN_REQUEST_SIGNED_BYTES: usize = 273;
+pub const ROOM_TARGET_JOIN_REQUEST_UNSIGNED_BYTES: usize =
+    208 + crate::limits::SMALL_EXTENSION_BYTES;
+pub const ROOM_TARGET_JOIN_REQUEST_SIGNED_BYTES: usize =
+    273 + crate::limits::SMALL_EXTENSION_BYTES + 1;
 pub const ROOM_TARGET_JOIN_REQUEST_CLOCK_SKEW_MS: u64 = 120_000;
 pub const ROOM_TARGET_INVITE_BODY_BYTES: usize = 75;
 /// V1 byte + two fixed 32-byte selectors + the complete inline signed join request.
@@ -60,16 +62,17 @@ pub const CHANNEL_KEY_EPOCH_ID_BODY_BYTES: usize = 171;
 pub const CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES: usize = 238;
 pub const ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
 pub const FRIEND_REQUEST_REJECTION_COOLDOWN_MS: u64 = 24 * 60 * 60 * 1_000;
-pub const MEDIA_ADMISSION_LEASE_UNSIGNED_BYTES: usize = 254;
-pub const MEDIA_ADMISSION_LEASE_SIGNED_BYTES: usize = 319;
+pub const MEDIA_ADMISSION_LEASE_UNSIGNED_BYTES: usize = 254 + crate::limits::SMALL_EXTENSION_BYTES;
+pub const MEDIA_ADMISSION_LEASE_SIGNED_BYTES: usize =
+    319 + crate::limits::SMALL_EXTENSION_BYTES + 1;
 pub const MEDIA_ADMISSION_LEASE_LIFETIME_MS: u64 = 60_000;
 pub const MEDIA_ADMISSION_LEASE_RENEW_AFTER_MS: u64 = 30_000;
 /// Signed selectors for one live-audio media-frame key grant (ADR 0055 3.7).
 pub const MEDIA_KEY_GRANT_AAD_BYTES: usize = 286;
 /// Selectors plus HPKE encapsulation and wrapped 32-byte key.
-pub const MEDIA_KEY_GRANT_UNSIGNED_BYTES: usize = 367;
+pub const MEDIA_KEY_GRANT_UNSIGNED_BYTES: usize = 367 + crate::limits::SMALL_EXTENSION_BYTES;
 /// Unsigned envelope plus the device signature.
-pub const MEDIA_KEY_GRANT_SIGNED_BYTES: usize = 432;
+pub const MEDIA_KEY_GRANT_SIGNED_BYTES: usize = 432 + crate::limits::SMALL_EXTENSION_BYTES + 1;
 /// Short lease: one key-rotation epoch (60 s) plus clock-skew/delivery slack.
 pub const MEDIA_KEY_GRANT_LIFETIME_MS: u64 = 90_000;
 /// Associated data authenticated with every encrypted live-audio media frame.
@@ -613,8 +616,8 @@ pub const ROOM_SCOPE_FRONTIER_PAGE_HEADS: usize = 128;
 pub const ROOM_SCOPE_FRONTIER_PAGES: usize = 128;
 /// Bound on one frontier set, not on retained predecessor history.
 pub const ROOM_SCOPE_FRONTIER_HEADS: usize = 16_384;
-pub const ROOM_SCOPE_FRONTIER_PAGE_BYTES: usize = 4_160;
-pub const ROOM_SCOPE_FRONTIER_MANIFEST_BYTES: usize = 4_160;
+pub const ROOM_SCOPE_FRONTIER_PAGE_BYTES: usize = 4_160 + crate::limits::SMALL_EXTENSION_BYTES;
+pub const ROOM_SCOPE_FRONTIER_MANIFEST_BYTES: usize = 4_160 + crate::limits::SMALL_EXTENSION_BYTES;
 pub const ROOM_JOIN_CONTROL_BYTES: usize = 2_048;
 pub const ROOM_DOCUMENT_ID_BODY_BYTES: usize = 256;
 pub const ROOM_CHANNEL_NAME_BYTES: usize = 100;
@@ -631,9 +634,10 @@ pub const ROOM_ATTACHMENT_REFS: usize = 8;
 pub const ROOM_SCOPED_SESSION_REQUESTED_SCOPES: usize = 8;
 pub const ROOM_SCOPED_SESSION_SCOPES_BYTES: usize =
     ROOM_SCOPE_BODY_BYTES * ROOM_SCOPED_SESSION_REQUESTED_SCOPES;
-pub const ROOM_SCOPED_SESSION_HELLO_BYTES: usize = ROOM_SCOPED_SESSION_SCOPES_BYTES + 512;
+pub const ROOM_SCOPED_SESSION_HELLO_BYTES: usize =
+    ROOM_SCOPED_SESSION_SCOPES_BYTES + 512 + crate::limits::FRAME_EXTENSION_BYTES;
 pub const ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES: usize = ROOM_SCOPED_SESSION_HELLO_BYTES * 2 + 64;
-pub const ROOM_SCOPED_SESSION_PROOF_BYTES: usize = 192;
+pub const ROOM_SCOPED_SESSION_PROOF_BYTES: usize = 192 + crate::limits::FRAME_EXTENSION_BYTES + 1;
 pub const ROOM_SCOPED_SESSION_CONTROL_TTL_MS: u64 = 30_000;
 
 /// ADR 0055 plan slice S25b2, owner decision 23: a join-link requester's
@@ -1110,10 +1114,11 @@ const _: () = assert!(
 /// Exact maximum canonical `TypingSignalUnsigned`: V1 byte + 32-byte room,
 /// channel, account and device ids + five-byte device generation + flags
 /// byte + ten-byte creation time = 145.
-pub const TYPING_SIGNAL_UNSIGNED_BYTES: usize = 1 + 4 * 32 + 5 + 1 + 10;
+pub const TYPING_SIGNAL_UNSIGNED_BYTES: usize =
+    1 + 4 * 32 + 5 + 1 + 10 + crate::limits::SMALL_EXTENSION_BYTES;
 /// Exact maximum canonical `SignedTypingSignal`: V1 byte + unsigned + 64-byte
 /// device signature = 210.
-pub const SIGNED_TYPING_SIGNAL_BYTES: usize = 1 + TYPING_SIGNAL_UNSIGNED_BYTES + 64;
+pub const SIGNED_TYPING_SIGNAL_BYTES: usize = 1 + TYPING_SIGNAL_UNSIGNED_BYTES + 64 + 1;
 /// Exact maximum canonical `Typing` frame: V1 byte + tag byte + 32-byte
 /// topic + one maximal signed signal = 244.
 pub const ROOM_SCOPED_SESSION_TYPING_FRAME_BYTES: usize = 1 + 1 + 32 + SIGNED_TYPING_SIGNAL_BYTES;
@@ -1290,17 +1295,19 @@ const _: () = assert!(
 /// canonical `VoiceLinkHello`: V1 byte + 32-byte room, channel, account and
 /// device ids + five-byte device generation + 32-byte manifest id + 32-byte
 /// signing key + 16-byte join id + 32-byte nonce + two ten-byte times = 266.
-pub const VOICE_LINK_HELLO_BYTES: usize = 1 + 4 * 32 + 5 + 32 + 32 + 16 + 32 + 10 + 10;
+pub const VOICE_LINK_HELLO_BYTES: usize =
+    1 + 4 * 32 + 5 + 32 + 32 + 16 + 32 + 10 + 10 + crate::limits::FRAME_EXTENSION_BYTES;
 /// Exact maximum canonical `VoiceLinkTranscript`: V1 byte + two hellos = 533.
 pub const VOICE_LINK_TRANSCRIPT_BYTES: usize = 1 + 2 * VOICE_LINK_HELLO_BYTES;
 /// Exact maximum canonical `VoiceLinkProofUnsigned`: V1 byte + role byte +
 /// 32-byte transcript digest + 32-byte exporter binding = 66.
-pub const VOICE_LINK_PROOF_UNSIGNED_BYTES: usize = 1 + 1 + 32 + 32;
+pub const VOICE_LINK_PROOF_UNSIGNED_BYTES: usize =
+    1 + 1 + 32 + 32 + crate::limits::FRAME_EXTENSION_BYTES;
 /// Exact maximum canonical `SignedVoiceLinkProof`: V1 byte + unsigned proof +
 /// 64-byte device signature = 131.
-pub const VOICE_LINK_PROOF_BYTES: usize = 1 + VOICE_LINK_PROOF_UNSIGNED_BYTES + 64;
+pub const VOICE_LINK_PROOF_BYTES: usize = 1 + VOICE_LINK_PROOF_UNSIGNED_BYTES + 64 + 1;
 /// Exact canonical `VoiceLinkReady`: V1 byte + 32-byte transcript digest = 33.
-pub const VOICE_LINK_READY_BYTES: usize = 1 + 32;
+pub const VOICE_LINK_READY_BYTES: usize = 1 + 32 + crate::limits::FRAME_EXTENSION_BYTES;
 /// Exact maximum canonical `VoiceLinkFrame`: V1 byte + tag byte + the largest
 /// kind's body, a stream control carrying one maximal signed media key grant
 /// ([`STREAM_CONTROL_BYTES`]) = 435. A bare media key grant takes 432 bytes, a
@@ -1347,7 +1354,8 @@ pub const VIDEO_FRAME_HEADER_BYTES: usize = 4 + 2 + 2 + 1 + 8 + 4 + 8 + 8 + 4;
 /// T13: the most bytes of one canonical `VideoFrameOrigin`: V1 byte + 32-byte
 /// room, channel and sharer device ids + three ten-byte integers + the flags
 /// byte + a three-byte codec + the 32-byte payload digest = 163.
-pub const VIDEO_FRAME_ORIGIN_BYTES: usize = 1 + 3 * 32 + 3 * 10 + 1 + 3 + 32;
+pub const VIDEO_FRAME_ORIGIN_BYTES: usize =
+    1 + 3 * 32 + 3 * 10 + 1 + 3 + 32 + crate::limits::SMALL_EXTENSION_BYTES;
 /// T13: what a sealed video frame adds to its payload: the origin's two-byte
 /// length, the origin, the sharer's 64-byte signature and the AEAD tag = 245.
 pub const VIDEO_FRAME_ENVELOPE_BYTES: usize =
@@ -1403,17 +1411,20 @@ pub const FRIEND_SMALL_AVATAR_BYTES: usize = 4_096;
 pub const FRIEND_SMALL_AVATAR_MAX_DIMENSION: u32 = 96;
 pub const CONTENT_CONTROL_BODY_BYTES: usize = 65_536;
 pub const CONTENT_FILE_NAME_BYTES: usize = 255;
-pub const CONTENT_METADATA_PLAINTEXT_BYTES: usize = 1_024;
+pub const CONTENT_METADATA_PLAINTEXT_BYTES: usize = 1_024 + crate::limits::SMALL_EXTENSION_BYTES;
 pub const CONTENT_METADATA_CIPHERTEXT_BYTES: usize =
     CONTENT_METADATA_PLAINTEXT_BYTES + PAYLOAD_AEAD_TAG_BYTES;
 pub const CONTENT_PROVIDER_HINTS: usize = 8;
-pub const STREAM_CONTROL_BODY_BYTES: usize = 8_192;
-pub const STREAM_RESUME_CAPABILITY_BODY_BYTES: usize = 2_048;
-pub const STREAM_SESSION_HELLO_BODY_BYTES: usize = 1_024;
-pub const STREAM_SESSION_HELLO_TRANSCRIPT_BODY_BYTES: usize = 2_048;
-pub const STREAM_SESSION_TRANSCRIPT_BODY_BYTES: usize = 2_112;
-pub const STREAM_SESSION_PROOF_BODY_BYTES: usize = 256;
-pub const STREAM_SESSION_RECORD_BODY_BYTES: usize = 4_128;
+pub const STREAM_CONTROL_BODY_BYTES: usize = 8_192 + crate::limits::SMALL_EXTENSION_BYTES;
+pub const STREAM_RESUME_CAPABILITY_BODY_BYTES: usize =
+    2_048 + crate::limits::SMALL_EXTENSION_BYTES + 1;
+pub const STREAM_SESSION_HELLO_BODY_BYTES: usize = 1_024 + crate::limits::FRAME_EXTENSION_BYTES;
+pub const STREAM_SESSION_HELLO_TRANSCRIPT_BODY_BYTES: usize =
+    1 + 2 * STREAM_SESSION_HELLO_BODY_BYTES;
+pub const STREAM_SESSION_TRANSCRIPT_BODY_BYTES: usize =
+    STREAM_SESSION_HELLO_TRANSCRIPT_BODY_BYTES + 64;
+pub const STREAM_SESSION_PROOF_BODY_BYTES: usize = 256 + crate::limits::FRAME_EXTENSION_BYTES + 1;
+pub const STREAM_SESSION_RECORD_BODY_BYTES: usize = 4_128 + crate::limits::FRAME_EXTENSION_BYTES;
 pub const STREAM_SESSION_RESUME_LANES: usize = 2;
 pub const STREAM_FEATURE_ID_BYTES: usize = 64;
 pub const STREAM_CONTROL_TTL_MS: u64 = 600_000;
@@ -1422,7 +1433,7 @@ pub const STREAM_MAX_DURATION_MS: u64 = 1_800_000;
 pub const STREAM_MAX_BYTES_PER_LANE: u64 = 1_073_741_824;
 pub const STREAM_DATA_FRAME_PAYLOAD_BYTES: usize = 65_536;
 pub const STREAM_FEATURE_QUEUE_BYTES: usize = 262_144;
-pub const AUDIO_CONTROL_BODY_BYTES: usize = 8_192;
+pub const AUDIO_CONTROL_BODY_BYTES: usize = 8_192 + crate::limits::SMALL_EXTENSION_BYTES;
 pub const AUDIO_CONTROL_TTL_MS: u64 = 120_000;
 pub const AUDIO_MAX_DURATION_MS: u64 = 2 * 60 * 60_000;
 pub const AUDIO_CHANNELS: u16 = 1;
@@ -1430,7 +1441,7 @@ pub const AUDIO_SAMPLE_RATE_HZ: u32 = 48_000;
 pub const AUDIO_FRAME_DURATION_MS: u16 = 20;
 pub const AUDIO_MIN_BITRATE_BPS: u32 = 16_000;
 pub const AUDIO_MAX_BITRATE_BPS: u32 = 48_000;
-pub const AUDIO_SESSION_BODY_BYTES: usize = 8_192;
+pub const AUDIO_SESSION_BODY_BYTES: usize = 8_192 + crate::limits::FRAME_EXTENSION_BYTES + 1;
 pub const AUDIO_RECEIVER_REPORT_INTERVAL_MIN_MS: u16 = 500;
 pub const AUDIO_RECEIVER_REPORT_INTERVAL_MAX_MS: u16 = 500;
 pub const AUDIO_RECEIVER_REPORT_FRAMES: u16 = 25;
@@ -1549,18 +1560,19 @@ pub const ERROR_DETAIL_BYTES: usize = 1_024;
 pub const PAIRING_DIRECT_ADDRESSES: usize = 1;
 pub const PAIRING_RELAY_URLS: usize = 1;
 pub const PAIRING_SESSION_OFFER_BYTES: usize = 992;
-pub const PAIRING_QR_PAYLOAD_BYTES: usize = 1_024;
+pub const PAIRING_QR_PAYLOAD_BYTES: usize = 1_024 + crate::limits::SMALL_EXTENSION_BYTES;
 pub const PAIRING_APPROVER_CHALLENGE_BYTES: usize = MANIFEST_PROOF_BYTES + 4_608;
 pub const PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES: usize =
     PAIRING_SESSION_OFFER_BYTES + PAIRING_APPROVER_CHALLENGE_BYTES + 16;
-pub const PAIRING_CONFIRMATION_BYTES: usize = 96;
-pub const PAIRING_COMPLETION_BYTES: usize = 64;
-pub const PAIRING_AUTHORIZATION_REQUEST_BYTES: usize = 64;
-pub const PAIRING_AUTHORIZATION_PROPOSAL_BYTES: usize = 8_192;
+pub const PAIRING_CONFIRMATION_BYTES: usize = 96 + crate::limits::SMALL_EXTENSION_BYTES;
+pub const PAIRING_COMPLETION_BYTES: usize = 64 + crate::limits::SMALL_EXTENSION_BYTES;
+pub const PAIRING_AUTHORIZATION_REQUEST_BYTES: usize = 64 + crate::limits::SMALL_EXTENSION_BYTES;
+pub const PAIRING_AUTHORIZATION_PROPOSAL_BYTES: usize =
+    8_192 + crate::limits::SMALL_EXTENSION_BYTES;
 pub const PAIRING_BOOTSTRAP_BUNDLE_BYTES: usize = 196_608;
 pub const PAIRING_BOOTSTRAP_CIPHERTEXT_BYTES: usize = PAIRING_BOOTSTRAP_BUNDLE_BYTES + 16;
 pub const PAIRING_BOOTSTRAP_ENVELOPE_BYTES: usize = 197_000;
-pub const PAIRING_BOOTSTRAP_CONFIRMATION_BYTES: usize = 4096;
+pub const PAIRING_BOOTSTRAP_CONFIRMATION_BYTES: usize = 4096 + crate::limits::SMALL_EXTENSION_BYTES;
 pub const PAIRING_BOOTSTRAP_GOVERNANCE_PAGE_RECORDS: usize = 512;
 pub const PAIRING_BOOTSTRAP_CATALOG_PAGE_RECORDS: usize = 256;
 pub const PAIRING_RECOVERY_CIPHERTEXT_BYTES: usize = 196_624;
@@ -1569,8 +1581,9 @@ pub const PAIRING_RECOVERY_REQUEST_BYTES: usize = 79_224;
 pub const PAIRING_RECOVERY_BOOTSTRAP_METADATA_BYTES: usize = 512;
 pub const PAIRING_RECOVERY_BOOTSTRAP_UNSIGNED_BYTES: usize = 197_192;
 pub const PAIRING_RECOVERY_BOOTSTRAP_BYTES: usize = 197_256;
-pub const PAIRING_RECOVERY_INSTALLED_UNSIGNED_BYTES: usize = 4608;
-pub const PAIRING_RECOVERY_INSTALLED_BYTES: usize = 4736;
+pub const PAIRING_RECOVERY_INSTALLED_UNSIGNED_BYTES: usize =
+    4608 + crate::limits::SMALL_EXTENSION_BYTES;
+pub const PAIRING_RECOVERY_INSTALLED_BYTES: usize = 4736 + crate::limits::SMALL_EXTENSION_BYTES + 1;
 pub const PAIRING_QR_ZBASE32_CHARS: usize = 1_639;
 pub const PAIRING_QR_VISIBLE_CHARS: usize = 1_647;
 
@@ -1603,7 +1616,8 @@ pub const ROOM_JOIN_LINK_CREATED_ACTION_BYTES: usize = 1 + 32 + 11 + 4 + 1 + SMA
 /// Version byte, a 32-byte link id and the extension region.
 pub const ROOM_JOIN_LINK_REVOKED_ACTION_BYTES: usize = 1 + 32 + SMALL_EXTENSION_BYTES;
 /// Version byte, room id, link id and session transcript digest.
-pub const ROOM_JOIN_LINK_POSSESSION_BYTES: usize = 1 + 32 + 32 + 32;
+pub const ROOM_JOIN_LINK_POSSESSION_BYTES: usize =
+    1 + 32 + 32 + 32 + crate::limits::SMALL_EXTENSION_BYTES;
 /// TH-36: a join-link request's signed statement at its largest: version (1), room, account
 /// and device (32 each), the device generation (5), the link (32), the time (10), an optional
 /// display name (1 + 1 + 64) and an optional note (1 + 2 + 1,024) = 1,237.

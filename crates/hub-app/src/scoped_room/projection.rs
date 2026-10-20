@@ -2660,6 +2660,7 @@ pub(super) fn shown_revision(
 ) -> ChannelMessageBody {
     ChannelMessageBody {
         payload: ChannelMessagePayload {
+            ext: Default::default(),
             version: edit.payload.version,
             text: edit.payload.text,
             attachments: create.payload.attachments,

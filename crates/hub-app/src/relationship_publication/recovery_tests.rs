@@ -641,6 +641,7 @@ fn a_relationship_publication_in_flight_never_makes_the_space_directory_unavaila
             ext: Default::default(),
         };
         let payload = hub_core::domain::AccountOperationPayload {
+            ext: Default::default(),
             version: WireVersion::new(),
             operation_kind: hub_core::wire::AccountOperationKind::SPACE_DIRECTORY_JOINED,
             causal_parents: hub_core::domain::OperationCausalParents::new(Vec::new()).unwrap(),

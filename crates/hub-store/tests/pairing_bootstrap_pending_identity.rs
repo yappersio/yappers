@@ -176,6 +176,7 @@ impl Fixture {
             .manifest()
             .clone();
         let bundle = PairingBootstrapBundle {
+            ext: Default::default(),
             version: WireVersion::new(),
             session_id,
             transcript_digest: proposal.transcript_digest,

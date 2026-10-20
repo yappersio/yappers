@@ -97,6 +97,7 @@ fn request() -> PairingRecoveryRequest {
     PairingRecoveryRequest {
         version: WireVersion::new(),
         unsigned: PairingRecoveryRequestUnsigned {
+            ext: Default::default(),
             activation: None,
             version: WireVersion::new(),
             purpose: PairingRecoveryPurpose::POST_AUTHORIZATION,
@@ -126,6 +127,7 @@ fn bootstrap(request: &PairingRecoveryRequest) -> PairingRecoveryBootstrap {
     PairingRecoveryBootstrap {
         version: WireVersion::new(),
         unsigned: PairingRecoveryBootstrapUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             metadata: PairingRecoveryBootstrapEnvelopeMetadata {
                 version: WireVersion::new(),
@@ -158,6 +160,7 @@ fn installed(bootstrap: &PairingRecoveryBootstrap) -> PairingRecoveryInstalled {
     PairingRecoveryInstalled {
         version: WireVersion::new(),
         unsigned: PairingRecoveryInstalledUnsigned {
+            ext: Default::default(),
             activation: wire_pairing_activation::wire_activation(
                 metadata.requester,
                 metadata.authorization_operation_id,

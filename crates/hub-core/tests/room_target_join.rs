@@ -1,5 +1,9 @@
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use hub_core::{
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::decode_canonical_body,
     domains::{SignatureDomain, signature_preimage},
     ids::{AccountId, DeviceId, ManifestId, RoomId, RoomOperationId},
     limits::{ROOM_TARGET_JOIN_REQUEST_SIGNED_BYTES, ROOM_TARGET_JOIN_REQUEST_UNSIGNED_BYTES},
@@ -26,6 +30,7 @@ fn vector(name: &str) -> Vec<u8> {
 
 fn request() -> RoomTargetJoinRequestUnsigned {
     RoomTargetJoinRequestUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         room_id: RoomId::from_bytes([1; 32]),
         invite_operation_id: RoomOperationId::from_bytes([2; 32]),

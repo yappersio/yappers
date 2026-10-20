@@ -398,6 +398,7 @@ fn signed_signal(
     account
         .device
         .sign_typing_signal(TypingSignalUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             room_id,
             channel_id,

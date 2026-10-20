@@ -101,6 +101,7 @@ fn epoch_announcement_operation(
     let space_scope = scope(RoomScopeKind::SPACE_GOVERNANCE, room_id, None);
     let channel_scope = scope(RoomScopeKind::CHANNEL_AUTHORITY, room_id, Some(channel_id));
     signed(RoomScopedOperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         scope: channel_scope,
         author_account_id: action.epoch.issuer_account_id,

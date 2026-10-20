@@ -247,6 +247,7 @@ fn build_operation(
     parents.sort_unstable();
     parents.dedup();
     let body = RoomScopedOperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         scope,
         author_account_id: account,
@@ -531,6 +532,7 @@ fn join_request_for(
 ) -> SignedRoomTargetJoinRequest {
     requester_key
         .sign_room_target_join_request(RoomTargetJoinRequestUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             room_id: room,
             invite_operation_id,
@@ -1139,6 +1141,7 @@ fn message_operation(
         },
     };
     let publication = ChannelObjectPublication {
+        ext: Default::default(),
         version: WireVersion::new(),
         kind: ChannelPublicationKind::MESSAGE_CREATED,
         commitment,
@@ -1211,6 +1214,7 @@ fn attachment_operation(
         },
     };
     let publication = ChannelObjectPublication {
+        ext: Default::default(),
         version: WireVersion::new(),
         kind: ChannelPublicationKind::ATTACHMENT,
         commitment,
@@ -1289,6 +1293,7 @@ fn message_edit_operation(
         },
     };
     let publication = ChannelObjectPublication {
+        ext: Default::default(),
         version: WireVersion::new(),
         kind: ChannelPublicationKind::MESSAGE_EDITED,
         commitment,
@@ -1331,6 +1336,7 @@ fn tombstone_operation(
     created_at_ms: u64,
 ) -> SignedRoomScopedOperation {
     let tombstone = ChannelMessageTombstone {
+        ext: Default::default(),
         version: WireVersion::new(),
         message,
         original_create_operation_id,

@@ -329,12 +329,14 @@ fn friend_request_and_generic_packet_round_trip() {
     let card = hub_card();
     let request_packet = friend_packet(&card, PacketKind::FRIEND_REQUEST);
     let request = FriendRequestBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         authority: authority(&request_packet),
         packet: request_packet,
     };
     let generic_packet = friend_packet(&card, PacketKind::GENERIC);
     let generic = FriendPacketBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         authority: authority(&generic_packet),
         packet: generic_packet,
@@ -355,6 +357,7 @@ fn friend_body_rejects_historical_authority_tuple_mismatch() {
     let card = hub_card();
     let packet = friend_packet(&card, PacketKind::FRIEND_REQUEST);
     let mut body = FriendRequestBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         authority: authority(&packet),
         packet,
@@ -373,6 +376,7 @@ fn friend_decision_outer_limit_matches_request_shape_and_frame_mapping() {
     let card = hub_card();
     let packet = friend_packet(&card, PacketKind::FRIEND_DECISION);
     let decision = FriendDecisionBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         authority: authority(&packet),
         packet,
@@ -406,6 +410,7 @@ fn content_offer_friend_packet_requires_content_reference_class() {
     packet.payload_class = PayloadClass::CONTENT_REF;
     refresh_packet_id(&mut packet);
     let mut body = FriendPacketBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         authority: authority(&packet),
         packet,
@@ -428,6 +433,7 @@ fn audio_control_friend_packet_requires_session_control_class() {
     packet.payload_class = PayloadClass::SESSION_CONTROL;
     refresh_packet_id(&mut packet);
     let mut body = FriendPacketBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         authority: authority(&packet),
         packet,
@@ -447,6 +453,7 @@ fn friend_request_rejects_wrong_packet_role() {
     let card = hub_card();
     let packet = packet(&card, PacketKind::FRIEND_REQUEST, PayloadClass::INLINE, 2);
     let request = FriendRequestBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         authority: authority(&packet),
         packet,

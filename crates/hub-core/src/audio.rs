@@ -64,12 +64,13 @@ pub struct AudioSessionContext {
     pub max_duration_ms: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioOffer {
     pub version: WireVersion,
     pub context: AudioSessionContext,
     pub created_at_ms: u64,
     pub expires_at_ms: u64,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,9 +82,10 @@ pub struct AudioAccept {
     pub admission_secret: AudioAdmissionSecret,
     pub created_at_ms: u64,
     pub expires_at_ms: u64,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioReject {
     pub version: WireVersion,
     pub context: AudioSessionContext,
@@ -92,9 +94,10 @@ pub struct AudioReject {
     pub reason: AudioRejectReason,
     pub created_at_ms: u64,
     pub expires_at_ms: u64,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioStop {
     pub version: WireVersion,
     pub context: AudioSessionContext,
@@ -103,6 +106,7 @@ pub struct AudioStop {
     pub reason: AudioStopReason,
     pub created_at_ms: u64,
     pub expires_at_ms: u64,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 impl AudioParticipant {
@@ -163,7 +167,7 @@ impl AudioSessionContext {
 }
 
 impl AudioOffer {
-    pub fn validate_shape(self) -> Result<(), AudioControlShapeError> {
+    pub fn validate_shape(&self) -> Result<(), AudioControlShapeError> {
         validate_control(
             self.version,
             self.context,
@@ -200,7 +204,7 @@ impl AudioAccept {
 }
 
 impl AudioReject {
-    pub fn validate_shape(self) -> Result<(), AudioControlShapeError> {
+    pub fn validate_shape(&self) -> Result<(), AudioControlShapeError> {
         validate_follow_up(
             self.version,
             self.context,
@@ -218,7 +222,7 @@ impl AudioReject {
 }
 
 impl AudioStop {
-    pub fn validate_shape(self) -> Result<(), AudioControlShapeError> {
+    pub fn validate_shape(&self) -> Result<(), AudioControlShapeError> {
         validate_follow_up(
             self.version,
             self.context,
@@ -276,25 +280,29 @@ canonical_body!(
     AudioOffer,
     "audio-offer-v1",
     AUDIO_CONTROL_BODY_BYTES,
-    |value: &AudioOffer| (AudioOffer::validate_shape)(*value)
+    |value: &AudioOffer| (AudioOffer::validate_shape)(value)
+; ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     AudioAccept,
     "audio-accept-v1",
     AUDIO_CONTROL_BODY_BYTES,
     |value: &AudioAccept| (AudioAccept::validate_shape)(value)
+; ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     AudioReject,
     "audio-reject-v1",
     AUDIO_CONTROL_BODY_BYTES,
-    |value: &AudioReject| (AudioReject::validate_shape)(*value)
+    |value: &AudioReject| (AudioReject::validate_shape)(value)
+; ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     AudioStop,
     "audio-stop-v1",
     AUDIO_CONTROL_BODY_BYTES,
-    |value: &AudioStop| (AudioStop::validate_shape)(*value)
+    |value: &AudioStop| (AudioStop::validate_shape)(value)
+; ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

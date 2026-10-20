@@ -217,6 +217,7 @@ impl RawInitiator {
             .unwrap();
         let (mut send, mut recv) = transport.open_bi().await.unwrap();
         let hello = VoiceLinkHello {
+            ext: Default::default(),
             version: WireVersion::new(),
             room_id: local.room_id,
             channel_id: local.channel_id,
@@ -307,6 +308,7 @@ fn grant(link: &VoiceLink) -> SignedMediaKeyGrant {
     SignedMediaKeyGrant {
         version: WireVersion::new(),
         unsigned: MediaKeyGrantUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             aad: MediaKeyGrantAad {
                 version: WireVersion::new(),

@@ -1791,6 +1791,7 @@ fn idle_sync_body_bytes(
         .build_document_sync_open(descriptor, device_b, SyncBudget::profile_maximum())
         .unwrap();
     let close = SyncSessionClose {
+        ext: Default::default(),
         version: WireVersion::new(),
     };
     let mut empty_document = AutoCommit::new();
@@ -1799,6 +1800,7 @@ fn idle_sync_body_bytes(
         .generate_sync_message(&mut State::new())
         .unwrap();
     let empty_message = AutomergeSyncMessage {
+        ext: Default::default(),
         version: WireVersion::new(),
         message: AutomergeMessageBytes::new(empty_message.encode()).unwrap(),
     };
@@ -1869,6 +1871,7 @@ fn signed_space_directory_joined(
     joined: &SpaceDirectoryJoined,
 ) -> SignedOp {
     let payload = AccountOperationPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         operation_kind: AccountOperationKind::SPACE_DIRECTORY_JOINED,
         causal_parents: OperationCausalParents::new(Vec::new()).unwrap(),

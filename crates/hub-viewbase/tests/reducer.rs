@@ -619,6 +619,7 @@ fn rotation_preserves_original_left_against_late_joined_and_rejoin_in_both_order
             5,
             Some(operation_id(history.get(3).unwrap())),
             encode_canonical_body(&AccountOperationPayload {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 operation_kind: AccountOperationKind::ACCOUNT_CHECKPOINT,
                 causal_parents: OperationCausalParents::new(Vec::new()).unwrap(),
@@ -775,6 +776,7 @@ fn generation_three_derives_carried_origins_and_refuses_other_documents() {
         3,
         Some(operation_id(&profiles.device_a_second)),
         encode_canonical_body(&AccountOperationPayload {
+            ext: Default::default(),
             version: WireVersion::new(),
             operation_kind: AccountOperationKind::ACCOUNT_CHECKPOINT,
             causal_parents: OperationCausalParents::new(Vec::new()).unwrap(),
@@ -952,6 +954,7 @@ fn rotation_carried_authority_digest_barrier_and_freezes_agree_after_compaction(
     .unwrap();
     let feature_body = |features| {
         encode_canonical_body(&AccountOperationPayload {
+            ext: Default::default(),
             version: WireVersion::new(),
             operation_kind: AccountOperationKind::DEVICE_FEATURES,
             causal_parents: OperationCausalParents::new(Vec::new()).unwrap(),
@@ -996,6 +999,7 @@ fn rotation_carried_authority_digest_barrier_and_freezes_agree_after_compaction(
             3,
             Some(operation_id(&profiles.device_a_second)),
             encode_canonical_body(&AccountOperationPayload {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 operation_kind: AccountOperationKind::ACCOUNT_CHECKPOINT,
                 causal_parents: OperationCausalParents::new(Vec::new()).unwrap(),
@@ -1161,6 +1165,7 @@ fn rotation_carried_authority_digest_barrier_and_freezes_agree_after_compaction(
         5,
         Some(operation_id(&late)),
         encode_canonical_body(&AccountOperationPayload {
+            ext: Default::default(),
             version: WireVersion::new(),
             operation_kind: AccountOperationKind::PROFILE_SET,
             causal_parents: OperationCausalParents::new(vec![operation_id(&profiles.device_b)])
@@ -1546,6 +1551,7 @@ impl Fixture {
         partition: u32,
     ) -> SignedOp {
         let payload = AccountOperationPayload {
+            ext: Default::default(),
             version: WireVersion::new(),
             operation_kind,
             causal_parents: OperationCausalParents::new(causal_parents.to_vec()).unwrap(),

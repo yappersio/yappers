@@ -15,13 +15,14 @@ use crate::{
     wire::WireVersion,
 };
 
-pub const CHANNEL_MESSAGE_TOMBSTONE_BYTES: usize = 162;
+pub const CHANNEL_MESSAGE_TOMBSTONE_BYTES: usize = 162 + crate::limits::SMALL_EXTENSION_BYTES;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChannelMessageTombstone {
     pub version: WireVersion,
     pub message: RoomScopedMessageIdBody,
     pub original_create_operation_id: RoomOperationId,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 impl ChannelMessageTombstone {
     pub fn validate_shape(&self) -> Result<(), ChannelTombstoneError> {
@@ -36,6 +37,11 @@ impl ChannelMessageTombstone {
 }
 impl private::Sealed for ChannelMessageTombstone {}
 impl CanonicalBody for ChannelMessageTombstone {
+    const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
+        Some(&self.ext)
+    }
+
     const BODY_NAME: &'static str = "channel-message-tombstone-v1";
     const MAX_BODY_BYTES: usize = CHANNEL_MESSAGE_TOMBSTONE_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {

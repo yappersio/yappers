@@ -19,7 +19,7 @@ use crate::{
 /// original-create operation id + 32-byte channel key epoch id (ADR 0055
 /// plan slice S32) = 1 + 1 + 446 + 33 + 32 = 513.
 pub const CHANNEL_OBJECT_PUBLICATION_BYTES: usize =
-    1 + 1 + CHANNEL_OBJECT_COMMITMENT_BYTES + 33 + 32;
+    1 + 1 + CHANNEL_OBJECT_COMMITMENT_BYTES + 33 + 32 + crate::limits::SMALL_EXTENSION_BYTES;
 const _: () = assert!(
     CHANNEL_OBJECT_PUBLICATION_BYTES == 513,
     "channel object publication bound must stay the 513 bytes its vectors freeze"
@@ -81,6 +81,7 @@ pub struct ChannelObjectPublication {
     /// epoch; whether it names an admitted epoch of the object's own channel
     /// is the reducer's to decide.
     pub epoch_id: ChannelKeyEpochId,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 impl ChannelObjectPublication {
     pub fn validate_shape(&self) -> Result<(), ChannelPublicationError> {
@@ -112,6 +113,11 @@ impl ChannelObjectPublication {
 
 impl private::Sealed for ChannelObjectPublication {}
 impl CanonicalBody for ChannelObjectPublication {
+    const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
+        Some(&self.ext)
+    }
+
     const BODY_NAME: &'static str = "channel-object-publication-v1";
     const MAX_BODY_BYTES: usize = CHANNEL_OBJECT_PUBLICATION_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {

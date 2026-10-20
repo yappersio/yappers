@@ -44,8 +44,9 @@ pub const REACTION_SET_TAG_BYTES: usize = 16;
 /// Exact maximum canonical [`ReactionSetPayload`]: V1 byte + one-byte list
 /// length + 20 entries of a one-byte emoji length, a 64-byte emoji and a
 /// ten-byte time = 2 + 20 * 75 = 1,502.
-pub const REACTION_SET_PAYLOAD_BYTES: usize =
-    2 + MAX_REACTION_STATE_EMOJI * (1 + CHANNEL_REACTION_EMOJI_BYTES + 10);
+pub const REACTION_SET_PAYLOAD_BYTES: usize = 2
+    + MAX_REACTION_STATE_EMOJI * (1 + CHANNEL_REACTION_EMOJI_BYTES + 10)
+    + crate::limits::SMALL_EXTENSION_BYTES;
 
 /// The most ciphertext bytes a sealed set carries: its payload and tag.
 pub const REACTION_SET_CIPHERTEXT_BYTES: usize =
@@ -89,6 +90,7 @@ pub struct ReactedEmoji {
 pub struct ReactionSetPayload {
     pub version: WireVersion,
     pub reactions: BoundedVec<ReactedEmoji, MAX_REACTION_STATE_EMOJI>,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 impl ReactionSetPayload {
@@ -116,6 +118,11 @@ impl ReactionSetPayload {
 
 impl private::Sealed for ReactionSetPayload {}
 impl CanonicalBody for ReactionSetPayload {
+    const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
+        Some(&self.ext)
+    }
+
     const BODY_NAME: &'static str = "room-scoped-reaction-set-v1";
     const MAX_BODY_BYTES: usize = REACTION_SET_PAYLOAD_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -483,6 +490,7 @@ mod tests {
     #[test]
     fn a_reaction_set_holds_each_emoji_once_and_at_most_twenty() {
         let set = |reactions: Vec<ReactedEmoji>| ReactionSetPayload {
+            ext: Default::default(),
             version: WireVersion::new(),
             reactions: BoundedVec::new(reactions).unwrap(),
         };

@@ -522,6 +522,7 @@ fn operation(
         ext: Default::default(),
     };
     let payload = AccountOperationPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         operation_kind: AccountOperationKind::PROFILE_SET,
         causal_parents: OperationCausalParents::new(causal_parents).unwrap(),
@@ -545,6 +546,7 @@ fn other_operation(
     causal_parents: &[u32],
 ) -> DecodedDomainOperation {
     let payload = AccountOperationPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         operation_kind: AccountOperationKind::DEVICE_FEATURES,
         causal_parents: OperationCausalParents::new(ids(causal_parents)).unwrap(),

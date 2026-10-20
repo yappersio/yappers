@@ -646,6 +646,7 @@ mod tests {
 
     fn payload(kind: AccountOperationKind, body: Vec<u8>) -> AccountOperationPayload {
         AccountOperationPayload {
+            ext: Default::default(),
             version: WireVersion::new(),
             operation_kind: kind,
             causal_parents: OperationCausalParents::new(Vec::new()).unwrap(),

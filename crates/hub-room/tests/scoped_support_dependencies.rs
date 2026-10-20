@@ -184,6 +184,7 @@ impl Fixture {
         causal_parents.dedup();
         let space_scope = public_scope();
         let body = RoomScopedOperationIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             scope,
             author_account_id: self.root.account_id(),

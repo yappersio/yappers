@@ -86,6 +86,7 @@ pub struct AccountOperationPayload {
     pub operation_kind: AccountOperationKind,
     pub causal_parents: OperationCausalParents,
     pub operation_body: AccountOperationBody,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 extensions! {
@@ -262,6 +263,11 @@ fn strictly_sorted<T: Ord>(values: &[T]) -> bool {
 
 impl private::Sealed for AccountOperationPayload {}
 impl CanonicalBody for AccountOperationPayload {
+    const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
+        Some(&self.ext)
+    }
+
     const BODY_NAME: &'static str = "account-operation-payload-v1";
     const MAX_BODY_BYTES: usize = SIGNED_OP_DOMAIN_PAYLOAD_BYTES;
 

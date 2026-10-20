@@ -76,6 +76,7 @@ pub fn sign_voice_link_proof(
     let transcript_digest = derive_voice_link_transcript_digest(transcript)
         .map_err(|_| CryptoError::CanonicalTranscriptFailed)?;
     device.sign_voice_link_proof(VoiceLinkProofUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         role,
         transcript_digest,
@@ -158,6 +159,7 @@ mod tests {
             let device_a = DeviceKeyBundle::generate(1, &mut MarkerEntropy(10)).unwrap();
             let device_b = DeviceKeyBundle::generate(1, &mut MarkerEntropy(20)).unwrap();
             let hello = |device: &DeviceKeyBundle, account_byte: u8| VoiceLinkHello {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 room_id: RoomId::from_bytes([90; 32]),
                 channel_id: RoomChannelId::from_bytes([91; 32]),

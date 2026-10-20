@@ -2008,6 +2008,7 @@ mod sibling_delta_tests {
         let kind: AccountOperationKind =
             postcard::from_bytes(&postcard::to_allocvec(&kind).unwrap()).unwrap();
         let payload = AccountOperationPayload {
+            ext: Default::default(),
             version: WireVersion::new(),
             operation_kind: kind,
             causal_parents: OperationCausalParents::new(vec![]).unwrap(),

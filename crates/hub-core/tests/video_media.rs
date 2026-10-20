@@ -1,13 +1,17 @@
 //! T13 (`docs/design/screen-share.md`): the screen share's control frames,
 //! its signed frame origin and the `HVF1` header of one video frame stream.
 
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use hub_core::{
     audio_media::{
         EncryptedMediaDatagram, EncryptedMediaDatagramError, MediaControlMessage, MediaKeyGrantAad,
         MediaKeyGrantUnsigned, SignedMediaKeyGrant, decode_encrypted_media_datagram,
         encode_encrypted_media_datagram,
     },
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::decode_canonical_body,
     domains::{SignatureDomain, signature_preimage},
     ids::{AccountId, AudioSessionId, DeviceId, EncryptionKeyId, RoomChannelId, RoomId},
     limits::{
@@ -36,6 +40,7 @@ fn grant() -> SignedMediaKeyGrant {
     SignedMediaKeyGrant {
         version: WireVersion::new(),
         unsigned: MediaKeyGrantUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             aad: MediaKeyGrantAad {
                 version: WireVersion::new(),
@@ -153,6 +158,7 @@ fn controls() -> Vec<StreamControl> {
 
 fn origin(payload: &[u8]) -> VideoFrameOrigin {
     VideoFrameOrigin {
+        ext: Default::default(),
         version: WireVersion::new(),
         room_id: RoomId::from_bytes([0x41; 32]),
         channel_id: RoomChannelId::from_bytes([0x42; 32]),

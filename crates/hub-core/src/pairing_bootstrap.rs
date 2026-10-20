@@ -89,6 +89,7 @@ pub struct PairingBootstrapBundle {
     pub account_route: Option<PairingBootstrapAccountRoute>,
     pub catch_up: PairingBootstrapCatchUpPlan,
     pub document_hints: PairingBootstrapDocuments,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,6 +101,7 @@ pub struct PairingBootstrapEnvelope {
     pub bootstrap_hash: PairingBootstrapHash,
     pub encapsulation: HpkeEncapsulation,
     pub ciphertext: PairingBootstrapCiphertext,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,6 +115,7 @@ pub struct PairingBootstrapConfirmation {
     pub encapsulation: HpkeEncapsulation,
     pub ciphertext: PairingConfirmationCiphertext,
     pub activation: GovernanceEnvelope,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 impl PairingBootstrapDocumentHint {
@@ -489,17 +492,28 @@ canonical_body!(
     PairingBootstrapBundle,
     "pairing-bootstrap-bundle-v1",
     PAIRING_BOOTSTRAP_BUNDLE_BYTES,
-    PairingBootstrapBundle::validate_shape
+    PairingBootstrapBundle::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES;
+    nested = |value: &PairingBootstrapBundle| {
+crate::codec::validate_nested_body(&value.authorization_operation)?;
+if let Some(nested_0) = &value.source_route {
+crate::codec::validate_nested_body(nested_0)?;
+}
+Ok(())
+}
 );
 canonical_body!(
     PairingBootstrapEnvelope,
     "pairing-bootstrap-envelope-v1",
     PAIRING_BOOTSTRAP_ENVELOPE_BYTES,
-    PairingBootstrapEnvelope::validate_shape
+    PairingBootstrapEnvelope::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     PairingBootstrapConfirmation,
     "pairing-bootstrap-confirmation-v1",
     PAIRING_BOOTSTRAP_CONFIRMATION_BYTES,
-    PairingBootstrapConfirmation::validate_shape
+    PairingBootstrapConfirmation::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES;
+    nested = |value: &PairingBootstrapConfirmation| crate::codec::validate_nested_body(&value.activation)
 );

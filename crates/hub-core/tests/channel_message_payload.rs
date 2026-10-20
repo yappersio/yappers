@@ -1,6 +1,10 @@
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use hub_core::{
     channel_message_payload::*,
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::decode_canonical_body,
     content::{
         CONTENT_AEAD_TAG_BYTES, CONTENT_CONTAINER_PREFIX_BYTES, CONTENT_MAX_PLAINTEXT_BYTES,
         ContentFileName, content_chunk_count,
@@ -62,6 +66,7 @@ fn payload(
     attachments: Vec<ChannelMessageAttachmentReference>,
 ) -> ChannelMessagePayload {
     ChannelMessagePayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         text: text.map(|value| ChannelMessageText::new(value.to_owned()).unwrap()),
         attachments: ChannelMessageAttachmentRefs::new(attachments).unwrap(),
@@ -231,6 +236,7 @@ fn payload_rejects_unknown_version_and_noncanonical_or_truncated_encodings() {
 
 fn reply_value() -> ChannelMessageReplyReference {
     ChannelMessageReplyReference {
+        ext: Default::default(),
         version: WireVersion::new(),
         target_operation_id: RoomOperationId::from_bytes([7; 32]),
     }
@@ -245,6 +251,32 @@ fn reply_reference_vector_round_trips_at_its_exact_size() {
         decode_canonical_body::<ChannelMessageReplyReference>(&encoded).unwrap(),
         reply_value()
     );
+}
+
+#[test]
+fn payload_and_reply_regions_have_separate_unambiguous_boundaries() {
+    for payload_field in [false, true] {
+        for reply_field in [false, true] {
+            let mut body = ChannelMessageBody {
+                payload: payload(Some("region boundary"), vec![]),
+                reply_to: Some(reply_value()),
+            };
+            if payload_field {
+                body.payload.ext = postcard::from_bytes(&[3, 2, 1, 0xa5]).unwrap();
+            }
+            if reply_field {
+                body.reply_to.as_mut().unwrap().ext =
+                    postcard::from_bytes(&[3, 4, 1, 0x5a]).unwrap();
+            }
+            let bytes = body.encode().unwrap();
+            assert_eq!(ChannelMessageBody::decode(&bytes).unwrap(), body);
+            body.reply_to = None;
+            assert_eq!(
+                ChannelMessageBody::decode(&body.encode().unwrap()).unwrap(),
+                body
+            );
+        }
+    }
 }
 
 #[test]

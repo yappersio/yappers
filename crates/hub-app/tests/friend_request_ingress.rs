@@ -117,6 +117,7 @@ impl PrepareTestFriendPacket for hub_store::OutboxDelivery {
             .expect("prepare test packet authority");
         TestAuthoredFriendPacket {
             packet: FriendPacketBody {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 authority: authority.carrier,
                 packet: self.envelope.clone(),
@@ -323,6 +324,7 @@ fn request_body_of_payload(
     )
     .unwrap();
     FriendRequestBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         authority: sender.authority(&packet),
         packet,
@@ -537,6 +539,7 @@ fn generic_body_with_metadata(
     )
     .unwrap();
     FriendPacketBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         authority: sender.authority(&packet),
         packet,

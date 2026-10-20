@@ -34,19 +34,20 @@ pub use crate::ALPN_ROOM_SCOPED_PREVIEW as ROOM_JOIN_PREVIEW_ALPN;
 
 /// The largest encoded [`RoomJoinPreviewRequest`]: its version, room id and
 /// optional invite id come to 68 bytes.
-pub const ROOM_JOIN_PREVIEW_REQUEST_BYTES: usize = 128;
+pub const ROOM_JOIN_PREVIEW_REQUEST_BYTES: usize = 128 + crate::limits::SMALL_EXTENSION_BYTES;
 /// The largest encoded [`RoomJoinPreviewResponse`]: a Space name and an
 /// inviter name at their bounds, two counts, a policy and an expiry come to
 /// under 300 bytes.
-pub const ROOM_JOIN_PREVIEW_RESPONSE_BYTES: usize = 512;
+pub const ROOM_JOIN_PREVIEW_RESPONSE_BYTES: usize = 512 + crate::limits::SMALL_EXTENSION_BYTES;
 
 /// What a link holder asks the device its link names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomJoinPreviewRequest {
     pub version: WireVersion,
     pub room_id: RoomId,
     /// The invite an invite link carries; `None` for a join link.
     pub invite_operation_id: Option<RoomOperationId>,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 impl RoomJoinPreviewRequest {
@@ -137,6 +138,7 @@ pub struct RoomJoinPreviewResponse {
     pub version: WireVersion,
     pub status: RoomJoinPreviewStatus,
     pub preview: Option<RoomJoinPreview>,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 impl RoomJoinPreviewResponse {
@@ -145,6 +147,7 @@ impl RoomJoinPreviewResponse {
     #[must_use]
     pub const fn closed(status: RoomJoinPreviewStatus) -> Self {
         Self {
+            ext: Default::default(),
             version: WireVersion::new(),
             status,
             preview: None,
@@ -155,6 +158,7 @@ impl RoomJoinPreviewResponse {
     #[must_use]
     pub const fn open(preview: RoomJoinPreview) -> Self {
         Self {
+            ext: Default::default(),
             version: WireVersion::new(),
             status: RoomJoinPreviewStatus::OPEN,
             preview: Some(preview),
@@ -172,6 +176,11 @@ impl RoomJoinPreviewResponse {
 
 impl private::Sealed for RoomJoinPreviewRequest {}
 impl CanonicalBody for RoomJoinPreviewRequest {
+    const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
+        Some(&self.ext)
+    }
+
     const BODY_NAME: &'static str = "room-join-preview-request-v1";
     const MAX_BODY_BYTES: usize = ROOM_JOIN_PREVIEW_REQUEST_BYTES;
 
@@ -183,6 +192,11 @@ impl CanonicalBody for RoomJoinPreviewRequest {
 
 impl private::Sealed for RoomJoinPreviewResponse {}
 impl CanonicalBody for RoomJoinPreviewResponse {
+    const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
+        Some(&self.ext)
+    }
+
     const BODY_NAME: &'static str = "room-join-preview-response-v1";
     const MAX_BODY_BYTES: usize = ROOM_JOIN_PREVIEW_RESPONSE_BYTES;
 
@@ -230,6 +244,7 @@ mod tests {
 
     fn request(invite: Option<u8>) -> RoomJoinPreviewRequest {
         RoomJoinPreviewRequest {
+            ext: Default::default(),
             version: WireVersion::new(),
             room_id: RoomId::from_bytes([0x11; 32]),
             invite_operation_id: invite.map(|byte| RoomOperationId::from_bytes([byte; 32])),

@@ -1827,6 +1827,7 @@ impl<'app> DeliveryRetry<'app> {
                     endpoint,
                     destination,
                     &FriendControlBody::Request(FriendRequestBody {
+                        ext: Default::default(),
                         version: WireVersion::new(),
                         authority: authority.carrier,
                         packet: envelope.clone(),
@@ -1842,6 +1843,7 @@ impl<'app> DeliveryRetry<'app> {
                     endpoint,
                     destination,
                     &FriendControlBody::Decision(FriendDecisionBody {
+                        ext: Default::default(),
                         version: WireVersion::new(),
                         authority: authority.carrier,
                         packet: envelope.clone(),
@@ -1857,6 +1859,7 @@ impl<'app> DeliveryRetry<'app> {
                     endpoint,
                     destination,
                     &FriendPacketBody {
+                        ext: Default::default(),
                         version: WireVersion::new(),
                         authority: authority.carrier,
                         packet: envelope.clone(),

@@ -132,6 +132,7 @@ impl AccountAuthorityOwner {
         let advertised_heads = BoundedVec::new(advertised_heads)
             .map_err(|_| AuthorizedPeerError::InvalidAdvertisedHeads)?;
         let open = SyncOpen {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id,
             document_id,
@@ -401,6 +402,7 @@ mod tests {
     fn open(manifest_id: ManifestId) -> SyncOpen {
         let descriptor = descriptor();
         SyncOpen {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: descriptor.account_id,
             document_id: descriptor.document_id,

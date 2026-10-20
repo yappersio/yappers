@@ -164,6 +164,7 @@ fn join_request() -> SignedRoomTargetJoinRequest {
     SignedRoomTargetJoinRequest {
         version: WireVersion::new(),
         unsigned: RoomTargetJoinRequestUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             room_id: RoomId::from_bytes([1; 32]),
             invite_operation_id: RoomOperationId::from_bytes([2; 32]),
@@ -192,6 +193,7 @@ fn scopes() -> RoomScopedSessionScopes {
 
 fn hello(account: u8, device: u8, nonce: u8) -> RoomScopedHello {
     RoomScopedHello {
+        ext: Default::default(),
         version: WireVersion::new(),
         room_id: RoomId::from_bytes([1; 32]),
         account_id: AccountId::from_bytes([account; 32]),
@@ -216,6 +218,7 @@ fn transcript() -> RoomScopedTranscript {
 
 fn proof_unsigned(role: RoomScopedSessionRole) -> RoomScopedProofUnsigned {
     RoomScopedProofUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         role,
         transcript_digest: derive_room_scoped_session_transcript_digest(&transcript()).unwrap(),
@@ -246,6 +249,7 @@ fn recovery_target() -> RoomScopedRecoveryTarget {
 
 fn support_fetch_request() -> RoomScopedSupportFetchRequest {
     RoomScopedSupportFetchRequest {
+        ext: Default::default(),
         version: WireVersion::new(),
         target: recovery_target(),
         manifest_digest: None,
@@ -255,6 +259,7 @@ fn support_fetch_request() -> RoomScopedSupportFetchRequest {
 
 fn support_fetch_response() -> RoomScopedSupportFetchResponse {
     RoomScopedSupportFetchResponse {
+        ext: Default::default(),
         version: WireVersion::new(),
         target: recovery_target(),
         kind: RoomScopedSupportFetchResponseKind::Refused(RoomScopedSupportFetchRefusal::BUSY),
@@ -1071,6 +1076,7 @@ fn presence_gossip_kinds() -> Vec<(RoomScopedFrameKind, &'static str)> {
 /// room [1; 32], whose topic is `channel_topic()`.
 fn typing_signal_unsigned(account: u8) -> TypingSignalUnsigned {
     TypingSignalUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         room_id: RoomId::from_bytes([1; 32]),
         channel_id: RoomChannelId::from_bytes([2; 32]),
@@ -1227,6 +1233,7 @@ fn handshake_carriers_round_trip() {
     }
 
     let ready = RoomScopedReady {
+        ext: Default::default(),
         version: WireVersion::new(),
         transcript_digest: derive_room_scoped_session_transcript_digest(&transcript).unwrap(),
     };

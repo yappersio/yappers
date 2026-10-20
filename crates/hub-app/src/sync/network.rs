@@ -662,6 +662,7 @@ async fn next_turn_record(
         }
         None => (
             DeviceSyncRecord::from_session_close(&SyncSessionClose {
+                ext: Default::default(),
                 version: WireVersion::new(),
             })?,
             true,
@@ -776,6 +777,7 @@ async fn write_session_error(
         return Ok(());
     };
     let record = DeviceSyncRecord::from_session_error(&SyncSessionError {
+        ext: Default::default(),
         version: WireVersion::new(),
         error_code,
         detail: SyncErrorDetail::new(detail.wire_name().to_owned())

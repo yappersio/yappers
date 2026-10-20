@@ -337,6 +337,7 @@ fn local_registry(offer: PairingSessionOffer) -> PairingSessionRegistry {
     registry
         .create_local(
             PairingQrPayload {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 offer,
                 session_secret: PairingSessionSecret::from_bytes([45; 32]),

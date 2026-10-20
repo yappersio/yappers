@@ -133,6 +133,7 @@ fn qr_payload(expires_at_ms: u64) -> PairingQrPayload {
     let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap();
     let transport = iroh::SecretKey::from_bytes(&[44; 32]);
     PairingQrPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         offer: PairingSessionOffer {
             version: WireVersion::new(),

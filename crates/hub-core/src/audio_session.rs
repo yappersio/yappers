@@ -62,22 +62,23 @@ pub struct AudioSessionParameters {
     pub absolute_deadline_ms: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioSessionHello {
     pub version: WireVersion,
     pub role: AudioSessionRole,
     pub parameters: AudioSessionParameters,
     pub connection_nonce: AudioSessionNonce,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioSessionHelloTranscript {
     pub version: WireVersion,
     pub initiator_hello: AudioSessionHello,
     pub responder_hello: AudioSessionHello,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioSessionTranscript {
     pub version: WireVersion,
     pub hello_transcript: AudioSessionHelloTranscript,
@@ -90,6 +91,7 @@ pub struct AudioSessionProofUnsigned {
     pub role: AudioSessionRole,
     pub transcript_id: AudioSessionTranscriptId,
     pub admission_secret: Option<AudioAdmissionSecret>,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,18 +102,20 @@ pub struct AudioSessionProof {
     pub device_signature: Ed25519Signature,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioSessionReady {
     pub version: WireVersion,
     pub transcript_id: AudioSessionTranscriptId,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioSessionDeny {
     pub version: WireVersion,
     pub session_id: crate::ids::AudioSessionId,
     pub transport_epoch: u32,
     pub reason: AudioSessionDenyReason,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -242,7 +246,7 @@ impl AudioSessionParameters {
 }
 
 impl AudioSessionHello {
-    pub fn validate_shape(self) -> Result<(), AudioSessionShapeError> {
+    pub fn validate_shape(&self) -> Result<(), AudioSessionShapeError> {
         validate_version(self.version)?;
         AudioSessionRole::from_code(self.role.code())?;
         self.parameters.validate_shape()?;
@@ -254,7 +258,7 @@ impl AudioSessionHello {
 }
 
 impl AudioSessionHelloTranscript {
-    pub fn validate_shape(self) -> Result<(), AudioSessionShapeError> {
+    pub fn validate_shape(&self) -> Result<(), AudioSessionShapeError> {
         validate_version(self.version)?;
         self.initiator_hello.validate_shape()?;
         self.responder_hello.validate_shape()?;
@@ -282,7 +286,7 @@ impl AudioSessionHelloTranscript {
 }
 
 impl AudioSessionTranscript {
-    pub fn validate_shape(self) -> Result<(), AudioSessionShapeError> {
+    pub fn validate_shape(&self) -> Result<(), AudioSessionShapeError> {
         validate_version(self.version)?;
         self.hello_transcript.validate_shape()?;
         if is_zero(self.tls_exporter_digest.as_bytes()) {
@@ -369,7 +373,7 @@ impl AudioSessionProof {
 }
 
 impl AudioSessionReady {
-    pub fn validate_shape(self) -> Result<(), AudioSessionShapeError> {
+    pub fn validate_shape(&self) -> Result<(), AudioSessionShapeError> {
         validate_version(self.version)?;
         if is_zero(self.transcript_id.as_bytes()) {
             return Err(AudioSessionShapeError::ZeroIdentifier);
@@ -390,7 +394,7 @@ impl AudioSessionReady {
 }
 
 impl AudioSessionDeny {
-    pub fn validate_shape(self) -> Result<(), AudioSessionShapeError> {
+    pub fn validate_shape(&self) -> Result<(), AudioSessionShapeError> {
         validate_version(self.version)?;
         if is_zero(self.session_id.as_bytes()) || self.transport_epoch == 0 {
             return Err(AudioSessionShapeError::ZeroIdentifier);
@@ -479,43 +483,54 @@ canonical_body!(
     AudioSessionHello,
     "audio-session-hello-v1",
     AUDIO_SESSION_BODY_BYTES,
-    |value: &AudioSessionHello| (AudioSessionHello::validate_shape)(*value)
+    |value: &AudioSessionHello| (AudioSessionHello::validate_shape)(value);
+    ext = crate::limits::FRAME_EXTENSION_BYTES
 );
 canonical_body!(
     AudioSessionHelloTranscript,
     "audio-session-hello-transcript-v1",
     AUDIO_SESSION_BODY_BYTES,
-    |value: &AudioSessionHelloTranscript| (AudioSessionHelloTranscript::validate_shape)(*value)
+    |value: &AudioSessionHelloTranscript| (AudioSessionHelloTranscript::validate_shape)(value);
+    nested = |value: &AudioSessionHelloTranscript| {
+crate::codec::validate_nested_body(&value.initiator_hello)?;
+crate::codec::validate_nested_body(&value.responder_hello)?;
+Ok(())
+}
 );
 canonical_body!(
     AudioSessionTranscript,
     "audio-session-transcript-v1",
     AUDIO_SESSION_BODY_BYTES,
-    |value: &AudioSessionTranscript| (AudioSessionTranscript::validate_shape)(*value)
+    |value: &AudioSessionTranscript| (AudioSessionTranscript::validate_shape)(value);
+    nested = |value: &AudioSessionTranscript| crate::codec::validate_nested_body(&value.hello_transcript)
 );
 canonical_body!(
     AudioSessionProofUnsigned,
     "audio-session-proof-unsigned-v1",
     AUDIO_SESSION_BODY_BYTES,
-    |value: &AudioSessionProofUnsigned| (AudioSessionProofUnsigned::validate_shape)(value)
+    |value: &AudioSessionProofUnsigned| (AudioSessionProofUnsigned::validate_shape)(value);
+    ext = crate::limits::FRAME_EXTENSION_BYTES
 );
 canonical_body!(
     AudioSessionProof,
     "audio-session-proof-v1",
     AUDIO_SESSION_BODY_BYTES,
-    |value: &AudioSessionProof| (AudioSessionProof::validate_shape)(value)
+    |value: &AudioSessionProof| (AudioSessionProof::validate_shape)(value);
+    nested = |value: &AudioSessionProof| crate::codec::validate_nested_body(&value.unsigned)
 );
 canonical_body!(
     AudioSessionReady,
     "audio-session-ready-v1",
     AUDIO_SESSION_BODY_BYTES,
-    |value: &AudioSessionReady| (AudioSessionReady::validate_shape)(*value)
+    |value: &AudioSessionReady| (AudioSessionReady::validate_shape)(value);
+    ext = crate::limits::FRAME_EXTENSION_BYTES
 );
 canonical_body!(
     AudioSessionDeny,
     "audio-session-deny-v1",
     AUDIO_SESSION_BODY_BYTES,
-    |value: &AudioSessionDeny| (AudioSessionDeny::validate_shape)(*value)
+    |value: &AudioSessionDeny| (AudioSessionDeny::validate_shape)(value);
+    ext = crate::limits::FRAME_EXTENSION_BYTES
 );
 canonical_body!(
     AudioReceiverReport,

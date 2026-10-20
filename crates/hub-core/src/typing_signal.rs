@@ -72,7 +72,7 @@ impl<'de> Deserialize<'de> for TypingFlags {
 
 /// What a typing member's device signs: who it is, in which channel, and
 /// whether the user types or stopped.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TypingSignalUnsigned {
     pub version: WireVersion,
     pub room_id: RoomId,
@@ -84,6 +84,7 @@ pub struct TypingSignalUnsigned {
     /// The signing device's clock when it made this signal; a receiver's
     /// per-device watermark orders signals by it.
     pub created_at_ms: u64,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 impl TypingSignalUnsigned {
@@ -157,6 +158,11 @@ fn all_zero(bytes: &[u8]) -> bool {
 
 impl private::Sealed for TypingSignalUnsigned {}
 impl CanonicalBody for TypingSignalUnsigned {
+    const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
+        Some(&self.ext)
+    }
+
     const BODY_NAME: &'static str = "typing-signal-unsigned-v1";
     const MAX_BODY_BYTES: usize = TYPING_SIGNAL_UNSIGNED_BYTES;
 
@@ -168,6 +174,12 @@ impl CanonicalBody for TypingSignalUnsigned {
 
 impl private::Sealed for SignedTypingSignal {}
 impl CanonicalBody for SignedTypingSignal {
+    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        let value = self;
+        crate::codec::validate_nested_body(&value.unsigned)?;
+        Ok(())
+    }
+
     const BODY_NAME: &'static str = "signed-typing-signal-v1";
     const MAX_BODY_BYTES: usize = SIGNED_TYPING_SIGNAL_BYTES;
 

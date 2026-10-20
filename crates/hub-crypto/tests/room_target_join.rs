@@ -1,6 +1,10 @@
+#[path = "../../hub-core/tests/support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use ed25519_dalek::{Signer, SigningKey};
 use hub_core::{
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::decode_canonical_body,
     domains::{SignatureDomain, signature_preimage},
     ids::{AccountId, DeviceId, ManifestId, RoomId, RoomOperationId},
     room_target_join::{RoomTargetJoinRequestUnsigned, derive_room_target_join_request_digest},

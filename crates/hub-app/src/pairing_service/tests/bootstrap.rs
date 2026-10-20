@@ -625,6 +625,7 @@ fn bootstrap_bundle(fixture: &Fixture) -> (PairingBootstrapBundle, Vec<Governanc
     );
     let manifest = complete.authority_snapshot().unwrap().manifest().clone();
     let bundle = PairingBootstrapBundle {
+        ext: Default::default(),
         version: WireVersion::new(),
         session_id: fixture.session_id(),
         transcript_digest: derive_pairing_transcript_digest(&fixture.transcript).unwrap(),

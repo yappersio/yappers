@@ -548,6 +548,7 @@ fn account_operation(
     created_at_ms: u64,
 ) -> SignedOp {
     let payload = AccountOperationPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         operation_kind,
         causal_parents: OperationCausalParents::new(causal_parents.to_vec()).unwrap(),

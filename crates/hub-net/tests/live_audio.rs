@@ -131,6 +131,7 @@ impl Fixture {
 
     fn initiator_hello(&self) -> AudioSessionHello {
         AudioSessionHello {
+            ext: Default::default(),
             version: WireVersion::new(),
             role: AudioSessionRole::INITIATOR,
             parameters: self.parameters,

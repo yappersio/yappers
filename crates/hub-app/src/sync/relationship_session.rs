@@ -189,6 +189,7 @@ impl RelationshipSyncCore {
             .map_err(|_| RelationshipSyncSessionError::MessageBytesExceeded)?;
         self.peer_state = candidate_state;
         Ok(Some(AutomergeSyncMessage {
+            ext: Default::default(),
             version: WireVersion::new(),
             message,
         }))

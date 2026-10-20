@@ -56,6 +56,7 @@ pub fn seal_pairing_bootstrap(
         entropy,
     )?;
     Ok(PairingBootstrapEnvelope {
+        ext: Default::default(),
         version: WireVersion::new(),
         session_id: binding.session_id,
         transcript_digest: binding.transcript_digest,
@@ -179,6 +180,7 @@ pub fn seal_pairing_bootstrap_confirmation(
         entropy,
     )?;
     Ok(PairingBootstrapConfirmation {
+        ext: Default::default(),
         activation: activation.clone(),
         version: WireVersion::new(),
         session_id: binding.session_id,

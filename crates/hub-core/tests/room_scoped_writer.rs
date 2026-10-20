@@ -121,6 +121,7 @@ fn envelope_body(
         ..public
     };
     RoomScopedOperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         scope,
         author_account_id: AccountId::from_bytes([account; 32]),
@@ -535,6 +536,7 @@ fn scoped_writer_open_matches_independent_golden_vectors() {
         ..public
     };
     let operation_body = RoomScopedOperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         scope: selected_scope,
         author_account_id: AccountId::from_bytes([3; 32]),

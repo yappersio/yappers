@@ -341,6 +341,7 @@ impl MailboxInbox {
                         .friend_control
                         .receive_from_mailbox_with_finalized_authority(
                             FriendControlBody::Request(FriendRequestBody {
+                                ext: Default::default(),
                                 version: WireVersion::new(),
                                 authority: frame.header.authority.carrier.clone(),
                                 packet: packet.clone(),
@@ -352,6 +353,7 @@ impl MailboxInbox {
                         .friend_control
                         .receive_from_mailbox_with_finalized_authority(
                             FriendControlBody::Decision(FriendDecisionBody {
+                                ext: Default::default(),
                                 version: WireVersion::new(),
                                 authority: frame.header.authority.carrier.clone(),
                                 packet: packet.clone(),
@@ -367,6 +369,7 @@ impl MailboxInbox {
                         .friend_packet
                         .receive_from_mailbox_with_finalized_authority(
                             FriendPacketBody {
+                                ext: Default::default(),
                                 version: WireVersion::new(),
                                 authority: frame.header.authority.carrier.clone(),
                                 packet: packet.clone(),

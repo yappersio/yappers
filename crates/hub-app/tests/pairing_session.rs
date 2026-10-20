@@ -206,6 +206,7 @@ fn cancel_tombstone_expires_and_restart_discards_unfinished_sessions() {
 
 fn payload(marker: u8, expires_at_ms: u64) -> PairingQrPayload {
     PairingQrPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         offer: PairingSessionOffer {
             version: WireVersion::new(),

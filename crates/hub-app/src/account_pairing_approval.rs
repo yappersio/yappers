@@ -357,6 +357,7 @@ fn clone_pairing_session_secret(qr: &PairingQrPayload) -> PairingSessionSecret {
 
 fn clone_pairing_qr(qr: &PairingQrPayload) -> PairingQrPayload {
     PairingQrPayload {
+        ext: Default::default(),
         version: qr.version,
         offer: qr.offer.clone(),
         session_secret: clone_pairing_session_secret(qr),
@@ -484,7 +485,7 @@ mod tests {
             // Reserve the advertised UDP address but do not serve QUIC yet.
             let reservation = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
             let address = reservation.local_addr().unwrap();
-            let payload = PairingQrPayload {
+            let payload = PairingQrPayload { ext: Default::default(),
                 version: WireVersion::new(),
                 offer: PairingSessionOffer {
                     version: WireVersion::new(), mode: PairingMode::QR,

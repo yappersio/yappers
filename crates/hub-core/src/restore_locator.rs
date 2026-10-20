@@ -20,7 +20,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 
 pub const RESTORE_LOCATOR_RECORD_NAME: &str = "_hub-restore";
-pub const RESTORE_LOCATOR_BODY_BYTES: usize = 512;
+pub const RESTORE_LOCATOR_BODY_BYTES: usize = 512 + crate::limits::SMALL_EXTENSION_BYTES;
 /// A sealed locator: a 24-byte nonce, the body and a 16-byte tag.
 pub const RESTORE_LOCATOR_SEALED_BYTES: usize = 24 + RESTORE_LOCATOR_BODY_BYTES + 16;
 pub const RESTORE_LOCATOR_LIFETIME_MS: u64 = 5 * 60 * 1000;
@@ -53,6 +53,7 @@ pub struct RecoveryHolderHint {
     pub relay_urls: RelayUrls,
     /// Keyed BLAKE3 under the holder secret over [`Self::proof_transcript`].
     pub holder_proof: [u8; 32],
+    pub ext: crate::codec::OpaqueExtensions,
 }
 impl RecoveryHolderHint {
     pub fn validate_at(&self, now_ms: u64) -> Result<(), CanonicalShapeError> {
@@ -104,8 +105,14 @@ impl RecoveryHolderHint {
 }
 impl private::Sealed for RecoveryHolderHint {}
 impl CanonicalBody for RecoveryHolderHint {
+    const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
+        Some(&self.ext)
+    }
+
     const BODY_NAME: &'static str = "account-recovery-holder-hint-v2";
-    const MAX_BODY_BYTES: usize = RESTORE_LOCATOR_BODY_BYTES + 64;
+    const MAX_BODY_BYTES: usize =
+        RESTORE_LOCATOR_BODY_BYTES + 64 + crate::limits::SMALL_EXTENSION_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         if self.recovered_account_id.as_bytes() == &[0; 32]
             || self.holder_account_id.as_bytes() == &[0; 32]
@@ -144,6 +151,7 @@ pub struct RestoreLocatorBody {
     pub expires_at_ms: u64,
     pub direct_addresses: DirectAddresses,
     pub relay_urls: RelayUrls,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 impl RestoreLocatorBody {
     pub fn validate_at(&self, now_ms: u64) -> Result<(), CanonicalShapeError> {
@@ -158,6 +166,11 @@ impl RestoreLocatorBody {
 }
 impl private::Sealed for RestoreLocatorBody {}
 impl CanonicalBody for RestoreLocatorBody {
+    const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
+        Some(&self.ext)
+    }
+
     const BODY_NAME: &'static str = "account-restore-locator-v1";
     const MAX_BODY_BYTES: usize = RESTORE_LOCATOR_BODY_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -268,6 +281,7 @@ mod tests {
 
     fn hint() -> RecoveryHolderHint {
         RecoveryHolderHint {
+            ext: Default::default(),
             version: WireVersion::new(),
             recovered_account_id: AccountId::from_bytes([1; 32]),
             holder_account_id: AccountId::from_bytes([2; 32]),

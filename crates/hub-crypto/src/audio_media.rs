@@ -97,6 +97,7 @@ pub fn seal_media_key_grant(
         entropy,
     )?;
     sender.sign_media_key_grant(MediaKeyGrantUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         aad,
         hpke_enc: HpkeEncapsulation::from_bytes(hpke_enc),

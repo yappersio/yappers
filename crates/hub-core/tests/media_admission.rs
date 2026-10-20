@@ -1,6 +1,10 @@
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use hub_core::{
     audio::AudioParticipant,
-    codec::{CanonicalBody, CanonicalWireError, decode_canonical_body, encode_canonical_body},
+    codec::{CanonicalBody, CanonicalWireError, decode_canonical_body},
     ids::{AccountId, AudioSessionId, DeviceId, ManifestId, RoomChannelId, RoomId},
     limits::{
         MEDIA_ADMISSION_LEASE_LIFETIME_MS, MEDIA_ADMISSION_LEASE_RENEW_AFTER_MS,
@@ -25,6 +29,7 @@ fn vector(name: &str) -> Vec<u8> {
 }
 fn fixture() -> MediaAdmissionLeaseUnsigned {
     MediaAdmissionLeaseUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         issuer_public_key: Ed25519PublicKey::from_bytes(vector("public_key").try_into().unwrap()),
         subject: AudioParticipant {

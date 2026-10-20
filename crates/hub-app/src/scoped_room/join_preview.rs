@@ -408,6 +408,7 @@ async fn remote_preview(
         return kept;
     }
     let request = RoomJoinPreviewRequest {
+        ext: Default::default(),
         version: WireVersion::new(),
         room_id: link.room_id(),
         invite_operation_id: link.invite_operation_id(),

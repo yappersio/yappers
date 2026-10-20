@@ -94,6 +94,7 @@ impl ScopedRoomUseCases {
             });
         }
         Ok(ChannelMessageReplyReference {
+            ext: Default::default(),
             version: WireVersion::new(),
             target_operation_id,
         })

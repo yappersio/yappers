@@ -14,7 +14,7 @@ use crate::{
     wire::{Ed25519PublicKey, Ed25519Signature, WireVersion},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MediaAdmissionLeaseUnsigned {
     pub version: WireVersion,
     pub issuer_public_key: Ed25519PublicKey,
@@ -26,6 +26,7 @@ pub struct MediaAdmissionLeaseUnsigned {
     pub issued_at_ms: u64,
     pub expires_at_ms: u64,
     pub byte_budget: u64,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 impl MediaAdmissionLeaseUnsigned {
@@ -72,13 +73,15 @@ canonical_body!(
     MediaAdmissionLeaseUnsigned,
     "media-admission-lease-unsigned-v1",
     MEDIA_ADMISSION_LEASE_UNSIGNED_BYTES,
-    MediaAdmissionLeaseUnsigned::validate_shape
+    MediaAdmissionLeaseUnsigned::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     SignedMediaAdmissionLease,
     "signed-media-admission-lease-v1",
     MEDIA_ADMISSION_LEASE_SIGNED_BYTES,
-    SignedMediaAdmissionLease::validate_shape
+    SignedMediaAdmissionLease::validate_shape;
+    nested = |value: &SignedMediaAdmissionLease| crate::codec::validate_nested_body(&value.unsigned)
 );
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

@@ -1368,6 +1368,7 @@ fn sign_with_pending(
         action: control,
     };
     let id_body = RoomScopedOperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         scope,
         author_account_id: account_id,

@@ -395,6 +395,7 @@ impl GeneratedViewerMember {
         let request = self
             .device
             .sign_room_target_join_request(RoomTargetJoinRequestUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 room_id: ticket.room_id,
                 invite_operation_id: invite_id,
@@ -435,6 +436,7 @@ impl GeneratedViewerMember {
         )
         .unwrap();
         let body = RoomScopedOperationIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             scope,
             author_account_id: self.account,

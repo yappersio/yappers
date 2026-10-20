@@ -90,6 +90,7 @@ impl VoiceLinkParticipant {
         let mut nonce = [0_u8; 32];
         OsEntropy.fill(&mut nonce)?;
         Ok(VoiceLinkHello {
+            ext: Default::default(),
             version: WireVersion::new(),
             room_id: self.room_id,
             channel_id: self.channel_id,
@@ -403,6 +404,7 @@ async fn respond<A: VoiceLinkAuthority>(
     )?;
     write_message(send, &proof, VOICE_LINK_HANDSHAKE_TIMEOUT).await?;
     let ready = VoiceLinkReady {
+        ext: Default::default(),
         version: WireVersion::new(),
         transcript_digest: digest,
     };

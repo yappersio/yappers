@@ -214,6 +214,7 @@ async fn durable_audio_offer_accept_uses_receipts_without_media_payload_source()
     let pair = accepted_pair().await;
     let context = context(&pair);
     let offer = AudioOffer {
+        ext: Default::default(),
         version: WireVersion::new(),
         context,
         created_at_ms: 4_000,
@@ -259,6 +260,7 @@ async fn durable_audio_offer_accept_uses_receipts_without_media_payload_source()
         .unwrap();
 
     let accept = AudioAccept {
+        ext: Default::default(),
         version: WireVersion::new(),
         context,
         offer_packet_id: first_receipt.receipt.unsigned.packet_id,
@@ -323,6 +325,7 @@ async fn live_audio_runtime_binds_durable_acceptance_and_stops_on_authority_chan
         .unwrap()
         .as_millis() as u64;
     let offer = AudioOffer {
+        ext: Default::default(),
         version: WireVersion::new(),
         context,
         created_at_ms: now_ms - 2_000,
@@ -349,6 +352,7 @@ async fn live_audio_runtime_binds_durable_acceptance_and_stops_on_authority_chan
     .unwrap();
 
     let accept = AudioAccept {
+        ext: Default::default(),
         version: WireVersion::new(),
         context,
         offer_packet_id: offer_receipt.receipt.unsigned.packet_id,
@@ -429,6 +433,7 @@ async fn live_audio_runtime_binds_durable_acceptance_and_stops_on_authority_chan
     authority.revalidate().unwrap();
 
     let stop = AudioStop {
+        ext: Default::default(),
         version: WireVersion::new(),
         context,
         offer_packet_id: accept.offer_packet_id,
@@ -817,6 +822,7 @@ async fn authenticated_silent_live_audio_keeps_running_until_stopped() {
 
 fn establish_audio_controls(pair: &AcceptedPair, context: AudioSessionContext, now_ms: u64) {
     let offer = AudioOffer {
+        ext: Default::default(),
         version: WireVersion::new(),
         context,
         created_at_ms: now_ms - 2_000,
@@ -842,6 +848,7 @@ fn establish_audio_controls(pair: &AcceptedPair, context: AudioSessionContext, n
     .receive_test(pair.sender_live.peer(), authored_offer.packet)
     .unwrap();
     let accept = AudioAccept {
+        ext: Default::default(),
         version: WireVersion::new(),
         context,
         offer_packet_id: offer_receipt.receipt.unsigned.packet_id,

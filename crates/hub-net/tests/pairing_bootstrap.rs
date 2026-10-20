@@ -576,6 +576,7 @@ impl Fixture {
             vec![entry(&approver, approver_endpoint)],
         );
         let bundle = PairingBootstrapBundle {
+            ext: Default::default(),
             version: WireVersion::new(),
             session_id: transcript.offer.session_id,
             transcript_digest: derive_pairing_transcript_digest(&transcript).unwrap(),

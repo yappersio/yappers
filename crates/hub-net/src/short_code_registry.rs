@@ -1140,6 +1140,7 @@ mod tests {
         let root = mnemonic.derive_root_signing_key().unwrap();
         let account = root.account_id();
         let body = RestoreLocatorBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: account,
             claimant_endpoint_id: IrohEndpointId::from_bytes([4; 32]),

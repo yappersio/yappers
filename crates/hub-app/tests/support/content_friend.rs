@@ -153,6 +153,7 @@ fn request_body(
     let (authority, authority_plan) = packet_authority(sender, &packet);
     PreparedFriendRequest {
         body: FriendRequestBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             authority,
             packet,

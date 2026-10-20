@@ -681,6 +681,7 @@ fn envelope(action: &RoomScopedControlAction, channel: bool) -> SignedRoomScoped
         public
     };
     let body = RoomScopedOperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         scope,
         author_account_id: AccountId::from_bytes([2; 32]),

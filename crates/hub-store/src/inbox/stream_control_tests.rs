@@ -142,6 +142,7 @@ impl Fixture {
 
     fn offer(&self, session_marker: u8, created_at_ms: u64, expires_at_ms: u64) -> StreamOffer {
         StreamOffer {
+            ext: Default::default(),
             version: WireVersion::new(),
             session_id: StreamSessionId::from_bytes([session_marker; 16]),
             offerer_account_id: self.offerer_account,
@@ -206,6 +207,7 @@ impl Fixture {
         expires_at_ms: u64,
     ) -> AudioOffer {
         AudioOffer {
+            ext: Default::default(),
             version: WireVersion::new(),
             context: AudioSessionContext {
                 session_id: AudioSessionId::from_bytes([session_marker; 16]),
@@ -351,6 +353,7 @@ fn outbound_accept_is_ciphertext_only() {
         .unwrap();
 
     let accept = StreamAccept {
+        ext: Default::default(),
         version: WireVersion::new(),
         session_id: offer.session_id,
         offer_packet_id: verified.envelope().packet_id,

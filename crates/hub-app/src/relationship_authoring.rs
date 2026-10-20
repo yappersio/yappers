@@ -291,6 +291,7 @@ impl<'app> FriendRequestAuthoring<'app> {
         self.app.poke_restore_backup_search();
         Ok(AuthoredFriendRequest {
             request: FriendRequestBody {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 authority: authority.carrier,
                 packet: delivery.envelope.clone(),
@@ -444,6 +445,7 @@ impl<'app> FriendRequestAuthoring<'app> {
             .prepare_packet_authority(&delivery.envelope, device)?;
         Ok(AcceptedFriendRequest {
             decision: FriendDecisionBody {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 authority: authority.carrier,
                 packet: delivery.envelope.clone(),
@@ -522,6 +524,7 @@ impl<'app> FriendRequestAuthoring<'app> {
                 .prepare_packet_authority(&delivery.envelope, device)?;
             ended.push(EndedFriendship {
                 decision: FriendDecisionBody {
+                    ext: Default::default(),
                     version: WireVersion::new(),
                     authority: authority.carrier,
                     packet: delivery.envelope.clone(),
@@ -754,6 +757,7 @@ impl<'app> FriendRequestAuthoring<'app> {
             .prepare_packet_authority(&delivery.envelope, device)?;
         Ok(Some(AuthoredFriendRequest {
             request: FriendRequestBody {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 authority: authority.carrier,
                 packet: delivery.envelope.clone(),

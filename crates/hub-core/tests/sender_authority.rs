@@ -724,6 +724,7 @@ fn immutable_friend_wrapper_ignores_current_shape_but_rejects_wrong_role() {
         evidence_ref: 1,
     });
     let body = FriendPacketBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         authority: malformed_current,
         packet: packet.clone(),
@@ -738,6 +739,7 @@ fn immutable_friend_wrapper_ignores_current_shape_but_rejects_wrong_role() {
     wrong_role.kind = PacketKind::FRIEND_REQUEST;
     wrong_role.packet_id = derive_packet_id(&wrong_role.packet_id_body()).unwrap();
     let wrong_role = FriendPacketBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         authority: prepared.carrier().clone(),
         packet: wrong_role,

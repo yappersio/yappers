@@ -269,6 +269,7 @@ fn test_hello(
         authority_grant_id: None,
     };
     RoomScopedHello {
+        ext: Default::default(),
         version: WireVersion::new(),
         room_id,
         account_id,

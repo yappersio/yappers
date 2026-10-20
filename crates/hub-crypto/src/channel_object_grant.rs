@@ -49,6 +49,7 @@ pub fn seal_channel_object_key_grant(
         entropy,
     )?;
     grantor.sign_channel_object_key_grant(ChannelObjectKeyGrantUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         aad,
         hpke_enc: HpkeEncapsulation::from_bytes(hpke_enc),

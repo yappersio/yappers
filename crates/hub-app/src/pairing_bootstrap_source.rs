@@ -526,6 +526,7 @@ fn build_bundle(
         .map(account_route);
 
     Ok(PairingBootstrapBundle {
+        ext: Default::default(),
         version: WireVersion::new(),
         session_id,
         transcript_digest,

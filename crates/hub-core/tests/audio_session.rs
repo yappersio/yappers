@@ -1,3 +1,7 @@
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use data_encoding::HEXLOWER;
 use hub_core::{
     ALPN_LIVE_AUDIO,
@@ -9,7 +13,7 @@ use hub_core::{
         AudioSessionProofUnsigned, AudioSessionReady, AudioSessionRole, AudioSessionShapeError,
         AudioSessionTranscript, derive_audio_session_transcript_id,
     },
-    codec::{CanonicalBody, decode_wire_frame, encode_canonical_body, encode_wire_frame},
+    codec::{CanonicalBody, decode_wire_frame, encode_wire_frame},
     domains::{IdentifierDomain, SignatureDomain},
     ids::{AccountId, AudioSessionId, DeviceId, IrohEndpointId, ManifestId, PacketId},
     limits::{
@@ -479,6 +483,7 @@ fn parameters() -> AudioSessionParameters {
 
 fn initiator_hello() -> AudioSessionHello {
     AudioSessionHello {
+        ext: Default::default(),
         version: WireVersion::new(),
         role: AudioSessionRole::INITIATOR,
         parameters: parameters(),
@@ -488,6 +493,7 @@ fn initiator_hello() -> AudioSessionHello {
 
 fn responder_hello() -> AudioSessionHello {
     AudioSessionHello {
+        ext: Default::default(),
         version: WireVersion::new(),
         role: AudioSessionRole::RESPONDER,
         parameters: parameters(),
@@ -519,6 +525,7 @@ fn proof(role: AudioSessionRole) -> AudioSessionProof {
     AudioSessionProof {
         version: WireVersion::new(),
         unsigned: AudioSessionProofUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             role,
             transcript_id: transcript().transcript_id().unwrap(),
@@ -539,6 +546,7 @@ fn proof(role: AudioSessionRole) -> AudioSessionProof {
 
 fn ready() -> AudioSessionReady {
     AudioSessionReady {
+        ext: Default::default(),
         version: WireVersion::new(),
         transcript_id: transcript().transcript_id().unwrap(),
     }
@@ -546,6 +554,7 @@ fn ready() -> AudioSessionReady {
 
 fn deny() -> AudioSessionDeny {
     AudioSessionDeny {
+        ext: Default::default(),
         version: WireVersion::new(),
         session_id: context().session_id,
         transport_epoch: parameters().transport_epoch,

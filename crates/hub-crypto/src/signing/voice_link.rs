@@ -65,6 +65,7 @@ mod tests {
 
     fn unsigned(role: VoiceLinkRole) -> VoiceLinkProofUnsigned {
         VoiceLinkProofUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             role,
             transcript_digest: VoiceLinkTranscriptDigest::from_bytes([0x41; 32]),

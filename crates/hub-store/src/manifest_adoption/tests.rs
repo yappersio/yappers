@@ -659,6 +659,7 @@ fn validated(operations: &[GovernanceEnvelope]) -> ValidatedManifest {
 
 fn install_ready_writer(store: &Store, fixture: &Fixture) {
     let bundle = PairingBootstrapBundle {
+        ext: Default::default(),
         version: WireVersion::new(),
         session_id: PairingSessionId::from_bytes([51; 16]),
         transcript_digest: PairingTranscriptDigest::from_bytes([52; 32]),

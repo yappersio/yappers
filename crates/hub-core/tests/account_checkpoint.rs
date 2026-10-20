@@ -1,11 +1,15 @@
 //! P-ACCOUNT-LOG AL4: golden bytes of the account checkpoint, its current-set digest, its
 //! shape rules and its extension region.
 
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use std::collections::BTreeSet;
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
-    codec::{CanonicalWireError, UnknownPart, decode_canonical_body, encode_canonical_body},
+    codec::{CanonicalWireError, UnknownPart, decode_canonical_body},
     domain::{
         AccountCheckpoint, AccountCheckpointCoveredHead, AccountOperationPayload,
         derive_account_checkpoint_current_digest,
@@ -202,6 +206,7 @@ fn checkpoint_region_keeps_ignorable_fields_and_refuses_critical_ones() {
 fn checkpoint_rides_the_account_operation_payload_and_an_older_reader_stores_it_as_unknown() {
     let body = encode_canonical_body(&first()).unwrap();
     let payload = AccountOperationPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         operation_kind: AccountOperationKind::ACCOUNT_CHECKPOINT,
         causal_parents: BoundedVec::new(Vec::new()).unwrap(),

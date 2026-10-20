@@ -286,6 +286,7 @@ fn proofless_request_body(
     let authority = proofless_packet_authority(device, authority, &packet);
     (
         FriendRequestBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             authority: authority.carrier,
             packet,
@@ -322,6 +323,7 @@ fn proofless_generic_body(
     let authority = proofless_packet_authority(device, authority, &packet);
     (
         FriendPacketBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             authority: authority.carrier,
             packet,

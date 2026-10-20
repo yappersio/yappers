@@ -136,6 +136,7 @@ impl World {
         generation: u32,
     ) -> SignedOp {
         let payload = AccountOperationPayload {
+            ext: Default::default(),
             version: WireVersion::new(),
             operation_kind: kind,
             causal_parents: OperationCausalParents::new(causal_parents.to_vec()).unwrap(),

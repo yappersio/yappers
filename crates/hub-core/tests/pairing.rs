@@ -480,6 +480,7 @@ fn pairing_shapes_fail_closed() {
     );
 
     let zero_secret = PairingQrPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         offer: offer(),
         session_secret: PairingSessionSecret::from_bytes([0; 32]),
@@ -588,6 +589,7 @@ fn maximum_canonical_route_shape_fits_qr_text_budget() {
     value.validate_shape().unwrap();
 
     let qr = PairingQrPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         offer: value,
         session_secret: PairingSessionSecret::from_bytes([0xab; 32]),
@@ -718,6 +720,7 @@ fn offer() -> PairingSessionOffer {
 
 fn qr_payload() -> PairingQrPayload {
     PairingQrPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         offer: offer(),
         session_secret: PairingSessionSecret::from_bytes([0xab; 32]),
@@ -909,6 +912,7 @@ fn transcript() -> PairingPreAuthorizationTranscript {
 
 fn confirmation() -> PairingConfirmation {
     PairingConfirmation {
+        ext: Default::default(),
         version: WireVersion::new(),
         role: PairingConfirmationRole::APPROVER,
         encapsulation: HpkeEncapsulation::from_bytes([15; 32]),
@@ -962,6 +966,7 @@ fn authorization_proposal() -> PairingAuthorizationProposal {
         stable_device_proof: PairingStableDeviceProof {
             version: WireVersion::new(),
             unsigned: PairingStableDeviceProofUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 session_id: offer.session_id,
                 requested_account_id: transcript.challenge.requested_account_id,

@@ -481,6 +481,7 @@ mod tests {
 
     fn body(account: AccountId) -> RestoreLocatorBody {
         RestoreLocatorBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: account,
             claimant_endpoint_id: IrohEndpointId::from_bytes([4; 32]),
@@ -642,6 +643,7 @@ mod tests {
         let grant = owner.grant_for(friend).unwrap();
         let claimant = IrohEndpointId::from_bytes([4; 32]);
         let mut hint = RecoveryHolderHint {
+            ext: Default::default(),
             version: WireVersion::new(),
             recovered_account_id: owner.account_id(),
             holder_account_id: friend,

@@ -157,6 +157,7 @@ fn answer(
     now_ms: u64,
 ) -> RoomJoinPreviewResponse {
     let request = RoomJoinPreviewRequest {
+        ext: Default::default(),
         version: WireVersion::new(),
         room_id,
         invite_operation_id: invite,

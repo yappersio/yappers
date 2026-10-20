@@ -2617,6 +2617,7 @@ impl ScopedRoomUseCases {
         let mut request_nonce = [0_u8; 32];
         entropy.fill(&mut request_nonce)?;
         let unsigned = RoomTargetJoinRequestUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             room_id: ticket.room_id,
             invite_operation_id: ticket.invite_operation.unsigned.operation_id,
@@ -2796,6 +2797,7 @@ impl ScopedRoomUseCases {
             action: control,
         };
         let id_body = RoomScopedOperationIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             scope: space,
             author_account_id: account_id,
@@ -3245,6 +3247,7 @@ impl ScopedRoomUseCases {
         )?;
 
         let publication = ChannelObjectPublication {
+            ext: Default::default(),
             version: WireVersion::new(),
             kind: ChannelPublicationKind::MESSAGE_CREATED,
             commitment: encrypted.commitment.clone(),
@@ -3253,6 +3256,7 @@ impl ScopedRoomUseCases {
         };
         let authority = authoring::writer_authority(room_id, channel_id, membership)?;
         let id_body = RoomScopedOperationIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             scope: writer,
             author_account_id: account_id,
@@ -3495,6 +3499,7 @@ impl ScopedRoomUseCases {
         )?;
 
         let publication = ChannelObjectPublication {
+            ext: Default::default(),
             version: WireVersion::new(),
             kind: ChannelPublicationKind::MESSAGE_EDITED,
             commitment: encrypted.commitment.clone(),
@@ -3503,6 +3508,7 @@ impl ScopedRoomUseCases {
         };
         let authority = authoring::writer_authority(room_id, channel_id, membership)?;
         let id_body = RoomScopedOperationIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             scope: writer,
             author_account_id: account_id,
@@ -3638,12 +3644,14 @@ impl ScopedRoomUseCases {
         let causal_parents = authoring::causal_parents_excluding(store, writer, previous)?;
 
         let tombstone = ChannelMessageTombstone {
+            ext: Default::default(),
             version: WireVersion::new(),
             message: original_message,
             original_create_operation_id: create_operation_id,
         };
         let authority = authoring::writer_authority(room_id, channel_id, membership)?;
         let id_body = RoomScopedOperationIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             scope: writer,
             author_account_id: account_id,
@@ -4827,6 +4835,7 @@ fn channel_message_payload(text: &str) -> Result<ChannelMessagePayload, ScopedRo
         Some(ChannelMessageText::new(text.to_owned())?)
     };
     Ok(ChannelMessagePayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         text,
         attachments: BoundedVec::new(Vec::new())?,

@@ -1,9 +1,11 @@
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use hub_core::{
     ALPN_VOICE_LINK,
     audio_media::{MediaKeyGrantAad, MediaKeyGrantUnsigned, SignedMediaKeyGrant},
-    codec::{
-        CanonicalWireError, UnknownPart, WireBody, decode_canonical_body, encode_canonical_body,
-    },
+    codec::{CanonicalWireError, UnknownPart, WireBody, decode_canonical_body},
     domains::{SignatureDomain, signature_preimage},
     ids::{
         AccountId, AudioSessionId, DeviceId, EncryptionKeyId, ManifestId, RoomChannelId, RoomId,
@@ -68,6 +70,7 @@ fn join_id(first: u8) -> VoiceJoinId {
 
 fn initiator() -> VoiceLinkHello {
     VoiceLinkHello {
+        ext: Default::default(),
         version: WireVersion::new(),
         room_id: RoomId::from_bytes([0x01; 32]),
         channel_id: RoomChannelId::from_bytes([0x02; 32]),
@@ -116,6 +119,7 @@ fn media_session_id() -> AudioSessionId {
 
 fn proof_unsigned(role: VoiceLinkRole) -> VoiceLinkProofUnsigned {
     VoiceLinkProofUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         role,
         transcript_digest: digest(),
@@ -128,6 +132,7 @@ fn grant() -> SignedMediaKeyGrant {
     SignedMediaKeyGrant {
         version: WireVersion::new(),
         unsigned: MediaKeyGrantUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             aad: MediaKeyGrantAad {
                 version: WireVersion::new(),
@@ -260,6 +265,7 @@ fn voice_link_handshake_matches_independent_vectors() {
     );
 
     let ready = VoiceLinkReady {
+        ext: Default::default(),
         version: WireVersion::new(),
         transcript_digest: digest(),
     };
@@ -756,6 +762,7 @@ fn voice_link_proof_and_ready_reject_zero_digests_bindings_and_signatures() {
         Err(VoiceLinkShapeError::ZeroSignature)
     );
     let zero_ready = VoiceLinkReady {
+        ext: Default::default(),
         version: WireVersion::new(),
         transcript_digest: VoiceLinkTranscriptDigest::from_bytes([0; 32]),
     };

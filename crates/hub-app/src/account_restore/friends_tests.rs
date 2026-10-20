@@ -258,6 +258,7 @@ fn locator(
     issued_at_ms: u64,
 ) -> RestoreLocatorBody {
     RestoreLocatorBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: account,
         claimant_endpoint_id: claimant,
@@ -500,6 +501,7 @@ fn try_deliver(
         .prepare_packet_authority(&delivery.envelope, &from.device)
         .unwrap();
     let body = FriendPacketBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         authority: authority.carrier,
         packet: delivery.envelope.clone(),

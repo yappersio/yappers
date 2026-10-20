@@ -576,6 +576,7 @@ pub(super) async fn publish_locator(
     let routes = super::friends::route_hints(endpoint, mode);
     let issued_at_ms = unix_now_ms_saturating();
     let locator = hub_core::restore_locator::RestoreLocatorBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         claimant_endpoint_id,

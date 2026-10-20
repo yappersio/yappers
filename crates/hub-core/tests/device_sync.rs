@@ -1,5 +1,9 @@
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use hub_core::{
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::decode_canonical_body,
     device_sync::{AutomergeMessageBytes, SyncBudget, SyncErrorDetail, SyncHeads},
     device_sync::{
         AutomergeSyncMessage, DeviceSyncBody, DeviceSyncRecord, SyncOpen, SyncSessionClose,
@@ -19,6 +23,7 @@ fn relationship_open() -> SyncOpen {
         generation: 1,
     });
     SyncOpen {
+        ext: Default::default(),
         version: WireVersion::new(),
         document_id: descriptor.derive_document_id().unwrap(),
         document: descriptor,
@@ -35,13 +40,16 @@ fn relationship_open() -> SyncOpen {
 fn carrier_round_trips_every_selected_record() {
     let open = relationship_open();
     let message = AutomergeSyncMessage {
+        ext: Default::default(),
         version: WireVersion::new(),
         message: AutomergeMessageBytes::new(vec![7, 8]).unwrap(),
     };
     let close = SyncSessionClose {
+        ext: Default::default(),
         version: WireVersion::new(),
     };
     let error = SyncSessionError {
+        ext: Default::default(),
         version: WireVersion::new(),
         error_code: DeviceSyncErrorCode::PROTOCOL,
         detail: SyncErrorDetail::new("invalid sync state".to_owned()).unwrap(),

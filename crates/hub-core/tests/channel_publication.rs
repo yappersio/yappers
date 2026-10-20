@@ -39,6 +39,7 @@ fn publication(name: &str) -> ChannelObjectPublication {
     };
     let names_create = kind == ChannelPublicationKind::MESSAGE_EDITED;
     ChannelObjectPublication {
+        ext: Default::default(),
         version: WireVersion::new(),
         kind,
         commitment: decode_canonical_body(&bytes(
@@ -76,6 +77,7 @@ fn envelope(value: &ChannelObjectPublication) -> SignedRoomScopedOperation {
         ..public
     };
     let body = RoomScopedOperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         scope: identity.scope,
         author_account_id: identity.author_account_id,

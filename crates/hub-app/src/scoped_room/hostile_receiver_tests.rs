@@ -340,6 +340,7 @@ impl World {
             action: control,
         };
         let body = RoomScopedOperationIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             scope,
             author_account_id: account.id(),

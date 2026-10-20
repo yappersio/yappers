@@ -23,6 +23,7 @@ pub struct RecoveryProbeBody {
     pub topic_id: RecoveryTopicId,
     pub endpoint_id: IrohEndpointId,
     pub nonce: [u8; 32],
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +60,11 @@ impl RecoveryProbe {
 
 impl private::Sealed for RecoveryProbeBody {}
 impl CanonicalBody for RecoveryProbeBody {
+    const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
+        Some(&self.ext)
+    }
+
     const BODY_NAME: &'static str = "account-recovery-probe-body-v1";
     const MAX_BODY_BYTES: usize = ACCOUNT_RECOVERY_BODY_BYTES;
 
@@ -70,6 +76,12 @@ impl CanonicalBody for RecoveryProbeBody {
 
 impl private::Sealed for RecoveryProbe {}
 impl CanonicalBody for RecoveryProbe {
+    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        let value = self;
+        crate::codec::validate_nested_body(&value.body)?;
+        Ok(())
+    }
+
     const BODY_NAME: &'static str = "account-recovery-probe-v1";
     const MAX_BODY_BYTES: usize = ACCOUNT_RECOVERY_BODY_BYTES;
 
@@ -153,6 +165,7 @@ pub struct RecoveryClaimPageBody {
     pub page_index: u32,
     pub governance: RecoveryGovernanceEnvelopes,
     pub complete: bool,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,6 +182,7 @@ pub struct RecoveryAncestryRequestBody {
     pub endpoint_id: IrohEndpointId,
     pub nonce: [u8; 32],
     pub requested: BoundedVec<crate::ids::GovernanceOpId, 64>,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -298,6 +312,7 @@ macro_rules! recovery_frame {
             $name,
             ACCOUNT_RECOVERY_BODY_BYTES,
             <$ty>::validate_shape;
+            nested = |value: &$ty| crate::codec::validate_nested_body(&value.body);
             wire = MessageType::AccountRecovery
         );
     };
@@ -312,13 +327,21 @@ canonical_body!(
     RecoveryClaimPageBody,
     "account-recovery-claim-page-body-v2",
     ACCOUNT_RECOVERY_BODY_BYTES,
-    RecoveryClaimPageBody::validate_shape
+    RecoveryClaimPageBody::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES;
+    nested = |value: &RecoveryClaimPageBody| {
+for nested_0 in (&value.governance).as_slice() {
+crate::codec::validate_nested_body(nested_0)?;
+}
+Ok(())
+}
 );
 canonical_body!(
     RecoveryAncestryRequestBody,
     "account-recovery-ancestry-request-body-v2",
     ACCOUNT_RECOVERY_BODY_BYTES,
-    RecoveryAncestryRequestBody::validate_shape
+    RecoveryAncestryRequestBody::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 macro_rules! recovery_header_frame {
     ($ty:ty, $name:literal) => {

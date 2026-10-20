@@ -114,6 +114,7 @@ fn space_created_operation(
     let control = RoomScopedControlAction::space_created(action).unwrap();
     let space_scope = scope(RoomScopeKind::SPACE_GOVERNANCE, room_id, None);
     signed(RoomScopedOperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         scope: space_scope,
         author_account_id: action.genesis.creator_account_id,
@@ -282,6 +283,7 @@ fn channel_created_operation(
     let space_scope = scope(RoomScopeKind::SPACE_GOVERNANCE, room_id, None);
     let channel_scope = scope(RoomScopeKind::CHANNEL_AUTHORITY, room_id, Some(channel_id));
     signed(RoomScopedOperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         scope: channel_scope,
         author_account_id: AccountId::from_bytes([2; 32]),
@@ -401,6 +403,7 @@ fn category_created_operation(
     let control = RoomScopedControlAction::category_created(action).unwrap();
     let space_scope = scope(RoomScopeKind::SPACE_GOVERNANCE, room_id, None);
     signed(RoomScopedOperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         scope: space_scope,
         author_account_id: AccountId::from_bytes([2; 32]),
@@ -439,6 +442,7 @@ fn channel_placement_operation(
     // pair with `previous_operation_id: None` (author_seq >= 2 requires a
     // nonzero previous) regardless of the channel proof carried alongside.
     signed(RoomScopedOperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         scope: channel_scope,
         author_account_id: AccountId::from_bytes([2; 32]),
@@ -711,6 +715,7 @@ fn invite_operation() -> SignedRoomScopedOperation {
         None,
     );
     signed(RoomScopedOperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         scope: space_scope,
         author_account_id: AccountId::from_bytes([2; 32]),
@@ -738,6 +743,7 @@ fn join_request(invite_operation_id: RoomOperationId) -> SignedRoomTargetJoinReq
     SignedRoomTargetJoinRequest {
         version: WireVersion::new(),
         unsigned: RoomTargetJoinRequestUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             room_id: RoomId::from_bytes([1; 32]),
             invite_operation_id,
@@ -770,6 +776,7 @@ fn acceptance_operation(
         None,
     );
     signed(RoomScopedOperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         scope: space_scope,
         author_account_id: AccountId::from_bytes([12; 32]),

@@ -1,6 +1,22 @@
+#[path = "support/forward_region.rs"]
+mod forward_region;
 #[path = "support/region_growth.rs"]
 mod region_growth;
 use region_growth::encode_canonical_body;
+
+#[test]
+fn scoped_region_is_forwarded_and_committed_to_the_operation_id() {
+    let id_body = public_body();
+    forward_region::check!(
+        RoomScopedOperationUnsigned {
+            version: WireVersion::new(),
+            operation_id: derive_room_scoped_operation_id(&id_body).unwrap(),
+            id_body,
+        },
+        operation_id,
+        derive_room_scoped_operation_id
+    );
+}
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
@@ -48,6 +64,7 @@ fn public_body() -> RoomScopedOperationIdBody {
         authority_grant_id: None,
     };
     RoomScopedOperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         scope,
         author_account_id: AccountId::from_bytes([2; 32]),

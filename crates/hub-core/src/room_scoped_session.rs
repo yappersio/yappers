@@ -366,6 +366,7 @@ pub struct RoomScopedHello {
     pub nonce: RoomScopedSessionNonce,
     pub issued_at_ms: u64,
     pub expires_at_ms: u64,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 impl RoomScopedHello {
@@ -457,6 +458,7 @@ pub struct RoomScopedProofUnsigned {
     pub role: RoomScopedSessionRole,
     pub transcript_digest: RoomScopedSessionTranscriptDigest,
     pub exporter_binding: RoomScopedSessionExporterBinding,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 impl RoomScopedProofUnsigned {
@@ -488,10 +490,11 @@ impl SignedRoomScopedProof {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomScopedReady {
     pub version: WireVersion,
     pub transcript_digest: RoomScopedSessionTranscriptDigest,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 impl RoomScopedReady {
@@ -2807,6 +2810,11 @@ impl RoomScopedFrame {
 
 impl private::Sealed for RoomScopedHello {}
 impl CanonicalBody for RoomScopedHello {
+    const MAX_EXTENSION_BYTES: usize = crate::limits::FRAME_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
+        Some(&self.ext)
+    }
+
     const BODY_NAME: &'static str = "room-scoped-hello-v1";
     const MAX_BODY_BYTES: usize = ROOM_SCOPED_SESSION_HELLO_BYTES;
 
@@ -2818,6 +2826,13 @@ impl CanonicalBody for RoomScopedHello {
 
 impl private::Sealed for RoomScopedTranscript {}
 impl CanonicalBody for RoomScopedTranscript {
+    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        let value = self;
+        crate::codec::validate_nested_body(&value.initiator)?;
+        crate::codec::validate_nested_body(&value.responder)?;
+        Ok(())
+    }
+
     const BODY_NAME: &'static str = "room-scoped-transcript-v1";
     const MAX_BODY_BYTES: usize = ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES;
 
@@ -2829,6 +2844,11 @@ impl CanonicalBody for RoomScopedTranscript {
 
 impl private::Sealed for RoomScopedProofUnsigned {}
 impl CanonicalBody for RoomScopedProofUnsigned {
+    const MAX_EXTENSION_BYTES: usize = crate::limits::FRAME_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
+        Some(&self.ext)
+    }
+
     const BODY_NAME: &'static str = "room-scoped-proof-unsigned-v1";
     const MAX_BODY_BYTES: usize = ROOM_SCOPED_SESSION_PROOF_BYTES;
 
@@ -2840,6 +2860,12 @@ impl CanonicalBody for RoomScopedProofUnsigned {
 
 impl private::Sealed for SignedRoomScopedProof {}
 impl CanonicalBody for SignedRoomScopedProof {
+    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        let value = self;
+        crate::codec::validate_nested_body(&value.unsigned)?;
+        Ok(())
+    }
+
     const BODY_NAME: &'static str = "room-scoped-proof-v1";
     const MAX_BODY_BYTES: usize = ROOM_SCOPED_SESSION_PROOF_BYTES;
 
@@ -2851,6 +2877,11 @@ impl CanonicalBody for SignedRoomScopedProof {
 
 impl private::Sealed for RoomScopedReady {}
 impl CanonicalBody for RoomScopedReady {
+    const MAX_EXTENSION_BYTES: usize = crate::limits::FRAME_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
+        Some(&self.ext)
+    }
+
     const BODY_NAME: &'static str = "room-scoped-ready-v1";
     const MAX_BODY_BYTES: usize = ROOM_SCOPED_SESSION_PROOF_BYTES;
 
@@ -2862,6 +2893,12 @@ impl CanonicalBody for RoomScopedReady {
 
 impl private::Sealed for RoomScopedFrame {}
 impl CanonicalBody for RoomScopedFrame {
+    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        let value = self;
+        (&value.kind).validate_nested_regions()?;
+        Ok(())
+    }
+
     const BODY_NAME: &'static str = "room-scoped-frame-v1";
     const MAX_BODY_BYTES: usize = ROOM_SCOPED_SESSION_FRAME_BYTES;
     const MAX_EXTENSION_BYTES: usize = ROOM_SCOPED_SESSION_FRAME_EXTENSION_BYTES;
@@ -3299,5 +3336,113 @@ mod pending_since_tests {
         assert_eq!(older.unknown_critical(), None);
         let again: JoinLinkRequestExt = postcard::from_bytes(&bytes).unwrap();
         assert_eq!(again, newer);
+    }
+}
+
+impl RoomScopedAuthorityResponsePage {
+    pub(crate) fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        let value = self;
+        for nested_0 in (&value.envelopes).as_slice() {
+            crate::codec::validate_nested_body(nested_0)?;
+        }
+        Ok(())
+    }
+}
+
+impl RoomScopedFrameKind {
+    pub(crate) fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        let value = self;
+        match value {
+            Self::OpsPush { ops, .. } => {
+                for nested_0 in (ops).as_slice() {
+                    crate::codec::validate_nested_body(nested_0)?;
+                }
+            }
+            Self::SupportFetchRequest(nested_field_0) => {
+                crate::codec::validate_nested_body(nested_field_0)?;
+            }
+            Self::SupportFetchResponse(nested_field_0) => {
+                crate::codec::validate_nested_body(nested_field_0)?;
+            }
+            Self::JoinRequest(nested_field_0, _) => {
+                crate::codec::validate_nested_body(nested_field_0)?;
+            }
+            Self::JoinAccepted(nested_field_0) => {
+                crate::codec::validate_nested_body(nested_field_0)?;
+            }
+            Self::AuthorityPage { envelopes, .. } => {
+                for nested_1 in (envelopes).as_slice() {
+                    crate::codec::validate_nested_body(nested_1)?;
+                }
+            }
+            Self::JoinLinkResponse { result, .. } => {
+                (result).validate_nested_regions()?;
+            }
+            Self::AuthorityResponsePage { page, .. } => {
+                (page).validate_nested_regions()?;
+            }
+            Self::GossipPush { entries, .. } => {
+                for nested_2 in (entries).as_slice() {
+                    (nested_2).validate_nested_regions()?;
+                }
+            }
+            Self::Typing { signal, .. } => {
+                crate::codec::validate_nested_body(signal)?;
+            }
+            Self::CheckpointAttestations { attestations, .. } => {
+                for nested_3 in (attestations).as_slice() {
+                    crate::codec::validate_nested_body(nested_3)?;
+                }
+            }
+            Self::HistoryPage(nested_field_0) => {
+                (nested_field_0).validate_nested_regions()?;
+            }
+            Self::JoinRequestRelay { entries, .. } => {
+                for nested_4 in (entries).as_slice() {
+                    (nested_4).validate_nested_regions()?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+impl RoomScopedGossipPushEntry {
+    pub(crate) fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        let value = self;
+        crate::codec::validate_nested_body(&value.operation)?;
+        Ok(())
+    }
+}
+
+impl RoomScopedHistoryPage {
+    pub(crate) fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        let value = self;
+        for nested_0 in (&value.operations).as_slice() {
+            crate::codec::validate_nested_body(nested_0)?;
+        }
+        Ok(())
+    }
+}
+
+impl RoomScopedJoinLinkResult {
+    pub(crate) fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        let value = self;
+        match value {
+            Self::InviteIssued(nested_field_0) => {
+                crate::codec::validate_nested_body(nested_field_0)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+impl RoomScopedRelayedJoinRequest {
+    pub(crate) fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        let value = self;
+        crate::codec::validate_nested_body(&value.request)?;
+        Ok(())
     }
 }

@@ -380,6 +380,7 @@ impl FixtureGraph {
             device_signature: signature_bytes(20),
         };
         let friend_request = FriendRequestBody {
+            ext: Default::default(),
             version,
             authority: hub_core::sender_authority::prepare_packet_authority(
                 &friend_request_packet,
@@ -412,6 +413,7 @@ impl FixtureGraph {
         };
 
         let sync_open = SyncOpen {
+            ext: Default::default(),
             version,
             account_id,
             document_id: derive_document_id(&document_id_body).expect("fixture document id"),

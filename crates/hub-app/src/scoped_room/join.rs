@@ -1285,6 +1285,7 @@ async fn run_link_issuer_join(
         return refuse_join_link(send, recv, RoomScopedJoinLinkRefusal::POLICY_CLOSED).await;
     };
     let possession = RoomJoinLinkPossession {
+        ext: Default::default(),
         version: WireVersion::new(),
         room_id,
         link_operation_id: proof.link_operation_id,
@@ -1571,6 +1572,7 @@ pub(super) async fn establish_and_redeem_join_link(
     let peer_account_id = session.peer_account_id;
     let peer_device = (session.peer_device_id, session.peer_device_generation);
     let possession = RoomJoinLinkPossession {
+        ext: Default::default(),
         version: WireVersion::new(),
         room_id,
         link_operation_id: ask.link_operation_id,

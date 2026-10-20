@@ -74,6 +74,7 @@ pub fn sign_room_scoped_proof(
     let transcript_digest = derive_room_scoped_session_transcript_digest(transcript)
         .map_err(|_| CryptoError::CanonicalTranscriptFailed)?;
     device.sign_room_scoped_session_proof(RoomScopedProofUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         role,
         transcript_digest,
@@ -168,6 +169,7 @@ mod tests {
                 authority_grant_id: None,
             };
             let hello = |device: &DeviceKeyBundle, account_byte: u8, nonce: u8| RoomScopedHello {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 room_id,
                 account_id: AccountId::from_bytes([account_byte; 32]),

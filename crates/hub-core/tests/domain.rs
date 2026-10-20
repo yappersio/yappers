@@ -1,6 +1,10 @@
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use hub_core::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
-    codec::{CanonicalWireError, UnknownPart, decode_canonical_body, encode_canonical_body},
+    codec::{CanonicalWireError, UnknownPart, decode_canonical_body},
     domain::{
         AccountCheckpoint, AccountCheckpointCoveredHead, AccountOperationBody,
         AccountOperationPayload, DeviceFeatures, ProfileBannerKey, ProfileSet,
@@ -38,6 +42,7 @@ fn carrier<T: hub_core::codec::CanonicalBody>(
     body: &T,
 ) -> AccountOperationPayload {
     AccountOperationPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         operation_kind: kind,
         causal_parents: BoundedVec::new(Vec::new()).unwrap(),
@@ -315,6 +320,7 @@ fn maximal_profile_fits_the_account_payload_budget() {
 
     let causal_parents = (32..64).map(|index| operation_id(index as u8)).collect();
     let payload = AccountOperationPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         operation_kind: AccountOperationKind::PROFILE_SET,
         causal_parents: BoundedVec::new(causal_parents).unwrap(),

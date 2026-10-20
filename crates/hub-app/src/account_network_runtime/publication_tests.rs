@@ -2069,6 +2069,7 @@ async fn live_dm_typing_real_peer_coalesces_expires_and_never_writes_any_databas
             source.endpoint(),
             target.endpoint_addr(),
             &FriendPacketBody {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 authority: authority.carrier,
                 packet: delivery.envelope.clone(),
@@ -2369,6 +2370,7 @@ async fn a_restart_right_after_a_stop_rebinds_the_pinned_port_its_pooled_connect
             source.endpoint(),
             target.endpoint_addr(),
             &FriendPacketBody {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 authority: authority.carrier,
                 packet: delivery.envelope.clone(),
@@ -2668,6 +2670,7 @@ async fn a_friend_packet_waits_for_the_receivers_work_permits() {
         .prepare_packet_authority(&delivery.envelope, &device)
         .unwrap();
     let body = FriendPacketBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         authority: authority.carrier,
         packet: delivery.envelope.clone(),

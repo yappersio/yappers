@@ -918,6 +918,7 @@ fn forked_opened(
         .current_manifest()
         .manifest_id;
     let id_body = RoomScopedOperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         scope: writer,
         author_account_id: member.account_id(),
@@ -1137,6 +1138,7 @@ fn forged_opened_by(
         .current_manifest()
         .manifest_id;
     let id_body = RoomScopedOperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         scope: writer,
         author_account_id: member.account_id(),
@@ -2211,6 +2213,7 @@ fn forged_lane_operation(
         .current_manifest()
         .manifest_id;
     let id_body = RoomScopedOperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         scope: writer,
         author_account_id: member.account_id(),
