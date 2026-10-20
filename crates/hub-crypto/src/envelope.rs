@@ -311,6 +311,7 @@ fn validate_metadata(metadata: &PacketMetadata) -> Result<(), CryptoError> {
     }
 }
 
+#[cfg(any(test, feature = "internal-test-hooks"))]
 pub fn decrypt_packet(
     recipient: &DeviceKeyBundle,
     recipient_manifest: &DeviceManifest,
