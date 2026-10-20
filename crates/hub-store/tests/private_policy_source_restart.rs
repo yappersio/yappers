@@ -9,7 +9,7 @@ use hub_core::{
     relationship_policy::{ContactBlocked, ContactUnblocked, PrivateRelationshipPolicyPayload},
     wire::{PrivateRelationshipPolicyCode, WireVersion},
 };
-use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource, LocallyAuthoredSourceOperation};
+use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource};
 use hub_store::{SourceAppendOutcome, Store};
 use source_support::LocalSourceAuthor;
 
@@ -30,10 +30,9 @@ fn signed_policy(
     seq: u64,
     previous: Option<OperationId>,
     payload: Vec<u8>,
-) -> LocallyAuthoredSourceOperation {
+) -> hub_core::governance::SignedOp {
     let mut body = author
         .operation(seq, previous, seq as u8)
-        .operation()
         .unsigned
         .id_body
         .clone();
@@ -45,8 +44,7 @@ fn signed_policy(
             id_body: body,
         })
         .expect("sign the real policy source operation");
-    keys.prove_locally_authored(&signed)
-        .expect("prove local authorship without bypassing the source boundary")
+    signed
 }
 
 fn envelope(
@@ -125,11 +123,7 @@ fn a_future_private_policy_stays_an_exact_source_chain_link_after_restart() {
         .local_sources()
         .append(&last, Some(unknown_head))
         .unwrap();
-    let expected = [
-        first.operation().clone(),
-        unknown.operation().clone(),
-        last.operation().clone(),
-    ];
+    let expected = [first.clone(), unknown.clone(), last.clone()];
     let expected_bytes: Vec<_> = expected
         .iter()
         .map(|operation| encode_canonical_body(operation).unwrap())

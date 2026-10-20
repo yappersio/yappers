@@ -284,9 +284,7 @@ fn restart_rebuilds_canonical_account_view_from_persisted_dtos() {
 
         let mut expected_head = None;
         for operation in &operations {
-            let local = device_a
-                .prove_locally_authored(operation)
-                .expect("prove locally authored source operation");
+            let local = operation.clone();
             expected_head = Some(
                 store
                     .local_sources()
@@ -294,9 +292,7 @@ fn restart_rebuilds_canonical_account_view_from_persisted_dtos() {
                     .expect("persist source operation"),
             );
         }
-        let unknown_local = unknown_device
-            .prove_locally_authored(&unknown_operation)
-            .expect("prove unknown local selector operation");
+        let unknown_local = unknown_operation.clone();
         store
             .local_sources()
             .append(&unknown_local, None)

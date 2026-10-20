@@ -301,7 +301,7 @@ impl TestPair {
             &mut PatternEntropy(packet_marker.wrapping_add(80)),
         )
         .unwrap();
-        let (verified, opened) = decrypt_verified_packet(
+        let verified = decrypt_verified_packet(
             &self.local.device,
             &self.local.manifest,
             &self.sender.manifest,
@@ -347,7 +347,7 @@ impl TestPair {
         };
         store
             .relationships()
-            .receive_staged_relationship(&verified, &opened, &staging, &lane, |context| {
+            .receive_staged_relationship(&verified, &staging, &lane, |context| {
                 Ok(self.verified_receipt(context))
             })
             .unwrap();
@@ -673,11 +673,7 @@ fn a_relationship_publication_in_flight_never_makes_the_space_directory_unavaila
                 id_body,
             })
             .unwrap();
-        let local = pair
-            .local
-            .device
-            .prove_locally_authored(&operation)
-            .unwrap();
+        let local = operation.clone();
         app.local_documents()
             .publish_at_governance_frontier(
                 &local,

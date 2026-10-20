@@ -45,7 +45,7 @@ pub(super) fn author_unseen_operation(
             id_body,
         })
         .unwrap();
-    let local = joiner.device.prove_locally_authored(&operation).unwrap();
+    let local = operation.clone();
     joiner
         .app
         .local_documents()

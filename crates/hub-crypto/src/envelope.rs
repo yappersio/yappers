@@ -324,7 +324,7 @@ pub fn decrypt_packet(
 #[derive(Clone)]
 pub struct VerifiedPacket {
     envelope: PacketEnvelope,
-    plaintext_hash: [u8; 32],
+    plaintext: Vec<u8>,
     receiver_account: hub_core::ids::AccountId,
     receiving_device: hub_core::ids::DeviceId,
     receiving_device_generation: u32,
@@ -352,8 +352,8 @@ impl VerifiedPacket {
     }
 
     #[must_use]
-    pub fn matches_plaintext(&self, plaintext: &[u8]) -> bool {
-        self.plaintext_hash == blake3::derive_key("hub.verified-packet-plaintext.v1", plaintext)
+    pub fn plaintext(&self) -> &[u8] {
+        &self.plaintext
     }
 }
 
@@ -375,7 +375,7 @@ pub fn decrypt_verified_packet(
     sender_manifest: &DeviceManifest,
     envelope: &PacketEnvelope,
     now_ms: u64,
-) -> Result<(VerifiedPacket, Vec<u8>), CryptoError> {
+) -> Result<VerifiedPacket, CryptoError> {
     let plaintext = decrypt_packet_inner(recipient, recipient_manifest, sender_manifest, envelope)?;
     if envelope
         .expires_at_ms
@@ -383,16 +383,13 @@ pub fn decrypt_verified_packet(
     {
         return Err(CryptoError::PacketExpired);
     }
-    Ok((
-        VerifiedPacket {
-            envelope: envelope.clone(),
-            plaintext_hash: blake3::derive_key("hub.verified-packet-plaintext.v1", &plaintext),
-            receiver_account: recipient_manifest.id_body.account_id,
-            receiving_device: recipient.device_id(),
-            receiving_device_generation: recipient.generation(),
-        },
+    Ok(VerifiedPacket {
+        envelope: envelope.clone(),
         plaintext,
-    ))
+        receiver_account: recipient_manifest.id_body.account_id,
+        receiving_device: recipient.device_id(),
+        receiving_device_generation: recipient.generation(),
+    })
 }
 
 fn decrypt_packet_inner(

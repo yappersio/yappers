@@ -374,7 +374,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                 &payload,
                 created_at_ms,
             )?;
-            let local = device.prove_locally_authored(&operation)?;
+            let local = &operation;
             let proof = self
                 .app
                 .store()
@@ -663,7 +663,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                 &payload,
                 created_at_ms,
             )?;
-            let local = device.prove_locally_authored(&operation)?;
+            let local = &operation;
             match self.app.local_documents().publish_at_governance_frontier(
                 &local,
                 expected_head,
@@ -784,7 +784,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                 relationship_parents,
                 created_at_ms,
             )?;
-            let local = device.prove_locally_authored(&operation)?;
+            let local = &operation;
             match self.app.local_documents().publish_at_governance_frontier(
                 &local,
                 expected_head,

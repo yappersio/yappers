@@ -238,7 +238,7 @@ impl FriendPacketIngress {
             envelope.to_account,
             envelope.from_account,
         )?;
-        let (verified_packet, plaintext) = decrypt_verified_packet(
+        let verified_packet = decrypt_verified_packet(
             &self.recipient,
             &self.recipient_manifest,
             prepared_accepted
@@ -249,6 +249,7 @@ impl FriendPacketIngress {
             envelope,
             now_ms,
         )?;
+        let plaintext = verified_packet.plaintext();
         #[cfg(test)]
         crate::friend_test_hooks::reached(
             crate::friend_test_hooks::Keyed::BeforeStoreReceive,
@@ -373,61 +374,43 @@ impl FriendPacketIngress {
                     | SupportedFriendPacketContent::DirectMessageReaction => receive!(
                         receive_direct_message_with_prepared_authority,
                         &self.recipient,
-                        &plaintext,
                         now_ms,
                         &mut OsEntropy
                     ),
                     SupportedFriendPacketContent::ProfileCard => {
-                        receive!(receive_profile_card_with_prepared_authority, &plaintext)
+                        receive!(receive_profile_card_with_prepared_authority)
                     }
                     // P-ACCOUNT-BACKUP restore locators: the friend's grant is kept in the
                     // receipt's own commit.
                     SupportedFriendPacketContent::RestoreRendezvousGrant => receive!(
                         receive_restore_rendezvous_grant_with_prepared_authority,
                         &self.recipient,
-                        &plaintext,
                         &mut OsEntropy
                     ),
-                    SupportedFriendPacketContent::StreamOffer => receive!(
-                        receive_stream_offer_with_prepared_authority,
-                        &plaintext,
-                        now_ms
-                    ),
-                    SupportedFriendPacketContent::StreamAccept => receive!(
-                        receive_stream_accept_with_prepared_authority,
-                        &plaintext,
-                        now_ms
-                    ),
-                    SupportedFriendPacketContent::StreamReject => receive!(
-                        receive_stream_reject_with_prepared_authority,
-                        &plaintext,
-                        now_ms
-                    ),
-                    SupportedFriendPacketContent::StreamStop => receive!(
-                        receive_stream_stop_with_prepared_authority,
-                        &plaintext,
-                        now_ms
-                    ),
-                    SupportedFriendPacketContent::AudioOffer => receive!(
-                        receive_audio_offer_with_prepared_authority,
-                        &plaintext,
-                        now_ms
-                    ),
-                    SupportedFriendPacketContent::AudioAccept => receive!(
-                        receive_audio_accept_with_prepared_authority,
-                        &plaintext,
-                        now_ms
-                    ),
-                    SupportedFriendPacketContent::AudioReject => receive!(
-                        receive_audio_reject_with_prepared_authority,
-                        &plaintext,
-                        now_ms
-                    ),
-                    SupportedFriendPacketContent::AudioStop => receive!(
-                        receive_audio_stop_with_prepared_authority,
-                        &plaintext,
-                        now_ms
-                    ),
+                    SupportedFriendPacketContent::StreamOffer => {
+                        receive!(receive_stream_offer_with_prepared_authority, now_ms)
+                    }
+                    SupportedFriendPacketContent::StreamAccept => {
+                        receive!(receive_stream_accept_with_prepared_authority, now_ms)
+                    }
+                    SupportedFriendPacketContent::StreamReject => {
+                        receive!(receive_stream_reject_with_prepared_authority, now_ms)
+                    }
+                    SupportedFriendPacketContent::StreamStop => {
+                        receive!(receive_stream_stop_with_prepared_authority, now_ms)
+                    }
+                    SupportedFriendPacketContent::AudioOffer => {
+                        receive!(receive_audio_offer_with_prepared_authority, now_ms)
+                    }
+                    SupportedFriendPacketContent::AudioAccept => {
+                        receive!(receive_audio_accept_with_prepared_authority, now_ms)
+                    }
+                    SupportedFriendPacketContent::AudioReject => {
+                        receive!(receive_audio_reject_with_prepared_authority, now_ms)
+                    }
+                    SupportedFriendPacketContent::AudioStop => {
+                        receive!(receive_audio_stop_with_prepared_authority, now_ms)
+                    }
                     // P-FORWARD-COMPAT D9: receipted, so the sender's outbox completes, and
                     // parked for a build that knows it.
                     SupportedFriendPacketContent::Unknown => {

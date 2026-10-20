@@ -196,10 +196,7 @@ fn account_activation_repairs_missing_document_record() {
         3,
     )
     .unwrap();
-    let local = unlocked
-        .signing_device()
-        .prove_locally_authored(&operation)
-        .unwrap();
+    let local = operation.clone();
     app.store()
         .local_sources()
         .append(&local, expected_head)
@@ -384,10 +381,7 @@ fn advertised_photo_without_local_blob_is_pending_while_projection_stays_usable(
         2,
     )
     .unwrap();
-    let local = unlocked
-        .signing_device()
-        .prove_locally_authored(&operation)
-        .unwrap();
+    let local = operation.clone();
     app.local_documents()
         .publish_at_governance_frontier(
             &local,

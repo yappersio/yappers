@@ -1107,7 +1107,7 @@ fn add_account_document(
             id_body,
         })
         .unwrap();
-    let local = fixture.approver.prove_locally_authored(&operation).unwrap();
+    let local = operation.clone();
     app.local_documents()
         .publish(
             &local,

@@ -202,7 +202,7 @@ fn local_source_pages_stop_at_byte_budget_and_continue() {
                 source_seq as u8,
                 SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
             );
-            let operation = local.operation();
+            let operation = &local;
             previous = Some(operation.unsigned.operation_id);
             let encoded = encoded_source_value(operation);
             stored_bytes += encoded.len() as u64;

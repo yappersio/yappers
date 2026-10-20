@@ -84,9 +84,7 @@ pub use content::{
     open_content_metadata, open_content_offer, open_content_source, reseal_content_offer,
     seal_content_metadata, seal_content_offer, seal_content_source,
 };
-pub use device::{
-    DeviceEncryptionKey, DeviceKeyBundle, DeviceSigningKey, LocallyAuthoredSourceOperation,
-};
+pub use device::{DeviceEncryptionKey, DeviceKeyBundle, DeviceSigningKey};
 pub use endpoint_secret::IrohEndpointSecret;
 pub use entropy::{EntropySource, OsEntropy};
 #[cfg(any(test, feature = "internal-test-hooks"))]

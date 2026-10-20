@@ -165,7 +165,6 @@ impl Fixture {
             10_000,
         )
         .unwrap()
-        .0
     }
 
     fn scale_envelope(&self, template: &PacketEnvelope, sequence: u64) -> PacketEnvelope {
@@ -244,7 +243,6 @@ impl Fixture {
             10_000,
         )
         .unwrap()
-        .0
     }
 
     fn receive(&self, store: &Store, packet: &VerifiedPacket) -> Receipt {
@@ -1960,8 +1958,7 @@ fn delivery_id_is_bound_to_sender_and_recipient_direction() {
         &envelope,
         10_000,
     )
-    .unwrap()
-    .0;
+    .unwrap();
     let error = store
         .inbox()
         .receive(&verified, |context| Ok(fixture.verified_receipt(context)))

@@ -711,7 +711,7 @@ fn verified_relationship_receive_stages_receipt_gate_and_restart_atomically() {
     let fixture = Fixture::new();
     let event = fixture.event(1, None, 31);
     let reduction = fixture.reduce(std::slice::from_ref(&event));
-    let (packet, plaintext) = fixture.relationship_packet(&event, 1, 32);
+    let (packet, _plaintext) = fixture.relationship_packet(&event, 1, 32);
     let staging = fixture.staging(&packet, &event);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
@@ -722,7 +722,6 @@ fn verified_relationship_receive_stages_receipt_gate_and_restart_atomically() {
         .receive_staged_relationship_with_authority_guard(
             &packet,
             &authority_guard,
-            &plaintext,
             &staging,
             &reduction,
             |context| Ok(fixture.verified_receipt(context)),
@@ -748,7 +747,7 @@ fn verified_relationship_receive_stages_receipt_gate_and_restart_atomically() {
     let stale_reduction = fixture.reduce(std::slice::from_ref(&stale_event));
     let duplicate = store
         .relationships()
-        .receive_staged_relationship(&packet, &plaintext, &staging, &stale_reduction, |_| {
+        .receive_staged_relationship(&packet, &staging, &stale_reduction, |_| {
             panic!("exact packet replay must reuse its persisted receipt")
         })
         .unwrap();
@@ -799,7 +798,7 @@ fn absent_request_guard_rejects_concurrent_first_frontier_without_effects() {
     let fixture = Fixture::new();
     let event = fixture.event(1, None, 33);
     let reduction = fixture.reduce(std::slice::from_ref(&event));
-    let (packet, plaintext) = fixture.relationship_packet(&event, 1, 34);
+    let (packet, _plaintext) = fixture.relationship_packet(&event, 1, 34);
     let staging = fixture.staging(&packet, &event);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
@@ -822,7 +821,6 @@ fn absent_request_guard_rejects_concurrent_first_frontier_without_effects() {
         .receive_staged_relationship_with_authority_guard(
             &packet,
             &authority_guard,
-            &plaintext,
             &staging,
             &reduction,
             |_| panic!("changed absent authority must not build a receipt"),
@@ -897,7 +895,7 @@ fn relationship_decision_guard_rejects_revoke_before_receive_without_effects() {
     let request = fixture.event(1, None, 35);
     let decision = fixture.decision_event(&request, 36);
     let reduction = fixture.reduce_decision(&decision);
-    let (packet, plaintext) = fixture.decision_packet(&request, &decision, 1, 37);
+    let (packet, _plaintext) = fixture.decision_packet(&request, &decision, 1, 37);
     let staging = fixture.decision_staging(&packet, &decision);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
@@ -929,7 +927,6 @@ fn relationship_decision_guard_rejects_revoke_before_receive_without_effects() {
         .receive_staged_relationship_with_authority_guard(
             &packet,
             &authority_guard,
-            &plaintext,
             &staging,
             &reduction,
             |_| panic!("revoked decision authority must not build a receipt"),
@@ -1003,14 +1000,14 @@ fn staged_relationship_publishes_document_and_lane_atomically() {
     let fixture = Fixture::new();
     let event = fixture.event(1, None, 41);
     let reduction = fixture.reduce(std::slice::from_ref(&event));
-    let (packet, plaintext) = fixture.relationship_packet(&event, 1, 42);
+    let (packet, _plaintext) = fixture.relationship_packet(&event, 1, 42);
     let staging = fixture.staging(&packet, &event);
     let packet_id = packet.envelope().packet_id;
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     store
         .relationships()
-        .receive_staged_relationship(&packet, &plaintext, &staging, &reduction, |context| {
+        .receive_staged_relationship(&packet, &staging, &reduction, |context| {
             Ok(fixture.verified_receipt(context))
         })
         .unwrap();
@@ -1430,7 +1427,7 @@ fn publication_page_is_bounded_ordered_and_account_scoped() {
     let request = fixture.event(1, None, 154);
     let decision = fixture.decision_event(&request, 155);
     let reduction = fixture.reduce_decision(&decision);
-    let (packet, plaintext) = fixture.decision_packet(&request, &decision, 1, 155);
+    let (packet, _plaintext) = fixture.decision_packet(&request, &decision, 1, 155);
     let staging = fixture.decision_staging(&packet, &decision);
     store
         .peer_governance()
@@ -1442,7 +1439,7 @@ fn publication_page_is_bounded_ordered_and_account_scoped() {
         .unwrap();
     store
         .relationships()
-        .receive_staged_relationship(&packet, &plaintext, &staging, &reduction, |context| {
+        .receive_staged_relationship(&packet, &staging, &reduction, |context| {
             Ok(fixture.verified_local_receipt(context))
         })
         .unwrap();
@@ -1661,11 +1658,11 @@ fn terminal_staged_publication_race_cannot_underflow_gate() {
     let store = Store::open(Some(temp.path())).unwrap();
     let event = fixture.event(1, None, 157);
     let reduction = fixture.reduce(std::slice::from_ref(&event));
-    let (packet, plaintext) = fixture.relationship_packet(&event, 1, 157);
+    let (packet, _plaintext) = fixture.relationship_packet(&event, 1, 157);
     let staging = fixture.staging(&packet, &event);
     store
         .relationships()
-        .receive_staged_relationship(&packet, &plaintext, &staging, &reduction, |context| {
+        .receive_staged_relationship(&packet, &staging, &reduction, |context| {
             Ok(fixture.verified_receipt(context))
         })
         .unwrap();
@@ -1720,11 +1717,11 @@ fn publication_completion_wins_over_stale_terminal_hold_without_gate_change() {
     let store = Store::open(Some(temp.path())).unwrap();
     let event = fixture.event(1, None, 161);
     let reduction = fixture.reduce(std::slice::from_ref(&event));
-    let (packet, plaintext) = fixture.relationship_packet(&event, 1, 161);
+    let (packet, _plaintext) = fixture.relationship_packet(&event, 1, 161);
     let staging = fixture.staging(&packet, &event);
     store
         .relationships()
-        .receive_staged_relationship(&packet, &plaintext, &staging, &reduction, |context| {
+        .receive_staged_relationship(&packet, &staging, &reduction, |context| {
             Ok(fixture.verified_receipt(context))
         })
         .unwrap();
@@ -1823,17 +1820,13 @@ fn older_published_marker_recovers_after_later_document_publication() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
 
-    let (first_packet, first_plaintext) = fixture.relationship_packet(&event, 1, 44);
+    let (first_packet, _first_plaintext) = fixture.relationship_packet(&event, 1, 44);
     let first_staging = fixture.staging(&first_packet, &event);
     store
         .relationships()
-        .receive_staged_relationship(
-            &first_packet,
-            &first_plaintext,
-            &first_staging,
-            &reduction,
-            |context| Ok(fixture.verified_receipt(context)),
-        )
+        .receive_staged_relationship(&first_packet, &first_staging, &reduction, |context| {
+            Ok(fixture.verified_receipt(context))
+        })
         .unwrap();
     let first_candidate = store
         .relationships()
@@ -1851,17 +1844,13 @@ fn older_published_marker_recovers_after_later_document_publication() {
         .publish_staged_relationship(&first_candidate, &reduction, &first_publication)
         .unwrap();
 
-    let (second_packet, second_plaintext) = fixture.relationship_packet(&event, 2, 45);
+    let (second_packet, _second_plaintext) = fixture.relationship_packet(&event, 2, 45);
     let second_staging = fixture.staging(&second_packet, &event);
     store
         .relationships()
-        .receive_staged_relationship(
-            &second_packet,
-            &second_plaintext,
-            &second_staging,
-            &reduction,
-            |context| Ok(fixture.verified_receipt(context)),
-        )
+        .receive_staged_relationship(&second_packet, &second_staging, &reduction, |context| {
+            Ok(fixture.verified_receipt(context))
+        })
         .unwrap();
     let second_candidate = store
         .relationships()
@@ -1923,17 +1912,13 @@ fn cached_governance_superset_rejects_stale_sender_before_staging() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
 
-    let (full_packet, full_plaintext) = fixture.relationship_packet(&event, 1, 47);
+    let (full_packet, _full_plaintext) = fixture.relationship_packet(&event, 1, 47);
     let full_staging = fixture.staging(&full_packet, &event);
     store
         .relationships()
-        .receive_staged_relationship(
-            &full_packet,
-            &full_plaintext,
-            &full_staging,
-            &full_reduction,
-            |context| Ok(fixture.verified_receipt(context)),
-        )
+        .receive_staged_relationship(&full_packet, &full_staging, &full_reduction, |context| {
+            Ok(fixture.verified_receipt(context))
+        })
         .unwrap();
     let full_candidate = store
         .relationships()
@@ -1953,7 +1938,7 @@ fn cached_governance_superset_rejects_stale_sender_before_staging() {
 
     let initial_reduction =
         fixture.reduce_with_governance(&fixture.initial_governance, std::slice::from_ref(&event));
-    let (subset_packet, subset_plaintext) =
+    let (subset_packet, _subset_plaintext) =
         fixture.relationship_packet_with_manifest(&event, 2, 48, &fixture.initial_sender_manifest);
     let subset_staging = fixture.staging_with_governance(
         &subset_packet,
@@ -1964,7 +1949,6 @@ fn cached_governance_superset_rejects_stale_sender_before_staging() {
         .relationships()
         .receive_staged_relationship(
             &subset_packet,
-            &subset_plaintext,
             &subset_staging,
             &initial_reduction,
             |context| Ok(fixture.verified_receipt(context)),
@@ -2156,20 +2140,16 @@ fn changed_frontier_rejects_stale_publication_before_writes() {
     let fixture = Fixture::new();
     let event = fixture.event(1, None, 45);
     let reduction = fixture.reduce(std::slice::from_ref(&event));
-    let (first_packet, first_plaintext) = fixture.relationship_packet(&event, 1, 46);
+    let (first_packet, _first_plaintext) = fixture.relationship_packet(&event, 1, 46);
     let first_staging = fixture.staging(&first_packet, &event);
     let first_id = first_packet.envelope().packet_id;
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     store
         .relationships()
-        .receive_staged_relationship(
-            &first_packet,
-            &first_plaintext,
-            &first_staging,
-            &reduction,
-            |context| Ok(fixture.verified_receipt(context)),
-        )
+        .receive_staged_relationship(&first_packet, &first_staging, &reduction, |context| {
+            Ok(fixture.verified_receipt(context))
+        })
         .unwrap();
     let stale = store
         .relationships()
@@ -2177,17 +2157,13 @@ fn changed_frontier_rejects_stale_publication_before_writes() {
         .unwrap()
         .unwrap();
 
-    let (second_packet, second_plaintext) = fixture.relationship_packet(&event, 2, 47);
+    let (second_packet, _second_plaintext) = fixture.relationship_packet(&event, 2, 47);
     let second_staging = fixture.staging(&second_packet, &event);
     store
         .relationships()
-        .receive_staged_relationship(
-            &second_packet,
-            &second_plaintext,
-            &second_staging,
-            &reduction,
-            |context| Ok(fixture.verified_receipt(context)),
-        )
+        .receive_staged_relationship(&second_packet, &second_staging, &reduction, |context| {
+            Ok(fixture.verified_receipt(context))
+        })
         .unwrap();
     let publication = prepare_relationship_document_publication(
         first_staging.relationship_descriptor.clone(),
@@ -2220,13 +2196,13 @@ fn publication_capability_is_bound_to_exact_staged_records() {
     let event = fixture.event(1, None, 48);
     let alternate = fixture.event(1, None, 49);
     let reduction = fixture.reduce(std::slice::from_ref(&event));
-    let (packet, plaintext) = fixture.relationship_packet(&event, 1, 50);
+    let (packet, _plaintext) = fixture.relationship_packet(&event, 1, 50);
     let staging = fixture.staging(&packet, &event);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     store
         .relationships()
-        .receive_staged_relationship(&packet, &plaintext, &staging, &reduction, |context| {
+        .receive_staged_relationship(&packet, &staging, &reduction, |context| {
             Ok(fixture.verified_receipt(context))
         })
         .unwrap();
@@ -2267,27 +2243,23 @@ fn publication_quota_installs_hold_but_keeps_inbox_receipt_and_reopens() {
     let store = Store::open(Some(temp.path())).unwrap();
 
     for sequence in 1..=128_u64 {
-        let (packet, plaintext) = fixture.relationship_packet(&event, sequence, sequence as u8);
+        let (packet, _plaintext) = fixture.relationship_packet(&event, sequence, sequence as u8);
         let staging = fixture.staging(&packet, &event);
         store
             .relationships()
-            .receive_staged_relationship(&packet, &plaintext, &staging, &reduction, |context| {
+            .receive_staged_relationship(&packet, &staging, &reduction, |context| {
                 Ok(fixture.verified_receipt(context))
             })
             .unwrap();
     }
-    let (rejected, rejected_plaintext) = fixture.relationship_packet(&event, 129, 129);
+    let (rejected, _rejected_plaintext) = fixture.relationship_packet(&event, 129, 129);
     let rejected_id = rejected.envelope().packet_id;
     let staging = fixture.staging(&rejected, &event);
     let held = store
         .relationships()
-        .receive_staged_relationship(
-            &rejected,
-            &rejected_plaintext,
-            &staging,
-            &reduction,
-            |context| Ok(fixture.verified_receipt(context)),
-        )
+        .receive_staged_relationship(&rejected, &staging, &reduction, |context| {
+            Ok(fixture.verified_receipt(context))
+        })
         .unwrap();
     assert_eq!(held.kind, InboxReceiveKind::NewDelivery);
     assert!(store.inbox().lookup_receipt(rejected_id).unwrap().is_some());
@@ -2319,11 +2291,21 @@ fn mismatched_verified_lane_rejects_before_receipt_persistence() {
     let valid_reduction = fixture.reduce(std::slice::from_ref(&staged_event));
     let mut tampered_plaintext = plaintext.clone();
     tampered_plaintext.push(0);
+    // Plaintext cannot be replaced independently now; bind the same invalid bytes into a packet.
+    let (tampered_packet, _) = fixture.relationship_packet_with_evidence(
+        &staged_event,
+        1,
+        36,
+        &fixture.sender_manifest,
+        std::slice::from_ref(&staged_event),
+        &[0],
+    );
+    assert_eq!(tampered_packet.plaintext(), tampered_plaintext);
+    let tampered_staging = fixture.staging(&tampered_packet, &staged_event);
     assert!(matches!(
         store.relationships().receive_staged_relationship(
-            &packet,
-            &tampered_plaintext,
-            &staging,
+            &tampered_packet,
+            &tampered_staging,
             &valid_reduction,
             |context| Ok(fixture.verified_receipt(context)),
         ),
@@ -2331,11 +2313,17 @@ fn mismatched_verified_lane_rejects_before_receipt_persistence() {
             RelationshipStoreError::StagingPacketMismatch
         ))
     ));
+    assert!(
+        store
+            .inbox()
+            .lookup_receipt(tampered_packet.envelope().packet_id)
+            .unwrap()
+            .is_none()
+    );
 
     assert!(matches!(
         store.relationships().receive_staged_relationship(
             &packet,
-            &plaintext,
             &staging,
             &reduction,
             |context| Ok(fixture.verified_receipt(context)),
@@ -2364,13 +2352,13 @@ fn restart_rejects_missing_relationship_publication_cross_evidence() {
         let fixture = Fixture::new();
         let event = fixture.event(1, None, 37);
         let reduction = fixture.reduce(std::slice::from_ref(&event));
-        let (packet, plaintext) = fixture.relationship_packet(&event, 1, 38);
+        let (packet, _plaintext) = fixture.relationship_packet(&event, 1, 38);
         let staging = fixture.staging(&packet, &event);
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(Some(temp.path())).unwrap();
         store
             .relationships()
-            .receive_staged_relationship(&packet, &plaintext, &staging, &reduction, |context| {
+            .receive_staged_relationship(&packet, &staging, &reduction, |context| {
                 Ok(fixture.verified_receipt(context))
             })
             .unwrap();

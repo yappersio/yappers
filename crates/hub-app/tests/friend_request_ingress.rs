@@ -858,7 +858,7 @@ fn append_stale_local_source(
             id_body,
         })
         .unwrap();
-    let local = device.prove_locally_authored(&operation).unwrap();
+    let local = operation.clone();
     app.store()
         .local_sources()
         .append(&local, previous)

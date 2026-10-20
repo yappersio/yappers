@@ -457,7 +457,7 @@ impl RealPair {
             &mut PatternEntropy(marker.wrapping_add(80)),
         )
         .unwrap();
-        let (verified, opened) = decrypt_verified_packet(
+        let verified = decrypt_verified_packet(
             &self.local.device,
             &self.local.manifest,
             &self.sender.manifest,
@@ -501,7 +501,7 @@ impl RealPair {
         };
         store
             .relationships()
-            .receive_staged_relationship(&verified, &opened, &staging, &lane, |context| {
+            .receive_staged_relationship(&verified, &staging, &lane, |context| {
                 Ok(self.verified_receipt(context))
             })
             .unwrap();

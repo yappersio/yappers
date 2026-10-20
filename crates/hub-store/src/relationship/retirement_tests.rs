@@ -138,7 +138,7 @@ fn atomic_retirement_keeps_signed_evidence_rolls_back_failures_and_reopens() {
                 id_body: body,
             })
             .unwrap();
-        fixture.peer_device.prove_locally_authored(&signed).unwrap()
+        signed.clone()
     };
     let requested: RelationshipContactRequested =
         decode_canonical_body(request.unsigned.id_body.event_body.as_slice()).unwrap();
@@ -154,7 +154,7 @@ fn atomic_retirement_keeps_signed_evidence_rolls_back_failures_and_reopens() {
         })
         .unwrap(),
     );
-    let old_doc = encode_canonical_body(ignore.operation()).unwrap();
+    let old_doc = encode_canonical_body(&ignore).unwrap();
     let initial = store
         .local_sources()
         .append_with_new_document_at_governance_frontier(
@@ -179,11 +179,7 @@ fn atomic_retirement_keeps_signed_evidence_rolls_back_failures_and_reopens() {
     );
     // Store documents are opaque bytes at this boundary. Both real signed
     // operations are kept in the proposed document payload and local source.
-    let next_doc = postcard::to_allocvec(&vec![
-        ignore.operation().clone(),
-        retire.operation().clone(),
-    ])
-    .unwrap();
+    let next_doc = postcard::to_allocvec(&vec![ignore.clone(), retire.clone()]).unwrap();
     let reduce = |candidate: &UntrustedAccountViewEvidence,
                   peer_lane: &RelationshipLaneReduction| {
         let governance =
@@ -580,7 +576,7 @@ fn atomic_retirement_keeps_signed_evidence_rolls_back_failures_and_reopens() {
         .unwrap();
     assert_eq!(
         committed.source.head().operation_id,
-        retire.operation().unsigned.operation_id
+        retire.unsigned.operation_id
     );
     assert_eq!(committed.document.bytes, next_doc);
     let after = rows(&store);
@@ -608,7 +604,7 @@ fn atomic_retirement_keeps_signed_evidence_rolls_back_failures_and_reopens() {
     let view = reduce(&candidate, &lane);
     assert_eq!(
         view.retirements().get(&fixture.account()),
-        Some(&retire.operation().unsigned.operation_id)
+        Some(&retire.unsigned.operation_id)
     );
     assert!(candidate.reservations()[0].retired);
     assert_eq!(
@@ -623,12 +619,13 @@ fn atomic_retirement_keeps_signed_evidence_rolls_back_failures_and_reopens() {
     let next = fixture.event(2, Some(request.unsigned.event_id), 173);
     let next_events = [request.clone(), next.clone()];
     let next_lane = fixture.reduce(&next_events);
-    let (packet, plaintext) = fixture.relationship_packet_with_evidence(
+    let (packet, _plaintext) = fixture.relationship_packet_with_evidence(
         &next,
         2,
         173,
         &fixture.sender_manifest,
         &next_events,
+        &[],
     );
     let staging = fixture.staging_with_evidence(
         &packet,
@@ -638,7 +635,7 @@ fn atomic_retirement_keeps_signed_evidence_rolls_back_failures_and_reopens() {
     );
     store
         .relationships()
-        .receive_staged_relationship(&packet, &plaintext, &staging, &next_lane, |context| {
+        .receive_staged_relationship(&packet, &staging, &next_lane, |context| {
             Ok(fixture.verified_receipt(context))
         })
         .unwrap();
@@ -649,7 +646,7 @@ fn atomic_retirement_keeps_signed_evidence_rolls_back_failures_and_reopens() {
     assert!(order.entries[0].local_sequence > prior_order.entries[0].local_sequence);
     store
         .relationships()
-        .receive_staged_relationship(&packet, &plaintext, &staging, &next_lane, |context| {
+        .receive_staged_relationship(&packet, &staging, &next_lane, |context| {
             Ok(fixture.verified_receipt(context))
         })
         .unwrap();

@@ -402,7 +402,7 @@ impl<'app> AccountCheckpointUseCases<'app> {
             body,
             created_at_ms,
         )?;
-        let local = device.prove_locally_authored(&operation)?;
+        let local = &operation;
         match self.app.local_documents().publish_at_governance_frontier(
             &local,
             expected_head,
@@ -570,7 +570,7 @@ impl<'app> AccountCheckpointUseCases<'app> {
             DocumentLimits::production(),
             &operations,
         )?;
-        let local = device.prove_locally_authored(&operation)?;
+        let local = &operation;
         match self.app.local_documents().publish_rotation(
             &local,
             expected_head,

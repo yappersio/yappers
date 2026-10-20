@@ -13,13 +13,13 @@ fn local_source_expected_head_survives_restart_and_rejects_stale_append() {
     let author = LocalSourceAuthor::new(4);
     let selector = author.selector();
     let first = author.operation(1, None, 10);
-    let first_signed = first.operation().clone();
+    let first_signed = first.clone();
     let first_head = store
         .local_sources()
         .append(&first, None)
         .expect("append first");
     let second = author.operation(2, Some(first_head.operation_id), 11);
-    let second_signed = second.operation().clone();
+    let second_signed = second.clone();
     let second_head = store
         .local_sources()
         .append(&second, Some(first_head))
@@ -93,7 +93,7 @@ fn mismatched_local_link_does_not_mutate_head() {
     let author = LocalSourceAuthor::new(4);
     let selector = author.selector();
     let first = author.operation(1, None, 30);
-    let first_signed = first.operation().clone();
+    let first_signed = first.clone();
     let head = store.local_sources().append(&first, None).expect("first");
     let wrong = author.operation(3, Some(head.operation_id), 31);
     assert!(matches!(
@@ -126,13 +126,13 @@ fn paged_rebuild_covers_complete_local_chain() {
     let author = LocalSourceAuthor::new(4);
     let selector = author.selector();
     let first = author.operation(1, None, 40);
-    let first_signed = first.operation().clone();
+    let first_signed = first.clone();
     let head1 = store.local_sources().append(&first, None).unwrap();
     let second = author.operation(2, Some(head1.operation_id), 41);
-    let second_signed = second.operation().clone();
+    let second_signed = second.clone();
     let head2 = store.local_sources().append(&second, Some(head1)).unwrap();
     let third = author.operation(3, Some(head2.operation_id), 42);
-    let third_signed = third.operation().clone();
+    let third_signed = third.clone();
     let head3 = store.local_sources().append(&third, Some(head2)).unwrap();
 
     let page1 = store.local_sources().load_page(selector, 1, 2).unwrap();

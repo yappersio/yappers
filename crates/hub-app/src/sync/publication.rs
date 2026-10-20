@@ -1,5 +1,4 @@
 use hub_core::{governance::SignedOp, ids::GovernanceOpId};
-use hub_crypto::LocallyAuthoredSourceOperation;
 use hub_store::{SourceAppendOutcome, SourceHead, SourceSelector, SourceStoreError, Store};
 
 use crate::HubApp;
@@ -25,7 +24,7 @@ impl<'store> LocalDocumentPublisher<'store> {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn publish_retirement(
         &self,
-        local_operation: &LocallyAuthoredSourceOperation,
+        local_operation: &SignedOp,
         expected_source_head: Option<SourceHead>,
         expected_governance_frontier: &[GovernanceOpId],
         descriptor: AccountDocumentDescriptor,
@@ -35,12 +34,8 @@ impl<'store> LocalDocumentPublisher<'store> {
     ) -> Result<LocalPublishOutcome, PublicationError> {
         let registry = DocumentRegistry::new(self.store);
         let mut persisted = registry.load_or_create(descriptor, actor, limits)?;
-        persisted
-            .document()
-            .validate_operation(local_operation.operation())?;
-        let document_append = persisted
-            .document_mut()
-            .append(local_operation.operation())?;
+        persisted.document().validate_operation(local_operation)?;
+        let document_append = persisted.document_mut().append(local_operation)?;
         let descriptor = to_store_descriptor(persisted.document().descriptor())?;
         let heads = canonical_heads(persisted.document_mut().heads());
         let bytes = persisted.document_mut().save()?;
@@ -64,7 +59,7 @@ impl<'store> LocalDocumentPublisher<'store> {
 
     pub(crate) fn publish(
         &self,
-        local_operation: &LocallyAuthoredSourceOperation,
+        local_operation: &SignedOp,
         expected_source_head: Option<SourceHead>,
         expected_governance_frontier: Option<&[GovernanceOpId]>,
         descriptor: AccountDocumentDescriptor,
@@ -73,12 +68,8 @@ impl<'store> LocalDocumentPublisher<'store> {
     ) -> Result<LocalPublishOutcome, PublicationError> {
         let registry = DocumentRegistry::new(self.store);
         let mut persisted = registry.load_or_create(descriptor, actor, limits)?;
-        persisted
-            .document()
-            .validate_operation(local_operation.operation())?;
-        let document_append = persisted
-            .document_mut()
-            .append(local_operation.operation())?;
+        persisted.document().validate_operation(local_operation)?;
+        let document_append = persisted.document_mut().append(local_operation)?;
 
         if persisted.revision().is_none() {
             let descriptor = to_store_descriptor(persisted.document().descriptor())?;
@@ -213,7 +204,7 @@ impl<'app> LocalDocumentUseCases<'app> {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn publish_retirement(
         &self,
-        local_operation: &LocallyAuthoredSourceOperation,
+        local_operation: &SignedOp,
         expected_source_head: Option<SourceHead>,
         expected_governance_frontier: &[GovernanceOpId],
         descriptor: AccountDocumentDescriptor,
@@ -242,7 +233,7 @@ impl<'app> LocalDocumentUseCases<'app> {
 
     pub fn publish(
         &self,
-        local_operation: &LocallyAuthoredSourceOperation,
+        local_operation: &SignedOp,
         expected_source_head: Option<SourceHead>,
         descriptor: AccountDocumentDescriptor,
         actor: DocumentActor,
@@ -268,7 +259,7 @@ impl<'app> LocalDocumentUseCases<'app> {
 
     pub fn publish_at_governance_frontier(
         &self,
-        local_operation: &LocallyAuthoredSourceOperation,
+        local_operation: &SignedOp,
         expected_source_head: Option<SourceHead>,
         expected_governance_frontier: &[GovernanceOpId],
         descriptor: AccountDocumentDescriptor,
@@ -299,7 +290,7 @@ impl<'app> LocalDocumentUseCases<'app> {
     /// a sibling's container of the same generation arrived first.
     pub(crate) fn publish_rotation(
         &self,
-        local_operation: &LocallyAuthoredSourceOperation,
+        local_operation: &SignedOp,
         expected_source_head: Option<SourceHead>,
         expected_governance_frontier: &[GovernanceOpId],
         document: &mut super::SignedOpDocument,

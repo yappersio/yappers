@@ -5,7 +5,6 @@ use hub_core::{
     governance::SignedOp,
     ids::{AccountId, DeviceId, GovernanceOpId, OperationId},
 };
-use hub_crypto::LocallyAuthoredSourceOperation;
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 
 use crate::{
@@ -113,7 +112,7 @@ struct NewDocument<'value> {
     bytes: &'value [u8],
 }
 
-/// Durable journal containing only operations proven to be authored by this process's device key.
+/// Durable journal for locally authored operations; remote admission stays in the ingest path.
 pub struct LocalSourceRepository<'store> {
     store: &'store Store,
 }
@@ -124,7 +123,7 @@ impl<'store> LocalSourceRepository<'store> {
     #[allow(clippy::too_many_arguments)]
     pub fn append_with_retirement_document(
         &self,
-        operation: &LocallyAuthoredSourceOperation,
+        operation: &SignedOp,
         expected_head: Option<SourceHead>,
         expected_frontier: &[GovernanceOpId],
         descriptor: &DocumentDescriptor,
@@ -133,7 +132,7 @@ impl<'store> LocalSourceRepository<'store> {
         bytes: &[u8],
         retirement: &crate::relationship::PreparedRelationshipRetirement,
     ) -> Result<SourceDocumentAppend, SourceStoreError> {
-        let body = &operation.operation().unsigned.id_body;
+        let body = &operation.unsigned.id_body;
         if body.account_id != descriptor.account_id
             || body.scope_id != descriptor.id_body.scope_id
             || body.document_id != descriptor.document_id
@@ -148,7 +147,7 @@ impl<'store> LocalSourceRepository<'store> {
             bytes,
         };
         let (source, document) = self.append_local_operation_inner(
-            operation.operation(),
+            operation,
             expected_head,
             true,
             Some(document),
@@ -259,29 +258,16 @@ impl<'store> LocalSourceRepository<'store> {
         })
     }
 
-    /// Appends one cryptographically proven locally-authored operation.
-    ///
-    /// Raw synchronized or network operations cannot cross this API boundary:
-    ///
-    /// ```compile_fail
-    /// use hub_core::governance::SignedOp;
-    /// use hub_store::{LocalSourceRepository, SourceHead};
-    ///
-    /// fn ingest_remote(
-    ///     journal: &LocalSourceRepository<'_>,
-    ///     remote: &SignedOp,
-    ///     expected: Option<SourceHead>,
-    /// ) {
-    ///     let _ = journal.append(remote, expected);
-    /// }
-    /// ```
+    /// Appends a signed operation from the local authoring flow.
+    /// Remote operations must pass verified ingestion instead. Source-chain,
+    /// document, governance and writer checks remain enforced by this repository.
     pub fn append(
         &self,
-        local_operation: &LocallyAuthoredSourceOperation,
+        local_operation: &SignedOp,
         expected_head: Option<SourceHead>,
     ) -> Result<SourceHead, SourceStoreError> {
         let (outcome, _) = self.append_local_operation_inner(
-            local_operation.operation(),
+            local_operation,
             expected_head,
             false,
             None,
@@ -298,28 +284,21 @@ impl<'store> LocalSourceRepository<'store> {
 
     pub fn append_idempotent(
         &self,
-        local_operation: &LocallyAuthoredSourceOperation,
+        local_operation: &SignedOp,
         expected_head: Option<SourceHead>,
     ) -> Result<SourceAppendOutcome, SourceStoreError> {
-        self.append_local_operation_inner(
-            local_operation.operation(),
-            expected_head,
-            true,
-            None,
-            None,
-            None,
-        )
-        .map(|(outcome, _)| outcome)
+        self.append_local_operation_inner(local_operation, expected_head, true, None, None, None)
+            .map(|(outcome, _)| outcome)
     }
 
     pub fn append_idempotent_at_governance_frontier(
         &self,
-        local_operation: &LocallyAuthoredSourceOperation,
+        local_operation: &SignedOp,
         expected_head: Option<SourceHead>,
         expected_frontier: &[GovernanceOpId],
     ) -> Result<SourceAppendOutcome, SourceStoreError> {
         self.append_local_operation_inner(
-            local_operation.operation(),
+            local_operation,
             expected_head,
             true,
             None,
@@ -332,13 +311,13 @@ impl<'store> LocalSourceRepository<'store> {
     #[allow(clippy::too_many_arguments)]
     pub fn append_with_new_document(
         &self,
-        local_operation: &LocallyAuthoredSourceOperation,
+        local_operation: &SignedOp,
         expected_head: Option<SourceHead>,
         descriptor: &DocumentDescriptor,
         heads: &[DocumentHead],
         bytes: &[u8],
     ) -> Result<SourceDocumentAppend, SourceStoreError> {
-        let body = &local_operation.operation().unsigned.id_body;
+        let body = &local_operation.unsigned.id_body;
         if body.account_id != descriptor.account_id
             || body.scope_id != descriptor.id_body.scope_id
             || body.document_id != descriptor.document_id
@@ -351,7 +330,7 @@ impl<'store> LocalSourceRepository<'store> {
             bytes,
         };
         let (source, document) = self.append_local_operation_inner(
-            local_operation.operation(),
+            local_operation,
             expected_head,
             true,
             Some(document),
@@ -367,14 +346,14 @@ impl<'store> LocalSourceRepository<'store> {
     #[allow(clippy::too_many_arguments)]
     pub fn append_with_new_document_at_governance_frontier(
         &self,
-        local_operation: &LocallyAuthoredSourceOperation,
+        local_operation: &SignedOp,
         expected_head: Option<SourceHead>,
         expected_frontier: &[GovernanceOpId],
         descriptor: &DocumentDescriptor,
         heads: &[DocumentHead],
         bytes: &[u8],
     ) -> Result<SourceDocumentAppend, SourceStoreError> {
-        let body = &local_operation.operation().unsigned.id_body;
+        let body = &local_operation.unsigned.id_body;
         if body.account_id != descriptor.account_id
             || body.scope_id != descriptor.id_body.scope_id
             || body.document_id != descriptor.document_id
@@ -387,7 +366,7 @@ impl<'store> LocalSourceRepository<'store> {
             bytes,
         };
         let (source, document) = self.append_local_operation_inner(
-            local_operation.operation(),
+            local_operation,
             expected_head,
             true,
             Some(document),

@@ -285,13 +285,14 @@ pub(super) fn recover_admission_secret(
     {
         return Err(AudioRuntimeError::AcceptedPacketMismatch);
     }
-    let (_, plaintext) = decrypt_verified_packet(
+    let decrypted_packet = decrypt_verified_packet(
         local_device,
         &snapshot.local_manifest,
         &snapshot.peer_manifest,
         &packet,
         now_ms,
     )?;
+    let plaintext = decrypted_packet.plaintext();
     let accept = decode_canonical_body::<AudioAccept>(&plaintext)?;
     if !accept_matches_record(&accept, snapshot.record) {
         return Err(AudioRuntimeError::AcceptedPacketMismatch);

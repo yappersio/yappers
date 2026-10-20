@@ -566,9 +566,7 @@ impl Fixture {
                 device.generation(),
                 operation.unsigned.id_body.author_device_generation
             );
-            let local = device
-                .prove_locally_authored(operation)
-                .expect("prove locally authored source operation");
+            let local = *operation;
             expected_head = Some(
                 store
                     .local_sources()

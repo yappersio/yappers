@@ -107,7 +107,7 @@ fn local_publish_journals_before_exposing_document_record() {
     let device = device();
     let descriptor = descriptor();
     let signed = operation(&device, &descriptor, 1, None);
-    let local = device.prove_locally_authored(&signed).unwrap();
+    let local = signed.clone();
     let publisher = app.local_documents();
 
     let outcome = publisher
@@ -170,7 +170,7 @@ fn restart_republishes_journaled_operation_exactly_once() {
     let device = device();
     let descriptor = descriptor();
     let signed = operation(&device, &descriptor, 1, None);
-    let local = device.prove_locally_authored(&signed).unwrap();
+    let local = signed.clone();
     {
         let store = Store::open(Some(temp.path())).unwrap();
         store.local_sources().append(&local, None).unwrap();
@@ -246,7 +246,7 @@ fn preexisting_exact_record_still_gains_local_journal_proof_without_document_wri
         1
     );
 
-    let local = device.prove_locally_authored(&signed).unwrap();
+    let local = signed.clone();
     let outcome = app
         .local_documents()
         .publish(
@@ -281,7 +281,7 @@ fn descriptor_mismatch_has_no_journal_or_document_side_effect() {
     let descriptor = descriptor();
     let wrong_descriptor = other_descriptor();
     let signed = operation(&device, &descriptor, 1, None);
-    let local = device.prove_locally_authored(&signed).unwrap();
+    let local = signed.clone();
 
     assert!(matches!(
         app.local_documents().publish(
@@ -319,7 +319,7 @@ fn failed_source_cas_does_not_leave_a_new_document() {
     let device = device();
     let first_descriptor = descriptor();
     let first = operation(&device, &first_descriptor, 1, None);
-    let first_local = device.prove_locally_authored(&first).unwrap();
+    let first_local = first.clone();
     let publisher = app.local_documents();
     let first_outcome = publisher
         .publish(
@@ -338,7 +338,7 @@ fn failed_source_cas_does_not_leave_a_new_document() {
         2,
         Some(first_outcome.source_head.operation_id),
     );
-    let second_local = device.prove_locally_authored(&second).unwrap();
+    let second_local = second.clone();
     assert!(matches!(
         publisher.publish(
             &second_local,
@@ -379,7 +379,7 @@ fn recovery_makes_bounded_progress_while_source_head_advances() {
     for source_seq in 1..=70 {
         let signed = operation(&device, &descriptor, source_seq, previous);
         previous = Some(signed.unsigned.operation_id);
-        let local = device.prove_locally_authored(&signed).unwrap();
+        let local = signed.clone();
         source_head = Some(store.local_sources().append(&local, source_head).unwrap());
     }
 
@@ -400,7 +400,7 @@ fn recovery_makes_bounded_progress_while_source_head_advances() {
     assert_eq!(first.document_revision, Some(1));
 
     let signed = operation(&device, &descriptor, 71, previous);
-    let local = device.prove_locally_authored(&signed).unwrap();
+    let local = signed.clone();
     store.local_sources().append(&local, source_head).unwrap();
 
     let second = publisher

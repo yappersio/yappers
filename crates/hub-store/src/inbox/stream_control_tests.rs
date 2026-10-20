@@ -186,7 +186,7 @@ impl Fixture {
             &mut PatternEntropy(delivery_marker),
         )
         .unwrap();
-        let (verified, opened) = decrypt_verified_packet(
+        let verified = decrypt_verified_packet(
             &self.answerer,
             &self.answerer_manifest,
             &self.offerer_manifest,
@@ -194,6 +194,7 @@ impl Fixture {
             decrypt_at_ms,
         )
         .unwrap();
+        let opened = verified.plaintext();
         assert_eq!(opened, plaintext);
         (verified, plaintext)
     }
@@ -265,7 +266,7 @@ impl Fixture {
             &mut PatternEntropy(delivery_marker),
         )
         .unwrap();
-        let (verified, opened) = decrypt_verified_packet(
+        let verified = decrypt_verified_packet(
             &self.answerer,
             &self.answerer_manifest,
             &self.offerer_manifest,
@@ -273,6 +274,7 @@ impl Fixture {
             decrypt_at_ms,
         )
         .unwrap();
+        let opened = verified.plaintext();
         assert_eq!(opened, plaintext);
         (verified, plaintext)
     }
@@ -337,13 +339,12 @@ fn outbound_accept_is_ciphertext_only() {
     let fixture = Fixture::new();
     install_accepted_checkpoint(&store, &fixture);
     let offer = fixture.offer(20, 1_000, 20_000);
-    let (verified, plaintext) = fixture.incoming_offer(&offer, 21, 1, 1_500);
+    let (verified, _plaintext) = fixture.incoming_offer(&offer, 21, 1, 1_500);
     store
         .inbox()
         .receive_stream_offer(
             &verified,
             &fixture.authority_guard(&store),
-            &plaintext,
             1_500,
             |context| Ok(fixture.receipt(context, 1_500)),
         )
@@ -427,7 +428,7 @@ fn inbound_conflict_duplicate_expiry_and_lookup_are_durable() {
         let store = Store::open(Some(directory.path())).unwrap();
         install_accepted_checkpoint(&store, &fixture);
         let offer = fixture.offer(30, 1_000, 20_000);
-        let (verified, plaintext) = fixture.incoming_offer(&offer, 31, 1, 1_500);
+        let (verified, _plaintext) = fixture.incoming_offer(&offer, 31, 1, 1_500);
         original_envelope = verified.envelope().clone();
         original_packet_id = original_envelope.packet_id;
         let first = store
@@ -435,7 +436,6 @@ fn inbound_conflict_duplicate_expiry_and_lookup_are_durable() {
             .receive_stream_offer(
                 &verified,
                 &fixture.authority_guard(&store),
-                &plaintext,
                 1_500,
                 |context| Ok(fixture.receipt(context, 1_500)),
             )
@@ -443,19 +443,15 @@ fn inbound_conflict_duplicate_expiry_and_lookup_are_durable() {
         assert_eq!(first.kind, InboxReceiveKind::NewDelivery);
         let duplicate = store
             .inbox()
-            .receive_stream_offer(
-                &verified,
-                &fixture.authority_guard(&store),
-                &plaintext,
-                1_500,
-                |_| panic!("duplicate must reuse durable receipt"),
-            )
+            .receive_stream_offer(&verified, &fixture.authority_guard(&store), 1_500, |_| {
+                panic!("duplicate must reuse durable receipt")
+            })
             .unwrap();
         assert_eq!(duplicate.kind, InboxReceiveKind::DuplicateDelivery);
         assert_eq!(duplicate.receipt, first.receipt);
 
         let conflicting = fixture.offer(30, 1_100, 20_100);
-        let (conflict_packet, conflict_plaintext) =
+        let (conflict_packet, _conflict_plaintext) =
             fixture.incoming_offer(&conflicting, 32, 2, 1_500);
         let conflict_packet_id = conflict_packet.envelope().packet_id;
         let error = store
@@ -463,7 +459,6 @@ fn inbound_conflict_duplicate_expiry_and_lookup_are_durable() {
             .receive_stream_offer(
                 &conflict_packet,
                 &fixture.authority_guard(&store),
-                &conflict_plaintext,
                 1_500,
                 |context| Ok(fixture.receipt(context, 1_500)),
             )
@@ -482,13 +477,12 @@ fn inbound_conflict_duplicate_expiry_and_lookup_are_durable() {
         );
 
         let expired = fixture.offer(31, 1_000, 2_000);
-        let (expired_packet, expired_plaintext) = fixture.incoming_offer(&expired, 33, 3, 1_999);
+        let (expired_packet, _expired_plaintext) = fixture.incoming_offer(&expired, 33, 3, 1_999);
         let expired_packet_id = expired_packet.envelope().packet_id;
         assert!(matches!(
             store.inbox().receive_stream_offer(
                 &expired_packet,
                 &fixture.authority_guard(&store),
-                &expired_plaintext,
                 2_000,
                 |context| Ok(fixture.receipt(context, 2_000)),
             ),
@@ -522,17 +516,13 @@ fn revoked_sender_manifest_rejects_stream_control_without_inbox_effects() {
         )
         .unwrap();
     let offer = fixture.offer(40, 1_000, 20_000);
-    let (packet, plaintext) = fixture.incoming_offer(&offer, 41, 1, 1_500);
+    let (packet, _plaintext) = fixture.incoming_offer(&offer, 41, 1, 1_500);
 
     let error = store
         .inbox()
-        .receive_stream_offer(
-            &packet,
-            &fixture.authority_guard(&store),
-            &plaintext,
-            1_500,
-            |_| panic!("stale sender must not build a receipt"),
-        )
+        .receive_stream_offer(&packet, &fixture.authority_guard(&store), 1_500, |_| {
+            panic!("stale sender must not build a receipt")
+        })
         .unwrap_err();
 
     assert!(matches!(error, InboxStoreError::SenderAuthorityChanged));
@@ -579,14 +569,13 @@ fn audio_inbox_duplicate_expiry_restart_and_outbox_atomicity() {
     {
         let store = Store::open(Some(directory.path())).unwrap();
         install_accepted_checkpoint(&store, &fixture);
-        let (verified, plaintext) = fixture.incoming_audio_offer(&offer, 61, 1, 1_500);
+        let (verified, _plaintext) = fixture.incoming_audio_offer(&offer, 61, 1, 1_500);
         packet_id = verified.envelope().packet_id;
         let first = store
             .inbox()
             .receive_audio_offer(
                 &verified,
                 &fixture.authority_guard(&store),
-                &plaintext,
                 1_500,
                 |context| Ok(fixture.receipt(context, 1_500)),
             )
@@ -594,13 +583,9 @@ fn audio_inbox_duplicate_expiry_restart_and_outbox_atomicity() {
         assert_eq!(first.kind, InboxReceiveKind::NewDelivery);
         let duplicate = store
             .inbox()
-            .receive_audio_offer(
-                &verified,
-                &fixture.authority_guard(&store),
-                &plaintext,
-                1_500,
-                |_| panic!("duplicate must reuse durable receipt"),
-            )
+            .receive_audio_offer(&verified, &fixture.authority_guard(&store), 1_500, |_| {
+                panic!("duplicate must reuse durable receipt")
+            })
             .unwrap();
         assert_eq!(duplicate.kind, InboxReceiveKind::DuplicateDelivery);
         assert_eq!(duplicate.receipt, first.receipt);
@@ -615,13 +600,12 @@ fn audio_inbox_duplicate_expiry_restart_and_outbox_atomicity() {
         );
 
         let expired = fixture.audio_offer(62, 1_000, 2_000);
-        let (expired_packet, expired_plaintext) =
+        let (expired_packet, _expired_plaintext) =
             fixture.incoming_audio_offer(&expired, 63, 2, 1_999);
         assert!(matches!(
             store.inbox().receive_audio_offer(
                 &expired_packet,
                 &fixture.authority_guard(&store),
-                &expired_plaintext,
                 2_000,
                 |context| Ok(fixture.receipt(context, 2_000)),
             ),

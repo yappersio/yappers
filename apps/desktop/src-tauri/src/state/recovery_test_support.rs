@@ -243,7 +243,7 @@ pub async fn stage_missing_peer_governance(
         &mut PatternEntropy(marker.wrapping_add(80)),
     )
     .unwrap();
-    let (verified, opened) = decrypt_verified_packet(
+    let verified = decrypt_verified_packet(
         local_device.signing_device(),
         &local_manifest,
         &sender.manifest,
@@ -291,7 +291,7 @@ pub async fn stage_missing_peer_governance(
         .app
         .store()
         .relationships()
-        .receive_staged_relationship(&verified, &opened, &staging, &lane, |context| {
+        .receive_staged_relationship(&verified, &staging, &lane, |context| {
             let receipt = local_device
                 .signing_device()
                 .sign_receipt(ReceiptUnsigned {

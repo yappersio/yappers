@@ -966,7 +966,7 @@ fn publish_concurrent_block(
         created_at_ms,
     )
     .unwrap();
-    let authored = device.prove_locally_authored(&operation).unwrap();
+    let authored = operation.clone();
     app.local_documents()
         .publish_at_governance_frontier(
             &authored,

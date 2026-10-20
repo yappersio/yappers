@@ -864,7 +864,6 @@ impl RelationshipRepository<'_> {
     pub fn receive_staged_relationship<F>(
         &self,
         verified_packet: &VerifiedPacket,
-        plaintext: &[u8],
         staging: &RelationshipStaging,
         verified_lane: &RelationshipLaneReduction,
         build_receipt: F,
@@ -884,7 +883,6 @@ impl RelationshipRepository<'_> {
         self.receive_staged_relationship_with_authority_guard(
             verified_packet,
             &authority_guard,
-            plaintext,
             staging,
             verified_lane,
             build_receipt,
@@ -895,7 +893,6 @@ impl RelationshipRepository<'_> {
         &self,
         verified_packet: &VerifiedPacket,
         authority_guard: &crate::PeerGovernanceFrontierGuard,
-        plaintext: &[u8],
         staging: &RelationshipStaging,
         verified_lane: &RelationshipLaneReduction,
         build_receipt: F,
@@ -906,7 +903,7 @@ impl RelationshipRepository<'_> {
         let inbox = InboxRepository::new(self.store);
         let envelope = verified_packet.envelope();
         let require_admission_guard = |write: &WriteTransaction| {
-            validate_staging_packet_binding(verified_packet, plaintext, staging)
+            validate_staging_packet_binding(verified_packet, staging)
                 .map_err(InboxStoreError::from)?;
             crate::inbox::require_sender_authority_guard(
                 write,
@@ -924,18 +921,12 @@ impl RelationshipRepository<'_> {
         {
             return Ok(existing);
         }
-        validate_admission(
-            self.store,
-            verified_packet,
-            plaintext,
-            staging,
-            verified_lane,
-        )?;
+        validate_admission(self.store, verified_packet, staging, verified_lane)?;
         inbox.receive_with_hook(
             verified_packet,
             build_receipt,
             |write| {
-                validate_staging_packet_binding(verified_packet, plaintext, staging)
+                validate_staging_packet_binding(verified_packet, staging)
                     .map_err(InboxStoreError::from)?;
                 crate::inbox::require_sender_authority_guard(
                     write,
@@ -971,7 +962,6 @@ impl RelationshipRepository<'_> {
         verified_packet: &VerifiedPacket,
         prepared_authority: &crate::PreparedArtifactAuthorityIngress,
         prepared_hub_card: &PreparedHubCardContact,
-        plaintext: &[u8],
         staging: &RelationshipStaging,
         verified_lane: &RelationshipLaneReduction,
         admit_new_relationship: bool,
@@ -984,7 +974,6 @@ impl RelationshipRepository<'_> {
             verified_packet,
             prepared_authority,
             prepared_hub_card,
-            plaintext,
             staging,
             verified_lane,
             admit_new_relationship,
@@ -998,7 +987,6 @@ impl RelationshipRepository<'_> {
         verified_packet: &VerifiedPacket,
         prepared_authority: &crate::PreparedArtifactAuthorityIngress,
         prepared_hub_card: &PreparedHubCardContact,
-        plaintext: &[u8],
         staging: &RelationshipStaging,
         verified_lane: &RelationshipLaneReduction,
         admit_new_relationship: bool,
@@ -1012,7 +1000,6 @@ impl RelationshipRepository<'_> {
             verified_packet,
             prepared_authority,
             prepared_hub_card,
-            plaintext,
             staging,
             verified_lane,
             admit_new_relationship,
@@ -1026,7 +1013,6 @@ impl RelationshipRepository<'_> {
         verified_packet: &VerifiedPacket,
         prepared_authority: &crate::PreparedArtifactAuthorityIngress,
         prepared_hub_card: &PreparedHubCardContact,
-        plaintext: &[u8],
         staging: &RelationshipStaging,
         verified_lane: &RelationshipLaneReduction,
         admit_new_relationship: bool,
@@ -1037,8 +1023,8 @@ impl RelationshipRepository<'_> {
     where
         F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
     {
-        validate_staging_packet_binding(verified_packet, plaintext, staging)
-            .map_err(InboxStoreError::from)?;
+        let plaintext = verified_packet.plaintext();
+        validate_staging_packet_binding(verified_packet, staging).map_err(InboxStoreError::from)?;
         let event_account =
             validate_staged_lane_binding(staging, verified_lane).map_err(InboxStoreError::from)?;
         let envelope = verified_packet.envelope();
@@ -1292,11 +1278,11 @@ fn validate_staged_governance_against_prepared_authority(
 fn validate_admission(
     store: &Store,
     verified_packet: &VerifiedPacket,
-    plaintext: &[u8],
     staging: &RelationshipStaging,
     verified_lane: &RelationshipLaneReduction,
 ) -> Result<(), RelationshipStoreError> {
-    validate_staging_packet_binding(verified_packet, plaintext, staging)?;
+    let plaintext = verified_packet.plaintext();
+    validate_staging_packet_binding(verified_packet, staging)?;
     let envelope = verified_packet.envelope();
 
     let (payload_proof, return_hub_card) = if envelope.kind == PacketKind::FRIEND_REQUEST {
@@ -1408,12 +1394,10 @@ fn validate_admission(
 
 fn validate_staging_packet_binding(
     verified_packet: &VerifiedPacket,
-    plaintext: &[u8],
     staging: &RelationshipStaging,
 ) -> Result<(), RelationshipStoreError> {
     let envelope = verified_packet.envelope();
-    if !verified_packet.matches_plaintext(plaintext)
-        || encode_canonical_body(staging).is_err()
+    if encode_canonical_body(staging).is_err()
         || staging.local_account != verified_packet.receiver_account()
         || staging.local_account != envelope.to_account
         || staging.packet_id != envelope.packet_id

@@ -501,13 +501,14 @@ impl FriendRequestIngress {
                 )?,
         };
 
-        let (verified_packet, plaintext) = decrypt_verified_packet(
+        let verified_packet = decrypt_verified_packet(
             &self.recipient,
             &self.recipient_manifest,
             prepared_authority.evaluation().historical().manifest(),
             envelope,
             now_ms,
         )?;
+        let plaintext = verified_packet.plaintext();
         let payload = decode_payload(
             payload_kind,
             &plaintext,
@@ -578,7 +579,6 @@ impl FriendRequestIngress {
                 &verified_packet,
                 &prepared_authority,
                 &prepared_return_hub_card,
-                &plaintext,
                 &staging,
                 &lane,
                 admission == NewRelationshipAdmission::Admit,

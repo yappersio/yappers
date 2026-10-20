@@ -588,7 +588,6 @@ impl<'store> InboxRepository<'store> {
         verified: &VerifiedPacket,
         authority_guard: &crate::PeerGovernanceFrontierGuard,
         local_device: &DeviceKeyBundle,
-        plaintext: &[u8],
         admitted_at_ms: u64,
         entropy: &mut impl EntropySource,
         build_receipt: F,
@@ -596,13 +595,11 @@ impl<'store> InboxRepository<'store> {
     where
         F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
     {
+        let plaintext = verified.plaintext();
         if local_device.device_id() != verified.receiving_device()
             || local_device.generation() != verified.receiving_device_generation()
         {
             return Err(InboxStoreError::ReceiverMismatch);
-        }
-        if !verified.matches_plaintext(plaintext) {
-            return Err(InboxStoreError::TextMessagePlaintextMismatch);
         }
         let envelope = verified.envelope();
         self.receive_with_kind_hook(
@@ -647,7 +644,6 @@ impl<'store> InboxRepository<'store> {
         verified: &VerifiedPacket,
         prepared_authority: &crate::PreparedAcceptedArtifactIngress,
         local_device: &DeviceKeyBundle,
-        plaintext: &[u8],
         admitted_at_ms: u64,
         entropy: &mut impl EntropySource,
         build_receipt: F,
@@ -655,13 +651,11 @@ impl<'store> InboxRepository<'store> {
     where
         F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
     {
+        let plaintext = verified.plaintext();
         if local_device.device_id() != verified.receiving_device()
             || local_device.generation() != verified.receiving_device_generation()
         {
             return Err(InboxStoreError::ReceiverMismatch);
-        }
-        if !verified.matches_plaintext(plaintext) {
-            return Err(InboxStoreError::TextMessagePlaintextMismatch);
         }
         let envelope = verified.envelope();
         let prepared = crate::message_archive::prepare_direct_message(
@@ -759,15 +753,12 @@ impl<'store> InboxRepository<'store> {
         &self,
         verified: &VerifiedPacket,
         prepared_authority: &crate::PreparedAcceptedArtifactIngress,
-        plaintext: &[u8],
         build_receipt: F,
     ) -> Result<InboxReceiveOutcome, InboxStoreError>
     where
         F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
     {
-        if !verified.matches_plaintext(plaintext) {
-            return Err(InboxStoreError::ProfileCardPlaintextMismatch);
-        }
+        let plaintext = verified.plaintext();
         let card = decode_canonical_body::<ProfileCard>(plaintext)?;
         let envelope = verified.envelope();
         if envelope.kind != PacketKind::GENERIC
@@ -797,15 +788,14 @@ impl<'store> InboxRepository<'store> {
         verified: &VerifiedPacket,
         prepared_authority: &crate::PreparedAcceptedArtifactIngress,
         local_device: &DeviceKeyBundle,
-        plaintext: &[u8],
         entropy: &mut impl EntropySource,
         build_receipt: F,
     ) -> Result<InboxReceiveOutcome, InboxStoreError>
     where
         F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
     {
-        if !verified.matches_plaintext(plaintext)
-            || local_device.device_id() != verified.receiving_device()
+        let plaintext = verified.plaintext();
+        if local_device.device_id() != verified.receiving_device()
             || local_device.generation() != verified.receiving_device_generation()
         {
             return Err(InboxStoreError::InvalidRestoreRendezvousGrantCarrier);
@@ -844,16 +834,13 @@ impl<'store> InboxRepository<'store> {
         &self,
         verified: &VerifiedPacket,
         authority_guard: &crate::PeerGovernanceFrontierGuard,
-        plaintext: &[u8],
         now_ms: u64,
         build_receipt: F,
     ) -> Result<InboxReceiveOutcome, InboxStoreError>
     where
         F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
     {
-        if !verified.matches_plaintext(plaintext) {
-            return Err(InboxStoreError::StreamControlPlaintextMismatch);
-        }
+        let plaintext = verified.plaintext();
         let offer = decode_canonical_body::<StreamOffer>(plaintext)?;
         self.receive_stream_control(
             verified,
@@ -868,16 +855,13 @@ impl<'store> InboxRepository<'store> {
         &self,
         verified: &VerifiedPacket,
         prepared_authority: &crate::PreparedAcceptedArtifactIngress,
-        plaintext: &[u8],
         now_ms: u64,
         build_receipt: F,
     ) -> Result<InboxReceiveOutcome, InboxStoreError>
     where
         F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
     {
-        if !verified.matches_plaintext(plaintext) {
-            return Err(InboxStoreError::StreamControlPlaintextMismatch);
-        }
+        let plaintext = verified.plaintext();
         let offer = decode_canonical_body::<StreamOffer>(plaintext)?;
         self.receive_stream_control_with_prepared_authority(
             verified,
@@ -893,16 +877,13 @@ impl<'store> InboxRepository<'store> {
         &self,
         verified: &VerifiedPacket,
         authority_guard: &crate::PeerGovernanceFrontierGuard,
-        plaintext: &[u8],
         now_ms: u64,
         build_receipt: F,
     ) -> Result<InboxReceiveOutcome, InboxStoreError>
     where
         F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
     {
-        if !verified.matches_plaintext(plaintext) {
-            return Err(InboxStoreError::AudioControlPlaintextMismatch);
-        }
+        let plaintext = verified.plaintext();
         let control = decode_canonical_body::<AudioOffer>(plaintext)?;
         self.receive_audio_control(
             verified,
@@ -917,16 +898,13 @@ impl<'store> InboxRepository<'store> {
         &self,
         verified: &VerifiedPacket,
         prepared_authority: &crate::PreparedAcceptedArtifactIngress,
-        plaintext: &[u8],
         now_ms: u64,
         build_receipt: F,
     ) -> Result<InboxReceiveOutcome, InboxStoreError>
     where
         F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
     {
-        if !verified.matches_plaintext(plaintext) {
-            return Err(InboxStoreError::AudioControlPlaintextMismatch);
-        }
+        let plaintext = verified.plaintext();
         let control = decode_canonical_body::<AudioOffer>(plaintext)?;
         self.receive_audio_control_with_prepared_authority(
             verified,
@@ -941,16 +919,13 @@ impl<'store> InboxRepository<'store> {
         &self,
         verified: &VerifiedPacket,
         prepared_authority: &crate::PreparedAcceptedArtifactIngress,
-        plaintext: &[u8],
         now_ms: u64,
         build_receipt: F,
     ) -> Result<InboxReceiveOutcome, InboxStoreError>
     where
         F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
     {
-        if !verified.matches_plaintext(plaintext) {
-            return Err(InboxStoreError::AudioControlPlaintextMismatch);
-        }
+        let plaintext = verified.plaintext();
         let control = decode_canonical_body::<AudioAccept>(plaintext)?;
         self.receive_audio_control_with_prepared_authority(
             verified,
@@ -965,16 +940,13 @@ impl<'store> InboxRepository<'store> {
         &self,
         verified: &VerifiedPacket,
         prepared_authority: &crate::PreparedAcceptedArtifactIngress,
-        plaintext: &[u8],
         now_ms: u64,
         build_receipt: F,
     ) -> Result<InboxReceiveOutcome, InboxStoreError>
     where
         F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
     {
-        if !verified.matches_plaintext(plaintext) {
-            return Err(InboxStoreError::AudioControlPlaintextMismatch);
-        }
+        let plaintext = verified.plaintext();
         let control = decode_canonical_body::<AudioReject>(plaintext)?;
         self.receive_audio_control_with_prepared_authority(
             verified,
@@ -989,16 +961,13 @@ impl<'store> InboxRepository<'store> {
         &self,
         verified: &VerifiedPacket,
         prepared_authority: &crate::PreparedAcceptedArtifactIngress,
-        plaintext: &[u8],
         now_ms: u64,
         build_receipt: F,
     ) -> Result<InboxReceiveOutcome, InboxStoreError>
     where
         F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
     {
-        if !verified.matches_plaintext(plaintext) {
-            return Err(InboxStoreError::AudioControlPlaintextMismatch);
-        }
+        let plaintext = verified.plaintext();
         let control = decode_canonical_body::<AudioStop>(plaintext)?;
         self.receive_audio_control_with_prepared_authority(
             verified,
@@ -1088,16 +1057,13 @@ impl<'store> InboxRepository<'store> {
         &self,
         verified: &VerifiedPacket,
         prepared_authority: &crate::PreparedAcceptedArtifactIngress,
-        plaintext: &[u8],
         now_ms: u64,
         build_receipt: F,
     ) -> Result<InboxReceiveOutcome, InboxStoreError>
     where
         F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
     {
-        if !verified.matches_plaintext(plaintext) {
-            return Err(InboxStoreError::StreamControlPlaintextMismatch);
-        }
+        let plaintext = verified.plaintext();
         let accept = decode_canonical_body::<StreamAccept>(plaintext)?;
         self.receive_stream_control_with_prepared_authority(
             verified,
@@ -1112,16 +1078,13 @@ impl<'store> InboxRepository<'store> {
         &self,
         verified: &VerifiedPacket,
         prepared_authority: &crate::PreparedAcceptedArtifactIngress,
-        plaintext: &[u8],
         now_ms: u64,
         build_receipt: F,
     ) -> Result<InboxReceiveOutcome, InboxStoreError>
     where
         F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
     {
-        if !verified.matches_plaintext(plaintext) {
-            return Err(InboxStoreError::StreamControlPlaintextMismatch);
-        }
+        let plaintext = verified.plaintext();
         let reject = decode_canonical_body::<StreamReject>(plaintext)?;
         self.receive_stream_control_with_prepared_authority(
             verified,
@@ -1136,16 +1099,13 @@ impl<'store> InboxRepository<'store> {
         &self,
         verified: &VerifiedPacket,
         prepared_authority: &crate::PreparedAcceptedArtifactIngress,
-        plaintext: &[u8],
         now_ms: u64,
         build_receipt: F,
     ) -> Result<InboxReceiveOutcome, InboxStoreError>
     where
         F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
     {
-        if !verified.matches_plaintext(plaintext) {
-            return Err(InboxStoreError::StreamControlPlaintextMismatch);
-        }
+        let plaintext = verified.plaintext();
         let stop = decode_canonical_body::<StreamStop>(plaintext)?;
         self.receive_stream_control_with_prepared_authority(
             verified,
@@ -2050,20 +2010,12 @@ pub enum InboxStoreError {
     PreparedAuthorityCasChanged,
     #[error(transparent)]
     PreparedAuthorityDelta(crate::PeerGovernanceDeltaApplyError),
-    #[error("text message plaintext does not match verified packet")]
-    TextMessagePlaintextMismatch,
-    #[error("profile card plaintext does not match verified packet")]
-    ProfileCardPlaintextMismatch,
     #[error("profile card carrier does not match its signed packet")]
     InvalidProfileCardCarrier,
     #[error("restore rendezvous grant carrier does not match its signed packet")]
     InvalidRestoreRendezvousGrantCarrier,
-    #[error("stream control plaintext does not match verified packet")]
-    StreamControlPlaintextMismatch,
     #[error("stream control is expired")]
     StreamControlExpired,
-    #[error("audio control plaintext does not match verified packet payload")]
-    AudioControlPlaintextMismatch,
     #[error("audio control is expired")]
     AudioControlExpired,
 }

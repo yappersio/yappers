@@ -185,7 +185,7 @@ fn verified_packet_requires_decryption_and_unelapsed_expiry() {
     )
     .unwrap();
 
-    let (verified, plaintext) = decrypt_verified_packet(
+    let verified = decrypt_verified_packet(
         &recipient,
         &recipient_manifest,
         &sender_manifest,
@@ -193,6 +193,7 @@ fn verified_packet_requires_decryption_and_unelapsed_expiry() {
         1_999,
     )
     .unwrap();
+    let plaintext = verified.plaintext();
     assert_eq!(verified.envelope(), &envelope);
     assert_eq!(
         verified.receiver_account(),
@@ -204,8 +205,8 @@ fn verified_packet_requires_decryption_and_unelapsed_expiry() {
         recipient.generation()
     );
     assert_eq!(plaintext, b"verified payload");
-    assert!(verified.matches_plaintext(&plaintext));
-    assert!(!verified.matches_plaintext(b"different payload"));
+    assert_eq!(verified.plaintext(), b"verified payload");
+    assert_ne!(verified.plaintext(), b"different payload");
     assert_eq!(
         decrypt_verified_packet(
             &recipient,

@@ -153,7 +153,8 @@ fn r03_valid_history_noop_and_small_delta_measurement_matrix() {
                     app.set_document_schema_cache_measurement_mode(cached);
                 }
                 let signed = r03_signed_history_operation(&devices[0], &descriptor, manifest_id);
-                devices[0].prove_locally_authored(&signed).unwrap();
+                hub_crypto::verify_device_operation(devices[0].signing_key().public_key(), &signed)
+                    .unwrap();
                 let mut raw = AutoCommit::new();
                 raw.set_actor(ActorId::from(vec![1]));
                 raw.put(
@@ -519,7 +520,8 @@ async fn r03_actual_account_worker_wall_and_scheduler_measurement_audio_unmeasur
                     .unwrap();
             }
             let signed = r03_signed_history_operation(&devices[0], &descriptor, manifest);
-            devices[0].prove_locally_authored(&signed).unwrap();
+            hub_crypto::verify_device_operation(devices[0].signing_key().public_key(), &signed)
+                .unwrap();
             let mut raw = AutoCommit::new();
             raw.set_actor(ActorId::from(vec![1]));
             raw.put(

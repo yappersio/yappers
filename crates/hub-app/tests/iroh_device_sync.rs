@@ -565,7 +565,7 @@ async fn signed_device_catalog_fetches_current_account_descriptors() {
         .app_b
         .local_documents()
         .publish(
-            &fixture.device_b.prove_locally_authored(&operation).unwrap(),
+            &operation.clone(),
             None,
             fixture.descriptor.clone(),
             actor(&fixture.device_b),
@@ -1296,9 +1296,7 @@ async fn local_iroh_device_sync_converges_two_sided_history() {
     ] {
         app.local_documents()
             .publish(
-                &device
-                    .prove_locally_authored(operation)
-                    .expect("prove local operation"),
+                &operation.clone(),
                 None,
                 fixture.descriptor.clone(),
                 actor(device),
@@ -1376,10 +1374,7 @@ async fn local_iroh_device_sync_converges_one_sided_history() {
         .app_b
         .local_documents()
         .publish(
-            &fixture
-                .device_b
-                .prove_locally_authored(&operation)
-                .expect("prove B operation"),
+            &operation.clone(),
             None,
             fixture.descriptor.clone(),
             actor(&fixture.device_b),
@@ -1481,9 +1476,7 @@ async fn concurrent_signed_space_directory_converges_across_account_devices() {
     ] {
         app.local_documents()
             .publish(
-                &device
-                    .prove_locally_authored(operation)
-                    .expect("prove space directory record"),
+                &operation.clone(),
                 None,
                 fixture.descriptor.clone(),
                 actor(device),

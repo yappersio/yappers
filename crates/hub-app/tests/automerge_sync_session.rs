@@ -108,7 +108,7 @@ fn automerge_unsigned_op_has_no_effect() {
     let dir_b = tempfile::tempdir().unwrap();
     let fixture = fixture(dir_a.path(), dir_b.path());
     let operation = signed_operation(&fixture.device_b, &fixture.descriptor, fixture.manifest_id);
-    let local = fixture.device_b.prove_locally_authored(&operation).unwrap();
+    let local = operation.clone();
     fixture
         .app_b
         .local_documents()
@@ -465,10 +465,7 @@ fn note_partition_evidence_rebuilds_one_cross_document_source_chain() {
         .app_b
         .local_documents()
         .publish(
-            &fixture
-                .device_b
-                .prove_locally_authored(&note_operation)
-                .unwrap(),
+            &note_operation.clone(),
             None,
             note.clone(),
             actor(&fixture.device_b),
@@ -486,10 +483,7 @@ fn note_partition_evidence_rebuilds_one_cross_document_source_chain() {
         .app_b
         .local_documents()
         .publish(
-            &fixture
-                .device_b
-                .prove_locally_authored(&activity_operation)
-                .unwrap(),
+            &activity_operation.clone(),
             Some(note_outcome.source_head),
             activity.clone(),
             actor(&fixture.device_b),
@@ -558,7 +552,7 @@ fn catch_up_plan_uses_real_heads_and_bounds_peer_offers() {
         .app_b
         .local_documents()
         .publish(
-            &fixture.device_b.prove_locally_authored(&operation).unwrap(),
+            &operation.clone(),
             None,
             fixture.descriptor.clone(),
             actor(&fixture.device_b),
@@ -959,7 +953,7 @@ fn warmed_schema_cache_never_reauthorizes_a_revoked_sync_peer() {
         1,
         None,
     );
-    let local = fixture.device_a.prove_locally_authored(&original).unwrap();
+    let local = original.clone();
     fixture
         .app_a
         .local_documents()

@@ -201,7 +201,7 @@ impl<'app> ProfileAuthoring<'app> {
                 small_avatar_ref,
                 created_at_ms,
             )?;
-            let local = device.prove_locally_authored(&operation)?;
+            let local = &operation;
             match self.app.local_documents().publish_at_governance_frontier(
                 &local,
                 expected_head,

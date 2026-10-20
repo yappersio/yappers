@@ -44,7 +44,7 @@ async fn preparation_race(cancel: bool) {
             id_body,
         })
         .unwrap();
-    let local = remote_device.prove_locally_authored(&signed).unwrap();
+    let local = signed.clone();
     replica
         .local_documents()
         .publish(

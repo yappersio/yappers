@@ -7,7 +7,9 @@ use hub_core::{
     ids::{AccountId, ManifestId},
     wire::{DeviceOperationKind, DocumentKind, WireVersion},
 };
-use hub_crypto::{CryptoError, DeviceKeyBundle, EntropyError, EntropySource};
+use hub_crypto::{
+    CryptoError, DeviceKeyBundle, EntropyError, EntropySource, verify_device_operation,
+};
 
 struct PatternEntropy {
     call: u8,
@@ -87,7 +89,7 @@ fn device_debug_does_not_expose_injected_secret_patterns() {
 }
 
 #[test]
-fn matching_bundle_proves_local_authorship() {
+fn matching_bundle_verifies_its_signed_operation() {
     let mut entropy = PatternEntropy {
         call: 0,
         fail_on_call: None,
@@ -95,13 +97,18 @@ fn matching_bundle_proves_local_authorship() {
     let device = DeviceKeyBundle::generate(3, &mut entropy).unwrap();
     let operation = signed_operation(&device, [9; 32]);
 
-    let local = device.prove_locally_authored(&operation).unwrap();
-    assert_eq!(local.operation(), &operation);
-    assert_eq!(local.into_operation(), operation);
+    assert_eq!(
+        verify_device_operation(device.signing_key().public_key(), &operation),
+        Ok(())
+    );
+    assert_eq!(
+        operation.unsigned.id_body.author_device_id,
+        device.device_id()
+    );
 }
 
 #[test]
-fn foreign_bundle_cannot_prove_replayed_operation() {
+fn foreign_key_cannot_verify_replayed_operation() {
     let mut entropy = PatternEntropy {
         call: 0,
         fail_on_call: None,
@@ -111,15 +118,13 @@ fn foreign_bundle_cannot_prove_replayed_operation() {
     let foreign_operation = signed_operation(&author, [10; 32]);
 
     assert_eq!(
-        other
-            .prove_locally_authored(&foreign_operation)
-            .unwrap_err(),
-        CryptoError::SigningIdentityMismatch
+        verify_device_operation(other.signing_key().public_key(), &foreign_operation).unwrap_err(),
+        CryptoError::InvalidSignature
     );
 }
 
 #[test]
-fn tampered_operation_cannot_prove_local_authorship() {
+fn tampered_operation_fails_existing_signature_verification() {
     let mut entropy = PatternEntropy {
         call: 0,
         fail_on_call: None,
@@ -131,30 +136,29 @@ fn tampered_operation_cannot_prove_local_authorship() {
     operation.device_signature = hub_core::wire::Ed25519Signature::from_bytes(signature);
 
     assert_eq!(
-        device.prove_locally_authored(&operation).unwrap_err(),
+        verify_device_operation(device.signing_key().public_key(), &operation).unwrap_err(),
         CryptoError::InvalidSignature
     );
 
     let mut invalid_body = signed_operation(&device, [12; 32]);
     invalid_body.unsigned.id_body.created_at_ms += 1;
     assert_eq!(
-        device.prove_locally_authored(&invalid_body).unwrap_err(),
+        verify_device_operation(device.signing_key().public_key(), &invalid_body).unwrap_err(),
         CryptoError::InvalidProtocolBody
     );
 }
 
 #[test]
-fn local_authorship_debug_exposes_no_device_secret() {
+fn signed_operation_debug_exposes_no_device_secret() {
     let mut entropy = PatternEntropy {
         call: 0,
         fail_on_call: None,
     };
     let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
     let operation = signed_operation(&device, [13; 32]);
-    let local = device.prove_locally_authored(&operation).unwrap();
-    let debug = format!("{local:?}");
+    let debug = format!("{operation:?}");
 
-    assert!(debug.contains("LocallyAuthoredSourceOperation"));
+    assert!(debug.contains("SignedOp"));
     assert!(debug.contains("operation"));
     assert!(!debug.contains("[2, 2, 2"));
     assert!(!debug.contains("[3, 3, 3"));

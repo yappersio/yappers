@@ -9,9 +9,7 @@ use hub_core::{
     ids::{IrohEndpointId, MailboxInboxId, OperationId},
     wire::{AccountOperationKind, DeviceOperationKind, DocumentKind, WireVersion},
 };
-use hub_crypto::{
-    AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, LocallyAuthoredSourceOperation,
-};
+use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
 use hub_viewbase::{ManifestCatalog, ValidatedManifest, validate_complete_governance};
 
 use super::*;
@@ -242,15 +240,9 @@ fn exact_replicated_copy_is_free_but_signature_sibling_consumes_budget() {
     let fixture = fixture();
     let selector = SourceSelector {
         account_id: fixture.account_id,
-        device_id: fixture
-            .next_source
-            .operation()
-            .unsigned
-            .id_body
-            .author_device_id,
+        device_id: fixture.next_source.unsigned.id_body.author_device_id,
         device_generation: fixture
             .next_source
-            .operation()
             .unsigned
             .id_body
             .author_device_generation,
@@ -303,7 +295,7 @@ struct RebuildFixture {
     governance_head: hub_core::ids::GovernanceOpId,
     next_governance: GovernanceEnvelope,
     source_head: SourceHead,
-    next_source: LocallyAuthoredSourceOperation,
+    next_source: hub_core::governance::SignedOp,
     replicated_source: SignedOp,
     extra_manifest: ValidatedManifest,
 }
@@ -454,9 +446,7 @@ fn fixture() -> RebuildFixture {
         None,
         "profile-1",
     );
-    let first_local = device_a
-        .prove_locally_authored(&first_source)
-        .expect("prove first local source operation");
+    let first_local = first_source.clone();
     let source_head = store
         .local_sources()
         .append(&first_local, None)
@@ -470,9 +460,7 @@ fn fixture() -> RebuildFixture {
         Some(first_source.unsigned.operation_id),
         "profile-2",
     );
-    let next_source = device_a
-        .prove_locally_authored(&next_source)
-        .expect("prove next local source operation");
+    let next_source = next_source.clone();
     let replicated_source = profile_operation(
         account_id,
         &device_b,

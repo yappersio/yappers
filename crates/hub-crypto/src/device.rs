@@ -38,39 +38,8 @@ use zeroize::Zeroizing;
 use crate::{
     CryptoError, EntropySource,
     provider::{HpkeRecipientSecret, SigningSecret},
-    signing::{
-        sign, sign_packet, sign_room_scoped_session_proof, verify_device_operation,
-        verify_device_route_signature,
-    },
+    signing::{sign, sign_packet, sign_room_scoped_session_proof, verify_device_route_signature},
 };
-
-/// Proof that a signed source operation was authored by a specific local device bundle.
-///
-/// Construction is intentionally restricted to [`DeviceKeyBundle::prove_locally_authored`].
-/// Possession proves local key ownership at the crypto boundary; it does not prove current
-/// account governance authorization.
-pub struct LocallyAuthoredSourceOperation(SignedOp);
-
-impl LocallyAuthoredSourceOperation {
-    #[must_use]
-    pub fn operation(&self) -> &SignedOp {
-        &self.0
-    }
-
-    #[must_use]
-    pub fn into_operation(self) -> SignedOp {
-        self.0
-    }
-}
-
-impl fmt::Debug for LocallyAuthoredSourceOperation {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("LocallyAuthoredSourceOperation")
-            .field("operation", &self.0)
-            .finish()
-    }
-}
 
 pub struct DeviceSigningKey(SigningSecret);
 
@@ -723,23 +692,6 @@ impl DeviceKeyBundle {
             return Err(CryptoError::SigningIdentityMismatch);
         }
         sign(&self.signing_key.0, unsigned)
-    }
-
-    /// Proves that `operation` was signed by this exact local device key bundle.
-    pub fn prove_locally_authored(
-        &self,
-        operation: &SignedOp,
-    ) -> Result<LocallyAuthoredSourceOperation, CryptoError> {
-        operation
-            .validate_integrity()
-            .map_err(|_| CryptoError::InvalidProtocolBody)?;
-        if operation.unsigned.id_body.author_device_id != self.device_id
-            || operation.unsigned.id_body.author_device_generation != self.generation
-        {
-            return Err(CryptoError::SigningIdentityMismatch);
-        }
-        verify_device_operation(self.signing_key.public_key(), operation)?;
-        Ok(LocallyAuthoredSourceOperation(operation.clone()))
     }
 
     pub fn sign_device_route(

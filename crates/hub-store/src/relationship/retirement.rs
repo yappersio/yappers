@@ -278,7 +278,7 @@ impl RelationshipRepository<'_> {
         &self,
         candidate: &UntrustedAccountViewEvidence,
         validated: &ValidatedAccountViewCheckpoint,
-        operation: &hub_crypto::LocallyAuthoredSourceOperation,
+        operation: &hub_core::governance::SignedOp,
         peer: AccountId,
     ) -> Result<PreparedRelationshipRetirement, RelationshipStoreError> {
         use hub_core::{
@@ -286,7 +286,7 @@ impl RelationshipRepository<'_> {
             relationship_policy::{PrivateRelationshipPolicyPayload, RelationshipRetired},
             wire::{ContactState, DeviceOperationKind, PrivateRelationshipPolicyCode},
         };
-        let signed = operation.operation();
+        let signed = operation;
         let local = validated.checkpoint().account_id;
         if signed.unsigned.id_body.account_id != local
             || signed.unsigned.id_body.carrier_kind != DeviceOperationKind::DOMAIN_OPERATION

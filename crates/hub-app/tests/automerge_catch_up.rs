@@ -326,7 +326,7 @@ fn publish(
     descriptor: &AccountDocumentDescriptor,
     operation: &SignedOp,
 ) {
-    let local = device.prove_locally_authored(operation).unwrap();
+    let local = operation.clone();
     app.local_documents()
         .publish(
             &local,

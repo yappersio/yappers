@@ -927,7 +927,7 @@ impl Fixture {
         &self,
         device: &DeviceKeyBundle,
         manifest_id: ManifestId,
-    ) -> hub_crypto::LocallyAuthoredSourceOperation {
+    ) -> hub_core::governance::SignedOp {
         let scope_id = derive_scope_id(&ScopeIdBody::account(self.account_id())).unwrap();
         let document_id = derive_document_id(&DocumentIdBody {
             version: WireVersion::new(),
@@ -959,7 +959,7 @@ impl Fixture {
                 id_body,
             })
             .unwrap();
-        device.prove_locally_authored(&operation).unwrap()
+        operation.clone()
     }
 
     fn next_governance_height(&self) -> u64 {

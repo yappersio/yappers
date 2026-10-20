@@ -53,7 +53,7 @@ async fn account_core_receive_fences_real_retry_and_invalidates_checkpoint() {
     replica
         .local_documents()
         .publish(
-            &replica_device.prove_locally_authored(&operation).unwrap(),
+            &operation.clone(),
             None,
             fixture.descriptor.clone(),
             DocumentActor::new(replica_device.device_id(), replica_device.generation()).unwrap(),

@@ -6,7 +6,7 @@ use hub_core::{
     ids::{AccountId, DocumentId, ManifestId, OperationId, ScopeId},
     wire::{DeviceOperationKind, WireVersion},
 };
-use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource, LocallyAuthoredSourceOperation};
+use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource};
 use hub_store::SourceSelector;
 
 struct PatternEntropy(u8);
@@ -56,7 +56,7 @@ impl LocalSourceAuthor {
         source_seq: u64,
         previous_operation_id: Option<OperationId>,
         marker: u8,
-    ) -> LocallyAuthoredSourceOperation {
+    ) -> hub_core::governance::SignedOp {
         self.operation_with_payload(source_seq, previous_operation_id, marker, 1)
     }
 
@@ -66,7 +66,7 @@ impl LocalSourceAuthor {
         previous_operation_id: Option<OperationId>,
         marker: u8,
         payload_bytes: usize,
-    ) -> LocallyAuthoredSourceOperation {
+    ) -> hub_core::governance::SignedOp {
         let id_body = OperationIdBody {
             version: WireVersion::new(),
             account_id: self.account_id,
@@ -90,8 +90,6 @@ impl LocalSourceAuthor {
                 id_body,
             })
             .expect("signed operation");
-        self.keys
-            .prove_locally_authored(&signed)
-            .expect("local authorship proof")
+        signed
     }
 }

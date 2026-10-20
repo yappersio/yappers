@@ -556,8 +556,7 @@ fn inbox_copied_and_parked_admissions_write_no_intent() {
         &envelope,
         10_000,
     )
-    .unwrap()
-    .0;
+    .unwrap();
     let guard = store
         .peer_governance()
         .snapshot_with_guard(fixture.account, fixture.peer)
@@ -569,7 +568,6 @@ fn inbox_copied_and_parked_admissions_write_no_intent() {
             &packet,
             &guard,
             &fixture.device,
-            plaintext,
             2_000,
             &mut TestEntropy(0x23),
             |context| {

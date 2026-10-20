@@ -696,7 +696,7 @@ fn catching_up_blocks_source_and_outbox_before_mutation() {
             id_body,
         })
         .unwrap();
-    let local = fixture.second.prove_locally_authored(&operation).unwrap();
+    let local = operation.clone();
     assert!(matches!(
         store.local_sources().append_idempotent(&local, None),
         Err(SourceStoreError::PairingBootstrap(
