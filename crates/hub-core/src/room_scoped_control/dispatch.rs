@@ -1,0 +1,720 @@
+use super::*;
+
+extensions! {
+    /// A governance action's extension region (P-SPACE-AUTHZ sections 1 and
+    /// 6). It ends the governance record, so it is the record's own.
+    pub struct RoomScopedControlExtensions {
+        /// Critical: a loss that states no records in channels, and takes
+        /// from an operation exactly when it lies in that operation's
+        /// anchor's causal past. Only a role update, deletion or
+        /// unassignment, an Admin removal, a channel access revocation, an
+        /// ownership transfer and a leave carry it.
+        1 => statement_free: (),
+        /// Ignorable: the Space-scope heads a channel-scope record was
+        /// written under.
+        2 => anchor: RoomScopedAnchor,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomScopedControlAction {
+    pub version: WireVersion,
+    pub kind: RoomScopedControlKind,
+    pub body: BoundedBytes<ROOM_SCOPED_CONTROL_BODY_BYTES>,
+    pub ext: RoomScopedControlExtensions,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DecodedRoomScopedControlAction {
+    Denial(RoomScopedDenialAction),
+    ObservedUnban(RoomObservedUnbanAction),
+    RevocationCutoff(RoomRevocationCutoffAction),
+    ChannelAccessGranted(RoomChannelAccessGrantedAction),
+    TargetInviteCreated(RoomTargetInviteAction),
+    TargetInviteAccepted(RoomTargetInviteAcceptanceAction),
+    TargetInviteCancelled(RoomTargetInviteCancellationAction),
+    SpaceCreated(RoomSpaceCreatedAction),
+    ChannelCreated(RoomChannelCreatedAction),
+    ChannelKeyEpoch(ChannelKeyEpochAnnouncementAction),
+    CategoryCreated(RoomCategoryCreatedAction),
+    CategoryUpdated(RoomCategoryUpdatedAction),
+    CategoryArchived(RoomCategoryArchivedAction),
+    ChannelPlacementSet(RoomChannelPlacementSetAction),
+    SpaceAvatarSet(RoomSpaceAvatarSetAction),
+    SpaceJoinPolicySet(RoomSpaceJoinPolicySetAction),
+    SpaceInfrastructureSet(RoomSpaceInfrastructureSetAction),
+    RoleDefined(RoomRoleDefinedAction),
+    RoleUpdated(RoomRoleUpdatedAction),
+    RoleDeleted(RoomRoleDeletedAction),
+    RoleAssigned(RoomRoleAssignedAction),
+    RoleUnassigned(RoomRoleUnassignedAction),
+    AdminAppointed(RoomAdminAppointedAction),
+    AdminRemoved(RoomAdminRemovedAction),
+    ChannelAccessRevoked(RoomChannelAccessRevokedAction),
+    SpaceMailboxRoute(SpaceMailboxRouteAction),
+    SpaceHistoryPolicySet(RoomSpaceHistoryPolicySetAction),
+    ChannelUpdated(RoomChannelUpdatedAction),
+    ChannelArchived(RoomChannelArchivedAction),
+    SpaceUpdated(RoomSpaceUpdatedAction),
+    SpaceArchived(RoomSpaceArchivedAction),
+    MessagePinned(RoomMessagePinnedAction),
+    MessageUnpinned(RoomMessageUnpinnedAction),
+    DeviceRevoked(RoomDeviceRevokedAction),
+    OwnershipTransferred(RoomOwnershipTransferredAction),
+    WordFilterSet(RoomWordFilterSetAction),
+    WordFilterEntriesSet(RoomWordFilterEntriesSetAction),
+    MessageApproved(RoomMessageApprovedAction),
+    GovernanceCheckpoint(RoomGovernanceCheckpointAction),
+    SpaceEveryonePermissionsSet(RoomSpaceEveryonePermissionsSetAction),
+    ChannelPermissionOverrideSet(RoomChannelPermissionOverrideSetAction),
+    MemberPurged(RoomMemberPurgedAction),
+    ContentPruned(RoomContentPrunedAction),
+    ChannelSlowModeSet(RoomChannelSlowModeSetAction),
+    NewMemberWaitSet(RoomNewMemberWaitSetAction),
+    JoinLinkCreated(RoomJoinLinkCreatedAction),
+    JoinLinkRevoked(RoomJoinLinkRevokedAction),
+    /// A record this build cannot apply (P-FORWARD-COMPAT slice 4): only
+    /// [`decode_room_scoped_control_action`] reports it, through
+    /// [`crate::room_scoped_governance::GovernanceRecord::decode_action`],
+    /// so a record that rests on it is judged as usual. Never authored.
+    Unknown(RoomScopedUnknownAction),
+}
+
+/// What [`DecodedRoomScopedControlAction::Unknown`] knows of a record: its
+/// action's kind code and the part this build does not know.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoomScopedUnknownAction {
+    pub kind: RoomScopedControlKind,
+    pub part: UnknownGovernancePart,
+}
+
+impl RoomScopedUnknownAction {
+    /// Whether a build holding the record stops managing the Space (see
+    /// [`UnknownGovernancePart::is_critical`]).
+    #[must_use]
+    pub const fn is_critical(self) -> bool {
+        self.part.is_critical()
+    }
+}
+
+impl RoomChannelAccessGrantedAction {
+    /// The grantee's identifiers are nonzero, and this build knows the
+    /// history entitlement and the mode.
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if !self.history.is_known() {
+            return Err(RoomScopedControlShapeError::UnknownKind(
+                self.history.code(),
+            ));
+        }
+        self.mode.known()?;
+        self.grantee.validate_shape()
+    }
+}
+
+impl RoomChannelAccessRevokedAction {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if self.grant_operation_id.as_bytes() == &[0; 32] {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        Ok(())
+    }
+}
+
+impl RoomScopedDenialAction {
+    /// A kick or a leave names a nonzero membership incarnation, a ban none;
+    /// the chain cutoffs are shape-valid and strictly ascending. Whether a
+    /// Space-scope denial names a writer lane is a partition question
+    /// [`decode_room_scoped_control_action`] answers, not a shape one.
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        self.kind.known()?;
+        if self.subject_account_id.as_bytes() == &[0; 32] {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        match (self.kind, self.grant_operation_id) {
+            (RoomScopedDenialKind::GRANT_REVOKED | RoomScopedDenialKind::MEMBER_LEFT, Some(id))
+                if id.as_bytes() != &[0; 32] => {}
+            (RoomScopedDenialKind::ACCOUNT_BANNED, None) => {}
+            _ => return Err(RoomScopedControlShapeError::InvalidGrant),
+        }
+        validate_chain_cutoffs(&self.cutoffs)
+    }
+}
+
+impl RoomObservedUnbanAction {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if self.subject_account_id.as_bytes() == &[0; 32] {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        if self.observed_ban_ids.is_empty()
+            || self
+                .observed_ban_ids
+                .as_slice()
+                .iter()
+                .any(|id| id.as_bytes() == &[0; 32])
+            || self
+                .observed_ban_ids
+                .as_slice()
+                .windows(2)
+                .any(|pair| pair[0] >= pair[1])
+        {
+            return Err(RoomScopedControlShapeError::InvalidObservedBans);
+        }
+        Ok(())
+    }
+}
+
+impl RoomDeviceRevokedAction {
+    /// Every identifier is nonzero and the generation too; the cutoffs are
+    /// shape-valid, and each names the revoked device's own chain in the
+    /// enclosing scope -- no other device, generation or writer lane -- so a
+    /// strictly ascending list holds at most one.
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if self.subject_account_id.as_bytes() == &[0; 32]
+            || self.device_id.as_bytes() == &[0; 32]
+            || self.device_generation == 0
+            || self.revoking_manifest_id.as_bytes() == &[0; 32]
+        {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        validate_chain_cutoffs(&self.cutoffs)?;
+        let own_chain = (None, self.device_id, self.device_generation);
+        if self
+            .cutoffs
+            .as_slice()
+            .iter()
+            .any(|cutoff| cutoff.chain() != own_chain)
+        {
+            return Err(RoomScopedControlShapeError::InvalidChainCutoffs);
+        }
+        Ok(())
+    }
+}
+
+impl RoomRevocationCutoffAction {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if self.revocation_id.as_bytes() == &[0; 32]
+            || self.subject_account_id.as_bytes() == &[0; 32]
+        {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        validate_chain_cutoffs(&self.cutoffs)
+    }
+}
+
+impl RoomScopedControlAction {
+    pub fn space_everyone_permissions_set(
+        body: &RoomSpaceEveryonePermissionsSetAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::SPACE_EVERYONE_PERMISSIONS_SET, body)
+    }
+    pub fn channel_permission_override_set(
+        body: &RoomChannelPermissionOverrideSetAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::CHANNEL_PERMISSION_OVERRIDE_SET, body)
+    }
+    pub fn member_purged(body: &RoomMemberPurgedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::MEMBER_PURGED, body)
+    }
+    pub fn content_pruned(body: &RoomContentPrunedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::CONTENT_PRUNED, body)
+    }
+    pub fn channel_slow_mode_set(
+        body: &RoomChannelSlowModeSetAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::CHANNEL_SLOW_MODE_SET, body)
+    }
+    pub fn new_member_wait_set(
+        body: &RoomNewMemberWaitSetAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::NEW_MEMBER_WAIT_SET, body)
+    }
+    pub fn join_link_created(body: &RoomJoinLinkCreatedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::JOIN_LINK_CREATED, body)
+    }
+    pub fn join_link_revoked(body: &RoomJoinLinkRevokedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::JOIN_LINK_REVOKED, body)
+    }
+    pub fn target_invite_accepted(
+        body: &RoomTargetInviteAcceptanceAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::TARGET_INVITE_ACCEPTED, body)
+    }
+    pub fn target_invite_cancelled(
+        body: &RoomTargetInviteCancellationAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::TARGET_INVITE_CANCELLED, body)
+    }
+    pub fn target_invite_created(
+        body: &RoomTargetInviteAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::TARGET_INVITE_CREATED, body)
+    }
+    pub fn channel_access_granted(
+        body: &RoomChannelAccessGrantedAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::CHANNEL_ACCESS_GRANTED, body)
+    }
+    pub fn denial(body: &RoomScopedDenialAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::DENIAL, body)
+    }
+    pub fn observed_unban(body: &RoomObservedUnbanAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::OBSERVED_UNBAN, body)
+    }
+    pub fn revocation_cutoff(
+        body: &RoomRevocationCutoffAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::REVOCATION_CUTOFF, body)
+    }
+    pub fn space_created(body: &RoomSpaceCreatedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::SPACE_CREATED, body)
+    }
+    pub fn channel_created(body: &RoomChannelCreatedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::CHANNEL_CREATED, body)
+    }
+    pub fn channel_key_epoch(
+        body: &ChannelKeyEpochAnnouncementAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::CHANNEL_KEY_EPOCH, body)
+    }
+    pub fn category_created(body: &RoomCategoryCreatedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::CATEGORY_CREATED, body)
+    }
+    pub fn category_updated(body: &RoomCategoryUpdatedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::CATEGORY_UPDATED, body)
+    }
+    pub fn category_archived(
+        body: &RoomCategoryArchivedAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::CATEGORY_ARCHIVED, body)
+    }
+    pub fn channel_placement_set(
+        body: &RoomChannelPlacementSetAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::CHANNEL_PLACEMENT_SET, body)
+    }
+    pub fn space_avatar_set(body: &RoomSpaceAvatarSetAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::SPACE_AVATAR_SET, body)
+    }
+    pub fn space_join_policy_set(
+        body: &RoomSpaceJoinPolicySetAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::SPACE_JOIN_POLICY_SET, body)
+    }
+    pub fn space_infrastructure_set(
+        body: &RoomSpaceInfrastructureSetAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::SPACE_INFRASTRUCTURE_SET, body)
+    }
+    pub fn role_defined(body: &RoomRoleDefinedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::ROLE_DEFINED, body)
+    }
+    pub fn role_updated(body: &RoomRoleUpdatedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::ROLE_UPDATED, body)
+    }
+    pub fn role_deleted(body: &RoomRoleDeletedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::ROLE_DELETED, body)
+    }
+    pub fn role_assigned(body: &RoomRoleAssignedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::ROLE_ASSIGNED, body)
+    }
+    pub fn role_unassigned(body: &RoomRoleUnassignedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::ROLE_UNASSIGNED, body)
+    }
+    pub fn admin_appointed(body: &RoomAdminAppointedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::ADMIN_APPOINTED, body)
+    }
+    pub fn admin_removed(body: &RoomAdminRemovedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::ADMIN_REMOVED, body)
+    }
+    pub fn channel_access_revoked(
+        body: &RoomChannelAccessRevokedAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::CHANNEL_ACCESS_REVOKED, body)
+    }
+    pub fn space_mailbox_route(body: &SpaceMailboxRouteAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::SPACE_MAILBOX_ROUTE, body)
+    }
+    pub fn space_history_policy_set(
+        body: &RoomSpaceHistoryPolicySetAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::SPACE_HISTORY_POLICY_SET, body)
+    }
+    pub fn channel_updated(body: &RoomChannelUpdatedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::CHANNEL_UPDATED, body)
+    }
+    pub fn channel_archived(body: &RoomChannelArchivedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::CHANNEL_ARCHIVED, body)
+    }
+    pub fn space_updated(body: &RoomSpaceUpdatedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::SPACE_UPDATED, body)
+    }
+    pub fn space_archived(body: &RoomSpaceArchivedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::SPACE_ARCHIVED, body)
+    }
+    pub fn message_pinned(body: &RoomMessagePinnedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::MESSAGE_PINNED, body)
+    }
+    pub fn message_unpinned(body: &RoomMessageUnpinnedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::MESSAGE_UNPINNED, body)
+    }
+    pub fn device_revoked(body: &RoomDeviceRevokedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::DEVICE_REVOKED, body)
+    }
+    pub fn ownership_transferred(
+        body: &RoomOwnershipTransferredAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::OWNERSHIP_TRANSFERRED, body)
+    }
+    pub fn word_filter_set(body: &RoomWordFilterSetAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::WORD_FILTER_SET, body)
+    }
+    pub fn word_filter_entries_set(
+        body: &RoomWordFilterEntriesSetAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::WORD_FILTER_ENTRIES_SET, body)
+    }
+    pub fn message_approved(body: &RoomMessageApprovedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::MESSAGE_APPROVED, body)
+    }
+    pub fn governance_checkpoint(
+        body: &RoomGovernanceCheckpointAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::GOVERNANCE_CHECKPOINT, body)
+    }
+
+    fn encode<T: CanonicalBody>(
+        kind: RoomScopedControlKind,
+        body: &T,
+    ) -> Result<Self, CanonicalWireError> {
+        let bytes = encode_canonical_body(body)?;
+        let len = bytes.len();
+        Ok(Self {
+            version: WireVersion::new(),
+            kind,
+            body: BoundedBytes::new(bytes).map_err(|_| CanonicalWireError::BodyTooLarge {
+                body_name: "room-scoped-control-body-v1",
+                actual: len,
+                max: ROOM_SCOPED_CONTROL_BODY_BYTES,
+            })?,
+            ext: RoomScopedControlExtensions::default(),
+        })
+    }
+
+    /// This loss as one that states no records in channels (P-SPACE-AUTHZ
+    /// section 6); refused at encoding for an action that is no such loss.
+    #[must_use]
+    pub fn statement_free(mut self) -> Self {
+        self.ext.statement_free = Some(());
+        self
+    }
+
+    /// This record as written under `anchor` (P-SPACE-AUTHZ section 1).
+    #[must_use]
+    pub fn anchored(mut self, anchor: RoomScopedAnchor) -> Self {
+        self.ext.anchor = Some(anchor);
+        self
+    }
+
+    /// Whether the action is a loss that states no records in channels.
+    #[must_use]
+    pub fn is_statement_free(&self) -> bool {
+        self.ext.statement_free.is_some()
+    }
+
+    /// The anchor the record was written under, if it names one.
+    #[must_use]
+    pub fn anchor(&self) -> Option<&RoomScopedAnchor> {
+        self.ext.anchor.as_ref()
+    }
+
+    pub fn decode(&self) -> Result<DecodedRoomScopedControlAction, CanonicalWireError> {
+        match self.kind {
+            RoomScopedControlKind::DENIAL => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::Denial),
+            RoomScopedControlKind::OBSERVED_UNBAN => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::ObservedUnban),
+            RoomScopedControlKind::REVOCATION_CUTOFF => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::RevocationCutoff),
+            RoomScopedControlKind::CHANNEL_ACCESS_GRANTED => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::ChannelAccessGranted)
+            }
+            RoomScopedControlKind::TARGET_INVITE_CREATED => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::TargetInviteCreated)
+            }
+            RoomScopedControlKind::TARGET_INVITE_ACCEPTED => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::TargetInviteAccepted)
+            }
+            RoomScopedControlKind::TARGET_INVITE_CANCELLED => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::TargetInviteCancelled)
+            }
+            RoomScopedControlKind::SPACE_CREATED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::SpaceCreated),
+            RoomScopedControlKind::CHANNEL_CREATED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::ChannelCreated),
+            RoomScopedControlKind::CHANNEL_KEY_EPOCH => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::ChannelKeyEpoch),
+            RoomScopedControlKind::CATEGORY_CREATED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::CategoryCreated),
+            RoomScopedControlKind::CATEGORY_UPDATED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::CategoryUpdated),
+            RoomScopedControlKind::CATEGORY_ARCHIVED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::CategoryArchived),
+            RoomScopedControlKind::CHANNEL_PLACEMENT_SET => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::ChannelPlacementSet)
+            }
+            RoomScopedControlKind::SPACE_AVATAR_SET => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::SpaceAvatarSet),
+            RoomScopedControlKind::SPACE_JOIN_POLICY_SET => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::SpaceJoinPolicySet)
+            }
+            RoomScopedControlKind::SPACE_INFRASTRUCTURE_SET => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::SpaceInfrastructureSet)
+            }
+            RoomScopedControlKind::ROLE_DEFINED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::RoleDefined),
+            RoomScopedControlKind::ROLE_UPDATED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::RoleUpdated),
+            RoomScopedControlKind::ROLE_DELETED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::RoleDeleted),
+            RoomScopedControlKind::ROLE_ASSIGNED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::RoleAssigned),
+            RoomScopedControlKind::ROLE_UNASSIGNED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::RoleUnassigned),
+            RoomScopedControlKind::ADMIN_APPOINTED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::AdminAppointed),
+            RoomScopedControlKind::ADMIN_REMOVED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::AdminRemoved),
+            RoomScopedControlKind::CHANNEL_ACCESS_REVOKED => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::ChannelAccessRevoked)
+            }
+            RoomScopedControlKind::SPACE_MAILBOX_ROUTE => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::SpaceMailboxRoute)
+            }
+            RoomScopedControlKind::SPACE_HISTORY_POLICY_SET => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::SpaceHistoryPolicySet)
+            }
+            RoomScopedControlKind::CHANNEL_UPDATED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::ChannelUpdated),
+            RoomScopedControlKind::CHANNEL_ARCHIVED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::ChannelArchived),
+            RoomScopedControlKind::SPACE_UPDATED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::SpaceUpdated),
+            RoomScopedControlKind::SPACE_ARCHIVED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::SpaceArchived),
+            RoomScopedControlKind::MESSAGE_PINNED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::MessagePinned),
+            RoomScopedControlKind::MESSAGE_UNPINNED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::MessageUnpinned),
+            RoomScopedControlKind::DEVICE_REVOKED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::DeviceRevoked),
+            RoomScopedControlKind::OWNERSHIP_TRANSFERRED => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::OwnershipTransferred)
+            }
+            RoomScopedControlKind::WORD_FILTER_SET => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::WordFilterSet),
+            RoomScopedControlKind::WORD_FILTER_ENTRIES_SET => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::WordFilterEntriesSet)
+            }
+            RoomScopedControlKind::MESSAGE_APPROVED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::MessageApproved),
+            RoomScopedControlKind::GOVERNANCE_CHECKPOINT => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::GovernanceCheckpoint)
+            }
+            RoomScopedControlKind::SPACE_EVERYONE_PERMISSIONS_SET => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::SpaceEveryonePermissionsSet)
+            }
+            RoomScopedControlKind::CHANNEL_PERMISSION_OVERRIDE_SET => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::ChannelPermissionOverrideSet)
+            }
+            RoomScopedControlKind::MEMBER_PURGED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::MemberPurged),
+            RoomScopedControlKind::CONTENT_PRUNED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::ContentPruned),
+            RoomScopedControlKind::CHANNEL_SLOW_MODE_SET => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::ChannelSlowModeSet)
+            }
+            RoomScopedControlKind::NEW_MEMBER_WAIT_SET => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::NewMemberWaitSet)
+            }
+            RoomScopedControlKind::JOIN_LINK_CREATED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::JoinLinkCreated),
+            RoomScopedControlKind::JOIN_LINK_REVOKED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::JoinLinkRevoked),
+            kind => Err(CanonicalWireError::Unknown(UnknownPart::Kind(kind.code()))),
+        }
+    }
+}
+
+/// Does not verify the device signature, issuer permission, referenced grant,
+/// observed-ban causality, chain cutoffs against history, current effective
+/// denial, subject membership, referenced role, assignment or appointment,
+/// permission-source dependencies, or history eligibility.
+pub fn decode_room_scoped_control_action(
+    operation: &SignedRoomScopedOperation,
+) -> Result<DecodedRoomScopedControlAction, RoomScopedControlDecodeError> {
+    operation
+        .validate_integrity()
+        .map_err(|_| RoomScopedControlDecodeError::InvalidEnvelope)?;
+    let operation = &operation.unsigned.id_body;
+    if operation.operation_kind != RoomOperationKind::GOVERNANCE {
+        return Err(RoomScopedControlDecodeError::InvalidEnvelope);
+    }
+    // ADR 0055 plan slice S46m: the body is a governance record, its
+    // required header before the action.
+    let record = crate::room_scoped_governance::decode_governance_record_body(
+        operation.operation_body.as_slice(),
+    )?;
+    let decoded = record.decode_action()?;
+    let public = operation.scope.kind == RoomScopeKind::SPACE_GOVERNANCE;
+    let channel_scope = operation.scope.kind == RoomScopeKind::CHANNEL_AUTHORITY;
+    let channel = channel_scope && operation.authority.channel_proof.is_some();
+    let allowed = match &decoded {
+        // A denial ends a Space membership and lives in the Space scope only,
+        // naming no writer lane: its cutoffs cover only the subject's own
+        // Space-scope chains (ADR 0055 owner decision 28), and every channel's
+        // lanes travel in that channel's own record. A channel's own access
+        // ends through CHANNEL_ACCESS_REVOKED (plan slice S34c).
+        DecodedRoomScopedControlAction::Denial(body) => {
+            let space_chains_only = body
+                .cutoffs
+                .as_slice()
+                .iter()
+                .all(|cutoff| cutoff.writer_membership_operation_id.is_none());
+            public && space_chains_only
+        }
+        DecodedRoomScopedControlAction::ObservedUnban(_) => public,
+        DecodedRoomScopedControlAction::RevocationCutoff(_) => channel,
+        // ADR 0055 plan slice S34c, owner decision 32: a channel's access
+        // list, its grants and their revocations, lives in the channel's own
+        // scope; the Space scope never names a channel.
+        DecodedRoomScopedControlAction::ChannelAccessGranted(_)
+        | DecodedRoomScopedControlAction::ChannelAccessRevoked(_) => channel,
+        DecodedRoomScopedControlAction::TargetInviteCreated(_) => public,
+        DecodedRoomScopedControlAction::TargetInviteAccepted(_)
+        | DecodedRoomScopedControlAction::TargetInviteCancelled(_) => public,
+        DecodedRoomScopedControlAction::SpaceCreated(_) => public,
+        // The first operation of a channel scope carries no channel proof yet.
+        DecodedRoomScopedControlAction::ChannelCreated(_) => {
+            channel_scope && operation.authority.channel_proof.is_none()
+        }
+        // P-KEY-BUNDLE section 1: an epoch of one channel's line lives in
+        // that channel's scope; one of the Space's line, which keys every
+        // everyone-readable channel, in the Space scope.
+        DecodedRoomScopedControlAction::ChannelKeyEpoch(announcement) => {
+            channel
+                || (public
+                    && announcement.epoch.channel_id
+                        == derive_space_key_line_id(operation.scope.room_id))
+        }
+        // Category lifecycle is Space-wide organisation (SPACE_GOVERNANCE);
+        // a channel's placement is part of that channel's own authority, so
+        // it follows CHANNEL_ACCESS_GRANTED/CHANNEL_KEY_EPOCH's shape
+        // (channel-scoped, requiring a channel proof since it is never the
+        // channel scope's first operation).
+        DecodedRoomScopedControlAction::CategoryCreated(_)
+        | DecodedRoomScopedControlAction::CategoryUpdated(_)
+        | DecodedRoomScopedControlAction::CategoryArchived(_) => public,
+        DecodedRoomScopedControlAction::ChannelPlacementSet(_) => channel,
+        // Space-governance only: the Space avatar is members-only, and only
+        // parties who see this scope's operations ever see its content key
+        // (ADR 0055 plan slice S24a, owner decision 22).
+        DecodedRoomScopedControlAction::SpaceAvatarSet(_) => public,
+        // Space-governance only (ADR 0055 plan slice S25a, owner decision
+        // 23): the join policy is Space-wide governance, like the category
+        // and avatar actions above, not a channel-scoped concern.
+        DecodedRoomScopedControlAction::SpaceJoinPolicySet(_)
+        | DecodedRoomScopedControlAction::SpaceInfrastructureSet(_) => public,
+        // ADR 0055 plan slice S33a, owner decision 30: roles and the Admin
+        // class are Space-wide governance and name no channel.
+        DecodedRoomScopedControlAction::RoleDefined(_)
+        | DecodedRoomScopedControlAction::RoleUpdated(_)
+        | DecodedRoomScopedControlAction::RoleDeleted(_)
+        | DecodedRoomScopedControlAction::RoleAssigned(_)
+        | DecodedRoomScopedControlAction::RoleUnassigned(_)
+        | DecodedRoomScopedControlAction::AdminAppointed(_)
+        | DecodedRoomScopedControlAction::AdminRemoved(_) => public,
+        // Plan milestone M07: only members may learn a route's intake secret,
+        // and a route names no channel.
+        DecodedRoomScopedControlAction::SpaceMailboxRoute(_) => public,
+        // ADR 0055 plan slice S35: Space-wide governance, like the join
+        // policy it sits beside.
+        DecodedRoomScopedControlAction::SpaceHistoryPolicySet(_)
+        | DecodedRoomScopedControlAction::SpaceEveryonePermissionsSet(_) => public,
+        DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(_) => channel,
+        // ADR 0055 plan slice S41a: a channel's name, topic, deletion and
+        // pins reach only its readers, and the Space scope never names a
+        // channel; the Space's own name and deletion are Space-wide
+        // governance.
+        DecodedRoomScopedControlAction::ChannelUpdated(_)
+        | DecodedRoomScopedControlAction::ChannelArchived(_)
+        | DecodedRoomScopedControlAction::MessagePinned(_)
+        | DecodedRoomScopedControlAction::MessageUnpinned(_) => channel,
+        DecodedRoomScopedControlAction::SpaceUpdated(_)
+        | DecodedRoomScopedControlAction::SpaceArchived(_) => public,
+        // ADR 0055 plan slice S37g, owner decision 88: a device loss states
+        // the revoked device's Space-scope chain only; its channels' records
+        // carry the rest, as a denial's do.
+        DecodedRoomScopedControlAction::DeviceRevoked(_) => public,
+        // ADR 0055 plan slice S38: ownership is Space-wide, like the Admin
+        // class only the owner appoints.
+        DecodedRoomScopedControlAction::OwnershipTransferred(_) => public,
+        // Test round 1, T34: every member enforces the word filter, so it is
+        // Space-wide governance; an approval names a message of one channel
+        // and reaches only its readers, as a pin does.
+        DecodedRoomScopedControlAction::WordFilterSet(_)
+        | DecodedRoomScopedControlAction::WordFilterEntriesSet(_) => public,
+        DecodedRoomScopedControlAction::MessageApproved(_) => channel,
+        // P-MODERATION-SCALE: a purge names an account, never a channel, and
+        // the new-member wait is Space-wide; a prune and slow mode reach only
+        // the channel's readers, as its name does.
+        DecodedRoomScopedControlAction::MemberPurged(_)
+        | DecodedRoomScopedControlAction::NewMemberWaitSet(_) => public,
+        DecodedRoomScopedControlAction::ContentPruned(_)
+        | DecodedRoomScopedControlAction::ChannelSlowModeSet(_) => channel,
+        // 6e E1: a join link admits to the whole Space, so its records are
+        // Space-wide governance, as invites are.
+        DecodedRoomScopedControlAction::JoinLinkCreated(_)
+        | DecodedRoomScopedControlAction::JoinLinkRevoked(_) => public,
+        // P-SPACE-CHECKPOINTS: a checkpoint covers the scope it is written
+        // in, the Space's or, since slice SC5, after its genesis a channel's
+        // own, which only its readers receive.
+        DecodedRoomScopedControlAction::GovernanceCheckpoint(_) => public || channel,
+        // P-FORWARD-COMPAT slice 4: which scope an unknown kind belongs in is
+        // the newer build's to say; any governance scope stores it.
+        DecodedRoomScopedControlAction::Unknown(_) => public || channel_scope,
+    };
+    if !allowed {
+        return Err(RoomScopedControlDecodeError::WrongScope);
+    }
+    if let DecodedRoomScopedControlAction::TargetInviteCreated(invite) = &decoded
+        && operation.created_at_ms >= invite.expires_at_ms
+    {
+        return Err(RoomScopedControlDecodeError::InvalidInviteWindow);
+    }
+    // 6e E1: a link that expires as it is created admits nobody.
+    if let DecodedRoomScopedControlAction::JoinLinkCreated(link) = &decoded
+        && link
+            .expires_at_ms
+            .is_some_and(|expires_at_ms| operation.created_at_ms >= expires_at_ms)
+    {
+        return Err(RoomScopedControlDecodeError::InvalidInviteWindow);
+    }
+    Ok(decoded)
+}

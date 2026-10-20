@@ -1,0 +1,367 @@
+use super::*;
+
+/// The last accepted position of one author chain of a denial's or a
+/// revocation cutoff record's subject (ADR 0055 owner decisions 28 and 33):
+/// its author states exactly what it had admitted, chain by chain, instead of
+/// committing to a map a receiver would have to reconstruct.
+/// `writer_membership_operation_id` absent names the subject's chain in the
+/// enclosing operation's own scope -- its Space-scope chain in a denial, its
+/// channel-authority chain in a channel's cutoff record; present, it names the
+/// subject's writer lane under that membership incarnation in the record's
+/// own channel (owner decision 31). A chain a list leaves out has cutoff 0
+/// (nothing of it is accepted), so a listed chain always keeps at least its
+/// first operation and one set of cutoffs has exactly one encoding.
+///
+/// `last_operation_id` names the chain's operation at `author_seq`, the tip
+/// the author had admitted (ADR 0055 plan slice S46b): a device that forks
+/// its chain signs two operations at one position, and only the tip's
+/// predecessor path tells which of them the author kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomScopedChainCutoff {
+    pub writer_membership_operation_id: Option<RoomOperationId>,
+    pub device_id: DeviceId,
+    pub device_generation: u32,
+    /// The chain's last accepted `author_seq`: an operation of the chain at
+    /// or below it is judged with the permission it had, one above it loses
+    /// that permission.
+    pub author_seq: u64,
+    /// The chain's operation at `author_seq`, the kept tip.
+    pub last_operation_id: RoomOperationId,
+}
+
+impl RoomScopedChainCutoff {
+    /// The chain this cutoff names; a list is strictly ascending by it.
+    #[must_use]
+    pub fn chain(&self) -> (Option<RoomOperationId>, DeviceId, u32) {
+        (
+            self.writer_membership_operation_id,
+            self.device_id,
+            self.device_generation,
+        )
+    }
+
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if self
+            .writer_membership_operation_id
+            .is_some_and(|membership| membership.as_bytes() == &[0; 32])
+            || self.device_id.as_bytes() == &[0; 32]
+            || self.device_generation == 0
+            || self.author_seq == 0
+            || self.last_operation_id.as_bytes() == &[0; 32]
+        {
+            return Err(RoomScopedControlShapeError::InvalidChainCutoffs);
+        }
+        Ok(())
+    }
+}
+
+/// A denial's or a revocation cutoff record's chain cutoffs: at most
+/// [`ROOM_SCOPED_CHAIN_CUTOFFS`] entries, strictly ascending by
+/// [`RoomScopedChainCutoff::chain`].
+pub type RoomScopedChainCutoffs = BoundedVec<RoomScopedChainCutoff, ROOM_SCOPED_CHAIN_CUTOFFS>;
+
+pub(super) fn validate_chain_cutoffs(
+    cutoffs: &RoomScopedChainCutoffs,
+) -> Result<(), RoomScopedControlShapeError> {
+    let cutoffs = cutoffs.as_slice();
+    for cutoff in cutoffs {
+        cutoff.validate_shape()?;
+    }
+    if cutoffs
+        .windows(2)
+        .any(|pair| pair[0].chain() >= pair[1].chain())
+    {
+        return Err(RoomScopedControlShapeError::InvalidChainCutoffs);
+    }
+    Ok(())
+}
+
+/// Ends a subject's standing in the Space (ADR 0055 owner decision 28): a
+/// kick (`GRANT_REVOKED`) or a leave (`MEMBER_LEFT`) ends the membership
+/// incarnation it names, a ban (`ACCOUNT_BANNED`) names none and holds until
+/// an unban observes it. In the Space scope `cutoffs` lists only the
+/// subject's own Space-scope chains -- no channel id, lane or count, which
+/// only the channel's own [`RoomRevocationCutoffAction`] carries.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomScopedDenialAction {
+    pub version: WireVersion,
+    pub kind: RoomScopedDenialKind,
+    pub subject_account_id: AccountId,
+    /// The membership incarnation a kick or a leave ends: the subject's
+    /// `TARGET_INVITE_ACCEPTED` operation.
+    pub grant_operation_id: Option<RoomOperationId>,
+    pub cutoffs: RoomScopedChainCutoffs,
+    pub ext: OpaqueExtensions,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomObservedUnbanAction {
+    pub version: WireVersion,
+    pub subject_account_id: AccountId,
+    pub observed_ban_ids: BoundedVec<RoomOperationId, ROOM_SCOPED_OBSERVED_BANS>,
+    pub ext: OpaqueExtensions,
+}
+
+/// One channel's cutoff record of a revocation for one of its subjects (ADR
+/// 0055 owner decisions 28 and 33), in that channel's own scope so only its
+/// members ever see it: the subject's channel-authority chains and writer
+/// lanes in this channel, as the record's author had admitted them. The
+/// revocation is a Space-scope denial of the subject, or a loss of something
+/// the subject held: an unassignment or Admin removal of one of its grants, a
+/// deletion or mask reduction of a role it holds, or (plan slice S34c) a
+/// revocation of an access grant of this channel that gave it access.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomRevocationCutoffAction {
+    pub version: WireVersion,
+    pub revocation_id: RoomOperationId,
+    pub subject_account_id: AccountId,
+    pub cutoffs: RoomScopedChainCutoffs,
+    pub ext: OpaqueExtensions,
+}
+
+/// A device loss (ADR 0055 plan slice S37g, owner decision 88): the Space-scope
+/// statement, by another device of the same account, that the account revoked
+/// `device_id` at `device_generation` -- `revoking_manifest_id` names one of
+/// the account's manifests in which that device is no longer active -- and
+/// that device's own Space-scope chain as the author had admitted it. Its
+/// chains in a channel travel in that channel's [`RoomRevocationCutoffAction`]
+/// naming this loss, as a denial's do (owner decisions 28 and 33). `cutoffs`
+/// holds at most the revoked device's own Space-scope chain, the one chain it
+/// holds in this scope; an empty list cuts it at 0.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomDeviceRevokedAction {
+    pub version: WireVersion,
+    pub subject_account_id: AccountId,
+    pub device_id: DeviceId,
+    pub device_generation: u32,
+    pub revoking_manifest_id: ManifestId,
+    pub cutoffs: RoomScopedChainCutoffs,
+    pub ext: OpaqueExtensions,
+}
+
+/// Whom one channel access grant names (ADR 0055 plan slice S34c, owner
+/// decision 32): one membership incarnation of a member -- its
+/// `TARGET_INVITE_ACCEPTED`, the Space genesis for the owner -- with which the
+/// grant ends, every holder of a role, or every member. Manually tagged with
+/// the closed codes 1, 2 and 3 followed by the variant's own fields, the shape
+/// `RoomScopedAttachmentPermitResult` already uses. The tag stays closed: the
+/// variant's fields sit inside the action's core, so a grantee this build does
+/// not know cannot be skipped, and fails to decode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoomChannelAccessGrantee {
+    Member {
+        account_id: AccountId,
+        membership_operation_id: RoomOperationId,
+    },
+    /// The role's `ROLE_DEFINED` operation.
+    Role {
+        role_id: RoomOperationId,
+    },
+    Everyone,
+}
+
+impl RoomChannelAccessGrantee {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        let zero = match self {
+            Self::Member {
+                account_id,
+                membership_operation_id,
+            } => {
+                account_id.as_bytes() == &[0; 32] || membership_operation_id.as_bytes() == &[0; 32]
+            }
+            Self::Role { role_id } => role_id.as_bytes() == &[0; 32],
+            Self::Everyone => false,
+        };
+        if zero {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        Ok(())
+    }
+}
+
+impl Serialize for RoomChannelAccessGrantee {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut tuple = serializer.serialize_tuple(2)?;
+        match self {
+            Self::Member {
+                account_id,
+                membership_operation_id,
+            } => {
+                tuple.serialize_element(&1_u16)?;
+                tuple.serialize_element(&(account_id, membership_operation_id))?;
+            }
+            Self::Role { role_id } => {
+                tuple.serialize_element(&2_u16)?;
+                tuple.serialize_element(role_id)?;
+            }
+            Self::Everyone => {
+                tuple.serialize_element(&3_u16)?;
+                tuple.serialize_element(&())?;
+            }
+        }
+        tuple.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RoomChannelAccessGrantee {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct GranteeVisitor;
+        impl<'de> Visitor<'de> for GranteeVisitor {
+            type Value = RoomChannelAccessGrantee;
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a tagged channel access grantee")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut sequence: A,
+            ) -> Result<Self::Value, A::Error> {
+                let tag = sequence
+                    .next_element::<u16>()?
+                    .ok_or_else(|| de::Error::invalid_length(0, &self))?;
+                match tag {
+                    1 => {
+                        let (account_id, membership_operation_id) = sequence
+                            .next_element::<(AccountId, RoomOperationId)>()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        Ok(RoomChannelAccessGrantee::Member {
+                            account_id,
+                            membership_operation_id,
+                        })
+                    }
+                    2 => {
+                        let role_id = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        Ok(RoomChannelAccessGrantee::Role { role_id })
+                    }
+                    3 => {
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        Ok(RoomChannelAccessGrantee::Everyone)
+                    }
+                    _ => Err(de::Error::custom("unknown channel access grantee tag")),
+                }
+            }
+        }
+        deserializer.deserialize_tuple(2, GranteeVisitor)
+    }
+}
+
+/// Grants channel access (ADR 0055 plan slice S34c, owner decisions 32 and
+/// 34) in the channel's own `CHANNEL_AUTHORITY` scope: to `grantee`, with the
+/// history entitlement it reads under (plan slice S35) and whether it may
+/// also write there. The enclosing operation's id names this grant, which a
+/// [`RoomChannelAccessRevokedAction`] names to end it. It assigns no
+/// permission bit and exempts nobody from a denial; the owner and the Admin
+/// class read and write every channel without one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomChannelAccessGrantedAction {
+    pub version: WireVersion,
+    pub grantee: RoomChannelAccessGrantee,
+    pub history: RoomHistoryEntitlement,
+    pub mode: RoomChannelAccessMode,
+    pub ext: OpaqueExtensions,
+}
+
+/// Revokes one channel access grant of its own channel (ADR 0055 plan slice
+/// S34c, owner decision 32), naming the `CHANNEL_ACCESS_GRANTED` it saw. A
+/// grant of the same grantee concurrent with it has no effect; what the
+/// grant's subjects did in the channel is decided by this revocation's cutoff
+/// records there, as for every other loss (owner decision 33).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomChannelAccessRevokedAction {
+    pub version: WireVersion,
+    pub grant_operation_id: RoomOperationId,
+    pub ext: OpaqueExtensions,
+}
+
+extensions! {
+    /// A [`RoomTargetInviteAction`]'s extension region.
+    pub struct RoomTargetInviteExt {
+        /// 6e E1: the join link this invite was minted through, critical: the invite has
+        /// effect only while the link admits, which a build that does not know the field
+        /// cannot judge.
+        3 => link: RoomOperationId,
+    }
+}
+
+/// The enclosing scoped operation supplies room, issuer and permission proof.
+/// Its signed created_at_ms is the invitation's issued_at_ms.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomTargetInviteAction {
+    pub version: WireVersion,
+    pub target_account_id: AccountId,
+    pub invite_nonce: [u8; 32],
+    pub expires_at_ms: u64,
+    pub ext: RoomTargetInviteExt,
+}
+
+impl RoomTargetInviteAction {
+    /// Standalone shape does not establish the enclosing issued/expiry interval.
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if self.target_account_id.as_bytes() == &[0; 32] || self.invite_nonce == [0; 32] {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        if self.expires_at_ms == 0 {
+            return Err(RoomScopedControlShapeError::InvalidInviteExpiry);
+        }
+        if self
+            .ext
+            .link
+            .is_some_and(|link| link.as_bytes() == &[0; 32])
+        {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        Ok(())
+    }
+}
+
+/// Authoring default only; custom positive lifetimes remain representable.
+pub fn default_room_target_invite_expiry(issued_at_ms: u64) -> Option<u64> {
+    issued_at_ms.checked_add(ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS)
+}
+
+/// Signed accepted_at_ms is the enclosing public operation's created_at_ms.
+/// This carrier does not resolve competing consumes or grant membership itself.
+/// The inline request lets every replica verify requester identity and
+/// signature without a side channel; `target_account_id` is denormalized so
+/// admission can filter without decoding the nested signed request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomTargetInviteAcceptanceAction {
+    pub version: WireVersion,
+    pub invite_operation_id: RoomOperationId,
+    pub target_account_id: AccountId,
+    pub request: SignedRoomTargetJoinRequest,
+    pub ext: OpaqueExtensions,
+}
+
+impl RoomTargetInviteAcceptanceAction {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if self.invite_operation_id.as_bytes() == &[0; 32]
+            || self.target_account_id.as_bytes() == &[0; 32]
+        {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        self.request
+            .validate_shape()
+            .map_err(|_| RoomScopedControlShapeError::InvalidJoinRequest)?;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomTargetInviteCancellationAction {
+    pub version: WireVersion,
+    pub invite_operation_id: RoomOperationId,
+    pub ext: OpaqueExtensions,
+}
+
+impl RoomTargetInviteCancellationAction {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if self.invite_operation_id.as_bytes() == &[0; 32] {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        Ok(())
+    }
+}
