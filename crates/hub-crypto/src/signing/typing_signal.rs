@@ -6,7 +6,7 @@ use hub_core::typing_signal::{SignedTypingSignal, TypingSignalUnsigned};
 
 signed_body! {
     SignedTypingSignal, TypingSignalUnsigned, TypingSignal, device_signature;
-    validate_shape, InvalidProtocolBody; sign_typing_signal; pub verify_typing_signal_signature;
+    validate_shape, InvalidProtocolBody; pub verify_typing_signal_signature;
     [] []
 }
 

@@ -2,7 +2,7 @@ use hub_core::room_target_join::{RoomTargetJoinRequestUnsigned, SignedRoomTarget
 
 signed_body! {
     SignedRoomTargetJoinRequest, RoomTargetJoinRequestUnsigned, RoomTargetJoinRequest, device_signature;
-    validate_shape, InvalidProtocolBody; sign_room_target_join_request; pub verify_room_target_join_request_signature;
+    validate_shape, InvalidProtocolBody; pub verify_room_target_join_request_signature;
     [] []
 }
 

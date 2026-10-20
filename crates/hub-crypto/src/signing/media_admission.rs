@@ -13,7 +13,7 @@ use crate::{CryptoError, provider::SigningSecret};
 
 signed_body! {
     SignedMediaAdmissionLease, MediaAdmissionLeaseUnsigned, MediaAdmissionLease, server_signature;
-    validate_shape, InvalidProtocolBody; sign_media_admission_lease; ;
+    validate_shape, InvalidProtocolBody; ;
     [] []
 }
 
@@ -41,7 +41,7 @@ impl MediaAdmissionSigningKey {
         if unsigned.issuer_public_key != self.public_key() {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        sign_media_admission_lease(&self.0, unsigned)
+        super::sign(&self.0, unsigned)
     }
 }
 

@@ -12,7 +12,7 @@ use hub_core::{
 
 signed_body! {
     RoomMemberProfileCard, RoomMemberProfileCardUnsigned, RoomMemberProfileCard, device_signature;
-    validate_shape, InvalidProtocolBody; sign_room_member_profile_card; ;
+    validate_shape, InvalidProtocolBody; ;
     [] []
 }
 
@@ -249,14 +249,15 @@ mod tests {
             verify_room_member_profile_card(&stale_generation, &rotated_manifest),
             Err(CryptoError::SelectorMismatch)
         ));
-        let other_key = super::sign_room_member_profile_card(
-            &SigningSecret::from_seed(Zeroizing::new([6; 32])),
-            RoomMemberProfileCardUnsigned {
-                signer_public_key: other.signing_key().public_key(),
-                ..card(&author, &current)
-            },
-        )
-        .unwrap();
+        let other_key =
+            crate::signing::sign::<hub_core::room_member_profile_card::RoomMemberProfileCard>(
+                &SigningSecret::from_seed(Zeroizing::new([6; 32])),
+                RoomMemberProfileCardUnsigned {
+                    signer_public_key: other.signing_key().public_key(),
+                    ..card(&author, &current)
+                },
+            )
+            .unwrap();
         assert!(matches!(
             verify_room_member_profile_card(&other_key, &current),
             Err(CryptoError::SelectorMismatch)

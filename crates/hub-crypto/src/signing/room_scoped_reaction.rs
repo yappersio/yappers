@@ -11,7 +11,7 @@ use hub_core::{
 
 signed_body! {
     RoomScopedReactionState, RoomScopedReactionStateUnsigned, RoomScopedReactionState, device_signature;
-    validate_shape, InvalidProtocolBody; sign_room_scoped_reaction_state; ;
+    validate_shape, InvalidProtocolBody; ;
     [] []
 }
 

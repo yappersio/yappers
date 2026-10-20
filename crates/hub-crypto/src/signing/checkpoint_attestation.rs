@@ -6,7 +6,7 @@ use hub_core::governance_checkpoint::{CheckpointAttestationUnsigned, SignedCheck
 
 signed_body! {
     SignedCheckpointAttestation, CheckpointAttestationUnsigned, CheckpointAttestation, device_signature;
-    validate_shape, InvalidProtocolBody; sign_checkpoint_attestation; pub verify_checkpoint_attestation_signature;
+    validate_shape, InvalidProtocolBody; pub verify_checkpoint_attestation_signature;
     [] []
 }
 

@@ -39,17 +39,8 @@ use crate::{
     CryptoError, EntropySource,
     provider::{HpkeRecipientSecret, SigningSecret},
     signing::{
-        sign_account_governance_page, sign_account_governance_request, sign_audio_session_proof,
-        sign_catalog_page, sign_catalog_request, sign_current_carriage_proof,
-        sign_device_operation, sign_device_route, sign_hub_card,
-        sign_hub_card_governance_bootstrap_anchor, sign_hub_card_governance_bootstrap_page,
-        sign_mailbox_device_command, sign_manifest_authority_binding, sign_manifest_refresh_page,
-        sign_manifest_refresh_request, sign_packet, sign_pairing_recovery_bootstrap,
-        sign_pairing_recovery_installed, sign_pairing_recovery_request,
-        sign_pairing_stable_device_proof, sign_peer_governance_page, sign_peer_governance_request,
-        sign_profile_card, sign_receipt, sign_relationship_event, sign_room_scoped_operation,
-        sign_room_scoped_session_proof, sign_stream_resume_capability, sign_stream_session_proof,
-        verify_device_operation, verify_device_route_signature,
+        sign, sign_packet, sign_room_scoped_session_proof, verify_device_operation,
+        verify_device_route_signature,
     },
 };
 
@@ -258,7 +249,7 @@ impl DeviceKeyBundle {
         {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        sign_device_operation(&self.signing_key.0, unsigned)
+        sign(&self.signing_key.0, unsigned)
     }
 
     pub(crate) fn sign_pairing_recovery_request(
@@ -270,7 +261,7 @@ impl DeviceKeyBundle {
         {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        sign_pairing_recovery_request(&self.signing_key.0, unsigned)
+        sign(&self.signing_key.0, unsigned)
     }
 
     pub(crate) fn sign_pairing_recovery_bootstrap(
@@ -282,7 +273,7 @@ impl DeviceKeyBundle {
         {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        sign_pairing_recovery_bootstrap(&self.signing_key.0, unsigned)
+        sign(&self.signing_key.0, unsigned)
     }
 
     pub(crate) fn sign_pairing_recovery_installed(
@@ -294,7 +285,7 @@ impl DeviceKeyBundle {
         {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        sign_pairing_recovery_installed(&self.signing_key.0, unsigned)
+        sign(&self.signing_key.0, unsigned)
     }
 
     pub fn sign_friend_request(
@@ -309,7 +300,7 @@ impl DeviceKeyBundle {
         {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        crate::signing::sign_friend_request(&self.signing_key.0, unsigned)
+        sign(&self.signing_key.0, unsigned)
     }
 
     pub fn sign_room_target_join_request(
@@ -324,7 +315,7 @@ impl DeviceKeyBundle {
         {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        crate::signing::sign_room_target_join_request(&self.signing_key.0, unsigned)
+        sign(&self.signing_key.0, unsigned)
     }
 
     /// Signs a voice state as its participant device (plan milestone M12);
@@ -339,7 +330,7 @@ impl DeviceKeyBundle {
         if unsigned.device_id != self.device_id || unsigned.device_generation != self.generation {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        crate::signing::sign_voice_state(&self.signing_key.0, unsigned)
+        sign(&self.signing_key.0, unsigned)
     }
 
     /// Signs one frame of this device's screen share (T13); the origin must
@@ -385,7 +376,7 @@ impl DeviceKeyBundle {
         if unsigned.device_id != self.device_id || unsigned.device_generation != self.generation {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        crate::signing::sign_presence_state(&self.signing_key.0, unsigned)
+        sign(&self.signing_key.0, unsigned)
     }
 
     /// Signs a redacted room member profile card as its signer device (plan
@@ -404,7 +395,7 @@ impl DeviceKeyBundle {
         {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        crate::signing::sign_room_member_profile_card(&self.signing_key.0, unsigned)
+        sign(&self.signing_key.0, unsigned)
     }
 
     /// #51: signs a reaction state as its reactor's device; the state must
@@ -419,7 +410,7 @@ impl DeviceKeyBundle {
         if unsigned.device_id != self.device_id || unsigned.device_generation != self.generation {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        crate::signing::sign_room_scoped_reaction_state(&self.signing_key.0, unsigned)
+        sign(&self.signing_key.0, unsigned)
     }
 
     /// Signs a typing signal as its author device (plan slice S44a); the
@@ -444,7 +435,7 @@ impl DeviceKeyBundle {
         if unsigned.device_id != self.device_id || unsigned.device_generation != self.generation {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        crate::signing::sign_typing_signal(&self.signing_key.0, unsigned)
+        sign(&self.signing_key.0, unsigned)
     }
 
     /// Signs an attestation of a governance checkpoint this device
@@ -460,7 +451,7 @@ impl DeviceKeyBundle {
         if unsigned.device_id != self.device_id || unsigned.device_generation != self.generation {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        crate::signing::sign_checkpoint_attestation(&self.signing_key.0, unsigned)
+        sign(&self.signing_key.0, unsigned)
     }
 
     pub fn sign_friend_rejection(
@@ -475,7 +466,7 @@ impl DeviceKeyBundle {
         {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        crate::signing::sign_friend_rejection(&self.signing_key.0, unsigned)
+        sign(&self.signing_key.0, unsigned)
     }
 
     pub fn sign_friend_cancellation(
@@ -490,7 +481,7 @@ impl DeviceKeyBundle {
         {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        crate::signing::sign_friend_cancellation(&self.signing_key.0, unsigned)
+        sign(&self.signing_key.0, unsigned)
     }
 
     pub fn sign_relationship_event(
@@ -505,7 +496,7 @@ impl DeviceKeyBundle {
         {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        sign_relationship_event(&self.signing_key.0, unsigned)
+        sign(&self.signing_key.0, unsigned)
     }
 
     pub fn sign_room_scoped_operation(
@@ -520,7 +511,7 @@ impl DeviceKeyBundle {
         {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        sign_room_scoped_operation(&self.signing_key.0, unsigned)
+        sign(&self.signing_key.0, unsigned)
     }
 
     pub(crate) fn sign_channel_object_key_grant(
@@ -535,7 +526,7 @@ impl DeviceKeyBundle {
         {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        crate::signing::sign_channel_object_key_grant(&self.signing_key.0, unsigned)
+        sign(&self.signing_key.0, unsigned)
     }
 
     pub(crate) fn sign_media_key_grant(
@@ -550,7 +541,7 @@ impl DeviceKeyBundle {
         {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        crate::signing::sign_media_key_grant(&self.signing_key.0, unsigned)
+        sign(&self.signing_key.0, unsigned)
     }
 
     pub fn sign_stream_resume_capability(
@@ -583,7 +574,7 @@ impl DeviceKeyBundle {
         if issuer.signing_public_key != self.signing_key.public_key() {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        sign_stream_resume_capability(&self.signing_key.0, unsigned)
+        sign(&self.signing_key.0, unsigned)
     }
 
     pub(crate) fn sign_room_scoped_session_proof(
@@ -616,14 +607,14 @@ impl DeviceKeyBundle {
         &self,
         unsigned: StreamSessionProofUnsigned,
     ) -> Result<StreamSessionProof, CryptoError> {
-        sign_stream_session_proof(&self.signing_key.0, unsigned)
+        sign(&self.signing_key.0, unsigned)
     }
 
     pub(crate) fn sign_audio_session_proof(
         &self,
         unsigned: AudioSessionProofUnsigned,
     ) -> Result<AudioSessionProof, CryptoError> {
-        sign_audio_session_proof(&self.signing_key.0, unsigned)
+        sign(&self.signing_key.0, unsigned)
     }
 
     pub fn sign_catalog_request(
@@ -635,7 +626,7 @@ impl DeviceKeyBundle {
         {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        sign_catalog_request(&self.signing_key.0, unsigned)
+        sign(&self.signing_key.0, unsigned)
     }
 
     pub fn sign_catalog_page(
@@ -647,7 +638,7 @@ impl DeviceKeyBundle {
         {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        sign_catalog_page(&self.signing_key.0, unsigned)
+        sign(&self.signing_key.0, unsigned)
     }
 
     pub fn sign_peer_governance_request(
@@ -659,7 +650,7 @@ impl DeviceKeyBundle {
         {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        sign_peer_governance_request(&self.signing_key.0, unsigned)
+        sign(&self.signing_key.0, unsigned)
     }
 
     pub fn sign_peer_governance_page(
@@ -671,7 +662,7 @@ impl DeviceKeyBundle {
         {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        sign_peer_governance_page(&self.signing_key.0, unsigned)
+        sign(&self.signing_key.0, unsigned)
     }
 
     pub fn sign_account_governance_request(
@@ -683,7 +674,7 @@ impl DeviceKeyBundle {
         {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        sign_account_governance_request(&self.signing_key.0, unsigned)
+        sign(&self.signing_key.0, unsigned)
     }
 
     pub fn sign_manifest_refresh_request(
@@ -695,7 +686,7 @@ impl DeviceKeyBundle {
         {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        sign_manifest_refresh_request(&self.signing_key.0, unsigned)
+        sign(&self.signing_key.0, unsigned)
     }
 
     pub fn sign_manifest_refresh_page(
@@ -707,7 +698,7 @@ impl DeviceKeyBundle {
         {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        sign_manifest_refresh_page(&self.signing_key.0, unsigned)
+        sign(&self.signing_key.0, unsigned)
     }
 
     pub fn sign_manifest_authority_binding(
@@ -719,7 +710,7 @@ impl DeviceKeyBundle {
         {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        sign_manifest_authority_binding(&self.signing_key.0, unsigned)
+        sign(&self.signing_key.0, unsigned)
     }
 
     pub fn sign_account_governance_page(
@@ -731,7 +722,7 @@ impl DeviceKeyBundle {
         {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        sign_account_governance_page(&self.signing_key.0, unsigned)
+        sign(&self.signing_key.0, unsigned)
     }
 
     /// Proves that `operation` was signed by this exact local device key bundle.
@@ -761,7 +752,7 @@ impl DeviceKeyBundle {
         if unsigned.device_id != self.device_id || unsigned.device_generation != self.generation {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        sign_device_route(&self.signing_key.0, unsigned)
+        sign(&self.signing_key.0, unsigned)
     }
 
     pub fn sign_pairing_stable_device_proof(
@@ -775,7 +766,7 @@ impl DeviceKeyBundle {
         {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        sign_pairing_stable_device_proof(&self.signing_key.0, unsigned)
+        sign(&self.signing_key.0, unsigned)
     }
 
     pub fn sign_hub_card(&self, unsigned: HubCardUnsigned) -> Result<HubCard, CryptoError> {
@@ -788,7 +779,7 @@ impl DeviceKeyBundle {
         if let Some(route) = &unsigned.route {
             verify_device_route_signature(self.signing_key.public_key(), route)?;
         }
-        let card = sign_hub_card(&self.signing_key.0, unsigned)?;
+        let card: HubCard = sign(&self.signing_key.0, unsigned)?;
         if let Some(proof_bytes) = &card.unsigned.inline_manifest_proof {
             let proof = decode_canonical_body::<ManifestGovernanceProof>(proof_bytes.as_slice())
                 .map_err(|_| CryptoError::InvalidProtocolBody)?;
@@ -806,7 +797,7 @@ impl DeviceKeyBundle {
         {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        sign_hub_card_governance_bootstrap_anchor(&self.signing_key.0, unsigned)
+        sign(&self.signing_key.0, unsigned)
     }
 
     pub fn sign_hub_card_governance_bootstrap_page(
@@ -818,7 +809,7 @@ impl DeviceKeyBundle {
         {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        sign_hub_card_governance_bootstrap_page(&self.signing_key.0, unsigned)
+        sign(&self.signing_key.0, unsigned)
     }
 
     pub fn sign_profile_card(
@@ -831,7 +822,7 @@ impl DeviceKeyBundle {
         {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        sign_profile_card(&self.signing_key.0, unsigned)
+        sign(&self.signing_key.0, unsigned)
     }
 
     pub(crate) fn sign_packet(
@@ -859,7 +850,7 @@ impl DeviceKeyBundle {
         {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        sign_current_carriage_proof(&self.signing_key.0, unsigned)
+        sign(&self.signing_key.0, unsigned)
     }
 
     pub fn sign_receipt(
@@ -871,7 +862,7 @@ impl DeviceKeyBundle {
         {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        sign_receipt(&self.signing_key.0, unsigned)
+        sign(&self.signing_key.0, unsigned)
     }
 
     pub fn sign_mailbox_device_command(
@@ -881,7 +872,7 @@ impl DeviceKeyBundle {
         if unsigned.device_id != self.device_id || unsigned.device_generation != self.generation {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        sign_mailbox_device_command(&self.signing_key.0, unsigned)
+        sign(&self.signing_key.0, unsigned)
     }
 }
 

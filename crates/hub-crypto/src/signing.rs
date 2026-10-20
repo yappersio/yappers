@@ -3,7 +3,7 @@
 // This macro implements Signed and preserves the existing typed entry points; it adds no protocol layer.
 macro_rules! signed_body {
     ($signed:ty, $unsigned:ty, $domain:ident, $signature:ident;
-     $validate:ident, $error:ident; $sign:ident; $($vis:vis $verify:ident)?;
+     $validate:ident, $error:ident; $($vis:vis $verify:ident)?;
      [$($derived:ident => $derive:path),*] [$($key:ident)?]) => {
         impl $crate::signing::Signed for $signed {
             type Unsigned = $unsigned;
@@ -24,9 +24,6 @@ macro_rules! signed_body {
                 })
             }
         }
-        pub(crate) fn $sign(key: &$crate::provider::SigningSecret, unsigned: $unsigned) -> Result<$signed, $crate::CryptoError> {
-            $crate::signing::sign(key, unsigned)
-        }
         $($vis fn $verify(key: hub_core::wire::Ed25519PublicKey, value: &$signed) -> Result<(), $crate::CryptoError> {
             $crate::signing::verify(key, value)
         })?
@@ -35,29 +32,21 @@ macro_rules! signed_body {
 
 mod channel_object_grant;
 mod checkpoint_attestation;
-pub(crate) use checkpoint_attestation::sign_checkpoint_attestation;
 pub use checkpoint_attestation::verify_checkpoint_attestation_signature;
 mod media_admission;
 mod media_key_grant;
-pub(crate) use channel_object_grant::sign_channel_object_key_grant;
 pub use channel_object_grant::verify_channel_object_key_grant_signature;
 mod room_scoped_reaction;
-pub(crate) use room_scoped_reaction::sign_room_scoped_reaction_state;
 pub use room_scoped_reaction::verify_room_scoped_reaction_state;
 mod room_target_join;
 pub use media_admission::{MediaAdmissionSigningKey, verify_media_admission_lease_signature};
-pub(crate) use media_key_grant::sign_media_key_grant;
 pub use media_key_grant::verify_media_key_grant_signature;
 mod presence_state;
-pub(crate) use presence_state::sign_presence_state;
 pub use presence_state::verify_presence_state_signature;
 mod room_member_profile_card;
-pub(crate) use room_member_profile_card::sign_room_member_profile_card;
 pub use room_member_profile_card::verify_room_member_profile_card;
-pub(crate) use room_target_join::sign_room_target_join_request;
 pub use room_target_join::verify_room_target_join_request_signature;
 mod typing_signal;
-pub(crate) use typing_signal::sign_typing_signal;
 pub use typing_signal::verify_typing_signal_signature;
 mod video_frame;
 pub(crate) use video_frame::sign_video_frame;
@@ -69,7 +58,6 @@ mod voice_link;
 pub(crate) use voice_link::sign_voice_link_device_proof;
 pub use voice_link::verify_voice_link_device_proof_signature;
 mod voice_state;
-pub(crate) use voice_state::sign_voice_state;
 pub use voice_state::verify_voice_state_signature;
 
 use hub_core::{
@@ -142,19 +130,19 @@ use crate::{
 
 signed_body! {
     PairingRecoveryRequest, PairingRecoveryRequestUnsigned, PairingRecoveryRequest, requester_signature;
-    validate_shape, PairingRecoveryFailed; sign_pairing_recovery_request; pub(crate) verify_pairing_recovery_request_signature;
+    validate_shape, PairingRecoveryFailed; pub(crate) verify_pairing_recovery_request_signature;
     [] []
 }
 
 signed_body! {
     PairingRecoveryBootstrap, PairingRecoveryBootstrapUnsigned, PairingRecoveryBootstrap, source_signature;
-    validate_shape, PairingRecoveryFailed; sign_pairing_recovery_bootstrap; pub verify_pairing_recovery_bootstrap_signature;
+    validate_shape, PairingRecoveryFailed; pub verify_pairing_recovery_bootstrap_signature;
     [] []
 }
 
 signed_body! {
     PairingRecoveryInstalled, PairingRecoveryInstalledUnsigned, PairingRecoveryInstalled, requester_signature;
-    validate_shape, PairingRecoveryFailed; sign_pairing_recovery_installed; pub(crate) verify_pairing_recovery_installed_signature;
+    validate_shape, PairingRecoveryFailed; pub(crate) verify_pairing_recovery_installed_signature;
     [] []
 }
 
@@ -244,7 +232,7 @@ pub(crate) fn verify_device_activation_signature(
 
 signed_body! {
     DeviceManifestCheckpoint, DeviceManifestCheckpointUnsigned, DeviceManifest, root_signature;
-    validate_shape, InvalidProtocolBody; sign_manifest_checkpoint; ;
+    validate_shape, InvalidProtocolBody; ;
     [] []
 }
 
@@ -268,19 +256,19 @@ pub fn verify_manifest_checkpoint(
 
 signed_body! {
     SignedOp, SignedOpUnsigned, DeviceOperation, device_signature;
-    validate_integrity, InvalidProtocolBody; sign_device_operation; pub verify_device_operation;
+    validate_integrity, InvalidProtocolBody; pub verify_device_operation;
     [] []
 }
 
 signed_body! {
     MailboxDeviceCommand, MailboxDeviceCommandUnsigned, MailboxCommand, device_signature;
-    validate_shape, InvalidProtocolBody; sign_mailbox_device_command; pub verify_mailbox_device_command_signature;
+    validate_shape, InvalidProtocolBody; pub verify_mailbox_device_command_signature;
     [] []
 }
 
 signed_body! {
     SignedFriendRequest, FriendRequestUnsigned, FriendRequest, device_signature;
-    validate_shape, InvalidProtocolBody; sign_friend_request; pub verify_friend_request_signature;
+    validate_shape, InvalidProtocolBody; pub verify_friend_request_signature;
     [] []
 }
 
@@ -289,7 +277,7 @@ signed_body! {
 
 signed_body! {
     SignedFriendRejection, FriendRejectionUnsigned, FriendRejection, device_signature;
-    validate_shape, InvalidProtocolBody; sign_friend_rejection; pub verify_friend_rejection_signature;
+    validate_shape, InvalidProtocolBody; pub verify_friend_rejection_signature;
     [] []
 }
 
@@ -298,7 +286,7 @@ signed_body! {
 
 signed_body! {
     SignedFriendCancellation, FriendCancellationUnsigned, FriendCancellation, device_signature;
-    validate_shape, InvalidProtocolBody; sign_friend_cancellation; pub verify_friend_cancellation_signature;
+    validate_shape, InvalidProtocolBody; pub verify_friend_cancellation_signature;
     [] []
 }
 
@@ -307,7 +295,7 @@ signed_body! {
 
 signed_body! {
     SignedRelationshipEvent, RelationshipEventUnsigned, RelationshipEvent, device_signature;
-    validate_integrity, InvalidProtocolBody; sign_relationship_event; pub verify_relationship_event_signature;
+    validate_integrity, InvalidProtocolBody; pub verify_relationship_event_signature;
     [] []
 }
 
@@ -318,7 +306,7 @@ signed_body! {
 
 signed_body! {
     SignedRoomScopedOperation, RoomScopedOperationUnsigned, RoomScopedOperation, device_signature;
-    validate_integrity, InvalidProtocolBody; sign_room_scoped_operation; pub verify_room_scoped_operation_signature;
+    validate_integrity, InvalidProtocolBody; pub verify_room_scoped_operation_signature;
     [] []
 }
 
@@ -327,19 +315,19 @@ signed_body! {
 
 signed_body! {
     StreamResumeCapability, StreamResumeCapabilityUnsigned, StreamResumeCapability, device_signature;
-    validate_shape, InvalidProtocolBody; sign_stream_resume_capability; pub(crate) verify_stream_resume_capability_signature;
+    validate_shape, InvalidProtocolBody; pub(crate) verify_stream_resume_capability_signature;
     [] []
 }
 
 signed_body! {
     StreamSessionProof, StreamSessionProofUnsigned, StreamSessionProof, device_signature;
-    validate_shape, InvalidProtocolBody; sign_stream_session_proof; pub verify_stream_session_proof_signature;
+    validate_shape, InvalidProtocolBody; pub verify_stream_session_proof_signature;
     [] []
 }
 
 signed_body! {
     AudioSessionProof, AudioSessionProofUnsigned, AudioSessionProof, device_signature;
-    validate_shape, InvalidProtocolBody; sign_audio_session_proof; ;
+    validate_shape, InvalidProtocolBody; ;
     [] [signing_public_key]
 }
 
@@ -407,85 +395,85 @@ pub fn verify_room_scoped_session_proof_signature(
 
 signed_body! {
     CatalogRequest, CatalogRequestUnsigned, DeviceCatalogRequest, device_signature;
-    validate_shape, InvalidProtocolBody; sign_catalog_request; pub verify_catalog_request_signature;
+    validate_shape, InvalidProtocolBody; pub verify_catalog_request_signature;
     [request_id => derive_catalog_request_id] []
 }
 
 signed_body! {
     CatalogPage, CatalogPageUnsigned, DeviceCatalogPage, responder_signature;
-    validate_shape, InvalidProtocolBody; sign_catalog_page; pub verify_catalog_page_signature;
+    validate_shape, InvalidProtocolBody; pub verify_catalog_page_signature;
     [page_id => derive_catalog_page_id] []
 }
 
 signed_body! {
     PeerGovernanceRequest, PeerGovernanceRequestUnsigned, PeerGovernanceRequest, requester_signature;
-    validate_shape, InvalidProtocolBody; sign_peer_governance_request; pub verify_peer_governance_request_signature;
+    validate_shape, InvalidProtocolBody; pub verify_peer_governance_request_signature;
     [request_id => derive_peer_governance_request_id] []
 }
 
 signed_body! {
     PeerGovernancePage, PeerGovernancePageUnsigned, PeerGovernancePage, responder_signature;
-    validate_shape, InvalidProtocolBody; sign_peer_governance_page; pub verify_peer_governance_page_signature;
+    validate_shape, InvalidProtocolBody; pub verify_peer_governance_page_signature;
     [page_id => derive_peer_governance_page_id] []
 }
 
 signed_body! {
     ManifestRefreshRequest, ManifestRefreshRequestUnsigned, ManifestRefreshRequest, requester_signature;
-    validate_shape, InvalidProtocolBody; sign_manifest_refresh_request; pub verify_manifest_refresh_request_signature;
+    validate_shape, InvalidProtocolBody; pub verify_manifest_refresh_request_signature;
     [request_id => derive_manifest_refresh_request_id] []
 }
 
 signed_body! {
     ManifestRefreshPage, ManifestRefreshPageUnsigned, ManifestRefreshPage, responder_signature;
-    validate_shape, InvalidProtocolBody; sign_manifest_refresh_page; pub verify_manifest_refresh_page_signature;
+    validate_shape, InvalidProtocolBody; pub verify_manifest_refresh_page_signature;
     [page_id => derive_manifest_refresh_page_id] []
 }
 
 signed_body! {
     ManifestAuthorityBinding, ManifestAuthorityBindingUnsigned, ManifestAuthorityBinding, device_signature;
-    validate_shape, InvalidProtocolBody; sign_manifest_authority_binding; pub verify_manifest_authority_binding_signature;
+    validate_shape, InvalidProtocolBody; pub verify_manifest_authority_binding_signature;
     [binding_id => derive_manifest_authority_binding_id] []
 }
 
 signed_body! {
     AccountGovernanceRequest, AccountGovernanceRequestUnsigned, AccountGovernanceRequest, requester_signature;
-    validate_shape, InvalidProtocolBody; sign_account_governance_request; pub verify_account_governance_request_signature;
+    validate_shape, InvalidProtocolBody; pub verify_account_governance_request_signature;
     [request_id => derive_account_governance_request_id] []
 }
 
 signed_body! {
     AccountGovernancePage, AccountGovernancePageUnsigned, AccountGovernancePage, responder_signature;
-    validate_shape, InvalidProtocolBody; sign_account_governance_page; pub verify_account_governance_page_signature;
+    validate_shape, InvalidProtocolBody; pub verify_account_governance_page_signature;
     [page_id => derive_account_governance_page_id] []
 }
 
 signed_body! {
     HubCardGovernanceBootstrapAnchor, HubCardGovernanceBootstrapAnchorUnsigned, HubCardGovernanceBootstrapAnchor, responder_signature;
-    validate_shape, InvalidProtocolBody; sign_hub_card_governance_bootstrap_anchor; pub verify_hub_card_governance_bootstrap_anchor_signature;
+    validate_shape, InvalidProtocolBody; pub verify_hub_card_governance_bootstrap_anchor_signature;
     [anchor_id => derive_hub_card_governance_bootstrap_anchor_id] []
 }
 
 signed_body! {
     HubCardGovernanceBootstrapPage, HubCardGovernanceBootstrapPageUnsigned, HubCardGovernanceBootstrapPage, responder_signature;
-    validate_shape, InvalidProtocolBody; sign_hub_card_governance_bootstrap_page; pub verify_hub_card_governance_bootstrap_page_signature;
+    validate_shape, InvalidProtocolBody; pub verify_hub_card_governance_bootstrap_page_signature;
     [page_id => derive_hub_card_governance_bootstrap_page_id] []
 }
 
 signed_body! {
     DeviceRouteEnvelope, DeviceRouteUnsigned, DeviceRoute, device_signature;
-    validate_shape, InvalidProtocolBody; sign_device_route; pub verify_device_route_signature;
+    validate_shape, InvalidProtocolBody; pub verify_device_route_signature;
     [] []
 }
 
 signed_body! {
     PairingStableDeviceProof, PairingStableDeviceProofUnsigned, PairingControl, device_signature;
-    validate_shape, InvalidProtocolBody; sign_pairing_stable_device_proof; pub verify_pairing_stable_device_proof;
+    validate_shape, InvalidProtocolBody; pub verify_pairing_stable_device_proof;
     [] []
 }
 
 signed_body! {
     HubCard, HubCardUnsigned, HubCard, device_signature;
-    validate_shape, InvalidProtocolBody; sign_hub_card; ;
+    validate_shape, InvalidProtocolBody; ;
     [] []
 }
 
@@ -502,7 +490,7 @@ pub(crate) fn verify_hub_card_signature(card: &HubCard) -> Result<(), CryptoErro
 
 signed_body! {
     ProfileCard, ProfileCardUnsigned, ProfileCard, device_signature;
-    validate_shape, InvalidProtocolBody; sign_profile_card; ;
+    validate_shape, InvalidProtocolBody; ;
     [] []
 }
 
@@ -544,13 +532,13 @@ pub fn verify_packet_signature(
 
 signed_body! {
     CurrentCarriageProof, CurrentCarriageProofUnsigned, CurrentCarriageProof, device_signature;
-    validate_shape, InvalidProtocolBody; sign_current_carriage_proof; pub verify_current_carriage_proof_signature;
+    validate_shape, InvalidProtocolBody; pub verify_current_carriage_proof_signature;
     [] []
 }
 
 signed_body! {
     Receipt, ReceiptUnsigned, Receipt, device_signature;
-    validate_shape, InvalidProtocolBody; sign_receipt; ;
+    validate_shape, InvalidProtocolBody; ;
     [] []
 }
 

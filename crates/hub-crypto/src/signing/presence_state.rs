@@ -6,7 +6,7 @@ use hub_core::presence_state::{PresenceStateUnsigned, SignedPresenceState};
 
 signed_body! {
     SignedPresenceState, PresenceStateUnsigned, PresenceState, device_signature;
-    validate_shape, InvalidProtocolBody; sign_presence_state; pub verify_presence_state_signature;
+    validate_shape, InvalidProtocolBody; pub verify_presence_state_signature;
     [] []
 }
 

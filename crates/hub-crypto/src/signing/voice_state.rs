@@ -6,7 +6,7 @@ use hub_core::voice_state::{SignedVoiceState, VoiceStateUnsigned};
 
 signed_body! {
     SignedVoiceState, VoiceStateUnsigned, VoiceState, device_signature;
-    validate_shape, InvalidProtocolBody; sign_voice_state; pub verify_voice_state_signature;
+    validate_shape, InvalidProtocolBody; pub verify_voice_state_signature;
     [] []
 }
 

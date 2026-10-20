@@ -13,7 +13,7 @@ use zeroize::Zeroizing;
 use crate::{
     CryptoError,
     provider::SigningSecret,
-    signing::{sign_manifest_checkpoint, sign_root_governance},
+    signing::{sign, sign_root_governance},
 };
 
 pub struct RootSigningKey {
@@ -133,7 +133,7 @@ impl RootSigningKey {
         if unsigned.account_id != self.account_id() {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        sign_manifest_checkpoint(&self.signing_key, unsigned)
+        sign(&self.signing_key, unsigned)
     }
 }
 
