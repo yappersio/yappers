@@ -33,6 +33,7 @@ const TOKYO_LOUNGE = [
 const TOKYO_CREW = {
   key: "tokyo",
   name: "Tokyo Crew",
+  relays: ["https://Tokyo-Relay.Example.org", "https://Backup-Relay.Example.org"],
   owner: "aiko",
   admins: ["deniz"],
   avatar: { from: "#ff5f6d", to: "#ffc371", glyph: "TC", available: true },
@@ -214,6 +215,7 @@ const NIGHT_OWLS = {
 const FILM_CLUB = {
   key: "film-club",
   name: "Film Club",
+  relays: ["https://Film-Relay.Example.org"],
   owner: "lina",
   admins: [],
   avatar: null,

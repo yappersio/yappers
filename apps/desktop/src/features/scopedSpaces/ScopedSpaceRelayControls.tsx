@@ -1,0 +1,117 @@
+import { ChevronRight, Network } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
+import { useShellDrawer } from "../../app/shell/RegionSlots";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { scopedSetSpaceRelays, scopedSpaceRelays } from "../../bridge/scopedRelayBridge";
+import { commandErrorCode } from "../../bridge/scopedValidation";
+import { useI18n } from "../../i18n/I18nProvider";
+import { HubDialog } from "../../shared/ui/overlay/HubDialog";
+import { toast } from "../../shared/ui/overlay/toast";
+import { useConfirm } from "../../shared/ui/overlay/useConfirm";
+import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubField } from "../../shared/ui/primitive/HubField";
+import { HubSkeleton, HubSkeletonGroup } from "../../shared/ui/primitive/HubSkeleton";
+import { HubTextField } from "../../shared/ui/primitive/HubTextField";
+import "./ScopedSpaceRelayControls.css";
+
+export function ScopedSpaceRelayControls({ spaceId, spaceName, canEdit, mobile = false }: {
+  spaceId: string; spaceName: string; canEdit: boolean; mobile?: boolean;
+}) {
+  const text = useI18n().messages.scopedSpaces.relays;
+  const [open, setOpen] = useState(false);
+  return <>
+    {mobile ? <button type="button" onClick={() => setOpen(true)} data-space-relays-open="">
+      <Network size={22} aria-hidden="true" /><span>{text.title}</span><ChevronRight size={20} aria-hidden="true" />
+    </button> : <div data-scope="space-settings" data-part="setting" className="hub-has-scope hub-scope-space-settings hub-has-part hub-part-setting">
+      <span data-scope="space-settings" data-part="setting-text" className="hub-has-scope hub-scope-space-settings hub-has-part hub-part-setting-text">
+        <b>{text.title}</b><span>{text.priority}</span>
+      </span>
+      <HubButton variant="secondary" size="sm" onClick={() => setOpen(true)} data-space-relays-open="">
+        {canEdit ? text.change : text.view}
+      </HubButton>
+    </div>}
+    <ScopedSpaceRelaysDialog spaceId={spaceId} spaceName={spaceName} canEdit={canEdit} open={open} onClose={() => setOpen(false)} />
+  </>;
+}
+
+export function ScopedSpaceRelaysDialog({ spaceId, spaceName, canEdit, open, onClose }: {
+  spaceId: string; spaceName: string; canEdit: boolean; open: boolean; onClose(): void;
+}) {
+  const { messages } = useI18n();
+  const drawer = useShellDrawer();
+  useEffect(() => {
+    if (open && !isMobileRuntime() && drawer.open) drawer.setOpen(false);
+  }, [open, drawer.open, drawer.setOpen]);
+  const text = messages.scopedSpaces.relays;
+  const confirm = useConfirm(), formId = useId();
+  const [relays, setRelays] = useState<string[] | null>(null);
+  const [draft, setDraft] = useState(["", "", ""]);
+  const [busy, setBusy] = useState(false);
+  const generation = useRef(0), editable = useRef(canEdit);
+  editable.current = canEdit;
+  function refused(error: unknown) {
+    const code = commandErrorCode(error);
+    toast.show({ tone: "danger", title: text.title,
+      description: code === "scoped_invalid_input" ? text.invalid : messages.scopedSpaces.errorMessage(code),
+      owner: "space-settings" });
+  }
+  useEffect(() => {
+    const current = ++generation.current;
+    setRelays(null); setBusy(false);
+    if (open) void scopedSpaceRelays(spaceId).then((value) => {
+      if (current !== generation.current) return;
+      setRelays(value); setDraft([value[0] ?? "", value[1] ?? "", value[2] ?? ""]);
+    }, (error: unknown) => { if (current === generation.current) { refused(error); onClose(); } });
+    return () => { generation.current += 1; };
+  }, [spaceId, open]);
+
+  async function persist(value: string[]) {
+    if (busy || !editable.current) return;
+    const current = generation.current;
+    setBusy(true);
+    try {
+      await scopedSetSpaceRelays(spaceId, value);
+      if (current !== generation.current) return;
+      setRelays(value); onClose();
+      toast.show({ tone: "positive", title: text.saved, owner: "space-settings", dedupeKey: `space-relays:${spaceId}` });
+    } catch (error) { if (current === generation.current) refused(error); }
+    finally { if (current === generation.current) setBusy(false); }
+  }
+  async function clear() {
+    const current = generation.current;
+    const result = await confirm({
+      title: text.clearTitle, description: text.clearDescription, confirmLabel: messages.common.clear, tone: "danger",
+      details: <span data-user-text="" dir="auto">{spaceName}</span>,
+      target: { key: `space-relays:${spaceId}`, isCurrent: () => current === generation.current && editable.current },
+    });
+    if (result.status === "confirmed" && current === generation.current) await persist([]);
+  }
+  const next = draft.filter((value) => value !== "");
+  const changed = JSON.stringify(next) !== JSON.stringify(relays ?? []);
+  return (
+    <HubDialog open={open} onClose={onClose} title={text.title}
+      description={text.priority} closeLabel={messages.common.close} size="sm" dismissLocked={busy}
+      contentProps={{ "data-space-relays-dialog": "" }}
+      footer={canEdit ? <>
+        <HubButton variant="ghost" disabled={busy || !relays?.length} onClick={() => void clear()}>{messages.common.clear}</HubButton>
+        <HubButton type="submit" form={formId} variant="primary" busy={busy} disabled={!changed || relays === null}>{messages.common.save}</HubButton>
+      </> : <HubButton className="space-relay-close" onClick={onClose}>{messages.common.close}</HubButton>}
+    >
+      <form id={formId} className="space-relay-fields" noValidate onSubmit={(event) => {
+        event.preventDefault();
+        if (!changed || busy || !canEdit) return;
+        void (next.length === 0 && relays?.length ? clear() : persist(next));
+      }}>
+        {!canEdit && relays?.length === 0 && <p>{text.none}</p>}
+        {relays === null && <HubSkeletonGroup label={messages.common.loading}><HubSkeleton shape="control" /><HubSkeleton shape="control" /></HubSkeletonGroup>}
+        {(relays === null ? [] : canEdit ? draft : relays).map((value, index) => <HubField key={index} label={text.server(index + 1)}>
+          {canEdit ? <HubTextField value={value} placeholder="https://relay.example.org" maxLength={512}
+            readOnly={!canEdit} disabled={busy} autoCapitalize="none" autoCorrect="off" spellCheck={false}
+            data-user-text="" inputMode="url" onChange={(event) => {
+              const value = event.target.value; setDraft((current) => current.map((old, i) => i === index ? value : old));
+            }} /> : <output className="space-relay-value" data-user-text="" dir="ltr">{value}</output>}
+        </HubField>)}
+      </form>
+    </HubDialog>
+  );
+}

@@ -18,10 +18,10 @@ export const networkMessages = {
   description:
     "Relays carry your connections when your devices can't reach others directly.",
   explanation:
-    "Others still reach you whichever relays they use. If your relay stops answering, Yappers switches to the default relays and back by itself.",
+    "Your own relays take priority, followed by Space relays and Yappers relays. Others still reach you whichever relays they use.",
   choicesLabel: "Choose your relays",
   defaultRelays: "Default relays",
-  defaultRelaysHint: "The Yappers relays (Europe, US). Nothing to set up.",
+  defaultRelaysHint: "Space relays first, then Yappers relays (Europe, US).",
   ownRelays: "Your own relays",
   ownRelaysHint: "Up to three relays you run yourself.",
   statusOff: "Relays are off while the network isn't running.",
@@ -30,7 +30,9 @@ export const networkMessages = {
   statusConnecting: "Connecting to your relay...",
   statusFallbackConnecting: "Connecting to the default relays...",
   statusCustom: (host: string) => `Using your relay (${host}).`,
-  statusFallenBack: "Your relay isn't answering, so Yappers is using the default relays.",
+  statusSpace: (host: string) => `Using a Space relay (${host}).`,
+  statusSpaceConnecting: "Connecting to a Space relay…",
+  statusFallenBack: "Preferred relays aren't answering, so Yappers is using the app's relays.",
   statusLastResort: "Our relays aren't answering, so Yappers is using public relays.",
   toastLastResort: "Our relays aren't answering, so Yappers is using public relays.",
   toastLastResortEnded: "Our relays are answering again. Yappers is using them.",
@@ -77,9 +79,9 @@ export const networkMessages = {
     "The settings changed while you were deciding, so nothing was applied. Check them and apply again.",
   toastFellBack: (host: string | null): string =>
     host === null
-      ? "Your relays aren't answering. Yappers switched to the default relays."
-      : `Your relay ${host} isn't answering. Yappers switched to the default relays.`,
-  toastRecovered: (host: string) => `Your relay ${host} is answering again. Yappers is using it.`,
+      ? "Preferred relays aren't answering. Yappers is using another relay."
+      : `${host} isn't answering. Yappers is using another relay.`,
+  toastRecovered: (host: string) => `${host} is answering again. Yappers is using it.`,
   serverTitle: "Add your server",
   serverHint: "It sets your relay and mailbox together. Lost it? Run yappers-server link on the server.",
   serverLinkLabel: "Server link",

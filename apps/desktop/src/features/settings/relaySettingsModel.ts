@@ -130,6 +130,8 @@ export type RelayStatusLine =
   | { kind: "default" }
   | { kind: "connecting" }
   | { kind: "custom"; host: string }
+  | { kind: "space"; host: string }
+  | { kind: "space_connecting" }
   | { kind: "fallback_connecting" }
   | { kind: "last_resort" }
   | { kind: "fallen_back" };
@@ -150,6 +152,10 @@ export function relayStatusLine(status: RelayStatus, applies: boolean): RelaySta
       return { kind: "fallback_connecting" };
     case "custom":
       return { kind: "custom", host: relayHost(status.home ?? "") };
+    case "space":
+      return { kind: "space", host: relayHost(status.home ?? "") };
+    case "space_connecting":
+      return { kind: "space_connecting" };
     case "fallen_back":
       return { kind: "fallen_back" };
   }
@@ -162,8 +168,10 @@ export function relayStatusTone(line: RelayStatusLine): RelayStatusTone {
   switch (line.kind) {
     case "default":
     case "custom":
+    case "space":
       return "positive";
     case "connecting":
+    case "space_connecting":
     case "fallback_connecting":
       return "busy";
     case "fallen_back":

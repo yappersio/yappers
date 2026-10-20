@@ -15,7 +15,7 @@
 // them back when it shows again. Without the shell (tests, galleries) the
 // scene renders inline through the slots' own fallbacks.
 
-import { FolderPlus, ImageIcon, Inbox, Plus, Settings, UserPlus } from "lucide-react";
+import { FolderPlus, ImageIcon, Inbox, Network, Plus, Settings, UserPlus } from "lucide-react";
 import {
   Activity,
   lazy,
@@ -74,6 +74,7 @@ import { ScopedMemberPanel } from "./ScopedMemberPanel";
 import { ScopedPinnedPanel } from "./ScopedPinnedPanel";
 import { ScopedMemberLooksProvider } from "./ScopedRoleName";
 import { ScopedSpaceSettingsPanel } from "./ScopedSpaceSettingsPanel";
+import { ScopedSpaceRelaysDialog } from "./ScopedSpaceRelayControls";
 import { canOpenSpaceSettings } from "./ScopedSpaceSettingsSections";
 import { ScopedSceneEmpty } from "./ScopedSpacesEmpty";
 import { ScopedVoiceSession, useVoiceContextMode } from "./ScopedVoiceSession";
@@ -308,6 +309,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
 
   // -- the side panel ---------------------------------------------------------
   const [panel, setPanel] = useState<ScenePanel>({ kind: "auto" });
+  const [relaysOpen, setRelaysOpen] = useState(false);
   const panelRef = useRef(panel);
   panelRef.current = panel;
   // The search field is open for one channel; another channel starts closed.
@@ -698,6 +700,10 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
             onClick={openInvite}
           />
         )}
+        {!canOpenSettings && space?.isMember && !space.archived && !updateRequired && (
+          <HubIconButton label={text.relays.title} size="md" icon={<Network aria-hidden="true" />}
+            data-space-relays-view="" onClick={() => setRelaysOpen(true)} />
+        )}
       </div>
     </div>
   );
@@ -963,6 +969,8 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   const settingsTarget = settingsChannelId === null ? undefined : channels.find((candidate) => candidate.channelId === settingsChannelId);
   const dialogs = (
     <>
+      <ScopedSpaceRelaysDialog spaceId={spaceId} spaceName={name} canEdit={false}
+        open={relaysOpen} onClose={() => setRelaysOpen(false)} />
       {settingsChannelId !== null && (
         <ScopedChannelSettingsPanel
           key={settingsChannelId}

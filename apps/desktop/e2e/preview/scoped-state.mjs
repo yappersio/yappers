@@ -256,6 +256,7 @@ export function buildSpaceState(spec, localKey) {
     updateRequired: false,
     joinPolicy: spec.joinPolicy,
     historyPolicy: spec.historyPolicy,
+    relays: [...(spec.relays ?? [])],
     defaultPermissions: [...DEFAULT_PERMISSIONS],
     roles: spec.roles.map((role) => ({
       roleId: roleId(key, role.key),

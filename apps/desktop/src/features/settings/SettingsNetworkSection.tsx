@@ -413,6 +413,10 @@ function statusText(line: RelayStatusLine, text: MessageCatalog["network"]): str
       return text.statusFallbackConnecting;
     case "custom":
       return text.statusCustom(line.host);
+    case "space":
+      return text.statusSpace(line.host);
+    case "space_connecting":
+      return text.statusSpaceConnecting;
     case "fallen_back":
       return text.statusFallenBack;
     case "last_resort":

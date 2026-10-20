@@ -20,6 +20,7 @@ import type {
 } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { ScopedMirrorControl } from "./ScopedMirrorControl";
+import { ScopedSpaceRelayControls } from "./ScopedSpaceRelayControls";
 import { HubAccordion, type HubAccordionItem } from "../../shared/ui/primitive/HubAccordion";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
@@ -164,6 +165,7 @@ export function ScopedSpaceSettingsSections({
         {can.manageSpace && <ScopedSpaceNameField spaceId={spaceId} spaceName={spaceName} />}
         {can.manageSpace && <ScopedSpaceAvatarEditor spaceId={spaceId} spaceName={spaceName} avatar={avatar} />}
         <ScopedMirrorControl spaceId={spaceId} />
+        <ScopedSpaceRelayControls spaceId={spaceId} spaceName={spaceName} canEdit={can.manageSpace} />
         <div data-scope="space-settings" data-part="setting"
           className="hub-has-scope hub-scope-space-settings hub-has-part hub-part-setting"
         >
@@ -269,6 +271,7 @@ export function ScopedSpaceSettingsSections({
           <section>
             {can.manageSpace && row("name", <Pencil size={22} aria-hidden="true" />, text.spaceNameLabel, () => onMobilePage?.("name"), spaceName)}
             {row("backdrop", SECTION_ICONS.space, admin.backdropLabel, () => setBackdropOpen(true))}
+            <ScopedSpaceRelayControls spaceId={spaceId} spaceName={spaceName} canEdit={can.manageSpace} mobile />
           </section>
           <section>
             {pages.map((id) => row(id, SECTION_ICONS[id], admin.sectionTitles[id],

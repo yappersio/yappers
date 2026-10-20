@@ -439,6 +439,25 @@ export function governanceHandlers(context) {
     scoped_history_policy(args) {
       return { policy: context.memberSpace(args.spaceId).historyPolicy };
     },
+    scoped_space_relays(args) {
+      return { relays: [...(context.memberSpace(args.spaceId).relays ?? [])] };
+    },
+    scoped_set_space_relays(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "manage_space");
+      if (!Array.isArray(args.relays) || args.relays.length > 3) refuse("scoped_invalid_input");
+      try {
+        const canonical = args.relays.map((value) => {
+          const url = new URL(value);
+          if (url.protocol !== "https:" || url.pathname !== "/" || url.search || url.hash ||
+              url.username || url.password || value.includes("@") || value.trim() !== value) throw new Error("invalid");
+          return url.href;
+        });
+        if (new Set(canonical).size !== canonical.length) throw new Error("duplicate");
+      } catch { refuse("scoped_invalid_input"); }
+      space.relays = [...args.relays];
+      return spaceOperation(space, "space-relays");
+    },
     scoped_set_history_policy(args) {
       const space = context.memberSpace(args.spaceId);
       context.requirePermission(space, "manage_space");

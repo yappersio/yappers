@@ -32,6 +32,8 @@ export const RELAY_STATUS_KINDS = [
   "default",
   "custom_connecting",
   "custom",
+  "space_connecting",
+  "space",
   "fallback_connecting",
   "fallen_back",
 ] as const;
@@ -39,7 +41,7 @@ export const RELAY_STATUS_KINDS = [
 export type RelayStatusKind = (typeof RELAY_STATUS_KINDS)[number];
 
 /** The kinds that name the connected home relay. */
-const RELAY_STATUS_KINDS_WITH_HOME: readonly RelayStatusKind[] = ["custom", "fallen_back"];
+const RELAY_STATUS_KINDS_WITH_HOME: readonly RelayStatusKind[] = ["custom", "space", "fallen_back"];
 
 export const RELAY_NOTICES = [
   "fell_back",

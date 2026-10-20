@@ -14,10 +14,10 @@ export const networkMessages: MessageCatalog["network"] = {
   description:
     "Cihazın doğrudan bağlanamayınca bağlantın aktarma sunucusundan geçer.",
   explanation:
-    "Başkaları hangi sunucuyu kullanırsa kullansın sana ulaşır. Sunucun yanıt vermezse Yappers varsayılanlara geçer, sunucun dönünce ona döner.",
+    "Önce kendi sunucuların, sonra Space ve Yappers sunucuları kullanılır. Başkaları hangi sunucuyu kullanırsa kullansın sana ulaşır.",
   choicesLabel: "Aktarma sunucularını seç",
   defaultRelays: "Varsayılan aktarma sunucuları",
-  defaultRelaysHint: "Yappers sunucuları (Avrupa, ABD). Kurulum gerekmez.",
+  defaultRelaysHint: "Önce Space, ardından Yappers sunucuları (Avrupa, ABD).",
   ownRelays: "Kendi aktarma sunucuların",
   ownRelaysHint: "Senin işlettiğin en fazla üç sunucu.",
   statusOff: "Ağ çalışmadığı için aktarma sunucuları kapalı.",
@@ -26,8 +26,10 @@ export const networkMessages: MessageCatalog["network"] = {
   statusConnecting: "Sunucuna bağlanılıyor…",
   statusFallbackConnecting: "Varsayılan sunuculara bağlanılıyor…",
   statusCustom: (host: string) => `Kendi sunucun kullanılıyor (${host}).`,
+  statusSpace: (host: string) => `Bir Space sunucusu kullanılıyor (${host}).`,
+  statusSpaceConnecting: "Space sunucusuna bağlanılıyor…",
   statusFallenBack:
-    "Sunucun yanıt vermiyor; şimdilik varsayılan sunucular kullanılıyor.",
+    "Tercih edilen sunucular yanıt vermiyor; uygulamanın sunucuları kullanılıyor.",
   statusLastResort: "Sunucularımız yanıt vermiyor; Yappers genel sunucuları kullanıyor.",
   toastLastResort: "Sunucularımız yanıt vermiyor; Yappers genel sunucuları kullanıyor.",
   toastLastResortEnded: "Sunucularımız yeniden yanıt veriyor ve kullanılıyor.",
@@ -74,8 +76,8 @@ export const networkMessages: MessageCatalog["network"] = {
     "Bu arada ayarlar değişti; hiçbir şey uygulanmadı. Kontrol edip tekrar uygula.",
   toastFellBack: (host: string | null): string =>
     host === null
-      ? "Sunucuların yanıt vermiyor. Varsayılan sunuculara geçildi."
-      : `${host} yanıt vermiyor. Varsayılan sunuculara geçildi.`,
+      ? "Tercih edilen sunucular yanıt vermiyor. Başka bir aktarma sunucusu kullanılıyor."
+      : `${host} yanıt vermiyor. Başka bir aktarma sunucusu kullanılıyor.`,
   toastRecovered: (host: string) =>
     `${host} yeniden yanıt veriyor ve kullanılıyor.`,
   serverTitle: "Sunucunu ekle",

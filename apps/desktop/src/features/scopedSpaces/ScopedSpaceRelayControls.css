@@ -1,0 +1,18 @@
+.space-relay-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-inline-size: 0;
+}
+.space-relay-fields input {
+  min-inline-size: 0;
+  text-transform: none;
+}
+.space-relay-value {
+  display: block;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  text-transform: none;
+  user-select: text;
+}
+.space-relay-close { margin-inline-start: auto; }

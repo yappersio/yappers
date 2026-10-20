@@ -107,9 +107,11 @@ function relayConnection(settings: RelaySettings): RelayConnection {
     case "default":
       return "not_reported";
     case "custom_connecting":
+    case "space_connecting":
     case "fallback_connecting":
       return "connecting";
     case "custom":
+    case "space":
       return "connected";
     case "fallen_back":
       return "fell_back";

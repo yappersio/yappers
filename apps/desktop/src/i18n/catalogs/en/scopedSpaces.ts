@@ -38,6 +38,17 @@ import type { Remaining } from "../../../features/scopedSpaces/inviteShare";
 
 
 export const scopedSpacesMessages = {
+  relays: {
+    title: "Space relays",
+    priority: "Your own connection settings take priority.",
+    change: "Change", view: "View",
+    server: (position: number) => `Server ${position}`,
+    saved: "Space relays updated.",
+    none: "No connection servers are set for this Space.",
+    invalid: "Enter up to three different HTTPS server addresses without a path.",
+    clearTitle: "Clear the Space relays?",
+    clearDescription: "Only this Space's server preferences will be cleared.",
+  },
   railTitle: "Spaces",
   railLoading: "Loading Spaces…",
   railEmptyTitle: "No Spaces yet",
