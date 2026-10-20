@@ -427,7 +427,7 @@ fn carried_signal(
     let RoomScopedFrameKind::Typing { signal, .. } = kind else {
         return None;
     };
-    (signal.unsigned.account_id == account_id).then_some(signal.unsigned)
+    (signal.unsigned.account_id == account_id).then_some(signal.unsigned.clone())
 }
 
 /// Who `account` shows typing in `channel_id` now.
@@ -603,7 +603,7 @@ async fn replayed_and_hurried_signals_are_neither_shown_nor_forwarded() {
 
     let now_ms = presence_now_ms();
     let first = signed_signal(&typist, room_id, channel_id, false, now_ms);
-    peer.write(typing_frame(first)).await;
+    peer.write(typing_frame(first.clone())).await;
     let forwarded = listener
         .next_frame(LIVE_BOUND, |kind| carried_signal(kind, typist_id))
         .await
@@ -671,7 +671,7 @@ async fn a_flood_of_stops_is_neither_shown_nor_forwarded() {
     assert!(matches!(changes.try_recv(), Err(TryRecvError::Empty)));
 
     let typing = signed_signal(&typist, room_id, channel_id, false, now_ms + 100);
-    peer.write(typing_frame(typing)).await;
+    peer.write(typing_frame(typing.clone())).await;
     let first = listener
         .next_frame(LIVE_BOUND, |kind| carried_signal(kind, typist_id))
         .await;

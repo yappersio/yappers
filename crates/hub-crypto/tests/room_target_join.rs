@@ -48,7 +48,7 @@ fn target_join_signatures_match_independent_basic_and_maximum_vectors() {
         let unsigned: RoomTargetJoinRequestUnsigned =
             decode_canonical_body(&vector(&format!("{label}.unsigned"))).unwrap();
         let key = device(5, unsigned.requester_device_generation);
-        let signed = key.sign_room_target_join_request(unsigned).unwrap();
+        let signed = key.sign_room_target_join_request(unsigned.clone()).unwrap();
         assert_eq!(
             encode_canonical_body(&signed).unwrap(),
             vector(&format!("{label}.signed"))
@@ -83,7 +83,7 @@ fn target_join_signatures_bind_every_context_and_domain_without_authority_claims
     let mut mutations = Vec::new();
     macro_rules! mutate {
         ($field:ident,$value:expr) => {{
-            let mut value = original;
+            let mut value = original.clone();
             value.unsigned.$field = $value;
             mutations.push(value);
         }};
@@ -116,7 +116,7 @@ fn target_join_signatures_bind_every_context_and_domain_without_authority_claims
     ] {
         let bytes = signature_preimage(domain, &encode_canonical_body(&original.unsigned).unwrap())
             .unwrap();
-        let mut replay = original;
+        let mut replay = original.clone();
         replay.device_signature =
             Ed25519Signature::from_bytes(SigningKey::from_bytes(&[5; 32]).sign(&bytes).to_bytes());
         assert!(matches!(
@@ -132,7 +132,7 @@ fn target_join_signatures_bind_every_context_and_domain_without_authority_claims
         device(5, 2).sign_room_target_join_request(basic()),
         Err(CryptoError::SigningIdentityMismatch)
     ));
-    let mut invalid = original;
+    let mut invalid = original.clone();
     invalid.unsigned.request_nonce = [0; 32];
     assert!(matches!(
         verify_room_target_join_request_signature(key.signing_key().public_key(), &invalid),

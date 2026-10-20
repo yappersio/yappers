@@ -186,7 +186,10 @@ fn header() -> VideoFrameHeader {
 
 #[test]
 fn every_stream_control_round_trips_and_keeps_its_bound() {
-    assert_eq!(STREAM_CONTROL_BYTES, 433);
+    assert_eq!(
+        STREAM_CONTROL_BYTES,
+        434 + hub_core::limits::SMALL_EXTENSION_BYTES
+    );
     for control in controls() {
         let encoded = encode_canonical_body(&control).unwrap();
         assert!(encoded.len() <= STREAM_CONTROL_BYTES, "{control:?}");
@@ -203,7 +206,10 @@ fn every_stream_control_round_trips_and_keeps_its_bound() {
         );
     }
     let key_grant = encode_canonical_body(&StreamControl::KeyGrant(grant())).unwrap();
-    assert_eq!(key_grant.len(), STREAM_CONTROL_BYTES);
+    assert_eq!(
+        key_grant.len(),
+        STREAM_CONTROL_BYTES - hub_core::limits::SMALL_EXTENSION_BYTES
+    );
     assert_eq!(StreamControl::Info(info()).generation(), Some(GENERATION));
     assert_eq!(StreamControl::Stop.generation(), None);
 }
@@ -305,8 +311,14 @@ fn stream_controls_reject_what_is_out_of_bounds() {
 
 #[test]
 fn a_signed_frame_round_trips_and_names_its_payload() {
-    assert_eq!(VIDEO_FRAME_ORIGIN_BYTES, 163);
-    assert_eq!(VIDEO_FRAME_ENVELOPE_BYTES, 245);
+    assert_eq!(
+        VIDEO_FRAME_ORIGIN_BYTES,
+        163 + hub_core::limits::SMALL_EXTENSION_BYTES
+    );
+    assert_eq!(
+        VIDEO_FRAME_ENVELOPE_BYTES,
+        245 + hub_core::limits::SMALL_EXTENSION_BYTES
+    );
     assert_eq!(
         VIDEO_FRAME_PAYLOAD_MAX_BYTES + VIDEO_FRAME_ENVELOPE_BYTES,
         VIDEO_FRAME_MAX_BYTES

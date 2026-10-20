@@ -1080,6 +1080,7 @@ fn authorize_device(account: &TestAccount, device: &DeviceKeyBundle) {
     let current = load_current_governance(store, account_id).expect("load governance");
     let reduction = current.complete().reduction();
     let payload = DeviceAuthorizedPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         device_id: device.device_id(),
         device_generation: device.generation(),
@@ -1201,6 +1202,7 @@ fn signed_authorization(
     let account_id = account.account_id();
     let current = load_current_governance(account.app.store(), account_id).expect("governance");
     let payload = DeviceAuthorizedPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         device_id: device.device_id(),
         device_generation: device.generation(),

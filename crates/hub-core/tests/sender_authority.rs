@@ -106,6 +106,7 @@ fn artifact_subject_kind_and_page_sequence_reject_substitution_cursor_count_and_
         complete: true,
     };
     page.validate_shape().unwrap();
+    encode_canonical_body(&page).unwrap();
     let mut sequence = ArtifactAuthorityPageSequence::new(&authority_carrier).unwrap();
     sequence.accept_page(&page).unwrap();
     assert!(sequence.pages_complete());

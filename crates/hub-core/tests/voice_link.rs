@@ -301,12 +301,30 @@ fn voice_link_frames_match_independent_vectors() {
 
 #[test]
 fn voice_link_bodies_meet_their_exact_bounds() {
-    assert_eq!(VOICE_LINK_HELLO_BYTES, 266);
-    assert_eq!(VOICE_LINK_TRANSCRIPT_BYTES, 533);
-    assert_eq!(VOICE_LINK_PROOF_UNSIGNED_BYTES, 66);
-    assert_eq!(VOICE_LINK_PROOF_BYTES, 131);
-    assert_eq!(VOICE_LINK_READY_BYTES, 33);
-    assert_eq!(VOICE_LINK_FRAME_BYTES, 435);
+    assert_eq!(
+        VOICE_LINK_HELLO_BYTES,
+        266 + hub_core::limits::FRAME_EXTENSION_BYTES
+    );
+    assert_eq!(
+        VOICE_LINK_TRANSCRIPT_BYTES,
+        533 + 2 * hub_core::limits::FRAME_EXTENSION_BYTES
+    );
+    assert_eq!(
+        VOICE_LINK_PROOF_UNSIGNED_BYTES,
+        66 + hub_core::limits::FRAME_EXTENSION_BYTES
+    );
+    assert_eq!(
+        VOICE_LINK_PROOF_BYTES,
+        132 + hub_core::limits::FRAME_EXTENSION_BYTES
+    );
+    assert_eq!(
+        VOICE_LINK_READY_BYTES,
+        33 + hub_core::limits::FRAME_EXTENSION_BYTES
+    );
+    assert_eq!(
+        VOICE_LINK_FRAME_BYTES,
+        436 + hub_core::limits::SMALL_EXTENSION_BYTES
+    );
 
     let issued = 1 << 63;
     let maximal = |hello: VoiceLinkHello| VoiceLinkHello {
@@ -318,7 +336,7 @@ fn voice_link_bodies_meet_their_exact_bounds() {
     let hello = maximal(initiator());
     assert_eq!(
         encode_canonical_body(&hello).unwrap().len(),
-        VOICE_LINK_HELLO_BYTES
+        VOICE_LINK_HELLO_BYTES - hub_core::limits::FRAME_EXTENSION_BYTES
     );
     let maximal_transcript = VoiceLinkTranscript {
         version: WireVersion::new(),
@@ -327,7 +345,7 @@ fn voice_link_bodies_meet_their_exact_bounds() {
     };
     assert_eq!(
         encode_canonical_body(&maximal_transcript).unwrap().len(),
-        VOICE_LINK_TRANSCRIPT_BYTES
+        VOICE_LINK_TRANSCRIPT_BYTES - 2 * (hub_core::limits::FRAME_EXTENSION_BYTES - 1)
     );
 
     let mut maximal_grant = grant();
@@ -344,7 +362,7 @@ fn voice_link_bodies_meet_their_exact_bounds() {
         )))
         .unwrap()
         .len(),
-        VOICE_LINK_FRAME_BYTES - 1
+        VOICE_LINK_FRAME_BYTES - 1 - hub_core::limits::SMALL_EXTENSION_BYTES
     );
     // A stream key grant is the largest frame: one tag byte more.
     assert_eq!(
@@ -353,7 +371,7 @@ fn voice_link_bodies_meet_their_exact_bounds() {
         ))))
         .unwrap()
         .len(),
-        VOICE_LINK_FRAME_BYTES
+        VOICE_LINK_FRAME_BYTES - hub_core::limits::SMALL_EXTENSION_BYTES
     );
 
     // Trailing bytes, a later wire version and an oversize body do not decode.

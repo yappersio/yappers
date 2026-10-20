@@ -141,7 +141,7 @@ fn friendship_request_signature_binds_all_tuple_fields_after_identifier_recomput
         decode_canonical_body(&vector("request.unsigned")).unwrap();
     let signed = device.sign_friend_request(unsigned).unwrap();
     for field in 0..7 {
-        let mut changed = signed;
+        let mut changed = signed.clone();
         let body = &mut changed.unsigned;
         match field {
             0 => body.target.attempt.sender_account_id = AccountId::from_bytes([9; 32]),
@@ -171,7 +171,7 @@ fn friendship_decision_signatures_bind_recipient_time_manifest_and_exact_target(
     let signed_reject = device.sign_friend_rejection(rejection).unwrap();
     let signed_cancel = device.sign_friend_cancellation(cancellation).unwrap();
     for timestamp in [false, true] {
-        let mut changed = signed_reject;
+        let mut changed = signed_reject.clone();
         if timestamp {
             changed.unsigned.recipient_time_ms += 1;
             changed.unsigned.retry_after_ms += 1;
@@ -185,7 +185,7 @@ fn friendship_decision_signatures_bind_recipient_time_manifest_and_exact_target(
         );
     }
     for manifest in [false, true] {
-        let mut changed = signed_cancel;
+        let mut changed = signed_cancel.clone();
         if manifest {
             changed.unsigned.author.manifest_id = ManifestId::from_bytes([9; 32]);
         } else {

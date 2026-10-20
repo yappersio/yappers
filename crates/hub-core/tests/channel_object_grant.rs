@@ -72,7 +72,7 @@ fn channel_grant_shape_vectors_and_maximum_bounds_are_exact() {
             value
         );
         if label == "maximum" {
-            assert_eq!((aad.len(), unsigned.len(), signed.len()), (373, 454, 519));
+            assert_eq!((aad.len(), unsigned.len(), signed.len()), (373, 454, 520));
         }
     }
 }
@@ -150,7 +150,7 @@ fn channel_grant_pages_allow_32_and_reject_33_without_completeness_claim() {
         grants: BoundedVec::new(vec![value.clone(); 32]).unwrap(),
     };
     let bytes = encode_canonical_body(&page).unwrap();
-    assert_eq!(bytes.len(), 2 + 32 * 519);
+    assert_eq!(bytes.len(), 2 + 32 * 520);
     assert!(bytes.len() <= CHANNEL_OBJECT_KEY_GRANT_PAGE_BYTES);
     assert_eq!(
         decode_canonical_body::<ChannelObjectKeyGrantPage>(&bytes).unwrap(),

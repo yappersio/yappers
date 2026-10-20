@@ -226,7 +226,7 @@ fn largest_shape_valid_active_proof_stays_bounded_by_nested_cap() {
     let proof = largest_shape_valid_active_proof();
     let nested = encode_canonical_body(&proof).unwrap();
 
-    assert_eq!(nested.len(), 88_578);
+    assert_eq!(nested.len(), 88_642);
     assert!(nested.len() <= RELATIONSHIP_LANE_PROOF_BYTES);
     assert_eq!(proof.events.len(), 64);
     assert!(encode_canonical_body(&RelationshipLaneProofCarrier::active(proof)).is_ok());

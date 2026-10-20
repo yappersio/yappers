@@ -804,7 +804,7 @@ fn acceptance_operation(
 fn acceptance_carries_inline_join_request_and_checks_binding() {
     let invite = invite_operation();
     let request = join_request(invite.unsigned.operation_id);
-    let acceptance = acceptance_operation(request, invite.unsigned.operation_id);
+    let acceptance = acceptance_operation(request.clone(), invite.unsigned.operation_id);
     validate_target_invite_acceptance_context(&invite, &acceptance).unwrap();
 
     let DecodedRoomScopedControlAction::TargetInviteAccepted(accepted) =
@@ -819,7 +819,7 @@ fn acceptance_carries_inline_join_request_and_checks_binding() {
 fn acceptance_rejects_mismatched_inline_request() {
     let invite = invite_operation();
     let valid_request = join_request(invite.unsigned.operation_id);
-    let valid = acceptance_operation(valid_request, invite.unsigned.operation_id);
+    let valid = acceptance_operation(valid_request.clone(), invite.unsigned.operation_id);
     validate_target_invite_acceptance_context(&invite, &valid).unwrap();
 
     // Wrong invite id inside the inline request.
@@ -831,7 +831,7 @@ fn acceptance_rejects_mismatched_inline_request() {
     ));
 
     // Wrong requester account inside the inline request.
-    let mut mismatched_requester = valid_request;
+    let mut mismatched_requester = valid_request.clone();
     mismatched_requester.unsigned.requester_account_id = AccountId::from_bytes([50; 32]);
     let bad = acceptance_operation(mismatched_requester, invite.unsigned.operation_id);
     assert!(matches!(

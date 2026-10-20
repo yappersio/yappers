@@ -43,7 +43,7 @@ fn typing_signal_matches_independent_openssl_vectors() {
         verify_typing_signal_signature(public_key, &signal).unwrap();
 
         // Ed25519 is deterministic: the device signs exactly the vector.
-        let resigned = author.sign_typing_signal(signal.unsigned).unwrap();
+        let resigned = author.sign_typing_signal(signal.unsigned.clone()).unwrap();
         assert_eq!(
             encode_canonical_body(&resigned).unwrap(),
             signed_bytes,

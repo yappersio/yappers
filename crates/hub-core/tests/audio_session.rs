@@ -80,16 +80,16 @@ fn canonical_records_round_trip_as_live_audio_frames() {
 #[test]
 fn hello_transcript_binds_exact_session_and_transport() {
     let value = hello_transcript();
-    assert!(value.validate_exact(parameters()).is_ok());
+    assert!(value.clone().validate_exact(parameters()).is_ok());
 
-    let mut roles = value;
+    let mut roles = value.clone();
     roles.initiator_hello.role = AudioSessionRole::RESPONDER;
     assert_eq!(
         roles.validate_shape(),
         Err(AudioSessionShapeError::RoleMismatch)
     );
 
-    let mut replay = value;
+    let mut replay = value.clone();
     replay.responder_hello.connection_nonce = replay.initiator_hello.connection_nonce;
     assert_eq!(
         replay.validate_shape(),
@@ -112,7 +112,7 @@ fn exact_validation_rejects_replay_identity_scope_and_transport_substitution() {
     let mut expected = parameters();
     expected.context.session_id = AudioSessionId::from_bytes([0x51; 16]);
     assert_exact_error(
-        value,
+        value.clone(),
         expected,
         exporter,
         AudioSessionShapeError::SessionMismatch,
@@ -122,7 +122,7 @@ fn exact_validation_rejects_replay_identity_scope_and_transport_substitution() {
     expected.context.offerer.account_id = AccountId::from_bytes([0x52; 32]);
     expected.offerer.participant.account_id = expected.context.offerer.account_id;
     assert_exact_error(
-        value,
+        value.clone(),
         expected,
         exporter,
         AudioSessionShapeError::AccountMismatch,
@@ -132,7 +132,7 @@ fn exact_validation_rejects_replay_identity_scope_and_transport_substitution() {
     expected.context.offerer.device_id = DeviceId::from_bytes([0x53; 32]);
     expected.offerer.participant.device_id = expected.context.offerer.device_id;
     assert_exact_error(
-        value,
+        value.clone(),
         expected,
         exporter,
         AudioSessionShapeError::DeviceMismatch,
@@ -142,7 +142,7 @@ fn exact_validation_rejects_replay_identity_scope_and_transport_substitution() {
     expected.context.answerer.device_generation += 1;
     expected.answerer.participant.device_generation = expected.context.answerer.device_generation;
     assert_exact_error(
-        value,
+        value.clone(),
         expected,
         exporter,
         AudioSessionShapeError::GenerationMismatch,
@@ -152,7 +152,7 @@ fn exact_validation_rejects_replay_identity_scope_and_transport_substitution() {
     expected.context.answerer.manifest_id = ManifestId::from_bytes([0x54; 32]);
     expected.answerer.participant.manifest_id = expected.context.answerer.manifest_id;
     assert_exact_error(
-        value,
+        value.clone(),
         expected,
         exporter,
         AudioSessionShapeError::ManifestMismatch,
@@ -161,7 +161,7 @@ fn exact_validation_rejects_replay_identity_scope_and_transport_substitution() {
     let mut expected = parameters();
     expected.offerer.endpoint_id = IrohEndpointId::from_bytes([0x56; 32]);
     assert_exact_error(
-        value,
+        value.clone(),
         expected,
         exporter,
         AudioSessionShapeError::EndpointMismatch,
@@ -170,7 +170,7 @@ fn exact_validation_rejects_replay_identity_scope_and_transport_substitution() {
     let mut expected = parameters();
     expected.transport_epoch += 1;
     assert_exact_error(
-        value,
+        value.clone(),
         expected,
         exporter,
         AudioSessionShapeError::TransportEpochMismatch,
@@ -179,7 +179,7 @@ fn exact_validation_rejects_replay_identity_scope_and_transport_substitution() {
     let mut expected = parameters();
     expected.selected_bitrate_bps = 32_000;
     assert_exact_error(
-        value,
+        value.clone(),
         expected,
         exporter,
         AudioSessionShapeError::CodecMismatch,
@@ -202,7 +202,7 @@ fn deadline_offer_and_capability_are_exact() {
     let mut expected = parameters();
     expected.offer_packet_id = PacketId::from_bytes([0x61; 32]);
     assert_exact_error(
-        value,
+        value.clone(),
         expected,
         exporter,
         AudioSessionShapeError::OfferMismatch,
@@ -212,7 +212,7 @@ fn deadline_offer_and_capability_are_exact() {
     expected.admission_capability_id =
         derive_audio_admission_capability_id(&AudioAdmissionSecret::from_bytes([0x62; 32]));
     assert_exact_error(
-        value,
+        value.clone(),
         expected,
         exporter,
         AudioSessionShapeError::AdmissionCapabilityMismatch,
@@ -242,37 +242,37 @@ fn proof_binds_transcript_role_key_and_admission_capability() {
     let initiator = proof(AudioSessionRole::INITIATOR);
     assert!(
         initiator
-            .validate_exact(transcript, AudioSessionRole::INITIATOR, public_key(0x31))
+            .validate_exact(&transcript, AudioSessionRole::INITIATOR, public_key(0x31))
             .is_ok()
     );
 
     let responder = proof(AudioSessionRole::RESPONDER);
     assert!(
         responder
-            .validate_exact(transcript, AudioSessionRole::RESPONDER, public_key(0x32))
+            .validate_exact(&transcript, AudioSessionRole::RESPONDER, public_key(0x32))
             .is_ok()
     );
 
     assert_eq!(
-        initiator.validate_exact(transcript, AudioSessionRole::RESPONDER, public_key(0x31)),
+        initiator.validate_exact(&transcript, AudioSessionRole::RESPONDER, public_key(0x31)),
         Err(AudioSessionShapeError::RoleMismatch)
     );
     assert_eq!(
-        initiator.validate_exact(transcript, AudioSessionRole::INITIATOR, public_key(0x33)),
+        initiator.validate_exact(&transcript, AudioSessionRole::INITIATOR, public_key(0x33)),
         Err(AudioSessionShapeError::SigningKeyMismatch)
     );
 
     let mut wrong_transcript = initiator.clone();
     wrong_transcript.unsigned.transcript_id = AudioSessionTranscriptId::from_bytes([0x34; 32]);
     assert_eq!(
-        wrong_transcript.validate_exact(transcript, AudioSessionRole::INITIATOR, public_key(0x31)),
+        wrong_transcript.validate_exact(&transcript, AudioSessionRole::INITIATOR, public_key(0x31)),
         Err(AudioSessionShapeError::TranscriptMismatch)
     );
 
     let mut wrong_secret = initiator.clone();
     wrong_secret.unsigned.admission_secret = Some(AudioAdmissionSecret::from_bytes([0x35; 32]));
     assert_eq!(
-        wrong_secret.validate_exact(transcript, AudioSessionRole::INITIATOR, public_key(0x31)),
+        wrong_secret.validate_exact(&transcript, AudioSessionRole::INITIATOR, public_key(0x31)),
         Err(AudioSessionShapeError::AdmissionCapabilityMismatch)
     );
     assert_eq!(
@@ -396,11 +396,11 @@ fn emit_current_canonical_audio_vectors() {
 
 const INITIATOR_HELLO_HEX: &str = "0101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202030303030303030303030303030303030303030303030303030303030303030304050505050505050505050505050505050505050505050505050505050505050506060606060606060606060606060606060606060606060606060606060606060707070707070707070707070707070707070707070707070707070707070707080909090909090909090909090909090909090909090909090909090909090909010000010180f70214807d80f70280bab7030a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a7a611f1e879c0bce90d659dcd40b201622c7378052d76bdbd1b67a606ddfa6aa020202020202020202020202020202020202020202020202020202020202020203030303030303030303030303030303030303030303030303030303030303030405050505050505050505050505050505050505050505050505050505050505050b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b060606060606060606060606060606060606060606060606060606060606060607070707070707070707070707070707070707070707070707070707070707070809090909090909090909090909090909090909090909090909090909090909090d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0dc0bb0102904e9088b8031010101010101010101010101010101010101010101010101010101010101010";
 const RESPONDER_HELLO_HEX: &str = "0102010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202030303030303030303030303030303030303030303030303030303030303030304050505050505050505050505050505050505050505050505050505050505050506060606060606060606060606060606060606060606060606060606060606060707070707070707070707070707070707070707070707070707070707070707080909090909090909090909090909090909090909090909090909090909090909010000010180f70214807d80f70280bab7030a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a7a611f1e879c0bce90d659dcd40b201622c7378052d76bdbd1b67a606ddfa6aa020202020202020202020202020202020202020202020202020202020202020203030303030303030303030303030303030303030303030303030303030303030405050505050505050505050505050505050505050505050505050505050505050b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b060606060606060606060606060606060606060606060606060606060606060607070707070707070707070707070707070707070707070707070707070707070809090909090909090909090909090909090909090909090909090909090909090d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0dc0bb0102904e9088b8031111111111111111111111111111111111111111111111111111111111111111";
-const PROOF_HEX: &str = "0101018eae3662e5670b17068a1cc91d0e618ce35631debfcefbf7ec5e82a3d22ce79f010f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f313131313131313131313131313131313131313131313131313131313131313113131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313";
-const READY_HEX: &str = "018eae3662e5670b17068a1cc91d0e618ce35631debfcefbf7ec5e82a3d22ce79f";
+const PROOF_HEX: &str = "0101019b06500f30c84ddfdfa59f7e7a994af6e15a49f647d2626c3b9ba32360f8570f010f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f00313131313131313131313131313131313131313131313131313131313131313113131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313";
+const READY_HEX: &str = "019b06500f30c84ddfdfa59f7e7a994af6e15a49f647d2626c3b9ba32360f8570f";
 const DENY_HEX: &str = "01010101010101010101010101010101010203";
 const REPORT_HEX: &str = "0101010101010101010101010101010101020318f40312020103a01f";
-const TRANSCRIPT_ID_HEX: &str = "8eae3662e5670b17068a1cc91d0e618ce35631debfcefbf7ec5e82a3d22ce79f";
+const TRANSCRIPT_ID_HEX: &str = "9b06500f30c84ddfdfa59f7e7a994af6e15a49f647d2626c3b9ba32360f8570f";
 
 fn assert_exact_error(
     transcript: AudioSessionTranscript,

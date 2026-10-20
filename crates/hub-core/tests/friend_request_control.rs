@@ -131,14 +131,14 @@ fn friendship_control_rejects_mismatched_target_and_each_tuple_substitution() {
         }
         assert!(changed.validate_shape().is_err());
         let bytes = postcard::to_allocvec(&FriendRequestUnsigned {
-            target: changed,
+            target: changed.clone(),
             ..request()
         })
         .unwrap();
         assert!(decode_canonical_body::<FriendRequestUnsigned>(&bytes).is_err());
         assert!(
             encode_canonical_body(&FriendRejectionUnsigned {
-                target: changed,
+                target: changed.clone(),
                 ..rejection()
             })
             .is_err()
@@ -211,7 +211,7 @@ fn friendship_rejection_deadline_is_exact_and_overflow_fails() {
         assert!(
             encode_canonical_body(&FriendRejectionUnsigned {
                 retry_after_ms: valid.retry_after_ms - 1,
-                ..valid
+                ..valid.clone()
             })
             .is_err()
         );
@@ -219,7 +219,7 @@ fn friendship_rejection_deadline_is_exact_and_overflow_fails() {
             assert!(
                 encode_canonical_body(&FriendRejectionUnsigned {
                     retry_after_ms: valid.retry_after_ms + 1,
-                    ..valid
+                    ..valid.clone()
                 })
                 .is_err()
             );
@@ -242,6 +242,13 @@ fn reject_bad_encoding<T: CanonicalBody>(body: T) {
     assert!(decode_canonical_body::<T>(&unknown).is_err());
     let mut trailing = bytes.clone();
     trailing.push(0);
+    if body.extensions().is_some_and(|region| region.is_empty()) {
+        assert!(matches!(
+            decode_canonical_body::<T>(&trailing),
+            Err(CanonicalWireError::NonCanonical)
+        ));
+        trailing.push(0);
+    }
     assert!(matches!(
         decode_canonical_body::<T>(&trailing),
         Err(CanonicalWireError::TrailingBytes { .. })
@@ -286,7 +293,7 @@ fn friendship_control_encoding_rejects_unknown_trailing_overlong_and_oversized()
     maximal.retry_after_ms = u64::MAX;
     assert_eq!(
         encode_canonical_body(&maximal).unwrap().len(),
-        FRIEND_REQUEST_CONTROL_UNSIGNED_BYTES
+        FRIEND_REQUEST_CONTROL_UNSIGNED_BYTES - 2 * hub_core::limits::SMALL_EXTENSION_BYTES + 1
     );
     let signed = SignedFriendRejection {
         version: WireVersion::new(),
@@ -295,6 +302,6 @@ fn friendship_control_encoding_rejects_unknown_trailing_overlong_and_oversized()
     };
     assert_eq!(
         encode_canonical_body(&signed).unwrap().len(),
-        FRIEND_REQUEST_CONTROL_SIGNED_BYTES
+        FRIEND_REQUEST_CONTROL_SIGNED_BYTES - 2 * hub_core::limits::SMALL_EXTENSION_BYTES + 1
     );
 }

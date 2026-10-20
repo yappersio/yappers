@@ -397,14 +397,14 @@ async fn live_audio_runtime_binds_durable_acceptance_and_stops_on_authority_chan
             .as_bytes()
     );
 
-    let mut responder_hello = prepared.hello;
+    let mut responder_hello = prepared.hello.clone();
     responder_hello.role = AudioSessionRole::RESPONDER;
     responder_hello.connection_nonce = hub_core::wire::AudioSessionNonce::from_bytes([194; 32]);
     let exporter = AudioSessionExporterSecret::try_from_bytes([195; 32]).unwrap();
     let transcript = bind_audio_session_exporter(
         AudioSessionHelloTranscript {
             version: WireVersion::new(),
-            initiator_hello: prepared.hello,
+            initiator_hello: prepared.hello.clone(),
             responder_hello,
         },
         &exporter,

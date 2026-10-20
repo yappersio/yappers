@@ -27,6 +27,7 @@ pub(crate) fn region(field: usize, value_bytes: usize) -> Vec<u8> {
 
 pub fn encode_canonical_body<T: CanonicalBody>(value: &T) -> Result<Vec<u8>, CanonicalWireError> {
     let bytes = hub_core::codec::encode_canonical_body(value)?;
+    nested_signed_regions(value);
     let name = std::any::type_name::<T>().rsplit("::").next().unwrap();
     if !OWNERS.contains(&name)
         || !value.extensions().is_some_and(|ext| ext.is_empty())
@@ -85,6 +86,62 @@ pub fn encode_canonical_body<T: CanonicalBody>(value: &T) -> Result<Vec<u8>, Can
     ));
     eprintln!("REGION_CONTRACT {}", std::any::type_name::<T>());
     Ok(bytes)
+}
+
+fn nested_signed_regions<T: CanonicalBody>(value: &T) {
+    static SEEN: OnceLock<Mutex<BTreeSet<&'static str>>> = OnceLock::new();
+    let first = SEEN
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap()
+        .insert(T::BODY_NAME);
+    if first {
+        inspect_envelope(T::BODY_NAME, &postcard::to_allocvec(value).unwrap());
+    }
+}
+
+fn inspect_envelope(name: &str, raw: &[u8]) {
+    fn capacity<U: CanonicalBody>(_: &U) -> usize {
+        U::MAX_EXTENSION_BYTES
+    }
+    // Decode the test fixture's raw representation, not a production downcast
+    // or trust flag. IDs/signatures are irrelevant to the envelope size check.
+    macro_rules! envelopes {
+        ($($ty:ty),+ $(,)?) => {$(
+            if name == <$ty>::BODY_NAME {
+                let mut envelope: $ty = postcard::from_bytes(raw).unwrap();
+                encode_canonical_body(&envelope.unsigned).unwrap();
+                if !envelope.unsigned.extensions().unwrap().is_empty() { return; }
+                let cap = capacity(&envelope.unsigned);
+                let full = (0..cap).map(|n| region(2, n)).find(|bytes| bytes.len() == cap).unwrap();
+                envelope.unsigned.ext = postcard::from_bytes(&full).unwrap();
+                envelope.validate_nested_regions().unwrap();
+                assert!(postcard::to_allocvec(&envelope).unwrap().len() <= <$ty>::MAX_BODY_BYTES);
+                envelope.unsigned.ext = postcard::from_bytes(&region(3, 1)).unwrap();
+                assert!(matches!(envelope.validate_nested_regions(),
+                    Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(3)))));
+            }
+        )+};
+    }
+    envelopes!(
+        hub_core::account_backup::AccountBackupEnvelope,
+        hub_core::account_governance::AccountGovernanceRequest,
+        hub_core::account_governance::AccountGovernancePage,
+        hub_core::audio_session::AudioSessionProof,
+        hub_core::device_catalog::CatalogPage,
+        hub_core::governance_checkpoint::SignedCheckpointAttestation,
+        hub_core::manifest::DeviceManifestCheckpoint,
+        hub_core::manifest::DeviceRouteEnvelope,
+        hub_core::hub_card::HubCard,
+        hub_core::hub_card_governance_bootstrap::HubCardGovernanceBootstrapAnchor,
+        hub_core::hub_card_governance_bootstrap::HubCardGovernanceBootstrapPage,
+        hub_core::hub_card_governance_bootstrap::HubCardGovernanceBootstrapRequest,
+        hub_core::manifest_authority::ManifestAuthorityBinding,
+        hub_core::manifest_refresh::ManifestRefreshPage,
+        hub_core::manifest_refresh::ManifestRefreshRequest,
+        hub_core::peer_governance_exchange::PeerGovernancePage,
+        hub_core::stream_session::StreamSessionProof,
+    );
 }
 
 // Filled from the reviewed region-owner inventory; forwarding ID envelopes need

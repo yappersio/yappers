@@ -183,9 +183,9 @@ fn ended_session_refuses_replays_until_its_horizon() {
 
     // Inside the horizon its id stays fenced: no second session under it, no other answer,
     // and an exact replay of a recorded answer or stop changes nothing.
-    let mut reused = ended.offer;
+    let mut reused = ended.offer.clone();
     reused.context.max_duration_ms = 19_000;
-    for offer in [ended.offer, reused] {
+    for offer in [ended.offer.clone(), reused] {
         assert!(matches!(
             record_at(
                 &store,

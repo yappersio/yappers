@@ -207,7 +207,7 @@ fn digest_and_event_set_hash_vectors_are_stable() {
     let digest = derive_relationship_signed_event_digest(&event).unwrap();
     assert_eq!(
         hex(digest.as_bytes()),
-        "de07b3d059288c67172938e1740fa0b09ae2da4450bf497ea12054148bbc5263"
+        "4d0a2f75e3394e10c662ef84b4e88b44f4af3c33aae18855d9dfb10e4a9cd3e1"
     );
 
     let body = RelationshipLaneEventSetHashBody::from_events(
@@ -221,7 +221,7 @@ fn digest_and_event_set_hash_vectors_are_stable() {
     let hash = derive_relationship_lane_event_set_hash(&body).unwrap();
     assert_eq!(
         hex(hash.as_bytes()),
-        "20b09f7da99a63e34bf99226b1f44eaa472d6f08acb74557af556efcadbfb3f9"
+        "abf20fed0ce767f4e4432e9246caceb95e4b735fb5ce0e52a005af53ba99dadb"
     );
 
     let encoded = encode_canonical_body(&body).unwrap();

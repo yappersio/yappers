@@ -483,6 +483,7 @@ fn assert_checkpoint_unsigned_rejected(
 #[test]
 fn checkpoint_unsigned_rejects_zero_account_id() {
     let mut unsigned = checkpoint_unsigned();
+    encode_canonical_body(&unsigned).unwrap();
     unsigned.account_id = AccountId::from_bytes([0; 32]);
     assert_checkpoint_unsigned_rejected(
         unsigned,

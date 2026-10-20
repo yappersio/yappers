@@ -103,7 +103,7 @@ fn media_lease_lifetime_is_exact_and_never_wraps() {
         assert!(
             encode_canonical_body(&MediaAdmissionLeaseUnsigned {
                 expires_at_ms: body.expires_at_ms - 1,
-                ..body
+                ..body.clone()
             })
             .is_err()
         );
@@ -111,7 +111,7 @@ fn media_lease_lifetime_is_exact_and_never_wraps() {
             assert!(
                 encode_canonical_body(&MediaAdmissionLeaseUnsigned {
                     expires_at_ms: body.expires_at_ms + 1,
-                    ..body
+                    ..body.clone()
                 })
                 .is_err()
             );
@@ -134,6 +134,13 @@ fn reject_bad_encoding<T: CanonicalBody>(body: T) {
     assert!(decode_canonical_body::<T>(&unknown).is_err());
     let mut trailing = bytes.clone();
     trailing.push(0);
+    if body.extensions().is_some_and(|region| region.is_empty()) {
+        assert!(matches!(
+            decode_canonical_body::<T>(&trailing),
+            Err(CanonicalWireError::NonCanonical)
+        ));
+        trailing.push(0);
+    }
     assert!(matches!(
         decode_canonical_body::<T>(&trailing),
         Err(CanonicalWireError::TrailingBytes { .. })
@@ -167,7 +174,7 @@ fn media_lease_encoding_is_bounded_and_rejects_noncanonical_forms() {
     body.byte_budget = u64::MAX;
     assert_eq!(
         encode_canonical_body(&body).unwrap().len(),
-        MEDIA_ADMISSION_LEASE_UNSIGNED_BYTES
+        MEDIA_ADMISSION_LEASE_UNSIGNED_BYTES - hub_core::limits::SMALL_EXTENSION_BYTES
     );
     let signed = SignedMediaAdmissionLease {
         version: WireVersion::new(),
@@ -175,7 +182,10 @@ fn media_lease_encoding_is_bounded_and_rejects_noncanonical_forms() {
         server_signature: Ed25519Signature::from_bytes([0; 64]),
     };
     let bytes = encode_canonical_body(&signed).unwrap();
-    assert_eq!(bytes.len(), MEDIA_ADMISSION_LEASE_SIGNED_BYTES);
+    assert_eq!(
+        bytes.len(),
+        MEDIA_ADMISSION_LEASE_SIGNED_BYTES - hub_core::limits::SMALL_EXTENSION_BYTES
+    );
     assert_eq!(
         decode_canonical_body::<SignedMediaAdmissionLease>(&bytes).unwrap(),
         signed

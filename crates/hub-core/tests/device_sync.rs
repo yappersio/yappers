@@ -60,7 +60,12 @@ fn carrier_round_trips_every_selected_record() {
         DeviceSyncRecord::from_session_close(&close).unwrap(),
         DeviceSyncRecord::from_session_error(&error).unwrap(),
     ];
+    encode_canonical_body(&open).unwrap();
+    encode_canonical_body(&message).unwrap();
+    encode_canonical_body(&close).unwrap();
+    encode_canonical_body(&error).unwrap();
     for record in records {
+        encode_canonical_body(&record).unwrap();
         let carrier = DeviceSyncBody::from_record(&record).unwrap();
         let bytes = encode_canonical_body(&carrier).unwrap();
         let decoded = decode_canonical_body::<DeviceSyncBody>(&bytes).unwrap();

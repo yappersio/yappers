@@ -412,7 +412,7 @@ fn objects_kind() -> RoomScopedFrameKind {
 
 fn join_request_kind() -> RoomScopedFrameKind {
     let request = join_request();
-    RoomScopedFrameKind::JoinRequest(request, request.unsigned.invite_operation_id)
+    RoomScopedFrameKind::JoinRequest(request.clone(), request.unsigned.invite_operation_id)
 }
 
 fn join_accepted_kind() -> RoomScopedFrameKind {
@@ -2893,9 +2893,12 @@ fn presence_and_typing_frames_meet_their_exact_bounds() {
         encode_canonical_body(&frame(typing_kind_of(channel_topic(), widest_signal)))
             .unwrap()
             .len(),
-        ROOM_SCOPED_SESSION_TYPING_FRAME_BYTES
+        ROOM_SCOPED_SESSION_TYPING_FRAME_BYTES - hub_core::limits::SMALL_EXTENSION_BYTES
     );
-    assert_eq!(ROOM_SCOPED_SESSION_TYPING_FRAME_BYTES, 244);
+    assert_eq!(
+        ROOM_SCOPED_SESSION_TYPING_FRAME_BYTES,
+        245 + hub_core::limits::SMALL_EXTENSION_BYTES
+    );
 
     // One state more fails at construction, and at decode: the length
     // prefix 32 becomes 33, followed by one more maximal state.
@@ -3999,28 +4002,29 @@ fn every_frame_kind() -> Vec<RoomScopedFrameKind> {
 }
 
 /// The tag, length and BLAKE3 digest of every kind in [`every_frame_kind`], as the hand-unrolled
-/// codec before the `frame_kinds!` table wrote them (commit b353f9a8b).
+/// codec before the `frame_kinds!` table wrote them (commit b353f9a8b), with only
+/// Wave 3 nested-region carriers updated; the tags and variant order are unchanged.
 #[rustfmt::skip]
 const FRAME_KIND_GOLDEN: &[(u16, usize, &str)] = &[
     (1, 169, "1308147ae9a6449386cbb6e8308065216e0e1ed62c19e92fa48f8e2289015f7b"),
-    (2, 3396, "929906cbac5ab95f3cee71a67e3a8b22a32ad38951bcb190c0f749e5deea0ebf"),
+    (2, 3397, "2d773ef5300fde15715ff21a87e4136132b97bc1e79597791f8e19b75e1a00da"),
     (3, 66, "6ca9d69c499f9311a4b0e36a30d5c60e72288152698aa3f40f894cb750189275"),
-    (4, 139, "1af41b2c5935f1b1385298d8e93ca33ef8ed8ec9c2158242970e5bad85b881b6"),
-    (5, 139, "4bcc54c7a6e762f38b1302496447fb1ece77ade70921950b004a54586e4db195"),
+    (4, 140, "68c019755b195cbc3345d18c2ae2e6e645b755903d043e5de4b19a6db4e29fbc"),
+    (5, 140, "4d2a8feaeaa60c75b0ef80341f6e476e89c54404cbd0b64c359730fd5158383d"),
     (6, 66, "bdea2c75572add0db595ece7099102807578433ea0a7167970fa8e1258709e6e"),
     (7, 2313, "aa0aac26e992600c98ccea0040fe10e0e7fcac0c10e623162ccf3b9459280a9f"),
-    (8, 294, "db60a92b8053e6e71ff77f8fe739aeaff8d6843a37b2e789f9f4f6313bfb9501"),
-    (9, 1082, "341e78ff60391b4706e92ee977e8f80f01685d4cb8a37ee0b15e75327579e40c"),
+    (8, 295, "4474d09bcd3e266391e26c4c4e01568159655e03dfa70794551adf4c5cd26e82"),
+    (9, 1083, "c7caf3dddbb57ea31ee19c9ae50ab2d9acabd202608894fe66c5e9361ece5acf"),
     (10, 5, "aea8ca5890ceee6355c9c820b2a005419b4b686f52445774bc2bb2ba4b896030"),
-    (11, 436, "e5a515ceaaa98cdd07f85eb3a233a86f88bea763a95eea90905515ebf27e39a6"),
+    (11, 437, "803a6253d320581de9a7a0ae094d8eb4fbd2bc1652b3515410d215baeb019aee"),
     (12, 71, "992e4bb2bdd8db461ff2ec4a9754167024b8e0eb43b58ecc4a6ae6c47adca59c"),
     (13, 132, "7112ae62b5ba8b1a5c4090bde708cc654b0d9a1559fbe91c85302db39bcd7d91"),
     (14, 41, "6c64670e629e15f3b74ff46c4daf4f5c3cdd6104b2b57513221e84105c8d50bf"),
-    (15, 1083, "9d4a4277e04a3b6cc678bd8e75808d07b60d7cf8dfe7cb615832de39ae237521"),
+    (15, 1084, "b3b896b5c9578313ba5781662f7039970fa16dc67cf3112fb970c51fee0e7c90"),
     (16, 65, "d875963cbedc2e070e4430f2f6b53cfb9263e0774c4b5064ff6a92c9ebabae9a"),
-    (17, 500, "632ccd5efcfa19d636690631d8ced4d93f6556a1707d3cf7a8e9fabd4609e019"),
+    (17, 501, "daf0f71829fec64a9e4964318baed4a58df6400390dfa6870d94a216f9c9d2a9"),
     (18, 65, "ee800caa2c6b77c1906473aaab62c410b05de6733fafff499749f7bc3a115aef"),
-    (19, 3428, "aa671bbd7c070144acd7563b0916a9adf0b4583ebd7fed6647e2b203670a7226"),
+    (19, 3429, "2b7474f2a59c17b8021bbf5cb1db2d51755cfdcbc7859c744a6b34d0a49c40d5"),
     (20, 101, "baf6090cb654c7721b1d1bd4b9657087f0073c6aab9cd41fd63a31d11e1849ca"),
     (21, 68, "c64f2e6c4d661fe8f4de4530ebdc15be3be6e6619a1602fe90072d219350aa6b"),
     (22, 33, "3c2ab1ab7239b29cb6fb8680ed9a1f20dd648a72e1245a875a840f40350e3d26"),
@@ -4030,7 +4034,7 @@ const FRAME_KIND_GOLDEN: &[(u16, usize, &str)] = &[
     (26, 199, "beff8056c39b2fbce22c1f93e91066c78679bed36475319fd632bd73f26d7b7c"),
     (27, 410, "ee5195a0a00f014a0d49f18299f232b6c3f5d238eb08f864a0e83160f6ae1680"),
     (28, 35, "1d93cb69596f7b65d3e88c0826ce1c4b842a8f1609faef89d1fd2d04f722e456"),
-    (29, 235, "e7823a4a5df2fb58fc12eac2fdcbf2ddfd72ff42a1bfcf2d99d77af34c86f85e"),
+    (29, 236, "c9a460f67c4b13463dcaf38a67fc8de1994d2aa18ef0e5b2ae73d489dc4f92c2"),
     (30, 1, "eb90b747c2c48c2fdadb4af4823eec7db9d2d818efbcc165f3ef36c97853ae36"),
     (31, 514, "8d9f8d1a287544b70d55b1b5cec54acc7aea140eab81bd2bc1151a835dcc6e07"),
     (33, 147, "4660badafbca42ea84c11f5f3bb9d80281b89262bf159d66ead4794247b4472d"),
@@ -4055,7 +4059,7 @@ const FRAME_KIND_GOLDEN: &[(u16, usize, &str)] = &[
     (52, 36, "37af248229deeeaca80bf7345d7dad1f6992ea5807e2c01eeb91c0a270ab5d1c"),
     (53, 213, "c5b4e55d00ccffd5e9c90a5655cf0d249c4ae283fcd2f68fc9b0a30f2fdcb1d1"),
     (54, 75, "cb07d4dca9cfacc3c6f87121e2f7e849fe8d88f71dde74e8886f1a2633a3fb5f"),
-    (55, 523, "4495776d0580f8707080d5eb867ae45f020478fe8d43cb4a9ab482e5081215fc"),
+    (55, 524, "9ba79fcc8187f356a6cb4cb3919fe10c7fad7d759566824ddbb70b215da18286"),
     (56, 35, "ddddbab807ba77f8bd41feb90c2a3e013a48fa27f1e6c99105bd618f5c10bbb7"),
     (57, 17, "1225c24e3ea3b9247bfc6d523db34183a91c6e92fefaa731cefc08dabdb5456c"),
     (58, 59, "ffafbedba03100b996ab50b06310b67e3ba623a04e9ab1df392d5673f2bf7941"),

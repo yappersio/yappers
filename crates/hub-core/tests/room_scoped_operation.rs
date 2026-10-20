@@ -227,6 +227,11 @@ fn scoped_operation_rejects_invalid_selectors_sequences_and_encodings() {
     bytes.push(0);
     assert!(matches!(
         decode_canonical_body::<RoomScopedOperationIdBody>(&bytes),
+        Err(CanonicalWireError::NonCanonical)
+    ));
+    bytes.push(0);
+    assert!(matches!(
+        decode_canonical_body::<RoomScopedOperationIdBody>(&bytes),
         Err(CanonicalWireError::TrailingBytes { .. })
     ));
     assert!(matches!(

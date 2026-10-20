@@ -151,6 +151,11 @@ fn retirement_rejects_zero_peer_wrong_version_and_oversized_body() {
 
 #[test]
 fn future_policy_kind_and_nested_critical_extension_keep_their_unknown_parts() {
+    let raw = |value: &PrivateRelationshipPolicyPayload| {
+        let mut bytes = postcard::to_allocvec(value).unwrap();
+        assert_eq!(bytes.pop(), Some(0)); // Omit this body's empty outer region.
+        bytes
+    };
     let mut value = payload(
         PrivateRelationshipPolicyCode::RETIRE,
         &retired(),
@@ -163,9 +168,7 @@ fn future_policy_kind_and_nested_critical_extension_keep_their_unknown_parts() {
         Err(RelationshipPolicyError::UnknownPolicyKind(99))
     );
     assert!(matches!(
-        decode_canonical_body::<PrivateRelationshipPolicyPayload>(
-            &postcard::to_allocvec(&value).unwrap()
-        ),
+        decode_canonical_body::<PrivateRelationshipPolicyPayload>(&raw(&value)),
         Err(CanonicalWireError::Unknown(UnknownPart::Kind(99)))
     ));
     assert!(matches!(
@@ -183,9 +186,7 @@ fn future_policy_kind_and_nested_critical_extension_keep_their_unknown_parts() {
         ))
     );
     assert!(matches!(
-        decode_canonical_body::<PrivateRelationshipPolicyPayload>(
-            &postcard::to_allocvec(&value).unwrap()
-        ),
+        decode_canonical_body::<PrivateRelationshipPolicyPayload>(&raw(&value)),
         Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(3)))
     ));
 }

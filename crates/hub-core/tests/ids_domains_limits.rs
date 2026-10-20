@@ -706,7 +706,10 @@ fn key_v1_limits_and_type_profiles_are_exact() {
     assert_eq!(limits::FRIEND_CODE_ZBASE32_CHARS, 31);
     assert_eq!(limits::FRIEND_CODE_VISIBLE_CHARS, 43);
     assert_eq!(limits::RELATIONSHIP_EVENT_BODY_BYTES, 512);
-    assert_eq!(limits::SIGNED_RELATIONSHIP_EVENT_BYTES, 2_048);
+    assert_eq!(
+        limits::SIGNED_RELATIONSHIP_EVENT_BYTES,
+        2_049 + limits::SMALL_EXTENSION_BYTES
+    );
     assert_eq!(limits::RELATIONSHIP_CAUSAL_PARENTS, 32);
     assert_eq!(limits::RELATIONSHIP_LANE_EVENTS, 64);
     assert_eq!(limits::RELATIONSHIP_LANE_PROOF_BYTES, 98_304);

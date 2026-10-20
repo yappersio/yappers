@@ -64,7 +64,7 @@ fn media_lease_rejects_untrusted_issuer_wrong_signature_and_live_audio_proof_dom
         verify_media_admission_lease_signature(other.public_key(), &signed),
         Err(CryptoError::SigningIdentityMismatch)
     );
-    let mut changed = signed;
+    let mut changed = signed.clone();
     changed.unsigned.issuer_public_key = other.public_key();
     assert_eq!(
         verify_media_admission_lease_signature(signer.public_key(), &changed),
@@ -78,7 +78,7 @@ fn media_lease_rejects_untrusted_issuer_wrong_signature_and_live_audio_proof_dom
         Ed25519Signature::from_bytes([0; 64]),
         Ed25519Signature::from_bytes(vector("wrong_audio_domain_signature").try_into().unwrap()),
     ] {
-        let mut changed = signed;
+        let mut changed = signed.clone();
         changed.server_signature = signature;
         assert_eq!(
             verify_media_admission_lease_signature(signer.public_key(), &changed),
@@ -92,7 +92,7 @@ fn media_lease_signature_binds_each_subject_scope_session_policy_time_and_budget
     let signer = key(5);
     let signed = signer.sign_lease(unsigned()).unwrap();
     for field in 0..10 {
-        let mut changed = signed;
+        let mut changed = signed.clone();
         let body = &mut changed.unsigned;
         match field {
             0 => body.subject.account_id = AccountId::from_bytes([9; 32]),

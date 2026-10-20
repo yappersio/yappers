@@ -73,7 +73,10 @@ fn attempt_bytes_and_identifiers_match_independent_vectors() {
             derive_friend_request_attempt_id(&replay).unwrap()
         );
     }
-    assert_eq!(FRIEND_REQUEST_ATTEMPT_BODY_BYTES, 139);
+    assert_eq!(
+        FRIEND_REQUEST_ATTEMPT_BODY_BYTES,
+        139 + hub_core::limits::SMALL_EXTENSION_BYTES
+    );
 }
 
 #[test]
@@ -82,7 +85,7 @@ fn attempt_identity_binds_every_tuple_component_and_separates_devices() {
     let mut ids = std::collections::BTreeSet::new();
     ids.insert(derive_friend_request_attempt_id(&base).unwrap());
     for field in 0..5 {
-        let mut changed = base;
+        let mut changed = base.clone();
         match field {
             0 => changed.sender_account_id = AccountId::from_bytes([9; 32]),
             1 => changed.recipient_account_id = AccountId::from_bytes([9; 32]),
@@ -128,6 +131,11 @@ fn attempt_decoder_rejects_unknown_version_noncanonical_and_oversized_bytes() {
     trailing.push(0);
     assert!(matches!(
         decode_canonical_body::<FriendRequestAttemptBody>(&trailing),
+        Err(CanonicalWireError::NonCanonical)
+    ));
+    trailing.push(0);
+    assert!(matches!(
+        decode_canonical_body::<FriendRequestAttemptBody>(&trailing),
         Err(CanonicalWireError::TrailingBytes { .. })
     ));
     let mut overlong_version = vec![0x81, 0];
@@ -141,7 +149,9 @@ fn attempt_decoder_rejects_unknown_version_noncanonical_and_oversized_bytes() {
         ));
     }
     assert!(matches!(
-        decode_canonical_body::<FriendRequestAttemptBody>(&[0; 140]),
+        decode_canonical_body::<FriendRequestAttemptBody>(
+            &[0; FRIEND_REQUEST_ATTEMPT_BODY_BYTES + 1]
+        ),
         Err(CanonicalWireError::BodyTooLarge { .. })
     ));
     assert!(

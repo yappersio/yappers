@@ -76,7 +76,10 @@ fn envelope(value: ChannelMessageTombstone, account: u8, device: u8) -> SignedRo
 fn tombstone_body_and_moderator_envelope_match_independent_vectors() {
     let value = target();
     let encoded = encode_canonical_body(&value).unwrap();
-    assert_eq!(encoded.len(), CHANNEL_MESSAGE_TOMBSTONE_BYTES);
+    assert_eq!(
+        encoded.len(),
+        CHANNEL_MESSAGE_TOMBSTONE_BYTES - hub_core::limits::SMALL_EXTENSION_BYTES
+    );
     assert_eq!(encoded, vector("tombstone.body"));
     assert_eq!(
         decode_canonical_body::<ChannelMessageTombstone>(&encoded).unwrap(),

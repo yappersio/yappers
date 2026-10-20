@@ -341,6 +341,8 @@ fn friend_request_and_generic_packet_round_trip() {
         authority: authority(&generic_packet),
         packet: generic_packet,
     };
+    encode_canonical_body(&request).unwrap();
+    encode_canonical_body(&generic).unwrap();
 
     assert_eq!(
         decode_wire_frame::<FriendRequestBody>(&encode_wire_frame(&request).unwrap()).unwrap(),
@@ -381,6 +383,7 @@ fn friend_decision_outer_limit_matches_request_shape_and_frame_mapping() {
         authority: authority(&packet),
         packet,
     };
+    encode_canonical_body(&decision).unwrap();
 
     assert_eq!(FRIEND_DECISION_BODY_BYTES, FRIEND_REQUEST_BODY_BYTES);
     assert_eq!(

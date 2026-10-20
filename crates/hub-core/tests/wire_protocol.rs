@@ -34,7 +34,10 @@ fn limits_and_alpns_are_exact() {
     assert_eq!(FRIEND_REQUEST_BODY_BYTES, 524_288);
     assert_eq!(PACKET_BODY_BYTES, 1_048_576);
     assert_eq!(RECEIPT_CARRIER_BODY_BYTES, 131_072);
-    assert_eq!(DEVICE_SYNC_CONTROL_BODY_BYTES, 262_144);
+    assert_eq!(
+        DEVICE_SYNC_CONTROL_BODY_BYTES,
+        262_144 + 3 * hub_core::limits::FRAME_EXTENSION_BYTES
+    );
     assert_eq!(DEVICE_CATALOG_BODY_BYTES, 262_144);
     assert_eq!(PEER_GOVERNANCE_BODY_BYTES, 262_144);
     assert_eq!(MANIFEST_REFRESH_BODY_BYTES, 262_144);

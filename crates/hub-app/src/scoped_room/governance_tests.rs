@@ -1596,10 +1596,10 @@ fn a_due_checkpoint_is_written_attested_and_its_attestation_kept() {
         member_rooms
             .newest_attestations(room_id)
             .expect("read the attestations"),
-        vec![attestation]
+        vec![attestation.clone()]
     );
 
-    let mut forged = attestation;
+    let mut forged = attestation.clone();
     forged.unsigned.state_root = [0x5a; 32];
     assert!(
         !owner_rooms

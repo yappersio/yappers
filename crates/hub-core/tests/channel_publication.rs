@@ -143,7 +143,10 @@ fn publication_vectors_and_scoped_unsigned_match_independent_bytes() {
             value
         );
         if name == "maximum_edit" {
-            assert_eq!(encoded.len(), CHANNEL_OBJECT_PUBLICATION_BYTES);
+            assert_eq!(
+                encoded.len(),
+                CHANNEL_OBJECT_PUBLICATION_BYTES - hub_core::limits::SMALL_EXTENSION_BYTES
+            );
         }
     }
     let op = envelope(&publication("create"));

@@ -115,14 +115,20 @@ fn typing_signal_meets_its_exact_bounds() {
     };
     assert_eq!(
         encode_canonical_body(&maximal).unwrap().len(),
-        TYPING_SIGNAL_UNSIGNED_BYTES
+        TYPING_SIGNAL_UNSIGNED_BYTES - hub_core::limits::SMALL_EXTENSION_BYTES
     );
     assert_eq!(
         encode_canonical_body(&signed(maximal)).unwrap().len(),
-        SIGNED_TYPING_SIGNAL_BYTES
+        SIGNED_TYPING_SIGNAL_BYTES - hub_core::limits::SMALL_EXTENSION_BYTES
     );
-    assert_eq!(TYPING_SIGNAL_UNSIGNED_BYTES, 145);
-    assert_eq!(SIGNED_TYPING_SIGNAL_BYTES, 210);
+    assert_eq!(
+        TYPING_SIGNAL_UNSIGNED_BYTES,
+        145 + hub_core::limits::SMALL_EXTENSION_BYTES
+    );
+    assert_eq!(
+        SIGNED_TYPING_SIGNAL_BYTES,
+        211 + hub_core::limits::SMALL_EXTENSION_BYTES
+    );
 
     // Trailing bytes and a later wire version do not decode.
     let mut trailing = vector("typing.signed");
@@ -187,7 +193,7 @@ fn typing_signal_rejects_zero_ids_generation_and_time() {
     for (invalid, expected) in cases {
         assert_eq!(invalid.validate_shape(), Err(expected));
         assert!(encode_canonical_body(&invalid).is_err());
-        assert_eq!(signed(invalid).validate_shape(), Err(expected));
+        assert_eq!(signed(invalid.clone()).validate_shape(), Err(expected));
         assert!(encode_canonical_body(&signed(invalid)).is_err());
     }
 

@@ -84,11 +84,11 @@ fn retirement_vectors_pin_body_and_both_direction_parent_envelopes() {
         );
     }
     let unknown: PrivateRelationshipPolicyPayload =
-        postcard::from_bytes(&vectors["unknown-99-payload"]).unwrap();
+        postcard::from_bytes(&[vectors["unknown-99-payload"].as_slice(), &[0]].concat()).unwrap();
     assert_eq!(unknown.policy_kind.code(), 99);
     assert_eq!(
         postcard::to_allocvec(&unknown).unwrap(),
-        vectors["unknown-99-payload"]
+        [vectors["unknown-99-payload"].as_slice(), &[0]].concat()
     );
     assert!(matches!(
         decode_canonical_body::<PrivateRelationshipPolicyPayload>(&vectors["unknown-99-payload"]),

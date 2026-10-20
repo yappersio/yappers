@@ -215,6 +215,13 @@ fn reject_bad_encoding<T: CanonicalBody>(body: T) {
     assert!(decode_canonical_body::<T>(&unknown_version).is_err());
     let mut trailing = bytes.clone();
     trailing.push(0);
+    if body.extensions().is_some_and(|region| region.is_empty()) {
+        assert!(matches!(
+            decode_canonical_body::<T>(&trailing),
+            Err(CanonicalWireError::NonCanonical)
+        ));
+        trailing.push(0);
+    }
     assert!(matches!(
         decode_canonical_body::<T>(&trailing),
         Err(CanonicalWireError::TrailingBytes { .. })
@@ -257,7 +264,7 @@ fn media_key_grant_encoding_is_bounded_and_rejects_noncanonical_forms() {
     };
     assert_eq!(
         encode_canonical_body(&unsigned).unwrap().len(),
-        MEDIA_KEY_GRANT_UNSIGNED_BYTES
+        MEDIA_KEY_GRANT_UNSIGNED_BYTES - hub_core::limits::SMALL_EXTENSION_BYTES
     );
 
     let signed = SignedMediaKeyGrant {
@@ -266,7 +273,7 @@ fn media_key_grant_encoding_is_bounded_and_rejects_noncanonical_forms() {
     };
     assert_eq!(
         encode_canonical_body(&signed).unwrap().len(),
-        MEDIA_KEY_GRANT_SIGNED_BYTES
+        MEDIA_KEY_GRANT_SIGNED_BYTES - hub_core::limits::SMALL_EXTENSION_BYTES
     );
 
     let mut frame_aad = frame_aad_fixture();

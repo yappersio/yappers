@@ -234,7 +234,7 @@ fn duplicate_conflict_and_exact_offer_binding_fail_closed() {
         AudioSessionWriteOutcome::Unchanged
     );
 
-    let mut conflicting = fixture.offer;
+    let mut conflicting = fixture.offer.clone();
     conflicting.context.max_duration_ms = 19_000;
     let error = write_control(
         &store,

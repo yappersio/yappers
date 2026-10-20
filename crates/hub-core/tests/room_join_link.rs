@@ -278,7 +278,10 @@ fn join_link_bodies_have_exact_golden_bytes() {
     golden.extend([2; 32]);
     golden.extend([3; 32]);
     assert_eq!(encode_canonical_body(&possession).unwrap(), golden);
-    assert_eq!(golden.len(), RoomJoinLinkPossession::MAX_BODY_BYTES);
+    assert_eq!(
+        golden.len(),
+        RoomJoinLinkPossession::MAX_BODY_BYTES - hub_core::limits::SMALL_EXTENSION_BYTES
+    );
 }
 
 #[test]

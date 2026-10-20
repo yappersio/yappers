@@ -83,8 +83,14 @@ fn target_join_request_matches_independent_vectors_and_exact_bounds() {
             signed
         );
         if name == "maximum" {
-            assert_eq!(encoded.len(), ROOM_TARGET_JOIN_REQUEST_UNSIGNED_BYTES);
-            assert_eq!(signed_bytes.len(), ROOM_TARGET_JOIN_REQUEST_SIGNED_BYTES);
+            assert_eq!(
+                encoded.len(),
+                ROOM_TARGET_JOIN_REQUEST_UNSIGNED_BYTES - hub_core::limits::SMALL_EXTENSION_BYTES
+            );
+            assert_eq!(
+                signed_bytes.len(),
+                ROOM_TARGET_JOIN_REQUEST_SIGNED_BYTES - hub_core::limits::SMALL_EXTENSION_BYTES
+            );
         }
     }
 }
@@ -133,7 +139,7 @@ fn target_join_signed_wrapper_rejects_noncanonical_versions_and_lengths() {
     assert!(
         decode_canonical_body::<SignedRoomTargetJoinRequest>(&vec![
             0;
-            ROOM_TARGET_JOIN_REQUEST_SIGNED_BYTES
+            ROOM_TARGET_JOIN_REQUEST_SIGNED_BYTES - hub_core::limits::SMALL_EXTENSION_BYTES
                 + 1
         ])
         .is_err()
@@ -176,7 +182,7 @@ fn target_join_request_rejects_zero_and_noncanonical_context() {
     assert!(
         decode_canonical_body::<RoomTargetJoinRequestUnsigned>(&vec![
             0;
-            ROOM_TARGET_JOIN_REQUEST_UNSIGNED_BYTES
+            ROOM_TARGET_JOIN_REQUEST_UNSIGNED_BYTES - hub_core::limits::SMALL_EXTENSION_BYTES
                 + 1
         ])
         .is_err()
@@ -200,12 +206,12 @@ fn target_join_request_intake_skew_is_symmetric_bounded_and_not_authority() {
     }
     let near_zero = RoomTargetJoinRequestUnsigned {
         requested_at_ms: 0,
-        ..body
+        ..body.clone()
     };
     near_zero.validate_intake_time(120_000).unwrap();
     let near_max = RoomTargetJoinRequestUnsigned {
         requested_at_ms: u64::MAX,
-        ..body
+        ..body.clone()
     };
     near_max.validate_intake_time(u64::MAX - 120_000).unwrap();
     assert_eq!(
@@ -214,7 +220,7 @@ fn target_join_request_intake_skew_is_symmetric_bounded_and_not_authority() {
     );
     let invalid = RoomTargetJoinRequestUnsigned {
         requester_device_generation: 0,
-        ..body
+        ..body.clone()
     };
     assert_eq!(
         invalid.validate_intake_time(0),

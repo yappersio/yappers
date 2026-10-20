@@ -207,15 +207,18 @@ fn pairing_confirmation_rejects_zero_fields_and_bytes_above_cap() {
         Err(PairingShapeError::ZeroConfirmationCiphertext)
     );
 
-    assert_eq!(PairingConfirmation::MAX_BODY_BYTES, 96);
+    assert_eq!(
+        PairingConfirmation::MAX_BODY_BYTES,
+        96 + hub_core::limits::SMALL_EXTENSION_BYTES
+    );
     assert_eq!(PairingConfirmationCiphertext::BYTE_LEN, 48);
     let oversized = vec![0; PAIRING_CONFIRMATION_BYTES + 1];
     assert!(matches!(
         decode_canonical_body::<PairingConfirmation>(&oversized),
         Err(CanonicalWireError::BodyTooLarge {
             body_name: "pairing-confirmation-v1",
-            actual: 97,
-            max: 96,
+            actual: 353,
+            max: 352,
         })
     ));
 
@@ -248,6 +251,7 @@ fn pairing_exchange_carriers_bind_kind_session_and_expiry() {
     );
 
     let confirmation_body = PairingBody::from_confirmation(&transcript, &confirmation).unwrap();
+    encode_canonical_body(&confirmation_body).unwrap();
     assert_eq!(
         confirmation_body
             .decode_confirmation_for(&transcript)
@@ -322,6 +326,7 @@ fn pairing_exchange_carriers_bind_kind_session_and_expiry() {
     );
 
     let proposal = authorization_proposal();
+    encode_canonical_body(&proposal.stable_device_proof.unsigned).unwrap();
     let proposal_body = PairingBody::from_authorization_proposal(&transcript, &proposal).unwrap();
     assert_eq!(
         proposal_body
@@ -546,19 +551,34 @@ fn pairing_limits_and_secret_ownership_are_explicit() {
     assert_eq!(PAIRING_RELAY_URLS, 1);
     assert_eq!(PAIRING_SESSION_SECRET_BYTES, 32);
     assert_eq!(PAIRING_SESSION_OFFER_BYTES, 992);
-    assert_eq!(PAIRING_QR_PAYLOAD_BYTES, 1_024);
+    assert_eq!(
+        PAIRING_QR_PAYLOAD_BYTES,
+        1_024 + hub_core::limits::SMALL_EXTENSION_BYTES
+    );
     assert_eq!(PAIRING_APPROVER_CHALLENGE_BYTES, 70_144);
     assert_eq!(PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES, 71_152);
     assert!(
         std::hint::black_box(PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES)
             < DEVICE_SYNC_CONTROL_BODY_BYTES
     );
-    assert_eq!(PAIRING_CONFIRMATION_BYTES, 96);
-    assert_eq!(PAIRING_COMPLETION_BYTES, 64);
-    assert_eq!(PAIRING_AUTHORIZATION_REQUEST_BYTES, 64);
-    assert_eq!(PAIRING_AUTHORIZATION_PROPOSAL_BYTES, 8_192);
-    assert_eq!(PAIRING_QR_ZBASE32_CHARS, 1_639);
-    assert_eq!(PAIRING_QR_VISIBLE_CHARS, 1_647);
+    assert_eq!(
+        PAIRING_CONFIRMATION_BYTES,
+        96 + hub_core::limits::SMALL_EXTENSION_BYTES
+    );
+    assert_eq!(
+        PAIRING_COMPLETION_BYTES,
+        64 + hub_core::limits::SMALL_EXTENSION_BYTES
+    );
+    assert_eq!(
+        PAIRING_AUTHORIZATION_REQUEST_BYTES,
+        64 + hub_core::limits::SMALL_EXTENSION_BYTES
+    );
+    assert_eq!(
+        PAIRING_AUTHORIZATION_PROPOSAL_BYTES,
+        8_192 + hub_core::limits::SMALL_EXTENSION_BYTES
+    );
+    assert_eq!(PAIRING_QR_ZBASE32_CHARS, 2_048);
+    assert_eq!(PAIRING_QR_VISIBLE_CHARS, 2_056);
     assert!(
         PairingDirectAddresses::new(vec![direct("127.0.0.1:1"), direct("127.0.0.1:2")]).is_err()
     );

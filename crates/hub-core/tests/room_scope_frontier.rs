@@ -208,6 +208,11 @@ fn frontier_rejects_invalid_shapes_versions_and_noncanonical_encodings() {
     bytes.push(0);
     assert!(matches!(
         decode_canonical_body::<RoomScopeFrontierManifest>(&bytes),
+        Err(CanonicalWireError::NonCanonical)
+    ));
+    bytes.push(0);
+    assert!(matches!(
+        decode_canonical_body::<RoomScopeFrontierManifest>(&bytes),
         Err(CanonicalWireError::TrailingBytes { .. })
     ));
     assert!(matches!(

@@ -180,7 +180,7 @@ impl LiveAudioResponderService for TestResponder {
             .parameters
             .validate_exact(self.fixture.parameters)
             .map_err(|_| AudioHandshakeError::Rejected("durable parameters differ"))?;
-        let mut responder = *initiator;
+        let mut responder = initiator.clone();
         responder.role = AudioSessionRole::RESPONDER;
         responder.connection_nonce = AudioSessionNonce::from_bytes([0x22; 32]);
         match self.behavior {
@@ -475,7 +475,7 @@ async fn live_audio_rejects_authenticated_replay() {
     );
     let hello = fixture.initiator_hello();
     let session = audio
-        .connect(&client, router.endpoint().addr(), hello)
+        .connect(&client, router.endpoint().addr(), hello.clone())
         .await
         .unwrap();
     session
