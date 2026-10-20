@@ -102,6 +102,7 @@ mod tests {
         let manifest = complete.authority_snapshot().unwrap().manifest().clone();
         let card = old
             .sign_hub_card(HubCardUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: status.account_id,
                 rotation_epoch: 1,
@@ -157,6 +158,7 @@ mod tests {
         let child = root
             .authorize_pending_device_payload(
                 hub_core::governance::DeviceAuthorizedPayload {
+                    ext: Default::default(),
                     version: WireVersion::new(),
                     device_id: opened.device().device_id(),
                     device_generation: opened.device().generation(),
@@ -174,6 +176,7 @@ mod tests {
             .signing_key()
             .activate_device(
                 hub_core::governance::DeviceActivatedPayload {
+                    ext: Default::default(),
                     version: WireVersion::new(),
                     account_id: status.account_id,
                     device_id: opened.device().device_id(),

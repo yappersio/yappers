@@ -1,6 +1,9 @@
+#[path = "../../hub-core/tests/support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use hub_core::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
-    codec::encode_canonical_body,
     domains::{SignatureDomain, signature_preimage},
     governance::{
         DeviceRevokedWithLanesPayload, GovernanceActionPayload, GovernanceOpIdBody, GovernanceRefs,
@@ -48,6 +51,7 @@ fn relationship_event_signature_is_device_and_domain_bound() {
     let account_id = AccountId::from_bytes([1; 32]);
     let peer_account = AccountId::from_bytes([2; 32]);
     let selected = RelationshipContactRequested {
+        ext: Default::default(),
         version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([3; 16]),
         peer_account,
@@ -55,6 +59,7 @@ fn relationship_event_signature_is_device_and_domain_bound() {
         avatar_included: false,
     };
     let id_body = RelationshipEventIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         peer_account,
@@ -312,6 +317,7 @@ fn manifest(account_id: AccountId, device: &DeviceKeyBundle) -> DeviceManifest {
 
 fn governance_unsigned(account_id: hub_core::ids::AccountId) -> GovernanceUnsigned {
     let payload = DeviceRevokedWithLanesPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([9; 32]),
         device_generation: 1,
@@ -321,6 +327,7 @@ fn governance_unsigned(account_id: hub_core::ids::AccountId) -> GovernanceUnsign
         room_lane_map_root: None,
     };
     let id_body = GovernanceOpIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         parents: GovernanceRefs::new(Vec::new()).unwrap(),
@@ -347,6 +354,7 @@ fn route_unsigned(
     relays: Vec<&str>,
 ) -> DeviceRouteUnsigned {
     DeviceRouteUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         device_id,
@@ -443,6 +451,7 @@ fn current_carriage_proof_signature_is_exact_and_strict() {
 
 fn current_carriage_unsigned(device: &DeviceKeyBundle) -> CurrentCarriageProofUnsigned {
     CurrentCarriageProofUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         subject: ArtifactSubject::packet(PacketId::from_bytes([112; 32])),
         signer_device_id: device.device_id(),

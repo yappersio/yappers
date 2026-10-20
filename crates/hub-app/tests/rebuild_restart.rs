@@ -423,6 +423,7 @@ fn profile_operation(
         .expect("bounded profile body"),
     };
     let id_body = OperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         scope_id: document.scope_id,

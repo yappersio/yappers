@@ -26,6 +26,7 @@ pub struct RelationshipContactRequested {
     pub peer_account: AccountId,
     pub display_name: BoundedString<DISPLAY_NAME_BYTES>,
     pub avatar_included: bool,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,6 +35,7 @@ pub struct RelationshipContactAccepted {
     pub request_id: FriendRequestId,
     pub peer_account: AccountId,
     pub requested_event_id: RelationshipEventId,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,6 +44,7 @@ pub struct RelationshipRequestWithdrawn {
     pub request_id: FriendRequestId,
     pub peer_account: AccountId,
     pub requested_event_id: RelationshipEventId,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +53,7 @@ pub struct RelationshipContactRemoved {
     pub request_id: FriendRequestId,
     pub peer_account: AccountId,
     pub accepted_event_id: RelationshipEventId,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +70,7 @@ pub struct RelationshipEventIdBody {
     pub created_at_ms: u64,
     pub event_kind: RelationshipEventKind,
     pub event_body: RelationshipEventBody,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -298,44 +303,57 @@ pub enum RelationshipShapeError {
 canonical_body!(
     RelationshipContactRequested,
     "relationship-contact-requested-v1",
-    RELATIONSHIP_EVENT_BODY_BYTES
+    RELATIONSHIP_EVENT_BODY_BYTES;
+    ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     RelationshipContactAccepted,
     "relationship-contact-accepted-v1",
-    RELATIONSHIP_EVENT_BODY_BYTES
+    RELATIONSHIP_EVENT_BODY_BYTES;
+    ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     RelationshipRequestWithdrawn,
     "relationship-request-withdrawn-v1",
-    RELATIONSHIP_EVENT_BODY_BYTES
+    RELATIONSHIP_EVENT_BODY_BYTES;
+    ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     RelationshipContactRemoved,
     "relationship-contact-removed-v1",
-    RELATIONSHIP_EVENT_BODY_BYTES
+    RELATIONSHIP_EVENT_BODY_BYTES;
+    ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     RelationshipEventIdBody,
     "relationship-event-id-body-v1",
     SIGNED_RELATIONSHIP_EVENT_BYTES,
-    RelationshipEventIdBody::validate_shape
+    RelationshipEventIdBody::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     RelationshipEventUnsigned,
     "relationship-event-unsigned-v1",
     SIGNED_RELATIONSHIP_EVENT_BYTES,
-    RelationshipEventUnsigned::validate_integrity
+    RelationshipEventUnsigned::validate_integrity;
+    forward_ext = id_body, crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     SignedRelationshipEvent,
     "signed-relationship-event-v1",
     SIGNED_RELATIONSHIP_EVENT_BYTES,
-    SignedRelationshipEvent::validate_integrity
+    SignedRelationshipEvent::validate_integrity;
+    nested = |value: &SignedRelationshipEvent| crate::codec::validate_nested_body(&value.unsigned)
 );
 canonical_body!(
     RelationshipLaneProof,
     "relationship-lane-proof-v1",
     RELATIONSHIP_LANE_PROOF_BYTES,
-    RelationshipLaneProof::validate_shape
+    RelationshipLaneProof::validate_shape;
+    nested = |value: &RelationshipLaneProof| {
+for nested_0 in (&value.events).as_slice() {
+crate::codec::validate_nested_body(nested_0)?;
+}
+Ok(())
+}
 );

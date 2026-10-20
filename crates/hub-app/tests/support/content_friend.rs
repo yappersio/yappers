@@ -87,6 +87,7 @@ fn request_body(
     marker: u8,
 ) -> PreparedFriendRequest {
     let event_body = RelationshipContactRequested {
+        ext: Default::default(),
         version: WireVersion::new(),
         request_id,
         peer_account: receiver.root.account_id(),
@@ -94,6 +95,7 @@ fn request_body(
         avatar_included: false,
     };
     let id_body = RelationshipEventIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: sender.root.account_id(),
         peer_account: receiver.root.account_id(),
@@ -177,6 +179,7 @@ pub(super) fn packet_authority(
     let current = account
         .device
         .sign_current_carriage_proof(CurrentCarriageProofUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             subject: ArtifactSubject::packet(packet.packet_id),
             signer_device_id: account.device.device_id(),
@@ -205,6 +208,7 @@ pub(super) fn finalize_authority(
 
 fn proof(account: &LocalAccount) -> ManifestGovernanceProof {
     ManifestGovernanceProof {
+        ext: Default::default(),
         version: WireVersion::new(),
         manifest: account.manifest.clone(),
         governance_operations: GovernanceProofOperations::new(vec![account.authorization.clone()])
@@ -222,6 +226,7 @@ fn card(account: &LocalAccount) -> hub_core::hub_card::HubCard {
     account
         .device
         .sign_hub_card(HubCardUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: account.root.account_id(),
             rotation_epoch: 1,

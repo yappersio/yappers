@@ -159,6 +159,7 @@ impl DmAccount {
 
     fn proof(&self) -> ManifestGovernanceProof {
         ManifestGovernanceProof {
+            ext: Default::default(),
             version: WireVersion::new(),
             manifest: self.manifest.clone(),
             governance_operations: GovernanceProofOperations::new(vec![self.authorization.clone()])
@@ -183,6 +184,7 @@ impl DmAccount {
             .ok_or_else(|| LabError::new("a DM manifest without a device"))?;
         self.device
             .sign_hub_card(HubCardUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: self.account_id(),
                 rotation_epoch: 1,
@@ -219,6 +221,7 @@ impl DmAccount {
         let current = self
             .device
             .sign_current_carriage_proof(CurrentCarriageProofUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 subject: ArtifactSubject::packet(packet.packet_id),
                 signer_device_id: self.device.device_id(),
@@ -515,6 +518,7 @@ fn friend_request(
     let display_name =
         || FriendDisplayName::new("Lab friend".to_owned()).lab("a friend display name");
     let event_body = RelationshipContactRequested {
+        ext: Default::default(),
         version: WireVersion::new(),
         request_id,
         peer_account: receiver.account_id(),
@@ -522,6 +526,7 @@ fn friend_request(
         avatar_included: false,
     };
     let id_body = RelationshipEventIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: sender.account_id(),
         peer_account: receiver.account_id(),

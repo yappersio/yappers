@@ -79,6 +79,7 @@ fn unblocking_a_block_that_saw_the_request_leaves_no_contact() {
         3,
         PrivateRelationshipPolicyCode::BLOCK,
         encode_canonical_body(&ContactBlocked {
+            ext: Default::default(),
             version: WireVersion::new(),
             peer_account: peer,
             request_id: Some(request_id(&request)),
@@ -132,6 +133,7 @@ fn a_block_naming_every_crossing_request_leaves_no_contact_after_unblock() {
             marker,
             PrivateRelationshipPolicyCode::BLOCK,
             encode_canonical_body(&ContactBlocked {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 peer_account: peer,
                 request_id: Some(request_id(&from_peer)),
@@ -198,6 +200,7 @@ fn descendant_block_through_non_policy_source_op_does_not_revive_ancestor() {
         10,
         PrivateRelationshipPolicyCode::BLOCK,
         encode_canonical_body(&ContactBlocked {
+            ext: Default::default(),
             version: WireVersion::new(),
             peer_account: peer,
             request_id: None,
@@ -216,6 +219,7 @@ fn descendant_block_through_non_policy_source_op_does_not_revive_ancestor() {
         12,
         PrivateRelationshipPolicyCode::BLOCK,
         encode_canonical_body(&ContactBlocked {
+            ext: Default::default(),
             version: WireVersion::new(),
             peer_account: peer,
             request_id: None,
@@ -423,6 +427,7 @@ fn block(
         marker,
         PrivateRelationshipPolicyCode::BLOCK,
         encode_canonical_body(&ContactBlocked {
+            ext: Default::default(),
             version: WireVersion::new(),
             peer_account: peer,
             request_id: None,
@@ -444,6 +449,7 @@ fn unblock(
         marker,
         PrivateRelationshipPolicyCode::UNBLOCK,
         encode_canonical_body(&ContactUnblocked {
+            ext: Default::default(),
             version: WireVersion::new(),
             peer_account: peer,
             blocked_operation_id,
@@ -465,6 +471,7 @@ fn ignore(
         marker,
         PrivateRelationshipPolicyCode::IGNORE,
         encode_canonical_body(&RequestIgnored {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: request_id(request),
             peer_account: peer,
@@ -487,6 +494,7 @@ fn expire(
         marker,
         PrivateRelationshipPolicyCode::EXPIRE,
         encode_canonical_body(&RequestExpired {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: request_id(request),
             peer_account: peer,
@@ -511,6 +519,7 @@ fn lane_overflow(
         marker,
         PrivateRelationshipPolicyCode::LANE_OVERFLOW,
         encode_canonical_body(&RelationshipLaneOverflowed {
+            ext: Default::default(),
             version: WireVersion::new(),
             event_account,
             peer_account: event_peer,
@@ -535,6 +544,7 @@ fn selector_overflow(
         marker,
         PrivateRelationshipPolicyCode::SELECTOR_OVERFLOW,
         encode_canonical_body(&RelationshipSelectorOverflowed {
+            ext: Default::default(),
             version: WireVersion::new(),
             event_account,
             peer_account: event_peer,
@@ -582,6 +592,7 @@ fn policy_on_source(
     operation_parents.sort_unstable();
     relationship_parents.sort_unstable();
     let payload = PrivateRelationshipPolicyPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         policy_kind,
         operation_parents: PrivateOperationParents::new(operation_parents).unwrap(),
@@ -607,6 +618,7 @@ fn source_operation_on_source(
     payload: Vec<u8>,
 ) -> AcceptedSourceOperation {
     let id_body = OperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         scope_id: ScopeId::from_bytes([10; 32]),
@@ -678,6 +690,7 @@ fn direction(
 
 fn requested(author: AccountId, peer: AccountId, marker: u8) -> SignedRelationshipEvent {
     let body = RelationshipContactRequested {
+        ext: Default::default(),
         version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([marker; 16]),
         peer_account: peer,
@@ -701,6 +714,7 @@ fn accepted(
     marker: u8,
 ) -> SignedRelationshipEvent {
     let body = RelationshipContactAccepted {
+        ext: Default::default(),
         version: WireVersion::new(),
         request_id: request_id(request),
         peer_account: peer,
@@ -725,6 +739,7 @@ fn event(
     parents: Vec<RelationshipEventId>,
 ) -> SignedRelationshipEvent {
     let id_body = RelationshipEventIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: author,
         peer_account: peer,

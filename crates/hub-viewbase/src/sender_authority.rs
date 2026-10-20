@@ -1094,6 +1094,7 @@ mod tests {
         operations: Vec<GovernanceEnvelope>,
     ) -> ArtifactAuthorityEvidence {
         let proof = ManifestGovernanceProof {
+            ext: Default::default(),
             version: WireVersion::new(),
             manifest: manifest.clone(),
             governance_operations: BoundedVec::new(operations.clone()).unwrap(),
@@ -1212,6 +1213,7 @@ mod tests {
                 proof: CurrentCarriageProof {
                     version: WireVersion::new(),
                     unsigned: CurrentCarriageProofUnsigned {
+                        ext: Default::default(),
                         version: WireVersion::new(),
                         subject,
                         signer_device_id: device_id(1),

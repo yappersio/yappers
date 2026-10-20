@@ -1077,6 +1077,7 @@ mod tests {
 
     fn requested(author: AccountId, peer: AccountId, marker: u8) -> SignedRelationshipEvent {
         let selected = RelationshipContactRequested {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([marker; 16]),
             peer_account: peer,
@@ -1100,6 +1101,7 @@ mod tests {
         marker: u8,
     ) -> SignedRelationshipEvent {
         let selected = RelationshipContactAccepted {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: request_id(request),
             peer_account: peer,
@@ -1122,6 +1124,7 @@ mod tests {
         marker: u8,
     ) -> SignedRelationshipEvent {
         let selected = RelationshipRequestWithdrawn {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: request_id(request),
             peer_account: peer,
@@ -1144,6 +1147,7 @@ mod tests {
         marker: u8,
     ) -> SignedRelationshipEvent {
         let selected = RelationshipContactRemoved {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: request_id(acceptance),
             peer_account: peer,
@@ -1168,6 +1172,7 @@ mod tests {
         parents: Vec<RelationshipEventId>,
     ) -> SignedRelationshipEvent {
         let id_body = RelationshipEventIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: author,
             peer_account: peer,

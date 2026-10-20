@@ -56,6 +56,7 @@ pub(in crate::state) async fn seed_attempt(
         .manifest()
         .clone();
     let proof = ManifestGovernanceProof {
+        ext: Default::default(),
         version: WireVersion::new(),
         manifest: manifest.clone(),
         governance_operations: GovernanceProofOperations::new(operations).unwrap(),
@@ -64,6 +65,7 @@ pub(in crate::state) async fn seed_attempt(
     let session_id = PairingSessionId::from_bytes([marker; 16]);
     let binding = approver
         .sign_manifest_authority_binding(ManifestAuthorityBindingUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             subject: ManifestAuthoritySubject::Pairing(session_id),
             signer_device_id: approver.device_id(),

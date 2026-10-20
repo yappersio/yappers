@@ -1,9 +1,13 @@
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     channel_object::{
         ChannelObjectCommitment, ChannelObjectIdentity, ChannelObjectKind, derive_channel_object_id,
     },
-    codec::{CanonicalWireError, UnknownPart, decode_canonical_body, encode_canonical_body},
+    codec::{CanonicalWireError, UnknownPart, decode_canonical_body},
     content::{
         CONTENT_CIPHER_SUITE, CONTENT_CONTAINER_VERSION, ContentDescriptorBinding, ContentKind,
     },
@@ -468,6 +472,7 @@ fn join_link_response_refused_kind() -> RoomScopedFrameKind {
 
 fn root_envelope(account_id: AccountId, device_id: DeviceId, nonce: u8) -> GovernanceEnvelope {
     let authorized = DeviceAuthorizedPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         device_id,
         device_generation: 1,
@@ -477,6 +482,7 @@ fn root_envelope(account_id: AccountId, device_id: DeviceId, nonce: u8) -> Gover
         mailbox_inbox_id: MailboxInboxId::from_bytes([nonce; 32]),
     };
     let id_body = GovernanceOpIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         parents: BoundedVec::new(Vec::new()).unwrap(),

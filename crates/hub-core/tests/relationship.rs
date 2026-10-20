@@ -1,6 +1,21 @@
+#[path = "support/forward_region.rs"]
+mod forward_region;
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
+#[test]
+fn relationship_region_is_forwarded_and_committed_to_the_event_id() {
+    forward_region::check!(
+        requested_event(account(1), account(2), device(3), manifest(4)).unsigned,
+        event_id,
+        derive_relationship_event_id
+    );
+}
+
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::decode_canonical_body,
     domains::IdentifierDomain,
     ids::{AccountId, DeviceId, FriendRequestId, ManifestId, RelationshipEventId},
     relationship::{
@@ -46,6 +61,7 @@ fn thirty_two_causal_parents_fit_signed_event_cap() {
         parents,
         RelationshipEventKind::CONTACT_REQUESTED,
         selected_body(&RelationshipContactRequested {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: request(1),
             peer_account: account(2),
@@ -76,6 +92,7 @@ fn signed_event(
     event_body: RelationshipEventBody,
 ) -> SignedRelationshipEvent {
     let id_body = RelationshipEventIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: owner,
         peer_account: peer,
@@ -118,6 +135,7 @@ fn requested_event(
         Vec::new(),
         RelationshipEventKind::CONTACT_REQUESTED,
         selected_body(&RelationshipContactRequested {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: request(1),
             peer_account: peer,
@@ -144,6 +162,7 @@ fn accepted_event(
         vec![first_id],
         RelationshipEventKind::CONTACT_ACCEPTED,
         selected_body(&RelationshipContactAccepted {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: request(1),
             peer_account: selector.peer_account,
@@ -168,6 +187,7 @@ fn all_four_selected_bodies_are_canonical_and_wire_ordered() {
     let peer = account(2);
     let reference = event_id(3);
     let requested = RelationshipContactRequested {
+        ext: Default::default(),
         version: WireVersion::new(),
         request_id: request(4),
         peer_account: peer,
@@ -175,18 +195,21 @@ fn all_four_selected_bodies_are_canonical_and_wire_ordered() {
         avatar_included: false,
     };
     let accepted = RelationshipContactAccepted {
+        ext: Default::default(),
         version: WireVersion::new(),
         request_id: request(4),
         peer_account: peer,
         requested_event_id: reference,
     };
     let withdrawn = RelationshipRequestWithdrawn {
+        ext: Default::default(),
         version: WireVersion::new(),
         request_id: request(4),
         peer_account: peer,
         requested_event_id: reference,
     };
     let removed = RelationshipContactRemoved {
+        ext: Default::default(),
         version: WireVersion::new(),
         request_id: request(4),
         peer_account: peer,
@@ -293,6 +316,7 @@ fn selected_body_must_match_kind_peer_and_typed_parent() {
 
     let mut wrong_kind = accepted_event(&first, author_manifest);
     wrong_kind.unsigned.id_body.event_body = selected_body(&RelationshipContactRequested {
+        ext: Default::default(),
         version: WireVersion::new(),
         request_id: request(1),
         peer_account: peer,
@@ -305,6 +329,7 @@ fn selected_body_must_match_kind_peer_and_typed_parent() {
     );
 
     let wrong_peer_body = RelationshipContactAccepted {
+        ext: Default::default(),
         version: WireVersion::new(),
         request_id: request(1),
         peer_account: account(9),
@@ -420,6 +445,7 @@ fn active_proof_requires_every_named_predecessor_at_adjacent_sequence() {
         vec![first_id],
         RelationshipEventKind::REQUEST_WITHDRAWN,
         selected_body(&RelationshipRequestWithdrawn {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: request(1),
             peer_account: account(2),

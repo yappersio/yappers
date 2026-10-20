@@ -1,8 +1,12 @@
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use std::{collections::BTreeMap, fmt::Write as _};
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
-    codec::{CanonicalBody, CanonicalWireError, decode_canonical_body, encode_canonical_body},
+    codec::{CanonicalBody, CanonicalWireError, decode_canonical_body},
     control::{PairingBody, PairingControlError},
     governance::{
         DeviceAuthorizedPayload, GovernanceEnvelope, GovernanceOpIdBody, GovernanceUnsigned,
@@ -359,6 +363,7 @@ fn pairing_authority_pages_bind_to_the_challenge_carrier() {
         Err(PairingControlError::InvalidPayload)
     );
     let body = PairingBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         control_kind: PairingCarrierKind::MANIFEST_AUTHORITY_PAGE,
         session_id: transcript.offer.session_id,
@@ -727,6 +732,7 @@ fn challenge() -> PairingApproverChallenge {
     let encryption_public_key = X25519PublicKey::from_bytes([11; 32]);
     let mailbox_inbox_id = MailboxInboxId::from_bytes([13; 32]);
     let authorization_payload = DeviceAuthorizedPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         device_id,
         device_generation: 1,
@@ -736,6 +742,7 @@ fn challenge() -> PairingApproverChallenge {
         mailbox_inbox_id,
     };
     let governance_id_body = GovernanceOpIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         parents: BoundedVec::new(Vec::new()).unwrap(),
@@ -772,6 +779,7 @@ fn challenge() -> PairingApproverChallenge {
     };
     let manifest_id = derive_manifest_id(&id_body).unwrap();
     let proof = ManifestGovernanceProof {
+        ext: Default::default(),
         version: WireVersion::new(),
         manifest: DeviceManifest {
             version: WireVersion::new(),
@@ -812,6 +820,7 @@ fn unrelated_authority_page() -> ManifestAuthorityPage {
     let encryption_public_key = X25519PublicKey::from_bytes([43; 32]);
     let mailbox_inbox_id = MailboxInboxId::from_bytes([44; 32]);
     let payload = DeviceAuthorizedPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         device_id,
         device_generation: 1,
@@ -821,6 +830,7 @@ fn unrelated_authority_page() -> ManifestAuthorityPage {
         mailbox_inbox_id,
     };
     let id_body = GovernanceOpIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         parents: BoundedVec::new(Vec::new()).unwrap(),
@@ -864,6 +874,7 @@ fn unrelated_authority_page() -> ManifestAuthorityPage {
     )
     .unwrap();
     let binding_unsigned = ManifestAuthorityBindingUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         subject: ManifestAuthoritySubject::Pairing(PairingSessionId::from_bytes([48; 16])),
         signer_device_id: device_id,
@@ -877,6 +888,7 @@ fn unrelated_authority_page() -> ManifestAuthorityPage {
         device_signature: Ed25519Signature::from_bytes([49; 64]),
     };
     ManifestAuthorityPage {
+        ext: Default::default(),
         version: WireVersion::new(),
         binding_id: binding.binding_id,
         commitment: binding.unsigned.commitment,
@@ -919,6 +931,7 @@ fn device_route(
     DeviceRouteEnvelope {
         version: WireVersion::new(),
         unsigned: DeviceRouteUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id,
             device_id,

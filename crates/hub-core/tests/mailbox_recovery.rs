@@ -1,5 +1,9 @@
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use hub_core::{
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::decode_canonical_body,
     ids::{AccountId, IrohEndpointId, MailboxRequestId},
     mailbox_recovery::RecoveryReadUnsigned,
     wire::WireVersion,
@@ -86,6 +90,7 @@ fn recovery_unsigned_binding_has_exact_wire_bytes_and_rejects_unsafe_cursor() {
         (MailboxOutcome::REJECTED, 5),
     ] {
         let response = RecoveryReadOutcomeResponse {
+            ext: Default::default(),
             version: WireVersion::new(),
             outcome,
         };
@@ -109,6 +114,7 @@ fn recovery_unsigned_binding_has_exact_wire_bytes_and_rejects_unsafe_cursor() {
         );
     }
     let absent = RecoveryReadOutcomeResponse {
+        ext: Default::default(),
         version: WireVersion::new(),
         outcome: MailboxOutcome::NOT_FOUND,
     };
@@ -132,6 +138,7 @@ fn recovery_unsigned_binding_has_exact_wire_bytes_and_rejects_unsafe_cursor() {
     for outcome in [MailboxOutcome::ACCEPTED, MailboxOutcome::FOUND] {
         assert!(
             encode_canonical_body(&RecoveryReadOutcomeResponse {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 outcome
             })

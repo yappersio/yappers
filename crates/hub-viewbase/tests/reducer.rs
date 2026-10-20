@@ -1571,6 +1571,7 @@ impl Fixture {
         let scope_id = derive_scope_id(&ScopeIdBody::account(self.account_id)).unwrap();
         let document_id = derive_document_id(&document).unwrap();
         let id_body = OperationIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: self.account_id,
             scope_id,

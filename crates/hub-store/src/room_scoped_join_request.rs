@@ -1109,6 +1109,7 @@ mod tests {
         };
         let device_id = DeviceId::from_bytes([9; 32]);
         let payload = encode_canonical_body(&DeviceAuthorizedPayload {
+            ext: Default::default(),
             version: WireVersion::new(),
             device_id,
             device_generation: 1,
@@ -1137,6 +1138,7 @@ mod tests {
                     version: WireVersion::new(),
                     governance_op_id: GovernanceOpId::from_bytes([15; 32]),
                     id_body: GovernanceOpIdBody {
+                        ext: Default::default(),
                         version: WireVersion::new(),
                         account_id,
                         parents: BoundedVec::new(Vec::new()).unwrap(),

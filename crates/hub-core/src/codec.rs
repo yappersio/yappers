@@ -58,6 +58,11 @@ pub trait CanonicalBody: private::Sealed + Serialize + DeserializeOwned {
         None
     }
 
+    /// Regions in nested canonical bodies do not end this body's encoding.
+    fn validate_nested_regions(&self) -> Result<(), CanonicalWireError> {
+        Ok(())
+    }
+
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         Ok(())
     }
@@ -211,11 +216,15 @@ pub(crate) use extensions;
 /// `validator` is a function of `&Type` whose error maps to `invalid name-v1`, or through `map`
 /// when given. `ext = CAP` declares the body's extension region, its field `ext`, capped at `CAP`
 /// bytes. `wire = TYPE` also implements [`WireBody`] with that message type.
+/// `forward_ext = field, CAP` forwards the region of a final nested canonical
+/// body, so its empty-region encoding is omitted at this boundary too.
 macro_rules! canonical_body {
     (
         $type:ty, $name:literal, $max:expr
         $(, $validator:expr $(=> $map:expr)?)?
         $(; ext = $ext:expr)?
+        $(; forward_ext = $field:ident, $forward_cap:expr)?
+        $(; nested = $nested:expr)?
         $(; wire = $message_type:expr)?
         $(;)?
     ) => {
@@ -229,6 +238,18 @@ macro_rules! canonical_body {
 
                 fn extensions(&self) -> Option<&dyn $crate::codec::ExtensionRegion> {
                     Some(&self.ext)
+                }
+            )?
+            $(
+                const MAX_EXTENSION_BYTES: usize = $forward_cap;
+
+                fn extensions(&self) -> Option<&dyn $crate::codec::ExtensionRegion> {
+                    $crate::codec::CanonicalBody::extensions(&self.$field)
+                }
+            )?
+            $(
+                fn validate_nested_regions(&self) -> Result<(), $crate::codec::CanonicalWireError> {
+                    ($nested)(self)
                 }
             )?
             $(
@@ -386,6 +407,7 @@ fn encode_canonical_body_with_limit<T: CanonicalBody>(
     value: &T,
     max_body_bytes: usize,
 ) -> Result<Vec<u8>, CanonicalWireError> {
+    value.validate_nested_regions()?;
     value.validate_shape().map_err(shape_error::<T>)?;
     validate_extensions(value)?;
     let encoded = serialize_canonical(value, max_body_bytes)?;
@@ -426,14 +448,44 @@ fn validate_extensions<T: CanonicalBody>(value: &T) -> Result<(), CanonicalWireE
     let Some(region) = value.extensions() else {
         return Ok(());
     };
+    validate_region_size(region, T::MAX_EXTENSION_BYTES, T::BODY_NAME)
+}
+
+fn validate_region_size(
+    region: &dyn ExtensionRegion,
+    max: usize,
+    body_name: &'static str,
+) -> Result<(), CanonicalWireError> {
     let entries = region.entries();
     let bytes = region.encoded_len();
-    if entries > MAX_EXTENSION_ENTRIES || bytes > T::MAX_EXTENSION_BYTES {
+    if entries > MAX_EXTENSION_ENTRIES || bytes > max {
         return Err(CanonicalWireError::ExtensionTooLarge {
-            body_name: T::BODY_NAME,
+            body_name,
             entries,
             bytes,
         });
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_nested_region(
+    region: &dyn ExtensionRegion,
+    max: usize,
+    body_name: &'static str,
+) -> Result<(), CanonicalWireError> {
+    validate_region_size(region, max, body_name)?;
+    if let Some(field) = region.unknown_critical() {
+        return Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(
+            field,
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_nested_body<T: CanonicalBody>(body: &T) -> Result<(), CanonicalWireError> {
+    body.validate_nested_regions()?;
+    if let Some(region) = body.extensions() {
+        validate_nested_region(region, T::MAX_EXTENSION_BYTES, T::BODY_NAME)?;
     }
     Ok(())
 }
@@ -498,6 +550,7 @@ fn restore_region<T: CanonicalBody>(bytes: &[u8]) -> Result<T, CanonicalWireErro
 fn parse_canonical_body<T: CanonicalBody>(bytes: &[u8]) -> Result<T, CanonicalWireError> {
     let (value, remainder) =
         postcard::take_from_bytes::<T>(bytes).map_err(CanonicalWireError::Decode)?;
+    value.validate_nested_regions()?;
     let shape = value.validate_shape();
     let unknown = shape.err().and_then(CanonicalShapeError::unknown_part);
     if !remainder.is_empty() {

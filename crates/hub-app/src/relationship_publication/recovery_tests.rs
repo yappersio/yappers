@@ -134,6 +134,7 @@ impl TestAccount {
             .unwrap();
         self.device
             .sign_hub_card(HubCardUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: self.account_id(),
                 rotation_epoch: 1,
@@ -359,6 +360,7 @@ impl TestPair {
 
     fn request_event(&self, marker: u8) -> SignedRelationshipEvent {
         let requested = RelationshipContactRequested {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([marker; 16]),
             peer_account: self.local.account_id(),
@@ -366,6 +368,7 @@ impl TestPair {
             avatar_included: false,
         };
         let id_body = RelationshipEventIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: self.sender.account_id(),
             peer_account: self.local.account_id(),
@@ -647,6 +650,7 @@ fn a_relationship_publication_in_flight_never_makes_the_space_directory_unavaila
             .unwrap(),
         };
         let id_body = hub_core::governance::OperationIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: pair.local.account_id(),
             scope_id: descriptor.body.scope_id,

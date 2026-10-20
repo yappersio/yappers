@@ -234,6 +234,7 @@ impl MailboxClient {
                 MailboxProtocolRequest::Time {
                     request_id,
                     request: hub_core::mailbox::MailboxTimeRequest {
+                        ext: Default::default(),
                         version: hub_core::wire::WireVersion::new(),
                     },
                 },
@@ -1808,7 +1809,7 @@ mod pool_cancellation_tests {
                             if marker == 20 || marker == 10 {
                                 notified.await;
                             }
-                            let response = MailboxResolveResponse {
+                            let response = MailboxResolveResponse { ext: Default::default(),
                                 version: WireVersion::new(),
                                 outcome: MailboxOutcome::NOT_FOUND,
                                 manifest_proof: None,

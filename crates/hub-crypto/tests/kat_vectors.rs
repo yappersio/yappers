@@ -1,6 +1,10 @@
+#[path = "../../hub-core/tests/support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use hub_core::{
     bounded::BoundedString,
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::decode_canonical_body,
     governance::{DeviceActivatedPayload, GovernanceEnvelope, GovernanceRefs, GovernanceSigner},
     ids::{AccountId, DeliveryId, IrohEndpointId, MailboxInboxId},
     limits::RELAY_URL_BYTES,
@@ -218,6 +222,7 @@ fn build_vectors() -> HubVectorFixture {
     );
     let checkpoint_a = root_a
         .sign_manifest_checkpoint(DeviceManifestCheckpointUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: root_a.account_id(),
             manifest_id: manifest_a.manifest_id,
@@ -267,6 +272,7 @@ fn build_vectors() -> HubVectorFixture {
         .signing_key()
         .activate_device(
             DeviceActivatedPayload {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: root_a.account_id(),
                 device_id: device_c.device_id(),
@@ -443,6 +449,7 @@ fn sign_route(
 ) -> DeviceRouteEnvelope {
     let route = device
         .sign_device_route(DeviceRouteUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id,
             device_id: device.device_id(),

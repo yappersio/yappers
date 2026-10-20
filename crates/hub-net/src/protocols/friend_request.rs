@@ -800,6 +800,7 @@ mod authority_page_tests {
 
     fn envelope() -> GovernanceEnvelope {
         let payload = DeviceRevokedWithLanesPayload {
+            ext: Default::default(),
             version: WireVersion::new(),
             device_id: DEVICE,
             device_generation: 1,
@@ -809,6 +810,7 @@ mod authority_page_tests {
             room_lane_map_root: None,
         };
         let id_body = GovernanceOpIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: ACCOUNT,
             parents: BoundedVec::new(Vec::new()).unwrap(),
@@ -846,6 +848,7 @@ mod authority_page_tests {
             aggregate_closure_byte_count: encode_canonical_body(&envelope).unwrap().len() as u32,
         };
         let unsigned = ManifestAuthorityBindingUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             subject: ManifestAuthoritySubject::Packet(PacketId::from_bytes([5; 32])),
             signer_device_id: DEVICE,
@@ -864,6 +867,7 @@ mod authority_page_tests {
             inline_manifest_proof: None,
         };
         let page = ManifestAuthorityPage {
+            ext: Default::default(),
             version: WireVersion::new(),
             binding_id: binding.binding_id,
             commitment,

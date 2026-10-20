@@ -111,6 +111,7 @@ fn staged_refresh_is_non_authoritative_and_promotes_after_restart() {
     .unwrap();
     let request = requester
         .sign_peer_governance_request(PeerGovernanceRequestUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             local_account,
             peer_account,
@@ -145,6 +146,7 @@ fn staged_refresh_is_non_authoritative_and_promotes_after_restart() {
     };
     let page = responder
         .sign_peer_governance_page(PeerGovernancePageUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: request.request_id,
             request_nonce: request.unsigned.request_nonce,
@@ -302,6 +304,7 @@ fn begin_refresh_survives_restart_before_first_page() {
     .unwrap();
     let request = requester
         .sign_peer_governance_request(PeerGovernanceRequestUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             local_account,
             peer_account,
@@ -345,6 +348,7 @@ fn begin_refresh_marks_existing_frontier_fail_closed() {
     .unwrap();
     let request = requester
         .sign_peer_governance_request(PeerGovernanceRequestUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             local_account,
             peer_account,
@@ -379,6 +383,7 @@ fn begin_refresh_marks_existing_frontier_fail_closed() {
     };
     let page = responder
         .sign_peer_governance_page(PeerGovernancePageUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: request.request_id,
             request_nonce: request.unsigned.request_nonce,
@@ -522,6 +527,7 @@ fn sibling_exchange(
     let responder = test_device(seed.wrapping_add(10));
     let request = requester
         .sign_peer_governance_request(PeerGovernanceRequestUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             local_account,
             peer_account,
@@ -560,6 +566,7 @@ fn sibling_exchange(
     };
     let page = responder
         .sign_peer_governance_page(PeerGovernancePageUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: request.request_id,
             request_nonce: request.unsigned.request_nonce,

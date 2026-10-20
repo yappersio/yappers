@@ -1,4 +1,4 @@
-﻿mod governance {
+mod governance {
     pub use hub_viewbase::{CompleteGovernance, DeviceGenerationState};
 }
 
@@ -604,6 +604,7 @@ impl Fixture {
         marker: u8,
     ) -> SignedOp {
         let id_body = OperationIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: self.account_id,
             scope_id: ScopeId::from_bytes([20; 32]),
@@ -760,6 +761,7 @@ impl TrustedFixture {
         marker: u8,
     ) -> SignedOp {
         let id_body = OperationIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: self.root.account_id(),
             scope_id: ScopeId::from_bytes([20; 32]),

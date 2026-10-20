@@ -221,6 +221,7 @@ fn encrypt_packet_prevalidated(
     entropy: &mut impl EntropySource,
 ) -> Result<PacketEnvelope, CryptoError> {
     let packet_aad = PacketAad {
+        ext: Default::default(),
         version: WireVersion::new(),
         delivery_id: metadata.delivery_id,
         delivery_revision: metadata.delivery_revision,
@@ -273,6 +274,7 @@ fn encrypt_packet_prevalidated(
     let device_signature = sender.sign_packet(&signable)?;
 
     Ok(PacketEnvelope {
+        aad_ext: packet_aad.ext,
         version: packet_aad.version,
         delivery_id: packet_aad.delivery_id,
         delivery_revision: packet_aad.delivery_revision,

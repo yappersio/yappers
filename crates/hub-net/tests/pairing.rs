@@ -532,6 +532,7 @@ impl Fixture {
         };
         let manifest_id = derive_manifest_id(&id_body).unwrap();
         let proof = ManifestGovernanceProof {
+            ext: Default::default(),
             version: WireVersion::new(),
             manifest: DeviceManifest {
                 version: WireVersion::new(),
@@ -571,6 +572,7 @@ impl Fixture {
         .unwrap();
         let binding = approver
             .sign_manifest_authority_binding(ManifestAuthorityBindingUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 subject: ManifestAuthoritySubject::Pairing(session_id),
                 signer_device_id: approver.device_id(),
@@ -579,6 +581,7 @@ impl Fixture {
             })
             .unwrap();
         let authority_pages = vec![ManifestAuthorityPage {
+            ext: Default::default(),
             version: WireVersion::new(),
             binding_id: binding.binding_id,
             commitment,

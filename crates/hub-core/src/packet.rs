@@ -43,6 +43,7 @@ pub struct PacketAad {
     pub schema_version: u16,
     pub payload_class: PayloadClass,
     pub key_wrap_suite: KeyWrapSuite,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,6 +99,7 @@ pub struct PacketEnvelope {
     pub schema_version: u16,
     pub payload_class: PayloadClass,
     pub key_wrap_suite: KeyWrapSuite,
+    pub aad_ext: crate::codec::OpaqueExtensions,
     pub recipient_key_slots: RecipientKeySlots,
     pub ciphertext: PacketCiphertext,
     pub packet_id: PacketId,
@@ -110,6 +112,7 @@ pub struct PayloadDescriptor {
     pub descriptor_kind: DescriptorCarrierKind,
     pub schema_version: u16,
     pub descriptor_bytes: DescriptorBytes,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 impl PacketAad {
@@ -193,6 +196,7 @@ impl PacketEnvelope {
     #[must_use]
     pub fn packet_aad(&self) -> PacketAad {
         PacketAad {
+            ext: self.aad_ext.clone(),
             version: self.version,
             delivery_id: self.delivery_id,
             delivery_revision: self.delivery_revision,
@@ -305,37 +309,43 @@ canonical_body!(
     PacketAad,
     "packet-aad-v1",
     PACKET_BODY_BYTES,
-    PacketAad::validate_shape
+    PacketAad::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     KeySlotAad,
     "key-slot-aad-v1",
     PACKET_BODY_BYTES,
-    KeySlotAad::validate_shape
+    KeySlotAad::validate_shape;
+    nested = |value: &KeySlotAad| crate::codec::validate_nested_body(&value.packet_aad)
 );
 canonical_body!(
     PacketIdBody,
     "packet-id-body-v1",
     PACKET_BODY_BYTES,
-    PacketIdBody::validate_shape
+    PacketIdBody::validate_shape;
+    nested = |value: &PacketIdBody| crate::codec::validate_nested_body(&value.packet_aad)
 );
 canonical_body!(
     PacketSignable,
     "packet-signable-v1",
     PACKET_BODY_BYTES,
-    PacketSignable::validate_integrity
+    PacketSignable::validate_integrity;
+    nested = |value: &PacketSignable| crate::codec::validate_nested_body(&value.packet_id_body)
 );
 canonical_body!(
     PacketEnvelope,
     "packet-envelope-v1",
     PACKET_BODY_BYTES,
-    PacketEnvelope::validate_integrity
+    PacketEnvelope::validate_integrity;
+    nested = |value: &PacketEnvelope| crate::codec::validate_nested_region(&value.aad_ext, crate::limits::SMALL_EXTENSION_BYTES, "packet-aad-v1")
 );
 canonical_body!(
     PayloadDescriptor,
     "payload-descriptor-v1",
     PACKET_BODY_BYTES,
-    PayloadDescriptor::validate_shape
+    PayloadDescriptor::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 
 impl WireBody for PacketEnvelope {

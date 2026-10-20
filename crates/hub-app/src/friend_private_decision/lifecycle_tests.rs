@@ -116,6 +116,7 @@ impl AccountFixture {
             endpoint_secrets,
             governance,
             proof: ManifestGovernanceProof {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 manifest,
                 governance_operations: GovernanceProofOperations::new(proof_operations).unwrap(),
@@ -154,6 +155,7 @@ impl AccountFixture {
             .clone();
         device
             .sign_hub_card(HubCardUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: self.account_id(),
                 rotation_epoch: 1,
@@ -943,12 +945,14 @@ fn publish_concurrent_block(
     };
     let expected_head = app.store().local_sources().head(selector).unwrap();
     let payload = PrivateRelationshipPolicyPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         policy_kind: PrivateRelationshipPolicyCode::BLOCK,
         operation_parents: PrivateOperationParents::new(Vec::new()).unwrap(),
         relationship_parents: PrivateRelationshipParents::new(vec![request]).unwrap(),
         body: PrivateRelationshipPolicyBody::new(
             encode_canonical_body(&ContactBlocked {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 peer_account: fixture.peer.account_id(),
                 request_id: None,

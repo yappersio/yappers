@@ -229,6 +229,7 @@ async fn dm_call_current_winner_device_revoke_wakes_the_call_without_waiting_for
         .manifest()
         .clone();
     let proof = ManifestGovernanceProof {
+        ext: Default::default(),
         version: WireVersion::new(),
         manifest,
         governance_operations: GovernanceProofOperations::new(operations).unwrap(),

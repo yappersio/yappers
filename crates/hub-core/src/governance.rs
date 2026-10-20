@@ -35,6 +35,7 @@ pub struct DeviceAuthorizedPayload {
     pub encryption_public_key: X25519PublicKey,
     pub iroh_endpoint_id: IrohEndpointId,
     pub mailbox_inbox_id: MailboxInboxId,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,6 +47,7 @@ pub struct DeviceRevokedWithLanesPayload {
     pub frozen_head: Option<OperationId>,
     pub relationship_lane_map_root: SparseMerkleRoot,
     pub room_lane_map_root: Option<SparseMerkleRoot>,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +59,7 @@ pub struct GovernanceOpIdBody {
     pub action_kind: GovernanceActionKind,
     pub action_schema_version: u16,
     pub action_payload: GovernanceActionPayload,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,6 +98,7 @@ pub struct DeviceActivatedPayload {
     /// Installed pairing bootstrap commitment; word restore uses the
     /// separately domain-separated `derive_device_restore_install_hash`.
     pub bootstrap_hash: crate::pairing_bootstrap::PairingBootstrapHash,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 impl DeviceActivatedPayload {
@@ -143,6 +147,7 @@ pub struct OperationIdBody {
     pub carrier_kind: DeviceOperationKind,
     pub schema_version: u16,
     pub payload: DomainOperationPayload,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -449,37 +454,43 @@ canonical_body!(
     DeviceActivatedPayload,
     "device-activated-v1",
     SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
-    DeviceActivatedPayload::validate_shape
+    DeviceActivatedPayload::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     DeviceAuthorizedPayload,
     "device-authorized-v1",
     SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
-    DeviceAuthorizedPayload::validate_shape_without_account
+    DeviceAuthorizedPayload::validate_shape_without_account;
+    ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     DeviceRevokedWithLanesPayload,
     "device-revoked-with-lanes-v1",
     SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
-    DeviceRevokedWithLanesPayload::validate_freeze_point
+    DeviceRevokedWithLanesPayload::validate_freeze_point;
+    ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     GovernanceOpIdBody,
     "governance-op-id-body-v1",
     GOVERNANCE_SIGNED_OP_BODY_BYTES,
-    GovernanceOpIdBody::validate_shape
+    GovernanceOpIdBody::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     GovernanceUnsigned,
     "root-governance-unsigned-v1",
     GOVERNANCE_SIGNED_OP_BODY_BYTES,
-    GovernanceUnsigned::validate_integrity
+    GovernanceUnsigned::validate_integrity;
+    forward_ext = id_body, crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     GovernanceEnvelope,
     "root-governance-v1",
     GOVERNANCE_SIGNED_OP_BODY_BYTES,
-    GovernanceEnvelope::validate_integrity
+    GovernanceEnvelope::validate_integrity;
+    nested = |value: &GovernanceEnvelope| crate::codec::validate_nested_body(&value.unsigned)
 );
 canonical_body!(
     ScopeIdBody,
@@ -492,19 +503,22 @@ canonical_body!(
     OperationIdBody,
     "operation-id-body-v1",
     GOVERNANCE_SIGNED_OP_BODY_BYTES,
-    OperationIdBody::validate_source_link
+    OperationIdBody::validate_source_link;
+    ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     SignedOpUnsigned,
     "signed-op-unsigned-v1",
     GOVERNANCE_SIGNED_OP_BODY_BYTES,
-    SignedOpUnsigned::validate_integrity
+    SignedOpUnsigned::validate_integrity;
+    forward_ext = id_body, crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     SignedOp,
     "signed-op-v1",
     GOVERNANCE_SIGNED_OP_BODY_BYTES,
-    SignedOp::validate_integrity
+    SignedOp::validate_integrity;
+    nested = |value: &SignedOp| crate::codec::validate_nested_body(&value.unsigned)
 );
 
 impl WireBody for GovernanceEnvelope {

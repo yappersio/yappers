@@ -79,6 +79,7 @@ impl ManifestRefreshUseCases {
         entropy.fill(&mut nonce)?;
         let request =
             local_device.sign_manifest_refresh_request(ManifestRefreshRequestUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 requester_account: account_id,
                 requester_device_id: local_device.device_id(),
@@ -399,6 +400,7 @@ impl ManifestRefreshUseCases {
         entropy.fill(&mut nonce)?;
         let request =
             local_device.sign_manifest_refresh_request(ManifestRefreshRequestUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 requester_account: local_account,
                 requester_device_id: local_device.device_id(),

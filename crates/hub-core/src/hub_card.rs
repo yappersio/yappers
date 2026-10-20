@@ -33,6 +33,7 @@ pub struct HubCardUnsigned {
     pub mailbox_service_relay_urls: RelayUrls,
     pub mailbox_inbox_id: MailboxInboxId,
     pub friend_submission_secret: FriendSubmissionSecret,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,6 +137,19 @@ pub enum HubCardShapeError {
 impl private::Sealed for HubCardUnsigned {}
 
 impl CanonicalBody for HubCardUnsigned {
+    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        let value = self;
+        if let Some(nested_0) = &value.route {
+            crate::codec::validate_nested_body(nested_0)?;
+        }
+        Ok(())
+    }
+
+    const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
+        Some(&self.ext)
+    }
+
     const BODY_NAME: &'static str = "hub-card-unsigned-v1";
     const MAX_BODY_BYTES: usize = HUB_CARD_NETWORK_BODY_BYTES;
 
@@ -148,6 +162,12 @@ impl CanonicalBody for HubCardUnsigned {
 impl private::Sealed for HubCard {}
 
 impl CanonicalBody for HubCard {
+    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        let value = self;
+        crate::codec::validate_nested_body(&value.unsigned)?;
+        Ok(())
+    }
+
     const BODY_NAME: &'static str = "hub-card-v1";
     const MAX_BODY_BYTES: usize = HUB_CARD_NETWORK_BODY_BYTES;
 

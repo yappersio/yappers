@@ -29,6 +29,7 @@ async fn account_core_receive_fences_real_retry_and_invalidates_checkpoint() {
     let (_replica_directory, replica) = fixture.install_second_device_app();
     let replica_device = fixture.local.device(1);
     let id_body = OperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: fixture.local.account_id(),
         scope_id: fixture.descriptor.body.scope_id,

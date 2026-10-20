@@ -74,6 +74,7 @@ impl SenderAccount {
         let endpoint_id = IrohEndpointId::from_bytes([marker.wrapping_add(1); 32]);
         let route = device
             .sign_device_route(DeviceRouteUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: root.account_id(),
                 device_id: device.device_id(),
@@ -127,6 +128,7 @@ impl SenderAccount {
             .unwrap();
         self.device
             .sign_hub_card(HubCardUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: self.account_id(),
                 rotation_epoch: 1,
@@ -161,6 +163,7 @@ pub async fn stage_missing_peer_governance(
     let local_device = state.app.unlock_local_device_platform_user().await.unwrap();
     let sender = SenderAccount::new(marker.wrapping_add(20));
     let requested = RelationshipContactRequested {
+        ext: Default::default(),
         version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([marker; 16]),
         peer_account: identity.account_id(),
@@ -168,6 +171,7 @@ pub async fn stage_missing_peer_governance(
         avatar_included: false,
     };
     let id_body = RelationshipEventIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: sender.account_id(),
         peer_account: identity.account_id(),

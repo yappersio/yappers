@@ -80,6 +80,7 @@ pub struct HubCardGovernanceBootstrapRequestUnsigned {
     pub purpose: HubCardGovernanceBootstrapPurpose,
     pub request_nonce: HubCardGovernanceBootstrapRequestNonce,
     pub limit: u16,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +110,7 @@ pub struct HubCardGovernanceBootstrapAnchorUnsigned {
     pub evidence_set_hash: HubCardGovernanceBootstrapEvidenceSetHash,
     pub operation_count: u32,
     pub aggregate_closure_byte_count: u32,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,6 +145,7 @@ pub struct HubCardGovernanceBootstrapPageUnsigned {
     pub envelopes: HubCardGovernanceBootstrapPageEnvelopes,
     pub next_cursor: Option<GovernanceOpId>,
     pub complete: bool,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,6 +182,7 @@ struct BootstrapBinding<'a> {
 impl<'a> From<&'a HubCardGovernanceBootstrapAnchorUnsigned> for BootstrapBinding<'a> {
     fn from(value: &'a HubCardGovernanceBootstrapAnchorUnsigned) -> Self {
         Self {
+            ext: Default::default(),
             candidate_card_hash: value.candidate_card_hash,
             account_id: value.account_id,
             target_manifest_id: value.target_manifest_id,
@@ -200,6 +204,7 @@ impl<'a> From<&'a HubCardGovernanceBootstrapAnchorUnsigned> for BootstrapBinding
 impl<'a> From<&'a HubCardGovernanceBootstrapPageUnsigned> for BootstrapBinding<'a> {
     fn from(value: &'a HubCardGovernanceBootstrapPageUnsigned) -> Self {
         Self {
+            ext: Default::default(),
             candidate_card_hash: value.candidate_card_hash,
             account_id: value.account_id,
             target_manifest_id: value.target_manifest_id,
@@ -724,37 +729,49 @@ canonical_body!(
     HubCardGovernanceBootstrapRequestUnsigned,
     "hub-card-governance-bootstrap-request-unsigned-v1",
     64 * 1024,
-    HubCardGovernanceBootstrapRequestUnsigned::validate_shape
+    HubCardGovernanceBootstrapRequestUnsigned::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     HubCardGovernanceBootstrapRequest,
     "hub-card-governance-bootstrap-request-v1",
     64 * 1024,
-    HubCardGovernanceBootstrapRequest::validate_shape
+    HubCardGovernanceBootstrapRequest::validate_shape;
+    nested = |value: &HubCardGovernanceBootstrapRequest| crate::codec::validate_nested_body(&value.unsigned)
 );
 canonical_body!(
     HubCardGovernanceBootstrapAnchorUnsigned,
     "hub-card-governance-bootstrap-anchor-unsigned-v1",
     64 * 1024,
-    HubCardGovernanceBootstrapAnchorUnsigned::validate_shape
+    HubCardGovernanceBootstrapAnchorUnsigned::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     HubCardGovernanceBootstrapAnchor,
     "hub-card-governance-bootstrap-anchor-v1",
     64 * 1024,
-    HubCardGovernanceBootstrapAnchor::validate_shape
+    HubCardGovernanceBootstrapAnchor::validate_shape;
+    nested = |value: &HubCardGovernanceBootstrapAnchor| crate::codec::validate_nested_body(&value.unsigned)
 );
 canonical_body!(
     HubCardGovernanceBootstrapPageUnsigned,
     "hub-card-governance-bootstrap-page-unsigned-v1",
     MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES,
-    HubCardGovernanceBootstrapPageUnsigned::validate_shape
+    HubCardGovernanceBootstrapPageUnsigned::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES;
+    nested = |value: &HubCardGovernanceBootstrapPageUnsigned| {
+for nested_0 in (&value.envelopes).as_slice() {
+crate::codec::validate_nested_body(nested_0)?;
+}
+Ok(())
+}
 );
 canonical_body!(
     HubCardGovernanceBootstrapPage,
     "hub-card-governance-bootstrap-page-v1",
     MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES,
-    HubCardGovernanceBootstrapPage::validate_shape
+    HubCardGovernanceBootstrapPage::validate_shape;
+    nested = |value: &HubCardGovernanceBootstrapPage| crate::codec::validate_nested_body(&value.unsigned)
 );
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

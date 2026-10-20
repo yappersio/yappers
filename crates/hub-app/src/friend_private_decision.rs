@@ -354,6 +354,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             };
             let head = self.app.store().local_sources().head(selector)?;
             let payload = PrivateRelationshipPolicyPayload {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 policy_kind: PrivateRelationshipPolicyCode::RETIRE,
                 operation_parents: PrivateOperationParents::new(Vec::new())?,
@@ -643,12 +644,14 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             };
             let expected_head = self.app.store().local_sources().head(selector)?;
             let payload = PrivateRelationshipPolicyPayload {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 policy_kind: PrivateRelationshipPolicyCode::UNBLOCK,
                 operation_parents: PrivateOperationParents::new(vec![blocked_operation_id])?,
                 relationship_parents: PrivateRelationshipParents::new(Vec::new())?,
                 body: PrivateRelationshipPolicyBody::new(encode_canonical_body(
                     &ContactUnblocked {
+                        ext: Default::default(),
                         version: WireVersion::new(),
                         peer_account,
                         blocked_operation_id,
@@ -1042,6 +1045,7 @@ fn build_operation(
             (
                 PrivateRelationshipPolicyCode::IGNORE,
                 encode_canonical_body(&RequestIgnored {
+                    ext: Default::default(),
                     version: WireVersion::new(),
                     request_id,
                     peer_account: context.peer_account,
@@ -1052,6 +1056,7 @@ fn build_operation(
         FriendPrivateDecisionKind::Blocked => (
             PrivateRelationshipPolicyCode::BLOCK,
             encode_canonical_body(&ContactBlocked {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 peer_account: context.peer_account,
                 request_id: context.request.map(|(request_id, _)| request_id),
@@ -1059,6 +1064,7 @@ fn build_operation(
         ),
     };
     let payload = PrivateRelationshipPolicyPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         policy_kind,
         operation_parents: PrivateOperationParents::new(Vec::new())?,
@@ -1090,6 +1096,7 @@ fn sign_policy_operation(
         return Err(FriendPrivateDecisionError::SourceSequenceExhausted);
     }
     let id_body = OperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: descriptor.account_id,
         scope_id: descriptor.body.scope_id,

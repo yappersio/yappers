@@ -67,6 +67,7 @@ pub struct AccountGovernanceRequestUnsigned {
     pub responder_endpoint_id: IrohEndpointId,
     pub request_nonce: AccountGovernanceRequestNonce,
     pub limit: u16,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,6 +123,7 @@ pub struct AccountGovernancePageUnsigned {
     pub envelopes: AccountGovernancePageEnvelopes,
     pub next_cursor: Option<GovernanceOpId>,
     pub complete: bool,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -635,13 +637,15 @@ canonical_body!(
     AccountGovernanceRequestUnsigned,
     "account-governance-request-unsigned-v1",
     64 * 1024,
-    AccountGovernanceRequestUnsigned::validate_shape
+    AccountGovernanceRequestUnsigned::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     AccountGovernanceRequest,
     "account-governance-request-v1",
     64 * 1024,
-    AccountGovernanceRequest::validate_shape
+    AccountGovernanceRequest::validate_shape;
+    nested = |value: &AccountGovernanceRequest| crate::codec::validate_nested_body(&value.unsigned)
 );
 canonical_body!(
     AccountGovernanceEvidenceSetBody,
@@ -659,13 +663,21 @@ canonical_body!(
     AccountGovernancePageUnsigned,
     "account-governance-page-unsigned-v1",
     MAX_ACCOUNT_GOVERNANCE_SELECTED_BODY_BYTES,
-    AccountGovernancePageUnsigned::validate_shape
+    AccountGovernancePageUnsigned::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES;
+    nested = |value: &AccountGovernancePageUnsigned| {
+for nested_0 in (&value.envelopes).as_slice() {
+crate::codec::validate_nested_body(nested_0)?;
+}
+Ok(())
+}
 );
 canonical_body!(
     AccountGovernancePage,
     "account-governance-page-v1",
     MAX_ACCOUNT_GOVERNANCE_SELECTED_BODY_BYTES,
-    AccountGovernancePage::validate_shape
+    AccountGovernancePage::validate_shape;
+    nested = |value: &AccountGovernancePage| crate::codec::validate_nested_body(&value.unsigned)
 );
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

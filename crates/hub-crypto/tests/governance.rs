@@ -1,5 +1,8 @@
+#[path = "../../hub-core/tests/support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use hub_core::{
-    codec::encode_canonical_body,
     governance::{
         DeviceAuthorizedPayload, GovernanceActionPayload, GovernanceOpIdBody, GovernanceRefs,
         GovernanceUnsigned, derive_governance_op_id,
@@ -253,6 +256,7 @@ impl Fixture {
             .sign_manifest_checkpoint(checkpoint_unsigned(&manifest))
             .unwrap();
         let proof = ManifestGovernanceProof {
+            ext: Default::default(),
             version: WireVersion::new(),
             manifest,
             governance_operations: GovernanceProofOperations::new(vec![authorize]).unwrap(),
@@ -300,6 +304,7 @@ fn manifest(
 
 fn checkpoint_unsigned(manifest: &DeviceManifest) -> DeviceManifestCheckpointUnsigned {
     DeviceManifestCheckpointUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: manifest.id_body.account_id,
         manifest_id: manifest.manifest_id,
@@ -313,6 +318,7 @@ fn sign_authorize_payload(
     payload: DeviceAuthorizedPayload,
 ) -> hub_core::governance::GovernanceEnvelope {
     let id_body = GovernanceOpIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: root.account_id(),
         parents: GovernanceRefs::new(Vec::new()).unwrap(),

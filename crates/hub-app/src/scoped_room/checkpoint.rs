@@ -232,6 +232,7 @@ impl ScopedRoomUseCases {
             return Ok(None);
         }
         let attestation = device.sign_checkpoint_attestation(CheckpointAttestationUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             room_id,
             checkpoint_operation_id: checkpoint,

@@ -1050,6 +1050,7 @@ fn initial_route(fixture: &Fixture, expires_at_ms: u64) -> hub_core::manifest::D
     fixture
         .initiator
         .sign_device_route(DeviceRouteUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: fixture.root.account_id(),
             device_id: fixture.initiator.device_id(),
@@ -1085,6 +1086,7 @@ fn add_account_document(
         .manifest()
         .manifest_id;
     let id_body = OperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         scope_id: descriptor.body.scope_id,
@@ -1125,6 +1127,7 @@ fn manifest_proof(app: &HubApp, account_id: hub_core::ids::AccountId) -> Manifes
     let governance = governance_operations(app, account_id);
     let manifest = validate_complete_governance(account_id, &governance).unwrap();
     let proof = ManifestGovernanceProof {
+        ext: Default::default(),
         version: WireVersion::new(),
         manifest: manifest.authority_snapshot().unwrap().manifest().clone(),
         governance_operations: GovernanceProofOperations::new(governance).unwrap(),

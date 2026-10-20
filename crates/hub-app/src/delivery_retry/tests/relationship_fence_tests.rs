@@ -72,6 +72,7 @@ impl RelationshipAccountFixture {
             root,
             device,
             proof: ManifestGovernanceProof {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 manifest,
                 governance_operations: GovernanceProofOperations::new(vec![authorize]).unwrap(),
@@ -100,6 +101,7 @@ impl RelationshipAccountFixture {
             .clone();
         self.device
             .sign_hub_card(HubCardUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: self.root.account_id(),
                 rotation_epoch: 1,

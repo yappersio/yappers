@@ -575,6 +575,7 @@ fn decoded_operation(
                 version: WireVersion::new(),
                 operation_id: id(operation_id),
                 id_body: OperationIdBody {
+                    ext: Default::default(),
                     version: WireVersion::new(),
                     account_id: owner,
                     scope_id: ScopeId::from_bytes([2; 32]),

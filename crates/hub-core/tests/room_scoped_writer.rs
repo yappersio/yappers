@@ -1,9 +1,13 @@
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use std::collections::BTreeMap;
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     channel_epoch_key_grant::{CompactKeyGrantDevice, CompactKeyGrantGroup, KeyGrantor},
-    codec::{CanonicalBody, CanonicalWireError, decode_canonical_body, encode_canonical_body},
+    codec::{CanonicalBody, CanonicalWireError, decode_canonical_body},
     ids::{
         AccountId, ChannelKeyEpochId, DeviceId, ManifestId, RoomChannelId, RoomId, RoomOperationId,
         RoomSegmentId,

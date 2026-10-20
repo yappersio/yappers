@@ -77,6 +77,7 @@ fn add_devices(account: &mut RelationshipAccountFixture, markers: &[u8]) -> Vec<
         );
         operations.sort_unstable_by_key(|operation| operation.unsigned.governance_op_id);
         account.proof = ManifestGovernanceProof {
+            ext: Default::default(),
             version: WireVersion::new(),
             manifest: validate_complete_governance(account_id, &operations)
                 .unwrap()

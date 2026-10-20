@@ -1,8 +1,12 @@
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     channel_epoch_key_grant::{CompactKeyGrantAad, CompactKeyGrantDevice, CompactKeyGrantGroup},
     channel_key_epoch::{ChannelKeyEpochIdBody, derive_channel_key_epoch_id},
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::decode_canonical_body,
     ids::{
         AccountId, ChannelKeyEpochId, DeviceId, EncryptionKeyId, ManifestId, RoomChannelId, RoomId,
         RoomOperationId,

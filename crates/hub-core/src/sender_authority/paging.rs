@@ -242,6 +242,7 @@ impl ArtifactAuthorityPageCursor<'_> {
             .unsigned
             .governance_op_id;
         let page = ArtifactAuthorityPage {
+            ext: Default::default(),
             version: WireVersion::new(),
             subject: self.plan.subject,
             evidence_ref: evidence.evidence_ref,
@@ -488,6 +489,7 @@ fn page_ranges(
                 })
                 .collect();
             let candidate = ArtifactAuthorityPage {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 subject,
                 evidence_ref,

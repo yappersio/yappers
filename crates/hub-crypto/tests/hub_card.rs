@@ -1,5 +1,8 @@
+#[path = "../../hub-core/tests/support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use hub_core::{
-    codec::encode_canonical_body,
     governance::GovernanceRefs,
     hub_card::HubCardUnsigned,
     ids::{IrohEndpointId, MailboxInboxId},
@@ -77,6 +80,7 @@ impl Fixture {
         };
         let checkpoint = root
             .sign_manifest_checkpoint(DeviceManifestCheckpointUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: root.account_id(),
                 manifest_id: manifest.manifest_id,
@@ -85,6 +89,7 @@ impl Fixture {
             })
             .unwrap();
         let proof = ManifestGovernanceProof {
+            ext: Default::default(),
             version: WireVersion::new(),
             manifest,
             governance_operations: GovernanceProofOperations::new(vec![authorize]).unwrap(),
@@ -101,6 +106,7 @@ impl Fixture {
     fn unsigned(&self, route: DeviceRouteEnvelope) -> HubCardUnsigned {
         let entry = &self.proof.manifest.id_body.active_devices.as_slice()[0];
         HubCardUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: self.root.account_id(),
             rotation_epoch: 3,
@@ -301,6 +307,7 @@ fn route(
 ) -> DeviceRouteEnvelope {
     let route = device
         .sign_device_route(DeviceRouteUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id,
             device_id: device.device_id(),

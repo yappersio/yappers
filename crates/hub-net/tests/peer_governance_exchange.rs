@@ -29,6 +29,7 @@ use iroh::SecretKey;
 
 fn envelope(peer_account: AccountId) -> GovernanceEnvelope {
     let revoked = DeviceRevokedWithLanesPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([8; 32]),
         device_generation: 1,
@@ -38,6 +39,7 @@ fn envelope(peer_account: AccountId) -> GovernanceEnvelope {
         room_lane_map_root: None,
     };
     let id_body = GovernanceOpIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: peer_account,
         parents: BoundedVec::new(Vec::new()).unwrap(),
@@ -69,6 +71,7 @@ impl PeerGovernanceService for OnePageService {
         _authority_pages: Vec<ManifestAuthorityPage>,
     ) -> Result<Vec<PeerGovernancePage>, PeerGovernanceServiceError> {
         let unsigned = PeerGovernancePageUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: request.request_id,
             request_nonce: request.unsigned.request_nonce,
@@ -116,6 +119,7 @@ fn authority(request: &PeerGovernanceRequest) -> (ManifestAuthorityCarrier, Mani
             as u32,
     };
     let unsigned = ManifestAuthorityBindingUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         subject: ManifestAuthoritySubject::PeerGovernance(request.request_id),
         signer_device_id: request.unsigned.requester_device_id,
@@ -135,6 +139,7 @@ fn authority(request: &PeerGovernanceRequest) -> (ManifestAuthorityCarrier, Mani
             inline_manifest_proof: None,
         },
         ManifestAuthorityPage {
+            ext: Default::default(),
             version: WireVersion::new(),
             binding_id: binding.binding_id,
             commitment,
@@ -167,6 +172,7 @@ async fn peer_governance_client_reads_terminal_page_over_alpn() {
         .await
         .unwrap();
     let unsigned = PeerGovernanceRequestUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         local_account: AccountId::from_bytes([1; 32]),
         peer_account: AccountId::from_bytes([2; 32]),

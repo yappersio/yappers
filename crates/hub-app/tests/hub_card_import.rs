@@ -81,6 +81,7 @@ impl Fixture {
             mailbox_inbox_id: mailbox,
         };
         ManifestGovernanceProof {
+            ext: Default::default(),
             version: WireVersion::new(),
             manifest: DeviceManifest {
                 version: WireVersion::new(),
@@ -134,6 +135,7 @@ impl Fixture {
     ) -> HubCard {
         self.device
             .sign_hub_card(HubCardUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: self.root.account_id(),
                 rotation_epoch,
@@ -373,6 +375,7 @@ fn check_initialized_card_import(interrupted_refresh: bool) {
         .manifest()
         .clone();
     let proof = ManifestGovernanceProof {
+        ext: Default::default(),
         version: WireVersion::new(),
         manifest: manifest.clone(),
         governance_operations: GovernanceProofOperations::new(governance.clone()).unwrap(),
@@ -386,6 +389,7 @@ fn check_initialized_card_import(interrupted_refresh: bool) {
             .signing_device()
             .sign_peer_governance_request(
                 hub_core::peer_governance_exchange::PeerGovernanceRequestUnsigned {
+                    ext: Default::default(),
                     version: WireVersion::new(),
                     local_account: local,
                     peer_account: fixture.root.account_id(),

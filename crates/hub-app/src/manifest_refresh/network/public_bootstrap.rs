@@ -107,6 +107,7 @@ impl ManifestRefreshIngress {
             .local_device
             .sign_hub_card_governance_bootstrap_anchor(
                 HubCardGovernanceBootstrapAnchorUnsigned {
+                    ext: Default::default(),
                     version: WireVersion::new(),
                     request_id: request.request_id,
                     candidate_card_hash: unsigned.candidate_card_hash,
@@ -193,6 +194,7 @@ fn paginate_public_response(
         let anchor_unsigned = &anchor.unsigned;
         let page = local_device.sign_hub_card_governance_bootstrap_page(
             HubCardGovernanceBootstrapPageUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 request_id: anchor_unsigned.request_id,
                 anchor_id: anchor.anchor_id,

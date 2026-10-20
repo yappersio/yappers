@@ -363,7 +363,7 @@ pub fn verify_checkpoint_page(
 /// found, as its account's device. A note, not a governance record: nothing
 /// is stored for every member, and a joiner trusts a checkpoint once two
 /// accounts besides its author attested it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckpointAttestationUnsigned {
     pub version: WireVersion,
     pub room_id: RoomId,
@@ -372,6 +372,7 @@ pub struct CheckpointAttestationUnsigned {
     pub account_id: AccountId,
     pub device_id: DeviceId,
     pub device_generation: u32,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 /// An attestation with its device's Ed25519 signature under
@@ -428,6 +429,11 @@ impl SignedCheckpointAttestation {
 
 impl private::Sealed for CheckpointAttestationUnsigned {}
 impl CanonicalBody for CheckpointAttestationUnsigned {
+    const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
+        Some(&self.ext)
+    }
+
     const BODY_NAME: &'static str = "checkpoint-attestation-unsigned-v1";
     const MAX_BODY_BYTES: usize = CHECKPOINT_ATTESTATION_UNSIGNED_BYTES;
 
@@ -439,6 +445,12 @@ impl CanonicalBody for CheckpointAttestationUnsigned {
 
 impl private::Sealed for SignedCheckpointAttestation {}
 impl CanonicalBody for SignedCheckpointAttestation {
+    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        let value = self;
+        crate::codec::validate_nested_body(&value.unsigned)?;
+        Ok(())
+    }
+
     const BODY_NAME: &'static str = "signed-checkpoint-attestation-v1";
     const MAX_BODY_BYTES: usize = SIGNED_CHECKPOINT_ATTESTATION_BYTES;
 

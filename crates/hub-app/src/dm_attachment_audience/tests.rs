@@ -88,6 +88,7 @@ impl Identity {
             .unwrap();
         self.device
             .sign_hub_card(HubCardUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: self.root.account_id(),
                 rotation_epoch: 1,
@@ -101,6 +102,7 @@ impl Identity {
                 inline_manifest_proof: Some(
                     hub_core::manifest::ManifestProofBytes::new(
                         encode_canonical_body(&hub_core::manifest::ManifestGovernanceProof {
+                            ext: Default::default(),
                             version: WireVersion::new(),
                             manifest: authority.manifest().clone(),
                             governance_operations:

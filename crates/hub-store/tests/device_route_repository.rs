@@ -1,4 +1,4 @@
-﻿use hub_core::{
+use hub_core::{
     governance::GovernanceRefs,
     ids::{AccountId, IrohEndpointId, MailboxInboxId},
     manifest::{
@@ -91,6 +91,7 @@ impl Fixture {
     ) -> DeviceRouteEnvelope {
         self.device
             .sign_device_route(DeviceRouteUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: self.account_id,
                 device_id: self.device.device_id(),
@@ -417,6 +418,7 @@ fn route_token_survives_an_unrelated_principal_conflict() {
         .unwrap();
     let other_route = other
         .sign_device_route(DeviceRouteUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: fixture.account_id,
             device_id: other.device_id(),

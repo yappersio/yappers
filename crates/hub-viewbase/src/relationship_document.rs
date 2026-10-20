@@ -861,6 +861,7 @@ mod tests {
     fn event_with_parents(sequence: u16, parent_count: usize) -> SignedRelationshipEvent {
         let descriptor = descriptor();
         let body = RelationshipContactRequested {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([sequence as u8; 16]),
             peer_account: descriptor.peer_account,
@@ -868,6 +869,7 @@ mod tests {
             avatar_included: false,
         };
         let id_body = RelationshipEventIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: descriptor.owner_account,
             peer_account: descriptor.peer_account,

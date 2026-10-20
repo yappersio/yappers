@@ -23,6 +23,7 @@ impl EntropySource for PatternEntropy {
 
 fn request_unsigned(device: &DeviceKeyBundle) -> CatalogRequestUnsigned {
     CatalogRequestUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: AccountId::from_bytes([1; 32]),
         requester_device_id: device.device_id(),
@@ -45,6 +46,7 @@ fn device_catalog_request_and_page_signatures_are_domain_separated() {
     verify_catalog_request_signature(device.signing_key().public_key(), &request).unwrap();
 
     let catalog = CatalogIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: request.unsigned.account_id,
         entries: BoundedVec::new(Vec::new()).unwrap(),
@@ -54,6 +56,7 @@ fn device_catalog_request_and_page_signatures_are_domain_separated() {
     };
     let page = device
         .sign_catalog_page(CatalogPageUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: request.request_id,
             request_nonce: request.unsigned.request_nonce,

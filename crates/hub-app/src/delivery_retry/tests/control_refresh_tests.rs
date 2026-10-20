@@ -55,6 +55,7 @@ fn add_device(
     operations.sort_unstable_by_key(|operation| operation.unsigned.governance_op_id);
     let governance = validate_complete_governance(account_id, &operations).unwrap();
     account.proof = ManifestGovernanceProof {
+        ext: Default::default(),
         version: WireVersion::new(),
         manifest: governance.authority_snapshot().unwrap().manifest().clone(),
         governance_operations: GovernanceProofOperations::new(operations.clone()).unwrap(),

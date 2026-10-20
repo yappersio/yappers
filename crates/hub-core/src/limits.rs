@@ -29,9 +29,9 @@ pub const DM_HISTORY_HELLO_BODY_BYTES: usize = 27 + FRAME_EXTENSION_BYTES;
 /// extension region.
 pub const DM_HISTORY_WANT_BODY_BYTES: usize = 28 + FRAME_EXTENSION_BYTES;
 /// V1 byte + four fixed 32-byte selectors + maximum u64 varint.
-pub const FRIEND_REQUEST_ATTEMPT_BODY_BYTES: usize = 139;
-pub const FRIEND_REQUEST_CONTROL_UNSIGNED_BYTES: usize = 293;
-pub const FRIEND_REQUEST_CONTROL_SIGNED_BYTES: usize = 358;
+pub const FRIEND_REQUEST_ATTEMPT_BODY_BYTES: usize = 139 + SMALL_EXTENSION_BYTES;
+pub const FRIEND_REQUEST_CONTROL_UNSIGNED_BYTES: usize = 293 + SMALL_EXTENSION_BYTES;
+pub const FRIEND_REQUEST_CONTROL_SIGNED_BYTES: usize = 358 + SMALL_EXTENSION_BYTES + 1;
 pub const ROOM_TARGET_JOIN_REQUEST_UNSIGNED_BYTES: usize = 208;
 pub const ROOM_TARGET_JOIN_REQUEST_SIGNED_BYTES: usize = 273;
 pub const ROOM_TARGET_JOIN_REQUEST_CLOCK_SKEW_MS: u64 = 120_000;
@@ -140,8 +140,8 @@ pub const PROFILE_CARD_BYTES: usize = 1
 pub const PROFILE_BANNER_KEY_BYTES: usize = 40;
 pub const ACCOUNT_VIEW_SNAPSHOT_BYTES: usize = 16_777_216;
 pub const PEAK_FRAME_HEAP_BYTES: usize = 3_145_728;
-pub const RELATIONSHIP_EVENT_BODY_BYTES: usize = 512;
-pub const SIGNED_RELATIONSHIP_EVENT_BYTES: usize = 2_048;
+pub const RELATIONSHIP_EVENT_BODY_BYTES: usize = 512 + SMALL_EXTENSION_BYTES;
+pub const SIGNED_RELATIONSHIP_EVENT_BYTES: usize = 2_048 + SMALL_EXTENSION_BYTES + 1;
 pub const RELATIONSHIP_LANE_PROOF_BYTES: usize = 98_304;
 pub const SPARSE_MERKLE_OPENING_BYTES: usize = 20_480;
 pub const RELATIONSHIP_FREEZE_OPENING_BYTES: usize = 21_504;
@@ -520,11 +520,11 @@ pub const GOVERNANCE_CHECKPOINT_DUE_BYTES: u64 = 1 << 20;
 /// Exact maximum canonical `CheckpointAttestationUnsigned`: V1 byte + 32-byte
 /// room, checkpoint, state root, account and device + a five-byte device
 /// generation = 166.
-pub const CHECKPOINT_ATTESTATION_UNSIGNED_BYTES: usize = 1 + 5 * 32 + 5;
+pub const CHECKPOINT_ATTESTATION_UNSIGNED_BYTES: usize = 1 + 5 * 32 + 5 + SMALL_EXTENSION_BYTES;
 /// Exact maximum canonical `SignedCheckpointAttestation`: V1 byte + unsigned +
 /// 64-byte device signature = 231.
 pub const SIGNED_CHECKPOINT_ATTESTATION_BYTES: usize =
-    1 + CHECKPOINT_ATTESTATION_UNSIGNED_BYTES + 64;
+    1 + CHECKPOINT_ATTESTATION_UNSIGNED_BYTES + 64 + 1;
 /// The most attestations a device keeps of one checkpoint, and sends at once.
 pub const CHECKPOINT_ATTESTATIONS_KEPT: usize = 8;
 const _: () = assert!(
@@ -1536,7 +1536,7 @@ pub const ARTIFACT_AUTHORITY_PAGE_BODY_BYTES: usize = 262_000;
 pub const ARTIFACT_AUTHORITY_SESSION_BYTES: usize = 256 * 1024 * 1024;
 pub const MAILBOX_SUBMIT_BODY_BYTES: usize = 262_144;
 pub const MAILBOX_FETCH_ITEM_BODY_BYTES: usize = 262_144;
-pub const MAILBOX_RESOLVE_REQUEST_BODY_BYTES: usize = 64;
+pub const MAILBOX_RESOLVE_REQUEST_BODY_BYTES: usize = 64 + SMALL_EXTENSION_BYTES;
 pub const MAILBOX_RECORD_BODY_BYTES: usize = 262_167;
 pub const MAILBOX_COMMAND_BODY_BYTES: usize = 262_173;
 pub const CONTROL_PAYLOAD_BYTES: usize = 262_096;

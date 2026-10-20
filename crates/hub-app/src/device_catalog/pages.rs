@@ -236,6 +236,7 @@ pub(super) fn make_catalog_page(
     byte_budget: usize,
 ) -> Option<CatalogPage> {
     let unsigned = CatalogPageUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         request_id: request.request_id,
         request_nonce: request.unsigned.request_nonce,

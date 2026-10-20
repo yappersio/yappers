@@ -1,6 +1,10 @@
+#[path = "../../hub-core/tests/support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use hub_core::wire::Ed25519Signature;
 use hub_core::{
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::decode_canonical_body,
     domains::{SignatureDomain, signature_preimage},
     ids::{AccountId, DeviceId, ManifestId, RoomId, RoomOperationId},
     room_scope::derive_room_scope_id,

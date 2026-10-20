@@ -197,6 +197,7 @@ pub struct DeviceRouteUnsigned {
     pub hint_mode: DeviceRouteHintMode,
     pub direct_addresses: DeviceRouteDirectAddresses,
     pub relay_urls: RelayUrls,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -239,6 +240,7 @@ pub struct DeviceManifestCheckpointUnsigned {
     pub manifest_id: ManifestId,
     pub manifest_generation: u32,
     pub governance_heads: GovernanceRefs,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -254,6 +256,7 @@ pub struct ManifestGovernanceProof {
     pub manifest: DeviceManifest,
     pub governance_operations: GovernanceProofOperations,
     pub checkpoint: Option<DeviceManifestCheckpoint>,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 impl DeviceRouteUnsigned {
@@ -602,13 +605,15 @@ canonical_body!(
     DeviceRouteUnsigned,
     "device-route-unsigned-v1",
     DEVICE_ROUTE_UNSIGNED_BODY_BYTES,
-    DeviceRouteUnsigned::validate_shape
+    DeviceRouteUnsigned::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     DeviceRouteEnvelope,
     "device-route-envelope-v1",
     DEVICE_ROUTE_ENVELOPE_BODY_BYTES,
-    DeviceRouteEnvelope::validate_shape
+    DeviceRouteEnvelope::validate_shape;
+    nested = |value: &DeviceRouteEnvelope| crate::codec::validate_nested_body(&value.unsigned)
 );
 canonical_body!(
     ManifestIdBody,
@@ -626,19 +631,31 @@ canonical_body!(
     DeviceManifestCheckpointUnsigned,
     "device-manifest-checkpoint-unsigned-v1",
     DEVICE_MANIFEST_BODY_BYTES,
-    DeviceManifestCheckpointUnsigned::validate_head_order
+    DeviceManifestCheckpointUnsigned::validate_head_order;
+    ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     DeviceManifestCheckpoint,
     "device-manifest-checkpoint-v1",
     DEVICE_MANIFEST_BODY_BYTES,
-    DeviceManifestCheckpoint::validate_shape
+    DeviceManifestCheckpoint::validate_shape;
+    nested = |value: &DeviceManifestCheckpoint| crate::codec::validate_nested_body(&value.unsigned)
 );
 canonical_body!(
     ManifestGovernanceProof,
     "manifest-governance-proof-v1",
     MANIFEST_PROOF_BYTES,
-    ManifestGovernanceProof::validate_shape
+    ManifestGovernanceProof::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES;
+    nested = |value: &ManifestGovernanceProof| {
+for nested_0 in (&value.governance_operations).as_slice() {
+crate::codec::validate_nested_body(nested_0)?;
+}
+if let Some(nested_1) = &value.checkpoint {
+crate::codec::validate_nested_body(nested_1)?;
+}
+Ok(())
+}
 );
 
 impl WireBody for DeviceRouteEnvelope {

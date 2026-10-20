@@ -122,6 +122,7 @@ impl Identity {
     ) -> HubCard {
         let current = self.authority();
         let proof = ManifestGovernanceProof {
+            ext: Default::default(),
             version: WireVersion::new(),
             manifest: current.manifest().clone(),
             governance_operations: GovernanceProofOperations::new(current.operations().to_vec())
@@ -130,6 +131,7 @@ impl Identity {
         };
         device
             .sign_hub_card(HubCardUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: self.root.account_id(),
                 rotation_epoch: 1,
@@ -314,6 +316,7 @@ async fn offline_lower_device_recovers_current_authority_via_live_higher_then_de
     let now = clock();
     let route = high
         .sign_device_route(DeviceRouteUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: peer.root.account_id(),
             device_id: high.device_id(),
@@ -654,6 +657,7 @@ async fn a_failing_sibling_leaves_the_live_device_a_refresh_candidate() {
     let issued_at_ms = clock();
     let route = high
         .sign_device_route(DeviceRouteUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: peer.root.account_id(),
             device_id: high.device_id(),

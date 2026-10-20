@@ -996,6 +996,7 @@ fn outcome_response_record(
             operation,
             request_id,
             &hub_core::mailbox_recovery::RecoveryReadOutcomeResponse {
+                ext: Default::default(),
                 version: response.version,
                 outcome: response.outcome,
             },
@@ -2058,6 +2059,7 @@ mod resolver_governance_tests {
 
     fn envelope(marker: u8, parents: Vec<GovernanceOpId>, height: u64) -> GovernanceEnvelope {
         let payload = DeviceRevokedWithLanesPayload {
+            ext: Default::default(),
             version: WireVersion::new(),
             device_id: DeviceId::from_bytes([marker; 32]),
             device_generation: 1,
@@ -2067,6 +2069,7 @@ mod resolver_governance_tests {
             room_lane_map_root: None,
         };
         let id_body = GovernanceOpIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: ACCOUNT,
             parents: BoundedVec::new(parents).unwrap(),
@@ -2090,6 +2093,7 @@ mod resolver_governance_tests {
         HubCard {
             version: WireVersion::new(),
             unsigned: HubCardUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: ACCOUNT,
                 rotation_epoch: 1,
@@ -2115,6 +2119,7 @@ mod resolver_governance_tests {
         MailboxDeviceCommand {
             version: WireVersion::new(),
             unsigned: MailboxDeviceCommandUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 operation: MailboxOperation::RESOLVER_UPDATE,
                 request_id: REQUEST,
@@ -2148,6 +2153,7 @@ mod resolver_governance_tests {
         let aggregate_closure_byte_count =
             derive_hub_card_governance_bootstrap_aggregate_closure_byte_count(&envelopes).unwrap();
         let intent = MailboxResolverUpdateIntent {
+            ext: Default::default(),
             version: WireVersion::new(),
             hub_card_hash: derive_mailbox_payload_hash(&encode_canonical_body(&card).unwrap()),
             authority: MailboxResolverAuthority::PagedClosure {
@@ -2167,6 +2173,7 @@ mod resolver_governance_tests {
             .map(|(index, envelope)| {
                 let complete = index == 1;
                 MailboxResolverGovernancePage {
+                    ext: Default::default(),
                     version: WireVersion::new(),
                     request_id: REQUEST,
                     account_id: ACCOUNT,
@@ -2341,6 +2348,7 @@ mod resolver_governance_tests {
                     request_id,
                     items: BoundedVec::new(Vec::new()).unwrap(),
                     complete: MailboxFetchComplete {
+                        ext: Default::default(),
                         version: WireVersion::new(),
                         outcome: hub_core::wire::MailboxOutcome::ACCEPTED,
                         lease_id: None,
@@ -2354,6 +2362,7 @@ mod resolver_governance_tests {
 
     fn fetch_request() -> MailboxAuthorizedRequest {
         let intent = MailboxFetchIntent {
+            ext: Default::default(),
             version: WireVersion::new(),
             max_items: 16,
             lease_duration_ms: hub_core::mailbox::MAX_MAILBOX_LEASE_MS,
@@ -2362,6 +2371,7 @@ mod resolver_governance_tests {
         let command = MailboxDeviceCommand {
             version: WireVersion::new(),
             unsigned: MailboxDeviceCommandUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 operation: MailboxOperation::FETCH,
                 request_id: MailboxRequestId::from_bytes([72; 16]),

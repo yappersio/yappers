@@ -188,6 +188,7 @@ async fn proofless_hub_card_fetches_and_validates_governance_over_production_ing
         .unwrap();
     let card = responder_device
         .sign_hub_card(HubCardUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: fixture.account_id(),
             rotation_epoch: 1,
@@ -235,6 +236,7 @@ async fn proofless_hub_card_fetches_and_validates_governance_over_production_ing
         .put_current_local_route(&validated, &verified_card, published_at_ms)
         .unwrap();
     let request_unsigned = HubCardGovernanceBootstrapRequestUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         candidate_card_hash: derive_hub_card_hash(&card).unwrap(),
         account_id: fixture.account_id(),

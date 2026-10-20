@@ -41,6 +41,7 @@ fn signed_route(
     member
         .device
         .sign_device_route(DeviceRouteUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: member.account_id(),
             device_id: member.device.device_id(),
@@ -78,6 +79,7 @@ fn signed_route_card(
         .unwrap();
     let manifest = authority.current_manifest();
     let proof = ManifestGovernanceProof {
+        ext: Default::default(),
         version: WireVersion::new(),
         manifest: manifest.clone(),
         governance_operations: GovernanceProofOperations::new(
@@ -89,6 +91,7 @@ fn signed_route_card(
     member
         .device
         .sign_hub_card(HubCardUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: member.account_id(),
             rotation_epoch,

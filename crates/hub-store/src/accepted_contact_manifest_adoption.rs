@@ -814,6 +814,7 @@ mod tests {
     ) -> hub_core::manifest::DeviceRouteEnvelope {
         device
             .sign_device_route(DeviceRouteUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id,
                 device_id: device.device_id(),
@@ -933,6 +934,7 @@ mod tests {
             let mut proof_operations = old_governance.clone();
             proof_operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
             let old_proof = ManifestGovernanceProof {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 manifest: old_manifest.clone(),
                 governance_operations: GovernanceProofOperations::new(proof_operations).unwrap(),
@@ -940,6 +942,7 @@ mod tests {
             };
             let old_card = old_device
                 .sign_hub_card(HubCardUnsigned {
+                    ext: Default::default(),
                     version: WireVersion::new(),
                     account_id: root.account_id(),
                     rotation_epoch: 1,
@@ -963,6 +966,7 @@ mod tests {
                 .unwrap();
             let card = current_device
                 .sign_hub_card(HubCardUnsigned {
+                    ext: Default::default(),
                     version: WireVersion::new(),
                     account_id: root.account_id(),
                     rotation_epoch: 2,
@@ -984,6 +988,7 @@ mod tests {
             let mut current_proof_operations = governance.clone();
             current_proof_operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
             let current_proof = ManifestGovernanceProof {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 manifest: manifest.clone(),
                 governance_operations: GovernanceProofOperations::new(current_proof_operations)
@@ -992,6 +997,7 @@ mod tests {
             };
             let inline_card = current_device
                 .sign_hub_card(HubCardUnsigned {
+                    ext: Default::default(),
                     version: WireVersion::new(),
                     account_id: root.account_id(),
                     rotation_epoch: 2,
@@ -1240,6 +1246,7 @@ mod tests {
         let request = peer
             .current_device
             .sign_peer_governance_request(PeerGovernanceRequestUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 local_account: local,
                 peer_account: peer.account,
@@ -1269,6 +1276,7 @@ mod tests {
         let page = peer
             .current_device
             .sign_peer_governance_page(PeerGovernancePageUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 request_id: request.request_id,
                 request_nonce: request.unsigned.request_nonce,
@@ -2304,6 +2312,7 @@ mod tests {
 
     fn relationship_fixture_event(peer: &PeerFixture, local: AccountId) -> SignedRelationshipEvent {
         let payload = RelationshipContactRequested {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([32; 16]),
             peer_account: local,
@@ -2311,6 +2320,7 @@ mod tests {
             avatar_included: false,
         };
         let id_body = RelationshipEventIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: peer.account,
             peer_account: local,
@@ -2399,6 +2409,7 @@ mod tests {
         .unwrap();
         let manifest_id = empty_manifest(local).manifest_id;
         let id_body = OperationIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: local,
             scope_id,

@@ -96,6 +96,17 @@ fn bad() -> CanonicalShapeError {
 }
 impl private::Sealed for AccountStateExport {}
 impl CanonicalBody for AccountStateExport {
+    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        let value = self;
+        for nested_0 in (&value.own_lanes).as_slice() {
+            (nested_0).validate_nested_regions()?;
+        }
+        for nested_1 in (&value.account_carry).as_slice() {
+            crate::codec::validate_nested_body(nested_1)?;
+        }
+        Ok(())
+    }
+
     const BODY_NAME: &'static str = "account-state-export-v1";
     const MAX_BODY_BYTES: usize = MAX_ACCOUNT_STATE_EXPORT_BYTES;
     const MAX_EXTENSION_BYTES: usize = 4096;
@@ -448,6 +459,7 @@ mod tests {
         let mut records = Vec::new();
         for sequence in 1..=310 {
             let body = OperationIdBody {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: snapshot.owner,
                 scope_id: ScopeId::from_bytes([2; 32]),
@@ -478,5 +490,15 @@ mod tests {
             encode_canonical_body(&snapshot),
             Err(CanonicalWireError::BodyTooLarge { .. })
         ));
+    }
+}
+
+impl ExportOwnLane {
+    pub(crate) fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        let value = self;
+        for nested_0 in (&value.events).as_slice() {
+            crate::codec::validate_nested_body(nested_0)?;
+        }
+        Ok(())
     }
 }

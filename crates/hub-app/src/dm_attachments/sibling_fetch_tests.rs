@@ -74,6 +74,7 @@ impl Device {
         operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
         self.device
             .sign_hub_card(HubCardUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: self.account,
                 rotation_epoch: 1,
@@ -87,6 +88,7 @@ impl Device {
                 inline_manifest_proof: Some(
                     ManifestProofBytes::new(
                         encode_canonical_body(&ManifestGovernanceProof {
+                            ext: Default::default(),
                             version: WireVersion::new(),
                             manifest: authority.manifest().clone(),
                             governance_operations: GovernanceProofOperations::new(operations)
@@ -126,6 +128,7 @@ fn signed_route(
     let now = now_ms();
     device
         .sign_device_route(DeviceRouteUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: account,
             device_id: device.device_id(),

@@ -46,6 +46,7 @@ fn manifest_refresh_signatures_bind_request_and_page_domains() {
 
     let request = requester
         .sign_manifest_refresh_request(ManifestRefreshRequestUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             requester_account: AccountId::from_bytes([33; 32]),
             requester_device_id: requester.device_id(),
@@ -75,6 +76,7 @@ fn manifest_refresh_signatures_bind_request_and_page_domains() {
 
     let route = responder
         .sign_device_route(DeviceRouteUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: responder_account,
             device_id: responder.device_id(),
@@ -90,6 +92,7 @@ fn manifest_refresh_signatures_bind_request_and_page_domains() {
     verify_device_route_signature(responder.signing_key().public_key(), &route).unwrap();
     let route_card = responder
         .sign_hub_card(HubCardUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: responder_account,
             rotation_epoch: 0,
@@ -123,6 +126,7 @@ fn manifest_refresh_signatures_bind_request_and_page_domains() {
     let heads = GovernanceRefs::new(vec![envelope.unsigned.governance_op_id]).unwrap();
     let page = responder
         .sign_manifest_refresh_page(ManifestRefreshPageUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: request.request_id,
             request_nonce: request.unsigned.request_nonce,
@@ -207,6 +211,7 @@ fn emit_manifest_refresh_signature_vectors() {
     let target_manifest_id = ManifestId::from_bytes([32; 32]);
     let request = requester
         .sign_manifest_refresh_request(ManifestRefreshRequestUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             requester_account: AccountId::from_bytes([33; 32]),
             requester_device_id: requester.device_id(),
@@ -223,6 +228,7 @@ fn emit_manifest_refresh_signature_vectors() {
         .unwrap();
     let route = responder
         .sign_device_route(DeviceRouteUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: responder_account,
             device_id: responder.device_id(),
@@ -237,6 +243,7 @@ fn emit_manifest_refresh_signature_vectors() {
         .unwrap();
     let route_card = responder
         .sign_hub_card(HubCardUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: responder_account,
             rotation_epoch: 0,
@@ -269,6 +276,7 @@ fn emit_manifest_refresh_signature_vectors() {
         .unwrap();
     let page = responder
         .sign_manifest_refresh_page(ManifestRefreshPageUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: request.request_id,
             request_nonce: request.unsigned.request_nonce,
@@ -305,6 +313,7 @@ fn emit_manifest_refresh_signature_vectors() {
 fn manifest_refresh_signing_rejects_wrong_local_selector() {
     let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(50)).unwrap();
     let unsigned = ManifestRefreshRequestUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         requester_account: AccountId::from_bytes([51; 32]),
         requester_device_id: DeviceId::from_bytes([52; 32]),

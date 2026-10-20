@@ -52,6 +52,7 @@ fn approver_route(fixture: &Fixture) -> DeviceRouteEnvelope {
     fixture
         .approver()
         .sign_device_route(DeviceRouteUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: fixture.root().account_id(),
             device_id: fixture.approver().device_id(),
@@ -114,6 +115,7 @@ fn request_with_limit(
     fixture
         .new_device()
         .sign_account_governance_request(AccountGovernanceRequestUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: source.bundle().manifest.id_body.account_id,
             target_manifest_id: source.bundle().manifest.manifest_id,
@@ -143,6 +145,7 @@ fn current_card(
     let mut operations = authorization.governance().operations().to_vec();
     operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
     let proof = ManifestGovernanceProof {
+        ext: Default::default(),
         version: WireVersion::new(),
         manifest: manifest.clone(),
         governance_operations: GovernanceProofOperations::new(operations).unwrap(),
@@ -164,6 +167,7 @@ fn current_card(
         .unwrap();
     let card = signer
         .sign_hub_card(HubCardUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: manifest.id_body.account_id,
             rotation_epoch,
@@ -604,6 +608,7 @@ fn recovery_rejects_non_selected_conflicting_target_authorization() {
         .root()
         .authorize_device_payload(
             DeviceAuthorizedPayload {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 device_id: fixture.new_device().device_id(),
                 device_generation: fixture.new_device().generation(),

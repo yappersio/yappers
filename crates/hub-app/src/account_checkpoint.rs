@@ -917,6 +917,7 @@ fn build_operation(
         .map_or(Some(1), |head| head.source_seq.checked_add(1))
         .ok_or(AccountCheckpointError::SourceSequenceExhausted)?;
     let id_body = OperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: descriptor.account_id,
         scope_id: descriptor.body.scope_id,

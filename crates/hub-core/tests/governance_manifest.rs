@@ -1,11 +1,59 @@
+#[path = "support/forward_region.rs"]
+mod forward_region;
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
+#[test]
+fn source_and_governance_regions_are_forwarded_and_committed_to_their_ids() {
+    let account = AccountId::from_bytes([1; 32]);
+    let device = DeviceId::from_bytes([2; 32]);
+    forward_region::check!(
+        root_envelope(account, device).unsigned,
+        governance_op_id,
+        derive_governance_op_id
+    );
+    forward_region::check!(
+        signed_op(account, device).unsigned,
+        operation_id,
+        derive_operation_id
+    );
+}
+
+#[test]
+fn a_signed_envelope_checks_its_nested_region_without_truncating_it() {
+    use hub_core::codec::UnknownPart;
+    for field in [2, 3] {
+        let mut envelope = root_envelope(
+            AccountId::from_bytes([1; 32]),
+            DeviceId::from_bytes([2; 32]),
+        );
+        envelope.unsigned.id_body.ext = postcard::from_bytes(&[3, field, 1, 0xa5]).unwrap();
+        envelope.unsigned.governance_op_id =
+            derive_governance_op_id(&envelope.unsigned.id_body).unwrap();
+        let raw = postcard::to_allocvec(&envelope).unwrap();
+        let decoded = decode_canonical_body::<GovernanceEnvelope>(&raw);
+        if field == 2 {
+            assert_eq!(decoded.unwrap(), envelope);
+            assert_eq!(encode_canonical_body(&envelope).unwrap(), raw);
+        } else {
+            assert!(matches!(
+                decoded,
+                Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(3)))
+            ));
+            assert!(matches!(
+                encode_canonical_body(&envelope),
+                Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(3)))
+            ));
+        }
+    }
+}
+
 use std::fmt::Write as _;
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
-    codec::{
-        CanonicalWireError, decode_canonical_body, decode_wire_frame, encode_canonical_body,
-        encode_wire_frame,
-    },
+    codec::{CanonicalWireError, decode_canonical_body, decode_wire_frame, encode_wire_frame},
     frame::encode_frame,
     governance::{
         DeviceAuthorizedPayload, DeviceRevokedWithLanesPayload, GovernanceEnvelope,
@@ -39,6 +87,7 @@ fn endpoint() -> IrohEndpointId {
 
 fn root_envelope(account_id: AccountId, device_id: DeviceId) -> GovernanceEnvelope {
     let authorized = DeviceAuthorizedPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         device_id,
         device_generation: 1,
@@ -48,6 +97,7 @@ fn root_envelope(account_id: AccountId, device_id: DeviceId) -> GovernanceEnvelo
         mailbox_inbox_id: MailboxInboxId::from_bytes(bytes32(14)),
     };
     let id_body = GovernanceOpIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         parents: BoundedVec::new(Vec::new()).unwrap(),
@@ -69,6 +119,7 @@ fn root_envelope(account_id: AccountId, device_id: DeviceId) -> GovernanceEnvelo
 
 fn signed_op(account_id: AccountId, device_id: DeviceId) -> SignedOp {
     let id_body = OperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         scope_id: ScopeId::from_bytes(bytes32(10)),
@@ -163,6 +214,7 @@ fn governance_and_signed_op_use_derived_ids_and_separate_messages() {
 #[test]
 fn strict_freeze_rejects_mixed_empty_state_and_zero_generation() {
     let mut revoked = DeviceRevokedWithLanesPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes(bytes32(1)),
         device_generation: 1,
@@ -181,6 +233,7 @@ fn strict_freeze_rejects_mixed_empty_state_and_zero_generation() {
 #[test]
 fn code_three_freezes_source_and_commits_lane_map() {
     let payload = DeviceRevokedWithLanesPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes(bytes32(1)),
         device_generation: 2,
@@ -272,6 +325,7 @@ fn governance_required_identifiers_reject_zero() {
     );
 
     let zero_device = DeviceRevokedWithLanesPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([0; 32]),
         device_generation: 1,
@@ -286,6 +340,7 @@ fn governance_required_identifiers_reject_zero() {
     );
 
     let zero_head = DeviceRevokedWithLanesPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes(bytes32(2)),
         device_generation: 1,
@@ -392,6 +447,7 @@ fn manifest_id_body_rejects_zero_governance_head() {
 
 fn checkpoint_unsigned() -> DeviceManifestCheckpointUnsigned {
     DeviceManifestCheckpointUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: AccountId::from_bytes(bytes32(1)),
         manifest_id: ManifestId::from_bytes(bytes32(2)),
@@ -516,6 +572,7 @@ fn manifest_proof_is_bounded_and_rejects_duplicate_operations() {
     let device_id = DeviceId::from_bytes(bytes32(2));
     let root = root_envelope(account_id, device_id);
     let proof = ManifestGovernanceProof {
+        ext: Default::default(),
         version: WireVersion::new(),
         manifest: manifest(account_id, device_id),
         governance_operations: BoundedVec::new(vec![root.clone()]).unwrap(),
@@ -530,6 +587,7 @@ fn manifest_proof_is_bounded_and_rejects_duplicate_operations() {
     );
 
     let duplicate = ManifestGovernanceProof {
+        ext: Default::default(),
         version: WireVersion::new(),
         manifest: manifest(account_id, device_id),
         governance_operations: BoundedVec::new(vec![root.clone(), root]).unwrap(),
@@ -665,9 +723,7 @@ fn canonical_identifier_vectors() -> [(&'static str, Vec<u8>); 10] {
 #[test]
 fn governance_signer_tags_round_trip_in_nested_closure() {
     use hub_core::{
-        codec::{decode_canonical_body, encode_canonical_body},
-        governance::GovernanceSigner,
-        ids::AccountId,
+        codec::decode_canonical_body, governance::GovernanceSigner, ids::AccountId,
         wire::Ed25519PublicKey,
     };
     let root = root_envelope(

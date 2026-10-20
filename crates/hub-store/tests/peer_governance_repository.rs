@@ -1,4 +1,4 @@
-﻿use hub_core::{
+use hub_core::{
     governance::GovernanceRefs,
     ids::{AccountId, IrohEndpointId, MailboxInboxId},
     manifest::{GovernanceProofOperations, ManifestGovernanceProof},
@@ -128,6 +128,7 @@ fn manifest_proof_import_commits_governance_and_manifest_atomically() {
         validate_complete_governance(peer_root.account_id(), std::slice::from_ref(&authorize))
             .unwrap();
     let proof = ManifestGovernanceProof {
+        ext: Default::default(),
         version: WireVersion::new(),
         manifest: governance.reduction().manifest.clone().unwrap(),
         governance_operations: GovernanceProofOperations::new(vec![authorize.clone()]).unwrap(),

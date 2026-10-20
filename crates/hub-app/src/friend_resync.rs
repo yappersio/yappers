@@ -554,6 +554,7 @@ mod tests {
     ) -> SignedRelationshipEvent {
         let device = DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap();
         let requested = RelationshipContactRequested {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([marker; 16]),
             peer_account: to,
@@ -561,6 +562,7 @@ mod tests {
             avatar_included: false,
         };
         let id_body = RelationshipEventIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: from,
             peer_account: to,

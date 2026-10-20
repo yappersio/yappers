@@ -1225,6 +1225,7 @@ mod tests {
 
     fn pairing_body(kind: PairingCarrierKind) -> PairingBody {
         PairingBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             control_kind: kind,
             session_id: PairingSessionId::from_bytes([1; 16]),
@@ -1241,6 +1242,7 @@ mod tests {
                 version: WireVersion::new(),
                 binding_id: ManifestAuthorityBindingId::from_bytes([5; 32]),
                 unsigned: ManifestAuthorityBindingUnsigned {
+                    ext: Default::default(),
                     version: WireVersion::new(),
                     subject: ManifestAuthoritySubject::Packet(PacketId::from_bytes([6; 32])),
                     signer_device_id: DeviceId::from_bytes([7; 32]),

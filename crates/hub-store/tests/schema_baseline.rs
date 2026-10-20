@@ -356,7 +356,7 @@ fn store_at_version(data_dir: &std::path::Path, version: u64) -> redb::Database 
 /// repeatedly, and neither the database nor the identity and vault files beside it change.
 #[test]
 fn other_schema_version_is_refused_without_touching_the_store() {
-    for version in [1, 125, 126, 127, CURRENT_SCHEMA_VERSION + 1, u64::MAX] {
+    for version in [1, 125, 126, 127, 128, CURRENT_SCHEMA_VERSION + 1, u64::MAX] {
         let temp = tempfile::tempdir().unwrap();
         drop(store_at_version(temp.path(), version));
         write_markers(temp.path());

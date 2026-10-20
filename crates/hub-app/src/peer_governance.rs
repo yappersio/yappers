@@ -292,6 +292,7 @@ impl<'app> PeerGovernanceUseCases<'app> {
         let mut nonce = [0_u8; 32];
         entropy.fill(&mut nonce)?;
         let request = local_device.sign_peer_governance_request(PeerGovernanceRequestUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             local_account: current_manifest.id_body.account_id,
             peer_account,
@@ -504,6 +505,7 @@ fn paginate(
             let complete = end == operations.len();
             let envelopes = operations[start..end].to_vec();
             let page = local_device.sign_peer_governance_page(PeerGovernancePageUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 request_id: request.request_id,
                 request_nonce: request.unsigned.request_nonce,
@@ -686,6 +688,7 @@ mod tests {
         let requester = DeviceKeyBundle::generate(1, &mut PatternEntropy(11)).unwrap();
         let other = DeviceKeyBundle::generate(1, &mut PatternEntropy(21)).unwrap();
         let unsigned = PeerGovernanceRequestUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             local_account: manifest.id_body.account_id,
             peer_account: AccountId::from_bytes([31; 32]),
@@ -718,6 +721,7 @@ mod tests {
         };
         let wrong_subject = requester
             .sign_manifest_authority_binding(ManifestAuthorityBindingUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 subject: ManifestAuthoritySubject::PeerGovernance(
                     PeerGovernanceRequestId::from_bytes([39; 32]),
@@ -729,6 +733,7 @@ mod tests {
             .unwrap();
         let wrong_signer = other
             .sign_manifest_authority_binding(ManifestAuthorityBindingUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 subject: ManifestAuthoritySubject::PeerGovernance(request.request_id),
                 signer_device_id: other.device_id(),
@@ -788,6 +793,7 @@ mod tests {
         let requester = DeviceKeyBundle::generate(1, &mut PatternEntropy(51)).unwrap();
         let request = requester
             .sign_peer_governance_request(PeerGovernanceRequestUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 local_account,
                 peer_account,

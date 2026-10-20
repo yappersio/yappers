@@ -535,5 +535,11 @@ canonical_body!(
     FrozenRelationshipLaneProof,
     "frozen-relationship-lane-proof-v1",
     FROZEN_RELATIONSHIP_LANE_PROOF_BYTES,
-    FrozenRelationshipLaneProof::validate_shape
+    FrozenRelationshipLaneProof::validate_shape;
+    nested = |value: &FrozenRelationshipLaneProof| {
+for nested_0 in (&value.events).as_slice() {
+crate::codec::validate_nested_body(nested_0)?;
+}
+Ok(())
+}
 );

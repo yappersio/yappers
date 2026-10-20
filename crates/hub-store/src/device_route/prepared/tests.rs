@@ -1,4 +1,4 @@
-﻿use hub_core::{
+use hub_core::{
     device_route_state::DeviceRouteStateParts,
     ids::{AccountId, DeviceId, DeviceRouteEnvelopeDigest},
     manifest::{
@@ -29,6 +29,7 @@ fn route(
     DeviceRouteEnvelope {
         version: WireVersion::new(),
         unsigned: DeviceRouteUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: ACCOUNT,
             device_id: DEVICE,

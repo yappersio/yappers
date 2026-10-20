@@ -15,6 +15,7 @@ pub fn wire_activation(
     bootstrap_hash: PairingBootstrapHash,
 ) -> GovernanceEnvelope {
     let payload = DeviceActivatedPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: requester.account_id,
         device_id: requester.device_id,
@@ -23,6 +24,7 @@ pub fn wire_activation(
         bootstrap_hash,
     };
     let id_body = GovernanceOpIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: requester.account_id,
         parents: GovernanceRefs::new(vec![authorization_op_id]).unwrap(),

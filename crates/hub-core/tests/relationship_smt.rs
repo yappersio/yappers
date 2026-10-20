@@ -1,6 +1,10 @@
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::decode_canonical_body,
     ids::{AccountId, DeviceId, FriendRequestId, GovernanceOpId, ManifestId, RelationshipEventId},
     limits::{RELATIONSHIP_LANE_MAP_HEADS, SPARSE_MERKLE_OPENING_BYTES},
     relationship::{
@@ -56,6 +60,7 @@ fn relationship_event(
     created_at_ms: u64,
 ) -> SignedRelationshipEvent {
     let selected = RelationshipContactRequested {
+        ext: Default::default(),
         version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([7; 16]),
         peer_account: account(2),
@@ -63,6 +68,7 @@ fn relationship_event(
         avatar_included: false,
     };
     let id_body = RelationshipEventIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: account(1),
         peer_account: account(2),
@@ -489,6 +495,7 @@ fn lane_head_validates_exact_event() {
     let peer = account(2);
     let author = device(500);
     let selected = RelationshipContactRequested {
+        ext: Default::default(),
         version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([7; 16]),
         peer_account: peer,
@@ -498,6 +505,7 @@ fn lane_head_validates_exact_event() {
     let event_body: RelationshipEventBody =
         BoundedBytes::new(encode_canonical_body(&selected).unwrap()).unwrap();
     let id_body = RelationshipEventIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: owner,
         peer_account: peer,

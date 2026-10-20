@@ -82,6 +82,7 @@ impl PairingGovernanceProvider for GovernanceProvider<'_> {
         let mut page = self
             .approver
             .sign_account_governance_page(AccountGovernancePageUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 request_id: request.request_id,
                 request_nonce: request.unsigned.request_nonce,

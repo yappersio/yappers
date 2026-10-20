@@ -1,8 +1,12 @@
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     channel_object::*,
     channel_publication::*,
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::decode_canonical_body,
     ids::*,
     room_operation::RoomOperationKind,
     room_scope::*,

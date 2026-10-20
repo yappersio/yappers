@@ -1,5 +1,9 @@
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use hub_core::{
-    codec::{CanonicalBody, CanonicalWireError, decode_canonical_body, encode_canonical_body},
+    codec::{CanonicalBody, CanonicalWireError, decode_canonical_body},
     friend_request_attempt::{FriendRequestAttemptBody, derive_friend_request_attempt_id},
     friend_request_control::*,
     ids::{AccountId, DeviceId, FriendRequestAttemptId, ManifestId, RelationshipEpochId},
@@ -26,6 +30,7 @@ fn vector(name: &str) -> Vec<u8> {
 
 fn target() -> FriendRequestTarget {
     let attempt = FriendRequestAttemptBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         sender_account_id: AccountId::from_bytes([1; 32]),
         recipient_account_id: AccountId::from_bytes([2; 32]),
@@ -41,6 +46,7 @@ fn target() -> FriendRequestTarget {
 
 fn request() -> FriendRequestUnsigned {
     FriendRequestUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         target: target(),
         author_device_generation: 1,
@@ -49,6 +55,7 @@ fn request() -> FriendRequestUnsigned {
 }
 fn rejection() -> FriendRejectionUnsigned {
     FriendRejectionUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         target: target(),
         author: author(2),
@@ -66,6 +73,7 @@ fn author(account: u8) -> FriendRequestDecisionAuthor {
 }
 fn cancellation() -> FriendCancellationUnsigned {
     FriendCancellationUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         target: target(),
         author: author(1),

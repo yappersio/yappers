@@ -1025,6 +1025,7 @@ pub(crate) fn pairing_manifest_authority(
     .unwrap();
     let binding = approver
         .sign_manifest_authority_binding(ManifestAuthorityBindingUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             subject: ManifestAuthoritySubject::Pairing(session_id),
             signer_device_id: approver.device_id(),
@@ -1058,6 +1059,7 @@ fn approver_proof(
     let governance =
         validate_complete_governance(root.account_id(), std::slice::from_ref(&authorize)).unwrap();
     ManifestGovernanceProof {
+        ext: Default::default(),
         version: WireVersion::new(),
         manifest: governance.authority_snapshot().unwrap().manifest().clone(),
         governance_operations: GovernanceProofOperations::new(vec![authorize]).unwrap(),

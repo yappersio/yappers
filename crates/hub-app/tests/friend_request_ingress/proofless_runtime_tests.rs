@@ -220,6 +220,7 @@ fn proofless_request_body(
 ) {
     let request_id = FriendRequestId::from_bytes([41; 16]);
     let event_body = RelationshipContactRequested {
+        ext: Default::default(),
         version: WireVersion::new(),
         request_id,
         peer_account: receiver.root.account_id(),
@@ -227,6 +228,7 @@ fn proofless_request_body(
         avatar_included: false,
     };
     let id_body = RelationshipEventIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: root.account_id(),
         peer_account: receiver.root.account_id(),
@@ -347,6 +349,7 @@ fn proofless_packet_authority(
     .unwrap();
     let proof = device
         .sign_current_carriage_proof(CurrentCarriageProofUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             subject: ArtifactSubject::packet(packet.packet_id),
             signer_device_id: device.device_id(),
@@ -384,6 +387,7 @@ fn proofless_card(
         .unwrap();
     device
         .sign_hub_card(HubCardUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: root.account_id(),
             rotation_epoch: 1,

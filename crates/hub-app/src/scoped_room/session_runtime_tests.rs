@@ -417,6 +417,7 @@ fn revoked_member_authority(member: &TestAccount, room_id: RoomId) -> AcceptedRo
         .root()
         .authorize_device_payload(
             DeviceAuthorizedPayload {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 device_id: replacement.device_id(),
                 device_generation: replacement.generation(),
@@ -573,6 +574,7 @@ fn added_member_device_card(member: &TestAccount, room_id: RoomId) -> (HubCard, 
         .root()
         .authorize_device_payload(
             DeviceAuthorizedPayload {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 device_id: added.device_id(),
                 device_generation: added.generation(),
@@ -595,6 +597,7 @@ fn added_member_device_card(member: &TestAccount, room_id: RoomId) -> (HubCard, 
     let closure = ValidatedGovernanceClosure::validate(member.account_id(), operations).unwrap();
     let manifest = closure.manifest().clone();
     let proof = ManifestGovernanceProof {
+        ext: Default::default(),
         version: WireVersion::new(),
         manifest: manifest.clone(),
         governance_operations: GovernanceProofOperations::new(closure.operations().to_vec())
@@ -604,6 +607,7 @@ fn added_member_device_card(member: &TestAccount, room_id: RoomId) -> (HubCard, 
     let card = member
         .device
         .sign_hub_card(HubCardUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: member.account_id(),
             rotation_epoch: 1,

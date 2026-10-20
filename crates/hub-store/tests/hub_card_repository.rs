@@ -98,6 +98,7 @@ impl Fixture {
         let mut sorted = operations.to_vec();
         sorted.sort_by_key(|operation| operation.unsigned.governance_op_id);
         ManifestGovernanceProof {
+            ext: Default::default(),
             version: WireVersion::new(),
             manifest: reduction.manifest.unwrap(),
             governance_operations: GovernanceProofOperations::new(sorted).unwrap(),
@@ -125,6 +126,7 @@ impl Fixture {
     ) -> (ValidatedManifest, CryptographicallyVerifiedHubCard) {
         let card = signer
             .sign_hub_card(HubCardUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: self.root.account_id(),
                 rotation_epoch,

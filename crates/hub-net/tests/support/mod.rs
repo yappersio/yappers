@@ -62,6 +62,7 @@ fn single_device_manifest_proof(
         mailbox_inbox_id: mailbox,
     };
     ManifestGovernanceProof {
+        ext: Default::default(),
         version: WireVersion::new(),
         manifest: DeviceManifest {
             version: WireVersion::new(),

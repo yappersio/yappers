@@ -79,6 +79,17 @@ pub enum RelationshipProofCarrierError {
 impl private::Sealed for RelationshipLaneProofCarrier {}
 
 impl CanonicalBody for RelationshipLaneProofCarrier {
+    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        let value = self;
+        if let Some(nested_0) = &value.active {
+            crate::codec::validate_nested_body(nested_0)?;
+        }
+        if let Some(nested_1) = &value.frozen {
+            crate::codec::validate_nested_body(nested_1)?;
+        }
+        Ok(())
+    }
+
     const BODY_NAME: &'static str = "relationship-lane-proof-carrier-v1";
     const MAX_BODY_BYTES: usize = RELATIONSHIP_LANE_PROOF_CARRIER_BYTES;
 

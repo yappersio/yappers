@@ -1838,6 +1838,7 @@ fn signed_operation(
     manifest_id: ManifestId,
 ) -> SignedOp {
     let id_body = OperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: descriptor.account_id,
         scope_id: descriptor.body.scope_id,
@@ -1874,6 +1875,7 @@ fn signed_space_directory_joined(
         operation_body: AccountOperationBody::new(encode_canonical_body(joined).unwrap()).unwrap(),
     };
     let id_body = OperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: descriptor.account_id,
         scope_id: descriptor.body.scope_id,
@@ -1906,6 +1908,7 @@ fn relationship_event(
     previous_event_id: Option<hub_core::ids::RelationshipEventId>,
 ) -> SignedRelationshipEvent {
     let selected = RelationshipContactRequested {
+        ext: Default::default(),
         version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([lane_seq as u8; 16]),
         peer_account,
@@ -1913,6 +1916,7 @@ fn relationship_event(
         avatar_included: false,
     };
     let id_body = RelationshipEventIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         peer_account,

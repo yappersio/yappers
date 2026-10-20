@@ -46,6 +46,7 @@ pub struct PeerGovernanceRequestUnsigned {
     pub responder_endpoint_id: IrohEndpointId,
     pub request_nonce: PeerGovernanceRequestNonce,
     pub limit: u16,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,6 +86,7 @@ pub struct PeerGovernancePageUnsigned {
     pub envelopes: PeerGovernancePageEnvelopes,
     pub next_cursor: Option<GovernanceOpId>,
     pub complete: bool,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,6 +104,7 @@ pub struct PeerGovernanceBody {
     pub schema_version: u16,
     pub payload: PeerGovernancePayload,
     pub manifest_authority: Option<ManifestAuthorityCarrier>,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 impl PeerGovernanceRequestUnsigned {
@@ -199,6 +202,7 @@ impl PeerGovernanceBody {
         manifest_authority: Option<ManifestAuthorityCarrier>,
     ) -> Result<Self, PeerGovernanceExchangeError> {
         Ok(Self {
+            ext: Default::default(),
             version: WireVersion::new(),
             kind,
             schema_version: 1,
@@ -343,13 +347,15 @@ canonical_body!(
     PeerGovernanceRequestUnsigned,
     "peer-governance-request-unsigned-v1",
     MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES,
-    PeerGovernanceRequestUnsigned::validate_shape
+    PeerGovernanceRequestUnsigned::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     PeerGovernanceRequest,
     "peer-governance-request-v1",
     MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES,
-    PeerGovernanceRequest::validate_shape
+    PeerGovernanceRequest::validate_shape;
+    nested = |value: &PeerGovernanceRequest| crate::codec::validate_nested_body(&value.unsigned)
 );
 canonical_body!(
     PeerGovernanceClosureIdBody,
@@ -361,19 +367,34 @@ canonical_body!(
     PeerGovernancePageUnsigned,
     "peer-governance-page-unsigned-v1",
     MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES,
-    PeerGovernancePageUnsigned::validate_shape
+    PeerGovernancePageUnsigned::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES;
+    nested = |value: &PeerGovernancePageUnsigned| {
+for nested_0 in (&value.envelopes).as_slice() {
+crate::codec::validate_nested_body(nested_0)?;
+}
+Ok(())
+}
 );
 canonical_body!(
     PeerGovernancePage,
     "peer-governance-page-v1",
     MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES,
-    PeerGovernancePage::validate_shape
+    PeerGovernancePage::validate_shape;
+    nested = |value: &PeerGovernancePage| crate::codec::validate_nested_body(&value.unsigned)
 );
 canonical_body!(
     PeerGovernanceBody,
     "peer-governance-body-v1",
     MAX_PEER_GOVERNANCE_WIRE_BODY_BYTES,
-    PeerGovernanceBody::validate_shape
+    PeerGovernanceBody::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES;
+    nested = |value: &PeerGovernanceBody| {
+if let Some(nested_0) = &value.manifest_authority {
+crate::codec::validate_nested_body(nested_0)?;
+}
+Ok(())
+}
 );
 
 impl WireBody for PeerGovernanceBody {

@@ -1,8 +1,12 @@
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use std::{collections::BTreeMap, fmt::Write as _};
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
-    codec::{CanonicalBody, encode_canonical_body},
+    codec::CanonicalBody,
     domains::{SignatureDomain, signature_preimage},
     governance::{
         DeviceRevokedWithLanesPayload, GovernanceEnvelope, GovernanceOpIdBody, GovernanceUnsigned,
@@ -66,6 +70,7 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
         Vec::new(),
         RelationshipEventKind::CONTACT_REQUESTED,
         &RelationshipContactRequested {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([6; 16]),
             peer_account: AccountId::from_bytes([2; 32]),
@@ -79,6 +84,7 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
         vec![request.unsigned.event_id],
         RelationshipEventKind::CONTACT_ACCEPTED,
         &RelationshipContactAccepted {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([6; 16]),
             peer_account: AccountId::from_bytes([2; 32]),
@@ -91,6 +97,7 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
         vec![request.unsigned.event_id],
         RelationshipEventKind::REQUEST_WITHDRAWN,
         &RelationshipRequestWithdrawn {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([6; 16]),
             peer_account: AccountId::from_bytes([2; 32]),
@@ -103,6 +110,7 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
         vec![accepted.unsigned.event_id],
         RelationshipEventKind::CONTACT_REMOVED,
         &RelationshipContactRemoved {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([6; 16]),
             peer_account: AccountId::from_bytes([2; 32]),
@@ -129,6 +137,7 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
 
 fn append_governance_vectors(output: &mut Vec<(&'static str, Vec<u8>)>) {
     let payload = DeviceRevokedWithLanesPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([3; 32]),
         device_generation: 4,
@@ -138,6 +147,7 @@ fn append_governance_vectors(output: &mut Vec<(&'static str, Vec<u8>)>) {
         room_lane_map_root: None,
     };
     let id_body = GovernanceOpIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: AccountId::from_bytes([1; 32]),
         parents: BoundedVec::new(vec![GovernanceOpId::from_bytes([8; 32])]).unwrap(),
@@ -216,6 +226,7 @@ fn event<T: CanonicalBody>(
     selected: &T,
 ) -> SignedRelationshipEvent {
     let id_body = RelationshipEventIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: AccountId::from_bytes([1; 32]),
         peer_account: AccountId::from_bytes([2; 32]),

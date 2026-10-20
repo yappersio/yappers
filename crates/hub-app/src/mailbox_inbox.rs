@@ -211,6 +211,7 @@ impl MailboxInbox {
             return MailboxPollAttempt::failed(empty, error);
         }
         let fetch_intent = MailboxFetchIntent {
+            ext: Default::default(),
             version: WireVersion::new(),
             max_items,
             lease_duration_ms: MAX_MAILBOX_LEASE_MS,
@@ -268,6 +269,7 @@ impl MailboxInbox {
             return MailboxPollAttempt::failed(report, MailboxInboxError::InvalidFetchResult);
         };
         let ack_intent = MailboxLeaseAckIntent {
+            ext: Default::default(),
             version: WireVersion::new(),
             lease_id,
             item_ids: match MailboxLeaseItemIds::new(acknowledged.clone()) {
@@ -720,6 +722,7 @@ impl MailboxInbox {
         let command = self
             .recipient
             .sign_mailbox_device_command(MailboxDeviceCommandUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 operation,
                 request_id,
@@ -1043,6 +1046,7 @@ mod tests {
                 proof: CurrentCarriageProof {
                     version: WireVersion::new(),
                     unsigned: CurrentCarriageProofUnsigned {
+                        ext: Default::default(),
                         version: WireVersion::new(),
                         subject,
                         signer_device_id: DeviceId::from_bytes([9; 32]),

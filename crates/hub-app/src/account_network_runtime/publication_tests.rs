@@ -2507,6 +2507,7 @@ async fn catalog_and_governance_requests_wait_for_the_responders_work_permits() 
         // the responder answers it only once a permit is free, and then refuses a stranger.
         let request = device
             .sign_catalog_request(hub_core::device_catalog::CatalogRequestUnsigned {
+                ext: Default::default(),
                 version: hub_core::wire::WireVersion::new(),
                 account_id: requester_server.identity().account_id(),
                 requester_device_id: device.device_id(),
@@ -2552,6 +2553,7 @@ async fn catalog_and_governance_requests_wait_for_the_responders_work_permits() 
         let request = device
             .sign_peer_governance_request(
                 hub_core::peer_governance_exchange::PeerGovernanceRequestUnsigned {
+                    ext: Default::default(),
                     version: hub_core::wire::WireVersion::new(),
                     local_account: requester_server.identity().account_id(),
                     peer_account: responder_identity.account_id(),

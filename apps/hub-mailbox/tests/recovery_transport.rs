@@ -103,6 +103,7 @@ async fn installed_word_restore_merges_a_concurrent_published_child_before_retry
     let first_child = root
         .authorize_pending_device_payload(
             hub_core::governance::DeviceAuthorizedPayload {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 device_id: device.device().device_id(),
                 device_generation: device.device().generation(),
@@ -124,6 +125,7 @@ async fn installed_word_restore_merges_a_concurrent_published_child_before_retry
         .signing_key()
         .activate_device(
             hub_core::governance::DeviceActivatedPayload {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: root.account_id(),
                 device_id: device.device().device_id(),
@@ -821,6 +823,7 @@ fn friend_request_payload(
     };
     let request_id = hub_core::ids::FriendRequestId::from_bytes([96; 16]);
     let request = RelationshipContactRequested {
+        ext: Default::default(),
         version: WireVersion::new(),
         request_id,
         peer_account: peer,
@@ -828,6 +831,7 @@ fn friend_request_payload(
         avatar_included: false,
     };
     let body = RelationshipEventIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: sender.account_id(),
         peer_account: peer,

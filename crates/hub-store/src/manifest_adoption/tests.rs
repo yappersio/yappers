@@ -98,6 +98,7 @@ impl Fixture {
             .signing_key()
             .activate_device(
                 hub_core::governance::DeviceActivatedPayload {
+                    ext: Default::default(),
                     version: WireVersion::new(),
                     account_id: root.account_id(),
                     device_id: requester.device_id(),
@@ -223,6 +224,7 @@ impl Fixture {
     fn request(&self, requester_manifest_id: ManifestId) -> ManifestRefreshRequest {
         self.requester
             .sign_manifest_refresh_request(ManifestRefreshRequestUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 requester_account: self.account_id(),
                 requester_device_id: self.requester.device_id(),
@@ -248,6 +250,7 @@ impl Fixture {
     ) -> HubCard {
         self.responder
             .sign_hub_card(HubCardUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: self.account_id(),
                 rotation_epoch,
@@ -281,6 +284,7 @@ impl Fixture {
         let request = self
             .requester
             .sign_catalog_request(CatalogRequestUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: self.account_id(),
                 requester_device_id: self.requester.device_id(),
@@ -296,6 +300,7 @@ impl Fixture {
         let page = self
             .responder
             .sign_catalog_page(CatalogPageUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 request_id: request.request_id,
                 request_nonce: request.unsigned.request_nonce,
@@ -615,6 +620,7 @@ fn device_route(
 ) -> DeviceRouteEnvelope {
     device
         .sign_device_route(DeviceRouteUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: root.account_id(),
             device_id: device.device_id(),
@@ -729,6 +735,7 @@ fn install_bootstrap_snapshot(
 
 fn empty_catalog(account_id: AccountId) -> CatalogIdBody {
     CatalogIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         entries: BoundedVec::new(Vec::new()).unwrap(),

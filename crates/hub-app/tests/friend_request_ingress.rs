@@ -160,6 +160,7 @@ impl AccountFixture {
             root,
             device,
             proof: ManifestGovernanceProof {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 manifest,
                 governance_operations: GovernanceProofOperations::new(vec![authorize]).unwrap(),
@@ -183,6 +184,7 @@ impl AccountFixture {
         let proof = self
             .device
             .sign_current_carriage_proof(CurrentCarriageProofUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 subject: ArtifactSubject::packet(packet.packet_id),
                 signer_device_id: self.device.device_id(),
@@ -233,6 +235,7 @@ fn card_for_with_inline_proof(
         .unwrap();
     device
         .sign_hub_card(HubCardUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: root.account_id(),
             rotation_epoch,
@@ -377,6 +380,7 @@ fn request_payload_carrying_at(
 ) -> FriendRequestPayload {
     let request_id = FriendRequestId::from_bytes([41; 16]);
     let event_body = RelationshipContactRequested {
+        ext: Default::default(),
         version: WireVersion::new(),
         request_id,
         peer_account: receiver.root.account_id(),
@@ -384,6 +388,7 @@ fn request_payload_carrying_at(
         avatar_included: small_avatar.is_some(),
     };
     let id_body = RelationshipEventIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: sender.root.account_id(),
         peer_account: receiver.root.account_id(),
@@ -837,6 +842,7 @@ fn append_stale_local_source(
     })
     .unwrap();
     let id_body = OperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         scope_id,
@@ -1902,6 +1908,7 @@ async fn stale_manifest_refresh_and_retrieve_scenario() {
     old_operations.sort_unstable_by_key(|operation| operation.unsigned.governance_op_id);
     let old_governance = validate_complete_governance(receiver_account, &old_operations).unwrap();
     receiver.proof = ManifestGovernanceProof {
+        ext: Default::default(),
         version: WireVersion::new(),
         manifest: old_governance
             .authority_snapshot()
@@ -2068,6 +2075,7 @@ async fn stale_manifest_refresh_and_retrieve_scenario() {
     new_operations.sort_unstable_by_key(|operation| operation.unsigned.governance_op_id);
     let new_governance = validate_complete_governance(receiver_account, &new_operations).unwrap();
     let receiver_new_proof = ManifestGovernanceProof {
+        ext: Default::default(),
         version: WireVersion::new(),
         manifest: new_governance
             .authority_snapshot()
@@ -2100,6 +2108,7 @@ async fn stale_manifest_refresh_and_retrieve_scenario() {
     let route_now_ms = wall_clock_ms();
     let receiver_route = receiver_device
         .sign_device_route(DeviceRouteUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: receiver_account,
             device_id: receiver_device.device_id(),

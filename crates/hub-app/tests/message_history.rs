@@ -1391,6 +1391,7 @@ async fn later_retry_without_a_route_card_uses_current_authority_and_entropy_err
 fn proof_bytes(account: &LocalAccount) -> ManifestProofBytes {
     ManifestProofBytes::new(
         encode_canonical_body(&ManifestGovernanceProof {
+            ext: Default::default(),
             version: WireVersion::new(),
             manifest: account.manifest.clone(),
             governance_operations: GovernanceProofOperations::new(vec![

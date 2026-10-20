@@ -128,6 +128,7 @@ mod tests {
         HubCard {
             version: WireVersion::new(),
             unsigned: HubCardUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: AccountId::from_bytes([1; 32]),
                 rotation_epoch: 1,

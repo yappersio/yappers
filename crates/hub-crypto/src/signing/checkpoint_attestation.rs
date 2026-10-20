@@ -43,6 +43,7 @@ mod tests {
     fn checkpoint_attestation_signature_binds_the_checkpoint_and_its_root() {
         let author = device(7);
         let unsigned = CheckpointAttestationUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             room_id: RoomId::from_bytes([0x21; 32]),
             checkpoint_operation_id: RoomOperationId::from_bytes([0x22; 32]),

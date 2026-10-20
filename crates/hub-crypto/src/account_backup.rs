@@ -167,6 +167,7 @@ impl RootVaultSession {
             .and_then(|n| u32::try_from(n).ok())
             .ok_or(AccountBackupFormatError::TooLarge)?;
         let mut unsigned = AccountBackupUnsigned {
+            ext: Default::default(),
             metadata: AccountBackupMetadata {
                 version: WireVersion::new(),
                 owner: self.root().account_id(),

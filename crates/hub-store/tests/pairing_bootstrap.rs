@@ -88,6 +88,7 @@ impl Fixture {
             .manifest()
             .clone();
         let proof = ManifestGovernanceProof {
+            ext: Default::default(),
             version: WireVersion::new(),
             manifest: first_manifest.clone(),
             governance_operations: GovernanceProofOperations::new(first_governance).unwrap(),
@@ -355,6 +356,7 @@ fn atomic_install_survives_restart_and_exact_replay() {
         .signing_key()
         .activate_device(
             hub_core::governance::DeviceActivatedPayload {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: fixture.account_id(),
                 device_id: fixture.second.device_id(),
@@ -674,6 +676,7 @@ fn catching_up_blocks_source_and_outbox_before_mutation() {
     })
     .unwrap();
     let id_body = OperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: fixture.account_id(),
         scope_id,
@@ -745,6 +748,7 @@ fn binding(
 ) -> hub_core::manifest::DeviceRouteEnvelope {
     device
         .sign_device_route(DeviceRouteUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: root.account_id(),
             device_id: device.device_id(),

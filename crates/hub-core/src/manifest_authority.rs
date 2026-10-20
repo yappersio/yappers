@@ -70,6 +70,7 @@ pub struct ManifestAuthorityBindingUnsigned {
     pub signer_device_id: DeviceId,
     pub signer_device_generation: u32,
     pub commitment: ManifestAuthorityCommitment,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,6 +97,7 @@ pub struct ManifestAuthorityPage {
     pub envelopes: ManifestAuthorityPageEnvelopes,
     pub next_cursor: Option<GovernanceOpId>,
     pub complete: bool,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Serialize)]
@@ -310,6 +312,7 @@ impl ManifestAuthorityCarrier {
         device_signature: Ed25519Signature,
     ) -> Result<Self, ManifestAuthorityShapeError> {
         let unsigned = ManifestAuthorityBindingUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             subject,
             signer_device_id,
@@ -676,6 +679,7 @@ pub fn paginate_manifest_authority_pages(
             let complete = end == envelopes.len();
             let page_envelopes = envelopes[start..end].to_vec();
             let page = ManifestAuthorityPage {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 binding_id: carrier.binding.binding_id,
                 commitment: carrier.binding.unsigned.commitment.clone(),
@@ -979,19 +983,22 @@ canonical_body!(
     ManifestAuthorityBindingUnsigned,
     "manifest-authority-binding-unsigned-v1",
     16 * 1024,
-    ManifestAuthorityBindingUnsigned::validate_shape
+    ManifestAuthorityBindingUnsigned::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     ManifestAuthorityBinding,
     "manifest-authority-binding-v1",
     16 * 1024,
-    ManifestAuthorityBinding::validate_shape
+    ManifestAuthorityBinding::validate_shape;
+    nested = |value: &ManifestAuthorityBinding| crate::codec::validate_nested_body(&value.unsigned)
 );
 canonical_body!(
     ManifestAuthorityCarrier,
     "manifest-authority-carrier-v1",
     crate::limits::MANIFEST_PROOF_BYTES + 16 * 1024,
-    ManifestAuthorityCarrier::validate_shape
+    ManifestAuthorityCarrier::validate_shape;
+    nested = |value: &ManifestAuthorityCarrier| crate::codec::validate_nested_body(&value.binding)
 );
 canonical_body!(
     ManifestAuthorityEvidenceSetBody,
@@ -1003,7 +1010,14 @@ canonical_body!(
     ManifestAuthorityPage,
     "manifest-authority-page-v1",
     MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES,
-    ManifestAuthorityPage::validate_shape
+    ManifestAuthorityPage::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES;
+    nested = |value: &ManifestAuthorityPage| {
+for nested_0 in (&value.envelopes).as_slice() {
+crate::codec::validate_nested_body(nested_0)?;
+}
+Ok(())
+}
 );
 
 impl WireBody for ManifestAuthorityPage {
@@ -1085,6 +1099,7 @@ mod tests {
         let encryption_public_key = X25519PublicKey::from_bytes([4; 32]);
         let mailbox_inbox_id = MailboxInboxId::from_bytes([5; 32]);
         let payload = DeviceAuthorizedPayload {
+            ext: Default::default(),
             version,
             device_id,
             device_generation: 1,
@@ -1094,6 +1109,7 @@ mod tests {
             mailbox_inbox_id,
         };
         let id_body = GovernanceOpIdBody {
+            ext: Default::default(),
             version,
             account_id,
             parents: BoundedVec::new(Vec::new()).unwrap(),
@@ -1137,6 +1153,7 @@ mod tests {
         )
         .unwrap();
         let unsigned = ManifestAuthorityBindingUnsigned {
+            ext: Default::default(),
             version,
             subject: ManifestAuthoritySubject::Packet(PacketId::from_bytes([9; 32])),
             signer_device_id: device_id,
@@ -1160,6 +1177,7 @@ mod tests {
         let (manifest, operation, unsigned) = fixture();
         let binding = binding(unsigned);
         let proof = ManifestGovernanceProof {
+            ext: Default::default(),
             version: WireVersion::new(),
             manifest,
             governance_operations: GovernanceProofOperations::new(vec![operation.clone()]).unwrap(),
@@ -1178,6 +1196,7 @@ mod tests {
             inline_manifest_proof: None,
         };
         let page = ManifestAuthorityPage {
+            ext: Default::default(),
             version: WireVersion::new(),
             binding_id: binding.binding_id,
             commitment: binding.unsigned.commitment.clone(),
@@ -1321,6 +1340,7 @@ mod tests {
             inline_manifest_proof: None,
         };
         let page = ManifestAuthorityPage {
+            ext: Default::default(),
             version: WireVersion::new(),
             binding_id: carrier.binding.binding_id,
             commitment: carrier.binding.unsigned.commitment.clone(),
@@ -1372,6 +1392,7 @@ mod tests {
             inline_manifest_proof: None,
         };
         let first = ManifestAuthorityPage {
+            ext: Default::default(),
             version: WireVersion::new(),
             binding_id: carrier.binding.binding_id,
             commitment: carrier.binding.unsigned.commitment.clone(),
@@ -1381,6 +1402,7 @@ mod tests {
             complete: false,
         };
         let final_page = ManifestAuthorityPage {
+            ext: Default::default(),
             version: WireVersion::new(),
             binding_id: carrier.binding.binding_id,
             commitment: carrier.binding.unsigned.commitment.clone(),
@@ -1405,6 +1427,7 @@ mod tests {
             inline_manifest_proof: None,
         };
         let page = ManifestAuthorityPage {
+            ext: Default::default(),
             version: WireVersion::new(),
             binding_id: carrier.binding.binding_id,
             commitment: carrier.binding.unsigned.commitment.clone(),
@@ -1429,6 +1452,7 @@ mod tests {
     ) -> GovernanceEnvelope {
         let version = WireVersion::new();
         let payload = DeviceAuthorizedPayload {
+            ext: Default::default(),
             version,
             device_id,
             device_generation: 1,
@@ -1438,6 +1462,7 @@ mod tests {
             mailbox_inbox_id: MailboxInboxId::from_bytes([5; 32]),
         };
         let id_body = GovernanceOpIdBody {
+            ext: Default::default(),
             version,
             account_id,
             parents: BoundedVec::new(vec![parent]).unwrap(),

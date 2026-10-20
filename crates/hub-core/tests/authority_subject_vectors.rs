@@ -1,6 +1,9 @@
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use data_encoding::HEXLOWER;
 use hub_core::{
-    codec::encode_canonical_body,
     device_catalog::{CatalogRequestUnsigned, PeerGovernanceSummaries, derive_catalog_request_id},
     ids::{AccountId, DeliveryId, DeviceId, GovernanceOpId, IrohEndpointId, ManifestId, PacketId},
     manifest_authority::derive_receipt_authority_subject_id,
@@ -109,6 +112,7 @@ fn receipt_authority_subject_has_exact_preimage_id_and_wrong_domain_vector() {
 #[test]
 fn catalog_authority_subject_has_exact_preimage_id_and_wrong_domain_vector() {
     let unsigned = CatalogRequestUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: AccountId::from_bytes([0x21; 32]),
         requester_device_id: DeviceId::from_bytes([0x22; 32]),
@@ -138,6 +142,7 @@ fn catalog_authority_subject_has_exact_preimage_id_and_wrong_domain_vector() {
 #[test]
 fn peer_governance_authority_subject_has_exact_preimage_id_and_wrong_domain_vector() {
     let unsigned = PeerGovernanceRequestUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         local_account: AccountId::from_bytes([0x31; 32]),
         peer_account: AccountId::from_bytes([0x32; 32]),

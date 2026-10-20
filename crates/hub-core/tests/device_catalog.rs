@@ -1,6 +1,10 @@
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use hub_core::{
     bounded::BoundedVec,
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::decode_canonical_body,
     device_catalog::{
         CatalogEntry, CatalogHubCardHash, CatalogHubCardRef, CatalogIdBody, CatalogPage,
         CatalogPageUnsigned, CatalogRequest, CatalogRequestUnsigned, DeviceCatalogBody,
@@ -86,6 +90,7 @@ fn hub_card(account_marker: u8) -> HubCard {
     HubCard {
         version: WireVersion::new(),
         unsigned: HubCardUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id,
             rotation_epoch: 1,
@@ -130,6 +135,7 @@ fn peer_governance_targets_are_consistent_and_aggregate_bounded() {
 
     let self_account = summary().peer_account;
     let self_summary = CatalogIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: self_account,
         entries: BoundedVec::new(Vec::new()).unwrap(),
@@ -158,6 +164,7 @@ fn peer_governance_targets_are_consistent_and_aggregate_bounded() {
         })
         .collect::<Vec<_>>();
     let allowed = CatalogIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: AccountId::from_bytes([17; 32]),
         entries: BoundedVec::new(Vec::new()).unwrap(),
@@ -175,6 +182,7 @@ fn peer_governance_targets_are_consistent_and_aggregate_bounded() {
 
 fn request() -> CatalogRequest {
     let unsigned = CatalogRequestUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: AccountId::from_bytes([1; 32]),
         requester_device_id: DeviceId::from_bytes([2; 32]),
@@ -197,6 +205,7 @@ fn request() -> CatalogRequest {
 fn page(request: &CatalogRequest, complete: bool) -> CatalogPage {
     let values = entries(request.unsigned.account_id);
     let catalog_body = CatalogIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: request.unsigned.account_id,
         entries: BoundedVec::new(values.clone()).unwrap(),
@@ -205,6 +214,7 @@ fn page(request: &CatalogRequest, complete: bool) -> CatalogPage {
         peer_governance_summaries: BoundedVec::new(vec![summary()]).unwrap(),
     };
     let unsigned = CatalogPageUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         request_id: request.request_id,
         request_nonce: request.unsigned.request_nonce,
@@ -344,6 +354,7 @@ fn leading_summary_pages_are_globally_ordered_bounded_and_cursor_free() {
 
 fn authority(request: &CatalogRequest) -> ManifestAuthorityCarrier {
     let unsigned = ManifestAuthorityBindingUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         subject: ManifestAuthoritySubject::Catalog(request.request_id),
         signer_device_id: request.unsigned.requester_device_id,
@@ -558,6 +569,7 @@ fn hub_card_refs_and_pages_are_bounded_canonical_and_exclusive() {
         })
         .collect::<Vec<_>>();
     let catalog = CatalogIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: AccountId::from_bytes([255; 32]),
         entries: BoundedVec::new(Vec::new()).unwrap(),
@@ -631,6 +643,7 @@ fn maximum_catalog_head_set_fits_catalog_id_body_bound() {
     let mut entries = (0_u32..1536).map(entry).collect::<Vec<_>>();
     entries.sort_by_key(|entry| entry.document_id);
     let mut body = CatalogIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         entries: BoundedVec::new(entries).unwrap(),

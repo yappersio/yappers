@@ -320,6 +320,7 @@ impl CurrentManifestAuthority {
         }
         let source = self.evidence_source()?;
         let proof = device.sign_current_carriage_proof(CurrentCarriageProofUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             subject,
             signer_device_id: device.device_id(),
@@ -375,6 +376,7 @@ impl CurrentManifestAuthority {
             return Err(ManifestAuthorityError::DeviceKeyMismatch);
         }
         let binding = device.sign_manifest_authority_binding(ManifestAuthorityBindingUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             subject,
             signer_device_id: device.device_id(),
@@ -653,6 +655,7 @@ fn inline_manifest_proof_for_iter<'a>(
     }
     let operations = operations.cloned().collect::<Vec<_>>();
     let proof = ManifestGovernanceProof {
+        ext: Default::default(),
         version: WireVersion::new(),
         manifest: manifest.clone(),
         governance_operations: GovernanceProofOperations::new(operations)?,

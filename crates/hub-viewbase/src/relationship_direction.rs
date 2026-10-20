@@ -529,6 +529,7 @@ mod tests {
         marker: u8,
     ) -> SignedRelationshipEvent {
         let selected = RelationshipContactRequested {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([marker; 16]),
             peer_account: peer,
@@ -536,6 +537,7 @@ mod tests {
             avatar_included: false,
         };
         let id_body = RelationshipEventIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: account,
             peer_account: peer,

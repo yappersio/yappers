@@ -93,6 +93,7 @@ impl Fixture {
                 .manifest()
                 .clone();
         let proof = ManifestGovernanceProof {
+            ext: Default::default(),
             version: WireVersion::new(),
             manifest: approver_manifest.clone(),
             governance_operations: GovernanceProofOperations::new(approver_governance).unwrap(),
@@ -832,6 +833,7 @@ fn installed_pending_bootstrap_and_device_activation_survive_separate_crashes() 
         .signing_key()
         .activate_device(
             DeviceActivatedPayload {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: fixture.account_id(),
                 device_id: fixture.target.device_id(),

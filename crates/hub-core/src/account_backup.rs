@@ -15,7 +15,7 @@ use crate::{
 
 /// An encrypted account backup file, header and envelope included, is at most 2 MiB.
 pub const MAX_ACCOUNT_BACKUP_BYTES: usize = 2 * 1024 * 1024;
-pub const MAX_ACCOUNT_BACKUP_ENVELOPE_BYTES: usize = 512;
+pub const MAX_ACCOUNT_BACKUP_ENVELOPE_BYTES: usize = 512 + crate::limits::SMALL_EXTENSION_BYTES + 1;
 pub const ACCOUNT_BACKUP_HEADER_BYTES: usize = 12;
 pub const ACCOUNT_BACKUP_TAG_BYTES: usize = 16;
 pub const ACCOUNT_BACKUP_FILE_MAGIC: &[u8; 8] = b"HUBABK\0\x01";
@@ -63,6 +63,7 @@ impl AccountBackupMetadata {
 pub struct AccountBackupUnsigned {
     pub metadata: AccountBackupMetadata,
     pub ciphertext_hash: [u8; 32],
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,6 +82,11 @@ impl CanonicalBody for AccountBackupMetadata {
 }
 impl private::Sealed for AccountBackupUnsigned {}
 impl CanonicalBody for AccountBackupUnsigned {
+    const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
+        Some(&self.ext)
+    }
+
     const BODY_NAME: &'static str = "account-backup-unsigned-v1";
     const MAX_BODY_BYTES: usize = MAX_ACCOUNT_BACKUP_ENVELOPE_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
@@ -89,6 +95,12 @@ impl CanonicalBody for AccountBackupUnsigned {
 }
 impl private::Sealed for AccountBackupEnvelope {}
 impl CanonicalBody for AccountBackupEnvelope {
+    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        let value = self;
+        crate::codec::validate_nested_body(&value.unsigned)?;
+        Ok(())
+    }
+
     const BODY_NAME: &'static str = "account-backup-envelope-v1";
     const MAX_BODY_BYTES: usize = MAX_ACCOUNT_BACKUP_ENVELOPE_BYTES;
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {

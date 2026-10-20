@@ -639,6 +639,7 @@ fn hub_card(
 ) -> hub_core::hub_card::HubCard {
     let proof = ManifestProofBytes::new(
         encode_canonical_body(&hub_core::manifest::ManifestGovernanceProof {
+            ext: Default::default(),
             version: WireVersion::new(),
             manifest: authority.manifest().clone(),
             governance_operations: hub_core::manifest::GovernanceProofOperations::new(
@@ -658,6 +659,7 @@ fn hub_card(
     );
     device
         .sign_hub_card(HubCardUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id,
             rotation_epoch: 1,
@@ -1555,6 +1557,7 @@ fn refresh_request(
         .device
         .sign_peer_governance_request(
             hub_core::peer_governance_exchange::PeerGovernanceRequestUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 local_account: local.account_id,
                 peer_account: peer.account_id,

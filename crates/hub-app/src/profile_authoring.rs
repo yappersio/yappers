@@ -424,6 +424,7 @@ fn build_operation(
         return Err(ProfileAuthoringError::SourceSequenceExhausted);
     }
     let id_body = OperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: descriptor.account_id,
         scope_id: descriptor.body.scope_id,

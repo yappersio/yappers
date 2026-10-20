@@ -1,8 +1,11 @@
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use std::{collections::BTreeMap, fmt::Write as _};
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
-    codec::encode_canonical_body,
     ids::{AccountId, DeviceId, FriendRequestId, GovernanceOpId, ManifestId, RelationshipEventId},
     relationship::{
         RelationshipContactRequested, RelationshipEventIdBody, RelationshipEventUnsigned,
@@ -119,6 +122,7 @@ fn event(
     created_at_ms: u64,
 ) -> SignedRelationshipEvent {
     let selected = RelationshipContactRequested {
+        ext: Default::default(),
         version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([6; 16]),
         peer_account: AccountId::from_bytes([2; 32]),
@@ -126,6 +130,7 @@ fn event(
         avatar_included: false,
     };
     let id_body = RelationshipEventIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: AccountId::from_bytes([1; 32]),
         peer_account: AccountId::from_bytes([2; 32]),

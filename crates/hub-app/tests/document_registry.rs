@@ -37,6 +37,7 @@ fn actor(byte: u8) -> DocumentActor {
 
 fn operation(descriptor: &AccountDocumentDescriptor, byte: u8) -> SignedOp {
     let id_body = OperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: descriptor.account_id,
         scope_id: descriptor.body.scope_id,

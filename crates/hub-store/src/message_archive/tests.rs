@@ -842,6 +842,7 @@ fn envelope(
         EncryptionKeyId::from_bytes([0x71; 32])
     };
     let mut envelope = PacketEnvelope {
+        aad_ext: Default::default(),
         version: WireVersion::new(),
         delivery_id: DeliveryId::from_bytes([marker; 16]),
         delivery_revision: 0,

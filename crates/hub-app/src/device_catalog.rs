@@ -247,6 +247,7 @@ impl DeviceCatalogIngress {
             &pending,
         )?;
         let catalog_body = CatalogIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: unsigned.account_id,
             entries: BoundedVec::new(entries.clone())?,
@@ -635,6 +636,7 @@ impl<'app> DeviceCatalogUseCases<'app> {
         let request = sign_catalog_request_with_summary_budget(
             local_device,
             CatalogRequestUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: current_manifest.id_body.account_id,
                 requester_device_id: local_device.device_id(),
@@ -693,6 +695,7 @@ impl<'app> DeviceCatalogUseCases<'app> {
             },
         )?;
         let catalog_body = CatalogIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: current_manifest.id_body.account_id,
             entries: BoundedVec::new(entries.clone())?,

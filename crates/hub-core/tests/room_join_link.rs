@@ -3,12 +3,13 @@
 //! join-request relay frame; 6e E2: the work a link device asks and the
 //! request's work field.
 
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use hub_core::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
-    codec::{
-        CanonicalBody, CanonicalWireError, UnknownPart, decode_canonical_body,
-        encode_canonical_body,
-    },
+    codec::{CanonicalBody, CanonicalWireError, UnknownPart, decode_canonical_body},
     governance::{
         DeviceActivatedPayload, DeviceAuthorizedPayload, GovernanceEnvelope, GovernanceOpIdBody,
         GovernanceRefs, GovernanceUnsigned,
@@ -81,6 +82,7 @@ fn space_topic() -> hub_core::ids::RoomScopeId {
 /// parents. Its signature is a shape only.
 fn authorization(account: AccountId, parents: usize) -> GovernanceEnvelope {
     let payload = encode_canonical_body(&DeviceAuthorizedPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([7; 32]),
         device_generation: 1,
@@ -99,6 +101,7 @@ fn authorization(account: AccountId, parents: usize) -> GovernanceEnvelope {
             version: WireVersion::new(),
             governance_op_id: GovernanceOpId::from_bytes([12; 32]),
             id_body: GovernanceOpIdBody {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: account,
                 parents: GovernanceRefs::new(parents).unwrap(),
@@ -120,6 +123,7 @@ fn activation(
     parents: usize,
 ) -> GovernanceEnvelope {
     let payload = encode_canonical_body(&DeviceActivatedPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: account,
         device_id: DeviceId::from_bytes([7; 32]),
@@ -139,6 +143,7 @@ fn activation(
             version: WireVersion::new(),
             governance_op_id: GovernanceOpId::from_bytes([16; 32]),
             id_body: GovernanceOpIdBody {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: account,
                 parents: GovernanceRefs::new(parents).unwrap(),

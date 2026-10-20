@@ -129,6 +129,7 @@ fn password_root_and_device_records_round_trip_with_explicit_lock_sessions() {
     let route = device_session
         .device()
         .sign_device_route(DeviceRouteUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id,
             device_id: device_session.device().device_id(),

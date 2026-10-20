@@ -979,6 +979,7 @@ fn pairing_initial_route(
         (false, false) => DeviceRouteHintMode::DIRECT_AND_RELAY,
     };
     Ok(initiator.sign_device_route(DeviceRouteUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: transcript.challenge.requested_account_id,
         device_id: initiator.device_id(),

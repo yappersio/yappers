@@ -163,6 +163,7 @@ impl Fixture {
             .clone();
         let manifest_id = manifest.manifest_id;
         let proof = ManifestGovernanceProof {
+            ext: Default::default(),
             version: WireVersion::new(),
             manifest,
             governance_operations: GovernanceProofOperations::new(vec![authorize]).unwrap(),

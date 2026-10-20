@@ -312,6 +312,7 @@ mod tests {
                 requester: DeviceKeyBundle::generate(1, &mut PatternEntropy(80)).unwrap(),
                 requester_endpoint: IrohEndpointSecret::from_bytes([81; 32]),
                 proof: ManifestGovernanceProof {
+                    ext: Default::default(),
                     version: WireVersion::new(),
                     manifest,
                     governance_operations: GovernanceProofOperations::new(operations).unwrap(),

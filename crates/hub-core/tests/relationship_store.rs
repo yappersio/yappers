@@ -1,6 +1,10 @@
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use hub_core::{
     bounded::BoundedBytes,
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::decode_canonical_body,
     document::{RelationshipDocumentIdBody, derive_relationship_document_id},
     ids::{AccountId, DeviceId, DocumentId, ManifestId, OperationId, RelationshipEventId},
     relationship::{
@@ -65,6 +69,7 @@ fn hex(bytes: &[u8]) -> String {
 
 fn signed_event() -> SignedRelationshipEvent {
     let selected = hub_core::relationship::RelationshipContactRequested {
+        ext: Default::default(),
         version: WireVersion::new(),
         request_id: hub_core::ids::FriendRequestId::from_bytes([7; 16]),
         peer_account: account(2),
@@ -72,6 +77,7 @@ fn signed_event() -> SignedRelationshipEvent {
         avatar_included: false,
     };
     let id_body = RelationshipEventIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: account(1),
         peer_account: account(2),

@@ -1100,6 +1100,7 @@ fn revoke_member_endpoint(fixture: &ScopedAttachmentFixture, member: &AdmittedMe
         .root()
         .authorize_device_payload(
             DeviceAuthorizedPayload {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 device_id: replacement.device_id(),
                 device_generation: replacement.generation(),

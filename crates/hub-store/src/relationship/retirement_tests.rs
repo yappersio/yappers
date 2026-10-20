@@ -108,6 +108,7 @@ fn atomic_retirement_keeps_signed_evidence_rolls_back_failures_and_reopens() {
     };
     let policy = |sequence, previous, kind, body: Vec<u8>| {
         let payload = PrivateRelationshipPolicyPayload {
+            ext: Default::default(),
             version: WireVersion::new(),
             policy_kind: kind,
             operation_parents: PrivateOperationParents::new(vec![]).unwrap(),
@@ -116,6 +117,7 @@ fn atomic_retirement_keeps_signed_evidence_rolls_back_failures_and_reopens() {
             body: PrivateRelationshipPolicyBody::new(body).unwrap(),
         };
         let body = OperationIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: fixture.peer,
             scope_id: core.id_body.scope_id,
@@ -147,6 +149,7 @@ fn atomic_retirement_keeps_signed_evidence_rolls_back_failures_and_reopens() {
         None,
         PrivateRelationshipPolicyCode::IGNORE,
         encode_canonical_body(&RequestIgnored {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: requested.request_id,
             peer_account: fixture.account(),

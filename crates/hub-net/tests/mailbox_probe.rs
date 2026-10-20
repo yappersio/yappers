@@ -30,6 +30,7 @@ impl MailboxProtocolService for ResolveNotFound {
         Ok(MailboxProtocolResponse::Resolve {
             request_id,
             response: MailboxResolveResponse {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 outcome: MailboxOutcome::NOT_FOUND,
                 manifest_proof: None,

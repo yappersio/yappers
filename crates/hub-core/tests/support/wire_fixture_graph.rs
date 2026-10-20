@@ -94,6 +94,7 @@ impl FixtureGraph {
         let recipient_encryption_public_key = X25519PublicKey::from_bytes(bytes32(25));
 
         let device_route_unsigned = DeviceRouteUnsigned {
+            ext: Default::default(),
             version,
             account_id,
             device_id,
@@ -113,6 +114,7 @@ impl FixtureGraph {
         };
 
         let device_authorized = DeviceAuthorizedPayload {
+            ext: Default::default(),
             version,
             device_id,
             device_generation: 1,
@@ -122,6 +124,7 @@ impl FixtureGraph {
             mailbox_inbox_id,
         };
         let governance_id_body = GovernanceOpIdBody {
+            ext: Default::default(),
             version,
             account_id,
             parents: BoundedVec::new(Vec::new()).expect("empty parents must fit"),
@@ -169,6 +172,7 @@ impl FixtureGraph {
             id_body: manifest_id_body.clone(),
         };
         let checkpoint_unsigned = DeviceManifestCheckpointUnsigned {
+            ext: Default::default(),
             version,
             account_id,
             manifest_id: manifest.manifest_id,
@@ -181,6 +185,7 @@ impl FixtureGraph {
             root_signature: signature_bytes(10),
         };
         let manifest_proof = ManifestGovernanceProof {
+            ext: Default::default(),
             version,
             manifest: manifest.clone(),
             governance_operations: BoundedVec::new(vec![root_governance.clone()])
@@ -193,6 +198,7 @@ impl FixtureGraph {
         .expect("fixture manifest proof must fit");
 
         let hub_card_unsigned = HubCardUnsigned {
+            ext: Default::default(),
             version,
             account_id,
             rotation_epoch: 1,
@@ -228,6 +234,7 @@ impl FixtureGraph {
             generation: 1,
         };
         let operation_id_body = OperationIdBody {
+            ext: Default::default(),
             version,
             account_id,
             scope_id,
@@ -291,6 +298,7 @@ impl FixtureGraph {
         let packet_id_body = packet.packet_id_body();
         let packet_signable = packet.packet_signable();
         let payload_descriptor = PayloadDescriptor {
+            ext: Default::default(),
             version,
             descriptor_kind: DescriptorCarrierKind::OPAQUE_DESCRIPTOR,
             schema_version: 1,
@@ -334,6 +342,7 @@ impl FixtureGraph {
 
         let request_id = FriendRequestId::from_bytes([20; 16]);
         let requested_body = RelationshipContactRequested {
+            ext: Default::default(),
             version,
             request_id,
             peer_account: recipient_account_id,
@@ -341,6 +350,7 @@ impl FixtureGraph {
             avatar_included: false,
         };
         let requested_id_body = RelationshipEventIdBody {
+            ext: Default::default(),
             version,
             account_id,
             peer_account: recipient_account_id,
@@ -417,6 +427,7 @@ impl FixtureGraph {
         let device_sync =
             DeviceSyncBody::from_record(&device_sync_record).expect("fixture sync body");
         let pairing = PairingBody {
+            ext: Default::default(),
             version,
             control_kind: PairingCarrierKind::PRE_AUTHORIZATION,
             session_id: PairingSessionId::from_bytes([21; 16]),
@@ -425,6 +436,7 @@ impl FixtureGraph {
             payload: BoundedBytes::new(vec![4]).expect("fixture pairing payload must fit"),
         };
         let mailbox_command = MailboxCommand {
+            ext: Default::default(),
             version,
             command_kind: MailboxCommandCarrierKind::OPAQUE_PAYLOAD,
             schema_version: 1,
@@ -487,6 +499,7 @@ fn build_packet(
     recipient_slot: &RecipientKeySlot,
 ) -> PacketEnvelope {
     let packet_aad = PacketAad {
+        ext: Default::default(),
         version: WireVersion::new(),
         delivery_id: DeliveryId::from_bytes([marker; 16]),
         delivery_revision: 1,
@@ -520,6 +533,7 @@ fn build_packet(
     .expect("fixture packet id must derive");
 
     PacketEnvelope {
+        aad_ext: Default::default(),
         version: packet_aad.version,
         delivery_id: packet_aad.delivery_id,
         delivery_revision: packet_aad.delivery_revision,

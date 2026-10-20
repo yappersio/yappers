@@ -1,9 +1,13 @@
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use hub_core::{
     audio::AUDIO_OFFER_CONTENT_TYPE,
     bounded::{BoundedBytes, BoundedString, BoundedVec},
     codec::{
         CanonicalBody, CanonicalWireError, decode_canonical_body, decode_wire_frame,
-        encode_canonical_body, encode_wire_frame,
+        encode_wire_frame,
     },
     content::CONTENT_OFFER_CONTENT_TYPE,
     friend::{
@@ -45,6 +49,7 @@ fn string<const N: usize>(value: &str) -> BoundedString<N> {
 
 fn authority(packet: &PacketEnvelope) -> ArtifactAuthorityCarrier {
     let unsigned = ManifestAuthorityBindingUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         subject: ManifestAuthoritySubject::Packet(packet.packet_id),
         signer_device_id: packet.from_device,
@@ -110,6 +115,7 @@ fn proof(
         mailbox_inbox_id,
     };
     ManifestGovernanceProof {
+        ext: Default::default(),
         version: WireVersion::new(),
         manifest: DeviceManifest {
             version: WireVersion::new(),
@@ -132,6 +138,7 @@ fn hub_card() -> HubCard {
     HubCard {
         version: WireVersion::new(),
         unsigned: HubCardUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id,
             rotation_epoch: 0,
@@ -175,6 +182,7 @@ fn packet(
         "application/octet-stream"
     };
     let packet_aad = PacketAad {
+        ext: Default::default(),
         version: WireVersion::new(),
         delivery_id: DeliveryId::from_bytes([11; 16]),
         delivery_revision: 0,
@@ -212,6 +220,7 @@ fn packet(
     .unwrap();
 
     PacketEnvelope {
+        aad_ext: Default::default(),
         version: packet_aad.version,
         delivery_id: packet_aad.delivery_id,
         delivery_revision: packet_aad.delivery_revision,

@@ -1,8 +1,12 @@
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use hub_core::{
     bounded::BoundedBytes,
     codec::{
         CanonicalWireError, OpaqueExtensions, decode_canonical_body, decode_wire_frame,
-        encode_canonical_body, encode_wire_frame,
+        encode_wire_frame,
     },
     control::{ControlPayload, MailboxCommand, MailboxCommandPayload, PairingBody},
     ids::{AccountId, DeliveryId, DeviceId, ManifestId, PacketId, PairingSessionId},
@@ -105,6 +109,7 @@ fn mailbox_payload(bytes: Vec<u8>) -> MailboxCommandPayload {
 
 fn pairing(schema_version: u16, expires_at_ms: u64) -> PairingBody {
     PairingBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         control_kind: PairingCarrierKind::PRE_AUTHORIZATION,
         session_id: PairingSessionId::from_bytes([8; 16]),
@@ -116,6 +121,7 @@ fn pairing(schema_version: u16, expires_at_ms: u64) -> PairingBody {
 
 fn mailbox(schema_version: u16) -> MailboxCommand {
     MailboxCommand {
+        ext: Default::default(),
         version: WireVersion::new(),
         command_kind: MailboxCommandCarrierKind::OPAQUE_PAYLOAD,
         schema_version,

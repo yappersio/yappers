@@ -805,6 +805,7 @@ mod outbound_authority_byte_tests {
                 proof: CurrentCarriageProof {
                     version: WireVersion::new(),
                     unsigned: CurrentCarriageProofUnsigned {
+                        ext: Default::default(),
                         version: WireVersion::new(),
                         subject,
                         signer_device_id: DeviceId::from_bytes([7; 32]),

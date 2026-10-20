@@ -80,6 +80,7 @@ impl Fixture {
             .signing_key()
             .activate_device(
                 hub_core::governance::DeviceActivatedPayload {
+                    ext: Default::default(),
                     version: WireVersion::new(),
                     account_id: root.account_id(),
                     device_id: writer.device_id(),
@@ -242,6 +243,7 @@ impl Fixture {
         let request = self
             .writer
             .sign_catalog_request(CatalogRequestUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: self.account_id(),
                 requester_device_id: self.writer.device_id(),
@@ -258,6 +260,7 @@ impl Fixture {
         let page = self
             .responder
             .sign_catalog_page(CatalogPageUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 request_id: request.request_id,
                 request_nonce: request.unsigned.request_nonce,
@@ -289,6 +292,7 @@ impl Fixture {
 
 fn empty_catalog(account_id: AccountId) -> CatalogIdBody {
     CatalogIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         entries: BoundedVec::new(Vec::new()).unwrap(),

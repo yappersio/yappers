@@ -384,6 +384,7 @@ impl HubApp {
             return Err(LocalDeviceRouteEnvelopeError::MinimumValidityHorizonTooLong);
         }
         let route = device.sign_device_route(DeviceRouteUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: identity.account_id(),
             device_id: identity.device_id(),

@@ -1,6 +1,9 @@
+#[path = "../../hub-core/tests/support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
-    codec::encode_canonical_body,
     governance::{
         DeviceRevokedWithLanesPayload, GovernanceEnvelope, GovernanceOpIdBody, GovernanceUnsigned,
         derive_governance_op_id,
@@ -29,6 +32,7 @@ impl EntropySource for PatternEntropy {
 
 fn envelope(peer_account: AccountId) -> GovernanceEnvelope {
     let revoked = DeviceRevokedWithLanesPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([3; 32]),
         device_generation: 1,
@@ -38,6 +42,7 @@ fn envelope(peer_account: AccountId) -> GovernanceEnvelope {
         room_lane_map_root: None,
     };
     let id_body = GovernanceOpIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: peer_account,
         parents: BoundedVec::new(Vec::new()).unwrap(),
@@ -59,6 +64,7 @@ fn envelope(peer_account: AccountId) -> GovernanceEnvelope {
 
 fn request_unsigned(device: &DeviceKeyBundle) -> PeerGovernanceRequestUnsigned {
     PeerGovernanceRequestUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         local_account: AccountId::from_bytes([1; 32]),
         peer_account: AccountId::from_bytes([2; 32]),
@@ -85,6 +91,7 @@ fn peer_governance_signatures_are_selector_bound_and_domain_separated() {
 
     let page = device
         .sign_peer_governance_page(PeerGovernancePageUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: request.request_id,
             request_nonce: request.unsigned.request_nonce,

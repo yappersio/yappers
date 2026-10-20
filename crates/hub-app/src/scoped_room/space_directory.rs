@@ -853,6 +853,7 @@ fn sign_directory_record(
     };
     let payload = record.payload()?;
     let id_body = OperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: descriptor.account_id,
         scope_id: descriptor.body.scope_id,

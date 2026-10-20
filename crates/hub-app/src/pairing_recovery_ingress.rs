@@ -570,6 +570,7 @@ mod tests {
         fixture
             .new_device()
             .sign_account_governance_request(AccountGovernanceRequestUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: source.bundle().manifest.id_body.account_id,
                 target_manifest_id: source.bundle().manifest.manifest_id,
@@ -637,6 +638,7 @@ mod tests {
             .root()
             .authorize_device_payload(
                 DeviceAuthorizedPayload {
+                    ext: Default::default(),
                     version: WireVersion::new(),
                     device_id: fixture.new_device().device_id(),
                     device_generation: fixture.new_device().generation(),

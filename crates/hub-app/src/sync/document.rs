@@ -716,6 +716,7 @@ mod tests {
 
     fn operation(descriptor: &AccountDocumentDescriptor, byte: u8) -> SignedOp {
         let id_body = OperationIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: AccountId::from_bytes([1; 32]),
             scope_id: descriptor.body.scope_id,

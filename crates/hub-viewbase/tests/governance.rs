@@ -22,6 +22,32 @@ const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
 #[test]
+fn committed_even_regions_converge_in_every_arrival_order() {
+    let fixture = Fixture::new();
+    let original = fixture.authorize(&fixture.device_a, fixture.mailbox, refs([]), 0, 10);
+    let changed = |byte| {
+        let mut unsigned = original.unsigned.clone();
+        unsigned.id_body.ext = postcard::from_bytes(&[3, 2, 1, byte]).unwrap();
+        unsigned.governance_op_id =
+            hub_core::governance::derive_governance_op_id(&unsigned.id_body).unwrap();
+        fixture.root.sign_governance(unsigned).unwrap()
+    };
+    let operations = [original.clone(), changed(0xa5), changed(0x5a)];
+    assert_ne!(id(&operations[0]), id(&operations[1]));
+    assert_ne!(id(&operations[1]), id(&operations[2]));
+    let baseline = reduce_governance(fixture.account(), &operations).unwrap();
+    assert!(!baseline.accepted.is_empty());
+    for order in permutations3() {
+        let mut input: Vec<_> = order.iter().map(|&i| operations[i].clone()).collect();
+        input.push(operations[1].clone());
+        assert_eq!(
+            reduce_governance(fixture.account(), &input).unwrap(),
+            baseline
+        );
+    }
+}
+
+#[test]
 fn code_three_revoke_preserves_lane_map_commitment() {
     let fixture = Fixture::new();
     let authorize = fixture.authorize(&fixture.device_a, fixture.mailbox, refs([]), 0, 10);
@@ -853,6 +879,7 @@ fn pending_and_activation(fixture: &Fixture) -> (DeviceKeyBundle, Vec<Governance
         .signing_key()
         .activate_device(
             DeviceActivatedPayload {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: fixture.account(),
                 device_id: joiner.device_id(),

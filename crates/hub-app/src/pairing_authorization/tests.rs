@@ -473,6 +473,7 @@ impl Fixture {
         .unwrap();
         let stale_manifest = stale.authority_snapshot().unwrap().manifest().clone();
         let stale_proof = ManifestGovernanceProof {
+            ext: Default::default(),
             version: WireVersion::new(),
             manifest: stale_manifest.clone(),
             governance_operations: GovernanceProofOperations::new(vec![authorize_approver.clone()])
@@ -679,6 +680,7 @@ fn activation_closure_is_sorted_before_commit_even_when_activation_id_is_not_las
                 .signing_key()
                 .activate_device(
                     DeviceActivatedPayload {
+                        ext: Default::default(),
                         version: WireVersion::new(),
                         account_id: fixture.root.account_id(),
                         device_id: fixture.new_device.device_id(),

@@ -1524,6 +1524,7 @@ mod tests {
         previous: Option<OperationId>,
     ) -> SignedOp {
         let id_body = OperationIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: AccountId::from_bytes([1; 32]),
             scope_id: ScopeId::from_bytes([2; 32]),

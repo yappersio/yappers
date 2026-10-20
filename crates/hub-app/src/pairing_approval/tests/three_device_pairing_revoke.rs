@@ -316,6 +316,7 @@ async fn paired_sibling_accepting_activation_reopens_with_current_ready_writer()
         .signing_key()
         .activate_device(
             hub_core::governance::DeviceActivatedPayload {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id,
                 device_id: device_c.device_id(),
@@ -395,6 +396,7 @@ fn publish_approver_route(app: &HubApp, fixture: &Fixture) {
     let route = fixture
         .approver
         .sign_device_route(DeviceRouteUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id,
             device_id: fixture.approver.device_id(),

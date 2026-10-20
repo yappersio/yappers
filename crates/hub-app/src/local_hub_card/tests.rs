@@ -129,6 +129,7 @@ async fn preferred_route_rejects_historical_card_after_manifest_advance() {
         .root()
         .authorize_device_payload(
             DeviceAuthorizedPayload {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 device_id: sibling.device_id(),
                 device_generation: sibling.generation(),

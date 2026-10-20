@@ -1,6 +1,9 @@
+#[path = "../../hub-core/tests/support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use hub_core::{
     bounded::{BoundedString, BoundedVec},
-    codec::encode_canonical_body,
     governance::GovernanceRefs,
     ids::{AccountId, IrohEndpointId, MailboxInboxId, PairingSessionId},
     limits::{DIRECT_ADDRESS_STRING_BYTES, RELAY_URL_BYTES},
@@ -494,6 +497,7 @@ impl Fixture {
         };
         let manifest_id = derive_manifest_id(&id_body).unwrap();
         let proof = ManifestGovernanceProof {
+            ext: Default::default(),
             version: WireVersion::new(),
             manifest: DeviceManifest {
                 version: WireVersion::new(),
@@ -580,6 +584,7 @@ fn route(
 ) -> DeviceRouteEnvelope {
     let route = device
         .sign_device_route(DeviceRouteUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id,
             device_id: device.device_id(),
@@ -608,6 +613,7 @@ fn pairing_manifest_authority(
     .unwrap();
     let binding = approver
         .sign_manifest_authority_binding(ManifestAuthorityBindingUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             subject: ManifestAuthoritySubject::Pairing(session_id),
             signer_device_id: approver.device_id(),

@@ -1472,6 +1472,7 @@ fn signed_operation(
     manifest_id: ManifestId,
 ) -> SignedOp {
     let id_body = OperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: descriptor.account_id,
         scope_id: descriptor.body.scope_id,
@@ -1503,6 +1504,7 @@ fn opaque_operation(
     previous_operation_id: Option<OperationId>,
 ) -> SignedOp {
     let id_body = OperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: descriptor.account_id,
         scope_id: descriptor.body.scope_id,

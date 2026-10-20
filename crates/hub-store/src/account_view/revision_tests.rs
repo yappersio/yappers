@@ -216,6 +216,7 @@ fn reserve(store: &Store, local: AccountId, peer: AccountId) {
 fn source_operation(account: AccountId) -> SignedOp {
     let scope_id = derive_scope_id(&ScopeIdBody::account(account)).unwrap();
     let id_body = OperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: account,
         scope_id,

@@ -300,6 +300,7 @@ impl Fixture {
         let requester_endpoint_id = endpoint_id(&requester_transport);
         let source_route = source
             .sign_device_route(DeviceRouteUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: root.account_id(),
                 device_id: source.device_id(),
@@ -329,6 +330,7 @@ impl Fixture {
             vec![entry(&source, source_endpoint_id)],
         );
         let stale_proof = ManifestGovernanceProof {
+            ext: Default::default(),
             version: WireVersion::new(),
             manifest: stale_manifest.clone(),
             governance_operations: GovernanceProofOperations::new(vec![authorize_source.clone()])
@@ -361,6 +363,7 @@ impl Fixture {
         .unwrap();
         let binding = source
             .sign_manifest_authority_binding(ManifestAuthorityBindingUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 subject: ManifestAuthoritySubject::Pairing(offer.session_id),
                 signer_device_id: source.device_id(),
@@ -534,6 +537,7 @@ fn governance_page(
     .map_err(|_| PairingRecoveryServiceError::Unavailable)?;
     source
         .sign_account_governance_page(AccountGovernancePageUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: request.request_id,
             request_nonce: request.unsigned.request_nonce,

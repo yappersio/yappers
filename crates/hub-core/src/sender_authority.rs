@@ -119,6 +119,7 @@ pub struct CurrentCarriageProofUnsigned {
     pub signer_device_id: DeviceId,
     pub signer_device_generation: u32,
     pub current_authority: ManifestAuthorityCommitment,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -161,6 +162,7 @@ pub struct ArtifactAuthorityPage {
     pub envelopes: ArtifactAuthorityPageEnvelopes,
     pub next_cursor: Option<crate::ids::GovernanceOpId>,
     pub complete: bool,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug)]
@@ -796,13 +798,15 @@ canonical_body!(
     CurrentCarriageProofUnsigned,
     "current-carriage-proof-unsigned-v1",
     16 * 1024,
-    CurrentCarriageProofUnsigned::validate_shape
+    CurrentCarriageProofUnsigned::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     CurrentCarriageProof,
     "current-carriage-proof-v1",
     16 * 1024,
-    CurrentCarriageProof::validate_shape
+    CurrentCarriageProof::validate_shape;
+    nested = |value: &CurrentCarriageProof| crate::codec::validate_nested_body(&value.unsigned)
 );
 canonical_body!(
     ArtifactAuthorityEvidence,
@@ -814,13 +818,26 @@ canonical_body!(
     ArtifactAuthorityCarrier,
     "artifact-authority-carrier-v1",
     ARTIFACT_AUTHORITY_CARRIER_BODY_BYTES,
-    ArtifactAuthorityCarrier::validate_shape
+    ArtifactAuthorityCarrier::validate_shape;
+    nested = |value: &ArtifactAuthorityCarrier| {
+if let Some(nested_0) = &value.current {
+(nested_0).validate_nested_regions()?;
+}
+Ok(())
+}
 );
 canonical_body!(
     ArtifactAuthorityPage,
     "artifact-authority-page-v1",
     ARTIFACT_AUTHORITY_PAGE_BODY_BYTES,
-    ArtifactAuthorityPage::validate_shape
+    ArtifactAuthorityPage::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES;
+    nested = |value: &ArtifactAuthorityPage| {
+for nested_0 in (&value.envelopes).as_slice() {
+crate::codec::validate_nested_body(nested_0)?;
+}
+Ok(())
+}
 );
 
 impl WireBody for ArtifactAuthorityPage {
@@ -873,4 +890,12 @@ pub enum ArtifactAuthorityShapeError {
     ArithmeticOverflow,
     #[error(transparent)]
     ManifestAuthority(#[from] ManifestAuthorityShapeError),
+}
+
+impl CurrentCarriageSlot {
+    pub(crate) fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        let value = self;
+        crate::codec::validate_nested_body(&value.proof)?;
+        Ok(())
+    }
 }

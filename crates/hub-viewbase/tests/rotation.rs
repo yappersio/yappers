@@ -143,6 +143,7 @@ impl World {
         };
         let descriptor = self.core(generation);
         let id_body = OperationIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: self.account_id,
             scope_id: descriptor.body.scope_id,

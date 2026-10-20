@@ -1285,6 +1285,7 @@ mod tests {
     ) -> hub_core::governance::GovernanceEnvelope {
         root.authorize_pending_device_payload(
             hub_core::governance::DeviceAuthorizedPayload {
+                ext: Default::default(),
                 version: hub_core::wire::WireVersion::new(),
                 device_id: device.device_id(),
                 device_generation: device.generation(),
@@ -1308,6 +1309,7 @@ mod tests {
             .signing_key()
             .activate_device(
                 hub_core::governance::DeviceActivatedPayload {
+                    ext: Default::default(),
                     version: hub_core::wire::WireVersion::new(),
                     account_id: authorization.unsigned.id_body.account_id,
                     device_id: device.device_id(),
@@ -1366,6 +1368,7 @@ mod tests {
         let manifest = complete.authority_snapshot().unwrap().manifest().clone();
         let card = old
             .sign_hub_card(HubCardUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: account,
                 rotation_epoch: 1,
@@ -1436,6 +1439,7 @@ mod tests {
             1,
         );
         let activation_payload = hub_core::governance::DeviceActivatedPayload {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: account,
             device_id: device.device_id(),
@@ -2071,6 +2075,7 @@ mod tests {
         let complete = hub_viewbase::validate_complete_governance(account, &history).unwrap();
         let old_manifest = complete.authority_snapshot().unwrap().manifest().clone();
         let card_body = HubCardUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: account,
             rotation_epoch: 7,

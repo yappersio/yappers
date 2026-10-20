@@ -127,6 +127,7 @@ impl Fixture {
         let now = super::super::system_now_ms().unwrap();
         let route = device
             .sign_device_route(DeviceRouteUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: root.account_id(),
                 device_id: device.device_id(),
@@ -141,6 +142,7 @@ impl Fixture {
             .unwrap();
         let published = device
             .sign_hub_card(HubCardUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: root.account_id(),
                 rotation_epoch: 1,
@@ -175,6 +177,7 @@ impl Fixture {
     }
     fn request_for(&self, card: &hub_core::hub_card::HubCard) -> HubCardGovernanceBootstrapRequest {
         let unsigned = HubCardGovernanceBootstrapRequestUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             candidate_card_hash: derive_hub_card_hash(card).unwrap(),
             account_id: card.unsigned.account_id,

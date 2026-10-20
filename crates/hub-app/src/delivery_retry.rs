@@ -2307,6 +2307,7 @@ impl<'app> DeliveryRetry<'app> {
             return false;
         };
         let intent = MailboxRefreshIntent {
+            ext: Default::default(),
             version: WireVersion::new(),
             target_inbox_id: target.inbox_id,
             item_kind: MailboxItemKind::PACKET,
@@ -2332,6 +2333,7 @@ impl<'app> DeliveryRetry<'app> {
         let Ok(command) = target
             .sender
             .sign_mailbox_device_command(MailboxDeviceCommandUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 operation: MailboxOperation::REFRESH,
                 request_id: MailboxRequestId::from_bytes(request_id),
@@ -2404,6 +2406,7 @@ impl<'app> DeliveryRetry<'app> {
             return false;
         };
         let intent = MailboxDeleteIntent {
+            ext: Default::default(),
             version: WireVersion::new(),
             target_inbox_id: copy.mailbox_inbox_id,
             item_kind: MailboxItemKind::PACKET,
@@ -2425,6 +2428,7 @@ impl<'app> DeliveryRetry<'app> {
         let Ok(command) = target
             .sender
             .sign_mailbox_device_command(MailboxDeviceCommandUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 operation: MailboxOperation::DELETE,
                 request_id: MailboxRequestId::from_bytes(request_id),
@@ -2780,6 +2784,7 @@ mod tests {
     ) -> HubCard {
         device
             .sign_hub_card(HubCardUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id,
                 rotation_epoch,

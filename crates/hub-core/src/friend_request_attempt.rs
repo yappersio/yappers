@@ -15,7 +15,7 @@ use crate::{
     wire::WireVersion,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FriendRequestAttemptBody {
     pub version: WireVersion,
     pub sender_account_id: AccountId,
@@ -23,6 +23,7 @@ pub struct FriendRequestAttemptBody {
     pub relationship_epoch: RelationshipEpochId,
     pub author_device_id: DeviceId,
     pub device_attempt_sequence: u64,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 impl FriendRequestAttemptBody {
@@ -44,6 +45,11 @@ impl FriendRequestAttemptBody {
 impl private::Sealed for FriendRequestAttemptBody {}
 
 impl CanonicalBody for FriendRequestAttemptBody {
+    const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
+        Some(&self.ext)
+    }
+
     const BODY_NAME: &'static str = "friend-request-attempt-body-v1";
     const MAX_BODY_BYTES: usize = FRIEND_REQUEST_ATTEMPT_BODY_BYTES;
 

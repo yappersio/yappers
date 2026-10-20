@@ -43,6 +43,7 @@ fn account_governance_request_and_page_signatures_are_domain_separated() {
         AccountGovernanceTargetHeads::new(vec![envelope.unsigned.governance_op_id]).unwrap();
     let request = requester
         .sign_account_governance_request(AccountGovernanceRequestUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: account,
             target_manifest_id: manifest,
@@ -73,6 +74,7 @@ fn account_governance_request_and_page_signatures_are_domain_separated() {
     .unwrap();
     let page = responder
         .sign_account_governance_page(AccountGovernancePageUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: request.request_id,
             request_nonce: request.unsigned.request_nonce,
@@ -120,6 +122,7 @@ fn account_governance_signing_rejects_wrong_device_selectors() {
 fn request_unsigned(device: &DeviceKeyBundle) -> AccountGovernanceRequestUnsigned {
     let manifest = ManifestId::from_bytes([50; 32]);
     AccountGovernanceRequestUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: hub_core::ids::AccountId::from_bytes([51; 32]),
         target_manifest_id: manifest,

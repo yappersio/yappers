@@ -73,6 +73,7 @@ fn revoke_empty_generation(pending: bool) {
     let current = load_current_governance(app.store(), account_id).unwrap();
     let complete = validate_complete_governance(account_id, current.operations()).unwrap();
     let payload = DeviceAuthorizedPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         device_id: target.device_id(),
         device_generation: target.generation(),
@@ -187,6 +188,7 @@ fn stale_revoke_ceremony_cannot_freeze_newly_accepted_target_source() {
         .root()
         .authorize_device_payload(
             DeviceAuthorizedPayload {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 device_id: target.device_id(),
                 device_generation: target.generation(),
@@ -242,6 +244,7 @@ fn stale_revoke_ceremony_cannot_freeze_newly_accepted_target_source() {
             .unwrap(),
     };
     let id_body = OperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         scope_id: descriptor.body.scope_id,
@@ -424,6 +427,7 @@ fn revoke_atomically_publishes_accepted_relationship_lane_freeze() {
         .root()
         .authorize_device_payload(
             DeviceAuthorizedPayload {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 device_id: target.device_id(),
                 device_generation: target.generation(),
@@ -454,6 +458,7 @@ fn revoke_atomically_publishes_accepted_relationship_lane_freeze() {
 
     let peer_account = AccountId::from_bytes([201; 32]);
     let requested = RelationshipContactRequested {
+        ext: Default::default(),
         version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([7; 16]),
         peer_account,
@@ -461,6 +466,7 @@ fn revoke_atomically_publishes_accepted_relationship_lane_freeze() {
         avatar_included: false,
     };
     let event_body = RelationshipEventIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         peer_account,

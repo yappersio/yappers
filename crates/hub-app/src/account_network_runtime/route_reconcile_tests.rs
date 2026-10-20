@@ -80,6 +80,7 @@ impl Peer {
                 .unwrap();
         let manifest = governance.reduction().manifest.as_ref().unwrap().clone();
         let proof = ManifestGovernanceProof {
+            ext: Default::default(),
             version: WireVersion::new(),
             manifest: manifest.clone(),
             governance_operations: GovernanceProofOperations::new(vec![authorization.clone()])
@@ -111,6 +112,7 @@ impl Peer {
         let route = at.map(|at| {
             self.device
                 .sign_device_route(DeviceRouteUnsigned {
+                    ext: Default::default(),
                     version: WireVersion::new(),
                     account_id: self.root.account_id(),
                     device_id: self.device.device_id(),
@@ -126,6 +128,7 @@ impl Peer {
         });
         self.device
             .sign_hub_card(HubCardUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: self.root.account_id(),
                 rotation_epoch: epoch,
@@ -223,6 +226,7 @@ impl Fixture {
                 .unwrap();
             let request_id = FriendRequestId::from_bytes([1; 16]);
             let request_body = RelationshipContactRequested {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 request_id,
                 peer_account: local,
@@ -239,6 +243,7 @@ impl Fixture {
                 vec![],
             );
             let accepted_body = RelationshipContactAccepted {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 request_id,
                 peer_account: peer.root.account_id(),
@@ -386,6 +391,7 @@ fn event(
     parents: Vec<hub_core::ids::RelationshipEventId>,
 ) -> SignedRelationshipEvent {
     let id_body = RelationshipEventIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: author,
         peer_account: peer,
@@ -772,6 +778,7 @@ async fn late_owned_removal_is_not_lost_behind_an_ordinary_pending_prefix_and_te
         })
         .unwrap();
     let proof = ManifestGovernanceProof {
+        ext: Default::default(),
         version: WireVersion::new(),
         manifest: manifest.clone(),
         governance_operations: GovernanceProofOperations::new(authority.operations().to_vec())
@@ -781,6 +788,7 @@ async fn late_owned_removal_is_not_lost_behind_an_ordinary_pending_prefix_and_te
     let local_card = fixture
         .device
         .sign_hub_card(HubCardUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: local,
             rotation_epoch: 1,

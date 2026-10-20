@@ -66,6 +66,7 @@ impl DeviceSigningKey {
         )
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
         let id_body = GovernanceOpIdBody {
+            ext: Default::default(),
             version: hub_core::wire::WireVersion::new(),
             account_id: payload.account_id,
             parents,

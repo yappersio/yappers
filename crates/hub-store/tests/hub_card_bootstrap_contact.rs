@@ -66,6 +66,7 @@ impl PeerFixture {
         // Proofless HubCard: authority must arrive via bootstrap closure.
         let card = device
             .sign_hub_card(HubCardUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: root.account_id(),
                 rotation_epoch: 0,

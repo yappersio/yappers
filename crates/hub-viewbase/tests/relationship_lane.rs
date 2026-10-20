@@ -556,6 +556,7 @@ impl Fixture {
         marker: u8,
     ) -> SignedRelationshipEvent {
         let selected = RelationshipContactRequested {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([marker; 16]),
             peer_account: peer,
@@ -563,6 +564,7 @@ impl Fixture {
             avatar_included: false,
         };
         let body = RelationshipEventIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: self.root.account_id(),
             peer_account: peer,

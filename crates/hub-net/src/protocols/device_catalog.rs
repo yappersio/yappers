@@ -879,6 +879,7 @@ mod tests {
             .sum::<usize>();
         assert_eq!(payload_bytes, MAX_CATALOG_SUMMARY_PAYLOAD_BYTES);
         let mut unsigned = CatalogPageUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: CatalogRequestId::from_bytes([4; 32]),
             request_nonce: CatalogRequestNonce::from_bytes([5; 32]),
@@ -981,6 +982,7 @@ mod tests {
             version: WireVersion::new(),
             request_id: CatalogRequestId::from_bytes([2; 32]),
             unsigned: CatalogRequestUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: account,
                 requester_device_id: DeviceId::from_bytes([3; 32]),
@@ -1009,6 +1011,7 @@ mod tests {
                 canonical_bytes: 0,
             };
             let unsigned = CatalogPageUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 request_id: request.request_id,
                 request_nonce: request.unsigned.request_nonce,
@@ -1191,6 +1194,7 @@ mod tests {
             version: WireVersion::new(),
             request_id,
             unsigned: CatalogRequestUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id,
                 requester_device_id: DeviceId::from_bytes([3; 32]),
@@ -1214,6 +1218,7 @@ mod tests {
                     version: WireVersion::new(),
                     page_id: CatalogPageId::from_bytes([10; 32]),
                     unsigned: CatalogPageUnsigned {
+                        ext: Default::default(),
                         version: WireVersion::new(),
                         request_id,
                         request_nonce: request.unsigned.request_nonce,

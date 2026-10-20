@@ -97,6 +97,7 @@ impl Actor {
     fn source(&self, seq: u64, previous: Option<OperationId>, payload: Vec<u8>) -> SignedOp {
         let manifest = self.governance.reduction().manifest.as_ref().unwrap();
         let body = OperationIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: self.account,
             scope_id: ScopeId::from_bytes([10; 32]),
@@ -132,6 +133,7 @@ impl Actor {
         operation_parents.sort_unstable();
         relationship_parents.sort_unstable();
         let payload = PrivateRelationshipPolicyPayload {
+            ext: Default::default(),
             version: WireVersion::new(),
             policy_kind: kind,
             operation_parents: PrivateOperationParents::new(operation_parents).unwrap(),
@@ -192,6 +194,7 @@ impl Actor {
     ) -> SignedRelationshipEvent {
         parents.sort_unstable();
         let id_body = RelationshipEventIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: self.account,
             peer_account: peer,
@@ -232,6 +235,7 @@ impl Actor {
             previous,
             RelationshipEventKind::CONTACT_REQUESTED,
             encode_canonical_body(&RelationshipContactRequested {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 request_id: FriendRequestId::from_bytes([seq as u8; 16]),
                 peer_account: peer,
@@ -337,6 +341,7 @@ fn friendship(
         None,
         RelationshipEventKind::CONTACT_ACCEPTED,
         encode_canonical_body(&RelationshipContactAccepted {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id,
             peer_account: peer.account,
@@ -351,6 +356,7 @@ fn friendship(
         Some(accepted.unsigned.event_id),
         RelationshipEventKind::CONTACT_REMOVED,
         encode_canonical_body(&RelationshipContactRemoved {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id,
             peer_account: peer.account,
@@ -368,6 +374,7 @@ fn unknown_signed_policy_preserves_its_source_chain_and_known_descendant_in_all_
     let peer = Actor::new(30);
     let pair = pair(&local, &peer, &[], &[]);
     let block_body = encode_canonical_body(&ContactBlocked {
+        ext: Default::default(),
         version: WireVersion::new(),
         peer_account: peer.account,
         request_id: None,
@@ -586,6 +593,7 @@ fn ignore_and_parentless_block_allow_retirement_but_former_contact_block_does_no
         (
             PrivateRelationshipPolicyCode::IGNORE,
             encode_canonical_body(&RequestIgnored {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 request_id: FriendRequestId::from_bytes([1; 16]),
                 peer_account: peer.account,
@@ -598,6 +606,7 @@ fn ignore_and_parentless_block_allow_retirement_but_former_contact_block_does_no
         (
             PrivateRelationshipPolicyCode::BLOCK,
             encode_canonical_body(&ContactBlocked {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 peer_account: peer.account,
                 request_id: None,
@@ -626,6 +635,7 @@ fn ignore_and_parentless_block_allow_retirement_but_former_contact_block_does_no
         None,
         PrivateRelationshipPolicyCode::BLOCK,
         encode_canonical_body(&ContactBlocked {
+            ext: Default::default(),
             version: WireVersion::new(),
             peer_account: peer.account,
             request_id: None,
@@ -665,6 +675,7 @@ fn retirement_is_never_a_contact_policy_parent() {
         Some(retire.unsigned.operation_id),
         PrivateRelationshipPolicyCode::BLOCK,
         encode_canonical_body(&ContactBlocked {
+            ext: Default::default(),
             version: WireVersion::new(),
             peer_account: peer.account,
             request_id: None,
@@ -691,6 +702,7 @@ fn retirement_source_link_does_not_replace_the_previous_contact_policy_parent() 
     let (request, accepted, removed) = friendship(&local, &peer);
     let ended = pair(&local, &peer, &[accepted, removed], &[request]);
     let body = encode_canonical_body(&ContactBlocked {
+        ext: Default::default(),
         version: WireVersion::new(),
         peer_account: peer.account,
         request_id: None,
@@ -752,6 +764,7 @@ fn retirement_of_a_rejected_relationship_head_stays_rejected() {
         Some(own_request.unsigned.event_id),
         RelationshipEventKind::CONTACT_ACCEPTED,
         encode_canonical_body(&RelationshipContactAccepted {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([1; 16]),
             peer_account: peer.account,
@@ -892,6 +905,7 @@ fn retirement_maps_survive_build_and_checkpoint_without_changing_checkpoint_byte
         None,
         PrivateRelationshipPolicyCode::BLOCK,
         encode_canonical_body(&ContactBlocked {
+            ext: Default::default(),
             version: WireVersion::new(),
             peer_account: peer.account,
             request_id: None,

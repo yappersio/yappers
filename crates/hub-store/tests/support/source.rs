@@ -68,6 +68,7 @@ impl LocalSourceAuthor {
         payload_bytes: usize,
     ) -> hub_core::governance::SignedOp {
         let id_body = OperationIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: self.account_id,
             scope_id: ScopeId::from_bytes([2; 32]),

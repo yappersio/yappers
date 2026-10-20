@@ -346,6 +346,7 @@ fn validate_evidence(
     let entry_set =
         BoundedVec::new(entries).map_err(|_| PairingCatchUpStoreError::InvalidEvidence)?;
     let catalog = CatalogIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         entries: entry_set,

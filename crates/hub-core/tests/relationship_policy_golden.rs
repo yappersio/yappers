@@ -1,8 +1,12 @@
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use std::{collections::BTreeMap, fmt::Write as _};
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
-    codec::{CanonicalBody, encode_canonical_body},
+    codec::CanonicalBody,
     ids::{AccountId, DeviceId, FriendRequestId, OperationId, RelationshipEventId},
     relationship_policy::{
         ContactBlocked, ContactUnblocked, PrivateRelationshipPolicyPayload,
@@ -57,6 +61,7 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
         "ignore-payload",
         PrivateRelationshipPolicyCode::IGNORE,
         &RequestIgnored {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([3; 16]),
             peer_account: account(2),
@@ -71,6 +76,7 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
         "block-payload",
         PrivateRelationshipPolicyCode::BLOCK,
         &ContactBlocked {
+            ext: Default::default(),
             version: WireVersion::new(),
             peer_account: account(2),
             request_id: Some(FriendRequestId::from_bytes([3; 16])),
@@ -84,6 +90,7 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
         "unblock-payload",
         PrivateRelationshipPolicyCode::UNBLOCK,
         &ContactUnblocked {
+            ext: Default::default(),
             version: WireVersion::new(),
             peer_account: account(2),
             blocked_operation_id: operation(5),
@@ -97,6 +104,7 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
         "expire-payload",
         PrivateRelationshipPolicyCode::EXPIRE,
         &RequestExpired {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([3; 16]),
             peer_account: account(2),
@@ -122,6 +130,7 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
         "lane-overflow-payload",
         PrivateRelationshipPolicyCode::LANE_OVERFLOW,
         &RelationshipLaneOverflowed {
+            ext: Default::default(),
             version: WireVersion::new(),
             event_account: account(1),
             peer_account: account(2),
@@ -152,6 +161,7 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
         "selector-overflow-payload",
         PrivateRelationshipPolicyCode::SELECTOR_OVERFLOW,
         &RelationshipSelectorOverflowed {
+            ext: Default::default(),
             version: WireVersion::new(),
             event_account: account(1),
             peer_account: account(2),
@@ -188,6 +198,7 @@ fn add<T: CanonicalBody>(
 ) {
     let body_bytes = encode_canonical_body(body).unwrap();
     let payload = PrivateRelationshipPolicyPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         policy_kind: kind,
         operation_parents: BoundedVec::new(operations).unwrap(),

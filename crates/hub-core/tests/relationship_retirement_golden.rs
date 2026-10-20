@@ -1,8 +1,12 @@
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use std::collections::BTreeMap;
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
-    codec::{CanonicalWireError, UnknownPart, decode_canonical_body, encode_canonical_body},
+    codec::{CanonicalWireError, UnknownPart, decode_canonical_body},
     ids::{AccountId, RelationshipEventId},
     relationship_policy::{PrivateRelationshipPolicyPayload, RelationshipRetired},
     wire::{PrivateRelationshipPolicyCode, WireVersion},
@@ -56,6 +60,7 @@ fn retirement_vectors_pin_body_and_both_direction_parent_envelopes() {
         ("retire-32-heads-payload", (1..=32).collect()),
     ] {
         let value = PrivateRelationshipPolicyPayload {
+            ext: Default::default(),
             version: WireVersion::new(),
             policy_kind: PrivateRelationshipPolicyCode::RETIRE,
             operation_parents: BoundedVec::new(vec![]).unwrap(),

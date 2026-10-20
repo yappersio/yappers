@@ -2008,6 +2008,7 @@ fn card_for_endpoint_route(
         .collect();
     let route = device
         .sign_device_route(DeviceRouteUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: root.account_id(),
             device_id: device.device_id(),
@@ -2032,6 +2033,7 @@ fn card_for_endpoint_route(
         .unwrap();
     device
         .sign_hub_card(HubCardUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: root.account_id(),
             rotation_epoch,
@@ -2089,6 +2091,7 @@ fn packet_body(
     .unwrap();
     let current = sender
         .sign_current_carriage_proof(CurrentCarriageProofUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             subject: ArtifactSubject::packet(packet.packet_id),
             signer_device_id: sender.device_id(),

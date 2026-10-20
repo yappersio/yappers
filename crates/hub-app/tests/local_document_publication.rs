@@ -68,6 +68,7 @@ fn operation(
     previous_operation_id: Option<hub_core::ids::OperationId>,
 ) -> hub_core::governance::SignedOp {
     let id_body = OperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: descriptor.account_id,
         scope_id: descriptor.body.scope_id,

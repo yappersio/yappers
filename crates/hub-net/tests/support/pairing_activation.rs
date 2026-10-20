@@ -13,6 +13,7 @@ pub fn pairing_activation(
         .signing_key()
         .activate_device(
             DeviceActivatedPayload {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: bundle.manifest.id_body.account_id,
                 device_id: device.device_id(),

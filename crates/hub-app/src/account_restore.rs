@@ -42,6 +42,7 @@ fn authorize_restored_device(
     let device = keys.device.device();
     let authorization = keys.root.root().authorize_pending_device_payload(
         DeviceAuthorizedPayload {
+            ext: Default::default(),
             version: hub_core::wire::WireVersion::new(),
             device_id: device.device_id(),
             device_generation: device.generation(),
@@ -55,6 +56,7 @@ fn authorize_restored_device(
     )?;
     let activation = device.signing_key().activate_device(
         DeviceActivatedPayload {
+            ext: Default::default(),
             version: hub_core::wire::WireVersion::new(),
             account_id: authorization.unsigned.id_body.account_id,
             device_id: device.device_id(),

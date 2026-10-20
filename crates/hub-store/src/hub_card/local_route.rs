@@ -1602,6 +1602,7 @@ mod tests {
             let card = |rotation_epoch, service_marker| {
                 device
                     .sign_hub_card(HubCardUnsigned {
+                        ext: Default::default(),
                         version: WireVersion::new(),
                         account_id: root.account_id(),
                         rotation_epoch,

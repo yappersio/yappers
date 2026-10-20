@@ -1259,6 +1259,7 @@ fn grow_governance_to_inline_operation_count(app: &HubApp, root: &RootSigningKey
         let governance =
             hub_viewbase::validate_complete_governance(account_id, &candidate).unwrap();
         let proof = ManifestGovernanceProof {
+            ext: Default::default(),
             version: WireVersion::new(),
             manifest: governance.authority_snapshot().unwrap().manifest().clone(),
             governance_operations: GovernanceProofOperations::new(candidate).unwrap(),

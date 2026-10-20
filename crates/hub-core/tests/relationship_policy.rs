@@ -1,9 +1,10 @@
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
-    codec::{
-        CanonicalBody, CanonicalWireError, UnknownPart, decode_canonical_body,
-        encode_canonical_body,
-    },
+    codec::{CanonicalBody, CanonicalWireError, UnknownPart, decode_canonical_body},
     domains::IdentifierDomain,
     ids::{AccountId, DeviceId, FriendRequestId, OperationId, RelationshipEventId},
     relationship_policy::{
@@ -204,6 +205,7 @@ fn payload<T: CanonicalBody>(
     relationships: Vec<RelationshipEventId>,
 ) -> PrivateRelationshipPolicyPayload {
     PrivateRelationshipPolicyPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         policy_kind: kind,
         operation_parents: BoundedVec::new(operations).unwrap(),
@@ -217,6 +219,7 @@ fn all_six_policy_kinds_round_trip_with_typed_parents() {
     let ignored = payload(
         PrivateRelationshipPolicyCode::IGNORE,
         &RequestIgnored {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([1; 16]),
             peer_account: account(2),
@@ -228,6 +231,7 @@ fn all_six_policy_kinds_round_trip_with_typed_parents() {
     let blocked = payload(
         PrivateRelationshipPolicyCode::BLOCK,
         &ContactBlocked {
+            ext: Default::default(),
             version: WireVersion::new(),
             peer_account: account(2),
             request_id: None,
@@ -238,6 +242,7 @@ fn all_six_policy_kinds_round_trip_with_typed_parents() {
     let unblocked = payload(
         PrivateRelationshipPolicyCode::UNBLOCK,
         &ContactUnblocked {
+            ext: Default::default(),
             version: WireVersion::new(),
             peer_account: account(2),
             blocked_operation_id: operation(4),
@@ -248,6 +253,7 @@ fn all_six_policy_kinds_round_trip_with_typed_parents() {
     let expired = payload(
         PrivateRelationshipPolicyCode::EXPIRE,
         &RequestExpired {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([1; 16]),
             peer_account: account(2),
@@ -260,6 +266,7 @@ fn all_six_policy_kinds_round_trip_with_typed_parents() {
     let lane = payload(
         PrivateRelationshipPolicyCode::LANE_OVERFLOW,
         &RelationshipLaneOverflowed {
+            ext: Default::default(),
             version: WireVersion::new(),
             event_account: account(1),
             peer_account: account(2),
@@ -273,6 +280,7 @@ fn all_six_policy_kinds_round_trip_with_typed_parents() {
     let selectors = payload(
         PrivateRelationshipPolicyCode::SELECTOR_OVERFLOW,
         &RelationshipSelectorOverflowed {
+            ext: Default::default(),
             version: WireVersion::new(),
             event_account: account(1),
             peer_account: account(2),
@@ -294,6 +302,7 @@ fn all_six_policy_kinds_round_trip_with_typed_parents() {
 #[test]
 fn policy_rejects_missing_unsorted_and_wrong_typed_evidence() {
     let ignored_body = RequestIgnored {
+        ext: Default::default(),
         version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([1; 16]),
         peer_account: account(2),
@@ -341,6 +350,7 @@ fn policy_payload_accepts_both_parent_vectors_at_boundary() {
     let value = payload(
         PrivateRelationshipPolicyCode::BLOCK,
         &ContactBlocked {
+            ext: Default::default(),
             version: WireVersion::new(),
             peer_account: account(2),
             request_id: None,

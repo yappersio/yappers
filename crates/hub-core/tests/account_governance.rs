@@ -1,3 +1,7 @@
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use hub_core::{
     account_governance::{
         AccountGovernanceClosureBody, AccountGovernanceEvidenceEntries,
@@ -16,7 +20,7 @@ use hub_core::{
         derive_account_governance_request_id,
     },
     bounded::{BoundedBytes, BoundedVec},
-    codec::{CanonicalBody, decode_canonical_body, encode_canonical_body},
+    codec::{CanonicalBody, decode_canonical_body},
     governance::{
         DeviceRevokedWithLanesPayload, GovernanceEnvelope, GovernanceOpIdBody, GovernanceUnsigned,
         derive_governance_op_id,
@@ -40,6 +44,7 @@ fn envelope_with_parents(
     logical_height: u64,
 ) -> GovernanceEnvelope {
     let payload = DeviceRevokedWithLanesPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([marker; 32]),
         device_generation: 1,
@@ -49,6 +54,7 @@ fn envelope_with_parents(
         room_lane_map_root: None,
     };
     let id_body = GovernanceOpIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         parents: BoundedVec::new(parents).unwrap(),
@@ -98,6 +104,7 @@ fn fixture() -> Fixture {
     )
     .unwrap();
     let unsigned = AccountGovernanceRequestUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         target_manifest_id,
@@ -126,6 +133,7 @@ fn fixture() -> Fixture {
 
 fn make_page(fixture: &Fixture, complete: bool) -> AccountGovernancePage {
     let unsigned = AccountGovernancePageUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         request_id: fixture.request.request_id,
         request_nonce: fixture.request.unsigned.request_nonce,

@@ -64,6 +64,7 @@ pub struct PrivateRelationshipPolicyPayload {
     pub operation_parents: PrivateOperationParents,
     pub relationship_parents: PrivateRelationshipParents,
     pub body: PrivateRelationshipPolicyBody,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +73,7 @@ pub struct RequestIgnored {
     pub request_id: FriendRequestId,
     pub peer_account: AccountId,
     pub requested_event_id: RelationshipEventId,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,6 +81,7 @@ pub struct ContactBlocked {
     pub version: WireVersion,
     pub peer_account: AccountId,
     pub request_id: Option<FriendRequestId>,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,6 +89,7 @@ pub struct ContactUnblocked {
     pub version: WireVersion,
     pub peer_account: AccountId,
     pub blocked_operation_id: OperationId,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,6 +99,7 @@ pub struct RequestExpired {
     pub peer_account: AccountId,
     pub requested_event_id: RelationshipEventId,
     pub ignored_operation_id: Option<OperationId>,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,6 +110,7 @@ pub struct RelationshipLaneOverflowed {
     pub device_id: DeviceId,
     pub device_generation: u32,
     pub witness_hash: RelationshipLaneOverflowWitnessHash,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,6 +119,7 @@ pub struct RelationshipSelectorOverflowed {
     pub event_account: AccountId,
     pub peer_account: AccountId,
     pub witness_hash: RelationshipSelectorOverflowWitnessHash,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 /// Retirement names the current heads of both directions in the enclosing
@@ -457,6 +464,11 @@ pub enum RelationshipPolicyError {
 
 impl private::Sealed for PrivateRelationshipPolicyPayload {}
 impl CanonicalBody for PrivateRelationshipPolicyPayload {
+    const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
+        Some(&self.ext)
+    }
+
     const BODY_NAME: &'static str = "private-relationship-policy-v1";
     const MAX_BODY_BYTES: usize = SIGNED_OP_DOMAIN_PAYLOAD_BYTES;
 
@@ -489,34 +501,40 @@ impl CanonicalBody for RelationshipRetired {
 canonical_body!(
     RequestIgnored,
     "request-ignored-v1",
-    PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES
+    PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES + crate::limits::SMALL_EXTENSION_BYTES
+; ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     ContactBlocked,
     "contact-blocked-v1",
-    PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES
+    PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES + crate::limits::SMALL_EXTENSION_BYTES
+; ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     ContactUnblocked,
     "contact-unblocked-v1",
-    PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES
+    PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES + crate::limits::SMALL_EXTENSION_BYTES
+; ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     RequestExpired,
     "request-expired-v1",
-    PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES
+    PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES + crate::limits::SMALL_EXTENSION_BYTES
+; ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     RelationshipLaneOverflowed,
     "relationship-lane-overflowed-v1",
-    PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES,
+    PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES + crate::limits::SMALL_EXTENSION_BYTES,
     RelationshipLaneOverflowed::validate_shape
+; ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     RelationshipSelectorOverflowed,
     "relationship-selector-overflowed-v1",
-    PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES,
+    PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES + crate::limits::SMALL_EXTENSION_BYTES,
     RelationshipSelectorOverflowed::validate_shape
+; ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 
 canonical_body!(

@@ -1,6 +1,10 @@
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::decode_canonical_body,
     governance::{
         DeviceRevokedWithLanesPayload, GovernanceEnvelope, GovernanceOpIdBody, GovernanceRefs,
         GovernanceUnsigned, derive_governance_op_id,
@@ -54,6 +58,7 @@ fn route_card() -> HubCard {
     HubCard {
         version: WireVersion::new(),
         unsigned: HubCardUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id,
             rotation_epoch: 7,
@@ -64,6 +69,7 @@ fn route_card() -> HubCard {
             route: Some(DeviceRouteEnvelope {
                 version: WireVersion::new(),
                 unsigned: DeviceRouteUnsigned {
+                    ext: Default::default(),
                     version: WireVersion::new(),
                     account_id,
                     device_id,
@@ -100,6 +106,7 @@ fn governance_chain(
     for index in 0..count {
         let marker = u8::try_from(index % 251 + 1).unwrap();
         let payload = DeviceRevokedWithLanesPayload {
+            ext: Default::default(),
             version: WireVersion::new(),
             device_id: DeviceId::from_bytes([marker; 32]),
             device_generation: u32::try_from(index + 1).unwrap(),
@@ -109,6 +116,7 @@ fn governance_chain(
             room_lane_map_root: None,
         };
         let id_body = GovernanceOpIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id,
             parents: GovernanceRefs::new(parent.into_iter().collect()).unwrap(),
@@ -137,6 +145,7 @@ fn governance_chain(
 
 fn request_for(card: &HubCard) -> HubCardGovernanceBootstrapRequest {
     let unsigned = HubCardGovernanceBootstrapRequestUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         candidate_card_hash: derive_hub_card_hash(card).unwrap(),
         account_id: card.unsigned.account_id,
@@ -165,6 +174,7 @@ fn anchor_for(
 ) -> HubCardGovernanceBootstrapAnchor {
     let request_body = &request.unsigned;
     let unsigned = HubCardGovernanceBootstrapAnchorUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         request_id: request.request_id,
         candidate_card_hash: request_body.candidate_card_hash,
@@ -217,6 +227,7 @@ fn pages_for_chunk_size(
         .map(|(index, chunk)| {
             let complete = index + 1 == page_count;
             let unsigned = HubCardGovernanceBootstrapPageUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 request_id: anchor.unsigned.request_id,
                 anchor_id: anchor.anchor_id,

@@ -96,6 +96,7 @@ fn same_account_manifest_refresh_advances_paired_writer_atomically() {
     let responder_route = fixture
         .first
         .sign_device_route(DeviceRouteUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: fixture.account_id(),
             device_id: fixture.first.device_id(),
@@ -657,6 +658,7 @@ impl Fixture {
             .manifest()
             .clone();
         let proof = hub_core::manifest::ManifestGovernanceProof {
+            ext: Default::default(),
             version: WireVersion::new(),
             manifest: first_manifest.clone(),
             governance_operations: hub_core::manifest::GovernanceProofOperations::new(
@@ -726,6 +728,7 @@ impl Fixture {
             .signing_key()
             .activate_device(
                 hub_core::governance::DeviceActivatedPayload {
+                    ext: Default::default(),
                     version: WireVersion::new(),
                     account_id: root.account_id(),
                     device_id: second.device_id(),
@@ -800,6 +803,7 @@ impl Fixture {
     ) -> ManifestRefreshRequest {
         self.second
             .sign_manifest_refresh_request(ManifestRefreshRequestUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 requester_account: self.account_id(),
                 requester_device_id: self.second.device_id(),
@@ -824,6 +828,7 @@ impl Fixture {
         let request = self
             .second
             .sign_catalog_request(CatalogRequestUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: self.account_id(),
                 requester_device_id: self.second.device_id(),
@@ -837,6 +842,7 @@ impl Fixture {
             })
             .unwrap();
         let catalog = CatalogIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: self.account_id(),
             entries: BoundedVec::new(entries.clone()).unwrap(),
@@ -847,6 +853,7 @@ impl Fixture {
         let page = self
             .first
             .sign_catalog_page(CatalogPageUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 request_id: request.request_id,
                 request_nonce: request.unsigned.request_nonce,
@@ -938,6 +945,7 @@ impl Fixture {
         })
         .unwrap();
         let id_body = OperationIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: self.account_id(),
             scope_id,
@@ -999,6 +1007,7 @@ impl Fixture {
         let route_card = self
             .first
             .sign_hub_card(HubCardUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: self.account_id(),
                 rotation_epoch: 1,

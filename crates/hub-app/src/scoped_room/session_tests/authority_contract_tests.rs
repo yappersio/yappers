@@ -58,6 +58,7 @@ fn wide_closure(account: &TestAccount, total: usize) -> Vec<GovernanceEnvelope> 
             .root()
             .authorize_device_payload(
                 DeviceAuthorizedPayload {
+                    ext: Default::default(),
                     version: WireVersion::new(),
                     device_id: device.device_id(),
                     device_generation: device.generation(),

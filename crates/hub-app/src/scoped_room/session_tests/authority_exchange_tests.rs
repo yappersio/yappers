@@ -66,6 +66,7 @@ pub(super) fn grow_governance(account: &TestAccount, pairs: usize) {
                 let marker = u8::try_from(index % 200).expect("small marker") + 40;
                 root.root().authorize_device_payload(
                     DeviceAuthorizedPayload {
+                        ext: Default::default(),
                         version: WireVersion::new(),
                         device_id: device.device_id(),
                         device_generation: device.generation(),

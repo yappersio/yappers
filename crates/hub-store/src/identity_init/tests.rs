@@ -789,6 +789,7 @@ fn pairing_transcript_for_session(
         .manifest()
         .clone();
     let proof = ManifestGovernanceProof {
+        ext: Default::default(),
         version: WireVersion::new(),
         manifest: manifest.clone(),
         governance_operations: GovernanceProofOperations::new(governance_operations).unwrap(),
@@ -802,6 +803,7 @@ fn pairing_transcript_for_session(
     .unwrap();
     let binding = approver
         .sign_manifest_authority_binding(ManifestAuthorityBindingUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             subject: ManifestAuthoritySubject::Pairing(session_id),
             signer_device_id: approver.device_id(),

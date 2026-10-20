@@ -3215,6 +3215,7 @@ mod tests {
         ) -> DeviceRouteEnvelope {
             device
                 .sign_device_route(DeviceRouteUnsigned {
+                    ext: Default::default(),
                     version: WireVersion::new(),
                     account_id: *account_id,
                     device_id: device.device_id(),
@@ -3239,6 +3240,7 @@ mod tests {
             let card = self
                 .device_a
                 .sign_hub_card(HubCardUnsigned {
+                    ext: Default::default(),
                     version: WireVersion::new(),
                     account_id: self.account_id,
                     rotation_epoch,
@@ -3353,6 +3355,7 @@ mod tests {
                 .manifest()
                 .clone();
         let proof = ManifestGovernanceProof {
+            ext: Default::default(),
             version: WireVersion::new(),
             manifest: manifest.clone(),
             governance_operations: GovernanceProofOperations::new(vec![authorization])
@@ -3361,6 +3364,7 @@ mod tests {
         };
         let card = device
             .sign_hub_card(HubCardUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: root.account_id(),
                 rotation_epoch: 1,
@@ -3648,6 +3652,7 @@ mod tests {
             ValidatedGovernanceClosure::validate(fixture.account_id, fixture.governance.clone())
                 .expect("sealed closure");
         let proof = ManifestGovernanceProof {
+            ext: Default::default(),
             version: WireVersion::new(),
             manifest: closure.manifest().clone(),
             governance_operations: GovernanceProofOperations::new(closure.operations().to_vec())
@@ -3657,6 +3662,7 @@ mod tests {
         let card = fixture
             .device_a
             .sign_hub_card(HubCardUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: fixture.account_id,
                 rotation_epoch: 1,
@@ -3736,6 +3742,7 @@ mod tests {
         let checkpoint = fixture
             .root
             .sign_manifest_checkpoint(DeviceManifestCheckpointUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: fixture.account_id,
                 manifest_id: closure.manifest().manifest_id,
@@ -3744,6 +3751,7 @@ mod tests {
             })
             .expect("checkpoint");
         let proof = ManifestGovernanceProof {
+            ext: Default::default(),
             version: WireVersion::new(),
             manifest: closure.manifest().clone(),
             governance_operations: GovernanceProofOperations::new(closure.operations().to_vec())
@@ -3753,6 +3761,7 @@ mod tests {
         let card = fixture
             .device_a
             .sign_hub_card(HubCardUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: fixture.account_id,
                 rotation_epoch: 1,

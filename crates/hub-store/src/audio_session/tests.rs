@@ -372,6 +372,7 @@ fn envelope(
     expires_at_ms: u64,
 ) -> PacketEnvelope {
     PacketEnvelope {
+        aad_ext: Default::default(),
         version: WireVersion::new(),
         delivery_id: DeliveryId::from_bytes([marker; 16]),
         delivery_revision: 0,

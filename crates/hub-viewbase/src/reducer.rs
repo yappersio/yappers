@@ -503,6 +503,7 @@ mod tests {
         manifest_id: ManifestId,
     ) -> SignedOp {
         let id_body = OperationIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id,
             scope_id: ScopeId::from_bytes([1; 32]),

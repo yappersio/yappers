@@ -572,11 +572,25 @@ canonical_body!(
     RelationshipStagingHashBody,
     "relationship-staging-hash-body-v1",
     RELATIONSHIP_STAGING_BYTES,
-    RelationshipStagingHashBody::validate_shape
+    RelationshipStagingHashBody::validate_shape;
+    nested = |value: &RelationshipStagingHashBody| {
+crate::codec::validate_nested_body(&value.proof)?;
+for nested_0 in (&value.governance).as_slice() {
+crate::codec::validate_nested_body(nested_0)?;
+}
+Ok(())
+}
 );
 canonical_body!(
     RelationshipStaging,
     "relationship-staging-v1",
     RELATIONSHIP_STAGING_BYTES,
-    RelationshipStaging::validate_shape
+    RelationshipStaging::validate_shape;
+    nested = |value: &RelationshipStaging| {
+crate::codec::validate_nested_body(&value.proof)?;
+for nested_0 in (&value.governance).as_slice() {
+crate::codec::validate_nested_body(nested_0)?;
+}
+Ok(())
+}
 );

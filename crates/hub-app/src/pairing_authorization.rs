@@ -269,6 +269,7 @@ fn plan_authorization(
         .mailbox_inbox_id
         .ok_or(PairingRootAuthorizationError::MissingMailbox)?;
     let payload = DeviceAuthorizedPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         device_id: proposal.initiator_device_id,
         device_generation: proposal.proposed_device_generation,

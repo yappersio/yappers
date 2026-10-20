@@ -53,6 +53,7 @@ fn endpoint_id(key: &SecretKey) -> IrohEndpointId {
 
 fn governance_envelope(account_id: AccountId, marker: u8) -> GovernanceEnvelope {
     let payload = DeviceRevokedWithLanesPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([marker; 32]),
         device_generation: 1,
@@ -62,6 +63,7 @@ fn governance_envelope(account_id: AccountId, marker: u8) -> GovernanceEnvelope 
         room_lane_map_root: None,
     };
     let id_body = GovernanceOpIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         parents: GovernanceRefs::new(Vec::new()).unwrap(),
@@ -90,6 +92,7 @@ fn candidate_card(
     HubCard {
         version: WireVersion::new(),
         unsigned: HubCardUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id,
             rotation_epoch: 3,
@@ -143,6 +146,7 @@ fn fixture_with_limit(
         target_manifest_id,
     );
     let request_unsigned = HubCardGovernanceBootstrapRequestUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         candidate_card_hash: derive_hub_card_hash(&card).unwrap(),
         account_id,
@@ -175,6 +179,7 @@ fn fixture_with_limit(
     )
     .unwrap();
     let anchor_unsigned = HubCardGovernanceBootstrapAnchorUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         request_id: request.request_id,
         candidate_card_hash: request.unsigned.candidate_card_hash,
@@ -210,6 +215,7 @@ fn fixture_with_limit(
         .map(|(index, envelope)| {
             let complete = index == 1;
             let unsigned = HubCardGovernanceBootstrapPageUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 request_id: request.request_id,
                 anchor_id: anchor.anchor_id,

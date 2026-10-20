@@ -1,5 +1,9 @@
 #[path = "support/pairing_activation.rs"]
 mod pairing_activation;
+#[path = "../../hub-core/tests/support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use hub_core::{
     account_governance::{
         AccountGovernanceClosureBody, AccountGovernanceEvidenceSetBody,
@@ -8,7 +12,7 @@ use hub_core::{
         derive_account_governance_closure_id,
     },
     bounded::BoundedString,
-    codec::{CanonicalBody, decode_canonical_body, encode_canonical_body},
+    codec::{CanonicalBody, decode_canonical_body},
     control::PairingBody,
     device_sync::SyncHeads,
     document::SyncDocumentDescriptor,
@@ -488,6 +492,7 @@ fn opened_bootstrap_binds_verified_governance_closure_and_device_selectors() {
     let request = fixture
         .initiator
         .sign_account_governance_request(AccountGovernanceRequestUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: fixture.bundle.manifest.id_body.account_id,
             target_manifest_id: fixture.bundle.manifest.manifest_id,
@@ -590,6 +595,7 @@ fn opened_bootstrap_binds_verified_governance_closure_and_device_selectors() {
     let page = fixture
         .approver
         .sign_account_governance_page(AccountGovernancePageUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: request.request_id,
             request_nonce: request.unsigned.request_nonce,
@@ -863,6 +869,7 @@ impl Fixture {
             vec![entry(&approver, approver_endpoint)],
         );
         let stale_proof = ManifestGovernanceProof {
+            ext: Default::default(),
             version: WireVersion::new(),
             manifest: stale_manifest.clone(),
             governance_operations: GovernanceProofOperations::new(vec![authorize_approver.clone()])
@@ -969,6 +976,7 @@ fn pairing_manifest_authority(
     .unwrap();
     let binding = approver
         .sign_manifest_authority_binding(ManifestAuthorityBindingUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             subject: ManifestAuthoritySubject::Pairing(session_id),
             signer_device_id: approver.device_id(),
@@ -988,6 +996,7 @@ fn pairing_manifest_authority(
 fn route(root: &RootSigningKey, device: &DeviceKeyBundle) -> DeviceRouteEnvelope {
     let route = device
         .sign_device_route(DeviceRouteUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: root.account_id(),
             device_id: device.device_id(),

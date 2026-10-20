@@ -64,6 +64,7 @@ impl AccountFixture {
             .checked_add(600_000)
             .ok_or_else(|| io::Error::other("device route expiry overflow"))?;
         let route = device.sign_device_route(DeviceRouteUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: root.account_id(),
             device_id: device.device_id(),
@@ -87,6 +88,7 @@ impl AccountFixture {
         let governance =
             validate_complete_governance(root.account_id(), std::slice::from_ref(&authorize))?;
         let proof = ManifestGovernanceProof {
+            ext: Default::default(),
             version: WireVersion::new(),
             manifest: governance.authority_snapshot()?.manifest().clone(),
             governance_operations: GovernanceProofOperations::new(vec![authorize])?,
@@ -118,6 +120,7 @@ impl AccountFixture {
             .map(|address| BoundedString::new(address.to_string()))
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(self.device.sign_hub_card(HubCardUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: self.root.account_id(),
             rotation_epoch: 1,
@@ -144,6 +147,7 @@ impl AccountFixture {
         issued_at_ms: u64,
     ) -> Result<MailboxAuthorizedRequest> {
         let intent = MailboxResolverUpdateIntent {
+            ext: Default::default(),
             version: WireVersion::new(),
             hub_card_hash: derive_mailbox_payload_hash(&encode_canonical_body(card)?),
             authority: hub_core::mailbox::MailboxResolverAuthority::Inline,
@@ -153,6 +157,7 @@ impl AccountFixture {
         let command = self
             .device
             .sign_mailbox_device_command(MailboxDeviceCommandUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 operation: MailboxOperation::RESOLVER_UPDATE,
                 request_id: hub_core::ids::MailboxRequestId::from_bytes([marker; 16]),

@@ -334,6 +334,7 @@ impl HubApp {
         let mut request_nonce = [0_u8; 32];
         OsEntropy.fill(&mut request_nonce)?;
         let request_unsigned = HubCardGovernanceBootstrapRequestUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             candidate_card_hash: derive_hub_card_hash(card)?,
             account_id: card.unsigned.account_id,
@@ -642,6 +643,7 @@ mod tests {
     fn card(device: &DeviceKeyBundle, manifest: &DeviceManifest) -> HubCard {
         device
             .sign_hub_card(HubCardUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: manifest.id_body.account_id,
                 rotation_epoch: 1,

@@ -89,6 +89,7 @@ fn interrupt_peer_refresh(
     let identity = observer.app.store().local_identity().unwrap().unwrap();
     let request = observer_device
         .sign_peer_governance_request(PeerGovernanceRequestUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             local_account: observer_account,
             peer_account,
@@ -128,6 +129,7 @@ fn interrupt_peer_refresh(
         .clone();
     let page = observer_device
         .sign_peer_governance_page(PeerGovernancePageUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: request.request_id,
             request_nonce: request.unsigned.request_nonce,

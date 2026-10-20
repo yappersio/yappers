@@ -65,6 +65,7 @@ impl Fixture {
         };
         self.first
             .sign_device_route(DeviceRouteUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: self.account_id(),
                 device_id: self.first.device_id(),
@@ -156,6 +157,7 @@ impl Fixture {
         let request = self
             .second
             .sign_manifest_refresh_request(ManifestRefreshRequestUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 requester_account: self.account_id(),
                 requester_device_id: self.second.device_id(),
@@ -173,6 +175,7 @@ impl Fixture {
         let page = self
             .first
             .sign_manifest_refresh_page(ManifestRefreshPageUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 request_id: request.request_id,
                 request_nonce: request.unsigned.request_nonce,

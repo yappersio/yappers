@@ -35,6 +35,7 @@ impl RootSigningKey {
         logical_height: u64,
     ) -> Result<GovernanceEnvelope, CryptoError> {
         let payload = DeviceAuthorizedPayload {
+            ext: Default::default(),
             version: WireVersion::new(),
             device_id: device.device_id(),
             device_generation: device.generation(),
@@ -77,6 +78,7 @@ impl RootSigningKey {
     ) -> Result<GovernanceEnvelope, CryptoError> {
         self.authorize_pending_device_payload(
             DeviceAuthorizedPayload {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 device_id: device.device_id(),
                 device_generation: device.generation(),
@@ -149,6 +151,7 @@ impl RootSigningKey {
         logical_height: u64,
     ) -> Result<GovernanceEnvelope, CryptoError> {
         let payload = DeviceRevokedWithLanesPayload {
+            ext: Default::default(),
             version: WireVersion::new(),
             device_id,
             device_generation,
@@ -182,6 +185,7 @@ impl RootSigningKey {
         )
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
         let id_body = GovernanceOpIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: self.account_id(),
             parents,

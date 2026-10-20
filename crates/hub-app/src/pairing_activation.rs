@@ -96,6 +96,7 @@ pub(crate) fn activate_installed_pairing(
         .ok_or(PairingRootAuthorizationError::LogicalHeightOverflow)?;
     let activation = device.signing_key().activate_device(
         DeviceActivatedPayload {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id,
             device_id: device.device_id(),

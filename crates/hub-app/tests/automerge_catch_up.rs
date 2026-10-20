@@ -554,6 +554,7 @@ fn account_operation(
         operation_body: AccountOperationBody::new(operation_body).unwrap(),
     };
     let id_body = OperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: descriptor.account_id,
         scope_id: descriptor.body.scope_id,

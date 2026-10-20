@@ -45,6 +45,7 @@ const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn governance_envelope(account: AccountId, marker: u8) -> GovernanceEnvelope {
     let payload = DeviceRevokedWithLanesPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([marker; 32]),
         device_generation: 1,
@@ -54,6 +55,7 @@ fn governance_envelope(account: AccountId, marker: u8) -> GovernanceEnvelope {
         room_lane_map_root: None,
     };
     let id_body = GovernanceOpIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: account,
         parents: GovernanceRefs::new(Vec::new()).unwrap(),
@@ -82,6 +84,7 @@ fn route_card(
     HubCard {
         version: WireVersion::new(),
         unsigned: HubCardUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: account,
             rotation_epoch: 0,
@@ -113,6 +116,7 @@ fn fixture(
     let responder_device_id = DeviceId::from_bytes([4; 32]);
     let target_manifest_id = ManifestId::from_bytes([12; 32]);
     let request_unsigned = ManifestRefreshRequestUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         requester_account,
         requester_device_id,
@@ -177,6 +181,7 @@ fn fixture(
         .map(|(index, envelope)| {
             let complete = index == 1;
             let unsigned = ManifestRefreshPageUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 request_id: request.request_id,
                 request_nonce: request.unsigned.request_nonce,

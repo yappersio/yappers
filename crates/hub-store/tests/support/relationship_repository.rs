@@ -290,6 +290,7 @@ impl Fixture {
         marker: u8,
     ) -> SignedRelationshipEvent {
         let payload = RelationshipContactRequested {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([marker; 16]),
             peer_account: self.peer,
@@ -297,6 +298,7 @@ impl Fixture {
             avatar_included: false,
         };
         let id_body = RelationshipEventIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: self.account(),
             peer_account: self.peer,
@@ -330,12 +332,14 @@ impl Fixture {
         )
         .unwrap();
         let payload = RelationshipContactAccepted {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: requested.request_id,
             peer_account: self.account(),
             requested_event_id: request.unsigned.event_id,
         };
         let id_body = RelationshipEventIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: self.peer,
             peer_account: self.account(),
@@ -452,6 +456,7 @@ impl Fixture {
         let card = self
             .device
             .sign_hub_card(HubCardUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: self.account(),
                 rotation_epoch: 1,
@@ -543,6 +548,7 @@ impl Fixture {
         let card = self
             .peer_device
             .sign_hub_card(HubCardUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: self.peer,
                 rotation_epoch: 1,

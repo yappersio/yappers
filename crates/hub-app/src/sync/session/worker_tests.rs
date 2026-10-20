@@ -23,6 +23,7 @@ async fn preparation_race(cancel: bool) {
     let remote_device = fixture.local.device(1);
     let descriptor = fixture.descriptor.clone();
     let id_body = OperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: descriptor.account_id,
         scope_id: descriptor.body.scope_id,

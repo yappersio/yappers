@@ -242,6 +242,7 @@ fn pairing_catch_up_blocks_authored_relationship_before_mutation() {
         .iroh_endpoint_id;
     let session_id = PairingSessionId::from_bytes([90; 16]);
     let proof = ManifestGovernanceProof {
+        ext: Default::default(),
         version: WireVersion::new(),
         manifest: fixture.initial_sender_manifest.clone(),
         governance_operations: GovernanceProofOperations::new(

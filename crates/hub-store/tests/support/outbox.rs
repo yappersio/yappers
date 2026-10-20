@@ -97,6 +97,7 @@ pub(crate) fn build_envelope(
     _entropy: &mut impl EntropySource,
 ) -> Result<PacketEnvelope, CryptoError> {
     let packet_aad = PacketAad {
+        ext: Default::default(),
         version: WireVersion::new(),
         delivery_id: allocation.delivery_id,
         delivery_revision: allocation.delivery_revision,
@@ -133,6 +134,7 @@ pub(crate) fn build_envelope(
     })
     .unwrap();
     Ok(PacketEnvelope {
+        aad_ext: Default::default(),
         version: packet_aad.version,
         delivery_id: packet_aad.delivery_id,
         delivery_revision: packet_aad.delivery_revision,

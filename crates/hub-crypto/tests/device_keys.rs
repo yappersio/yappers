@@ -181,6 +181,7 @@ fn signed_operation(
     };
     let document_id = derive_document_id(&document_body).unwrap();
     let id_body = OperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         scope_id,

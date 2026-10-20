@@ -100,6 +100,7 @@ impl AccountFixture {
     }
     fn proof_bytes(&self) -> ManifestProofBytes {
         let proof = ManifestGovernanceProof {
+            ext: Default::default(),
             version: WireVersion::new(),
             manifest: self.manifest.clone(),
             governance_operations: GovernanceProofOperations::new(self.operations.to_vec())

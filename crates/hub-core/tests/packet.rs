@@ -1,9 +1,10 @@
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec, LimitError},
-    codec::{
-        CanonicalWireError, decode_canonical_body, decode_wire_frame, encode_canonical_body,
-        encode_wire_frame,
-    },
+    codec::{CanonicalWireError, decode_canonical_body, decode_wire_frame, encode_wire_frame},
     ids::{AccountId, DeliveryId, DeviceId, EncryptionKeyId, ManifestId, PacketId},
     limits::RECIPIENT_SLOTS,
     packet::{
@@ -32,6 +33,7 @@ fn slot(device: u8, generation: u32, key: u8) -> RecipientKeySlot {
 
 fn aad() -> PacketAad {
     PacketAad {
+        ext: Default::default(),
         version: WireVersion::new(),
         delivery_id: DeliveryId::from_bytes([1; 16]),
         delivery_revision: 2,
@@ -67,6 +69,7 @@ fn envelope() -> PacketEnvelope {
     let packet_id = derive_packet_id(&body).unwrap();
     let packet_aad = body.packet_aad;
     PacketEnvelope {
+        aad_ext: Default::default(),
         version: packet_aad.version,
         delivery_id: packet_aad.delivery_id,
         delivery_revision: packet_aad.delivery_revision,
@@ -118,6 +121,7 @@ fn packet_bodies_and_frame_round_trip() {
     );
     let signable = value.packet_signable();
     let descriptor = PayloadDescriptor {
+        ext: Default::default(),
         version: WireVersion::new(),
         descriptor_kind: DescriptorCarrierKind::OPAQUE_DESCRIPTOR,
         schema_version: 1,

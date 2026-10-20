@@ -285,6 +285,7 @@ impl HubApp {
         let payload = encode_canonical_body(&intent)?;
         let command = device.sign_mailbox_device_command(
             hub_core::mailbox::MailboxDeviceCommandUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 operation: MailboxOperation::RESOLVER_UPDATE,
                 request_id,
@@ -420,6 +421,7 @@ impl HubApp {
         };
         let inline_manifest_proof = inline_card_proof(&manifest, &loaded.operations)?;
         let unsigned = HubCardUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id,
             rotation_epoch,
@@ -514,6 +516,7 @@ fn resolver_update_authority(
     if card.unsigned.inline_manifest_proof.is_some() {
         return Ok((
             MailboxResolverUpdateIntent {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 hub_card_hash,
                 authority: MailboxResolverAuthority::Inline,
@@ -568,6 +571,7 @@ fn resolver_update_authority(
     )?;
     Ok((
         MailboxResolverUpdateIntent {
+            ext: Default::default(),
             version: WireVersion::new(),
             hub_card_hash,
             authority,
@@ -644,6 +648,7 @@ fn paginate_resolver_governance(
         let complete = end == governance.len();
         let envelopes = governance[start..end].to_vec();
         pages.push(MailboxResolverGovernancePage {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id,
             account_id: manifest.id_body.account_id,
@@ -855,6 +860,7 @@ fn inline_card_proof(
         return Ok(None);
     }
     let proof = ManifestGovernanceProof {
+        ext: Default::default(),
         version: WireVersion::new(),
         manifest: manifest.clone(),
         governance_operations: GovernanceProofOperations::new(operations.to_vec())?,

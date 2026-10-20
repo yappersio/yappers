@@ -669,6 +669,7 @@ mod tests {
         payload: Vec<u8>,
     ) -> AcceptedSourceOperation {
         let id_body = OperationIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: account(),
             scope_id: scope_id(),

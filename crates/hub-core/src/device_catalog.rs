@@ -158,6 +158,7 @@ pub struct CatalogRequestUnsigned {
     pub request_nonce: CatalogRequestNonce,
     pub peer_governance_summaries: PeerGovernanceSummaries,
     pub limit: u16,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,6 +177,7 @@ pub struct CatalogIdBody {
     pub manifest_refs: CatalogManifestRefs,
     pub hub_card_refs: CatalogHubCardRefs,
     pub peer_governance_summaries: PeerGovernanceSummaries,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -199,6 +201,7 @@ pub struct CatalogPageUnsigned {
     pub next_manifest_cursor: Option<CatalogManifestRef>,
     pub next_hub_card_cursor: Option<CatalogHubCardRef>,
     pub complete: bool,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -728,34 +731,53 @@ canonical_body!(
     CatalogRequestUnsigned,
     "catalog-request-unsigned-v1",
     MAX_CATALOG_SELECTED_BODY_BYTES,
-    CatalogRequestUnsigned::validate_shape
+    CatalogRequestUnsigned::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     CatalogRequest,
     "catalog-request-v1",
     MAX_CATALOG_SELECTED_BODY_BYTES,
-    CatalogRequest::validate_shape
+    CatalogRequest::validate_shape;
+    nested = |value: &CatalogRequest| crate::codec::validate_nested_body(&value.unsigned)
 );
 canonical_body!(
     CatalogIdBody,
     "catalog-id-body-v1",
     MAX_CATALOG_ID_BODY_BYTES,
-    CatalogIdBody::validate_shape
+    CatalogIdBody::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     CatalogPageUnsigned,
     "catalog-page-unsigned-v1",
     MAX_CATALOG_SELECTED_BODY_BYTES,
-    CatalogPageUnsigned::validate_shape
+    CatalogPageUnsigned::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES;
+    nested = |value: &CatalogPageUnsigned| {
+for nested_0 in (&value.hub_cards).as_slice() {
+crate::codec::validate_nested_body(nested_0)?;
+}
+Ok(())
+}
 );
 canonical_body!(
     CatalogPage,
     "catalog-page-v1",
     MAX_CATALOG_SELECTED_BODY_BYTES,
-    CatalogPage::validate_shape
+    CatalogPage::validate_shape;
+    nested = |value: &CatalogPage| crate::codec::validate_nested_body(&value.unsigned)
 );
 impl private::Sealed for DeviceCatalogBody {}
 impl CanonicalBody for DeviceCatalogBody {
+    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        let value = self;
+        if let Some(nested_0) = &value.manifest_authority {
+            crate::codec::validate_nested_body(nested_0)?;
+        }
+        Ok(())
+    }
+
     const BODY_NAME: &'static str = "device-catalog-body-v1";
     const MAX_BODY_BYTES: usize = MAX_DEVICE_CATALOG_WIRE_BODY_BYTES;
     const MAX_EXTENSION_BYTES: usize = DEVICE_CATALOG_EXTENSION_BYTES;

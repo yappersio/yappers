@@ -159,6 +159,7 @@ impl<'app> FriendRequestAuthoring<'app> {
         entropy.fill(&mut request_id_bytes)?;
         let request_id = FriendRequestId::from_bytes(request_id_bytes);
         let selected = RelationshipContactRequested {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id,
             peer_account,
@@ -166,6 +167,7 @@ impl<'app> FriendRequestAuthoring<'app> {
             avatar_included: small_avatar.is_some(),
         };
         let id_body = RelationshipEventIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: local_account,
             peer_account,
@@ -407,6 +409,7 @@ impl<'app> FriendRequestAuthoring<'app> {
                 decision_kind: FriendDecisionKind::ACCEPTED,
                 event_kind: RelationshipEventKind::CONTACT_ACCEPTED,
                 event_body: encode_canonical_body(&RelationshipContactAccepted {
+                    ext: Default::default(),
                     version: WireVersion::new(),
                     request_id,
                     peer_account,
@@ -502,6 +505,7 @@ impl<'app> FriendRequestAuthoring<'app> {
                     decision_kind: FriendDecisionKind::REMOVED,
                     event_kind: RelationshipEventKind::CONTACT_REMOVED,
                     event_body: encode_canonical_body(&RelationshipContactRemoved {
+                        ext: Default::default(),
                         version: WireVersion::new(),
                         request_id,
                         peer_account,
@@ -568,6 +572,7 @@ impl<'app> FriendRequestAuthoring<'app> {
             .max_by_key(|event| event.unsigned.id_body.lane_seq);
         let lane_seq = next_lane_seq(previous)?;
         let id_body = RelationshipEventIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: local_account,
             peer_account,

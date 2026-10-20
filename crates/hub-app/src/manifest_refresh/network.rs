@@ -472,6 +472,7 @@ impl ManifestRefreshIngress {
         route: Option<DeviceRouteEnvelope>,
     ) -> Result<HubCard, ManifestRefreshNetworkError> {
         Ok(self.local_device.sign_hub_card(HubCardUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: manifest.id_body.account_id,
             rotation_epoch: self.route.rotation_epoch,
@@ -843,6 +844,7 @@ fn paginate_response(
         let complete = end == operations.len();
         let envelopes = operations[start..end].to_vec();
         let page = local_device.sign_manifest_refresh_page(ManifestRefreshPageUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: request.request_id,
             request_nonce: request.unsigned.request_nonce,
@@ -1047,6 +1049,7 @@ mod tests {
             )
             .unwrap();
             let proof = ManifestGovernanceProof {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 manifest: closure.manifest().clone(),
                 governance_operations: GovernanceProofOperations::new(
@@ -1057,6 +1060,7 @@ mod tests {
             };
             let card = device
                 .sign_hub_card(HubCardUnsigned {
+                    ext: Default::default(),
                     version: WireVersion::new(),
                     account_id: root.account_id(),
                     rotation_epoch: 1,
@@ -1097,6 +1101,7 @@ mod tests {
                 )
                 .unwrap();
                 let historical_proof = ManifestGovernanceProof {
+                    ext: Default::default(),
                     version: WireVersion::new(),
                     manifest: historical.manifest().clone(),
                     governance_operations: GovernanceProofOperations::new(
@@ -1136,6 +1141,7 @@ mod tests {
             let request = device
                 .sign_manifest_refresh_request(
                     hub_core::manifest_refresh::ManifestRefreshRequestUnsigned {
+                        ext: Default::default(),
                         version: WireVersion::new(),
                         requester_account: root.account_id(),
                         requester_device_id: device.device_id(),

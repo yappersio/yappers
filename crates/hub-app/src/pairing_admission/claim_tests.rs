@@ -81,6 +81,7 @@ impl ApproverFixture {
             device,
             endpoint,
             proof: ManifestGovernanceProof {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 manifest,
                 governance_operations: GovernanceProofOperations::new(vec![authorize]).unwrap(),
@@ -126,6 +127,7 @@ impl ApproverFixture {
         let binding = self
             .device
             .sign_manifest_authority_binding(ManifestAuthorityBindingUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 subject: ManifestAuthoritySubject::Pairing(session_id()),
                 signer_device_id: self.device.device_id(),

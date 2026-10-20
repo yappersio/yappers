@@ -95,6 +95,7 @@ impl Fixture {
         };
         let card = responder
             .sign_hub_card(HubCardUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: root.account_id(),
                 rotation_epoch: 3,
@@ -278,6 +279,7 @@ fn bootstrap(
     let request_body = &request.unsigned;
     let anchor = responder
         .sign_hub_card_governance_bootstrap_anchor(HubCardGovernanceBootstrapAnchorUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: request.request_id,
             candidate_card_hash: request_body.candidate_card_hash,
@@ -307,6 +309,7 @@ fn bootstrap(
     let anchor_body = &anchor.unsigned;
     let page = responder
         .sign_hub_card_governance_bootstrap_page(HubCardGovernanceBootstrapPageUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: anchor_body.request_id,
             anchor_id: anchor.anchor_id,
@@ -336,6 +339,7 @@ fn bootstrap(
 
 fn request_for(card: &HubCard) -> HubCardGovernanceBootstrapRequest {
     let unsigned = HubCardGovernanceBootstrapRequestUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         candidate_card_hash: derive_hub_card_hash(card).unwrap(),
         account_id: card.unsigned.account_id,
@@ -364,6 +368,7 @@ fn route(
 ) -> DeviceRouteEnvelope {
     let route = device
         .sign_device_route(DeviceRouteUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id,
             device_id: device.device_id(),

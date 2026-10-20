@@ -339,6 +339,7 @@ impl RealAccount {
             .unwrap();
         self.device
             .sign_hub_card(HubCardUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: self.account_id(),
                 rotation_epoch: 1,
@@ -510,6 +511,7 @@ impl RealPair {
 
     fn request_event(&self, marker: u8) -> SignedRelationshipEvent {
         let requested = RelationshipContactRequested {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([marker; 16]),
             peer_account: self.local.account_id(),
@@ -517,6 +519,7 @@ impl RealPair {
             avatar_included: false,
         };
         let id_body = RelationshipEventIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: self.sender.account_id(),
             peer_account: self.local.account_id(),

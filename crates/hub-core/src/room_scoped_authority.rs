@@ -369,6 +369,7 @@ mod tests {
                 let mut device = [2_u8; 32];
                 device[..8].copy_from_slice(&(index as u64 + 1).to_le_bytes());
                 let payload = DeviceAuthorizedPayload {
+                    ext: Default::default(),
                     version,
                     device_id: DeviceId::from_bytes(device),
                     device_generation: 1,
@@ -378,6 +379,7 @@ mod tests {
                     mailbox_inbox_id: MailboxInboxId::from_bytes([5; 32]),
                 };
                 let id_body = GovernanceOpIdBody {
+                    ext: Default::default(),
                     version,
                     account_id: account(),
                     parents: BoundedVec::new(vec![parent]).unwrap(),

@@ -1,6 +1,10 @@
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::decode_canonical_body,
     governance::{
         DeviceRevokedWithLanesPayload, GovernanceEnvelope, GovernanceOpIdBody, GovernanceUnsigned,
         derive_governance_op_id,
@@ -27,6 +31,7 @@ use hub_core::{
 
 fn envelope(peer_account: AccountId, marker: u8) -> GovernanceEnvelope {
     let revoked = DeviceRevokedWithLanesPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([marker; 32]),
         device_generation: 1,
@@ -36,6 +41,7 @@ fn envelope(peer_account: AccountId, marker: u8) -> GovernanceEnvelope {
         room_lane_map_root: None,
     };
     let id_body = GovernanceOpIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: peer_account,
         parents: BoundedVec::new(Vec::new()).unwrap(),
@@ -80,6 +86,7 @@ fn closure() -> (PeerGovernanceClosureIdBody, Vec<GovernanceEnvelope>) {
 
 fn request(closure: &PeerGovernanceClosureIdBody) -> PeerGovernanceRequest {
     let unsigned = PeerGovernanceRequestUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         local_account: closure.local_account,
         peer_account: closure.peer_account,
@@ -108,6 +115,7 @@ fn page(
     complete: bool,
 ) -> PeerGovernancePage {
     let unsigned = PeerGovernancePageUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         request_id: request.request_id,
         request_nonce: request.unsigned.request_nonce,
@@ -135,6 +143,7 @@ fn page(
 
 fn authority(request: &PeerGovernanceRequest) -> ManifestAuthorityCarrier {
     let unsigned = ManifestAuthorityBindingUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         subject: ManifestAuthoritySubject::PeerGovernance(request.request_id),
         signer_device_id: request.unsigned.requester_device_id,

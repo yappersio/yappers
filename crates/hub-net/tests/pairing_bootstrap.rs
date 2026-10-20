@@ -182,6 +182,7 @@ impl PairingBootstrapService for BootstrapService {
         let request = self
             .initiator
             .sign_account_governance_request(AccountGovernanceRequestUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: bundle.manifest.id_body.account_id,
                 target_manifest_id: bundle.manifest.manifest_id,
@@ -303,6 +304,7 @@ impl PairingGovernanceProvider for GovernanceProvider {
         let page = self
             .approver
             .sign_account_governance_page(AccountGovernancePageUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 request_id: request.request_id,
                 request_nonce: request.unsigned.request_nonce,
@@ -494,6 +496,7 @@ impl Fixture {
             vec![entry(&approver, approver_endpoint)],
         );
         let stale_proof = ManifestGovernanceProof {
+            ext: Default::default(),
             version: WireVersion::new(),
             manifest: stale_manifest.clone(),
             governance_operations: GovernanceProofOperations::new(vec![authorize_approver.clone()])
@@ -526,6 +529,7 @@ impl Fixture {
         .unwrap();
         let binding = approver
             .sign_manifest_authority_binding(ManifestAuthorityBindingUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 subject: ManifestAuthoritySubject::Pairing(offer.session_id),
                 signer_device_id: approver.device_id(),

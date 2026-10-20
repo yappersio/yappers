@@ -40,6 +40,7 @@ pub struct PairingBody {
     pub expires_at_ms: u64,
     pub schema_version: u16,
     pub payload: ControlPayload,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +49,7 @@ pub struct MailboxCommand {
     pub command_kind: MailboxCommandCarrierKind,
     pub schema_version: u16,
     pub payload: MailboxCommandPayload,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 impl std::fmt::Debug for MailboxCommand {
@@ -233,6 +235,7 @@ impl PairingBody {
             return Err(PairingControlError::InvalidPayload);
         }
         Ok(Self {
+            ext: Default::default(),
             version: WireVersion::new(),
             control_kind: PairingCarrierKind::AUTHORIZATION_PROPOSAL,
             session_id: request.session_id,
@@ -515,6 +518,7 @@ impl PairingBody {
         payload: &T,
     ) -> Result<Self, PairingControlError> {
         Ok(Self {
+            ext: Default::default(),
             version: WireVersion::new(),
             control_kind,
             session_id: transcript.offer.session_id,
@@ -672,6 +676,7 @@ fn validate_bootstrap_envelope_for_transcript(
 impl MailboxCommand {
     pub fn from_record(record: &MailboxRecord) -> Result<Self, MailboxError> {
         Ok(Self {
+            ext: Default::default(),
             version: WireVersion::new(),
             command_kind: MailboxCommandCarrierKind::OPAQUE_PAYLOAD,
             schema_version: 1,
@@ -726,6 +731,7 @@ canonical_body!(
     DEVICE_SYNC_CONTROL_BODY_BYTES,
     PairingBody::validate_shape;
     wire = MessageType::Pairing
+; ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     MailboxCommand,
@@ -733,4 +739,5 @@ canonical_body!(
     MAILBOX_COMMAND_BODY_BYTES,
     MailboxCommand::validate_shape;
     wire = MessageType::MailboxCommand
+; ext = crate::limits::SMALL_EXTENSION_BYTES
 );

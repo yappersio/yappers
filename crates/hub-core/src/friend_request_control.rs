@@ -49,12 +49,13 @@ impl FriendRequestDecisionAuthor {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FriendRequestUnsigned {
     pub version: WireVersion,
     pub target: FriendRequestTarget,
     pub author_device_generation: u32,
     pub author_manifest_id: ManifestId,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 impl FriendRequestUnsigned {
@@ -64,7 +65,7 @@ impl FriendRequestUnsigned {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FriendRejectionUnsigned {
     pub version: WireVersion,
     pub target: FriendRequestTarget,
@@ -72,6 +73,7 @@ pub struct FriendRejectionUnsigned {
     pub recipient_time_ms: u64,
     /// Absolute recipient-clock deadline, exactly 24 hours after recipient_time_ms.
     pub retry_after_ms: u64,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 impl FriendRejectionUnsigned {
@@ -90,11 +92,12 @@ impl FriendRejectionUnsigned {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FriendCancellationUnsigned {
     pub version: WireVersion,
     pub target: FriendRequestTarget,
     pub author: FriendRequestDecisionAuthor,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 impl FriendCancellationUnsigned {
@@ -117,7 +120,7 @@ fn validate_authority(
 
 macro_rules! signed_control {
     ($name:ident, $unsigned:ty) => {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+        #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
         pub struct $name {
             pub version: WireVersion,
             pub unsigned: $unsigned,
@@ -138,37 +141,46 @@ canonical_body!(
     FriendRequestUnsigned,
     "friend-request-unsigned-v1",
     FRIEND_REQUEST_CONTROL_UNSIGNED_BYTES,
-    FriendRequestUnsigned::validate_shape
+    FriendRequestUnsigned::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES;
+    nested = |value: &FriendRequestUnsigned| (&value.target).validate_nested_regions()
 );
 canonical_body!(
     FriendRejectionUnsigned,
     "friend-rejection-unsigned-v1",
     FRIEND_REQUEST_CONTROL_UNSIGNED_BYTES,
-    FriendRejectionUnsigned::validate_shape
+    FriendRejectionUnsigned::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES;
+    nested = |value: &FriendRejectionUnsigned| (&value.target).validate_nested_regions()
 );
 canonical_body!(
     FriendCancellationUnsigned,
     "friend-cancellation-unsigned-v1",
     FRIEND_REQUEST_CONTROL_UNSIGNED_BYTES,
-    FriendCancellationUnsigned::validate_shape
+    FriendCancellationUnsigned::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES;
+    nested = |value: &FriendCancellationUnsigned| (&value.target).validate_nested_regions()
 );
 canonical_body!(
     SignedFriendRequest,
     "signed-friend-request-v1",
     FRIEND_REQUEST_CONTROL_SIGNED_BYTES,
-    SignedFriendRequest::validate_shape
+    SignedFriendRequest::validate_shape;
+    nested = |value: &SignedFriendRequest| crate::codec::validate_nested_body(&value.unsigned)
 );
 canonical_body!(
     SignedFriendRejection,
     "signed-friend-rejection-v1",
     FRIEND_REQUEST_CONTROL_SIGNED_BYTES,
-    SignedFriendRejection::validate_shape
+    SignedFriendRejection::validate_shape;
+    nested = |value: &SignedFriendRejection| crate::codec::validate_nested_body(&value.unsigned)
 );
 canonical_body!(
     SignedFriendCancellation,
     "signed-friend-cancellation-v1",
     FRIEND_REQUEST_CONTROL_SIGNED_BYTES,
-    SignedFriendCancellation::validate_shape
+    SignedFriendCancellation::validate_shape;
+    nested = |value: &SignedFriendCancellation| crate::codec::validate_nested_body(&value.unsigned)
 );
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -179,4 +191,12 @@ pub enum FriendRequestControlShapeError {
     InvalidAuthor,
     #[error("friend rejection deadline is invalid")]
     InvalidCooldown,
+}
+
+impl FriendRequestTarget {
+    pub(crate) fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        let value = self;
+        crate::codec::validate_nested_body(&value.attempt)?;
+        Ok(())
+    }
 }

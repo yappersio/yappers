@@ -289,6 +289,7 @@ where
         let request =
             self.initiator
                 .sign_account_governance_request(AccountGovernanceRequestUnsigned {
+                    ext: Default::default(),
                     version: WireVersion::new(),
                     account_id: bundle.manifest.id_body.account_id,
                     target_manifest_id: bundle.manifest.manifest_id,

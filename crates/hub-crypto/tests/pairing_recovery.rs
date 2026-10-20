@@ -1,8 +1,11 @@
 #[path = "support/pairing_activation.rs"]
 mod pairing_activation;
+#[path = "../../hub-core/tests/support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use hub_core::{
     bounded::BoundedString,
-    codec::encode_canonical_body,
     governance::GovernanceRefs,
     ids::{GovernanceOpId, IrohEndpointId, MailboxInboxId, PairingSessionId},
     limits::DIRECT_ADDRESS_STRING_BYTES,
@@ -297,6 +300,7 @@ impl Fixture {
             vec![entry(&approver, approver_endpoint)],
         );
         let stale_proof = ManifestGovernanceProof {
+            ext: Default::default(),
             version: WireVersion::new(),
             manifest: stale_manifest.clone(),
             governance_operations: GovernanceProofOperations::new(vec![authorize_approver.clone()])
@@ -484,6 +488,7 @@ fn pairing_manifest_authority(
     .unwrap();
     let binding = approver
         .sign_manifest_authority_binding(ManifestAuthorityBindingUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             subject: ManifestAuthoritySubject::Pairing(session_id),
             signer_device_id: approver.device_id(),
@@ -503,6 +508,7 @@ fn pairing_manifest_authority(
 fn route(root: &RootSigningKey, device: &DeviceKeyBundle) -> DeviceRouteEnvelope {
     let route = device
         .sign_device_route(DeviceRouteUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: root.account_id(),
             device_id: device.device_id(),

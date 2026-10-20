@@ -81,6 +81,7 @@ impl AccountFixture {
         Self {
             device,
             proof: ManifestGovernanceProof {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 manifest,
                 governance_operations: GovernanceProofOperations::new(vec![authorization]).unwrap(),

@@ -303,6 +303,7 @@ mod tests {
         let device = DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
         let card = device
             .sign_hub_card(HubCardUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: AccountId::from_bytes([71; 32]),
                 rotation_epoch: 1,

@@ -363,6 +363,7 @@ async fn offline_retained_mailbox_packet_and_scoped_history_both_return() {
         clock.now(),
         clock.now() + 60_000,
         &MailboxFetchIntent {
+            ext: Default::default(),
             version: WireVersion::new(),
             max_items: 16,
             lease_duration_ms: 60_000,
@@ -393,6 +394,7 @@ async fn offline_retained_mailbox_packet_and_scoped_history_both_return() {
         clock.now(),
         clock.now() + 60_000,
         &MailboxLeaseAckIntent {
+            ext: Default::default(),
             version: WireVersion::new(),
             lease_id: batch.complete.lease_id.unwrap(),
             item_ids: MailboxLeaseItemIds::new(vec![item_id]).unwrap(),

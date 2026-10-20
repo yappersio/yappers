@@ -1,5 +1,9 @@
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use hub_core::{
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::decode_canonical_body,
     governance::{
         DeviceRevokedWithLanesPayload, GovernanceEnvelope, GovernanceOpIdBody, GovernanceRefs,
         GovernanceUnsigned, derive_governance_op_id,
@@ -27,6 +31,7 @@ use hub_core::{
 
 fn governance_envelope(account: AccountId, marker: u8) -> GovernanceEnvelope {
     let payload = DeviceRevokedWithLanesPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([marker; 32]),
         device_generation: 1,
@@ -36,6 +41,7 @@ fn governance_envelope(account: AccountId, marker: u8) -> GovernanceEnvelope {
         room_lane_map_root: None,
     };
     let id_body = GovernanceOpIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: account,
         parents: GovernanceRefs::new(Vec::new()).unwrap(),
@@ -67,6 +73,7 @@ fn route_card(
     HubCard {
         version: WireVersion::new(),
         unsigned: HubCardUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: account,
             rotation_epoch: 0,
@@ -77,6 +84,7 @@ fn route_card(
             route: Some(DeviceRouteEnvelope {
                 version: WireVersion::new(),
                 unsigned: DeviceRouteUnsigned {
+                    ext: Default::default(),
                     version: WireVersion::new(),
                     account_id: account,
                     device_id,
@@ -112,6 +120,7 @@ fn fixture() -> (ManifestRefreshRequest, Vec<ManifestRefreshPage>) {
     let responder_endpoint_id = IrohEndpointId::from_bytes([11; 32]);
     let target_manifest_id = ManifestId::from_bytes([12; 32]);
     let request_unsigned = ManifestRefreshRequestUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         requester_account,
         requester_device_id,
@@ -176,6 +185,7 @@ fn fixture() -> (ManifestRefreshRequest, Vec<ManifestRefreshPage>) {
             let complete = index == 1;
             let cursor = (!complete).then_some(envelope.unsigned.governance_op_id);
             let unsigned = ManifestRefreshPageUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 request_id: request.request_id,
                 request_nonce: request.unsigned.request_nonce,

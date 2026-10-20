@@ -95,6 +95,7 @@ impl Fixture {
             .manifest()
             .clone();
         let proof = hub_core::manifest::ManifestGovernanceProof {
+            ext: Default::default(),
             version: WireVersion::new(),
             manifest: first_manifest.clone(),
             governance_operations: hub_core::manifest::GovernanceProofOperations::new(
@@ -164,6 +165,7 @@ impl Fixture {
             .signing_key()
             .activate_device(
                 hub_core::governance::DeviceActivatedPayload {
+                    ext: Default::default(),
                     version: WireVersion::new(),
                     account_id: root.account_id(),
                     device_id: second.device_id(),
@@ -253,6 +255,7 @@ impl Fixture {
         let request = self
             .second
             .sign_catalog_request(CatalogRequestUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: self.account_id(),
                 requester_device_id: self.second.device_id(),
@@ -266,6 +269,7 @@ impl Fixture {
             })
             .unwrap();
         let catalog = CatalogIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: self.account_id(),
             entries: BoundedVec::new(extra_entries.clone()).unwrap(),
@@ -282,6 +286,7 @@ impl Fixture {
                 let complete = page_index + 1 == page_count;
                 self.first
                     .sign_catalog_page(CatalogPageUnsigned {
+                        ext: Default::default(),
                         version: WireVersion::new(),
                         request_id: request.request_id,
                         request_nonce: request.unsigned.request_nonce,
@@ -435,6 +440,7 @@ fn signed_summary_prefix_catalog_survives_restart_and_rejects_interleaving() {
         })
         .collect();
     let catalog_id = derive_catalog_id(&CatalogIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: fixture.account_id(),
         entries: BoundedVec::new(template.entries.as_slice().to_vec()).unwrap(),
@@ -871,6 +877,7 @@ fn binding(
 ) -> hub_core::manifest::DeviceRouteEnvelope {
     device
         .sign_device_route(DeviceRouteUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: root.account_id(),
             device_id: device.device_id(),

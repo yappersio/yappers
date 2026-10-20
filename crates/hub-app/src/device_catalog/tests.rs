@@ -50,6 +50,7 @@ fn summary_pages_split_by_bytes_and_request_fallback_keeps_local_planning() {
     let manifest = ManifestId::from_bytes([12; 32]);
     let summaries = BoundedVec::new((20..36).map(|peer| summary(peer, peer)).collect()).unwrap();
     let unsigned = CatalogRequestUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: account,
         requester_device_id: device.device_id(),
@@ -75,6 +76,7 @@ fn summary_pages_split_by_bytes_and_request_fallback_keeps_local_planning() {
     assert!(request.unsigned.peer_governance_summaries.is_empty());
     assert!(encode_canonical_body(&request).unwrap().len() <= 1500);
     let catalog_id = derive_catalog_id(&CatalogIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: account,
         entries: BoundedVec::new(vec![]).unwrap(),
@@ -249,6 +251,7 @@ fn catalog_authority_subject_and_signer_fail_closed_before_proof_use() {
     let requester = DeviceKeyBundle::generate(1, &mut PatternEntropy(21)).unwrap();
     let other = DeviceKeyBundle::generate(1, &mut PatternEntropy(31)).unwrap();
     let unsigned = CatalogRequestUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: manifest.id_body.account_id,
         requester_device_id: requester.device_id(),
@@ -278,6 +281,7 @@ fn catalog_authority_subject_and_signer_fail_closed_before_proof_use() {
     };
     let wrong_subject = requester
         .sign_manifest_authority_binding(ManifestAuthorityBindingUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             subject: ManifestAuthoritySubject::Catalog(
                 hub_core::ids::CatalogRequestId::from_bytes([46; 32]),
@@ -289,6 +293,7 @@ fn catalog_authority_subject_and_signer_fail_closed_before_proof_use() {
         .unwrap();
     let wrong_signer = other
         .sign_manifest_authority_binding(ManifestAuthorityBindingUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             subject: ManifestAuthoritySubject::Catalog(request.request_id),
             signer_device_id: other.device_id(),
@@ -352,6 +357,7 @@ async fn catalog_requests_are_authorized_first_and_only_a_signed_ahead_sibling_w
     let stranger = DeviceKeyBundle::generate(1, &mut PatternEntropy(90)).unwrap();
     let request = |signer: &DeviceKeyBundle, manifest_id: ManifestId, nonce: u8| {
         let unsigned = CatalogRequestUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id,
             requester_device_id: signer.device_id(),
@@ -369,6 +375,7 @@ async fn catalog_requests_are_authorized_first_and_only_a_signed_ahead_sibling_w
         version: WireVersion::new(),
         binding: device
             .sign_manifest_authority_binding(ManifestAuthorityBindingUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 subject: ManifestAuthoritySubject::Catalog(request.request_id),
                 signer_device_id: device.device_id(),
@@ -535,6 +542,7 @@ fn peer_hub_card_catalog_selects_only_accepted_or_pending_inbound_contacts() {
             .manifest()
             .clone();
     let proof = ManifestGovernanceProof {
+        ext: Default::default(),
         version: WireVersion::new(),
         manifest: manifest.clone(),
         governance_operations: GovernanceProofOperations::new(vec![authorization]).unwrap(),
@@ -542,6 +550,7 @@ fn peer_hub_card_catalog_selects_only_accepted_or_pending_inbound_contacts() {
     };
     let card = device
         .sign_hub_card(HubCardUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: root.account_id(),
             rotation_epoch: 1,
@@ -724,6 +733,7 @@ fn head_heavy_catalog_uses_byte_bounded_pages() {
     let manifest_id = hub_core::ids::ManifestId::from_bytes([12; 32]);
     let request = device
         .sign_catalog_request(CatalogRequestUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id,
             requester_device_id: device.device_id(),
@@ -738,6 +748,7 @@ fn head_heavy_catalog_uses_byte_bounded_pages() {
         .unwrap();
     let summaries = BoundedVec::new(Vec::new()).unwrap();
     let catalog_id = derive_catalog_id(&CatalogIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         entries: BoundedVec::new(entries.clone()).unwrap(),
@@ -788,6 +799,7 @@ fn manifest_pagination_cursor_follows_own_manifests() {
     let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(80)).unwrap();
     let request = device
         .sign_catalog_request(CatalogRequestUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: local.id_body.account_id,
             requester_device_id: device.device_id(),
@@ -814,6 +826,7 @@ fn manifest_pagination_cursor_follows_own_manifests() {
         })
         .collect::<Vec<_>>();
     let catalog_id = derive_catalog_id(&CatalogIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: local.id_body.account_id,
         entries: BoundedVec::new(Vec::new()).unwrap(),

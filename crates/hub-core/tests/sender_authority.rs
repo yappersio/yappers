@@ -1,8 +1,11 @@
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use std::sync::Arc;
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
-    codec::encode_canonical_body,
     friend::{FriendCarrierError, FriendPacketBody},
     governance::{
         DeviceAuthorizedPayload, GovernanceEnvelope, GovernanceOpIdBody, GovernanceRefs,
@@ -92,6 +95,7 @@ fn artifact_subject_kind_and_page_sequence_reject_substitution_cursor_count_and_
     let commitment = exact_commitment(&operation);
     let authority_carrier = carrier(commitment.clone(), 0, None);
     let page = ArtifactAuthorityPage {
+        ext: Default::default(),
         version: WireVersion::new(),
         subject: SUBJECT,
         evidence_ref: 0,
@@ -204,6 +208,7 @@ fn page_sequence_requires_exact_ancestor_closure_and_ordered_terminal_eof() {
     let commitment = exact_commitment_many(&operations);
     let authority_carrier = carrier(commitment.clone(), 0, None);
     let first = ArtifactAuthorityPage {
+        ext: Default::default(),
         version: WireVersion::new(),
         subject: SUBJECT,
         evidence_ref: 0,
@@ -214,6 +219,7 @@ fn page_sequence_requires_exact_ancestor_closure_and_ordered_terminal_eof() {
         complete: false,
     };
     let second = ArtifactAuthorityPage {
+        ext: Default::default(),
         version: WireVersion::new(),
         subject: SUBJECT,
         evidence_ref: 0,
@@ -245,6 +251,7 @@ fn page_sequence_requires_exact_ancestor_closure_and_ordered_terminal_eof() {
         GovernanceRefs::new(vec![GovernanceOpId::from_bytes([99; 32])]).unwrap();
     let wrong_carrier = carrier(wrong_heads.clone(), 0, None);
     let wrong_terminal = ArtifactAuthorityPage {
+        ext: Default::default(),
         version: WireVersion::new(),
         subject: SUBJECT,
         evidence_ref: 0,
@@ -269,6 +276,7 @@ fn page_sequence_rejects_count_exhausted_nonterminal_without_retaining_progress(
     let commitment = exact_commitment(&operation);
     let authority_carrier = carrier(commitment.clone(), 0, None);
     let nonterminal = ArtifactAuthorityPage {
+        ext: Default::default(),
         version: WireVersion::new(),
         subject: SUBJECT,
         evidence_ref: 0,
@@ -301,6 +309,7 @@ fn page_sequence_rejects_byte_exhausted_nonterminal_without_retaining_progress()
     let commitment = exact_commitment_many(&operations);
     let authority_carrier = carrier(commitment.clone(), 0, None);
     let nonterminal = ArtifactAuthorityPage {
+        ext: Default::default(),
         version: WireVersion::new(),
         subject: SUBJECT,
         evidence_ref: 0,
@@ -581,6 +590,7 @@ fn finalized_evidence_returns_all_carrier_ordered_closures() {
     let current_proof = CurrentCarriageProof {
         version: WireVersion::new(),
         unsigned: CurrentCarriageProofUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             subject: ArtifactSubject::packet(packet.packet_id),
             signer_device_id: DeviceId::from_bytes([24; 32]),
@@ -868,6 +878,7 @@ fn proof(current_authority: ManifestAuthorityCommitment) -> CurrentCarriageProof
     CurrentCarriageProof {
         version: WireVersion::new(),
         unsigned: CurrentCarriageProofUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             subject: SUBJECT,
             signer_device_id: DeviceId::from_bytes([6; 32]),
@@ -926,6 +937,7 @@ fn exact_commitment_many(operations: &[GovernanceEnvelope]) -> ManifestAuthority
 
 fn operation(marker: u8) -> GovernanceEnvelope {
     let payload = DeviceAuthorizedPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([marker; 32]),
         device_generation: 1,
@@ -935,6 +947,7 @@ fn operation(marker: u8) -> GovernanceEnvelope {
         mailbox_inbox_id: MailboxInboxId::from_bytes([marker.wrapping_add(4); 32]),
     };
     let id_body = GovernanceOpIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: ACCOUNT,
         parents: BoundedVec::new(Vec::new()).unwrap(),
@@ -999,6 +1012,7 @@ fn inline_authority_source(
 ) -> (ArtifactAuthorityEvidenceSource, DeviceManifest) {
     let (_, manifest) = authority_source(account_id, operations);
     let proof = ManifestGovernanceProof {
+        ext: Default::default(),
         version: WireVersion::new(),
         manifest: manifest.clone(),
         governance_operations: BoundedVec::new(operations.to_vec()).unwrap(),
@@ -1016,6 +1030,7 @@ fn inline_authority_source(
 
 fn packet(from_account: AccountId, sender_manifest_id: ManifestId) -> PacketEnvelope {
     let packet_aad = PacketAad {
+        ext: Default::default(),
         version: WireVersion::new(),
         delivery_id: DeliveryId::from_bytes([29; 16]),
         delivery_revision: 1,
@@ -1051,6 +1066,7 @@ fn packet(from_account: AccountId, sender_manifest_id: ManifestId) -> PacketEnve
         ciphertext: ciphertext.clone(),
     };
     PacketEnvelope {
+        aad_ext: Default::default(),
         version: WireVersion::new(),
         delivery_id: packet_aad.delivery_id,
         delivery_revision: packet_aad.delivery_revision,

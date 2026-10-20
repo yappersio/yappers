@@ -48,6 +48,7 @@ fn relationship_private_block_is_accepted() {
         1,
         PrivateRelationshipPolicyCode::BLOCK,
         encode_canonical_body(&ContactBlocked {
+            ext: Default::default(),
             version: WireVersion::new(),
             peer_account: peer,
             request_id: None,
@@ -107,6 +108,7 @@ fn relationship_private_inbound_request_can_be_ignored() {
         1,
         PrivateRelationshipPolicyCode::IGNORE,
         encode_canonical_body(&RequestIgnored {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id,
             peer_account: peer,
@@ -141,6 +143,7 @@ fn relationship_private_missing_relationship_parent_is_buffered() {
         1,
         PrivateRelationshipPolicyCode::IGNORE,
         encode_canonical_body(&RequestIgnored {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([9; 16]),
             peer_account: peer,
@@ -250,6 +253,7 @@ fn relationship_private_unrelated_peers_do_not_consume_pair_quota() {
                 1,
                 PrivateRelationshipPolicyCode::BLOCK,
                 encode_canonical_body(&ContactBlocked {
+                    ext: Default::default(),
                     version: WireVersion::new(),
                     peer_account: unrelated_peer,
                     request_id: Some(FriendRequestId::from_bytes(request_bytes)),
@@ -290,6 +294,7 @@ fn block(local: AccountId, peer: AccountId, marker: u8) -> AcceptedSourceOperati
         marker,
         PrivateRelationshipPolicyCode::BLOCK,
         encode_canonical_body(&ContactBlocked {
+            ext: Default::default(),
             version: WireVersion::new(),
             peer_account: peer,
             request_id: None,
@@ -312,6 +317,7 @@ fn unblock(
         marker,
         PrivateRelationshipPolicyCode::UNBLOCK,
         encode_canonical_body(&ContactUnblocked {
+            ext: Default::default(),
             version: WireVersion::new(),
             peer_account: peer,
             blocked_operation_id,
@@ -335,6 +341,7 @@ fn lane_overflow(
         marker,
         PrivateRelationshipPolicyCode::LANE_OVERFLOW,
         encode_canonical_body(&RelationshipLaneOverflowed {
+            ext: Default::default(),
             version: WireVersion::new(),
             event_account: peer,
             peer_account: local,
@@ -359,6 +366,7 @@ fn policy(
     operation_parents.sort_unstable();
     relationship_parents.sort_unstable();
     let payload = PrivateRelationshipPolicyPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         policy_kind,
         operation_parents: PrivateOperationParents::new(operation_parents).unwrap(),
@@ -375,6 +383,7 @@ fn source_operation(
     payload: Vec<u8>,
 ) -> AcceptedSourceOperation {
     let id_body = OperationIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         scope_id: ScopeId::from_bytes([10; 32]),
@@ -449,6 +458,7 @@ fn pair(
 
 fn requested(author: AccountId, peer: AccountId, marker: u8) -> SignedRelationshipEvent {
     let body = RelationshipContactRequested {
+        ext: Default::default(),
         version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([marker; 16]),
         peer_account: peer,
@@ -456,6 +466,7 @@ fn requested(author: AccountId, peer: AccountId, marker: u8) -> SignedRelationsh
         avatar_included: false,
     };
     let id_body = RelationshipEventIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: author,
         peer_account: peer,

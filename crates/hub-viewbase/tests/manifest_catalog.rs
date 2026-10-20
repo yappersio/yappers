@@ -622,6 +622,7 @@ fn previously_trusted_checkpoint_supplies_missing_prefix() {
     let checkpoint = fixture
         .root
         .sign_manifest_checkpoint(DeviceManifestCheckpointUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: fixture.root.account_id(),
             manifest_id: historical.manifest_id,

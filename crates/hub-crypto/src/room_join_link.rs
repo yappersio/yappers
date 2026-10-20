@@ -362,6 +362,7 @@ mod tests {
     fn authorization(root: &crate::RootSigningKey, device: &DeviceKeyBundle) -> GovernanceEnvelope {
         root.authorize_device_payload(
             DeviceAuthorizedPayload {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 device_id: device.device_id(),
                 device_generation: device.generation(),
@@ -448,6 +449,7 @@ mod tests {
     ) -> GovernanceEnvelope {
         root.authorize_pending_device_payload(
             DeviceAuthorizedPayload {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 device_id: device.device_id(),
                 device_generation: device.generation(),
@@ -472,6 +474,7 @@ mod tests {
             .signing_key()
             .activate_device(
                 hub_core::governance::DeviceActivatedPayload {
+                    ext: Default::default(),
                     version: WireVersion::new(),
                     account_id: account,
                     device_id: device.device_id(),

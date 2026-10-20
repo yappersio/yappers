@@ -53,6 +53,7 @@ fn envelope(
     parents: Vec<OperationId>,
 ) -> PrivateRelationshipPolicyPayload {
     PrivateRelationshipPolicyPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         policy_kind: kind,
         operation_parents: BoundedVec::new(parents).unwrap(),
@@ -72,6 +73,7 @@ fn a_future_private_policy_stays_an_exact_source_chain_link_after_restart() {
     let a = envelope(
         PrivateRelationshipPolicyCode::BLOCK,
         encode_canonical_body(&ContactBlocked {
+            ext: Default::default(),
             version: WireVersion::new(),
             peer_account: peer,
             request_id: None,
@@ -105,6 +107,7 @@ fn a_future_private_policy_stays_an_exact_source_chain_link_after_restart() {
     let b = envelope(
         PrivateRelationshipPolicyCode::UNBLOCK,
         encode_canonical_body(&ContactUnblocked {
+            ext: Default::default(),
             version: WireVersion::new(),
             peer_account: peer,
             blocked_operation_id: first_head.operation_id,

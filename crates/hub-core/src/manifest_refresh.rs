@@ -48,6 +48,7 @@ pub struct ManifestRefreshRequestUnsigned {
     pub responder_endpoint_id: IrohEndpointId,
     pub request_nonce: ManifestRefreshRequestNonce,
     pub limit: u16,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,6 +102,7 @@ pub struct ManifestRefreshPageUnsigned {
     pub next_cursor: Option<GovernanceOpId>,
     pub complete: bool,
     pub route_card: Option<HubCard>,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,6 +119,7 @@ pub struct ManifestRefreshBody {
     pub kind: ManifestRefreshKind,
     pub schema_version: u16,
     pub payload: ManifestRefreshPayload,
+    pub ext: crate::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -438,6 +441,7 @@ impl ManifestRefreshBody {
         selected: &T,
     ) -> Result<Self, ManifestRefreshError> {
         Ok(Self {
+            ext: Default::default(),
             version: WireVersion::new(),
             kind,
             schema_version: 1,
@@ -626,13 +630,15 @@ canonical_body!(
     ManifestRefreshRequestUnsigned,
     "manifest-refresh-request-unsigned-v1",
     MAX_MANIFEST_REFRESH_SELECTED_BODY_BYTES,
-    ManifestRefreshRequestUnsigned::validate_shape
+    ManifestRefreshRequestUnsigned::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     ManifestRefreshRequest,
     "manifest-refresh-request-v1",
     MAX_MANIFEST_REFRESH_SELECTED_BODY_BYTES,
-    ManifestRefreshRequest::validate_shape
+    ManifestRefreshRequest::validate_shape;
+    nested = |value: &ManifestRefreshRequest| crate::codec::validate_nested_body(&value.unsigned)
 );
 canonical_body!(
     ManifestRefreshEvidenceSetHashBody,
@@ -650,19 +656,31 @@ canonical_body!(
     ManifestRefreshPageUnsigned,
     "manifest-refresh-page-unsigned-v1",
     MAX_MANIFEST_REFRESH_SELECTED_BODY_BYTES,
-    ManifestRefreshPageUnsigned::validate_shape
+    ManifestRefreshPageUnsigned::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES;
+    nested = |value: &ManifestRefreshPageUnsigned| {
+for nested_0 in (&value.envelopes).as_slice() {
+crate::codec::validate_nested_body(nested_0)?;
+}
+if let Some(nested_1) = &value.route_card {
+crate::codec::validate_nested_body(nested_1)?;
+}
+Ok(())
+}
 );
 canonical_body!(
     ManifestRefreshPage,
     "manifest-refresh-page-v1",
     MAX_MANIFEST_REFRESH_SELECTED_BODY_BYTES,
-    ManifestRefreshPage::validate_shape
+    ManifestRefreshPage::validate_shape;
+    nested = |value: &ManifestRefreshPage| crate::codec::validate_nested_body(&value.unsigned)
 );
 canonical_body!(
     ManifestRefreshBody,
     "manifest-refresh-body-v1",
     MANIFEST_REFRESH_BODY_BYTES,
-    ManifestRefreshBody::validate_shape
+    ManifestRefreshBody::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 
 impl WireBody for ManifestRefreshBody {

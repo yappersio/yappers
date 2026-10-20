@@ -1,5 +1,9 @@
+#[path = "support/region_growth.rs"]
+mod region_growth;
+use region_growth::encode_canonical_body;
+
 use hub_core::{
-    codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
+    codec::{CanonicalWireError, decode_canonical_body},
     friend_request_attempt::{FriendRequestAttemptBody, derive_friend_request_attempt_id},
     ids::{AccountId, DeviceId, RelationshipEpochId},
     limits::FRIEND_REQUEST_ATTEMPT_BODY_BYTES,
@@ -8,6 +12,7 @@ use hub_core::{
 
 fn fixture(sequence: u64) -> FriendRequestAttemptBody {
     FriendRequestAttemptBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         sender_account_id: AccountId::from_bytes([1; 32]),
         recipient_account_id: AccountId::from_bytes([2; 32]),

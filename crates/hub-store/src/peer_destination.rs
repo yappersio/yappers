@@ -634,6 +634,7 @@ mod tests {
         ) -> DeviceRouteEnvelope {
             self.device
                 .sign_device_route(DeviceRouteUnsigned {
+                    ext: Default::default(),
                     version: WireVersion::new(),
                     account_id: self.root.account_id(),
                     device_id: self.device.device_id(),
@@ -656,6 +657,7 @@ mod tests {
             let card = self
                 .device
                 .sign_hub_card(HubCardUnsigned {
+                    ext: Default::default(),
                     version: WireVersion::new(),
                     account_id: self.root.account_id(),
                     rotation_epoch,

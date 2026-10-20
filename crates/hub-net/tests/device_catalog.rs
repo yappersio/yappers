@@ -132,6 +132,7 @@ impl DeviceCatalogService for OnePageService {
         _authority_pages: Vec<ManifestAuthorityPage>,
     ) -> Result<Vec<CatalogPage>, DeviceCatalogServiceError> {
         let catalog = CatalogIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: request.unsigned.account_id,
             entries: BoundedVec::new(Vec::new()).unwrap(),
@@ -140,6 +141,7 @@ impl DeviceCatalogService for OnePageService {
             peer_governance_summaries: BoundedVec::new(Vec::new()).unwrap(),
         };
         let unsigned = CatalogPageUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: request.request_id,
             request_nonce: request.unsigned.request_nonce,
@@ -238,6 +240,7 @@ impl PeerGovernanceService for CountingPeerGovernanceService {
     ) -> Result<Vec<PeerGovernancePage>, PeerGovernanceServiceError> {
         self.0.fetch_add(1, Ordering::SeqCst);
         let unsigned = PeerGovernancePageUnsigned {
+            ext: Default::default(),
             version: WireVersion::new(),
             request_id: request.request_id,
             request_nonce: request.unsigned.request_nonce,
@@ -286,6 +289,7 @@ impl PeerGovernanceService for DelayedPeerGovernanceService {
 
 fn governance_envelope(account_id: AccountId, marker: u8) -> GovernanceEnvelope {
     let payload = DeviceRevokedWithLanesPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([marker; 32]),
         device_generation: 1,
@@ -295,6 +299,7 @@ fn governance_envelope(account_id: AccountId, marker: u8) -> GovernanceEnvelope 
         room_lane_map_root: None,
     };
     let id_body = GovernanceOpIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         parents: BoundedVec::new(Vec::new()).unwrap(),
@@ -316,6 +321,7 @@ fn governance_envelope(account_id: AccountId, marker: u8) -> GovernanceEnvelope 
 
 fn authority(request: &CatalogRequest) -> (ManifestAuthorityCarrier, ManifestAuthorityPage) {
     let payload = DeviceRevokedWithLanesPayload {
+        ext: Default::default(),
         version: WireVersion::new(),
         device_id: DeviceId::from_bytes([21; 32]),
         device_generation: 1,
@@ -325,6 +331,7 @@ fn authority(request: &CatalogRequest) -> (ManifestAuthorityCarrier, ManifestAut
         room_lane_map_root: None,
     };
     let id_body = GovernanceOpIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: request.unsigned.account_id,
         parents: BoundedVec::new(Vec::new()).unwrap(),
@@ -358,6 +365,7 @@ fn authority(request: &CatalogRequest) -> (ManifestAuthorityCarrier, ManifestAut
         aggregate_closure_byte_count: encode_canonical_body(&envelope).unwrap().len() as u32,
     };
     let unsigned = ManifestAuthorityBindingUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         subject: ManifestAuthoritySubject::Catalog(request.request_id),
         signer_device_id: request.unsigned.requester_device_id,
@@ -377,6 +385,7 @@ fn authority(request: &CatalogRequest) -> (ManifestAuthorityCarrier, ManifestAut
             inline_manifest_proof: None,
         },
         ManifestAuthorityPage {
+            ext: Default::default(),
             version: WireVersion::new(),
             binding_id: binding.binding_id,
             commitment,
@@ -390,6 +399,7 @@ fn authority(request: &CatalogRequest) -> (ManifestAuthorityCarrier, ManifestAut
 
 fn request(client_key: &SecretKey, server_key: &SecretKey, marker: u8) -> CatalogRequest {
     let unsigned = CatalogRequestUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: AccountId::from_bytes([marker; 32]),
         requester_device_id: DeviceId::from_bytes([marker.wrapping_add(1); 32]),
@@ -430,6 +440,7 @@ fn catalog_pages(request: &CatalogRequest) -> Vec<CatalogPage> {
         .collect::<Vec<_>>();
     entries.sort_by_key(|entry| entry.document_id);
     let catalog = CatalogIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: request.unsigned.account_id,
         entries: BoundedVec::new(entries.clone()).unwrap(),
@@ -444,6 +455,7 @@ fn catalog_pages(request: &CatalogRequest) -> Vec<CatalogPage> {
         .map(|(index, entry)| {
             let complete = index == 1;
             let unsigned = CatalogPageUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 request_id: request.request_id,
                 request_nonce: request.unsigned.request_nonce,
@@ -480,6 +492,7 @@ fn peer_governance_request(
     marker: u8,
 ) -> PeerGovernanceRequest {
     let unsigned = PeerGovernanceRequestUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         local_account: AccountId::from_bytes([marker; 32]),
         peer_account: AccountId::from_bytes([marker.wrapping_add(1); 32]),
@@ -524,6 +537,7 @@ fn peer_governance_authority(
         aggregate_closure_byte_count: encode_canonical_body(&envelope).unwrap().len() as u32,
     };
     let unsigned = ManifestAuthorityBindingUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         subject: ManifestAuthoritySubject::PeerGovernance(request.request_id),
         signer_device_id: request.unsigned.requester_device_id,
@@ -543,6 +557,7 @@ fn peer_governance_authority(
             inline_manifest_proof: None,
         },
         ManifestAuthorityPage {
+            ext: Default::default(),
             version: WireVersion::new(),
             binding_id: binding.binding_id,
             commitment,
@@ -566,6 +581,7 @@ fn peer_governance_pages(request: &PeerGovernanceRequest) -> Vec<PeerGovernanceP
         .map(|(index, envelope)| {
             let complete = index == 1;
             let unsigned = PeerGovernancePageUnsigned {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 request_id: request.request_id,
                 request_nonce: request.unsigned.request_nonce,
@@ -780,6 +796,7 @@ async fn catalog_client_reads_terminal_page_over_alpn() {
         .await
         .unwrap();
     let unsigned = CatalogRequestUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: AccountId::from_bytes([1; 32]),
         requester_device_id: DeviceId::from_bytes([2; 32]),
@@ -1320,6 +1337,7 @@ async fn catalog_handler_rejects_initiator_endpoint_mismatch() {
         .await
         .unwrap();
     let unsigned = CatalogRequestUnsigned {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: AccountId::from_bytes([11; 32]),
         requester_device_id: DeviceId::from_bytes([12; 32]),
