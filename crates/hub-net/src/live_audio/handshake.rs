@@ -231,9 +231,10 @@ pub(super) async fn establish_responder<A: AudioSessionResponderAuth>(
     timeout(HANDSHAKE_TIMEOUT, async {
         let peer = AuthenticatedTransportPeer::from_connection(connection);
         let mut control = connection.accept_bi().await?;
-        let initiator = read_wire_body(control.recv_mut(), HANDSHAKE_TIMEOUT).await?;
+        let initiator: AudioSessionHello =
+            read_wire_body(control.recv_mut(), HANDSHAKE_TIMEOUT).await?;
         validate_hello(
-            initiator,
+            initiator.clone(),
             AudioSessionRole::INITIATOR,
             peer.endpoint_id(),
             local_endpoint_id,
@@ -241,18 +242,18 @@ pub(super) async fn establish_responder<A: AudioSessionResponderAuth>(
         let prepared = auth.prepare_responder(peer, &initiator).await?;
         let (responder, mut durable_attempt) = prepared.into_parts();
         validate_hello(
-            responder,
+            responder.clone(),
             AudioSessionRole::RESPONDER,
             peer.endpoint_id(),
             local_endpoint_id,
         )?;
-        let reservation = replay.reserve(initiator, peer.endpoint_id(), unix_time_ms()?)?;
+        let reservation = replay.reserve(initiator.clone(), peer.endpoint_id(), unix_time_ms()?)?;
         let (transcript, exporter) = bind_exporter(
             connection,
             AudioSessionHelloTranscript {
                 version: WireVersion::new(),
                 initiator_hello: initiator,
-                responder_hello: responder,
+                responder_hello: responder.clone(),
             },
         )?;
         let responder_proof = auth.prove_responder(&transcript, &exporter).await?;
@@ -280,7 +281,7 @@ pub(super) async fn establish_responder<A: AudioSessionResponderAuth>(
             &AudioSessionReady {
                 ext: Default::default(),
                 version: WireVersion::new(),
-                transcript_id: transcript_id(transcript)?,
+                transcript_id: transcript_id(transcript.clone())?,
             },
             HANDSHAKE_TIMEOUT,
         )
@@ -305,7 +306,7 @@ pub(super) async fn establish_initiator<A: AudioSessionInitiatorAuth>(
     timeout(HANDSHAKE_TIMEOUT, async {
         let peer = AuthenticatedTransportPeer::from_connection(connection);
         validate_hello(
-            initiator,
+            initiator.clone(),
             AudioSessionRole::INITIATOR,
             local_endpoint_id,
             peer.endpoint_id(),
@@ -313,14 +314,15 @@ pub(super) async fn establish_initiator<A: AudioSessionInitiatorAuth>(
         let mut durable_attempt = auth.begin_initiator(&initiator).await?;
         let mut control = connection.open_bi().await?;
         write_wire_body(control.send_mut(), &initiator, HANDSHAKE_TIMEOUT).await?;
-        let responder = read_wire_body(control.recv_mut(), HANDSHAKE_TIMEOUT).await?;
+        let responder: AudioSessionHello =
+            read_wire_body(control.recv_mut(), HANDSHAKE_TIMEOUT).await?;
         validate_hello(
-            responder,
+            responder.clone(),
             AudioSessionRole::RESPONDER,
             local_endpoint_id,
             peer.endpoint_id(),
         )?;
-        let reservation = replay.reserve(responder, peer.endpoint_id(), unix_time_ms()?)?;
+        let reservation = replay.reserve(responder.clone(), peer.endpoint_id(), unix_time_ms()?)?;
         let (transcript, exporter) = bind_exporter(
             connection,
             AudioSessionHelloTranscript {
@@ -340,7 +342,7 @@ pub(super) async fn establish_initiator<A: AudioSessionInitiatorAuth>(
         let ready: AudioSessionReady =
             read_wire_body(control.recv_mut(), HANDSHAKE_TIMEOUT).await?;
         ready
-            .validate_exact(transcript_id(transcript)?)
+            .validate_exact(transcript_id(transcript.clone())?)
             .map_err(|_| AudioHandshakeError::InvalidReady)?;
         validate_deadline(transcript.hello_transcript.initiator_hello.parameters)?;
         let now_ms = unix_time_ms()?;
@@ -399,7 +401,7 @@ fn validate_proof(
         .validate_shape()
         .map_err(|_| AudioHandshakeError::InvalidProof)?;
     if proof.unsigned.role != expected_role
-        || proof.unsigned.transcript_id != transcript_id(*transcript)?
+        || proof.unsigned.transcript_id != transcript_id(transcript.clone())?
     {
         return Err(AudioHandshakeError::InvalidProof);
     }

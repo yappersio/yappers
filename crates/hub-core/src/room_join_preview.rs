@@ -147,7 +147,7 @@ impl RoomJoinPreviewResponse {
     #[must_use]
     pub const fn closed(status: RoomJoinPreviewStatus) -> Self {
         Self {
-            ext: Default::default(),
+            ext: crate::codec::OpaqueExtensions::empty(),
             version: WireVersion::new(),
             status,
             preview: None,
@@ -158,7 +158,7 @@ impl RoomJoinPreviewResponse {
     #[must_use]
     pub const fn open(preview: RoomJoinPreview) -> Self {
         Self {
-            ext: Default::default(),
+            ext: crate::codec::OpaqueExtensions::empty(),
             version: WireVersion::new(),
             status: RoomJoinPreviewStatus::OPEN,
             preview: Some(preview),
@@ -238,7 +238,8 @@ pub enum RoomJoinPreviewShapeError {
 
 #[cfg(test)]
 mod tests {
-    use crate::codec::{decode_canonical_body, encode_canonical_body};
+    use crate::codec::decode_canonical_body;
+    use crate::region_growth::encode_canonical_body;
 
     use super::*;
 

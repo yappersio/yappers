@@ -502,7 +502,7 @@ impl ShareHub {
                 viewer.app_behind = true;
                 break;
             }
-            let origin = frame.origin;
+            let origin = frame.origin.clone();
             viewer.emit(ViewerEvent::Frame(ViewerFrame {
                 sequence: origin.sequence,
                 keyframe: origin.flags.is_keyframe(),

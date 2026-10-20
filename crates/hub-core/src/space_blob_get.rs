@@ -219,6 +219,7 @@ pub enum SpaceBlobGetIntentShapeError {
 #[cfg(test)]
 mod tests {
     use crate::codec::decode_canonical_body;
+    use crate::region_growth::encode_canonical_body;
 
     use super::*;
 
@@ -234,6 +235,7 @@ mod tests {
         format: u8,
         ciphertext_blob_hash: CiphertextBlobHash,
         chunk_ranges: Vec<UncheckedRange>,
+        ext: crate::codec::OpaqueExtensions,
     }
 
     fn range(start: u64, end: Option<u64>) -> SpaceBlobChunkRange {
@@ -284,7 +286,8 @@ mod tests {
             SpaceBlobGetIntentV1::new(hash, vec![range(0, None), range(2, Some(3))]).unwrap_err(),
             SpaceBlobGetIntentShapeError::UnboundedIntervalNotFinal
         );
-        let unsupported = UncheckedIntent {
+        let mut unsupported = UncheckedIntent {
+            ext: Default::default(),
             version: WireVersion::new(),
             format: 1,
             ciphertext_blob_hash: hash,
@@ -298,6 +301,13 @@ mod tests {
                 &postcard::to_allocvec(&unsupported).unwrap()
             )
             .is_err()
+        );
+        unsupported.format = 0;
+        assert!(
+            postcard::from_bytes::<SpaceBlobGetIntentV1>(
+                &postcard::to_allocvec(&unsupported).unwrap()
+            )
+            .is_ok()
         );
     }
 
@@ -314,6 +324,7 @@ mod tests {
         ));
 
         let unchecked = UncheckedIntent {
+            ext: Default::default(),
             version: WireVersion::new(),
             format: 0,
             ciphertext_blob_hash: CiphertextBlobHash::from_bytes([7; 32]),

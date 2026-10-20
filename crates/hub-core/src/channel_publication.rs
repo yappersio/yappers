@@ -21,8 +21,8 @@ use crate::{
 pub const CHANNEL_OBJECT_PUBLICATION_BYTES: usize =
     1 + 1 + CHANNEL_OBJECT_COMMITMENT_BYTES + 33 + 32 + crate::limits::SMALL_EXTENSION_BYTES;
 const _: () = assert!(
-    CHANNEL_OBJECT_PUBLICATION_BYTES == 513,
-    "channel object publication bound must stay the 513 bytes its vectors freeze"
+    CHANNEL_OBJECT_PUBLICATION_BYTES - crate::limits::SMALL_EXTENSION_BYTES == 513,
+    "channel object publication core must stay the 513 bytes its vectors freeze"
 );
 const _: () = assert!(
     CHANNEL_OBJECT_PUBLICATION_BYTES <= ROOM_OPERATION_BODY_BYTES,

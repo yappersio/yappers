@@ -297,6 +297,7 @@ mod tests {
     #[test]
     fn a_hint_proof_covers_every_field_but_itself_and_names_the_claimant() {
         let base = hint();
+        crate::region_growth::encode_canonical_body(&base).unwrap();
         let claimant = IrohEndpointId::from_bytes([6; 32]);
         let transcript = base.proof_transcript(claimant);
         let mut reproofed = base.clone();

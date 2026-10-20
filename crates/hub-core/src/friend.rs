@@ -458,40 +458,40 @@ canonical_body!(
     FriendRequestBody,
     "friend-request-body-v1",
     FRIEND_REQUEST_BODY_BYTES,
-    FriendRequestBody::validate_shape; nested = |value: &FriendRequestBody| {
+    FriendRequestBody::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES;
+    nested = |value: &FriendRequestBody| {
 crate::codec::validate_nested_body(&value.authority)?;
 crate::codec::validate_nested_body(&value.packet)?;
 Ok(())
-}
-;
-    wire = MessageType::FriendRequest;
-    ext = crate::limits::SMALL_EXTENSION_BYTES
+};
+    wire = MessageType::FriendRequest
 );
 canonical_body!(
     FriendDecisionBody,
     "friend-decision-body-v1",
     FRIEND_DECISION_BODY_BYTES,
-    FriendDecisionBody::validate_shape; nested = |value: &FriendDecisionBody| {
+    FriendDecisionBody::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES;
+    nested = |value: &FriendDecisionBody| {
 crate::codec::validate_nested_body(&value.authority)?;
 crate::codec::validate_nested_body(&value.packet)?;
 Ok(())
-}
-;
-    wire = MessageType::FriendDecision;
-    ext = crate::limits::SMALL_EXTENSION_BYTES
+};
+    wire = MessageType::FriendDecision
 );
 canonical_body!(
     FriendPacketBody,
     "friend-packet-body-v1",
     PACKET_BODY_BYTES,
-    FriendPacketBody::validate_shape; nested = |value: &FriendPacketBody| {
+    FriendPacketBody::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES;
+    nested = |value: &FriendPacketBody| {
 crate::codec::validate_nested_body(&value.authority)?;
 crate::codec::validate_nested_body(&value.packet)?;
 Ok(())
-}
-;
-    wire = MessageType::Packet;
-    ext = crate::limits::SMALL_EXTENSION_BYTES
+};
+    wire = MessageType::Packet
 );
 
 // The receipt ends the carrier, so its extension region ends the carrier too.

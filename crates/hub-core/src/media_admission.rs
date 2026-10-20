@@ -56,7 +56,7 @@ impl MediaAdmissionLeaseUnsigned {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedMediaAdmissionLease {
     pub version: WireVersion,
     pub unsigned: MediaAdmissionLeaseUnsigned,

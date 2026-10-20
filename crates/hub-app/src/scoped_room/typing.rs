@@ -443,7 +443,7 @@ pub(super) fn received(
     topic: RoomScopeId,
     signal: SignedTypingSignal,
 ) {
-    let unsigned = signal.unsigned;
+    let unsigned = &signal.unsigned;
     if unsigned.room_id != room_id
         || (unsigned.account_id, unsigned.device_id) == local
         || !readers.reads(peer, &topic)
@@ -471,8 +471,9 @@ pub(super) fn received(
     };
     if forward {
         let viewing = app.scoped_room_runtime.viewing();
+        let channel_id = unsigned.channel_id;
         let frame = typing_frame(topic, signal);
-        for queue in viewing.viewer_queues(room_id, unsigned.channel_id, &topic, Some(peer)) {
+        for queue in viewing.viewer_queues(room_id, channel_id, &topic, Some(peer)) {
             if let Err(error) = queue.enqueue_live(frame.clone()) {
                 tracing::debug!(?error, "scoped typing: a frame did not encode");
             }

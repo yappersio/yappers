@@ -1176,6 +1176,7 @@ mod tests {
     fn inline_and_paged_authority_assemble_identically() {
         let (manifest, operation, unsigned) = fixture();
         let binding = binding(unsigned);
+        crate::region_growth::encode_canonical_body(&binding).unwrap();
         let proof = ManifestGovernanceProof {
             ext: Default::default(),
             version: WireVersion::new(),
@@ -1205,6 +1206,7 @@ mod tests {
             next_cursor: None,
             complete: true,
         };
+        crate::region_growth::encode_canonical_body(&page).unwrap();
 
         assert_eq!(
             assemble_manifest_authority_pages(&inline, &[])

@@ -147,8 +147,8 @@ impl SpaceLink {
             stream_inbox,
             forward_inbox,
         } = setup;
-        let local = *link.local_hello();
-        let peer = *link.peer_hello();
+        let local = link.local_hello().clone();
+        let peer = link.peer_hello().clone();
         if device.device_id() != local_device || local.device_id != local_device {
             return Err(LiveAudioTransportError::VoiceLinkDevice);
         }

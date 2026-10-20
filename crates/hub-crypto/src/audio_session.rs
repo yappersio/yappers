@@ -117,7 +117,7 @@ pub fn verify_audio_session_proof(
     let participant = participant(transcript, expected_role);
     let entry = validate_manifest_participant(current_manifest, participant)?;
     proof
-        .validate_exact(*transcript, expected_role, entry.signing_public_key)
+        .validate_exact(transcript, expected_role, entry.signing_public_key)
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
     verify_audio_session_proof_signature(entry.signing_public_key, proof)
 }

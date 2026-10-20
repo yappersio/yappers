@@ -90,39 +90,39 @@ mod tests {
         let changed = [
             VideoFrameOrigin {
                 room_id: RoomId::from_bytes([0x31; 32]),
-                ..origin
+                ..origin.clone()
             },
             VideoFrameOrigin {
                 channel_id: RoomChannelId::from_bytes([0x32; 32]),
-                ..origin
+                ..origin.clone()
             },
             VideoFrameOrigin {
                 sharer_device_id: DeviceId::from_bytes([0x33; 32]),
-                ..origin
+                ..origin.clone()
             },
             VideoFrameOrigin {
                 generation: 8,
-                ..origin
+                ..origin.clone()
             },
             VideoFrameOrigin {
                 sequence: 4,
-                ..origin
+                ..origin.clone()
             },
             VideoFrameOrigin {
                 capture_timestamp_us: 1,
-                ..origin
+                ..origin.clone()
             },
             VideoFrameOrigin {
                 flags: VideoFrameFlags::NONE,
-                ..origin
+                ..origin.clone()
             },
             VideoFrameOrigin {
                 codec: AudioCodecProfile::VP8,
-                ..origin
+                ..origin.clone()
             },
             VideoFrameOrigin {
                 payload_digest: video_payload_digest(b"other frame"),
-                ..origin
+                ..origin.clone()
             },
         ];
         for changed in changed {
@@ -144,7 +144,7 @@ mod tests {
         assert!(matches!(
             sharer.sign_video_frame(&VideoFrameOrigin {
                 generation: 0,
-                ..origin
+                ..origin.clone()
             }),
             Err(CryptoError::InvalidProtocolBody)
         ));

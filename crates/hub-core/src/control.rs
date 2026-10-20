@@ -730,14 +730,14 @@ canonical_body!(
     "pairing-body-v1",
     DEVICE_SYNC_CONTROL_BODY_BYTES,
     PairingBody::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES;
     wire = MessageType::Pairing
-; ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     MailboxCommand,
     "mailbox-command-v1",
     MAILBOX_COMMAND_BODY_BYTES,
     MailboxCommand::validate_shape;
+    ext = crate::limits::SMALL_EXTENSION_BYTES;
     wire = MessageType::MailboxCommand
-; ext = crate::limits::SMALL_EXTENSION_BYTES
 );

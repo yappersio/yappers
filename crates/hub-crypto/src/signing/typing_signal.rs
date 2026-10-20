@@ -64,38 +64,38 @@ mod tests {
         let public_key = author.signing_key().public_key();
         verify_typing_signal_signature(public_key, &signed).unwrap();
 
-        let base = signed.unsigned;
+        let base = signed.unsigned.clone();
         for unsigned in [
             TypingSignalUnsigned {
                 room_id: RoomId::from_bytes([0x31; 32]),
-                ..base
+                ..base.clone()
             },
             TypingSignalUnsigned {
                 channel_id: RoomChannelId::from_bytes([0x32; 32]),
-                ..base
+                ..base.clone()
             },
             TypingSignalUnsigned {
                 account_id: AccountId::from_bytes([0x33; 32]),
-                ..base
+                ..base.clone()
             },
             TypingSignalUnsigned {
                 device_id: DeviceId::from_bytes([0x34; 32]),
-                ..base
+                ..base.clone()
             },
             TypingSignalUnsigned {
                 device_generation: 2,
-                ..base
+                ..base.clone()
             },
             TypingSignalUnsigned {
                 flags: TypingFlags::STOPPED,
-                ..base
+                ..base.clone()
             },
             TypingSignalUnsigned {
                 created_at_ms: base.created_at_ms + 1,
-                ..base
+                ..base.clone()
             },
         ] {
-            let mut changed = signed;
+            let mut changed = signed.clone();
             changed.unsigned = unsigned;
             assert!(matches!(
                 verify_typing_signal_signature(public_key, &changed),

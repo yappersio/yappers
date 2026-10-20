@@ -1028,7 +1028,7 @@ async fn run_invitee_join(
         &RoomScopedFrame {
             version: WireVersion::new(),
             kind: RoomScopedFrameKind::JoinRequest(
-                request,
+                request.clone(),
                 ticket.invite_operation.unsigned.operation_id,
             ),
         },

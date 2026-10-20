@@ -1653,8 +1653,8 @@ impl LinkManager {
     /// from this device's current participation to a peer it links to now,
     /// and only one per peer device (see the module doc's "Authority").
     async fn install(&mut self, link: VoiceLink) -> Flow {
-        let local = *link.local_hello();
-        let hello = *link.peer_hello();
+        let local = link.local_hello().clone();
+        let hello = link.peer_hello().clone();
         if !self.wants(&local, &hello) {
             // The book may hold the peer's state since the last refresh.
             let flow = self.refresh().await;
@@ -1667,7 +1667,7 @@ impl LinkManager {
         }
         let key = (hello.account_id, hello.device_id);
         let initiator = {
-            let initiator = link.transcript().initiator;
+            let initiator = link.transcript().initiator.clone();
             (initiator.account_id, initiator.device_id)
         };
         let replaced = match self.peers.get(&key).map(|peer| &peer.state) {

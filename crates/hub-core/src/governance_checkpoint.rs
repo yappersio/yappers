@@ -377,7 +377,7 @@ pub struct CheckpointAttestationUnsigned {
 
 /// An attestation with its device's Ed25519 signature under
 /// `SignatureDomain::CheckpointAttestation`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedCheckpointAttestation {
     pub version: WireVersion,
     pub unsigned: CheckpointAttestationUnsigned,

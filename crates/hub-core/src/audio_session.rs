@@ -277,7 +277,7 @@ impl AudioSessionHelloTranscript {
     }
 
     pub fn validate_exact(
-        self,
+        &self,
         expected: AudioSessionParameters,
     ) -> Result<(), AudioSessionShapeError> {
         self.validate_shape()?;
@@ -296,7 +296,7 @@ impl AudioSessionTranscript {
     }
 
     pub fn validate_exact(
-        self,
+        &self,
         expected: AudioSessionParameters,
         expected_exporter: AudioSessionExporterDigest,
     ) -> Result<(), AudioSessionShapeError> {
@@ -308,8 +308,8 @@ impl AudioSessionTranscript {
         Ok(())
     }
 
-    pub fn transcript_id(self) -> Result<AudioSessionTranscriptId, CanonicalWireError> {
-        derive_audio_session_transcript_id(&self)
+    pub fn transcript_id(&self) -> Result<AudioSessionTranscriptId, CanonicalWireError> {
+        derive_audio_session_transcript_id(self)
     }
 }
 
@@ -341,7 +341,7 @@ impl AudioSessionProof {
 
     pub fn validate_exact(
         &self,
-        transcript: AudioSessionTranscript,
+        transcript: &AudioSessionTranscript,
         expected_role: AudioSessionRole,
         expected_public_key: Ed25519PublicKey,
     ) -> Result<(), AudioSessionShapeError> {
@@ -382,7 +382,7 @@ impl AudioSessionReady {
     }
 
     pub fn validate_exact(
-        self,
+        &self,
         expected_transcript_id: AudioSessionTranscriptId,
     ) -> Result<(), AudioSessionShapeError> {
         self.validate_shape()?;
@@ -404,7 +404,7 @@ impl AudioSessionDeny {
     }
 
     pub fn validate_exact(
-        self,
+        &self,
         expected: AudioSessionParameters,
     ) -> Result<(), AudioSessionShapeError> {
         self.validate_shape()?;
@@ -443,7 +443,7 @@ impl AudioReceiverReport {
     }
 
     pub fn validate_exact(
-        self,
+        &self,
         expected: AudioSessionParameters,
     ) -> Result<(), AudioSessionShapeError> {
         self.validate_shape()?;

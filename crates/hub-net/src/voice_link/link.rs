@@ -316,7 +316,7 @@ async fn initiate<A: VoiceLinkAuthority>(
         &transcript,
         VoiceLinkRole::RESPONDER,
         &exporter,
-        responder.device_signing_public_key,
+        transcript.responder.device_signing_public_key,
         &responder_proof,
     )
     .map_err(|_| {
@@ -369,7 +369,7 @@ async fn respond<A: VoiceLinkAuthority>(
         responder: hello,
     };
     let digest = check_transcript(&transcript, VoiceLinkRole::INITIATOR, now_ms)?;
-    write_message(send, &hello, VOICE_LINK_HANDSHAKE_TIMEOUT).await?;
+    write_message(send, &transcript.responder, VOICE_LINK_HANDSHAKE_TIMEOUT).await?;
     let exporter = exporter_secret(transport, &transcript)?;
     let initiator_proof: SignedVoiceLinkProof =
         read_message(recv, transport, VOICE_LINK_HANDSHAKE_TIMEOUT).await?;
@@ -377,7 +377,7 @@ async fn respond<A: VoiceLinkAuthority>(
         &transcript,
         VoiceLinkRole::INITIATOR,
         &exporter,
-        initiator.device_signing_public_key,
+        transcript.initiator.device_signing_public_key,
         &initiator_proof,
     )
     .map_err(|_| {

@@ -3,6 +3,12 @@
 //! Signed and persisted wire types intentionally begin in Phase 01. Phase 00
 //! keeps only stable crate boundaries and protocol names.
 
+#[cfg(test)]
+extern crate self as hub_core;
+#[cfg(test)]
+#[path = "../tests/support/region_growth.rs"]
+mod region_growth;
+
 pub mod account_backup;
 pub mod account_backup_buddy;
 pub mod account_governance;

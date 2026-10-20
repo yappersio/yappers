@@ -52,20 +52,22 @@ mod tests {
             device_id: author.device_id(),
             device_generation: author.generation(),
         };
-        let signed = author.sign_checkpoint_attestation(unsigned).unwrap();
+        let signed = author
+            .sign_checkpoint_attestation(unsigned.clone())
+            .unwrap();
         let public_key = author.signing_key().public_key();
         verify_checkpoint_attestation_signature(public_key, &signed).unwrap();
         for changed in [
             CheckpointAttestationUnsigned {
                 checkpoint_operation_id: RoomOperationId::from_bytes([0x32; 32]),
-                ..unsigned
+                ..unsigned.clone()
             },
             CheckpointAttestationUnsigned {
                 state_root: [0x33; 32],
-                ..unsigned
+                ..unsigned.clone()
             },
         ] {
-            let mut forged = signed;
+            let mut forged = signed.clone();
             forged.unsigned = changed;
             assert!(matches!(
                 verify_checkpoint_attestation_signature(public_key, &forged),

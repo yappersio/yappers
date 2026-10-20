@@ -259,7 +259,7 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
         attestation: &SignedCheckpointAttestation,
     ) -> Result<bool, ScopedRoomError> {
-        let unsigned = attestation.unsigned;
+        let unsigned = attestation.unsigned.clone();
         if unsigned.room_id != room_id {
             return Ok(false);
         }

@@ -15,7 +15,7 @@ use crate::{
 
 /// An encrypted account backup file, header and envelope included, is at most 2 MiB.
 pub const MAX_ACCOUNT_BACKUP_BYTES: usize = 2 * 1024 * 1024;
-pub const MAX_ACCOUNT_BACKUP_ENVELOPE_BYTES: usize = 512 + crate::limits::SMALL_EXTENSION_BYTES + 1;
+pub const MAX_ACCOUNT_BACKUP_ENVELOPE_BYTES: usize = 512;
 pub const ACCOUNT_BACKUP_HEADER_BYTES: usize = 12;
 pub const ACCOUNT_BACKUP_TAG_BYTES: usize = 16;
 pub const ACCOUNT_BACKUP_FILE_MAGIC: &[u8; 8] = b"HUBABK\0\x01";

@@ -182,7 +182,6 @@ struct BootstrapBinding<'a> {
 impl<'a> From<&'a HubCardGovernanceBootstrapAnchorUnsigned> for BootstrapBinding<'a> {
     fn from(value: &'a HubCardGovernanceBootstrapAnchorUnsigned) -> Self {
         Self {
-            ext: Default::default(),
             candidate_card_hash: value.candidate_card_hash,
             account_id: value.account_id,
             target_manifest_id: value.target_manifest_id,
@@ -204,7 +203,6 @@ impl<'a> From<&'a HubCardGovernanceBootstrapAnchorUnsigned> for BootstrapBinding
 impl<'a> From<&'a HubCardGovernanceBootstrapPageUnsigned> for BootstrapBinding<'a> {
     fn from(value: &'a HubCardGovernanceBootstrapPageUnsigned) -> Self {
         Self {
-            ext: Default::default(),
             candidate_card_hash: value.candidate_card_hash,
             account_id: value.account_id,
             target_manifest_id: value.target_manifest_id,

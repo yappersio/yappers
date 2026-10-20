@@ -347,7 +347,8 @@ pub enum RoomScopedReactionShapeError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::codec::{decode_canonical_body, encode_canonical_body};
+    use crate::codec::decode_canonical_body;
+    use crate::region_growth::encode_canonical_body;
 
     fn emoji(value: &str, at: u64) -> ReactedEmoji {
         ReactedEmoji {

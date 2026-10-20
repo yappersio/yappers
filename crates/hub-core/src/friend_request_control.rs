@@ -14,7 +14,7 @@ use crate::{
     wire::{Ed25519Signature, WireVersion},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FriendRequestTarget {
     pub attempt_id: FriendRequestAttemptId,
     pub attempt: FriendRequestAttemptBody,

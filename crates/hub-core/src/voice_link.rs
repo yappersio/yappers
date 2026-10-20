@@ -203,7 +203,7 @@ impl VoiceLinkHello {
 }
 
 /// Both hellos of one link, the input of its digest and proofs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VoiceLinkTranscript {
     pub version: WireVersion,
     pub initiator: VoiceLinkHello,
@@ -337,7 +337,7 @@ impl VoiceLinkProofUnsigned {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedVoiceLinkProof {
     pub version: WireVersion,
     pub unsigned: VoiceLinkProofUnsigned,

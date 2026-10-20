@@ -284,6 +284,16 @@ extensions! {
     pub struct OpaqueExtensions {}
 }
 
+impl OpaqueExtensions {
+    /// An absent region, also usable by constant wire constructors.
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self {
+            unknown: UnknownFields(Vec::new()),
+        }
+    }
+}
+
 /// Writes a region's entries, known and unknown merged in ascending field order, without the
 /// region's own length prefix. Fields never repeat: decoding routes every known number to its
 /// known slot.
@@ -525,23 +535,21 @@ pub fn decode_canonical_body<T: CanonicalBody>(bytes: &[u8]) -> Result<T, Canoni
 
 /// Reads a body that ends where its extension region would begin: the canonical encoding of an
 /// empty region, which the region read must be, and the bytes exactly the canonical encoding of the
-/// value read. Anything else is the truncated body it looks like.
+/// value read. A complete core still reports its shape/noncanonical error;
+/// appending a byte must never repair a truncated nonempty region.
 fn restore_region<T: CanonicalBody>(bytes: &[u8]) -> Result<T, CanonicalWireError> {
     let truncated = || CanonicalWireError::Decode(postcard::Error::DeserializeUnexpectedEnd);
     let mut restored = bytes.to_vec();
     restored.push(0);
-    match parse_canonical_body::<T>(&restored) {
-        Ok(value) => {
-            if value.extensions().is_some_and(|region| !region.is_empty())
-                || serialize_canonical(&value, usize::MAX)? != bytes
-            {
-                return Err(truncated());
-            }
-            Ok(value)
-        }
-        Err(error @ CanonicalWireError::Unknown(_)) => Err(error),
-        Err(_) => Err(truncated()),
+    let (value, remainder) = postcard::take_from_bytes::<T>(&restored).map_err(|_| truncated())?;
+    if !remainder.is_empty() || value.extensions().is_none_or(|region| !region.is_empty()) {
+        return Err(truncated());
     }
+    validate_parsed_body(&value, remainder)?;
+    if serialize_canonical(&value, usize::MAX)? != bytes {
+        return Err(CanonicalWireError::NonCanonical);
+    }
+    Ok(value)
 }
 
 /// Parses `bytes` as a whole body. A value naming a kind this build does not know parses, for the
@@ -550,6 +558,14 @@ fn restore_region<T: CanonicalBody>(bytes: &[u8]) -> Result<T, CanonicalWireErro
 fn parse_canonical_body<T: CanonicalBody>(bytes: &[u8]) -> Result<T, CanonicalWireError> {
     let (value, remainder) =
         postcard::take_from_bytes::<T>(bytes).map_err(CanonicalWireError::Decode)?;
+    validate_parsed_body(&value, remainder)?;
+    Ok(value)
+}
+
+fn validate_parsed_body<T: CanonicalBody>(
+    value: &T,
+    remainder: &[u8],
+) -> Result<(), CanonicalWireError> {
     value.validate_nested_regions()?;
     let shape = value.validate_shape();
     let unknown = shape.err().and_then(CanonicalShapeError::unknown_part);
@@ -564,7 +580,7 @@ fn parse_canonical_body<T: CanonicalBody>(bytes: &[u8]) -> Result<T, CanonicalWi
     if unknown.is_none() {
         shape.map_err(shape_error::<T>)?;
     }
-    Ok(value)
+    Ok(())
 }
 
 fn shape_error<T: CanonicalBody>(error: CanonicalShapeError) -> CanonicalWireError {

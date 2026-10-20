@@ -135,7 +135,7 @@ impl TypingSignalUnsigned {
 
 /// A typing signal with its author device's Ed25519 signature under
 /// `SignatureDomain::TypingSignal`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedTypingSignal {
     pub version: WireVersion,
     pub unsigned: TypingSignalUnsigned,

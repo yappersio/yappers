@@ -2527,7 +2527,7 @@ impl RoomScopedFrameKind {
                     return Err(RoomScopedSessionShapeError::EmptySelector);
                 }
                 let order = |attestation: &SignedCheckpointAttestation| {
-                    let unsigned = attestation.unsigned;
+                    let unsigned = &attestation.unsigned;
                     (
                         unsigned.checkpoint_operation_id,
                         unsigned.account_id,
