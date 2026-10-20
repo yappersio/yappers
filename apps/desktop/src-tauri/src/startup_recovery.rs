@@ -23,13 +23,35 @@ use std::{
 };
 
 use serde::Serialize;
-use tauri::{AppHandle, Manager};
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::state::{DesktopStartupFailure, DesktopState};
 
 /// How many siblings a move tries when the time-named one is taken.
 const MOVE_ASIDE_ATTEMPTS: u32 = 100;
+
+pub(crate) static PHASE_APP: OnceLock<AppHandle> = OnceLock::new();
+static OPTIMIZING: AtomicBool = AtomicBool::new(false);
+
+#[tauri::command]
+pub(crate) fn get_startup_phase() -> Option<&'static str> {
+    OPTIMIZING
+        .load(Ordering::Acquire)
+        .then_some("optimizing_storage")
+}
+
+pub(crate) fn set_startup_phase(active: bool) {
+    if OPTIMIZING.swap(active, Ordering::AcqRel) != active {
+        if let Some(app) = PHASE_APP.get() {
+            let _ = app.emit("startup-phase", get_startup_phase());
+        }
+    }
+}
 
 /// What a later open needs, and why the last one failed.
 pub(crate) struct DesktopStartup {
@@ -116,6 +138,7 @@ impl DesktopStartup {
             tracing::error!(%error, "desktop state open did not finish");
             Err(DesktopStartupFailure::StoreOpen)
         });
+        set_startup_phase(false); // Also clear a phase left by an open worker panic.
         self.set_failure(opened.as_ref().err().copied());
         opened
     }

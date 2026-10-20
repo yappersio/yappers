@@ -48,6 +48,8 @@ import { buildSpaceState, participantRecord } from "./scoped-state.mjs";
 export const PREVIEW_SCENARIOS = {
   ...MAILBOX_RECOVERY_SCENARIOS,
   default: "Connected account with five busy Spaces, friends and direct messages",
+  downloads: "Downloaded received and own files with long names",
+  "startup-optimizing": "Startup storage optimization phase",
   "push-privacy": "Wake-up push follows the mobile privacy-mode default",
   "voice-connected": "Like default, with this device in Tokyo Crew's Lounge voice channel",
   "voice-reconnecting": "Like voice-connected, but Aiko's link is retrying",
@@ -292,6 +294,10 @@ function relaysFor({ offline, onboarding, server, serverDown }) {
 
 function directMessagesFor(empty, scenario) {
   if (empty) return {};
+  if (scenario === "downloads") return { [accountId("aiko")]: { readThrough: 2, messages: [
+    ["out", 20, "My copy", [{ file: "Sent by me.png", type: "image/png", bytes: 1200, state: "available" }]],
+    ["in", 10, "Received", [{ file: "İstanbul  李小龍 — çok-uzun-dosya-adı-2026-arşiv-çalışması.png", type: "image/png", bytes: 3456789, state: "available" }]],
+  ] } };
   return withMessageLabDm(
     scenario,
     Object.fromEntries(
@@ -484,7 +490,7 @@ export function buildPreviewWorld(scenario, options = {}) {
     scenario,
     defaultRoute: defaultRoutes[scenario] ?? null,
     delayMs: options.delayMs ?? (scenario === "loading" ? LOADING_DELAY_MS : 0),
-    holdSnapshot: scenario === "startup",
+    holdSnapshot: scenario === "startup" || scenario === "startup-optimizing",
     handoffMode: onboarding ? "play" : "skip",
     offline,
     networkStarting,

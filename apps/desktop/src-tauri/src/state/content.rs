@@ -130,6 +130,49 @@ enum ContentProviderActivityOutcome {
 }
 
 impl DesktopState {
+    pub async fn remove_download(
+        &self,
+        binding: LocalDeviceBinding,
+        target: hub_app::downloads::DownloadTarget,
+        expected: super::attachment_safety::ReceivedAttachmentExpectedMetadata,
+    ) -> Result<(), &'static str> {
+        let context = self
+            .capture_network_operation_context(DesktopStateError::StateUnavailable)
+            .await
+            .map_err(|_| "download_changed")?;
+        let blobs = self
+            .content_blobs
+            .lock()
+            .await
+            .as_ref()
+            .cloned()
+            .ok_or("download_unavailable")?;
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, || {
+                DesktopStateError::StateUnavailable
+            })
+            .await
+            .map_err(|_| "download_changed")?;
+        let current = || self.require_content_binding(context, &binding).is_ok();
+        if !current() {
+            return Err("download_changed");
+        }
+        let intent =
+            expected.fetch_intent(super::attachment_safety::ReceivedAttachmentFetchPurpose::Manual);
+        let result = hub_app::downloads::remove_download(
+            &self.app,
+            device.signing_device(),
+            &blobs,
+            target,
+            &intent,
+            current,
+        )
+        .await;
+        // A failed exact unpin may follow a durable release; refresh availability either way.
+        self.revision.fetch_add(1, Ordering::AcqRel);
+        result
+    }
+
     pub async fn content_resource_settings(
         &self,
     ) -> Result<ContentResourceSettingsResponse, DesktopStateError> {

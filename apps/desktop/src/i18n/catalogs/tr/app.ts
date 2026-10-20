@@ -5,6 +5,7 @@ export const appMessages: MessageCatalog["app"] = {
   refreshStatus: "Durumu yenile",
   backupOpening: "Yedek açılıyor",
   appOpening: "Yappers açılıyor",
+  optimizingStorage: "Bu cihazda depolama alanı düzenleniyor…",
   localDataUnavailable: "Yerel veri okunamadı.",
   schemaResetRequired:
     "Bu veriler başka bir Yappers sürümüne ait. Sıfırdan başlarsan eski veriler yeni adlı bir klasörde saklanır.",

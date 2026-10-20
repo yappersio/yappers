@@ -1422,7 +1422,10 @@ impl DesktopState {
         data_dir: Option<&Path>,
         network_config: Option<DesktopNetworkConfig>,
     ) -> Result<Self, DesktopOpenError> {
-        let app = HubApp::open(data_dir)?;
+        let app = HubApp::open_with_compaction(
+            data_dir,
+            Some(&crate::startup_recovery::set_startup_phase),
+        )?;
         let app = Arc::new(app);
         let schema_version = app.store().schema_version()?;
         let pairing_recovery = app.pairing_recovery_status()?;

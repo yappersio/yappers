@@ -3,6 +3,7 @@ export const appMessages = {
   refreshStatus: "Refresh status",
   backupOpening: "Opening backup",
   appOpening: "Opening Yappers",
+  optimizingStorage: "Optimizing storage on this device…",
   localDataUnavailable: "Local data could not be read.",
   schemaResetRequired:
     "Another Yappers version wrote this data. Starting fresh keeps it in a renamed folder.",

@@ -328,6 +328,8 @@ describe("shared content", () => {
         {
           createOperationId: OPERATION_ID,
           authorAccountId: PEER_ACCOUNT_ID,
+          authorDisplayName: "Ada  Park",
+          originAccountId: PEER_ACCOUNT_ID,
           createdAtMs: 9,
           item: { kind: "attachment", attachment: channelAttachment },
         },
@@ -343,6 +345,8 @@ describe("shared content", () => {
       limit: 10,
     });
     expect(page.entries[0]?.item).toEqual({ kind: "attachment", attachment: channelAttachment });
+    expect(page.entries[0]?.authorDisplayName).toBe("Ada  Park");
+    expect(page.entries[0]?.originAccountId).toBe(PEER_ACCOUNT_ID);
     expect(page.nextCursor).toBe("ab".repeat(40));
     await expect(scopedSharedContent("bad", CHANNEL_ID, "media")).rejects.toThrow();
   });

@@ -8,7 +8,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 
-import { commandErrorCode, moveDataAsideAndRestart } from "../bridge/backend";
+import { commandErrorCode, moveDataAsideAndRestart, observeStartupPhase } from "../bridge/backend";
 import { safeDiagnosticCode } from "../features/feedback/feedbackModel";
 import type { OnboardingStage } from "../features/onboarding/model/deriveStage";
 import { OnboardingCard } from "../features/onboarding/OnboardingCard";
@@ -63,6 +63,8 @@ function LoadingState() {
   const { messages } = useI18n();
   const Wordmark = useDecor("Wordmark");
   const [shown, setShown] = useState(false);
+  const [optimizing, setOptimizing] = useState(false);
+  useEffect(() => observeStartupPhase(setOptimizing), []);
   useEffect(() => {
     const timer = window.setTimeout(() => setShown(true), LOADING_SHOW_DELAY_MS);
     return () => window.clearTimeout(timer);
@@ -74,16 +76,20 @@ function LoadingState() {
       data-shown={shown ? "" : undefined}
       role="status"
       aria-busy="true"
+      style={{ minWidth: 0, maxWidth: "calc(100vw - var(--hub-space-20))", whiteSpace: "normal" }}
       className="hub-has-scope hub-scope-startup hub-has-part hub-part-loading"
     >
       {shown ? (
         <>
           <Wordmark size="lg" />
           <span data-scope="startup" data-part="loading-line" data-type="body"
+            style={{ maxWidth: "100%" }}
             className="hub-has-scope hub-scope-startup hub-has-part hub-part-loading-line"
           >
             <HubSpinner size={20} />
-            {messages.app.appOpening}
+            <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>
+              {optimizing ? messages.app.optimizingStorage : messages.app.appOpening}
+            </span>
           </span>
         </>
       ) : null}

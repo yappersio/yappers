@@ -2,6 +2,22 @@ import { commandErrorMessage } from "../../commandErrors";
 import type { ContentResourceSettings } from "../../../bridge/backend";
 
 export const settingsMessages = {
+  downloadsTitle: "Downloads",
+  downloadsDm: "Direct message",
+  downloadsRefresh: "Refresh",
+  downloadsNext: "Continue",
+  downloadsContinueHint: "Continue checking files.",
+  downloadsEmpty: "No more files on this device in the conversations checked.",
+  downloadsPartial: "Some conversations couldn't be read. The others were checked. Refresh to try again.",
+  downloadsSentByYou: "Sent by you",
+  downloadsRemove: "Remove",
+  downloadsRemoveTitle: "Remove from this device?",
+  downloadsConfirm: "Remove this file from this device? Friends and Space members can't download it from you anymore; they can still get it from anyone else who has it.",
+  downloadsChanged: "This file or your session changed. Refresh and try again.",
+  downloadsRemoved: "File removed from this device.",
+  downloadsError: (code: string) => code === "download_held" ? "This file is in use or still needs to be kept on this device. Try again after it is released." :
+    code === "download_sent_by_you" ? "Files sent by you are kept on this device." :
+    code === "download_changed" ? "This file or your session changed. Refresh and try again." : "The file operation couldn't finish. Refresh and try again.",
   accountBackupImport: "Import backup file",
   accountBackupImporting: "Importing…",
   accountBackupImportConfirmTitle: "Import a backup file?",

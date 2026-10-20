@@ -1,4 +1,4 @@
-use redb::{ReadableDatabase, ReadableTableMetadata};
+use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 
 use crate::{StoreError, StoreResult, repository_usage, schema};
 
@@ -280,8 +280,16 @@ pub(crate) fn rebuild_inbox_derived_rows_in_write(
 pub(crate) fn read_version(database: &redb::Database) -> StoreResult<u64> {
     let read = database.begin_read()?;
     let meta = read.open_table(schema::META)?;
-    if meta.len()? != 1 {
+    if !(1..=4).contains(&meta.len()?) {
         return Err(StoreError::MissingSchema);
+    }
+    for row in meta.iter()? {
+        let (key, _) = row?;
+        if key.value() != schema::SCHEMA_VERSION_KEY
+            && !crate::startup_compaction::is_meta_key(key.value())
+        {
+            return Err(StoreError::MissingSchema);
+        }
     }
     meta.get(schema::SCHEMA_VERSION_KEY)?
         .map(|version| version.value())

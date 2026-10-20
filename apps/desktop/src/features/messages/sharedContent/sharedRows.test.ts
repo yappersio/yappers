@@ -92,6 +92,8 @@ describe("scopedSharedRows", () => {
         {
           createOperationId: "o1".padEnd(64, "0"),
           authorAccountId: "a".repeat(64),
+          authorDisplayName: null,
+          originAccountId: "a".repeat(64),
           createdAtMs: 9,
           item: {
             kind: "attachment",
@@ -108,6 +110,8 @@ describe("scopedSharedRows", () => {
         {
           createOperationId: "o2".padEnd(64, "0"),
           authorAccountId: "b".repeat(64),
+          authorDisplayName: null,
+          originAccountId: null,
           createdAtMs: 8,
           item: { kind: "link", url: "https://b.example" },
         },
@@ -225,12 +229,16 @@ describe("scopedRowHidden (test round 1, T29j)", () => {
       {
         createOperationId: "1".repeat(64),
         authorAccountId,
+        authorDisplayName: null,
+        originAccountId: null,
         createdAtMs: 5,
         item: { kind: "link", url: "https://a.example/x" },
       },
       {
         createOperationId: "2".repeat(64),
         authorAccountId,
+        authorDisplayName: null,
+        originAccountId: authorAccountId,
         createdAtMs: 4,
         item: {
           kind: "attachment",

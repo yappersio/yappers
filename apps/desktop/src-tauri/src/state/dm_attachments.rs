@@ -368,6 +368,8 @@ pub struct ScopedSharedContentResponse {
 struct ScopedSharedEntrySnapshot {
     create_operation_id: String,
     author_account_id: String,
+    author_display_name: Option<String>,
+    origin_account_id: Option<String>,
     created_at_ms: u64,
     item: ScopedSharedItemSnapshot,
 }
@@ -1471,6 +1473,13 @@ fn scoped_shared_content_response(page: ScopedSharedContentPage) -> ScopedShared
             .map(|entry| ScopedSharedEntrySnapshot {
                 create_operation_id: encode_id(entry.create_operation_id.as_bytes()),
                 author_account_id: encode_id(entry.author_account_id.as_bytes()),
+                author_display_name: entry.author_display_name,
+                origin_account_id: match &entry.item {
+                    ScopedSharedItem::Attachment(file) => {
+                        file.origin_account_id.map(|id| encode_id(id.as_bytes()))
+                    }
+                    ScopedSharedItem::Link(_) => None,
+                },
                 created_at_ms: entry.created_at_ms,
                 item: match entry.item {
                     ScopedSharedItem::Attachment(attachment) => {

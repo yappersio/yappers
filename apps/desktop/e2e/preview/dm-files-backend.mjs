@@ -192,6 +192,13 @@ export function createDmFileCommands({ world, host, conversation, sendText, deli
       if (selection.generation !== args.generation || file === undefined) refuse("space_attachment_selection_invalid");
       return previewBoundedImage(file.fileName, Number(file.sizeBytes));
     },
+    remove_download(args) {
+      const { message, file } = findFile(args);
+      if (message.direction === "outgoing") refuse("download_sent_by_you");
+      if (file.file !== args.expected.fileName || file.bytes !== args.expected.plaintextBytes) refuse("download_changed");
+      file.state = "not_downloaded";
+      return null;
+    },
     attachment_selection_thumbnail(args) {
       const selection = findSelection({ ...args, ...args.target });
       const file = selection.files[args.attachmentIndex];

@@ -220,6 +220,7 @@ export function ScopedMessageAttachmentView({
 
   return (
     <InlineAttachmentMedia identity={`${accountId}:${spaceId}:${channelId}:${createOperationId}:${attachment.originOperationId}`}
+      automaticDownloadId={`space:${attachment.originOperationId}`}
       source={viewerSource} available={attachment.state === "available"} downloadable={automatic && attachment.state === "not_downloaded"}
       download={download} onOpen={() => setViewer("open")}
       thumbnail={(live, reducedMotion) => loadStoredAttachmentImage(attachment, { kind: "spaceChannel", spaceId, channelId,

@@ -128,6 +128,16 @@ export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voi
     revoke: (deviceId, deviceGeneration) => mockInvoke("revoke_device", { deviceId, deviceGeneration }),
   });
   internals.invoke = async (command, args = {}) => {
+    if (command === "get_startup_phase") return scenario === "startup-optimizing" ? "optimizing_storage" : null;
+    if (command === "remove_download") {
+      const hex = (bytes) => bytes.map((byte) => byte.toString(16).padStart(2, "0")).join("");
+      const ids = (args.target.dm ?? args.target.space).map(hex);
+      return args.target.dm ? directMessages.invoke(command, { peerAccountId: ids[0], deliveryId: ids[1], contentId: ids[2], expected: args.expected }) :
+        scoped.invoke(command, { spaceId: ids[0], channelId: ids[1], createOperationId: ids[2], originOperationId: ids[3], expected: args.expected });
+    }
+    if (scenario === "downloads" && command === "dm_shared_content" && args.kind === "media" && args.beforeSeq === null) {
+      return { entries: [], nextBeforeSeq: "99999" }; // Empty pages must not end a scan.
+    }
     if (startupError !== null && (command === "get_app_snapshot" || command === "app_password_status")) {
       throw { code: startupError };
     }

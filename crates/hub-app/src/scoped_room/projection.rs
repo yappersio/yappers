@@ -1427,6 +1427,26 @@ impl ScopedRoomUseCases {
             .collect())
     }
 
+    /// Local cached names for a bounded shared-content page; never requests member cards.
+    pub(crate) fn shared_content_names(
+        &self,
+        room_id: RoomId,
+        accounts: impl IntoIterator<Item = AccountId>,
+    ) -> Result<std::collections::BTreeMap<AccountId, String>, ScopedProjectionError> {
+        let local = self.local_account_id()?;
+        let state = governance::state(&self.app, room_id)?;
+        if !state.is_member(local) {
+            return Err(ScopedRoomError::NotSpaceMember {
+                room_id,
+                account_id: local,
+            }
+            .into());
+        }
+        Ok(member_profiles::member_display_names(
+            &self.app, room_id, &state, local, accounts,
+        ))
+    }
+
     /// P-PRESENCE-SCALE section 3: [`Self::space_members`] one page at a
     /// time, for a virtualized member list: at most `limit` members, those
     /// after `after` in ascending account order, each named from its names

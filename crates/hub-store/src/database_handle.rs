@@ -133,9 +133,10 @@ struct Retry {
 }
 
 impl DatabaseHandle {
-    pub(crate) fn open(path: PathBuf) -> StoreResult<Self> {
+    pub(crate) fn open(path: PathBuf, progress: Option<&dyn Fn(bool)>) -> StoreResult<Self> {
         Self::open_inner(
             path,
+            progress,
             #[cfg(any(test, feature = "test-support"))]
             Arc::new(AtomicBool::new(false)),
         )
@@ -146,22 +147,37 @@ impl DatabaseHandle {
     #[cfg(test)]
     pub(crate) fn open_with_write_fault(
         path: PathBuf,
+        progress: Option<&dyn Fn(bool)>,
         write_fault: Arc<AtomicBool>,
     ) -> StoreResult<Self> {
-        Self::open_inner(path, write_fault)
+        Self::open_inner(path, progress, write_fault)
     }
 
     fn open_inner(
         path: PathBuf,
+        progress: Option<&dyn Fn(bool)>,
         #[cfg(any(test, feature = "test-support"))] write_fault: Arc<AtomicBool>,
     ) -> StoreResult<Self> {
-        let first = Arc::new(open_generation(
-            &path,
-            0,
-            #[cfg(any(test, feature = "test-support"))]
-            Arc::clone(&write_fault),
-        )?);
-        let repaired = AtomicBool::new(first.repaired);
+        let open = || {
+            open_generation(
+                &path,
+                0,
+                #[cfg(any(test, feature = "test-support"))]
+                Arc::clone(&write_fault),
+            )
+        };
+        let mut first = open()?;
+        let initially_repaired = first.repaired;
+        if let Some(progress) = progress {
+            if let Err(error) = crate::startup_compaction::run(&mut first.database, &path, progress)
+            {
+                tracing::warn!(%error, "optional compaction unavailable; opening normally");
+                drop(first);
+                first = open()?;
+            }
+        }
+        let first = Arc::new(first);
+        let repaired = AtomicBool::new(initially_repaired || first.repaired);
         Ok(Self {
             shared: Arc::new(Shared {
                 path,

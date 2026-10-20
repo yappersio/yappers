@@ -73,10 +73,20 @@ pub struct Store {
 
 impl Store {
     pub fn open(data_dir: Option<&Path>) -> StoreResult<Self> {
+        Self::open_with_compaction(data_dir, None)
+    }
+
+    /// Startup only; the observer runs synchronously before the store is shared.
+    pub fn open_with_compaction(
+        data_dir: Option<&Path>,
+        progress: Option<&dyn Fn(bool)>,
+    ) -> StoreResult<Self> {
         let data_dir = DataDir::resolve(data_dir)?;
         let instance_lock = data_dir.lock()?;
-        let database =
-            crate::database_handle::DatabaseHandle::open(data_dir.path().join(DATABASE_FILE))?;
+        let database = crate::database_handle::DatabaseHandle::open(
+            data_dir.path().join(DATABASE_FILE),
+            progress,
+        )?;
         Self::finish_open(data_dir, database, instance_lock)
     }
 
@@ -87,10 +97,20 @@ impl Store {
         data_dir: &Path,
         write_fault: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ) -> StoreResult<Self> {
+        Self::open_with_compaction_fault(data_dir, None, write_fault)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_with_compaction_fault(
+        data_dir: &Path,
+        progress: Option<&dyn Fn(bool)>,
+        write_fault: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> StoreResult<Self> {
         let data_dir = DataDir::resolve(Some(data_dir))?;
         let instance_lock = data_dir.lock()?;
         let database = crate::database_handle::DatabaseHandle::open_with_write_fault(
             data_dir.path().join(DATABASE_FILE),
+            progress,
             write_fault,
         )?;
         Self::finish_open(data_dir, database, instance_lock)
