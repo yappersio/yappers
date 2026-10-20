@@ -2,46 +2,18 @@
 //! M12): presence travels only between live peers, so the signature is what
 //! lets a forwarded state be checked against the participant's own device.
 
-use crate::{CryptoError, provider::SigningSecret};
-use hub_core::{
-    domains::SignatureDomain,
-    voice_state::{SignedVoiceState, VoiceStateUnsigned},
-    wire::{Ed25519PublicKey, WireVersion},
-};
+use hub_core::voice_state::{SignedVoiceState, VoiceStateUnsigned};
 
-pub(crate) fn sign_voice_state(
-    key: &SigningSecret,
-    unsigned: VoiceStateUnsigned,
-) -> Result<SignedVoiceState, CryptoError> {
-    unsigned
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let device_signature = super::sign_canonical(key, SignatureDomain::VoiceState, &unsigned)?;
-    Ok(SignedVoiceState {
-        version: WireVersion::new(),
-        unsigned,
-        device_signature,
-    })
+signed_body! {
+    SignedVoiceState, VoiceStateUnsigned, VoiceState, device_signature;
+    validate_shape, InvalidProtocolBody; sign_voice_state; pub verify_voice_state_signature;
+    [] []
 }
 
-/// Checks shape and the supplied device key's signature only. That the key
-/// is the named device's in the participant's current manifest, the
-/// participant's standing in the channel, freshness and supersession are the
-/// receiver's separate checks.
-pub fn verify_voice_state_signature(
-    public_key: Ed25519PublicKey,
-    state: &SignedVoiceState,
-) -> Result<(), CryptoError> {
-    state
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    super::verify_canonical(
-        public_key,
-        SignatureDomain::VoiceState,
-        &state.unsigned,
-        state.device_signature,
-    )
-}
+// Checks shape and the supplied device key's signature only. That the key
+// is the named device's in the participant's current manifest, the
+// participant's standing in the channel, freshness and supersession are the
+// receiver's separate checks.
 
 #[cfg(test)]
 mod tests {

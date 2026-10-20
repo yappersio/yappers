@@ -3,28 +3,17 @@
 //! the signature and the exact manifest it names are what let a forwarded
 //! card be checked against its author account.
 
-use crate::{CryptoError, provider::SigningSecret};
+use crate::CryptoError;
 use hub_core::{
     domains::SignatureDomain,
     manifest::DeviceManifest,
     room_member_profile_card::{RoomMemberProfileCard, RoomMemberProfileCardUnsigned},
-    wire::WireVersion,
 };
 
-pub(crate) fn sign_room_member_profile_card(
-    key: &SigningSecret,
-    unsigned: RoomMemberProfileCardUnsigned,
-) -> Result<RoomMemberProfileCard, CryptoError> {
-    unsigned
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let device_signature =
-        super::sign_canonical(key, SignatureDomain::RoomMemberProfileCard, &unsigned)?;
-    Ok(RoomMemberProfileCard {
-        version: WireVersion::new(),
-        unsigned,
-        device_signature,
-    })
+signed_body! {
+    RoomMemberProfileCard, RoomMemberProfileCardUnsigned, RoomMemberProfileCard, device_signature;
+    validate_shape, InvalidProtocolBody; sign_room_member_profile_card; ;
+    [] []
 }
 
 /// Checks shape, that `manifest` is exactly the manifest the card names --

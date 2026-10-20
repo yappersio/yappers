@@ -2,47 +2,18 @@
 //! (P-SPACE-CHECKPOINTS section 6): a joiner relayed attestations by third
 //! parties checks each against its author's own device.
 
-use crate::{CryptoError, provider::SigningSecret};
-use hub_core::{
-    domains::SignatureDomain,
-    governance_checkpoint::{CheckpointAttestationUnsigned, SignedCheckpointAttestation},
-    wire::{Ed25519PublicKey, WireVersion},
-};
+use hub_core::governance_checkpoint::{CheckpointAttestationUnsigned, SignedCheckpointAttestation};
 
-pub(crate) fn sign_checkpoint_attestation(
-    key: &SigningSecret,
-    unsigned: CheckpointAttestationUnsigned,
-) -> Result<SignedCheckpointAttestation, CryptoError> {
-    unsigned
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let device_signature =
-        super::sign_canonical(key, SignatureDomain::CheckpointAttestation, &unsigned)?;
-    Ok(SignedCheckpointAttestation {
-        version: WireVersion::new(),
-        unsigned,
-        device_signature,
-    })
+signed_body! {
+    SignedCheckpointAttestation, CheckpointAttestationUnsigned, CheckpointAttestation, device_signature;
+    validate_shape, InvalidProtocolBody; sign_checkpoint_attestation; pub verify_checkpoint_attestation_signature;
+    [] []
 }
 
-/// Checks shape and the supplied device key's signature only. That the key
-/// is the named device's in the author's current manifest, the author's
-/// standing in the Space and the checkpoint's own verdict are the
-/// receiver's separate checks.
-pub fn verify_checkpoint_attestation_signature(
-    public_key: Ed25519PublicKey,
-    attestation: &SignedCheckpointAttestation,
-) -> Result<(), CryptoError> {
-    attestation
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    super::verify_canonical(
-        public_key,
-        SignatureDomain::CheckpointAttestation,
-        &attestation.unsigned,
-        attestation.device_signature,
-    )
-}
+// Checks shape and the supplied device key's signature only. That the key
+// is the named device's in the author's current manifest, the author's
+// standing in the Space and the checkpoint's own verdict are the
+// receiver's separate checks.
 
 #[cfg(test)]
 mod tests {

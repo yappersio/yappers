@@ -2,28 +2,17 @@
 //! each other's states, so the signature is what binds a forwarded state to
 //! its reactor account's device.
 
-use crate::{CryptoError, provider::SigningSecret};
+use crate::CryptoError;
 use hub_core::{
     domains::SignatureDomain,
     manifest::DeviceManifest,
     room_scoped_reaction::{RoomScopedReactionState, RoomScopedReactionStateUnsigned},
-    wire::WireVersion,
 };
 
-pub(crate) fn sign_room_scoped_reaction_state(
-    key: &SigningSecret,
-    unsigned: RoomScopedReactionStateUnsigned,
-) -> Result<RoomScopedReactionState, CryptoError> {
-    unsigned
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let device_signature =
-        super::sign_canonical(key, SignatureDomain::RoomScopedReactionState, &unsigned)?;
-    Ok(RoomScopedReactionState {
-        version: WireVersion::new(),
-        unsigned,
-        device_signature,
-    })
+signed_body! {
+    RoomScopedReactionState, RoomScopedReactionStateUnsigned, RoomScopedReactionState, device_signature;
+    validate_shape, InvalidProtocolBody; sign_room_scoped_reaction_state; ;
+    [] []
 }
 
 /// Checks shape, that `manifest` is the reactor account's, that the signer

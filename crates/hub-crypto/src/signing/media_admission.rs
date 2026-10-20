@@ -5,11 +5,17 @@ use std::fmt;
 use hub_core::{
     domains::SignatureDomain,
     media_admission::{MediaAdmissionLeaseUnsigned, SignedMediaAdmissionLease},
-    wire::{Ed25519PublicKey, WireVersion},
+    wire::Ed25519PublicKey,
 };
 use zeroize::Zeroizing;
 
 use crate::{CryptoError, provider::SigningSecret};
+
+signed_body! {
+    SignedMediaAdmissionLease, MediaAdmissionLeaseUnsigned, MediaAdmissionLease, server_signature;
+    validate_shape, InvalidProtocolBody; sign_media_admission_lease; ;
+    [] []
+}
 
 /// Dedicated server signing role, without device or account authority claims.
 pub struct MediaAdmissionSigningKey(SigningSecret);
@@ -35,13 +41,7 @@ impl MediaAdmissionSigningKey {
         if unsigned.issuer_public_key != self.public_key() {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        let server_signature =
-            super::sign_canonical(&self.0, SignatureDomain::MediaAdmissionLease, &unsigned)?;
-        Ok(SignedMediaAdmissionLease {
-            version: WireVersion::new(),
-            unsigned,
-            server_signature,
-        })
+        sign_media_admission_lease(&self.0, unsigned)
     }
 }
 

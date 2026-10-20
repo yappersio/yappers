@@ -1,5 +1,38 @@
 //! Typed canonical signing and strict verification.
 
+// This macro implements Signed and preserves the existing typed entry points; it adds no protocol layer.
+macro_rules! signed_body {
+    ($signed:ty, $unsigned:ty, $domain:ident, $signature:ident;
+     $validate:ident, $error:ident; $sign:ident; $($vis:vis $verify:ident)?;
+     [$($derived:ident => $derive:path),*] [$($key:ident)?]) => {
+        impl $crate::signing::Signed for $signed {
+            type Unsigned = $unsigned;
+            const DOMAIN: hub_core::domains::SignatureDomain = hub_core::domains::SignatureDomain::$domain;
+            const SHAPE_ERROR: $crate::CryptoError = $crate::CryptoError::$error;
+            fn unsigned(&self) -> &Self::Unsigned { &self.unsigned }
+            fn signature(&self) -> hub_core::wire::Ed25519Signature { self.$signature }
+            fn set_signature(&mut self, signature: hub_core::wire::Ed25519Signature) { self.$signature = signature; }
+            fn validate(&self) -> Result<(), $crate::CryptoError> {
+                self.$validate().map_err(|_| Self::SHAPE_ERROR)
+            }
+            fn new(unsigned: Self::Unsigned, _public_key: hub_core::wire::Ed25519PublicKey) -> Result<Self, $crate::CryptoError> {
+                $(let $derived = $derive(&unsigned).map_err(|_| Self::SHAPE_ERROR)?;)*
+                Ok(Self {
+                    version: hub_core::wire::WireVersion::new(), unsigned,
+                    $signature: hub_core::wire::Ed25519Signature::from_bytes([0; 64]),
+                    $($derived,)* $($key: _public_key,)?
+                })
+            }
+        }
+        pub(crate) fn $sign(key: &$crate::provider::SigningSecret, unsigned: $unsigned) -> Result<$signed, $crate::CryptoError> {
+            $crate::signing::sign(key, unsigned)
+        }
+        $($vis fn $verify(key: hub_core::wire::Ed25519PublicKey, value: &$signed) -> Result<(), $crate::CryptoError> {
+            $crate::signing::verify(key, value)
+        })?
+    };
+}
+
 mod channel_object_grant;
 mod checkpoint_attestation;
 pub(crate) use checkpoint_attestation::sign_checkpoint_attestation;
@@ -107,106 +140,22 @@ use crate::{
     provider::{SigningSecret, verify_strict},
 };
 
-pub(crate) fn sign_pairing_recovery_request(
-    signing_key: &SigningSecret,
-    unsigned: PairingRecoveryRequestUnsigned,
-) -> Result<PairingRecoveryRequest, CryptoError> {
-    unsigned
-        .validate_shape()
-        .map_err(|_| CryptoError::PairingRecoveryFailed)?;
-    let requester_signature = sign_canonical(
-        signing_key,
-        SignatureDomain::PairingRecoveryRequest,
-        &unsigned,
-    )?;
-    Ok(PairingRecoveryRequest {
-        version: WireVersion::new(),
-        unsigned,
-        requester_signature,
-    })
+signed_body! {
+    PairingRecoveryRequest, PairingRecoveryRequestUnsigned, PairingRecoveryRequest, requester_signature;
+    validate_shape, PairingRecoveryFailed; sign_pairing_recovery_request; pub(crate) verify_pairing_recovery_request_signature;
+    [] []
 }
 
-pub(crate) fn sign_pairing_recovery_bootstrap(
-    signing_key: &SigningSecret,
-    unsigned: PairingRecoveryBootstrapUnsigned,
-) -> Result<PairingRecoveryBootstrap, CryptoError> {
-    unsigned
-        .validate_shape()
-        .map_err(|_| CryptoError::PairingRecoveryFailed)?;
-    let source_signature = sign_canonical(
-        signing_key,
-        SignatureDomain::PairingRecoveryBootstrap,
-        &unsigned,
-    )?;
-    Ok(PairingRecoveryBootstrap {
-        version: WireVersion::new(),
-        unsigned,
-        source_signature,
-    })
+signed_body! {
+    PairingRecoveryBootstrap, PairingRecoveryBootstrapUnsigned, PairingRecoveryBootstrap, source_signature;
+    validate_shape, PairingRecoveryFailed; sign_pairing_recovery_bootstrap; pub verify_pairing_recovery_bootstrap_signature;
+    [] []
 }
 
-pub(crate) fn sign_pairing_recovery_installed(
-    signing_key: &SigningSecret,
-    unsigned: PairingRecoveryInstalledUnsigned,
-) -> Result<PairingRecoveryInstalled, CryptoError> {
-    unsigned
-        .validate_shape()
-        .map_err(|_| CryptoError::PairingRecoveryFailed)?;
-    let requester_signature = sign_canonical(
-        signing_key,
-        SignatureDomain::PairingRecoveryInstalled,
-        &unsigned,
-    )?;
-    Ok(PairingRecoveryInstalled {
-        version: WireVersion::new(),
-        unsigned,
-        requester_signature,
-    })
-}
-
-pub(crate) fn verify_pairing_recovery_request_signature(
-    signing_public_key: Ed25519PublicKey,
-    request: &PairingRecoveryRequest,
-) -> Result<(), CryptoError> {
-    request
-        .validate_shape()
-        .map_err(|_| CryptoError::PairingRecoveryFailed)?;
-    verify_canonical(
-        signing_public_key,
-        SignatureDomain::PairingRecoveryRequest,
-        &request.unsigned,
-        request.requester_signature,
-    )
-}
-
-pub fn verify_pairing_recovery_bootstrap_signature(
-    signing_public_key: Ed25519PublicKey,
-    bootstrap: &PairingRecoveryBootstrap,
-) -> Result<(), CryptoError> {
-    bootstrap
-        .validate_shape()
-        .map_err(|_| CryptoError::PairingRecoveryFailed)?;
-    verify_canonical(
-        signing_public_key,
-        SignatureDomain::PairingRecoveryBootstrap,
-        &bootstrap.unsigned,
-        bootstrap.source_signature,
-    )
-}
-
-pub(crate) fn verify_pairing_recovery_installed_signature(
-    signing_public_key: Ed25519PublicKey,
-    installed: &PairingRecoveryInstalled,
-) -> Result<(), CryptoError> {
-    installed
-        .validate_shape()
-        .map_err(|_| CryptoError::PairingRecoveryFailed)?;
-    verify_canonical(
-        signing_public_key,
-        SignatureDomain::PairingRecoveryInstalled,
-        &installed.unsigned,
-        installed.requester_signature,
-    )
+signed_body! {
+    PairingRecoveryInstalled, PairingRecoveryInstalledUnsigned, PairingRecoveryInstalled, requester_signature;
+    validate_shape, PairingRecoveryFailed; sign_pairing_recovery_installed; pub(crate) verify_pairing_recovery_installed_signature;
+    [] []
 }
 
 pub(crate) fn sign_root_governance(
@@ -293,19 +242,10 @@ pub(crate) fn verify_device_activation_signature(
     )
 }
 
-pub(crate) fn sign_manifest_checkpoint(
-    signing_key: &SigningSecret,
-    unsigned: DeviceManifestCheckpointUnsigned,
-) -> Result<DeviceManifestCheckpoint, CryptoError> {
-    unsigned
-        .validate_head_order()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let root_signature = sign_canonical(signing_key, SignatureDomain::DeviceManifest, &unsigned)?;
-    Ok(DeviceManifestCheckpoint {
-        version: WireVersion::new(),
-        unsigned,
-        root_signature,
-    })
+signed_body! {
+    DeviceManifestCheckpoint, DeviceManifestCheckpointUnsigned, DeviceManifest, root_signature;
+    validate_shape, InvalidProtocolBody; sign_manifest_checkpoint; ;
+    [] []
 }
 
 pub fn verify_manifest_checkpoint(
@@ -326,299 +266,81 @@ pub fn verify_manifest_checkpoint(
     )
 }
 
-pub(crate) fn sign_device_operation(
-    signing_key: &SigningSecret,
-    unsigned: SignedOpUnsigned,
-) -> Result<SignedOp, CryptoError> {
-    unsigned
-        .validate_integrity()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let device_signature =
-        sign_canonical(signing_key, SignatureDomain::DeviceOperation, &unsigned)?;
-    Ok(SignedOp {
-        version: WireVersion::new(),
-        unsigned,
-        device_signature,
-    })
+signed_body! {
+    SignedOp, SignedOpUnsigned, DeviceOperation, device_signature;
+    validate_integrity, InvalidProtocolBody; sign_device_operation; pub verify_device_operation;
+    [] []
 }
 
-pub fn verify_device_operation(
-    signing_public_key: Ed25519PublicKey,
-    operation: &SignedOp,
-) -> Result<(), CryptoError> {
-    operation
-        .validate_integrity()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    verify_canonical(
-        signing_public_key,
-        SignatureDomain::DeviceOperation,
-        &operation.unsigned,
-        operation.device_signature,
-    )
+signed_body! {
+    MailboxDeviceCommand, MailboxDeviceCommandUnsigned, MailboxCommand, device_signature;
+    validate_shape, InvalidProtocolBody; sign_mailbox_device_command; pub verify_mailbox_device_command_signature;
+    [] []
 }
 
-pub(crate) fn sign_mailbox_device_command(
-    signing_key: &SigningSecret,
-    unsigned: MailboxDeviceCommandUnsigned,
-) -> Result<MailboxDeviceCommand, CryptoError> {
-    unsigned
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let device_signature = sign_canonical(signing_key, SignatureDomain::MailboxCommand, &unsigned)?;
-    Ok(MailboxDeviceCommand {
-        version: WireVersion::new(),
-        unsigned,
-        device_signature,
-    })
+signed_body! {
+    SignedFriendRequest, FriendRequestUnsigned, FriendRequest, device_signature;
+    validate_shape, InvalidProtocolBody; sign_friend_request; pub verify_friend_request_signature;
+    [] []
 }
 
-pub fn verify_mailbox_device_command_signature(
-    signing_public_key: Ed25519PublicKey,
-    command: &MailboxDeviceCommand,
-) -> Result<(), CryptoError> {
-    command
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    verify_canonical(
-        signing_public_key,
-        SignatureDomain::MailboxCommand,
-        &command.unsigned,
-        command.device_signature,
-    )
+// Verifies canonical shape and signature against the supplied public key only.
+// Manifest, device and relationship epoch authority require separate admission.
+
+signed_body! {
+    SignedFriendRejection, FriendRejectionUnsigned, FriendRejection, device_signature;
+    validate_shape, InvalidProtocolBody; sign_friend_rejection; pub verify_friend_rejection_signature;
+    [] []
 }
 
-pub(crate) fn sign_friend_request(
-    signing_key: &SigningSecret,
-    unsigned: FriendRequestUnsigned,
-) -> Result<SignedFriendRequest, CryptoError> {
-    unsigned
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let device_signature = sign_canonical(signing_key, SignatureDomain::FriendRequest, &unsigned)?;
-    Ok(SignedFriendRequest {
-        version: WireVersion::new(),
-        unsigned,
-        device_signature,
-    })
+// Verifies canonical shape and signature against the supplied public key only.
+// Manifest, device and relationship epoch authority require separate admission.
+
+signed_body! {
+    SignedFriendCancellation, FriendCancellationUnsigned, FriendCancellation, device_signature;
+    validate_shape, InvalidProtocolBody; sign_friend_cancellation; pub verify_friend_cancellation_signature;
+    [] []
 }
 
-/// Verifies canonical shape and signature against the supplied public key only.
-/// Manifest, device and relationship epoch authority require separate admission.
-pub fn verify_friend_request_signature(
-    public_key: Ed25519PublicKey,
-    value: &SignedFriendRequest,
-) -> Result<(), CryptoError> {
-    value
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    verify_canonical(
-        public_key,
-        SignatureDomain::FriendRequest,
-        &value.unsigned,
-        value.device_signature,
-    )
+// Verifies canonical shape and signature against the supplied public key only.
+// Manifest, device and relationship epoch authority require separate admission.
+
+signed_body! {
+    SignedRelationshipEvent, RelationshipEventUnsigned, RelationshipEvent, device_signature;
+    validate_integrity, InvalidProtocolBody; sign_relationship_event; pub verify_relationship_event_signature;
+    [] []
 }
 
-pub(crate) fn sign_friend_rejection(
-    signing_key: &SigningSecret,
-    unsigned: FriendRejectionUnsigned,
-) -> Result<SignedFriendRejection, CryptoError> {
-    unsigned
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let device_signature =
-        sign_canonical(signing_key, SignatureDomain::FriendRejection, &unsigned)?;
-    Ok(SignedFriendRejection {
-        version: WireVersion::new(),
-        unsigned,
-        device_signature,
-    })
+// Verifies event integrity and signature against the supplied key only.
+//
+// Account, manifest, generation, governance, and lane authority must be
+// checked by the relationship reducer before this result grants authority.
+
+signed_body! {
+    SignedRoomScopedOperation, RoomScopedOperationUnsigned, RoomScopedOperation, device_signature;
+    validate_integrity, InvalidProtocolBody; sign_room_scoped_operation; pub verify_room_scoped_operation_signature;
+    [] []
 }
 
-/// Verifies canonical shape and signature against the supplied public key only.
-/// Manifest, device and relationship epoch authority require separate admission.
-pub fn verify_friend_rejection_signature(
-    public_key: Ed25519PublicKey,
-    value: &SignedFriendRejection,
-) -> Result<(), CryptoError> {
-    value
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    verify_canonical(
-        public_key,
-        SignatureDomain::FriendRejection,
-        &value.unsigned,
-        value.device_signature,
-    )
+// Verifies the supplied device key and scoped transcript, not account, grant,
+// partition membership, generation proof or predecessor closure authority.
+
+signed_body! {
+    StreamResumeCapability, StreamResumeCapabilityUnsigned, StreamResumeCapability, device_signature;
+    validate_shape, InvalidProtocolBody; sign_stream_resume_capability; pub(crate) verify_stream_resume_capability_signature;
+    [] []
 }
 
-pub(crate) fn sign_friend_cancellation(
-    signing_key: &SigningSecret,
-    unsigned: FriendCancellationUnsigned,
-) -> Result<SignedFriendCancellation, CryptoError> {
-    unsigned
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let device_signature =
-        sign_canonical(signing_key, SignatureDomain::FriendCancellation, &unsigned)?;
-    Ok(SignedFriendCancellation {
-        version: WireVersion::new(),
-        unsigned,
-        device_signature,
-    })
+signed_body! {
+    StreamSessionProof, StreamSessionProofUnsigned, StreamSessionProof, device_signature;
+    validate_shape, InvalidProtocolBody; sign_stream_session_proof; pub verify_stream_session_proof_signature;
+    [] []
 }
 
-/// Verifies canonical shape and signature against the supplied public key only.
-/// Manifest, device and relationship epoch authority require separate admission.
-pub fn verify_friend_cancellation_signature(
-    public_key: Ed25519PublicKey,
-    value: &SignedFriendCancellation,
-) -> Result<(), CryptoError> {
-    value
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    verify_canonical(
-        public_key,
-        SignatureDomain::FriendCancellation,
-        &value.unsigned,
-        value.device_signature,
-    )
-}
-
-pub(crate) fn sign_relationship_event(
-    signing_key: &SigningSecret,
-    unsigned: RelationshipEventUnsigned,
-) -> Result<SignedRelationshipEvent, CryptoError> {
-    unsigned
-        .validate_integrity()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let device_signature =
-        sign_canonical(signing_key, SignatureDomain::RelationshipEvent, &unsigned)?;
-    Ok(SignedRelationshipEvent {
-        version: WireVersion::new(),
-        unsigned,
-        device_signature,
-    })
-}
-
-/// Verifies event integrity and signature against the supplied key only.
-///
-/// Account, manifest, generation, governance, and lane authority must be
-/// checked by the relationship reducer before this result grants authority.
-pub fn verify_relationship_event_signature(
-    signing_public_key: Ed25519PublicKey,
-    event: &SignedRelationshipEvent,
-) -> Result<(), CryptoError> {
-    event
-        .validate_integrity()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    verify_canonical(
-        signing_public_key,
-        SignatureDomain::RelationshipEvent,
-        &event.unsigned,
-        event.device_signature,
-    )
-}
-
-pub(crate) fn sign_room_scoped_operation(
-    signing_key: &SigningSecret,
-    unsigned: RoomScopedOperationUnsigned,
-) -> Result<SignedRoomScopedOperation, CryptoError> {
-    unsigned
-        .validate_integrity()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let device_signature =
-        sign_canonical(signing_key, SignatureDomain::RoomScopedOperation, &unsigned)?;
-    Ok(SignedRoomScopedOperation {
-        version: WireVersion::new(),
-        unsigned,
-        device_signature,
-    })
-}
-
-/// Verifies the supplied device key and scoped transcript, not account, grant,
-/// partition membership, generation proof or predecessor closure authority.
-pub fn verify_room_scoped_operation_signature(
-    signing_public_key: Ed25519PublicKey,
-    operation: &SignedRoomScopedOperation,
-) -> Result<(), CryptoError> {
-    operation
-        .validate_integrity()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    verify_canonical(
-        signing_public_key,
-        SignatureDomain::RoomScopedOperation,
-        &operation.unsigned,
-        operation.device_signature,
-    )
-}
-
-pub(crate) fn sign_stream_resume_capability(
-    signing_key: &SigningSecret,
-    unsigned: StreamResumeCapabilityUnsigned,
-) -> Result<StreamResumeCapability, CryptoError> {
-    unsigned
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let device_signature = sign_canonical(
-        signing_key,
-        SignatureDomain::StreamResumeCapability,
-        &unsigned,
-    )?;
-    Ok(StreamResumeCapability {
-        version: WireVersion::new(),
-        unsigned,
-        device_signature,
-    })
-}
-
-pub(crate) fn verify_stream_resume_capability_signature(
-    signing_public_key: Ed25519PublicKey,
-    capability: &StreamResumeCapability,
-) -> Result<(), CryptoError> {
-    capability
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    verify_canonical(
-        signing_public_key,
-        SignatureDomain::StreamResumeCapability,
-        &capability.unsigned,
-        capability.device_signature,
-    )
-}
-
-pub(crate) fn sign_stream_session_proof(
-    signing_key: &SigningSecret,
-    unsigned: StreamSessionProofUnsigned,
-) -> Result<StreamSessionProof, CryptoError> {
-    unsigned
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let device_signature =
-        sign_canonical(signing_key, SignatureDomain::StreamSessionProof, &unsigned)?;
-    Ok(StreamSessionProof {
-        version: WireVersion::new(),
-        unsigned,
-        device_signature,
-    })
-}
-
-pub(crate) fn sign_audio_session_proof(
-    signing_key: &SigningSecret,
-    unsigned: AudioSessionProofUnsigned,
-) -> Result<AudioSessionProof, CryptoError> {
-    unsigned
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let signing_public_key = signing_key.public_key();
-    let device_signature =
-        sign_canonical(signing_key, SignatureDomain::AudioSessionProof, &unsigned)?;
-    Ok(AudioSessionProof {
-        version: WireVersion::new(),
-        unsigned,
-        signing_public_key,
-        device_signature,
-    })
+signed_body! {
+    AudioSessionProof, AudioSessionProofUnsigned, AudioSessionProof, device_signature;
+    validate_shape, InvalidProtocolBody; sign_audio_session_proof; ;
+    [] [signing_public_key]
 }
 
 pub fn verify_audio_session_proof_signature(
@@ -634,21 +356,6 @@ pub fn verify_audio_session_proof_signature(
     verify_canonical(
         signing_public_key,
         SignatureDomain::AudioSessionProof,
-        &proof.unsigned,
-        proof.device_signature,
-    )
-}
-
-pub fn verify_stream_session_proof_signature(
-    signing_public_key: Ed25519PublicKey,
-    proof: &StreamSessionProof,
-) -> Result<(), CryptoError> {
-    proof
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    verify_canonical(
-        signing_public_key,
-        SignatureDomain::StreamSessionProof,
         &proof.unsigned,
         proof.device_signature,
     )
@@ -698,472 +405,88 @@ pub fn verify_room_scoped_session_proof_signature(
     )
 }
 
-pub(crate) fn sign_catalog_request(
-    signing_key: &SigningSecret,
-    unsigned: CatalogRequestUnsigned,
-) -> Result<CatalogRequest, CryptoError> {
-    unsigned
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let request_id =
-        derive_catalog_request_id(&unsigned).map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let device_signature = sign_canonical(
-        signing_key,
-        SignatureDomain::DeviceCatalogRequest,
-        &unsigned,
-    )?;
-    Ok(CatalogRequest {
-        version: WireVersion::new(),
-        request_id,
-        unsigned,
-        device_signature,
-    })
+signed_body! {
+    CatalogRequest, CatalogRequestUnsigned, DeviceCatalogRequest, device_signature;
+    validate_shape, InvalidProtocolBody; sign_catalog_request; pub verify_catalog_request_signature;
+    [request_id => derive_catalog_request_id] []
 }
 
-pub fn verify_catalog_request_signature(
-    signing_public_key: Ed25519PublicKey,
-    request: &CatalogRequest,
-) -> Result<(), CryptoError> {
-    request
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    verify_canonical(
-        signing_public_key,
-        SignatureDomain::DeviceCatalogRequest,
-        &request.unsigned,
-        request.device_signature,
-    )
+signed_body! {
+    CatalogPage, CatalogPageUnsigned, DeviceCatalogPage, responder_signature;
+    validate_shape, InvalidProtocolBody; sign_catalog_page; pub verify_catalog_page_signature;
+    [page_id => derive_catalog_page_id] []
 }
 
-pub(crate) fn sign_catalog_page(
-    signing_key: &SigningSecret,
-    unsigned: CatalogPageUnsigned,
-) -> Result<CatalogPage, CryptoError> {
-    unsigned
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let page_id =
-        derive_catalog_page_id(&unsigned).map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let responder_signature =
-        sign_canonical(signing_key, SignatureDomain::DeviceCatalogPage, &unsigned)?;
-    Ok(CatalogPage {
-        version: WireVersion::new(),
-        page_id,
-        unsigned,
-        responder_signature,
-    })
+signed_body! {
+    PeerGovernanceRequest, PeerGovernanceRequestUnsigned, PeerGovernanceRequest, requester_signature;
+    validate_shape, InvalidProtocolBody; sign_peer_governance_request; pub verify_peer_governance_request_signature;
+    [request_id => derive_peer_governance_request_id] []
 }
 
-pub fn verify_catalog_page_signature(
-    signing_public_key: Ed25519PublicKey,
-    page: &CatalogPage,
-) -> Result<(), CryptoError> {
-    page.validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    verify_canonical(
-        signing_public_key,
-        SignatureDomain::DeviceCatalogPage,
-        &page.unsigned,
-        page.responder_signature,
-    )
+signed_body! {
+    PeerGovernancePage, PeerGovernancePageUnsigned, PeerGovernancePage, responder_signature;
+    validate_shape, InvalidProtocolBody; sign_peer_governance_page; pub verify_peer_governance_page_signature;
+    [page_id => derive_peer_governance_page_id] []
 }
 
-pub(crate) fn sign_peer_governance_request(
-    signing_key: &SigningSecret,
-    unsigned: PeerGovernanceRequestUnsigned,
-) -> Result<PeerGovernanceRequest, CryptoError> {
-    unsigned
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let request_id = derive_peer_governance_request_id(&unsigned)
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let requester_signature = sign_canonical(
-        signing_key,
-        SignatureDomain::PeerGovernanceRequest,
-        &unsigned,
-    )?;
-    Ok(PeerGovernanceRequest {
-        version: WireVersion::new(),
-        request_id,
-        unsigned,
-        requester_signature,
-    })
+signed_body! {
+    ManifestRefreshRequest, ManifestRefreshRequestUnsigned, ManifestRefreshRequest, requester_signature;
+    validate_shape, InvalidProtocolBody; sign_manifest_refresh_request; pub verify_manifest_refresh_request_signature;
+    [request_id => derive_manifest_refresh_request_id] []
 }
 
-pub fn verify_peer_governance_request_signature(
-    signing_public_key: Ed25519PublicKey,
-    request: &PeerGovernanceRequest,
-) -> Result<(), CryptoError> {
-    request
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    verify_canonical(
-        signing_public_key,
-        SignatureDomain::PeerGovernanceRequest,
-        &request.unsigned,
-        request.requester_signature,
-    )
+signed_body! {
+    ManifestRefreshPage, ManifestRefreshPageUnsigned, ManifestRefreshPage, responder_signature;
+    validate_shape, InvalidProtocolBody; sign_manifest_refresh_page; pub verify_manifest_refresh_page_signature;
+    [page_id => derive_manifest_refresh_page_id] []
 }
 
-pub(crate) fn sign_peer_governance_page(
-    signing_key: &SigningSecret,
-    unsigned: PeerGovernancePageUnsigned,
-) -> Result<PeerGovernancePage, CryptoError> {
-    unsigned
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let page_id =
-        derive_peer_governance_page_id(&unsigned).map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let responder_signature =
-        sign_canonical(signing_key, SignatureDomain::PeerGovernancePage, &unsigned)?;
-    Ok(PeerGovernancePage {
-        version: WireVersion::new(),
-        page_id,
-        unsigned,
-        responder_signature,
-    })
+signed_body! {
+    ManifestAuthorityBinding, ManifestAuthorityBindingUnsigned, ManifestAuthorityBinding, device_signature;
+    validate_shape, InvalidProtocolBody; sign_manifest_authority_binding; pub verify_manifest_authority_binding_signature;
+    [binding_id => derive_manifest_authority_binding_id] []
 }
 
-pub fn verify_peer_governance_page_signature(
-    signing_public_key: Ed25519PublicKey,
-    page: &PeerGovernancePage,
-) -> Result<(), CryptoError> {
-    page.validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    verify_canonical(
-        signing_public_key,
-        SignatureDomain::PeerGovernancePage,
-        &page.unsigned,
-        page.responder_signature,
-    )
+signed_body! {
+    AccountGovernanceRequest, AccountGovernanceRequestUnsigned, AccountGovernanceRequest, requester_signature;
+    validate_shape, InvalidProtocolBody; sign_account_governance_request; pub verify_account_governance_request_signature;
+    [request_id => derive_account_governance_request_id] []
 }
 
-pub(crate) fn sign_manifest_refresh_request(
-    signing_key: &SigningSecret,
-    unsigned: ManifestRefreshRequestUnsigned,
-) -> Result<ManifestRefreshRequest, CryptoError> {
-    unsigned
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let request_id = derive_manifest_refresh_request_id(&unsigned)
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let requester_signature = sign_canonical(
-        signing_key,
-        SignatureDomain::ManifestRefreshRequest,
-        &unsigned,
-    )?;
-    Ok(ManifestRefreshRequest {
-        version: WireVersion::new(),
-        request_id,
-        unsigned,
-        requester_signature,
-    })
+signed_body! {
+    AccountGovernancePage, AccountGovernancePageUnsigned, AccountGovernancePage, responder_signature;
+    validate_shape, InvalidProtocolBody; sign_account_governance_page; pub verify_account_governance_page_signature;
+    [page_id => derive_account_governance_page_id] []
 }
 
-pub fn verify_manifest_refresh_request_signature(
-    signing_public_key: Ed25519PublicKey,
-    request: &ManifestRefreshRequest,
-) -> Result<(), CryptoError> {
-    request
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    verify_canonical(
-        signing_public_key,
-        SignatureDomain::ManifestRefreshRequest,
-        &request.unsigned,
-        request.requester_signature,
-    )
+signed_body! {
+    HubCardGovernanceBootstrapAnchor, HubCardGovernanceBootstrapAnchorUnsigned, HubCardGovernanceBootstrapAnchor, responder_signature;
+    validate_shape, InvalidProtocolBody; sign_hub_card_governance_bootstrap_anchor; pub verify_hub_card_governance_bootstrap_anchor_signature;
+    [anchor_id => derive_hub_card_governance_bootstrap_anchor_id] []
 }
 
-pub(crate) fn sign_manifest_refresh_page(
-    signing_key: &SigningSecret,
-    unsigned: ManifestRefreshPageUnsigned,
-) -> Result<ManifestRefreshPage, CryptoError> {
-    unsigned
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let page_id =
-        derive_manifest_refresh_page_id(&unsigned).map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let responder_signature =
-        sign_canonical(signing_key, SignatureDomain::ManifestRefreshPage, &unsigned)?;
-    Ok(ManifestRefreshPage {
-        version: WireVersion::new(),
-        page_id,
-        unsigned,
-        responder_signature,
-    })
+signed_body! {
+    HubCardGovernanceBootstrapPage, HubCardGovernanceBootstrapPageUnsigned, HubCardGovernanceBootstrapPage, responder_signature;
+    validate_shape, InvalidProtocolBody; sign_hub_card_governance_bootstrap_page; pub verify_hub_card_governance_bootstrap_page_signature;
+    [page_id => derive_hub_card_governance_bootstrap_page_id] []
 }
 
-pub(crate) fn sign_manifest_authority_binding(
-    signing_key: &SigningSecret,
-    unsigned: ManifestAuthorityBindingUnsigned,
-) -> Result<ManifestAuthorityBinding, CryptoError> {
-    unsigned
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let binding_id = derive_manifest_authority_binding_id(&unsigned)
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let device_signature = sign_canonical(
-        signing_key,
-        SignatureDomain::ManifestAuthorityBinding,
-        &unsigned,
-    )?;
-    Ok(ManifestAuthorityBinding {
-        version: WireVersion::new(),
-        binding_id,
-        unsigned,
-        device_signature,
-    })
+signed_body! {
+    DeviceRouteEnvelope, DeviceRouteUnsigned, DeviceRoute, device_signature;
+    validate_shape, InvalidProtocolBody; sign_device_route; pub verify_device_route_signature;
+    [] []
 }
 
-pub fn verify_manifest_authority_binding_signature(
-    signing_public_key: Ed25519PublicKey,
-    binding: &ManifestAuthorityBinding,
-) -> Result<(), CryptoError> {
-    binding
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    verify_canonical(
-        signing_public_key,
-        SignatureDomain::ManifestAuthorityBinding,
-        &binding.unsigned,
-        binding.device_signature,
-    )
+signed_body! {
+    PairingStableDeviceProof, PairingStableDeviceProofUnsigned, PairingControl, device_signature;
+    validate_shape, InvalidProtocolBody; sign_pairing_stable_device_proof; pub verify_pairing_stable_device_proof;
+    [] []
 }
 
-pub fn verify_manifest_refresh_page_signature(
-    signing_public_key: Ed25519PublicKey,
-    page: &ManifestRefreshPage,
-) -> Result<(), CryptoError> {
-    page.validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    verify_canonical(
-        signing_public_key,
-        SignatureDomain::ManifestRefreshPage,
-        &page.unsigned,
-        page.responder_signature,
-    )
-}
-
-pub(crate) fn sign_account_governance_request(
-    signing_key: &SigningSecret,
-    unsigned: AccountGovernanceRequestUnsigned,
-) -> Result<AccountGovernanceRequest, CryptoError> {
-    unsigned
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let request_id = derive_account_governance_request_id(&unsigned)
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let requester_signature = sign_canonical(
-        signing_key,
-        SignatureDomain::AccountGovernanceRequest,
-        &unsigned,
-    )?;
-    Ok(AccountGovernanceRequest {
-        version: WireVersion::new(),
-        request_id,
-        unsigned,
-        requester_signature,
-    })
-}
-
-pub fn verify_account_governance_request_signature(
-    signing_public_key: Ed25519PublicKey,
-    request: &AccountGovernanceRequest,
-) -> Result<(), CryptoError> {
-    request
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    verify_canonical(
-        signing_public_key,
-        SignatureDomain::AccountGovernanceRequest,
-        &request.unsigned,
-        request.requester_signature,
-    )
-}
-
-pub(crate) fn sign_account_governance_page(
-    signing_key: &SigningSecret,
-    unsigned: AccountGovernancePageUnsigned,
-) -> Result<AccountGovernancePage, CryptoError> {
-    unsigned
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let page_id = derive_account_governance_page_id(&unsigned)
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let responder_signature = sign_canonical(
-        signing_key,
-        SignatureDomain::AccountGovernancePage,
-        &unsigned,
-    )?;
-    Ok(AccountGovernancePage {
-        version: WireVersion::new(),
-        page_id,
-        unsigned,
-        responder_signature,
-    })
-}
-
-pub fn verify_account_governance_page_signature(
-    signing_public_key: Ed25519PublicKey,
-    page: &AccountGovernancePage,
-) -> Result<(), CryptoError> {
-    page.validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    verify_canonical(
-        signing_public_key,
-        SignatureDomain::AccountGovernancePage,
-        &page.unsigned,
-        page.responder_signature,
-    )
-}
-
-pub(crate) fn sign_hub_card_governance_bootstrap_anchor(
-    signing_key: &SigningSecret,
-    unsigned: HubCardGovernanceBootstrapAnchorUnsigned,
-) -> Result<HubCardGovernanceBootstrapAnchor, CryptoError> {
-    unsigned
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let anchor_id = derive_hub_card_governance_bootstrap_anchor_id(&unsigned)
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let responder_signature = sign_canonical(
-        signing_key,
-        SignatureDomain::HubCardGovernanceBootstrapAnchor,
-        &unsigned,
-    )?;
-    Ok(HubCardGovernanceBootstrapAnchor {
-        version: WireVersion::new(),
-        anchor_id,
-        unsigned,
-        responder_signature,
-    })
-}
-
-pub fn verify_hub_card_governance_bootstrap_anchor_signature(
-    signing_public_key: Ed25519PublicKey,
-    anchor: &HubCardGovernanceBootstrapAnchor,
-) -> Result<(), CryptoError> {
-    anchor
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    verify_canonical(
-        signing_public_key,
-        SignatureDomain::HubCardGovernanceBootstrapAnchor,
-        &anchor.unsigned,
-        anchor.responder_signature,
-    )
-}
-
-pub(crate) fn sign_hub_card_governance_bootstrap_page(
-    signing_key: &SigningSecret,
-    unsigned: HubCardGovernanceBootstrapPageUnsigned,
-) -> Result<HubCardGovernanceBootstrapPage, CryptoError> {
-    unsigned
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let page_id = derive_hub_card_governance_bootstrap_page_id(&unsigned)
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let responder_signature = sign_canonical(
-        signing_key,
-        SignatureDomain::HubCardGovernanceBootstrapPage,
-        &unsigned,
-    )?;
-    Ok(HubCardGovernanceBootstrapPage {
-        version: WireVersion::new(),
-        page_id,
-        unsigned,
-        responder_signature,
-    })
-}
-
-pub fn verify_hub_card_governance_bootstrap_page_signature(
-    signing_public_key: Ed25519PublicKey,
-    page: &HubCardGovernanceBootstrapPage,
-) -> Result<(), CryptoError> {
-    page.validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    verify_canonical(
-        signing_public_key,
-        SignatureDomain::HubCardGovernanceBootstrapPage,
-        &page.unsigned,
-        page.responder_signature,
-    )
-}
-
-pub(crate) fn sign_device_route(
-    signing_key: &SigningSecret,
-    unsigned: DeviceRouteUnsigned,
-) -> Result<DeviceRouteEnvelope, CryptoError> {
-    unsigned
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let device_signature = sign_canonical(signing_key, SignatureDomain::DeviceRoute, &unsigned)?;
-    Ok(DeviceRouteEnvelope {
-        version: WireVersion::new(),
-        unsigned,
-        device_signature,
-    })
-}
-
-pub(crate) fn sign_pairing_stable_device_proof(
-    signing_key: &SigningSecret,
-    unsigned: PairingStableDeviceProofUnsigned,
-) -> Result<PairingStableDeviceProof, CryptoError> {
-    unsigned
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let device_signature = sign_canonical(signing_key, SignatureDomain::PairingControl, &unsigned)?;
-    Ok(PairingStableDeviceProof {
-        version: WireVersion::new(),
-        unsigned,
-        device_signature,
-    })
-}
-
-pub fn verify_pairing_stable_device_proof(
-    signing_public_key: Ed25519PublicKey,
-    proof: &PairingStableDeviceProof,
-) -> Result<(), CryptoError> {
-    proof
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    verify_canonical(
-        signing_public_key,
-        SignatureDomain::PairingControl,
-        &proof.unsigned,
-        proof.device_signature,
-    )
-}
-
-pub fn verify_device_route_signature(
-    signing_public_key: Ed25519PublicKey,
-    route: &DeviceRouteEnvelope,
-) -> Result<(), CryptoError> {
-    route
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    verify_canonical(
-        signing_public_key,
-        SignatureDomain::DeviceRoute,
-        &route.unsigned,
-        route.device_signature,
-    )
-}
-
-pub(crate) fn sign_hub_card(
-    signing_key: &SigningSecret,
-    unsigned: HubCardUnsigned,
-) -> Result<HubCard, CryptoError> {
-    unsigned
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let device_signature = sign_canonical(signing_key, SignatureDomain::HubCard, &unsigned)?;
-    Ok(HubCard {
-        version: WireVersion::new(),
-        unsigned,
-        device_signature,
-    })
+signed_body! {
+    HubCard, HubCardUnsigned, HubCard, device_signature;
+    validate_shape, InvalidProtocolBody; sign_hub_card; ;
+    [] []
 }
 
 pub(crate) fn verify_hub_card_signature(card: &HubCard) -> Result<(), CryptoError> {
@@ -1177,19 +500,10 @@ pub(crate) fn verify_hub_card_signature(card: &HubCard) -> Result<(), CryptoErro
     )
 }
 
-pub(crate) fn sign_profile_card(
-    signing_key: &SigningSecret,
-    unsigned: ProfileCardUnsigned,
-) -> Result<ProfileCard, CryptoError> {
-    unsigned
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let device_signature = sign_canonical(signing_key, SignatureDomain::ProfileCard, &unsigned)?;
-    Ok(ProfileCard {
-        version: WireVersion::new(),
-        unsigned,
-        device_signature,
-    })
+signed_body! {
+    ProfileCard, ProfileCardUnsigned, ProfileCard, device_signature;
+    validate_shape, InvalidProtocolBody; sign_profile_card; ;
+    [] []
 }
 
 pub(crate) fn verify_profile_card_signature(card: &ProfileCard) -> Result<(), CryptoError> {
@@ -1228,53 +542,16 @@ pub fn verify_packet_signature(
     )
 }
 
-pub(crate) fn sign_current_carriage_proof(
-    signing_key: &SigningSecret,
-    unsigned: CurrentCarriageProofUnsigned,
-) -> Result<CurrentCarriageProof, CryptoError> {
-    unsigned
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let device_signature = sign_canonical(
-        signing_key,
-        SignatureDomain::CurrentCarriageProof,
-        &unsigned,
-    )?;
-    Ok(CurrentCarriageProof {
-        version: WireVersion::new(),
-        unsigned,
-        device_signature,
-    })
+signed_body! {
+    CurrentCarriageProof, CurrentCarriageProofUnsigned, CurrentCarriageProof, device_signature;
+    validate_shape, InvalidProtocolBody; sign_current_carriage_proof; pub verify_current_carriage_proof_signature;
+    [] []
 }
 
-pub fn verify_current_carriage_proof_signature(
-    signing_public_key: Ed25519PublicKey,
-    proof: &CurrentCarriageProof,
-) -> Result<(), CryptoError> {
-    proof
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    verify_canonical(
-        signing_public_key,
-        SignatureDomain::CurrentCarriageProof,
-        &proof.unsigned,
-        proof.device_signature,
-    )
-}
-
-pub(crate) fn sign_receipt(
-    signing_key: &SigningSecret,
-    unsigned: ReceiptUnsigned,
-) -> Result<Receipt, CryptoError> {
-    unsigned
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let device_signature = sign_canonical(signing_key, SignatureDomain::Receipt, &unsigned)?;
-    Ok(Receipt {
-        version: WireVersion::new(),
-        unsigned,
-        device_signature,
-    })
+signed_body! {
+    Receipt, ReceiptUnsigned, Receipt, device_signature;
+    validate_shape, InvalidProtocolBody; sign_receipt; ;
+    [] []
 }
 
 #[derive(Clone)]
@@ -1337,6 +614,48 @@ pub fn verify_receipt_for_manifest(
     Ok(VerifiedReceipt(receipt.clone()))
 }
 
+/// A fixed-domain signed body. Role-dependent domains retain their explicit dispatch.
+pub(crate) trait Signed: Sized {
+    type Unsigned: CanonicalBody;
+    const DOMAIN: SignatureDomain;
+    const SHAPE_ERROR: CryptoError;
+    fn unsigned(&self) -> &Self::Unsigned;
+    fn signature(&self) -> Ed25519Signature;
+    fn set_signature(&mut self, signature: Ed25519Signature);
+    fn validate(&self) -> Result<(), CryptoError>;
+    fn new(unsigned: Self::Unsigned, public_key: Ed25519PublicKey) -> Result<Self, CryptoError>;
+}
+
+pub(crate) fn sign<T: Signed>(
+    key: &SigningSecret,
+    unsigned: T::Unsigned,
+) -> Result<T, CryptoError> {
+    // Fill derived identifiers before signing, retaining their original validation/error mapping.
+    let mut value = T::new(unsigned, key.public_key())?;
+    let canonical = Zeroizing::new(encode_canonical_body(value.unsigned()).map_err(|error| {
+        if matches!(
+            error,
+            hub_core::codec::CanonicalWireError::InvalidShape { .. }
+        ) {
+            T::SHAPE_ERROR
+        } else {
+            CryptoError::CanonicalTranscriptFailed
+        }
+    })?);
+    let preimage = Zeroizing::new(
+        signature_preimage(T::DOMAIN, &canonical)
+            .map_err(|_| CryptoError::CanonicalTranscriptFailed)?,
+    );
+    value.set_signature(key.sign(&preimage));
+    Ok(value)
+}
+
+pub(crate) fn verify<T: Signed>(key: Ed25519PublicKey, value: &T) -> Result<(), CryptoError> {
+    // Signed envelopes can carry additional IDs or key bindings beyond their unsigned body.
+    value.validate()?;
+    verify_canonical(key, T::DOMAIN, value.unsigned(), value.signature())
+}
+
 pub(crate) fn sign_canonical<T: CanonicalBody>(
     signing_key: &SigningSecret,
     domain: SignatureDomain,
@@ -1366,4 +685,63 @@ fn canonical_preimage<T: CanonicalBody>(
     let preimage = signature_preimage(domain, &canonical)
         .map_err(|_| CryptoError::CanonicalTranscriptFailed)?;
     Ok(Zeroizing::new(preimage))
+}
+
+#[cfg(test)]
+mod signed_domain_tests {
+    use super::Signed;
+    #[test]
+    fn every_signed_implementation_has_a_unique_domain() {
+        let domains = [
+            <hub_core::pairing_recovery::PairingRecoveryRequest as Signed>::DOMAIN,
+            <hub_core::pairing_recovery::PairingRecoveryBootstrap as Signed>::DOMAIN,
+            <hub_core::pairing_recovery::PairingRecoveryInstalled as Signed>::DOMAIN,
+            <hub_core::manifest::DeviceManifestCheckpoint as Signed>::DOMAIN,
+            <hub_core::governance::SignedOp as Signed>::DOMAIN,
+            <hub_core::mailbox::MailboxDeviceCommand as Signed>::DOMAIN,
+            <hub_core::friend_request_control::SignedFriendRequest as Signed>::DOMAIN,
+            <hub_core::friend_request_control::SignedFriendRejection as Signed>::DOMAIN,
+            <hub_core::friend_request_control::SignedFriendCancellation as Signed>::DOMAIN,
+            <hub_core::relationship::SignedRelationshipEvent as Signed>::DOMAIN,
+            <hub_core::room_scoped_operation::SignedRoomScopedOperation as Signed>::DOMAIN,
+            <hub_core::stream_resume::StreamResumeCapability as Signed>::DOMAIN,
+            <hub_core::stream_session::StreamSessionProof as Signed>::DOMAIN,
+            <hub_core::audio_session::AudioSessionProof as Signed>::DOMAIN,
+            <hub_core::device_catalog::CatalogRequest as Signed>::DOMAIN,
+            <hub_core::device_catalog::CatalogPage as Signed>::DOMAIN,
+            <hub_core::peer_governance_exchange::PeerGovernanceRequest as Signed>::DOMAIN,
+            <hub_core::peer_governance_exchange::PeerGovernancePage as Signed>::DOMAIN,
+            <hub_core::manifest_refresh::ManifestRefreshRequest as Signed>::DOMAIN,
+            <hub_core::manifest_refresh::ManifestRefreshPage as Signed>::DOMAIN,
+            <hub_core::manifest_authority::ManifestAuthorityBinding as Signed>::DOMAIN,
+            <hub_core::account_governance::AccountGovernanceRequest as Signed>::DOMAIN,
+            <hub_core::account_governance::AccountGovernancePage as Signed>::DOMAIN,
+            <hub_core::hub_card_governance_bootstrap::HubCardGovernanceBootstrapAnchor as Signed>::DOMAIN,
+            <hub_core::hub_card_governance_bootstrap::HubCardGovernanceBootstrapPage as Signed>::DOMAIN,
+            <hub_core::manifest::DeviceRouteEnvelope as Signed>::DOMAIN,
+            <hub_core::pairing::PairingStableDeviceProof as Signed>::DOMAIN,
+            <hub_core::hub_card::HubCard as Signed>::DOMAIN,
+            <hub_core::profile_card::ProfileCard as Signed>::DOMAIN,
+            <hub_core::sender_authority::CurrentCarriageProof as Signed>::DOMAIN,
+            <hub_core::receipt::Receipt as Signed>::DOMAIN,
+            <hub_core::channel_object_grant::ChannelObjectKeyGrant as Signed>::DOMAIN,
+            <hub_core::governance_checkpoint::SignedCheckpointAttestation as Signed>::DOMAIN,
+            <hub_core::audio_media::SignedMediaKeyGrant as Signed>::DOMAIN,
+            <hub_core::presence_state::SignedPresenceState as Signed>::DOMAIN,
+            <hub_core::room_member_profile_card::RoomMemberProfileCard as Signed>::DOMAIN,
+            <hub_core::room_scoped_reaction::RoomScopedReactionState as Signed>::DOMAIN,
+            <hub_core::room_target_join::SignedRoomTargetJoinRequest as Signed>::DOMAIN,
+            <hub_core::typing_signal::SignedTypingSignal as Signed>::DOMAIN,
+            <hub_core::voice_state::SignedVoiceState as Signed>::DOMAIN,
+            <hub_core::media_admission::SignedMediaAdmissionLease as Signed>::DOMAIN,
+        ];
+        let mut seen = std::collections::HashSet::new();
+        for domain in domains {
+            assert!(
+                seen.insert(domain.as_bytes()),
+                "duplicate domain: {:?}",
+                domain.as_bytes()
+            );
+        }
+    }
 }

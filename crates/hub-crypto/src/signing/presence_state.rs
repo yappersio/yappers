@@ -2,46 +2,18 @@
 //! presence is relayed by third parties, so the signature is what lets a
 //! forwarded state be checked against the author's own device.
 
-use crate::{CryptoError, provider::SigningSecret};
-use hub_core::{
-    domains::SignatureDomain,
-    presence_state::{PresenceStateUnsigned, SignedPresenceState},
-    wire::{Ed25519PublicKey, WireVersion},
-};
+use hub_core::presence_state::{PresenceStateUnsigned, SignedPresenceState};
 
-pub(crate) fn sign_presence_state(
-    key: &SigningSecret,
-    unsigned: PresenceStateUnsigned,
-) -> Result<SignedPresenceState, CryptoError> {
-    unsigned
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let device_signature = super::sign_canonical(key, SignatureDomain::PresenceState, &unsigned)?;
-    Ok(SignedPresenceState {
-        version: WireVersion::new(),
-        unsigned,
-        device_signature,
-    })
+signed_body! {
+    SignedPresenceState, PresenceStateUnsigned, PresenceState, device_signature;
+    validate_shape, InvalidProtocolBody; sign_presence_state; pub verify_presence_state_signature;
+    [] []
 }
 
-/// Checks shape and the supplied device key's signature only. That the key
-/// is the named device's in the author's current manifest, the author's
-/// membership, freshness and supersession are the receiver's separate
-/// checks.
-pub fn verify_presence_state_signature(
-    public_key: Ed25519PublicKey,
-    state: &SignedPresenceState,
-) -> Result<(), CryptoError> {
-    state
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    super::verify_canonical(
-        public_key,
-        SignatureDomain::PresenceState,
-        &state.unsigned,
-        state.device_signature,
-    )
-}
+// Checks shape and the supplied device key's signature only. That the key
+// is the named device's in the author's current manifest, the author's
+// membership, freshness and supersession are the receiver's separate
+// checks.
 
 #[cfg(test)]
 mod tests {

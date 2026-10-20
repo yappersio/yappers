@@ -2,46 +2,18 @@
 //! typing is relayed by third parties, so the signature is what lets a
 //! forwarded signal be checked against the author's own device.
 
-use crate::{CryptoError, provider::SigningSecret};
-use hub_core::{
-    domains::SignatureDomain,
-    typing_signal::{SignedTypingSignal, TypingSignalUnsigned},
-    wire::{Ed25519PublicKey, WireVersion},
-};
+use hub_core::typing_signal::{SignedTypingSignal, TypingSignalUnsigned};
 
-pub(crate) fn sign_typing_signal(
-    key: &SigningSecret,
-    unsigned: TypingSignalUnsigned,
-) -> Result<SignedTypingSignal, CryptoError> {
-    unsigned
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let device_signature = super::sign_canonical(key, SignatureDomain::TypingSignal, &unsigned)?;
-    Ok(SignedTypingSignal {
-        version: WireVersion::new(),
-        unsigned,
-        device_signature,
-    })
+signed_body! {
+    SignedTypingSignal, TypingSignalUnsigned, TypingSignal, device_signature;
+    validate_shape, InvalidProtocolBody; sign_typing_signal; pub verify_typing_signal_signature;
+    [] []
 }
 
-/// Checks shape and the supplied device key's signature only. That the key
-/// is the named device's in the author's current manifest, the author's
-/// standing in the channel, freshness and the watermark are the receiver's
-/// separate checks.
-pub fn verify_typing_signal_signature(
-    public_key: Ed25519PublicKey,
-    signal: &SignedTypingSignal,
-) -> Result<(), CryptoError> {
-    signal
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    super::verify_canonical(
-        public_key,
-        SignatureDomain::TypingSignal,
-        &signal.unsigned,
-        signal.device_signature,
-    )
-}
+// Checks shape and the supplied device key's signature only. That the key
+// is the named device's in the author's current manifest, the author's
+// standing in the channel, freshness and the watermark are the receiver's
+// separate checks.
 
 #[cfg(test)]
 mod tests {
