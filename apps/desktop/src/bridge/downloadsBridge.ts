@@ -1,0 +1,98 @@
+import { invoke } from "@tauri-apps/api/core";
+import { getAppSnapshot } from "./backend";
+import { currentDeviceRevocation } from "./deviceRevocationBridge";
+import { dmSharedContent, scopedSharedContent } from "./dmAttachmentsBridge";
+import { scopedListSpaces } from "./scopedSpacesBridge";
+import { scopedSpacesDashboard } from "./scopedSpacesDashboardBridge";
+import { matchesSessionIdentity, type NativeSessionBinding } from "./sessionBinding";
+import type { CurrentSession } from "../state/session/currentSession";
+import { rememberLocalRemoval } from "../shared/files/localDownloadChoices";
+
+export type DownloadTarget = { dm: [string, string, string] } | { space: [string, string, string, string] };
+export interface DownloadRow {
+  key: string; target: DownloadTarget; fileName: string; mediaType: string; plaintextBytes: number;
+  sender: string; location: string; sentByYou: boolean; removable: boolean;
+}
+type Scope = { kind: "dm"; peer: string; label: string } | { kind: "space"; room: string; channel: string; label: string };
+export interface DownloadScan {
+  binding: NativeSessionBinding;
+  next(): Promise<{ rows: DownloadRow[]; more: boolean; partial: boolean }>;
+}
+
+/** One bounded pass per user action. Empty pages keep their cursor; errors skip only that scope. */
+export async function createDownloadScan(session: CurrentSession, dmLabel: string): Promise<DownloadScan> {
+  const current = () => { if (!session.current()) throw { code: "download_changed" }; };
+  current();
+  const [snapshot, status] = await Promise.all([getAppSnapshot(), currentDeviceRevocation(session)]);
+  current();
+  const { revoked, reason, ...binding } = status;
+  if (revoked || reason !== null || snapshot.account.state !== "ready" || !matchesSessionIdentity(binding, session) ||
+    snapshot.account.accountId !== session.accountId) throw { code: "download_changed" };
+  const account = snapshot.account;
+  const names = new Map(account.contacts.map((contact) => [contact.accountId, contact.profile?.displayName ?? contact.accountId]));
+  names.set(account.accountId, account.profile?.displayName ?? account.accountId);
+  const scopes: Scope[] = account.contacts.map((contact) => ({ kind: "dm", peer: contact.accountId,
+    label: `${dmLabel} · ${names.get(contact.accountId)}` }));
+  const spaceReads = await Promise.allSettled([scopedListSpaces(), scopedSpacesDashboard(session.accountId)]);
+  current();
+  let partial = spaceReads.some((result) => result.status === "rejected");
+  if (spaceReads[0].status === "fulfilled" && spaceReads[1].status === "fulfilled") {
+    const spaceNames = new Map(spaceReads[0].value.spaces.map((space) => [space.spaceId, space.name]));
+    for (const space of spaceReads[1].value) for (const channel of space.channels) {
+      if (channel.channelType === "text") scopes.push({ kind: "space", room: space.spaceId,
+        channel: channel.channelId, label: `${spaceNames.get(space.spaceId) ?? space.spaceId} · ${channel.name}` });
+    }
+  }
+  let index = 0, kindIndex = 0, before: string | null = null;
+  const advance = () => { before = null; if (++kindIndex === 2) { kindIndex = 0; index++; } };
+  return { binding, async next() {
+    const rows: DownloadRow[] = [];
+    for (let pages = 0; pages < 4 && index < scopes.length && rows.length === 0; pages++) {
+      current();
+      const scope = scopes[index], kind = kindIndex === 0 ? "media" : "files";
+      try {
+        let next: string | null;
+        if (scope.kind === "dm") {
+          const page = await dmSharedContent(scope.peer, kind, before, 10);
+          current(); next = page.nextBeforeSeq;
+          for (const entry of page.entries) if (entry.item.kind === "attachment" && entry.item.attachment.state === "available") {
+            const file = entry.item.attachment, own = entry.direction === "outgoing";
+            const target: DownloadTarget = { dm: [scope.peer, entry.deliveryId, file.contentId] };
+            rows.push({ ...file, target, key: JSON.stringify(target), location: scope.label,
+              sender: names.get(own ? session.accountId : scope.peer) ?? scope.peer, sentByYou: own, removable: !own });
+          }
+        } else {
+          const page = await scopedSharedContent(scope.room, scope.channel, kind, before, 10);
+          current(); next = page.nextCursor;
+          for (const entry of page.entries) if (entry.item.kind === "attachment" && entry.item.attachment.state === "available") {
+            const file = entry.item.attachment, author = entry.originAccountId ?? entry.authorAccountId;
+            const target: DownloadTarget = { space: [scope.room, scope.channel, entry.createOperationId, file.originOperationId] };
+            rows.push({ ...file, target, key: JSON.stringify(target), location: scope.label,
+              sender: names.get(author) ?? entry.authorDisplayName ?? author, sentByYou: author === session.accountId,
+              removable: entry.originAccountId !== null && author !== session.accountId });
+          }
+        }
+        if (next !== null && next === before) throw new Error("Shared-content cursor did not advance");
+        if (next === null) advance(); else before = next;
+      } catch {
+        current(); partial = true; index++; kindIndex = 0; before = null;
+      }
+    }
+    const result = { rows, more: index < scopes.length, partial };
+    partial = false;
+    return result;
+  } };
+}
+
+export async function removeDownload(binding: NativeSessionBinding, row: DownloadRow): Promise<void> {
+  const [kind, ids] = Object.entries(row.target)[0];
+  const bytes = (id: string, index: number) => {
+    const length = kind === "dm" && index === 1 ? 32 : 64;
+    if (id.length !== length || !/^[0-9a-f]+$/u.test(id)) throw new Error("Invalid download selector");
+    return Array.from({ length: length / 2 }, (_, offset) => Number.parseInt(id.slice(offset * 2, offset * 2 + 2), 16));
+  };
+  const target = { [kind]: ids.map(bytes) };
+  rememberLocalRemoval(binding, `${kind}:${ids.at(-1)}`);
+  await invoke("remove_download", { binding, target,
+    expected: { fileName: row.fileName, mediaType: row.mediaType, plaintextBytes: row.plaintextBytes } });
+}

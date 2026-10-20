@@ -13,6 +13,8 @@ import type { ScreenShareControls } from "./screen-share-backend.mjs";
 
 export type PreviewScenarioName =
   | "default"
+  | "downloads"
+  | "startup-optimizing"
   | "restore-local-retrying"
   | "restore-local-paused"
   | "voice-connected"

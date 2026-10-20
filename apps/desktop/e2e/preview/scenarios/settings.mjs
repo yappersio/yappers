@@ -5,6 +5,10 @@
 // rebuilds these screens.
 
 export const SETTINGS_SCENARIOS = [
+  { id: "settings-downloads", world: "downloads", route: "/settings/contribution",
+    steps: [{ kind: "wait", ms: 900 }, { kind: "scroll", role: "region", nameKey: "settings.downloadsTitle" }] },
+  { id: "settings-downloads-confirm", world: "downloads", route: "/settings/contribution",
+    steps: [{ kind: "wait", ms: 900 }, { kind: "click", role: "button", nameKey: "settings.downloadsRemove" }] },
   { id: "settings-profile", world: "default", route: "/settings/profile" },
   { id: "settings-appearance", world: "default", route: "/settings/appearance" },
   { id: "settings-language", world: "default", route: "/settings/language" },

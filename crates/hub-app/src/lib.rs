@@ -69,6 +69,7 @@ mod dm_attachments;
 mod dm_call;
 mod dm_history;
 mod dm_typing;
+pub mod downloads;
 mod lock_settings;
 mod own_devices;
 mod runtime_actor;

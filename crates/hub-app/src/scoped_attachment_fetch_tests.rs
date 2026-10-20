@@ -148,6 +148,8 @@ use crate::{
 /// Copied in spirit from `real_iroh_tests::OPERATION_TIMEOUT`.
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(30);
 
+mod downloads;
+
 /// Hard ceiling (real time) on this file's own polling waits.
 const WAIT_FOR_HARD_BOUND: Duration = Duration::from_secs(90);
 
@@ -1640,6 +1642,17 @@ async fn member_fetches_owner_attachment_over_real_iroh_then_delete_wins() {
     .expect("member exports the fetched attachment");
     assert_eq!(export_outcome.file_bytes, source_bytes.len() as u64);
     assert_eq!(std::fs::read(&destination).unwrap(), source_bytes);
+
+    downloads::check(
+        &owner,
+        &member,
+        room_id,
+        channel_id,
+        sent.operation_id,
+        &owner_reference,
+        &source_bytes,
+    )
+    .await;
 
     // ---- Delete wins: once the owner tombstones the message (synced to
     // the member over the same still-live session), a fresh fetch attempt

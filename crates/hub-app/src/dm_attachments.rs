@@ -1100,9 +1100,9 @@ pub async fn inspect_direct_message_attachment_prefix(
 }
 
 /// One file resolved from its archived DM.
-struct ResolvedAttachment {
-    direction: LocalMessageDirection,
-    attachment: DirectMessageAttachment,
+pub(crate) struct ResolvedAttachment {
+    pub(crate) direction: LocalMessageDirection,
+    pub(crate) attachment: DirectMessageAttachment,
 }
 
 /// One file this device holds, resolved and ready to decrypt.
@@ -1111,7 +1111,7 @@ struct OpenedAttachment {
     ciphertext: SyncIoBridge<CiphertextBlobReader>,
 }
 
-fn resolve_attachment(
+pub(crate) fn resolve_attachment(
     app: &HubApp,
     device: &DeviceKeyBundle,
     local_account: AccountId,

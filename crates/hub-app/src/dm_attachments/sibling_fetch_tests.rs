@@ -543,6 +543,8 @@ async fn a_sibling_fetches_a_sent_file_from_the_sending_device_then_from_the_pee
         );
     }
 
+    downloads::received(&peer, &sending, delivery, &attachments[0]).await;
+
     // Before: a sibling refused its own account's sent file as
     // `OwnCopyMissing`. It now fetches it from the sending device.
     assert!(
@@ -573,6 +575,9 @@ async fn a_sibling_fetches_a_sent_file_from_the_sending_device_then_from_the_pee
         Err(DirectMessageAttachmentFetchError::AlreadyAvailable)
     ));
 
+    downloads::own(&sending, r, delivery, &attachments[0]).await;
+    downloads::own(&sibling, r, delivery, &attachments[0]).await;
+
     // The sending device goes offline: the second file comes from the peer's
     // received copy, which serves the sender's own account.
     sending_server.shutdown().await;
@@ -588,12 +593,37 @@ async fn a_sibling_fetches_a_sent_file_from_the_sending_device_then_from_the_pee
         contents[1]
     );
 
+    downloads::remove_before_restart(&peer, s, delivery, &attachments[0]).await;
     peer_server.shutdown().await;
     sibling.endpoint.close().await;
     for device in [&sending, &sibling, &peer] {
         device.blobs.shutdown().await.unwrap();
     }
+    let Device {
+        app, dir, device, ..
+    } = peer;
+    drop(app);
+    let reopened = HubApp::open(Some(dir.path())).unwrap();
+    assert!(!direct_message_attachment_is_local(
+        &reopened,
+        &attachments[0]
+    ));
+    assert!(
+        !direct_message_attachment(
+            &reopened,
+            &device,
+            r,
+            s,
+            delivery,
+            attachments[0].content_id
+        )
+        .unwrap()
+        .available
+    );
 }
+
+#[path = "sibling_fetch_tests/downloads.rs"]
+mod downloads;
 
 #[path = "sibling_fetch_tests/new_device.rs"]
 mod new_device;

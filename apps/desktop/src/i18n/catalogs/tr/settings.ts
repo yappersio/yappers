@@ -3,6 +3,22 @@ import type { ContentResourceSettings } from "../../../bridge/backend";
 import type { MessageCatalog } from "../../types";
 
 export const settingsMessages: MessageCatalog["settings"] = {
+  downloadsTitle: "İndirilenler",
+  downloadsDm: "Özel mesaj",
+  downloadsRefresh: "Yenile",
+  downloadsNext: "Devam",
+  downloadsContinueHint: "Dosyaları kontrol etmeye devam et.",
+  downloadsEmpty: "Kontrol edilen sohbetlerde bu cihazda başka dosya yok.",
+  downloadsPartial: "Bazı sohbetler okunamadı. Diğerleri kontrol edildi. Tekrar denemek için yenile.",
+  downloadsSentByYou: "Sen gönderdin",
+  downloadsRemove: "Kaldır",
+  downloadsRemoveTitle: "Bu cihazdan kaldırılsın mı?",
+  downloadsConfirm: "Bu dosyayı bu cihazdan kaldıralım mı? Arkadaşların ve Space üyeleri onu artık senden indiremez; dosyayı tutan başka biri varsa ondan alabilirler.",
+  downloadsChanged: "Dosya veya oturumun değişti. Yenileyip tekrar dene.",
+  downloadsRemoved: "Dosya bu cihazdan kaldırıldı.",
+  downloadsError: (code: string) => code === "download_held" ? "Dosya kullanımda veya bu cihazda saklanması gerekiyor. Serbest kaldığında tekrar dene." :
+    code === "download_sent_by_you" ? "Senin gönderdiğin dosyalar bu cihazda tutulur." :
+    code === "download_changed" ? "Dosya veya oturumun değişti. Yenileyip tekrar dene." : "Dosya işlemi tamamlanamadı. Yenileyip tekrar dene.",
   accountBackupImport: "Yedek dosyasını içe aktar",
   accountBackupImporting: "İçe aktarılıyor…",
   accountBackupImportConfirmTitle: "Yedek dosyası içe aktarılsın mı?",

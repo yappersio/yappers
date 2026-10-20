@@ -18,6 +18,8 @@ function entriesOf(message, kind) {
   const head = {
     createOperationId: message.createOperationId,
     authorAccountId: message.authorAccountId,
+    authorDisplayName: null,
+    originAccountId: kind === "links" ? null : message.authorAccountId,
     createdAtMs: message.createdAtMs,
   };
   if (kind === "links") {
@@ -36,6 +38,17 @@ function entriesOf(message, kind) {
 
 export function sharedContentHandlers(context) {
   return {
+    remove_download(args) {
+      const channel = context.channel(context.memberSpace(args.spaceId), args.channelId);
+      const message = channel.messages.find((entry) => entry.createOperationId === args.createOperationId);
+      const file = message?.content.attachments?.find((entry) => entry.originOperationId === args.originOperationId);
+      if (!file) refuse("download_changed");
+      if (message.authorAccountId === context.localAccountId()) refuse("download_sent_by_you");
+      if (file.fileName !== args.expected.fileName || file.plaintextBytes !== args.expected.plaintextBytes) refuse("download_changed");
+      file.state = "not_downloaded";
+      context.invalidate({ kind: "spaceChannel", spaceId: args.spaceId, channelId: args.channelId });
+      return null;
+    },
     scoped_shared_content(args) {
       const space = context.memberSpace(args.spaceId);
       const channel = context.channel(space, args.channelId);

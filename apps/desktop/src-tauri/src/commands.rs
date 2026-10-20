@@ -1452,6 +1452,23 @@ pub async fn get_content_resource_settings(
 }
 
 #[tauri::command]
+pub async fn remove_download(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    binding: crate::state::LocalDeviceBinding,
+    target: hub_app::downloads::DownloadTarget,
+    expected: crate::state::attachment_safety::ReceivedAttachmentExpectedMetadata,
+) -> Result<(), CommandError> {
+    let result = state.remove_download(binding, target, expected).await;
+    emit_revision(&app, state.revision());
+    result.map_err(|code| CommandError {
+        code,
+        entry: None,
+        retry_at_ms: None,
+    })
+}
+
+#[tauri::command]
 pub async fn preview_content_resource_settings(
     settings: ContentResourcePolicyInput,
     state: State<'_, DesktopState>,

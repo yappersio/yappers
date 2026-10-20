@@ -80,6 +80,7 @@ impl SharedContentKind {
 pub struct ScopedSharedEntry {
     pub create_operation_id: RoomOperationId,
     pub author_account_id: AccountId,
+    pub author_display_name: Option<String>,
     pub created_at_ms: u64,
     pub item: ScopedSharedItem,
 }
@@ -145,6 +146,7 @@ pub fn scoped_channel_shared_content(
             let entry = |item| ScopedSharedEntry {
                 create_operation_id: message.create_operation_id,
                 author_account_id: message.author_account_id,
+                author_display_name: None,
                 created_at_ms: message.created_at_ms,
                 item,
             };
@@ -168,6 +170,16 @@ pub fn scoped_channel_shared_content(
         if cursor.is_none() || entries.len() >= limit || scanned >= MAX_SHARED_CONTENT_SCAN {
             break;
         }
+    }
+    let author = |entry: &ScopedSharedEntry| match &entry.item {
+        ScopedSharedItem::Attachment(file) => {
+            file.origin_account_id.unwrap_or(entry.author_account_id)
+        }
+        ScopedSharedItem::Link(_) => entry.author_account_id,
+    };
+    let names = rooms.shared_content_names(room_id, entries.iter().map(author))?;
+    for entry in &mut entries {
+        entry.author_display_name = names.get(&author(entry)).cloned();
     }
     Ok(ScopedSharedContentPage {
         entries,

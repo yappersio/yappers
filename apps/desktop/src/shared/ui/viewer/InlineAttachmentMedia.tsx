@@ -13,6 +13,8 @@ import { FileTypeIcon } from "./FileTypeIcon";
 import { useAppearance } from "../../theme/useAppearance";
 import { attachmentMetadataKey, type AttachmentFetchPurpose, type ExpectedAttachmentMetadata } from "../../files/attachmentSafety";
 import { gifImage } from "./imagePreview";
+import { permitsAutomaticDownload } from "../../files/localDownloadChoices";
+import { useCurrentSession } from "../../../state/session/currentSession";
 
 export interface InlineAttachmentBodyProps {
   source: ViewerSource;
@@ -65,9 +67,10 @@ export function InlineAttachmentBody({ source, kind, preview, failed, requested,
   );
 }
 
-export function InlineAttachmentMedia({ identity: sourceIdentity, source, available, downloadable, download, thumbnail, onOpen, children }: {
+export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownloadId, source, available, downloadable, download, thumbnail, onOpen, children }: {
   /** Account and attachment identity; another account cannot inherit the old media URL. */
   identity: string;
+  automaticDownloadId: string;
   source: ViewerSource;
   available: boolean;
   downloadable: boolean;
@@ -77,6 +80,7 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, source, availa
   children: ReactNode;
 }) {
   const identity = `${sourceIdentity}:${attachmentMetadataKey(source)}`;
+  const downloadSession = useCurrentSession();
   const { reduced } = useAppearance();
   const kind = inlineAttachmentKind(source);
   const mediaKind = kind === "image" ? "image" : "media";
@@ -138,7 +142,8 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, source, availa
     const networkState = network.current;
     const epoch = networkState.epoch;
     const fetch = networkState.available ? undefined : async (purpose: AttachmentFetchPurpose, expected: ExpectedAttachmentMetadata) => {
-      if (purpose === "automatic" && !canAutomaticallyDownloadMedia(mediaKind)) return false;
+      if (purpose === "automatic" && (!canAutomaticallyDownloadMedia(mediaKind) ||
+        !permitsAutomaticDownload(downloadSession, automaticDownloadId))) return false;
       if (networkState.pending !== null) return networkState.pending;
       if (!current.downloadable || networkState.attempted) return false;
       networkState.attempted = true;
@@ -169,7 +174,7 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, source, availa
       releaseInlinePreview(held);
       setPreview(null);
     };
-  }, [visible, identity, kind, requested, available, downloadable, imageReducedMotion, eligibleForAutomaticPreview]);
+  }, [visible, identity, kind, requested, available, downloadable, imageReducedMotion, eligibleForAutomaticPreview, downloadSession, automaticDownloadId]);
 
   if (kind === null) return <>{children}</>;
   return (

@@ -373,6 +373,7 @@ pub fn run() {
             commands::clear_conversation_history,
             commands::get_recent_activity,
             commands::get_content_resource_settings,
+            commands::remove_download,
             commands::preview_content_resource_settings,
             commands::current_device_revocation,
             commands::update_content_resource_settings,

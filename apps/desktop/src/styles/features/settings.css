@@ -221,6 +221,34 @@
   justify-content: flex-end;
 }
 
+/* Filenames and origins use the whole row; only the size and action share a line. */
+.downloads-heading, .downloads-file-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hub-space-3);
+}
+.downloads-heading h3, .downloads-loading { margin: 0; }
+.downloads-files { list-style: none; margin: 0; padding: 0; }
+.downloads-file { padding-block: var(--hub-space-4); border-bottom: 1px solid var(--hub-border-quiet); }
+.downloads-file:first-child { padding-block-start: 0; }
+.downloads-file:last-child { border-bottom: 0; }
+.downloads-name, .downloads-origin bdi {
+  display: block;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.downloads-origin { color: var(--hub-text-muted); margin-block: var(--hub-space-2); }
+.downloads-file-footer > span { min-width: 0; color: var(--hub-text-muted); }
+.downloads-file-footer > button { flex-shrink: 0; }
+.downloads-more { display: flex; justify-content: flex-end; }
+.downloads-loading { display: flex; align-items: center; gap: var(--hub-space-2); }
+@container hub-stage (width < 560px) {
+  .settings-route:has(.settings-downloads) { padding: var(--hub-space-2); }
+  .settings-downloads > .hub-scope-surface.hub-part-header,
+  .settings-downloads > .hub-scope-surface.hub-part-body { padding-inline: var(--hub-space-3); }
+}
+
 @container hub-stage (width < 720px) {
   .hub-scope-settings-page.hub-part-row {
     grid-template-columns: minmax(0, 1fr);

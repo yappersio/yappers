@@ -140,6 +140,8 @@ export type ScopedSharedItem =
 export interface ScopedSharedEntry {
   createOperationId: string;
   authorAccountId: string;
+  authorDisplayName: string | null;
+  originAccountId: string | null;
   createdAtMs: number;
   item: ScopedSharedItem;
 }
@@ -270,15 +272,19 @@ function parseScopedSharedContentPage(value: unknown): ScopedSharedContentPage {
     const entry = record(value, "Scoped shared entry");
     exactKeys(
       entry,
-      ["createOperationId", "authorAccountId", "createdAtMs", "item"],
+      ["createOperationId", "authorAccountId", "authorDisplayName", "originAccountId", "createdAtMs", "item"],
       "Scoped shared entry",
     );
     assertScopedId(entry.createOperationId, "Scoped shared entry createOperationId");
     assertScopedId(entry.authorAccountId, "Scoped shared entry authorAccountId");
+    if (entry.authorDisplayName !== null && typeof entry.authorDisplayName !== "string") throw new Error("Invalid shared author name");
+    if (entry.originAccountId !== null) assertScopedId(entry.originAccountId, "Scoped shared origin author");
     assertSafeCount(entry.createdAtMs, "Scoped shared entry createdAtMs");
     return {
       createOperationId: entry.createOperationId,
       authorAccountId: entry.authorAccountId,
+      authorDisplayName: entry.authorDisplayName,
+      originAccountId: entry.originAccountId,
       createdAtMs: entry.createdAtMs,
       item: parseScopedSharedItem(entry.item),
     };

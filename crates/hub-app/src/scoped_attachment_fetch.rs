@@ -599,7 +599,7 @@ pub fn preflight_scoped_attachment_fetch(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn resolve_reviewed_reference(
+pub(crate) fn resolve_reviewed_reference(
     app: &Arc<HubApp>,
     device: &DeviceKeyBundle,
     room_id: RoomId,
@@ -1386,7 +1386,7 @@ async fn install_custody(
 }
 
 /// See this module's own "Waking the projection" doc.
-fn wake_projection(app: &Arc<HubApp>, room_id: RoomId, channel_id: RoomChannelId) {
+pub(crate) fn wake_projection(app: &Arc<HubApp>, room_id: RoomId, channel_id: RoomChannelId) {
     app.scoped_room_runtime
         .notify_cached_mirror_changed(room_id);
     if let Ok(Some(identity)) = app.store().local_identity() {

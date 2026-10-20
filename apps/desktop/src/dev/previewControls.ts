@@ -38,7 +38,7 @@ import type { DeadhandBackend } from "../../e2e/preview/deadhand-backend.mjs";
  * (`PAIRING_SCRIPT_NAMES`), to reach a pairing state that needs no second device.
  */
 export type PreviewStep =
-  | { readonly kind: "click"; readonly role: string; readonly nameKey: string }
+  | { readonly kind: "click" | "scroll"; readonly role: string; readonly nameKey: string }
   | {
       readonly kind: "key";
       readonly key: string;
@@ -119,6 +119,8 @@ function t(key: string): string {
 
 /** Elements an ARIA role resolves to, by tag when there is no explicit `role="..."`. */
 const IMPLICIT_ROLE_SELECTORS: Record<string, string> = {
+  heading: "h1, h2, h3, h4, h5, h6",
+  region: "section[aria-label], section[aria-labelledby]",
   button: "button, [type=button], [type=submit]",
   link: "a[href]",
   textbox: "input:not([type]), input[type=text], input[type=search], textarea",
@@ -195,6 +197,7 @@ async function waitForRole(role: string, name: string): Promise<HTMLElement | nu
 async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
   for (const step of steps) {
     switch (step.kind) {
+      case "scroll":
       case "click": {
         const name = t(step.nameKey);
         const target = await waitForRole(step.role, name);
@@ -203,7 +206,8 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
             `previewControls.run: no ${step.role} named "${name}" (key "${step.nameKey}") within ${FIND_TIMEOUT_MS}ms`,
           );
         }
-        target.click();
+        if (step.kind === "scroll") target.scrollIntoView({ block: "start" });
+        else target.click();
         break;
       }
       case "key":

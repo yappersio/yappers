@@ -1,4 +1,5 @@
 import { Save } from "lucide-react";
+import { DownloadsPanel } from "./DownloadsPanel";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { MobileDataSettings } from "../../mobile/MobileDataSettings";
 import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
@@ -358,6 +359,7 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
           />
         </form>
       )}
+      <DownloadsPanel session={session} />
     </SettingsPage>
   );
 }

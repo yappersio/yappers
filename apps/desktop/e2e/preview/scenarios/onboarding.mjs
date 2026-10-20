@@ -16,6 +16,7 @@ const skipPassword = { kind: "click", role: "button", nameKey: "lock.onboarding.
 
 export const ONBOARDING_SCENARIOS = [
   { id: "startup-loading", world: "startup" },
+  { id: "startup-storage-optimizing", world: "startup-optimizing" },
   { id: "onboarding-experience", world: "onboarding" },
   { id: "onboarding-connection-privacy", world: "onboarding", steps: [pickExperience] },
   { id: "onboarding-entry", world: "onboarding", steps: [pickExperience, pickPrivacy] },

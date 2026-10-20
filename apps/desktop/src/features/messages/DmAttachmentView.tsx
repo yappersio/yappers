@@ -225,6 +225,7 @@ export function DmAttachmentView({
 
   return (
     <InlineAttachmentMedia identity={`${accountId}:${peerAccountId}:${deliveryId}:${attachment.contentId}`}
+      automaticDownloadId={`dm:${attachment.contentId}`}
       source={viewerSource} available={shown.state === "available"} downloadable={shown.state === "not_downloaded"}
       download={async (purpose, metadata) => (await dmTransfers.download(target, purpose, metadata)).kind === "done"} onOpen={() => setViewer("open")}
       thumbnail={(live, reducedMotion) => loadStoredAttachmentImage(attachment, { kind: "directMessage", peerAccountId,
