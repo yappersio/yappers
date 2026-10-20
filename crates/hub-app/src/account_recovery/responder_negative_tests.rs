@@ -18,7 +18,7 @@ use hub_core::{
     },
     wire::{Ed25519Signature, RecoveryCapability},
 };
-use hub_crypto::{AccountMnemonic, create_recovery_claim_header_fields_proof};
+use hub_crypto::{AccountMnemonic, create_recovery_claim_header_proof};
 use hub_net::{EndpointConfig, EndpointMode};
 use iroh::SecretKey;
 
@@ -168,7 +168,8 @@ async fn paged_exchange(
         PagedClaim::OverCap(context) => {
             let operations = &context.governance;
             let (chain_digest, aggregate_bytes) = recovery_chain_commitment(operations).unwrap();
-            let body = RecoveryClaimHeaderBody {
+            let mut body = RecoveryClaimHeaderBody {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 kind: RecoveryClaimKind::Request,
                 account_id: context.account_id,
@@ -187,9 +188,10 @@ async fn paged_exchange(
                 ),
                 ..RecoveryHeaderExt::default()
             };
+            body.ext = ext;
             let capability = context.material.capability();
-            let proof = create_recovery_claim_header_fields_proof(capability, &body, &ext).unwrap();
-            let mut header = RecoveryClaimHeader { body, proof, ext };
+            let proof = create_recovery_claim_header_proof(capability, &body).unwrap();
+            let mut header = RecoveryClaimHeader { body, proof };
             // The hand-written layout is the canonical one for a valid header.
             assert_eq!(
                 postcard::to_allocvec(&header).unwrap(),

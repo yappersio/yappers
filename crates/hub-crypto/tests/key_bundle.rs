@@ -232,12 +232,14 @@ fn history_link_opens_the_previous_epoch_only_with_its_history_key() {
     let history_key = ChannelHistoryKey::try_from_bytes([22; 32]).unwrap();
     let previous_key = ChannelEpochKey::try_from_bytes([23; 32]).unwrap();
     let previous_history = ChannelHistoryKey::try_from_bytes([24; 32]).unwrap();
+    let mut entropy = PatternEntropy(27);
 
     let link = seal_channel_history_link(
         epoch_id,
         &history_key,
         &previous_key,
         Some(&previous_history),
+        &mut entropy,
     )
     .unwrap();
     let (opened, opened_history) =
@@ -246,12 +248,53 @@ fn history_link_opens_the_previous_epoch_only_with_its_history_key() {
     assert!(opened_history.is_some_and(|opened| opened == previous_history));
 
     // The first epoch of a chain links a predecessor that had no history key.
-    let first = seal_channel_history_link(epoch_id, &history_key, &previous_key, None).unwrap();
+    let first =
+        seal_channel_history_link(epoch_id, &history_key, &previous_key, None, &mut entropy)
+            .unwrap();
     let (opened, opened_history) =
         open_channel_history_link(epoch_id, &history_key, &first).unwrap();
     assert!(opened == previous_key);
     assert!(opened_history.is_none());
 
+    let repeated = seal_channel_history_link(
+        epoch_id,
+        &history_key,
+        &previous_key,
+        Some(&previous_history),
+        &mut entropy,
+    )
+    .unwrap();
+    assert_ne!(link.as_bytes(), repeated.as_bytes());
+    assert!(
+        open_channel_history_link(epoch_id, &history_key, &repeated)
+            .unwrap()
+            .0
+            == previous_key
+    );
+    let mut altered = *link.as_bytes();
+    altered[0] ^= 1;
+    assert!(
+        open_channel_history_link(
+            epoch_id,
+            &history_key,
+            &hub_core::wire::ChannelKeyHistoryLink::from_bytes(altered)
+        )
+        .is_err()
+    );
+    assert!(
+        postcard::from_bytes::<hub_core::wire::ChannelKeyHistoryLink>(&link.as_bytes()[..80])
+            .is_err()
+    );
+    struct NoEntropy;
+    impl EntropySource for NoEntropy {
+        fn fill(&mut self, _: &mut [u8]) -> Result<(), EntropyError> {
+            Err(EntropyError::Unavailable)
+        }
+    }
+    assert!(matches!(
+        seal_channel_history_link(epoch_id, &history_key, &previous_key, None, &mut NoEntropy),
+        Err(CryptoError::EntropyUnavailable)
+    ));
     let other_key = ChannelHistoryKey::try_from_bytes([25; 32]).unwrap();
     assert!(open_channel_history_link(epoch_id, &other_key, &link).is_err());
     let other_epoch = ChannelKeyEpochId::from_bytes([26; 32]);

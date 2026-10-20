@@ -145,13 +145,13 @@ pub struct RecoveryClaimHeaderBody {
     pub operation_count: u32,
     pub aggregate_bytes: u32,
     pub chain_digest: [u8; 32],
+    pub ext: RecoveryHeaderExt,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecoveryClaimHeader {
     pub body: RecoveryClaimHeaderBody,
     pub proof: RecoveryProof,
-    pub ext: RecoveryHeaderExt,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,7 +197,6 @@ pub struct RecoveryAncestryRequest {
 pub struct RecoveryAncestryHeader {
     pub body: RecoveryClaimHeaderBody,
     pub proof: RecoveryProof,
-    pub ext: RecoveryHeaderExt,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecoveryAncestryPage {
@@ -207,6 +206,7 @@ pub struct RecoveryAncestryPage {
 
 impl RecoveryClaimHeaderBody {
     pub fn validate_shape(&self) -> Result<(), RecoveryClaimShapeError> {
+        self.ext.validate_shape()?;
         if self.device_generation == 0
             || self.nonce == [0; 32]
             || self.chain_digest == [0; 32]
@@ -321,7 +321,8 @@ canonical_body!(
     RecoveryClaimHeaderBody,
     "account-recovery-claim-header-body-v2",
     ACCOUNT_RECOVERY_BODY_BYTES,
-    RecoveryClaimHeaderBody::validate_shape
+    RecoveryClaimHeaderBody::validate_shape;
+    ext = RECOVERY_HEADER_EXTENSION_BYTES
 );
 canonical_body!(
     RecoveryClaimPageBody,
@@ -343,35 +344,14 @@ canonical_body!(
     RecoveryAncestryRequestBody::validate_shape;
     ext = crate::limits::SMALL_EXTENSION_BYTES
 );
-macro_rules! recovery_header_frame {
-    ($ty:ty, $name:literal) => {
-        impl $ty {
-            pub fn validate_shape(&self) -> Result<(), RecoveryClaimShapeError> {
-                self.body.validate_shape()?;
-                self.ext.validate_shape()?;
-                if self.proof.as_bytes() == &[0; 32] {
-                    return Err(RecoveryClaimShapeError::InvalidClaim);
-                }
-                Ok(())
-            }
-        }
-        canonical_body!(
-            $ty,
-            $name,
-            ACCOUNT_RECOVERY_BODY_BYTES,
-            <$ty>::validate_shape;
-            ext = RECOVERY_HEADER_EXTENSION_BYTES;
-            wire = MessageType::AccountRecovery
-        );
-    };
-}
-recovery_header_frame!(RecoveryClaimHeader, "account-recovery-claim-header-v2");
+
+recovery_frame!(RecoveryClaimHeader, "account-recovery-claim-header-v2");
 recovery_frame!(RecoveryClaimPage, "account-recovery-claim-page-v2");
 recovery_frame!(
     RecoveryAncestryRequest,
     "account-recovery-ancestry-request-v2"
 );
-recovery_header_frame!(
+recovery_frame!(
     RecoveryAncestryHeader,
     "account-recovery-ancestry-header-v2"
 );

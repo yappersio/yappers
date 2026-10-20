@@ -43,9 +43,10 @@ impl DmTypingExporterSecret {
             return Err(DmTypingProofError::Invalid);
         }
         let connection_proof = *self.proof(&unsigned)?.as_bytes();
-        device
-            .sign_dm_typing_notice(connection_proof, unsigned)
-            .map_err(|_| DmTypingProofError::Invalid)
+        Ok(DmTypingNotice {
+            connection_proof,
+            unsigned,
+        })
     }
     pub fn verify(&self, notice: &DmTypingNotice) -> Result<(), DmTypingProofError> {
         if self.proof(&notice.unsigned)? == blake3::Hash::from_bytes(notice.connection_proof) {
@@ -87,9 +88,9 @@ mod tests {
         };
         let notice = one.seal(&device, unsigned).unwrap();
         one.verify(&notice).unwrap();
-        verify_dm_typing_signature(&notice, device.signing_key().public_key()).unwrap();
+        assert!(one.seal(&device, notice.unsigned.clone()).is_ok());
         let other = crate::DeviceKeyBundle::generate(1, &mut Entropy(30)).unwrap();
-        assert!(verify_dm_typing_signature(&notice, other.signing_key().public_key()).is_err());
+        assert!(one.seal(&other, notice.unsigned.clone()).is_err());
         assert!(two.verify(&notice).is_err());
         for field in 0..4 {
             let mut changed = notice.clone();
@@ -102,42 +103,4 @@ mod tests {
             assert!(one.verify(&changed).is_err());
         }
     }
-}
-
-fn signable(
-    unsigned: &DmTypingUnsigned,
-    proof: &[u8; 32],
-) -> hub_core::dm_typing::DmTypingSignable {
-    hub_core::dm_typing::DmTypingSignable {
-        connection_proof: *proof,
-        unsigned: unsigned.clone(),
-    }
-}
-pub(crate) fn sign_notice(
-    key: &crate::provider::SigningSecret,
-    unsigned: DmTypingUnsigned,
-    connection_proof: [u8; 32],
-) -> Result<DmTypingNotice, crate::CryptoError> {
-    let device_signature = crate::signing::sign_canonical(
-        key,
-        hub_core::domains::SignatureDomain::DmTypingNotice,
-        &signable(&unsigned, &connection_proof),
-    )?;
-    Ok(DmTypingNotice {
-        connection_proof,
-        device_signature,
-        unsigned,
-    })
-}
-pub fn verify_dm_typing_signature(
-    notice: &DmTypingNotice,
-    key: hub_core::wire::Ed25519PublicKey,
-) -> Result<(), DmTypingProofError> {
-    crate::signing::verify_canonical(
-        key,
-        hub_core::domains::SignatureDomain::DmTypingNotice,
-        &signable(&notice.unsigned, &notice.connection_proof),
-        notice.device_signature,
-    )
-    .map_err(|_| DmTypingProofError::Invalid)
 }

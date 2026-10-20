@@ -31,9 +31,8 @@ use hub_core::{
     codec::{CanonicalBody, OpaqueExtensions, decode_canonical_body, encode_canonical_body},
     ids::{AccountId, DeviceId, IrohEndpointId},
     restore_locator::{
-        RESTORE_LOCATOR_RECORD_NAME, RESTORE_LOCATOR_SEALED_BYTES,
-        RESTORE_RENDEZVOUS_GRANT_SIGNATURE_DOMAIN, RecoveryHolderHint, RestoreLocatorBody,
-        RestoreRendezvousGrant, SignedRestoreRendezvousGrant,
+        RESTORE_LOCATOR_RECORD_NAME, RESTORE_LOCATOR_SEALED_BYTES, RecoveryHolderHint,
+        RestoreLocatorBody, RestoreRendezvousGrant, SignedRestoreRendezvousGrant,
     },
     wire::{Ed25519PublicKey, WireVersion},
 };
@@ -234,12 +233,6 @@ pub fn restore_holder_proof(
 }
 
 /// The bytes the account root signs for `grant`.
-pub(crate) fn grant_signing_bytes(grant: &RestoreRendezvousGrant) -> Result<Vec<u8>, CryptoError> {
-    let bytes = encode_canonical_body(grant).map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let mut transcript = RESTORE_RENDEZVOUS_GRANT_SIGNATURE_DOMAIN.to_vec();
-    transcript.extend_from_slice(&bytes);
-    Ok(transcript)
-}
 
 /// The owner's account root signed this grant. The owner's account id is its root public key.
 pub fn verify_restore_rendezvous_grant(
@@ -249,9 +242,10 @@ pub fn verify_restore_rendezvous_grant(
         .grant
         .validate_shape()
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    crate::provider::verify_strict(
+    crate::signing::verify_canonical(
         Ed25519PublicKey::from_bytes(*signed.grant.owner.as_bytes()),
-        &grant_signing_bytes(&signed.grant)?,
+        hub_core::domains::SignatureDomain::RestoreRendezvousGrant,
+        &signed.grant,
         signed.root_signature,
     )
 }

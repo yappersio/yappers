@@ -60,6 +60,7 @@ fn header(
     let (digest, bytes) =
         recovery_chain_commitment(operations).map_err(|_| AccountRecoveryError::InvalidClaim)?;
     Ok(RecoveryClaimHeaderBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         kind,
         account_id: context.account_id,
@@ -97,36 +98,28 @@ async fn send_fragment(
     stream: &mut HubBiStream,
     budget: &mut ExchangeBudget,
     context: &AccountRecoveryContext,
-    body: RecoveryClaimHeaderBody,
+    mut body: RecoveryClaimHeaderBody,
     operations: &[GovernanceEnvelope],
     ancestry: bool,
 ) -> Result<(), AccountRecoveryError> {
-    let mut ext = RecoveryHeaderExt::default();
     if !ancestry {
-        ext.authority_heads = Some(RecoveryAuthorityHeads::new(
+        body.ext.authority_heads = Some(RecoveryAuthorityHeads::new(
             context.authority_heads.clone(),
         )?);
     }
     if ancestry {
-        let proof = create_recovery_ancestry_header_fields_proof(
-            context.material.capability(),
-            &body,
-            &ext,
-        )?;
+        let proof = create_recovery_ancestry_header_proof(context.material.capability(), &body)?;
         let frame = RecoveryAncestryHeader {
             body: body.clone(),
             proof,
-            ext,
         };
         budget.add(true, &frame)?;
         budget.io.write(stream.send_mut(), &frame).await?;
     } else {
-        let proof =
-            create_recovery_claim_header_fields_proof(context.material.capability(), &body, &ext)?;
+        let proof = create_recovery_claim_header_proof(context.material.capability(), &body)?;
         let frame = RecoveryClaimHeader {
             body: body.clone(),
             proof,
-            ext,
         };
         budget.add(true, &frame)?;
         budget.io.write(stream.send_mut(), &frame).await?;
@@ -204,28 +197,26 @@ async fn receive_fragment(
     let (header, authority_heads) = if ancestry {
         let header: RecoveryAncestryHeader = budget.io.read(stream.recv_mut()).await?;
         budget.add(false, &header)?;
-        verify_recovery_ancestry_header_fields_proof(
+        verify_recovery_ancestry_header_proof(
             context.material.capability(),
             &header.body,
-            &header.ext,
             header.proof,
         )?;
         (header.body, Vec::new())
     } else {
         let header: RecoveryClaimHeader = budget.io.read(stream.recv_mut()).await?;
         budget.add(false, &header)?;
-        verify_recovery_claim_header_fields_proof(
+        verify_recovery_claim_header_proof(
             context.material.capability(),
             &header.body,
-            &header.ext,
             header.proof,
         )?;
-        // Older v2 peers omitted this additive field. Their claimant and
-        // missing-parent fragment still undergo full root/authority validation;
-        // advertised roots, when present, are all additionally requested.
+        // Advertised roots are authenticated hints, still subject to full authority validation.
         let heads = header
+            .body
             .ext
             .authority_heads
+            .clone()
             .map(|heads| heads.into_inner())
             .unwrap_or_default();
         (header.body, heads)

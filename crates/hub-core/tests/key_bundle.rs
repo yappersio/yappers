@@ -57,7 +57,9 @@ fn announcement_history_and_bundle_fields_round_trip_inside_the_region_cap() {
     let mut action = rotated();
     action.ext.history = Some(ChannelKeyHistory {
         key_commitment: [14; 32],
-        link: Some(ChannelKeyHistoryLink::from_bytes([15; 80])),
+        link: Some(ChannelKeyHistoryLink::from_bytes(
+            [15; ChannelKeyHistoryLink::BYTE_LEN],
+        )),
     });
     action.ext.key_bundle = Some(ChannelKeyBundleCommitment {
         hash: [16; 32],
@@ -67,7 +69,7 @@ fn announcement_history_and_bundle_fields_round_trip_inside_the_region_cap() {
     let encoded = encode_canonical_body(&action).unwrap();
     assert_eq!(
         encoded.len(),
-        CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES + 158
+        CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES + 183
     );
     assert!(encoded.len() <= ChannelKeyEpochAnnouncementAction::MAX_BODY_BYTES);
     assert_eq!(
@@ -79,12 +81,12 @@ fn announcement_history_and_bundle_fields_round_trip_inside_the_region_cap() {
         action
     );
 
-    // Independently assembled region: its two-byte length (156), field 2's
-    // 113 bytes, field 4's 39.
-    let mut region = vec![0x9c, 0x01, 2, 113];
+    // Independently assembled region: its two-byte length (181), field 2's
+    // 137 bytes (including the nonce), field 4's 39; the core is unchanged.
+    let mut region = vec![0xb5, 0x01, 2, 0x89, 0x01];
     region.extend_from_slice(&[14; 32]);
     region.push(1);
-    region.extend_from_slice(&[15; 80]);
+    region.extend_from_slice(&[15; 104]);
     region.extend_from_slice(&[4, 39]);
     region.extend_from_slice(&[16; 32]);
     region.extend_from_slice(&[0xff, 0xff, 0xff, 0xff, 0x0f, 0x80, 0x08]);

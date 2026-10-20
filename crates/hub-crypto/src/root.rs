@@ -56,10 +56,16 @@ impl RootSigningKey {
         if unsigned.metadata.owner != self.account_id() {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        let message = crate::account_backup::account_backup_signing_bytes(&unsigned)?;
+        hub_core::codec::CanonicalBody::validate_shape(&unsigned)
+            .map_err(|_| CryptoError::InvalidProtocolBody)?;
+        let signature = crate::signing::sign_canonical(
+            &self.signing_key,
+            hub_core::domains::SignatureDomain::AccountBackup,
+            &unsigned,
+        )?;
         Ok(hub_core::account_backup::AccountBackupEnvelope {
             unsigned,
-            root_signature: self.signing_key.sign(&message),
+            root_signature: signature,
         })
     }
     pub fn sign_recovery_read(
@@ -69,11 +75,17 @@ impl RootSigningKey {
         if unsigned.account_id != self.account_id() {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        let message = crate::recovery::recovery_read_signing_bytes(&unsigned)?;
+        hub_core::codec::CanonicalBody::validate_shape(&unsigned)
+            .map_err(|_| CryptoError::InvalidProtocolBody)?;
+        let signature = crate::signing::sign_canonical(
+            &self.signing_key,
+            hub_core::domains::SignatureDomain::RecoveryRead,
+            &unsigned,
+        )?;
         Ok(hub_core::mailbox_recovery::RecoveryReadRequest {
             version: hub_core::wire::WireVersion::new(),
             unsigned,
-            root_signature: self.signing_key.sign(&message),
+            root_signature: signature,
         })
     }
 
@@ -85,11 +97,17 @@ impl RootSigningKey {
         if unsigned.grantor != self.account_id() {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        let message = crate::account_backup::backup_trust_signing_bytes(&unsigned)?;
+        hub_core::codec::CanonicalBody::validate_shape(&unsigned)
+            .map_err(|_| CryptoError::InvalidProtocolBody)?;
+        let signature = crate::signing::sign_canonical(
+            &self.signing_key,
+            hub_core::domains::SignatureDomain::BackupTrust,
+            &unsigned,
+        )?;
         Ok(hub_core::account_backup_buddy::SignedBackupTrust {
             version: hub_core::wire::WireVersion::new(),
             unsigned,
-            root_signature: self.signing_key.sign(&message),
+            root_signature: signature,
         })
     }
 
@@ -101,11 +119,17 @@ impl RootSigningKey {
         if unsigned.owner != self.account_id() {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        let message = crate::account_backup::backup_retrieve_signing_bytes(&unsigned)?;
+        hub_core::codec::CanonicalBody::validate_shape(&unsigned)
+            .map_err(|_| CryptoError::InvalidProtocolBody)?;
+        let signature = crate::signing::sign_canonical(
+            &self.signing_key,
+            hub_core::domains::SignatureDomain::BackupRetrieve,
+            &unsigned,
+        )?;
         Ok(hub_core::account_backup_buddy::SignedBackupRetrieve {
             version: hub_core::wire::WireVersion::new(),
             unsigned,
-            root_signature: self.signing_key.sign(&message),
+            root_signature: signature,
         })
     }
 
@@ -118,11 +142,17 @@ impl RootSigningKey {
         if grant.owner != self.account_id() {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        let message = crate::restore_rendezvous::grant_signing_bytes(&grant)?;
+        hub_core::codec::CanonicalBody::validate_shape(&grant)
+            .map_err(|_| CryptoError::InvalidProtocolBody)?;
+        let signature = crate::signing::sign_canonical(
+            &self.signing_key,
+            hub_core::domains::SignatureDomain::RestoreRendezvousGrant,
+            &grant,
+        )?;
         Ok(hub_core::restore_locator::SignedRestoreRendezvousGrant {
             version: hub_core::wire::WireVersion::new(),
             grant,
-            root_signature: self.signing_key.sign(&message),
+            root_signature: signature,
         })
     }
 

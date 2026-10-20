@@ -11,7 +11,8 @@ use hub_core::{
         RecoveryClaimPage, RecoveryClaimPageBody,
     },
     restore_locator::{
-        RecoveryHolderHint, RestoreLocatorBody, RestoreRendezvousGrant, SignedRestoreRendezvousGrant,
+        RecoveryHolderHint, RestoreLocatorBody, RestoreRendezvousGrant,
+        SignedRestoreRendezvousGrant,
     },
 };
 libfuzzer_sys::fuzz_target!(|data: &[u8]| bounded::input(data, |bytes| {

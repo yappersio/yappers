@@ -19,7 +19,7 @@ pub const MAX_ACCOUNT_BACKUP_ENVELOPE_BYTES: usize = 512;
 pub const ACCOUNT_BACKUP_HEADER_BYTES: usize = 12;
 pub const ACCOUNT_BACKUP_TAG_BYTES: usize = 16;
 pub const ACCOUNT_BACKUP_FILE_MAGIC: &[u8; 8] = b"HUBABK\0\x01";
-pub const ACCOUNT_BACKUP_SIGNATURE_DOMAIN: &[u8] = b"hub.account-backup-signature.v1";
+
 pub const ACCOUNT_BACKUP_AAD_DOMAIN: &[u8] = b"hub.account-backup-aad.v1";
 pub const ACCOUNT_BACKUP_XCHACHA20_POLY1305: u16 = 1;
 

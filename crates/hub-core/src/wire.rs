@@ -233,7 +233,7 @@ fixed_wire_bytes!(
     /// P-SPACE-SCALE R-SPACE-1 C: one channel epoch's history link, the previous epoch's key and
     /// history key sealed under this epoch's history key, with its tag.
     ChannelKeyHistoryLink,
-    80
+    104
 );
 secret_wire_bytes!(
     /// Write-only friend-request submission capability secret.

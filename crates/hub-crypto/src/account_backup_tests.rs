@@ -5,9 +5,7 @@
 use super::RootVaultSession;
 use crate::{
     AccountMnemonic, CryptoError, EntropyError, EntropySource,
-    account_backup::{
-        AccountBackupCryptoError, account_backup_signing_bytes, verify_account_backup,
-    },
+    account_backup::{AccountBackupCryptoError, verify_account_backup},
 };
 use data_encoding::HEXLOWER;
 use hub_core::{
@@ -16,6 +14,7 @@ use hub_core::{
         MAX_ACCOUNT_BACKUP_BYTES, decode_account_backup, encode_account_backup,
     },
     codec::encode_canonical_body,
+    domains::{SignatureDomain, signature_preimage},
     ids::{AccountId, DeviceId},
     wire::Ed25519PublicKey,
 };
@@ -27,8 +26,8 @@ const OTHER_WORDS: &str =
     "legal winner thank year wave sausage worth useful legal winner thank yellow";
 const KEY_HEX: &str = "174c416ddad2a7e7b25bc46d1e61f503aa429687c6c10cbb264177cfb9d25da5";
 const AAD_HEX: &str = "6875622e6163636f756e742d6261636b75702d6161642e763101482ae61b521ff1718b53d552e2b8f9cdff820d30caaa9f63f0f1645931cb0b4b0921212121212121212121212121212121212121212121212121212121212121210701000102030405060708090a0b0c0d0e0f10111213141516171d";
-const TRANSCRIPT_HEX: &str = "6875622e6163636f756e742d6261636b75702d7369676e61747572652e763101482ae61b521ff1718b53d552e2b8f9cdff820d30caaa9f63f0f1645931cb0b4b0921212121212121212121212121212121212121212121212121212121212121210701000102030405060708090a0b0c0d0e0f10111213141516171dbb78744b053ba9f890cb867cd2bfa0b60aa5b1987c1327f546557cc0b99d6f10";
-const BLOB_HEX: &str = "48554241424b0001000000be01482ae61b521ff1718b53d552e2b8f9cdff820d30caaa9f63f0f1645931cb0b4b0921212121212121212121212121212121212121212121212121212121212121210701000102030405060708090a0b0c0d0e0f10111213141516171dbb78744b053ba9f890cb867cd2bfa0b60aa5b1987c1327f546557cc0b99d6f100025f5da82c0cb4771fc7360dca4fd11ea1e01cfb4feb8e45378110fe58d29f21ccf2b224701e3195197adfcc60fd1ab7b80a84c1434a577557759ff13fd4b4f06c4bfd17e9fa07f8eb5c67d88e3b72db83c0c62de8ee4b227190c4aa358";
+const TRANSCRIPT_HEX: &str = "4855425349470000001f6875622e6163636f756e742d6261636b75702d7369676e61747572652e76310001002a0000007d01482ae61b521ff1718b53d552e2b8f9cdff820d30caaa9f63f0f1645931cb0b4b0921212121212121212121212121212121212121212121212121212121212121210701000102030405060708090a0b0c0d0e0f10111213141516171dbb78744b053ba9f890cb867cd2bfa0b60aa5b1987c1327f546557cc0b99d6f10";
+const BLOB_HEX: &str = "48554241424b0001000000be01482ae61b521ff1718b53d552e2b8f9cdff820d30caaa9f63f0f1645931cb0b4b0921212121212121212121212121212121212121212121212121212121212121210701000102030405060708090a0b0c0d0e0f10111213141516171dbb78744b053ba9f890cb867cd2bfa0b60aa5b1987c1327f546557cc0b99d6f100059c564e6680bdc418d16cf9fd5acf5fb76bbe4ae0dffd514e1a953d5127e61f0be6d30e91096cc39d51139655dafa06219dd161a50582a8cb55ed92572d4ac05c4bfd17e9fa07f8eb5c67d88e3b72db83c0c62de8ee4b227190c4aa358";
 
 fn session(words: &str) -> RootVaultSession {
     let mnemonic = AccountMnemonic::import(words).unwrap();
@@ -72,7 +71,13 @@ fn independently_generated_export_vector_pins_domains_codec_aead_and_root_signat
     let fixed = HEXLOWER.decode(BLOB_HEX.as_bytes()).unwrap();
     let verified = verify_account_backup(&fixed, root.root().account_id()).unwrap();
     assert_eq!(
-        HEXLOWER.encode(&account_backup_signing_bytes(&verified.envelope().unsigned).unwrap()),
+        HEXLOWER.encode(
+            &signature_preimage(
+                SignatureDomain::AccountBackup,
+                &encode_canonical_body(&verified.envelope().unsigned).unwrap()
+            )
+            .unwrap()
+        ),
         TRANSCRIPT_HEX,
     );
     let mut aad = ACCOUNT_BACKUP_AAD_DOMAIN.to_vec();
@@ -146,8 +151,11 @@ fn tampering_and_wrong_signature_domain_fail_public_verification() {
     envelope.unsigned.metadata.backup_version.counter += 1;
     let altered = encode_account_backup(&envelope, parts.ciphertext).unwrap();
     assert!(verify_account_backup(&altered, owner).is_err());
-    let mut wrong_domain = b"hub.account-recovery-proof.v1".to_vec();
-    wrong_domain.extend(encode_canonical_body(&parts.envelope.unsigned).unwrap());
+    let wrong_domain = signature_preimage(
+        SignatureDomain::RecoveryRead,
+        &encode_canonical_body(&parts.envelope.unsigned).unwrap(),
+    )
+    .unwrap();
     assert!(
         crate::provider::verify_strict(
             Ed25519PublicKey::from_bytes(*owner.as_bytes()),

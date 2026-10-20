@@ -26,8 +26,6 @@ use crate::{
     wire::{BackupBuddyOutcome, BackupBuddyRequestKind, Ed25519Signature, WireVersion},
 };
 
-pub const BACKUP_TRUST_SIGNATURE_DOMAIN: &[u8] = b"hub.account-backup-trust-signature.v1";
-pub const BACKUP_RETRIEVE_SIGNATURE_DOMAIN: &[u8] = b"hub.account-backup-retrieve-signature.v1";
 pub const BACKUP_POSSESSION_DOMAIN: &[u8] = b"hub.account-backup-possession.v1";
 pub const BACKUP_BUDDY_CONTROL_BODY_BYTES: usize = 3 * 1024 + FRAME_EXTENSION_BYTES;
 pub const BACKUP_FILE_CHUNK_BYTES: usize = 512 * 1024;

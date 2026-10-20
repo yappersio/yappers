@@ -759,7 +759,7 @@ impl HubApp {
         if authority.stable_endpoint() != endpoint {
             return Err(DmTypingError::Authority);
         }
-        let entry = authority
+        let _entry = authority
             .manifest()
             .id_body
             .active_devices
@@ -769,8 +769,6 @@ impl HubApp {
                 d.device_id == body.from_device && d.device_generation == body.device_generation
             })
             .ok_or(DmTypingError::Authority)?;
-        hub_crypto::dm_typing::verify_dm_typing_signature(notice, entry.signing_public_key)
-            .map_err(|_| DmTypingError::Authority)?;
         self.store()
             .peer_destinations()
             .revalidate(&authority)

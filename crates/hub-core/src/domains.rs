@@ -15,6 +15,7 @@ const WIRE_VERSION: u16 = 1;
 /// then the signature, AAD and HPKE info strings of the Space attachment key grant (ADR 0045),
 /// retired for the channel object key grant.
 pub const RESERVED_DOMAINS: &[&[u8]] = &[
+    b"hub.dm-typing-notice-signature.v1",
     b"hub.room-core.actor.v1",
     b"hub.room-core.anchor-actor.v1",
     b"hub.room-core.pre-checkpoint-snapshot.v1",
@@ -119,6 +120,12 @@ pub enum TranscriptError {
 /// Domains for records authenticated by a root or device signature.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SignatureDomain {
+    AccountBackup,
+    RecoveryRead,
+    BackupTrust,
+    BackupRetrieve,
+    RestoreRendezvousGrant,
+
     ChannelObjectKeyGrant,
     MediaAdmissionLease,
     MediaKeyGrant,
@@ -167,7 +174,6 @@ pub enum SignatureDomain {
     VoiceLinkResponderProof,
     PresenceState,
     TypingSignal,
-    DmTypingNotice,
     CheckpointAttestation,
     VideoFrame,
     VoiceFrame,
@@ -181,6 +187,11 @@ impl SignatureDomain {
     #[must_use]
     pub const fn as_bytes(self) -> &'static [u8] {
         match self {
+            Self::AccountBackup => b"hub.account-backup-signature.v1",
+            Self::RecoveryRead => b"hub.mailbox-recovery-read-signature.v1",
+            Self::BackupTrust => b"hub.account-backup-trust-signature.v1",
+            Self::BackupRetrieve => b"hub.account-backup-retrieve-signature.v1",
+            Self::RestoreRendezvousGrant => b"hub.restore-rendezvous-grant-signature.v1",
             Self::ChannelObjectKeyGrant => b"hub.channel-object-key-grant-signature.v1",
             Self::MediaAdmissionLease => b"hub.media-admission-lease-signature.v1",
             Self::MediaKeyGrant => b"hub.media-key-grant-signature.v1",
@@ -240,7 +251,6 @@ impl SignatureDomain {
             Self::VoiceLinkResponderProof => b"hub.voice-link-responder-proof-signature.v1",
             Self::PresenceState => b"hub.presence-state-signature.v1",
             Self::TypingSignal => b"hub.typing-signal-signature.v1",
-            Self::DmTypingNotice => b"hub.dm-typing-notice-signature.v1",
             Self::CheckpointAttestation => b"hub.checkpoint-attestation-signature.v1",
             Self::VideoFrame => b"hub.video-frame-signature.v1",
             Self::VoiceFrame => b"hub.voice-frame-signature.v1",
@@ -253,12 +263,17 @@ impl SignatureDomain {
     #[must_use]
     pub const fn message_type(self) -> MessageType {
         match self {
+            Self::AccountBackup => MessageType::BackupFileChunk,
+            Self::RecoveryRead => MessageType::MailboxCommand,
+            Self::BackupTrust => MessageType::BackupBuddyRequest,
+            Self::BackupRetrieve => MessageType::BackupBuddyRequest,
+            Self::RestoreRendezvousGrant => MessageType::Packet,
+
             Self::ChannelObjectKeyGrant => MessageType::RoomSync,
             Self::MediaAdmissionLease => MessageType::LiveAudio,
             Self::MediaKeyGrant => MessageType::LiveAudio,
             Self::FriendRequest => MessageType::FriendRequest,
             Self::FriendRejection | Self::FriendCancellation => MessageType::FriendDecision,
-            Self::DmTypingNotice => MessageType::DmTyping,
             Self::RootGovernance => MessageType::RootGovernance,
             Self::DeviceActivation => MessageType::RootGovernance,
             Self::DeviceOperation => MessageType::DeviceOperation,

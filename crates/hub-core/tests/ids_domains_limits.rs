@@ -787,6 +787,11 @@ macro_rules! every_domain {
 #[test]
 fn reserved_domains_are_never_reused() {
     let signature = every_domain!(SignatureDomain:
+        SignatureDomain::AccountBackup,
+        SignatureDomain::RecoveryRead,
+        SignatureDomain::BackupTrust,
+        SignatureDomain::BackupRetrieve,
+        SignatureDomain::RestoreRendezvousGrant,
         SignatureDomain::ChannelObjectKeyGrant,
         SignatureDomain::MediaAdmissionLease,
         SignatureDomain::MediaKeyGrant,
@@ -834,7 +839,6 @@ fn reserved_domains_are_never_reused() {
         SignatureDomain::VoiceLinkResponderProof,
         SignatureDomain::PresenceState,
         SignatureDomain::TypingSignal,
-        SignatureDomain::DmTypingNotice,
         SignatureDomain::CheckpointAttestation,
         SignatureDomain::VideoFrame,
         SignatureDomain::VoiceFrame,
@@ -947,5 +951,47 @@ fn reserved_domains_are_never_reused() {
         b"hub.space-attachment-key-grant.v1".as_slice(),
     ] {
         assert!(RESERVED_DOMAINS.contains(&retired));
+    }
+}
+
+#[test]
+fn root_record_domains_pin_their_framed_carriers() {
+    for (domain, code, label) in [
+        (
+            SignatureDomain::AccountBackup,
+            0x002a_u16,
+            b"hub.account-backup-signature.v1".as_slice(),
+        ),
+        (
+            SignatureDomain::RecoveryRead,
+            0x000c_u16,
+            b"hub.mailbox-recovery-read-signature.v1".as_slice(),
+        ),
+        (
+            SignatureDomain::BackupTrust,
+            0x0028_u16,
+            b"hub.account-backup-trust-signature.v1".as_slice(),
+        ),
+        (
+            SignatureDomain::BackupRetrieve,
+            0x0028_u16,
+            b"hub.account-backup-retrieve-signature.v1".as_slice(),
+        ),
+        (
+            SignatureDomain::RestoreRendezvousGrant,
+            0x0008_u16,
+            b"hub.restore-rendezvous-grant-signature.v1".as_slice(),
+        ),
+    ] {
+        assert_eq!(domain.as_bytes(), label);
+        assert_eq!(domain.message_type().code(), code);
+        let mut expected = b"HUBSIG\0\0".to_vec();
+        expected.extend_from_slice(&(label.len() as u16).to_be_bytes());
+        expected.extend_from_slice(label);
+        expected.extend_from_slice(&1_u16.to_be_bytes());
+        expected.extend_from_slice(&code.to_be_bytes());
+        expected.extend_from_slice(&2_u32.to_be_bytes());
+        expected.extend_from_slice(&[0xaa, 0xbb]);
+        assert_eq!(signature_preimage(domain, &[0xaa, 0xbb]).unwrap(), expected);
     }
 }

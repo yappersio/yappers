@@ -33,8 +33,6 @@ pub const RESTORE_HOLDER_PROOF_DOMAIN: &[u8] = b"hub.restore-holder-proof.v1";
 pub const RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE: &str =
     "application/vnd.hub.restore-rendezvous-grant.v1";
 /// The domain of the root signature over a [`RestoreRendezvousGrant`].
-pub const RESTORE_RENDEZVOUS_GRANT_SIGNATURE_DOMAIN: &[u8] =
-    b"hub.restore-rendezvous-grant-signature.v1";
 
 /// A transport-authenticated dialing hint, never account authority. The receiver binds
 /// `holder_endpoint_id` to the actual connection peer and its pending account and nonce, and

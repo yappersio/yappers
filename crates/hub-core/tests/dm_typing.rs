@@ -3,7 +3,7 @@ use hub_core::{
     dm_typing::{DmTypingNotice, DmTypingUnsigned},
     ids::{AccountId, DeviceId},
     message::MessageType,
-    wire::{Ed25519Signature, WireVersion},
+    wire::WireVersion,
 };
 #[test]
 fn typing_registry_and_core_empty_extension_golden_are_pinned() {
@@ -27,17 +27,18 @@ fn typing_registry_and_core_empty_extension_golden_are_pinned() {
     assert_eq!(encode_canonical_body(&unsigned).unwrap(), expected);
     let notice = DmTypingNotice {
         connection_proof: [4; 32],
-        device_signature: Ed25519Signature::from_bytes([5; 64]),
         unsigned,
     };
     let mut golden = vec![4; 32];
-    golden.extend([5; 64]);
     golden.extend(expected);
     assert_eq!(encode_canonical_body(&notice).unwrap(), golden);
     assert_eq!(
         decode_canonical_body::<DmTypingNotice>(&golden).unwrap(),
         notice
     );
+    let mut missing_proof = notice.clone();
+    missing_proof.connection_proof = [0; 32];
+    assert!(encode_canonical_body(&missing_proof).is_err());
     let mut zero = notice.clone();
     zero.unsigned.sequence = 0;
     assert!(encode_canonical_body(&zero).is_err());

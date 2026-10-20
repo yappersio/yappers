@@ -1118,7 +1118,9 @@ impl ChannelKeyEpochAnnouncementAction {
         }
         if let Some(history) = &self.ext.history
             && (history.key_commitment == [0; 32]
-                || history.link.is_some_and(|link| link.as_bytes() == &[0; 80]))
+                || history.link.is_some_and(|link| {
+                    link.as_bytes() == &[0; crate::wire::ChannelKeyHistoryLink::BYTE_LEN]
+                }))
         {
             return Err(RoomScopedControlShapeError::InvalidChannelKeyEpoch);
         }

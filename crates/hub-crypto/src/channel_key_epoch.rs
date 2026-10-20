@@ -158,13 +158,13 @@ fn history_link_key(
 /// Seals epoch `epoch_id`'s history link (P-SPACE-SCALE R-SPACE-1 C): the
 /// previous epoch's key and history key -- zero when the previous epoch has
 /// none, as the first epoch of a chain after older ones -- under a key only
-/// `history_key` derives. Each link key seals one link, so its nonce is fixed;
-/// the epoch id is the AAD.
+/// `history_key` derives. A fresh nonce prefixes each ciphertext; the epoch id is the AAD.
 pub fn seal_channel_history_link(
     epoch_id: ChannelKeyEpochId,
     history_key: &ChannelHistoryKey,
     previous_key: &ChannelEpochKey,
     previous_history_key: Option<&ChannelHistoryKey>,
+    entropy: &mut impl EntropySource,
 ) -> Result<ChannelKeyHistoryLink, CryptoError> {
     let mut plaintext = Zeroizing::new([0_u8; 64]);
     plaintext[..32].copy_from_slice(previous_key.as_bytes());
@@ -172,11 +172,16 @@ pub fn seal_channel_history_link(
         plaintext[32..].copy_from_slice(previous_history_key.as_bytes());
     }
     let key = history_link_key(epoch_id, history_key);
-    let sealed = seal_payload(&key, &[0; 24], &plaintext[..], epoch_id.as_bytes())?;
-    let sealed: [u8; ChannelKeyHistoryLink::BYTE_LEN] = sealed
+    let mut nonce = [0; 24];
+    entropy.fill(&mut nonce)?;
+    let sealed = seal_payload(&key, &nonce, &plaintext[..], epoch_id.as_bytes())?;
+    let sealed: [u8; ChannelKeyHistoryLink::BYTE_LEN - 24] = sealed
         .try_into()
         .map_err(|_| CryptoError::PayloadEncryptionFailed)?;
-    Ok(ChannelKeyHistoryLink::from_bytes(sealed))
+    let mut link = [0; ChannelKeyHistoryLink::BYTE_LEN];
+    link[..24].copy_from_slice(&nonce);
+    link[24..].copy_from_slice(&sealed);
+    Ok(ChannelKeyHistoryLink::from_bytes(link))
 }
 
 /// Opens epoch `epoch_id`'s history link with its `history_key`: the previous
@@ -190,8 +195,10 @@ pub fn open_channel_history_link(
     let key = history_link_key(epoch_id, history_key);
     let opened = Zeroizing::new(open_payload(
         &key,
-        &[0; 24],
-        link.as_bytes(),
+        link.as_bytes()[..24]
+            .try_into()
+            .map_err(|_| CryptoError::PayloadDecryptionFailed)?,
+        &link.as_bytes()[24..],
         epoch_id.as_bytes(),
     )?);
     if opened.len() != 64 {
