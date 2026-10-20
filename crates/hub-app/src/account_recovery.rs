@@ -81,8 +81,8 @@ impl AccountRecoveryContext {
         })
     }
 
-    pub(crate) const fn material(&self) -> AccountRecoveryMaterial {
-        self.material
+    pub(crate) fn material(&self) -> AccountRecoveryMaterial {
+        self.material.clone()
     }
 
     fn probe(
@@ -155,7 +155,7 @@ pub(crate) async fn recover_from_endpoint(
     let mut budget = paging::ExchangeBudget::new(&connection)?;
     budget.io.write(stream.send_mut(), &probe).await?;
     // #11: governance loads, validation and rebuilds are store work, off the async worker.
-    let current = crate::run_store_work(|| AccountRecoveryContext::load(app, context.material))?;
+    let current = crate::run_store_work(|| AccountRecoveryContext::load(app, context.material()))?;
     let mut response = paging::receive_claim(
         &mut stream,
         &mut budget,
@@ -232,7 +232,7 @@ async fn respond(
     let mut budget = budget;
     let probe: RecoveryProbe = budget.io.read(stream.recv_mut()).await?;
     validate_probe(context, &probe, remote_endpoint)?;
-    let context = crate::run_store_work(|| AccountRecoveryContext::load(app, context.material))?;
+    let context = crate::run_store_work(|| AccountRecoveryContext::load(app, context.material()))?;
     let local_endpoint = IrohEndpointId::from_bytes(*connection.local_id().as_bytes());
     paging::send_claim(
         &mut stream,
@@ -540,7 +540,7 @@ mod tests {
             for app in [&first, &second] {
                 seeded(&app);
             }
-            let first_context = AccountRecoveryContext::load(&first, material).unwrap();
+            let first_context = AccountRecoveryContext::load(&first, material.clone()).unwrap();
             let first_server =
                 AccountProtocolServer::start(Arc::clone(&first), EndpointMode::LocalOnly)
                     .await
@@ -606,7 +606,7 @@ mod tests {
             .unwrap()
             .derive_recovery_material()
             .unwrap();
-        let first_context = AccountRecoveryContext::load(&first, material).unwrap();
+        let first_context = AccountRecoveryContext::load(&first, material.clone()).unwrap();
         let first_server = AccountProtocolServer::start(Arc::clone(&first), EndpointMode::Public)
             .await
             .unwrap();
@@ -815,7 +815,7 @@ mod tests {
         first
             .rebuild_account_view(first_identity.account_id())
             .unwrap();
-        let first_context = AccountRecoveryContext::load(&first, material).unwrap();
+        let first_context = AccountRecoveryContext::load(&first, material.clone()).unwrap();
         assert_eq!(operations.len(), 202);
         assert_eq!(first_context.governance.len(), 2);
         assert!(first_context.governance.iter().all(|operation| {

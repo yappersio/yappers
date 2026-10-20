@@ -205,7 +205,7 @@ impl Fixture {
                 card.mailbox_service_endpoint_id,
                 card.mailbox_service_direct_addresses.clone(),
                 card.mailbox_service_relay_urls.clone(),
-                card.friend_submission_secret,
+                card.friend_submission_secret.clone(),
             ),
         )
     }

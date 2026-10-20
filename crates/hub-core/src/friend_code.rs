@@ -19,7 +19,7 @@ const ZBASE32_ALPHABET: &str = "ybndrfg8ejkmcpqxot1uwisza345h769";
 const CHECKSUM_CONTEXT: &str = "hub.friend-code-checksum.v1";
 const MAX_NORMALIZED_INPUT_BYTES: usize = FRIEND_CODE_VISIBLE_CHARS * 4;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FriendCode {
     secret: FriendSubmissionSecret,
 }
@@ -31,12 +31,12 @@ impl FriendCode {
     }
 
     #[must_use]
-    pub const fn secret(self) -> FriendSubmissionSecret {
-        self.secret
+    pub fn secret(&self) -> FriendSubmissionSecret {
+        self.secret.clone()
     }
 
     #[must_use]
-    pub fn binary(self) -> [u8; FRIEND_CODE_BINARY_BYTES] {
+    pub fn binary(&self) -> [u8; FRIEND_CODE_BINARY_BYTES] {
         let mut binary = [0_u8; FRIEND_CODE_BINARY_BYTES];
         binary[0] = FRIEND_CODE_VERSION;
         binary[1..1 + FRIEND_CODE_SECRET_BYTES].copy_from_slice(self.secret.as_bytes());
@@ -65,7 +65,7 @@ impl FriendCode {
     }
 
     #[must_use]
-    pub fn encode(self) -> String {
+    pub fn encode(&self) -> String {
         let payload = zbase32().encode(&self.binary());
         debug_assert_eq!(payload.len(), FRIEND_CODE_ZBASE32_CHARS);
 

@@ -256,11 +256,11 @@ pub(super) async fn establish_responder<A: AudioSessionResponderAuth>(
             },
         )?;
         let responder_proof = auth.prove_responder(&transcript, &exporter).await?;
-        validate_proof(&transcript, responder_proof, AudioSessionRole::RESPONDER)?;
+        validate_proof(&transcript, &responder_proof, AudioSessionRole::RESPONDER)?;
         write_wire_body(control.send_mut(), &responder, HANDSHAKE_TIMEOUT).await?;
         write_wire_body(control.send_mut(), &responder_proof, HANDSHAKE_TIMEOUT).await?;
         let initiator_proof = read_wire_body(control.recv_mut(), HANDSHAKE_TIMEOUT).await?;
-        validate_proof(&transcript, initiator_proof, AudioSessionRole::INITIATOR)?;
+        validate_proof(&transcript, &initiator_proof, AudioSessionRole::INITIATOR)?;
         let authorization = auth
             .authorize_initiator(peer, &transcript, &exporter, &initiator_proof)
             .await?;
@@ -329,12 +329,12 @@ pub(super) async fn establish_initiator<A: AudioSessionInitiatorAuth>(
             },
         )?;
         let responder_proof = read_wire_body(control.recv_mut(), HANDSHAKE_TIMEOUT).await?;
-        validate_proof(&transcript, responder_proof, AudioSessionRole::RESPONDER)?;
+        validate_proof(&transcript, &responder_proof, AudioSessionRole::RESPONDER)?;
         let authorization = auth
             .authorize_responder(peer, &transcript, &exporter, &responder_proof)
             .await?;
         let initiator_proof = auth.prove_initiator(&transcript, &exporter).await?;
-        validate_proof(&transcript, initiator_proof, AudioSessionRole::INITIATOR)?;
+        validate_proof(&transcript, &initiator_proof, AudioSessionRole::INITIATOR)?;
         write_wire_body(control.send_mut(), &initiator_proof, HANDSHAKE_TIMEOUT).await?;
         let ready: AudioSessionReady =
             read_wire_body(control.recv_mut(), HANDSHAKE_TIMEOUT).await?;
@@ -391,7 +391,7 @@ fn validate_deadline(
 
 fn validate_proof(
     transcript: &AudioSessionTranscript,
-    proof: AudioSessionProof,
+    proof: &AudioSessionProof,
     expected_role: AudioSessionRole,
 ) -> Result<(), AudioHandshakeError> {
     proof
@@ -406,6 +406,7 @@ fn validate_proof(
         let secret = proof
             .unsigned
             .admission_secret
+            .as_ref()
             .ok_or(AudioHandshakeError::InvalidProof)?;
         if hub_core::wire::derive_audio_admission_capability_id(&secret)
             != transcript

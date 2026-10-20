@@ -44,7 +44,7 @@ async fn installed_word_restore_merges_a_concurrent_published_child_before_retry
     let inbox = words.derive_recovery_material().unwrap().mailbox_inbox_id();
     let fixture = ResolverFixture::new(WORDS, 1, inbox);
     let secret = FriendSubmissionSecret::from_bytes([71; 16]);
-    let old = fixture.validated_for_mailbox_addr(7, secret, &address);
+    let old = fixture.validated_for_mailbox_addr(7, secret.clone(), &address);
     service.store().put_resolver(&old).unwrap();
     let route = DefaultMailboxRoute::from_endpoint_addr(address.clone()).unwrap();
     let password_text = "concurrent-word-restore";
@@ -419,7 +419,7 @@ async fn no_sibling_word_restore_publishes_a_descendant_card_and_fetches_its_old
     let fixture =
         ResolverFixture::new(WORDS, 1, inbox).with_historical_and_active_devices(100, 1, 20, 140);
     let secret = FriendSubmissionSecret::from_bytes([81; 16]);
-    let old = fixture.validated_for_mailbox_addr(0, 7, secret, &address);
+    let old = fixture.validated_for_mailbox_addr(0, 7, secret.clone(), &address);
     service.store().put_resolver(&old).unwrap();
     let old_heads = old.manifest().id_body.governance_heads.clone();
     let sender = ResolverFixture::new(
@@ -458,7 +458,7 @@ async fn no_sibling_word_restore_publishes_a_descendant_card_and_fetches_its_old
         &sender_endpoint,
         address.clone(),
         inbox,
-        secret,
+        secret.clone(),
         &legacy_packet,
         87,
         now_before,
@@ -588,7 +588,7 @@ async fn no_sibling_word_restore_publishes_a_descendant_card_and_fetches_its_old
         &sender_endpoint,
         address.clone(),
         inbox,
-        secret,
+        secret.clone(),
         &current_packet,
         90,
         now_after,

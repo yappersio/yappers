@@ -199,5 +199,5 @@ fn expected_admission_secret(
     if derive_audio_admission_capability_id(secret) != capability_id {
         return Err(CryptoError::SelectorMismatch);
     }
-    Ok(Some(*secret))
+    Ok(Some(secret.clone()))
 }

@@ -404,7 +404,7 @@ impl AcceptedDeliveryFixture {
                     mailbox_inbox_id: target.inbox_id,
                     submission_capability_id:
                         hub_core::mailbox::derive_friend_submission_capability_id(
-                            target.submission_secret,
+                            target.submission_secret.clone(),
                         ),
                     acknowledged_at_ms: 0,
                     requested_copy_expires_at_ms: now_ms.saturating_add(60_000),

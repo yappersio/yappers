@@ -172,7 +172,7 @@ pub enum AudioControl<'control> {
 }
 
 impl AudioControl<'_> {
-    pub(crate) const fn expires_at_ms(self) -> u64 {
+    pub(crate) const fn expires_at_ms(&self) -> u64 {
         match self {
             Self::Offer(value) => value.expires_at_ms,
             Self::Accept(value) => value.expires_at_ms,
@@ -325,7 +325,7 @@ fn accept(
     accept
         .validate_shape()
         .map_err(|_| AudioSessionStoreError::InvalidControl)?;
-    validate_control_envelope(envelope, AUDIO_ACCEPT_CONTENT_TYPE, *accept)?;
+    validate_control_envelope(envelope, AUDIO_ACCEPT_CONTENT_TYPE, accept)?;
     let key = key(local_account_id, accept.context.session_id);
     let mut table = write.open_table(schema::AUDIO_SESSIONS)?;
     let Some(value) = table.get(key.as_slice())? else {
@@ -375,7 +375,7 @@ fn reject(
     reject
         .validate_shape()
         .map_err(|_| AudioSessionStoreError::InvalidControl)?;
-    validate_control_envelope(envelope, AUDIO_REJECT_CONTENT_TYPE, *reject)?;
+    validate_control_envelope(envelope, AUDIO_REJECT_CONTENT_TYPE, reject)?;
     let key = key(local_account_id, reject.context.session_id);
     let mut table = write.open_table(schema::AUDIO_SESSIONS)?;
     let Some(value) = table.get(key.as_slice())? else {
@@ -419,7 +419,7 @@ fn stop(
 ) -> Result<AudioSessionWriteOutcome, AudioSessionStoreError> {
     stop.validate_shape()
         .map_err(|_| AudioSessionStoreError::InvalidControl)?;
-    validate_control_envelope(envelope, AUDIO_STOP_CONTENT_TYPE, *stop)?;
+    validate_control_envelope(envelope, AUDIO_STOP_CONTENT_TYPE, stop)?;
     let key = key(local_account_id, stop.context.session_id);
     let mut table = write.open_table(schema::AUDIO_SESSIONS)?;
     let Some(value) = table.get(key.as_slice())? else {
@@ -467,31 +467,31 @@ fn stop(
 }
 
 trait TimedAudioControl {
-    fn created_at_ms(self) -> u64;
-    fn expires_at_ms(self) -> u64;
+    fn created_at_ms(&self) -> u64;
+    fn expires_at_ms(&self) -> u64;
 }
 
 impl TimedAudioControl for AudioAccept {
-    fn created_at_ms(self) -> u64 {
+    fn created_at_ms(&self) -> u64 {
         self.created_at_ms
     }
-    fn expires_at_ms(self) -> u64 {
+    fn expires_at_ms(&self) -> u64 {
         self.expires_at_ms
     }
 }
 impl TimedAudioControl for AudioReject {
-    fn created_at_ms(self) -> u64 {
+    fn created_at_ms(&self) -> u64 {
         self.created_at_ms
     }
-    fn expires_at_ms(self) -> u64 {
+    fn expires_at_ms(&self) -> u64 {
         self.expires_at_ms
     }
 }
 impl TimedAudioControl for AudioStop {
-    fn created_at_ms(self) -> u64 {
+    fn created_at_ms(&self) -> u64 {
         self.created_at_ms
     }
-    fn expires_at_ms(self) -> u64 {
+    fn expires_at_ms(&self) -> u64 {
         self.expires_at_ms
     }
 }
@@ -515,10 +515,10 @@ fn validate_offer_envelope(
     Ok(())
 }
 
-fn validate_control_envelope<T: TimedAudioControl + Copy>(
+fn validate_control_envelope<T: TimedAudioControl>(
     envelope: &PacketEnvelope,
     content_type: &str,
-    control: T,
+    control: &T,
 ) -> Result<(), AudioSessionStoreError> {
     validate_envelope_shape(
         envelope,

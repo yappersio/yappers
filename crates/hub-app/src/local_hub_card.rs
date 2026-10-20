@@ -114,8 +114,8 @@ impl PreparedLocalHubCard {
     }
 
     #[must_use]
-    pub const fn friend_code(&self) -> FriendCode {
-        self.friend_code
+    pub fn friend_code(&self) -> FriendCode {
+        self.friend_code.clone()
     }
 }
 
@@ -411,7 +411,7 @@ impl HubApp {
             None => 1,
         };
         let friend_submission_secret = match previous_route {
-            Some(route) => route.friend_submission_secret,
+            Some(route) => route.friend_submission_secret.clone(),
             None => {
                 let mut bytes = [0_u8; 16];
                 entropy.fill(&mut bytes)?;
@@ -676,7 +676,7 @@ fn account_route_from_card(card: &HubCard) -> PairingBootstrapAccountRoute {
         mailbox_service_direct_addresses: card.unsigned.mailbox_service_direct_addresses.clone(),
         mailbox_service_relay_urls: card.unsigned.mailbox_service_relay_urls.clone(),
         mailbox_inbox_id: card.unsigned.mailbox_inbox_id,
-        friend_submission_secret: card.unsigned.friend_submission_secret,
+        friend_submission_secret: card.unsigned.friend_submission_secret.clone(),
     }
 }
 
@@ -718,7 +718,7 @@ fn account_route_matches(
 
 fn prepared(card: HubCard) -> PreparedLocalHubCard {
     PreparedLocalHubCard {
-        friend_code: FriendCode::new(card.unsigned.friend_submission_secret),
+        friend_code: FriendCode::new(card.unsigned.friend_submission_secret.clone()),
         card,
     }
 }

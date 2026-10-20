@@ -240,18 +240,18 @@ mod hosted_read_tests {
             aggregate_bytes: 1,
             chain_digest: [15; 32],
         };
-        let proof = create_recovery_claim_header_proof(capability, &header).unwrap();
-        verify_recovery_claim_header_proof(capability, &header, proof).unwrap();
-        assert!(verify_recovery_ancestry_header_proof(capability, &header, proof).is_err());
+        let proof = create_recovery_claim_header_proof(capability.clone(), &header).unwrap();
+        verify_recovery_claim_header_proof(capability.clone(), &header, proof).unwrap();
+        assert!(verify_recovery_ancestry_header_proof(capability.clone(), &header, proof).is_err());
         let mut changed = header.clone();
         changed.nonce[0] ^= 1;
-        assert!(verify_recovery_claim_header_proof(capability, &changed, proof).is_err());
+        assert!(verify_recovery_claim_header_proof(capability.clone(), &changed, proof).is_err());
         changed = header.clone();
         changed.chain_digest[0] ^= 1;
-        assert!(verify_recovery_claim_header_proof(capability, &changed, proof).is_err());
+        assert!(verify_recovery_claim_header_proof(capability.clone(), &changed, proof).is_err());
         let empty = hub_core::recovery::RecoveryHeaderExt::default();
         assert_eq!(
-            create_recovery_claim_header_fields_proof(capability, &header, &empty).unwrap(),
+            create_recovery_claim_header_fields_proof(capability.clone(), &header, &empty).unwrap(),
             proof
         );
         let legacy_frame = postcard::to_allocvec(&(header.clone(), proof)).unwrap();
@@ -280,10 +280,13 @@ mod hosted_read_tests {
             ])
             .unwrap(),
         );
-        let bound = create_recovery_claim_header_fields_proof(capability, &header, &ext).unwrap();
-        verify_recovery_claim_header_fields_proof(capability, &header, &ext, bound).unwrap();
+        let bound =
+            create_recovery_claim_header_fields_proof(capability.clone(), &header, &ext).unwrap();
+        verify_recovery_claim_header_fields_proof(capability.clone(), &header, &ext, bound)
+            .unwrap();
         assert!(
-            verify_recovery_claim_header_fields_proof(capability, &header, &ext, proof).is_err()
+            verify_recovery_claim_header_fields_proof(capability.clone(), &header, &ext, proof)
+                .is_err()
         );
         ext.authority_heads = Some(
             hub_core::recovery::RecoveryAuthorityHeads::new(vec![
@@ -292,7 +295,8 @@ mod hosted_read_tests {
             .unwrap(),
         );
         assert!(
-            verify_recovery_claim_header_fields_proof(capability, &header, &ext, bound).is_err()
+            verify_recovery_claim_header_fields_proof(capability.clone(), &header, &ext, bound)
+                .is_err()
         );
         ext.authority_heads = Some(
             hub_core::recovery::RecoveryAuthorityHeads::new(vec![
@@ -301,7 +305,9 @@ mod hosted_read_tests {
             ])
             .unwrap(),
         );
-        assert!(create_recovery_claim_header_fields_proof(capability, &header, &ext).is_err());
+        assert!(
+            create_recovery_claim_header_fields_proof(capability.clone(), &header, &ext).is_err()
+        );
         assert!(
             hub_core::recovery::RecoveryAuthorityHeads::new(
                 vec![hub_core::ids::GovernanceOpId::from_bytes([2; 32]); 65]

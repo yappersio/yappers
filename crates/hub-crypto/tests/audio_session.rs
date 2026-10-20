@@ -260,7 +260,7 @@ fn proof_rejects_wrong_key_signature_device_and_manifest() {
     )
     .unwrap();
 
-    let mut wrong_key = proof;
+    let mut wrong_key = proof.clone();
     wrong_key.signing_public_key = Ed25519PublicKey::from_bytes([0x77; 32]);
     assert_eq!(
         verify_audio_session_proof(
@@ -275,7 +275,7 @@ fn proof_rejects_wrong_key_signature_device_and_manifest() {
         CryptoError::InvalidProtocolBody
     );
 
-    let mut forged = proof;
+    let mut forged = proof.clone();
     forged.device_signature = Ed25519Signature::from_bytes([0xa5; 64]);
     assert_eq!(
         verify_audio_session_proof(

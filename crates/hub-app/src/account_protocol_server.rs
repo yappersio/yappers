@@ -261,7 +261,7 @@ impl AccountProtocolServer {
                 card.unsigned.mailbox_service_endpoint_id,
                 card.unsigned.mailbox_service_direct_addresses.clone(),
                 card.unsigned.mailbox_service_relay_urls.clone(),
-                card.unsigned.friend_submission_secret,
+                card.unsigned.friend_submission_secret.clone(),
             )
         });
         let (_, _, endpoint) = node.into_runtime_parts();

@@ -296,7 +296,7 @@ async fn recovery_claims_with_a_foreign_authorize_endpoint_or_no_root_signature_
     // The claimant's own AUTHORIZE names its server's endpoint, not this one.
     let stranger = stranger_endpoint().await;
     let stranger_id = IrohEndpointId::from_bytes(*stranger.id().as_bytes());
-    let probe = probe_with(context, stranger_id, good_capability);
+    let probe = probe_with(context, stranger_id, good_capability.clone());
     assert!(
         !paged_exchange(
             &accounts.claimant,
@@ -319,7 +319,7 @@ async fn recovery_claims_with_a_foreign_authorize_endpoint_or_no_root_signature_
     let from = accounts.claimant_server.endpoint();
     let own = accounts.claimant_endpoint_id();
     let tampered = unsigned_context(context);
-    let probe = probe_with(context, own, good_capability);
+    let probe = probe_with(context, own, good_capability.clone());
     assert!(
         !paged_exchange(
             &accounts.claimant,
@@ -339,7 +339,7 @@ async fn recovery_claims_with_a_foreign_authorize_endpoint_or_no_root_signature_
     );
 
     // The honest claim, as a control: the same exchange then succeeds.
-    let probe = probe_with(context, own, good_capability);
+    let probe = probe_with(context, own, good_capability.clone());
     assert!(
         paged_exchange(
             &accounts.claimant,

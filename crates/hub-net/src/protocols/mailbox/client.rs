@@ -259,7 +259,7 @@ impl MailboxClient {
                 destination,
                 MailboxProtocolRequest::Resolve {
                     request_id,
-                    request: *request,
+                    request: request.clone(),
                 },
             )
             .await?;
@@ -703,7 +703,7 @@ async fn exchange(
         .map_err(|_| MailboxClientError::InvalidRequest)?;
     let response = read_response(
         &mut stream,
-        expectation,
+        expectation.clone(),
         fetch_response_byte_limit,
         deadline,
         authority_admission,

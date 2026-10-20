@@ -20,7 +20,7 @@ use crate::{
     friend_request_outbound::{send_friend_accept_on_endpoint, send_friend_request_on_endpoint},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountFriendCodeReport {
     pub friend_code: FriendCode,
     pub network_refresh: AccountNetworkRefreshOutcome,

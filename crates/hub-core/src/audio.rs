@@ -72,7 +72,7 @@ pub struct AudioOffer {
     pub expires_at_ms: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioAccept {
     pub version: WireVersion,
     pub context: AudioSessionContext,
@@ -175,11 +175,11 @@ impl AudioOffer {
 
 impl AudioAccept {
     #[must_use]
-    pub fn admission_capability_id(self) -> CapabilityId {
+    pub fn admission_capability_id(&self) -> CapabilityId {
         derive_audio_admission_capability_id(&self.admission_secret)
     }
 
-    pub fn validate_shape(self) -> Result<(), AudioControlShapeError> {
+    pub fn validate_shape(&self) -> Result<(), AudioControlShapeError> {
         validate_follow_up(
             self.version,
             self.context,
@@ -282,7 +282,7 @@ canonical_body!(
     AudioAccept,
     "audio-accept-v1",
     AUDIO_CONTROL_BODY_BYTES,
-    |value: &AudioAccept| (AudioAccept::validate_shape)(*value)
+    |value: &AudioAccept| (AudioAccept::validate_shape)(value)
 );
 canonical_body!(
     AudioReject,

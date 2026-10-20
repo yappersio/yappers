@@ -363,7 +363,7 @@ async fn live_audio_runtime_binds_durable_acceptance_and_stops_on_authority_chan
         .accept(
             Arc::clone(&pair.receiver_device),
             pair.receiver_proof.clone(),
-            accept,
+            accept.clone(),
             &mut PatternEntropy(193),
         )
         .unwrap()

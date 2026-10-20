@@ -293,13 +293,13 @@ pub(super) fn recover_admission_secret(
         now_ms,
     )?;
     let accept = decode_canonical_body::<AudioAccept>(&plaintext)?;
-    if !accept_matches_record(accept, snapshot.record) {
+    if !accept_matches_record(&accept, snapshot.record) {
         return Err(AudioRuntimeError::AcceptedPacketMismatch);
     }
     Ok(accept.admission_secret)
 }
 
-fn accept_matches_record(accept: AudioAccept, record: AudioSessionRecord) -> bool {
+fn accept_matches_record(accept: &AudioAccept, record: AudioSessionRecord) -> bool {
     let Some(stored) = record.acceptance else {
         return false;
     };

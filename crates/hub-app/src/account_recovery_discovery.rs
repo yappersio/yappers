@@ -649,7 +649,7 @@ mod tests {
             .unwrap()
             .derive_recovery_material()
             .unwrap();
-        let first_context = AccountRecoveryContext::load(&first, material).unwrap();
+        let first_context = AccountRecoveryContext::load(&first, material.clone()).unwrap();
         let second_context = AccountRecoveryContext::load(&second, material).unwrap();
         let first_server = AccountProtocolServer::start(Arc::clone(&first), EndpointMode::Public)
             .await

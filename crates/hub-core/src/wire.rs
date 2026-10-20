@@ -74,7 +74,7 @@ macro_rules! fixed_wire_bytes {
 macro_rules! secret_wire_bytes {
     ($(#[$meta:meta])* $name:ident, $len:expr) => {
         $(#[$meta])*
-        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[derive(Clone, Eq, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
         pub struct $name([u8; $len]);
 
         impl $name {
@@ -91,8 +91,25 @@ macro_rules! secret_wire_bytes {
             }
 
             #[must_use]
-            pub const fn into_bytes(self) -> [u8; $len] {
+            pub fn into_bytes(self) -> [u8; $len] {
                 self.0
+            }
+        }
+
+        impl PartialEq for $name {
+            fn eq(&self, other: &Self) -> bool {
+                let mut equal = true;
+                // Compare every fixed-size block, including the padded tail, without early exit.
+                for (left, right) in self.0.chunks(32).zip(other.0.chunks(32)) {
+                    let mut a = zeroize::Zeroizing::new([0; 32]);
+                    let mut b = zeroize::Zeroizing::new([0; 32]);
+                    a[..left.len()].copy_from_slice(left);
+                    b[..right.len()].copy_from_slice(right);
+                    let a = zeroize::Zeroizing::new(blake3::Hash::from(*a));
+                    let b = zeroize::Zeroizing::new(blake3::Hash::from(*b));
+                    equal &= a == b;
+                }
+                equal
             }
         }
 

@@ -150,9 +150,10 @@ async fn published_card_with_proof(
     ) else {
         return Ok(None);
     };
-    let secret = card.unsigned.friend_submission_secret;
-    let result =
-        resolve_invite_mailbox_with_retry(destination, |destination, request_id| async move {
+    let secret = card.unsigned.friend_submission_secret.clone();
+    let result = resolve_invite_mailbox_with_retry(destination, |destination, request_id| {
+        let secret = secret.clone();
+        async move {
             MailboxClient::new()
                 .resolve(
                     endpoint,
@@ -161,8 +162,9 @@ async fn published_card_with_proof(
                     &MailboxResolveRequest::any_current(secret),
                 )
                 .await
-        })
-        .await?;
+        }
+    })
+    .await?;
     let Some(published) = result.card.as_deref() else {
         return Ok(None);
     };

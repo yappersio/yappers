@@ -52,7 +52,7 @@ impl DeliveryMailboxTarget {
             local_account,
             peer_account,
             inbox_id: card.unsigned.mailbox_inbox_id,
-            submission_secret: card.unsigned.friend_submission_secret,
+            submission_secret: card.unsigned.friend_submission_secret.clone(),
             sender,
             sender_manifest_id: manifest.manifest_id,
             sender_mailbox_inbox_id: manifest.id_body.mailbox_inbox_id,

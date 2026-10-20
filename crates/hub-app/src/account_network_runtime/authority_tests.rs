@@ -599,7 +599,7 @@ async fn mutually_stale_contacts_admit_a_new_requester_and_resume_delivery() {
             card.unsigned.mailbox_service_endpoint_id,
             card.unsigned.mailbox_service_direct_addresses.clone(),
             card.unsigned.mailbox_service_relay_urls.clone(),
-            card.unsigned.friend_submission_secret,
+            card.unsigned.friend_submission_secret.clone(),
         )
     };
     let a_router = HubRouterBuilder::new(a_node.endpoint().clone())

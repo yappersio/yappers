@@ -2151,7 +2151,8 @@ impl<'app> DeliveryRetry<'app> {
         {
             return Err(DeliveryRetryError::InvalidMailboxTarget);
         }
-        let capability_id = derive_friend_submission_capability_id(target.submission_secret);
+        let capability_id =
+            derive_friend_submission_capability_id(target.submission_secret.clone());
         let matching_copy = delivery.mailbox_copy.filter(|copy| {
             copy.delivery_revision == envelope.delivery_revision
                 && copy.mailbox_endpoint_id.as_bytes() == target.destination.id.as_bytes()
@@ -2237,7 +2238,7 @@ impl<'app> DeliveryRetry<'app> {
         };
         let request = MailboxSubmitRequest {
             version: WireVersion::new(),
-            friend_submission_secret: target.submission_secret,
+            friend_submission_secret: target.submission_secret.clone(),
             target_inbox_id: target.inbox_id,
             item_kind: MailboxItemKind::PACKET,
             item_id,

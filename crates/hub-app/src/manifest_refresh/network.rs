@@ -487,7 +487,7 @@ impl ManifestRefreshIngress {
             mailbox_service_direct_addresses: self.route.mailbox_service_direct_addresses.clone(),
             mailbox_service_relay_urls: self.route.mailbox_service_relay_urls.clone(),
             mailbox_inbox_id: manifest.id_body.mailbox_inbox_id,
-            friend_submission_secret: self.route.friend_submission_secret,
+            friend_submission_secret: self.route.friend_submission_secret.clone(),
         })?)
     }
 }
@@ -1174,7 +1174,7 @@ mod tests {
                     self.card.unsigned.mailbox_service_endpoint_id,
                     DirectAddresses::new(Vec::new()).unwrap(),
                     RelayUrls::new(Vec::new()).unwrap(),
-                    self.card.unsigned.friend_submission_secret,
+                    self.card.unsigned.friend_submission_secret.clone(),
                 ),
             )
         }

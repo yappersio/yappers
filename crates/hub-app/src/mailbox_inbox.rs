@@ -517,7 +517,7 @@ impl MailboxInbox {
             .ok_or(MailboxInboxError::ClockOverflow)?;
         let request = MailboxSubmitRequest {
             version: WireVersion::new(),
-            friend_submission_secret: card.unsigned.friend_submission_secret,
+            friend_submission_secret: card.unsigned.friend_submission_secret.clone(),
             target_inbox_id: card.unsigned.mailbox_inbox_id,
             item_kind: MailboxItemKind::RECEIPT,
             item_id,

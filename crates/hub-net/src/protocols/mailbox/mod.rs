@@ -1668,7 +1668,7 @@ async fn write_record(
         .map_err(AcceptError::from_err)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum ResponseExpectation {
     Time(MailboxRequestId),
     RecoveryRead(MailboxRequestId),
@@ -1687,7 +1687,7 @@ impl ResponseExpectation {
             MailboxProtocolRequest::Resolve {
                 request_id,
                 request,
-            } => Self::Resolve(*request_id, *request),
+            } => Self::Resolve(*request_id, request.clone()),
             MailboxProtocolRequest::Authorized {
                 request_id,
                 operation: MailboxOperation::FETCH,
@@ -1706,13 +1706,13 @@ impl ResponseExpectation {
         })
     }
 
-    const fn request_id(self) -> MailboxRequestId {
+    const fn request_id(&self) -> MailboxRequestId {
         match self {
             Self::Time(request_id)
             | Self::Resolve(request_id, _)
             | Self::RecoveryRead(request_id)
             | Self::Fetch(request_id, _)
-            | Self::Outcome(_, request_id) => request_id,
+            | Self::Outcome(_, request_id) => *request_id,
         }
     }
 }

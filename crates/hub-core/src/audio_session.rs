@@ -84,7 +84,7 @@ pub struct AudioSessionTranscript {
     pub tls_exporter_digest: AudioSessionExporterDigest,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioSessionProofUnsigned {
     pub version: WireVersion,
     pub role: AudioSessionRole,
@@ -92,7 +92,7 @@ pub struct AudioSessionProofUnsigned {
     pub admission_secret: Option<AudioAdmissionSecret>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioSessionProof {
     pub version: WireVersion,
     pub unsigned: AudioSessionProofUnsigned,
@@ -310,13 +310,13 @@ impl AudioSessionTranscript {
 }
 
 impl AudioSessionProofUnsigned {
-    pub fn validate_shape(self) -> Result<(), AudioSessionShapeError> {
+    pub fn validate_shape(&self) -> Result<(), AudioSessionShapeError> {
         validate_version(self.version)?;
         AudioSessionRole::from_code(self.role.code())?;
         if is_zero(self.transcript_id.as_bytes()) {
             return Err(AudioSessionShapeError::ZeroIdentifier);
         }
-        match (self.role, self.admission_secret) {
+        match (self.role, self.admission_secret.as_ref()) {
             (AudioSessionRole::INITIATOR, Some(secret)) if !is_zero(secret.as_bytes()) => Ok(()),
             (AudioSessionRole::RESPONDER, None) => Ok(()),
             _ => Err(AudioSessionShapeError::InvalidAdmissionProof),
@@ -325,7 +325,7 @@ impl AudioSessionProofUnsigned {
 }
 
 impl AudioSessionProof {
-    pub fn validate_shape(self) -> Result<(), AudioSessionShapeError> {
+    pub fn validate_shape(&self) -> Result<(), AudioSessionShapeError> {
         validate_version(self.version)?;
         self.unsigned.validate_shape()?;
         if is_zero(self.signing_public_key.as_bytes()) || is_zero(self.device_signature.as_bytes())
@@ -336,7 +336,7 @@ impl AudioSessionProof {
     }
 
     pub fn validate_exact(
-        self,
+        &self,
         transcript: AudioSessionTranscript,
         expected_role: AudioSessionRole,
         expected_public_key: Ed25519PublicKey,
@@ -354,7 +354,7 @@ impl AudioSessionProof {
         if self.signing_public_key != expected_public_key {
             return Err(AudioSessionShapeError::SigningKeyMismatch);
         }
-        if let Some(secret) = self.unsigned.admission_secret
+        if let Some(secret) = self.unsigned.admission_secret.as_ref()
             && derive_audio_admission_capability_id(&secret)
                 != transcript
                     .hello_transcript
@@ -497,13 +497,13 @@ canonical_body!(
     AudioSessionProofUnsigned,
     "audio-session-proof-unsigned-v1",
     AUDIO_SESSION_BODY_BYTES,
-    |value: &AudioSessionProofUnsigned| (AudioSessionProofUnsigned::validate_shape)(*value)
+    |value: &AudioSessionProofUnsigned| (AudioSessionProofUnsigned::validate_shape)(value)
 );
 canonical_body!(
     AudioSessionProof,
     "audio-session-proof-v1",
     AUDIO_SESSION_BODY_BYTES,
-    |value: &AudioSessionProof| (AudioSessionProof::validate_shape)(*value)
+    |value: &AudioSessionProof| (AudioSessionProof::validate_shape)(value)
 );
 canonical_body!(
     AudioSessionReady,

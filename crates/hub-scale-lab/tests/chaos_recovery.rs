@@ -277,7 +277,7 @@ async fn offline_retained_mailbox_packet_and_scoped_history_both_return() {
     node.publish_local_hub_card(recipient.app().unwrap(), &route, &card, clock.now())
         .await
         .unwrap();
-    let secret = card.card().unsigned.friend_submission_secret;
+    let secret = card.card().unsigned.friend_submission_secret.clone();
     node.shutdown().await;
     recipient.close().unwrap();
     let sender_endpoint = EndpointConfig::new(

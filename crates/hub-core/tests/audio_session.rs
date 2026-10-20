@@ -258,14 +258,14 @@ fn proof_binds_transcript_role_key_and_admission_capability() {
         Err(AudioSessionShapeError::SigningKeyMismatch)
     );
 
-    let mut wrong_transcript = initiator;
+    let mut wrong_transcript = initiator.clone();
     wrong_transcript.unsigned.transcript_id = AudioSessionTranscriptId::from_bytes([0x34; 32]);
     assert_eq!(
         wrong_transcript.validate_exact(transcript, AudioSessionRole::INITIATOR, public_key(0x31)),
         Err(AudioSessionShapeError::TranscriptMismatch)
     );
 
-    let mut wrong_secret = initiator;
+    let mut wrong_secret = initiator.clone();
     wrong_secret.unsigned.admission_secret = Some(AudioAdmissionSecret::from_bytes([0x35; 32]));
     assert_eq!(
         wrong_secret.validate_exact(transcript, AudioSessionRole::INITIATOR, public_key(0x31)),

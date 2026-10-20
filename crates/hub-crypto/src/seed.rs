@@ -24,7 +24,7 @@ const ACCOUNT_BACKUP_HKDF_SALT: &[u8] = b"hub.account-backup.v1";
 const ACCOUNT_BACKUP_HKDF_INFO: &[u8] = b"m/hub/1/account-backup-encryption";
 const MAILBOX_INBOX_HKDF_INFO: &[u8] = b"m/hub/1/mailbox-inbox";
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AccountRecoveryMaterial {
     capability: RecoveryCapability,
     topic_id: RecoveryTopicId,
@@ -33,8 +33,8 @@ pub struct AccountRecoveryMaterial {
 
 impl AccountRecoveryMaterial {
     #[must_use]
-    pub const fn capability(&self) -> RecoveryCapability {
-        self.capability
+    pub fn capability(&self) -> RecoveryCapability {
+        self.capability.clone()
     }
 
     #[must_use]

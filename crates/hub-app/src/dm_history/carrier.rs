@@ -206,7 +206,7 @@ impl OwnMailboxTarget {
             destination,
             account,
             inbox_id: card.mailbox_inbox_id,
-            submission_secret: card.friend_submission_secret,
+            submission_secret: card.friend_submission_secret.clone(),
         })
     }
 }
@@ -711,7 +711,7 @@ impl Worker {
         let requested_copy_expires_at_ms = now_ms.checked_add(DEFAULT_MAILBOX_COPY_TTL_MS)?;
         let request = MailboxSubmitRequest {
             version: WireVersion::new(),
-            friend_submission_secret: route.submission_secret,
+            friend_submission_secret: route.submission_secret.clone(),
             target_inbox_id: route.inbox_id,
             item_kind: MailboxItemKind::PACKET,
             item_id: mailbox_packet_item_id(envelope.packet_id),

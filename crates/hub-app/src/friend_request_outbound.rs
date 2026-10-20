@@ -384,7 +384,7 @@ async fn deliver_friend_control_now(
     request_id.copy_from_slice(&envelope.packet_id.as_bytes()[..16]);
     let request = MailboxSubmitRequest {
         version: WireVersion::new(),
-        friend_submission_secret: peer_card.unsigned.friend_submission_secret,
+        friend_submission_secret: peer_card.unsigned.friend_submission_secret.clone(),
         target_inbox_id: peer_card.unsigned.mailbox_inbox_id,
         item_kind: MailboxItemKind::PACKET,
         item_id,
@@ -428,7 +428,7 @@ async fn deliver_friend_control_now(
                     mailbox_endpoint_id: IrohEndpointId::from_bytes(*mailbox.id.as_bytes()),
                     mailbox_inbox_id: peer_card.unsigned.mailbox_inbox_id,
                     submission_capability_id: derive_friend_submission_capability_id(
-                        peer_card.unsigned.friend_submission_secret,
+                        peer_card.unsigned.friend_submission_secret.clone(),
                     ),
                     acknowledged_at_ms: now_ms,
                     requested_copy_expires_at_ms,

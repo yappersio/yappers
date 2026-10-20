@@ -585,7 +585,7 @@ fn account_route(card: &hub_core::hub_card::HubCard) -> PairingBootstrapAccountR
         mailbox_service_direct_addresses: card.unsigned.mailbox_service_direct_addresses.clone(),
         mailbox_service_relay_urls: card.unsigned.mailbox_service_relay_urls.clone(),
         mailbox_inbox_id: card.unsigned.mailbox_inbox_id,
-        friend_submission_secret: card.unsigned.friend_submission_secret,
+        friend_submission_secret: card.unsigned.friend_submission_secret.clone(),
     }
 }
 

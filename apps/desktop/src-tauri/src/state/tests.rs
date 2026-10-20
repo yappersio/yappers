@@ -2267,7 +2267,7 @@ async fn cli_style_publish_then_desktop_preserves_stable_local_hub_card() {
         mailbox_a_id.as_bytes()
     );
     assert_eq!(original.card().unsigned.rotation_epoch, 1);
-    let original_submission_secret = original.card().unsigned.friend_submission_secret;
+    let original_submission_secret = original.card().unsigned.friend_submission_secret.clone();
     let original_route_generation = original
         .card()
         .unsigned
