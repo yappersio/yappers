@@ -282,7 +282,7 @@ const EXPECTED_TABLES: [&str; 214] = [
 
 #[test]
 fn fresh_store_has_exactly_the_expected_tables_and_reopens() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 128);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 129);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);

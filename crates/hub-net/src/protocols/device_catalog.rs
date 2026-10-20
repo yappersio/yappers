@@ -37,12 +37,12 @@ const MAX_CATALOG_PAGE_OVERHEAD_BYTES: usize = 16 * 1024;
 // + canonical-byte-count10 (u64). Targets are bounded across the whole catalog.
 #[cfg(test)]
 const MAX_CATALOG_SUMMARY_FIXED_BYTES: usize = 112;
-// Summary-only CatalogPage: unsigned273 + outer97 =370; catalog envelope7
+// Summary-only CatalogPage: unsigned274 (empty region included) + outer97 =371; catalog envelope7
 // (three v1 codes, payload length at most3, absent authority1) + frame header16.
 // The page index is at most 3327 (two varint bytes), and the summary count at
 // most 1024 (two). Each summary page consumes at least one unique bounded peer.
 #[cfg(test)]
-const MAX_CATALOG_SUMMARY_FRAME_OVERHEAD_BYTES: usize = 393;
+const MAX_CATALOG_SUMMARY_FRAME_OVERHEAD_BYTES: usize = 394;
 #[cfg(test)]
 const MAX_CATALOG_SUMMARY_PAYLOAD_BYTES: usize = 1024 * MAX_CATALOG_SUMMARY_FIXED_BYTES
     + hub_core::device_catalog::MAX_PEER_GOVERNANCE_TARGETS

@@ -89,6 +89,7 @@ fn a_future_private_policy_stays_an_exact_source_chain_link_after_restart() {
     // This build reports its selected kind as Unknown, while signing and local
     // source admission still use their normal canonical and authorship checks.
     let future_bytes = postcard::to_allocvec(&future).unwrap();
+    let future_bytes = future_bytes[..future_bytes.len() - 1].to_vec();
     assert!(matches!(
         decode_canonical_body::<PrivateRelationshipPolicyPayload>(&future_bytes),
         Err(CanonicalWireError::Unknown(UnknownPart::Kind(99)))

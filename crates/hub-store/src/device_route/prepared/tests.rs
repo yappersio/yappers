@@ -77,7 +77,7 @@ fn persisted_route_state_encoding_is_byte_stable() {
 
     assert_eq!(
         blake3::hash(&encoded).to_hex().as_str(),
-        "3a65a1b847e4ae681836cb0a29f03ae3bb784806acd897c1e52c315503abbd0d"
+        "9f6bfc2bc11b6f2dae01377eaf567842e05d3788d5c9248a8b30383f49e0dd98"
     );
 }
 

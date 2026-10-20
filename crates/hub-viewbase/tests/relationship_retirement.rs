@@ -142,7 +142,9 @@ impl Actor {
         };
         // Unknown kinds are signed canonical source links even though their selected body is unknown.
         let bytes = if kind == unknown_kind() {
-            postcard::to_allocvec(&payload).unwrap()
+            let mut bytes = postcard::to_allocvec(&payload).unwrap();
+            assert_eq!(bytes.pop(), Some(0));
+            bytes
         } else {
             encode_canonical_body(&payload).unwrap()
         };
