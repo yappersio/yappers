@@ -61,7 +61,7 @@ targets:
         NSCameraUsageDescription: Yappers uses your camera to scan QR codes.
         NSPhotoLibraryAddUsageDescription: Yappers saves photos you choose to share.
         NSLocalNetworkUsageDescription: Yappers connects to your nearby devices and friends.
-        UIBackgroundModes: [audio]
+        UIBackgroundModes: [audio, voip, remote-notification]
     entitlements:
       path: hub-desktop_iOS/hub-desktop_iOS.entitlements
     scheme:

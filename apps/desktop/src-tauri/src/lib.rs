@@ -31,6 +31,8 @@ mod installer_splash;
 mod invalidation;
 #[cfg(target_os = "ios")]
 mod ios_audio;
+#[cfg(target_os = "ios")]
+mod ios_push;
 #[cfg(any(target_os = "ios", test))]
 mod ios_backup;
 mod latency_trace;
@@ -277,6 +279,8 @@ pub fn run() {
             #[cfg(target_os = "linux")]
             register_appimage_deep_links(app);
             // Plan slice M07i: a bundled operator mailbox route lives here.
+            #[cfg(target_os = "ios")]
+            ios_push::install(app.handle());
             let resource_dir = app.path().resource_dir().ok();
             #[cfg(any(target_os = "android", target_os = "ios"))]
             let startup_data_dir = Some(app.path().app_data_dir()?);
@@ -787,6 +791,8 @@ fn register_appimage_deep_links(app: &tauri::App) {
 /// Everything that runs once the desktop state is managed: at setup after a good open, or when the
 /// startup error screen's Retry opened it (`startup_recovery.rs`).
 fn start_services(app: &AppHandle) {
+    #[cfg(target_os = "ios")]
+    ios_push::ready();
     app.state::<state::DesktopState>()
         .start_push_registration(app.clone());
     invalidation::spawn(app.clone());

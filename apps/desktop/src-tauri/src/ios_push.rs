@@ -1,0 +1,165 @@
+//! Native-only APNs/PushKit bridge. Tokens and wake results never pass through JavaScript.
+use crate::{
+    push_commands::{NativePushAdapter, NativePushProvider},
+    state::DesktopState,
+};
+use hub_app::push_registration::{PushFuture, PushUnsupported};
+use hub_core::push::PushWakeClass;
+use serde::Deserialize;
+use std::{
+    collections::BTreeMap,
+    ffi::{CStr, CString, c_char},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+use tauri::{AppHandle, Manager};
+use tokio::sync::{Notify, oneshot};
+
+struct Hooks {
+    request: extern "C" fn(i32, u64),
+    deliver: unsafe extern "C" fn(u64, *const c_char),
+}
+static HOOKS: OnceLock<Hooks> = OnceLock::new();
+static APP: OnceLock<AppHandle> = OnceLock::new();
+static READY: Notify = Notify::const_new();
+static NEXT: AtomicU64 = AtomicU64::new(1);
+static PENDING: Mutex<BTreeMap<u64, oneshot::Sender<i32>>> = Mutex::new(BTreeMap::new());
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hub_ios_register_push_hooks(
+    request: extern "C" fn(i32, u64),
+    deliver: unsafe extern "C" fn(u64, *const c_char),
+) {
+    let _ = HOOKS.set(Hooks { request, deliver });
+}
+pub(crate) fn install(app: &AppHandle) {
+    let _ = APP.set(app.clone());
+    app.manage(NativePushAdapter(Arc::new(Provider)));
+}
+pub(crate) fn ready() {
+    READY.notify_waiters();
+}
+
+struct Pending(u64);
+impl Drop for Pending {
+    fn drop(&mut self) {
+        PENDING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
+    }
+}
+async fn request(action: i32) -> Result<(), PushUnsupported> {
+    let hooks = HOOKS.get().ok_or(PushUnsupported::NoNativePush)?;
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let (tx, rx) = oneshot::channel();
+    PENDING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(id, tx);
+    let _pending = Pending(id);
+    (hooks.request)(action, id);
+    match tokio::time::timeout(Duration::from_secs(35), rx).await {
+        Ok(Ok(0)) => Ok(()),
+        Ok(Ok(1)) => Err(PushUnsupported::Permission),
+        _ => Err(PushUnsupported::NoNativePush),
+    }
+}
+struct Provider;
+impl NativePushProvider for Provider {
+    fn enable(&self) -> PushFuture<'_, Result<(), PushUnsupported>> {
+        Box::pin(request(1))
+    }
+    fn disable(&self) -> PushFuture<'_, Result<(), PushUnsupported>> {
+        Box::pin(request(0))
+    }
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn hub_ios_push_reply(id: u64, status: i32) {
+    if let Some(tx) = PENDING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&id)
+    {
+        let _ = tx.send(status);
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum Event {
+    Tokens {
+        environment: u8,
+        alert: Vec<u8>,
+        voip: Vec<u8>,
+    },
+    Wake {
+        class: u8,
+    },
+}
+fn deliver(id: u64, value: serde_json::Value) {
+    if let (Some(hooks), Ok(json)) = (HOOKS.get(), CString::new(value.to_string())) {
+        // Swift copies this temporary string before dispatching to its main queue.
+        unsafe { (hooks.deliver)(id, json.as_ptr()) };
+    }
+}
+
+/// Called only by the in-process Swift delegates; payload is copied before returning.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hub_ios_push_event(payload: *const c_char, id: u64) {
+    if payload.is_null() {
+        return;
+    }
+    let bytes = unsafe { CStr::from_ptr(payload) }.to_bytes();
+    if bytes.len() > 4096 {
+        return;
+    }
+    let Ok(event) = serde_json::from_slice::<Event>(bytes) else {
+        return;
+    };
+    tauri::async_runtime::spawn(async move {
+        let class = match &event {
+            Event::Wake { class: 2 } => PushWakeClass::CALL,
+            _ => PushWakeClass::MESSAGE,
+        };
+        let budget = Duration::from_secs(if class == PushWakeClass::CALL { 25 } else { 10 });
+        let result = tokio::time::timeout(budget, async {
+            let notified = READY.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if APP
+                .get()
+                .and_then(|app| app.try_state::<DesktopState>())
+                .is_none()
+            {
+                notified.await;
+            }
+            let app = APP.get()?;
+            let state = app.try_state::<DesktopState>()?;
+            match event {
+                Event::Tokens {
+                    environment,
+                    alert,
+                    voip,
+                } => {
+                    let _ = state.push_token_updated(1, environment, alert, Some(voip));
+                    Some(serde_json::json!({"ok": true}))
+                }
+                Event::Wake { class: 1 | 2 } => {
+                    serde_json::to_value(state.handle_push_wake(class, budget).await).ok()
+                }
+                _ => None,
+            }
+        })
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(serde_json::json!({"incomingCall": null, "timedOut": true}));
+        if id != 0 {
+            deliver(id, result);
+        }
+    });
+}
