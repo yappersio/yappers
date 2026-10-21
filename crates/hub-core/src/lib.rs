@@ -14,6 +14,7 @@ pub mod account_backup_buddy;
 pub mod account_governance;
 pub mod account_state_export;
 pub mod account_view;
+pub mod audience_key;
 pub mod audio;
 pub mod audio_media;
 pub mod audio_session;

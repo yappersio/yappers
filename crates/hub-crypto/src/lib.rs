@@ -5,6 +5,7 @@
 
 pub mod account_backup;
 pub mod account_governance;
+pub mod audience_key;
 pub mod audio_media;
 pub mod audio_session;
 pub mod channel_epoch_key_grant;

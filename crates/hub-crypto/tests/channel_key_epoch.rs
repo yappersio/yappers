@@ -411,3 +411,209 @@ fn epoch_key_commitment_matches_its_vector_and_binds_epoch_and_key() {
         commitment
     );
 }
+
+fn audience_fixture() -> (
+    hub_crypto::audience_key::AudienceRootKey,
+    hub_crypto::audience_key::AudienceHistoryRootKey,
+    hub_core::audience_key::AudienceRootContext,
+    hub_core::channel_key_epoch::ChannelKeyEpochIdBody,
+) {
+    use hub_core::audience_key::*;
+    use hub_crypto::audience_key::*;
+    let key = AudienceRootKey::generate(&mut PatternEntropy(31)).unwrap();
+    let history = AudienceHistoryRootKey::generate(&mut PatternEntropy(32)).unwrap();
+    let epoch = AudienceRootEpochIdBody {
+        version: WireVersion::new(),
+        room_id: RoomId::from_bytes([1; 32]),
+        audience_id: [7; 32],
+        epoch: 1,
+        issuer_account_id: AccountId::from_bytes([3; 32]),
+        issuer_device_id: DeviceId::from_bytes([4; 32]),
+        issuer_device_generation: 1,
+        nonce: [8; 32],
+    };
+    let root_id = derive_audience_root_epoch_id(&epoch).unwrap();
+    let root = AudienceRootContext {
+        epoch,
+        root_id,
+        key_commitment: key.commitment(&root_id),
+        history_commitment: history.commitment(&root_id),
+        anchor: hub_core::room_scoped_operation::RoomScopedAnchor {
+            space: hub_core::bounded::BoundedVec::new(vec![RoomOperationId::from_bytes([9; 32])])
+                .unwrap(),
+            channel: hub_core::bounded::BoundedVec::new(vec![]).unwrap(),
+        },
+        previous_root_id: None,
+    };
+    let channel = hub_core::channel_key_epoch::ChannelKeyEpochIdBody {
+        version: WireVersion::new(),
+        room_id: epoch.room_id,
+        channel_id: RoomChannelId::from_bytes([2; 32]),
+        epoch: 1,
+        issuer_account_id: epoch.issuer_account_id,
+        issuer_device_id: epoch.issuer_device_id,
+        issuer_device_generation: 1,
+        nonce: [10; 32],
+    };
+    (key, history, root, channel)
+}
+
+#[test]
+fn audience_history_divergence_grants_a_channel_key_without_disclosing_the_other_channel() {
+    let (root_key, _, root, a) = audience_fixture();
+    let mut b = a;
+    b.channel_id = RoomChannelId::from_bytes([11; 32]);
+    let key_a = root_key.channel_key(&root, &a).unwrap();
+    let key_b = root_key.channel_key(&root, &b).unwrap();
+    let object_a = identity(12);
+    let mut object_b = identity(13);
+    object_b.scope.channel_id = Some(b.channel_id);
+    let sealed_a = encrypt_channel_object_with_epoch(
+        &key_a,
+        &object_a,
+        b"A retained",
+        &mut PatternEntropy(14),
+    )
+    .unwrap();
+    let sealed_b = encrypt_channel_object_with_epoch(
+        &key_b,
+        &object_b,
+        b"B private history",
+        &mut PatternEntropy(15),
+    )
+    .unwrap();
+    // N receives only A's historical subkey after B leaves the audience.
+    assert_eq!(
+        open_channel_object_with_epoch(&key_a, &sealed_a.commitment, &sealed_a.ciphertext).unwrap(),
+        b"A retained"
+    );
+    assert!(
+        open_channel_object_with_epoch(&key_a, &sealed_b.commitment, &sealed_b.ciphertext).is_err()
+    );
+    assert_eq!(
+        open_channel_object_with_epoch(&key_b, &sealed_b.commitment, &sealed_b.ciphertext).unwrap(),
+        b"B private history"
+    );
+    // Negative control: the rejected raw shared-key shortcut really decrypts B.
+    let shared = ChannelEpochKey::generate(&mut PatternEntropy(16)).unwrap();
+    let naive_b =
+        encrypt_channel_object_with_epoch(&shared, &object_b, b"leaked B", &mut PatternEntropy(17))
+            .unwrap();
+    assert_eq!(
+        open_channel_object_with_epoch(&shared, &naive_b.commitment, &naive_b.ciphertext).unwrap(),
+        b"leaked B"
+    );
+}
+
+#[test]
+fn audience_root_grants_bind_context_kind_and_exact_recipient_and_separate_history() {
+    use hub_crypto::audience_key::*;
+    let (key, history, root, channel) = audience_fixture();
+    let author = DeviceKeyBundle::generate(1, &mut PatternEntropy(21)).unwrap();
+    let target = DeviceKeyBundle::generate(1, &mut PatternEntropy(22)).unwrap();
+    let aad = epoch_aad(&author, &target);
+    for full_history in [false, true] {
+        let grant = seal_audience_root_grant(
+            target.encryption_key().public_key(),
+            &aad,
+            &root,
+            &key,
+            full_history.then_some(&history),
+            &mut PatternEntropy(23),
+        )
+        .unwrap();
+        let (opened, opened_history) =
+            open_audience_root_grant(&target, &aad, &root, &grant).unwrap();
+        assert_eq!(opened.commitment(&root.root_id), root.key_commitment);
+        assert_eq!(opened_history.is_some(), full_history);
+        assert!(open_compact_key_grant(&target, &aad, &grant).is_err());
+        let mut changed = root.clone();
+        changed.key_commitment[0] ^= 1;
+        assert!(open_audience_root_grant(&target, &aad, &changed, &grant).is_err());
+        let mut changed = root.clone();
+        changed.anchor.space =
+            hub_core::bounded::BoundedVec::new(vec![RoomOperationId::from_bytes([24; 32])])
+                .unwrap();
+        assert!(open_audience_root_grant(&target, &aad, &changed, &grant).is_err());
+        let mut wrong_aad = aad;
+        wrong_aad.recipient_membership_operation_id = RoomOperationId::from_bytes([25; 32]);
+        assert!(open_audience_root_grant(&target, &wrong_aad, &root, &grant).is_err());
+        assert!(open_audience_root_grant(&author, &aad, &root, &grant).is_err());
+    }
+    let channel_key = key.channel_key(&root, &channel).unwrap();
+    let derived = seal_compact_key_grant(
+        target.encryption_key().public_key(),
+        &aad,
+        &channel_key,
+        None,
+        &mut PatternEntropy(26),
+    )
+    .unwrap();
+    assert!(open_audience_root_grant(&target, &aad, &root, &derived).is_err());
+    assert_eq!(format!("{key:?}"), "AudienceRootKey([REDACTED])");
+    assert_eq!(format!("{history:?}"), "AudienceHistoryRootKey([REDACTED])");
+    assert!(AudienceRootKey::generate(&mut PatternEntropy(0)).is_err());
+    assert!(AudienceHistoryRootKey::generate(&mut PatternEntropy(0)).is_err());
+}
+
+#[test]
+fn audience_channel_history_links_never_disclose_another_channels_history() {
+    use hub_crypto::{open_channel_history_link, seal_channel_history_link};
+    let (r, h, old, a) = audience_fixture();
+    let mut b = a;
+    b.channel_id = RoomChannelId::from_bytes([41; 32]);
+    let ka = r.channel_key(&old, &a).unwrap();
+    let kb = r.channel_key(&old, &b).unwrap();
+    let ha = h.channel_key(&old, &a).unwrap();
+    let hb = h.channel_key(&old, &b).unwrap();
+    let mut next = old.clone();
+    next.epoch.epoch += 1;
+    next.epoch.nonce[0] ^= 1;
+    next.previous_root_id = Some(old.root_id);
+    next.root_id = hub_core::audience_key::derive_audience_root_epoch_id(&next.epoch).unwrap();
+    next.key_commitment = r.commitment(&next.root_id);
+    next.history_commitment = h.commitment(&next.root_id);
+    let mut next_a = a;
+    next_a.epoch += 1;
+    next_a.nonce[0] ^= 1;
+    let mut next_b = b;
+    next_b.epoch += 1;
+    next_b.nonce[0] ^= 1;
+    let ea = hub_core::channel_key_epoch::derive_channel_key_epoch_id(&next_a).unwrap();
+    let eb = hub_core::channel_key_epoch::derive_channel_key_epoch_id(&next_b).unwrap();
+    let next_ha = h.channel_key(&next, &next_a).unwrap();
+    let next_hb = h.channel_key(&next, &next_b).unwrap();
+    let link_a =
+        seal_channel_history_link(ea, &next_ha, &ka, Some(&ha), &mut PatternEntropy(42)).unwrap();
+    let link_b =
+        seal_channel_history_link(eb, &next_hb, &kb, Some(&hb), &mut PatternEntropy(43)).unwrap();
+    let (recovered_a, recovered_ha) = open_channel_history_link(ea, &next_ha, &link_a).unwrap();
+    assert_eq!(recovered_a, ka);
+    assert_eq!(recovered_ha.unwrap(), ha);
+    assert!(open_channel_history_link(eb, &next_ha, &link_b).is_err());
+    assert!(open_channel_history_link(ea, &next_ha, &link_b).is_err());
+    let mut object_b = identity(44);
+    object_b.scope.channel_id = Some(b.channel_id);
+    let encrypted_b =
+        encrypt_channel_object_with_epoch(&kb, &object_b, b"B retained", &mut PatternEntropy(45))
+            .unwrap();
+    assert!(
+        open_channel_object_with_epoch(
+            &recovered_a,
+            &encrypted_b.commitment,
+            &encrypted_b.ciphertext
+        )
+        .is_err()
+    );
+    assert_ne!(r.channel_key(&next, &next_a).unwrap(), ka);
+    let mut wrong_room = a;
+    wrong_room.room_id = RoomId::from_bytes([46; 32]);
+    assert!(r.channel_key(&old, &wrong_room).is_err());
+}
+
+#[test]
+fn audience_secret_types_implement_zeroization_on_drop() {
+    fn zeroizing<T: zeroize::Zeroize + zeroize::ZeroizeOnDrop>() {}
+    zeroizing::<hub_crypto::audience_key::AudienceRootKey>();
+    zeroizing::<hub_crypto::audience_key::AudienceHistoryRootKey>();
+}
