@@ -285,6 +285,12 @@ void yappers_voice_close(void *handle) {
         io->unit = NULL;
         [AVAudioSession.sharedInstance setActive:NO error:nil];
         io->sessionActive = NO;
+        // A completed voice call must not leave later UI cues on the receiver/voiceChat route.
+        NSError *error = nil;
+        if (![AVAudioSession.sharedInstance setCategory:AVAudioSessionCategoryAmbient
+                mode:AVAudioSessionModeDefault options:0 error:&error]) {
+            NSLog(@"Yappers could not restore the ambient audio session: %@", error.localizedDescription);
+        }
     }
 }
 int32_t yappers_voice_set_speaker(void *handle, bool speaker) {

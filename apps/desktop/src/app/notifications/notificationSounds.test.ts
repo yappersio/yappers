@@ -35,7 +35,7 @@ function param(value = 0): Param {
   };
 }
 
-function fakeContext(state: "running" | "suspended" = "running") {
+function fakeContext(state: "running" | "suspended" | "interrupted" = "running") {
   const oscillators: { type: string; frequency: Param; start: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn> }[] = [];
   const sources: { start: ReturnType<typeof vi.fn> }[] = [];
   const gains: { gain: Param }[] = [];
@@ -253,8 +253,8 @@ describe("the sound player", () => {
     expect(createSoundPlayer(() => null).play("message", "sky", 80)).toBe(false);
   });
 
-  it("primes the context and wakes a suspended one", () => {
-    const fake = fakeContext("suspended");
+  it.each(["suspended", "interrupted"] as const)("primes and wakes a %s context", (state) => {
+    const fake = fakeContext(state);
     const createContext = vi.fn(() => fake.context);
     const player = createSoundPlayer(createContext);
     player.prime();
@@ -374,22 +374,35 @@ describe("the notification sounds", () => {
 
 describe("installAudioPriming", () => {
   function fakeTarget() {
-    const listeners = new Map<string, () => void>();
+    const listeners = new Map<string, (event: Event) => void>();
     return {
       listeners,
       target: {
-        addEventListener: vi.fn((type: string, listener: () => void) => void listeners.set(type, listener)),
+        addEventListener: vi.fn((type: string, listener: (event: Event) => void) => void listeners.set(type, listener)),
         removeEventListener: vi.fn((type: string) => void listeners.delete(type)),
       },
     };
   }
 
-  it("primes once, on the first pointer press or key press, and lets go of both", () => {
+  it("primes once, on an activating gesture, and removes all gesture listeners", () => {
     const { listeners, target } = fakeTarget();
     const prime = vi.fn();
     installAudioPriming(target as unknown as Document, prime);
-    expect([...listeners.keys()].sort()).toEqual(["keydown", "pointerdown"]);
-    listeners.get("keydown")?.();
+    expect([...listeners.keys()].sort()).toEqual(["keydown", "pointerdown", "pointerup", "touchend"]);
+    listeners.get("keydown")?.(new Event("keydown"));
+    expect(prime).toHaveBeenCalledTimes(1);
+    expect(listeners.size).toBe(0);
+  });
+
+  it("waits for touchend instead of consuming a touch pointerdown before activation", () => {
+    const { listeners, target } = fakeTarget();
+    const prime = vi.fn();
+    installAudioPriming(target as unknown as Document, prime);
+    const down = Object.assign(new Event("pointerdown"), { pointerType: "touch" });
+    listeners.get("pointerdown")?.(down);
+    expect(prime).not.toHaveBeenCalled();
+    expect(listeners.size).toBe(4);
+    listeners.get("touchend")?.(new Event("touchend"));
     expect(prime).toHaveBeenCalledTimes(1);
     expect(listeners.size).toBe(0);
   });

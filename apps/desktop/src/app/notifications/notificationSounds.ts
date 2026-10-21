@@ -141,7 +141,8 @@ export function createSoundPlayer(
       output = master;
       noise = buffer;
     }
-    if (context.state === "suspended") void context.resume().catch(() => undefined);
+    // WebKit also interrupts a context when the app loses its audio session.
+    if (context.state !== "running" && context.state !== "closed") void context.resume().catch(() => undefined);
     return output === null || noise === null ? null : { context, output, noise };
   }
 
@@ -328,11 +329,13 @@ export function installAudioPriming(
   target: Pick<Document, "addEventListener" | "removeEventListener">,
   prime: () => void,
 ): () => void {
-  const events = ["pointerdown", "keydown"] as const;
+  const events = ["pointerdown", "pointerup", "touchend", "keydown"] as const;
   const remove = () => {
     for (const event of events) target.removeEventListener(event, onGesture, true);
   };
-  function onGesture() {
+  function onGesture(event: Event) {
+    // Touch pointerdown precedes user activation. Keep listening until the finger lifts.
+    if (event.type === "pointerdown" && (event as PointerEvent).pointerType !== "mouse") return;
     remove();
     prime();
   }
