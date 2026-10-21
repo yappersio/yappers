@@ -1,0 +1,59 @@
+/** WebKit camera frames without a main-thread MediaStreamTrackProcessor. No frame queue:
+ * a video callback produces one frame only for a pending read, at most 15 times a second. */
+export function hasVideoFrameSource(): boolean {
+  return typeof VideoFrame !== "undefined" && typeof HTMLVideoElement !== "undefined" &&
+    typeof HTMLVideoElement.prototype.requestVideoFrameCallback === "function";
+}
+
+export function cameraFrames(track: MediaStreamTrack): ReadableStream<VideoFrame> {
+  const video = document.createElement("video");
+  video.muted = true;
+  video.playsInline = true;
+  video.setAttribute("aria-hidden", "true");
+  video.tabIndex = -1;
+  // WebKit needs a connected video, but this media source is not a second preview.
+  video.style.cssText = "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;";
+  video.srcObject = new MediaStream([track]);
+  let callback: number | null = null;
+  let stopped = false;
+  let last = -Infinity;
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  let ended: () => void;
+  const cleanup = () => {
+    stopped = true;
+    if (callback !== null) video.cancelVideoFrameCallback(callback);
+    callback = null;
+    clearTimeout(deadline);
+    track.removeEventListener("ended", ended);
+    video.pause(); video.srcObject = null; video.remove();
+  };
+  return new ReadableStream<VideoFrame>({
+    start(controller) {
+      ended = () => { if (!stopped) { controller.close(); cleanup(); } };
+      track.addEventListener("ended", ended, { once: true });
+      if (track.readyState === "ended") { ended(); return; }
+      document.body.append(video);
+      void video.play().catch((error) => {
+        if (!stopped) { controller.error(error); cleanup(); }
+      });
+    },
+    pull(controller) {
+      if (stopped || callback !== null) return;
+      const frame: VideoFrameRequestCallback = (now, metadata) => {
+        callback = null;
+        if (stopped) return;
+        if (now - last < 1_000 / 15) { callback = video.requestVideoFrameCallback(frame); return; }
+        clearTimeout(deadline);
+        try {
+          controller.enqueue(new VideoFrame(video, { timestamp: Math.round(metadata.mediaTime * 1_000_000) }));
+          last = now;
+        } catch (error) { controller.error(error); cleanup(); }
+      };
+      callback = video.requestVideoFrameCallback(frame);
+      deadline = setTimeout(() => {
+        if (!stopped) { controller.error(new Error("Camera did not deliver a frame")); cleanup(); }
+      }, 5_000);
+    },
+    cancel() { cleanup(); },
+  }, { highWaterMark: 0 });
+}

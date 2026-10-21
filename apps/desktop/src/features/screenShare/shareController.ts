@@ -59,6 +59,7 @@ import {
 } from "../../bridge/screenShareBridge";
 
 import { presetOf, type PresetCapability, type ScreenShareCapabilities } from "./capabilityProbe";
+import { cameraFrames } from "./cameraFrames";
 import { createEncodeClient, type EncodeClient, type EncodeHandlers } from "./encodeClient";
 import {
   createNativeShareController,
@@ -819,10 +820,9 @@ interface TrackProcessor {
 type TrackProcessorConstructor = new (init: { track: MediaStreamTrack }) => TrackProcessor;
 
 /** `MediaStreamTrackProcessor` is Chromium's, and not in the DOM library. */
-function trackProcessorConstructor(): TrackProcessorConstructor {
+function trackProcessorConstructor(): TrackProcessorConstructor | undefined {
   const constructor = (globalThis as { MediaStreamTrackProcessor?: TrackProcessorConstructor })
     .MediaStreamTrackProcessor;
-  if (constructor === undefined) throw new Error("MediaStreamTrackProcessor is not available");
   return constructor;
 }
 
@@ -834,7 +834,10 @@ function browserDependencies(): ShareControllerDependencies {
     start: startScreenShare,
     getDisplayMedia: (options) => navigator.mediaDevices.getDisplayMedia(options),
     getUserMedia: (constraints) => navigator.mediaDevices.getUserMedia(constraints),
-    readFrames: (track) => new (trackProcessorConstructor())({ track }).readable,
+    readFrames: (track) => {
+      const Processor = trackProcessorConstructor();
+      return Processor === undefined ? cameraFrames(track) : new Processor({ track }).readable;
+    },
     createEncoder: (handlers) => createEncodeClient(handlers),
     errorCode: commandErrorCode,
     setTimeout: (callback, ms) => window.setTimeout(callback, ms),

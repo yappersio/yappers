@@ -242,6 +242,19 @@ describe("the webview's own answers", () => {
     vi.useRealTimers();
   });
 
+  it("allows WebKit camera frames without advertising screen capture", () => {
+    vi.stubGlobal("VideoEncoder", {});
+    vi.stubGlobal("VideoFrame", class {});
+    vi.stubGlobal("Worker", class {});
+    vi.stubGlobal("HTMLVideoElement", class { requestVideoFrameCallback() {} });
+    vi.stubGlobal("MediaStreamTrackProcessor", undefined);
+    vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: vi.fn() } });
+    expect(browserProbeEnvironment().hasCamera).toBe(true);
+    expect(browserProbeEnvironment().hasCapture).toBe(false);
+    vi.stubGlobal("VideoFrame", undefined);
+    expect(browserProbeEnvironment().hasCamera).toBe(false);
+  });
+
   it("sees a webview without WebCodecs or capture as unable to do anything", async () => {
     const env = browserProbeEnvironment();
     expect(env.hasCapture).toBe(false);

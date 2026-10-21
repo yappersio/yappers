@@ -35,7 +35,7 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>Yappers uses your camera to scan QR codes.</string>
+	<string>Yappers uses your camera for video calls and QR codes.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Yappers connects to your nearby devices and friends.</string>
 	<key>NSMicrophoneUsageDescription</key>

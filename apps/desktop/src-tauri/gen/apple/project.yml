@@ -58,7 +58,7 @@ targets:
           - CFBundleURLName: io.yappers.app
             CFBundleURLSchemes: [yappers, yapjoin1]
         NSMicrophoneUsageDescription: Yappers uses your microphone for voice calls.
-        NSCameraUsageDescription: Yappers uses your camera to scan QR codes.
+        NSCameraUsageDescription: Yappers uses your camera for video calls and QR codes.
         NSPhotoLibraryAddUsageDescription: Yappers saves photos you choose to share.
         NSFaceIDUsageDescription: Use Face ID to unlock Yappers with your app password as fallback.
         NSLocalNetworkUsageDescription: Yappers connects to your nearby devices and friends.

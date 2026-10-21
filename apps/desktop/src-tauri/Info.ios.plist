@@ -7,7 +7,11 @@
   <key>NSMicrophoneUsageDescription</key>
   <string>Yappers uses your microphone for voice calls.</string>
   <key>NSCameraUsageDescription</key>
-  <string>Yappers uses your camera to scan QR codes.</string>
+  <string>Yappers uses your camera for video calls and QR codes.</string>
+  <key>NSFaceIDUsageDescription</key>
+  <string>Use Face ID to unlock Yappers with your app password as fallback.</string>
+  <key>UIBackgroundModes</key>
+  <array><string>audio</string><string>voip</string><string>remote-notification</string></array>
   <key>NSPhotoLibraryAddUsageDescription</key>
   <string>Yappers saves photos you choose to share.</string>
   <key>NSLocalNetworkUsageDescription</key>

@@ -1,1 +1,2 @@
 "NSFaceIDUsageDescription" = "Yappers'ı Face ID ile aç. İstersen uygulama parolanı kullan.";
+"NSCameraUsageDescription" = "Yappers kameranı görüntülü aramalar ve QR kodları için kullanır.";

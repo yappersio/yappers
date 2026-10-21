@@ -11,8 +11,8 @@
 //     Baseline, at the level the preset needs; then VP8. A preset no encoder takes is not
 //     offered. (Windows N editions lack the H.264 encoder without the Media Feature Pack: the
 //     probe finds that and falls back to VP8.)
-//   - The camera (a DM call's, `cameraPreset`): where the host allows it (Windows, Android) and the
-//     webview has `getUserMedia`, `MediaStreamTrackProcessor`, `VideoEncoder` and workers, the
+//   - The camera (a DM call's, `cameraPreset`): where the host allows it and the webview has
+//     `getUserMedia`, a frame source (track processor or video callbacks), WebCodecs and workers, the
 //     camera preset (720p at 15 fps) is probed like any other, H.264 only: a software VP8 encoder
 //     runs a phone hot.
 //   - The codecs this device decodes -- H.264 at 1080p30's level, and VP8 -- are what a watch tells
@@ -33,6 +33,7 @@ import {
   encoderConfig,
   type EncoderChoice,
 } from "./screenSharePresets";
+import { hasVideoFrameSource } from "./cameraFrames";
 
 /** A preset, and the encoder this device would use for it. */
 export interface PresetCapability extends ScreenSharePreset {
@@ -101,7 +102,8 @@ export function browserProbeEnvironment(): ProbeEnvironment {
     typeof navigator !== "undefined";
   return {
     hasCapture: readsFrames && typeof navigator.mediaDevices?.getDisplayMedia === "function",
-    hasCamera: readsFrames && typeof navigator.mediaDevices?.getUserMedia === "function",
+    hasCamera: hasEncoder && typeof Worker !== "undefined" && typeof navigator !== "undefined" &&
+      (readsFrames || hasVideoFrameSource()) && typeof navigator.mediaDevices?.getUserMedia === "function",
     encoderSupported: (config) =>
       hasEncoder
         ? withTimeout(supportedOf(VideoEncoder.isConfigSupported(config)))

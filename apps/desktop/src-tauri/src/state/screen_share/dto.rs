@@ -290,8 +290,8 @@ pub struct ScreenShareSettingsResponse {
     stream_volume: StreamVolumeDto,
     /// Every combination of a size preset and a frame rate, in order.
     presets: Vec<ScreenSharePresetDto>,
-    /// Whether the webview may send its camera in a DM call: Windows and
-    /// Android, whose Chromium webviews read camera frames for the encoder.
+    /// Whether the webview may send its camera in a DM call on Windows, Android,
+    /// or Apple platforms. The frontend still probes frame capture and the encoder.
     /// `false` hides "Camera".
     camera: bool,
 }
@@ -334,7 +334,12 @@ impl ScreenShareSettingsResponse {
                 muted: stream_volume.muted,
             },
             presets,
-            camera: cfg!(any(target_os = "windows", target_os = "android")),
+            camera: cfg!(any(
+                target_os = "windows",
+                target_os = "android",
+                target_os = "macos",
+                target_os = "ios"
+            )),
         }
     }
 }
@@ -875,7 +880,12 @@ mod tests {
         assert_eq!(value["streamAudio"], json!(false));
         assert_eq!(
             value["camera"],
-            json!(cfg!(any(target_os = "windows", target_os = "android")))
+            json!(cfg!(any(
+                target_os = "windows",
+                target_os = "android",
+                target_os = "macos",
+                target_os = "ios"
+            )))
         );
         assert_eq!(
             value["streamVolume"],
