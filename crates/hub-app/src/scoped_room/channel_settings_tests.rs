@@ -783,6 +783,7 @@ fn a_channel_deletion_from_a_peer_wakes_the_space_list() {
         .create_channel(owner.device(), room_id, "general", 1_100)
         .expect("create channel");
     let channel = authoring::channel_scope(room_id, channel_id);
+    import_scope(&owner, &member, room_id, authoring::space_scope(room_id));
     import_scope(&owner, &member, room_id, channel);
     let member_rooms = member.app.scoped_rooms();
     assert_eq!(

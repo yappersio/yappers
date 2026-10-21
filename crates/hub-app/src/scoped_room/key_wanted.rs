@@ -94,11 +94,16 @@ pub(super) fn want(
     device: &DeviceKeyBundle,
 ) {
     let channel_id = epoch.epoch_id_body.channel_id;
-    if state
-        .channel_key_epoch(channel_id)
-        .map(|current| current.epoch_id)
-        != Some(epoch.epoch_id)
-        || !app.scoped_room_runtime.note_key_wanted(epoch.epoch_id)
+    if state.channel_key_epoch(channel_id).map(|e| e.epoch_id) != Some(epoch.epoch_id) {
+        return;
+    }
+    let epoch_id = epoch
+        .audience
+        .filter(|b| state.audience_grantable(b.root_id, b.audience_id))
+        .map_or(epoch.epoch_id, |b| b.epoch);
+    if !app
+        .scoped_room_runtime
+        .note_key_wanted(epoch_id, device.device_id(), device.generation())
     {
         return;
     }
@@ -110,7 +115,7 @@ pub(super) fn want(
         version: WireVersion::new(),
         kind: RoomScopedFrameKind::KeyWanted {
             topic,
-            epoch_id: epoch.epoch_id,
+            epoch_id,
             device_id: device.device_id(),
             device_generation: device.generation(),
         },
@@ -160,11 +165,14 @@ pub(super) fn disown(
         else {
             return Ok(None);
         };
-        if state
-            .channel_key_epoch(channel_id)
-            .map(|current| current.epoch_id)
-            != Some(epoch_id)
-        {
+        let Some(current) = state.channel_key_epoch(channel_id) else {
+            return Ok(None);
+        };
+        let wanted = current
+            .audience
+            .filter(|b| state.audience_grantable(b.root_id, b.audience_id))
+            .map_or(current.epoch_id, |b| b.epoch);
+        if wanted != epoch_id && current.epoch_id != epoch_id {
             return Ok(None);
         }
         let peer_devices = app.scoped_rooms().resolve_authority(room_id, peer)?;
@@ -187,9 +195,14 @@ pub(super) fn disown(
         if !own_device || asked_before {
             return Ok(None);
         }
-        let seals = index::seals_to_device(store, epoch_id, device_id, device_generation)?;
+        let mut seals = index::seals_to_device(store, epoch_id, device_id, device_generation)?;
         if seals.is_empty() {
-            return Ok(None);
+            if state.is_space_line_epoch(epoch_id) {
+                // A missing root grant is also repaired once for this exact device generation.
+                seals.push(RoomOperationId::from_bytes([0; 32]));
+            } else {
+                return Ok(None);
+            }
         }
         let mut delta = RoomScopedIndexDelta::for_room(room_id);
         for seal in seals {

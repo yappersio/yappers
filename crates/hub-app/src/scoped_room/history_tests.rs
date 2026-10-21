@@ -446,7 +446,12 @@ fn a_member_joining_under_from_grant_reads_only_from_its_join() {
     );
     let dave_content = authoring::fetch_channel_content_state(&dave.app, room_id, channel_id)
         .expect("fold dave's channel content");
-    assert!(dave_content.is_effective(before_join));
+    assert!(
+        dave_content.is_effective(before_join),
+        "effect={:?}, rejected={:?}",
+        dave_content.ineffective_reason(before_join),
+        dave_content.rejection_reason(before_join)
+    );
     let dave_rooms = dave.app.scoped_rooms();
     let listed = dave_rooms.channels(room_id).expect("list dave's channels");
     let general = listed

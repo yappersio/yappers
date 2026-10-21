@@ -1270,7 +1270,10 @@ async fn duplicate_push_is_idempotent() {
     .expect("read channel scope operations");
     let (writer_ops, objects) =
         writer_lane_payload(&owner.app, room_id, channel_id, owner_account, lane);
-    let mut ops = channel_ops;
+    let mut ops =
+        authoring::fetch_scope_operations(owner.app.store(), authoring::space_scope(room_id))
+            .unwrap();
+    ops.extend(channel_ops);
     ops.extend(writer_ops);
 
     // `ops` carries the channel's own `CHANNEL_KEY_EPOCH` announcement
@@ -3053,6 +3056,18 @@ async fn a_session_serving_its_peer_a_transfer_outlives_the_zero_target_reconcil
     let owner = TestAccount::create("sw18-busy-owner").await;
     let member = TestAccount::create("sw18-busy-member").await;
     let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
+    // This test isolates the transfer deadline; the new public root is already known,
+    // while the channel's content remains pending exactly as in the original fixture.
+    member
+        .app
+        .scoped_rooms()
+        .import_operations(
+            room_id,
+            authoring::fetch_scope_operations(owner.app.store(), authoring::space_scope(room_id))
+                .unwrap(),
+            Vec::new(),
+        )
+        .unwrap();
     let blobs_dir = tempfile::tempdir().unwrap();
     let blobs = FilesystemBlobStore::load(blobs_dir.path()).await.unwrap();
     let staging_dir = tempfile::tempdir().unwrap();

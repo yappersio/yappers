@@ -987,6 +987,23 @@ pub(super) fn author_keys_sealed_operations(
     grants: Vec<SealedEpochKey>,
     now_ms: u64,
 ) -> Result<Vec<SignedRoomScopedOperation>, ScopedRoomError> {
+    author_keys_sealed_operations_with_root(
+        app, device, author, state, channel_id, batch, grants, now_ms, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn author_keys_sealed_operations_with_root(
+    app: &HubApp,
+    device: &DeviceKeyBundle,
+    author: &AcceptedRoomAccountAuthority,
+    state: &GovernanceState,
+    channel_id: RoomChannelId,
+    batch: &[SignedRoomScopedOperation],
+    grants: Vec<SealedEpochKey>,
+    now_ms: u64,
+    audience_root: Option<[u8; 32]>,
+) -> Result<Vec<SignedRoomScopedOperation>, ScopedRoomError> {
     let groups = group_sealed_keys(grants)?;
     if groups.is_empty() {
         return Ok(Vec::new());
@@ -1041,7 +1058,10 @@ pub(super) fn author_keys_sealed_operations(
             kind: RoomScopedWriterActionKind::KEYS_SEALED_V2,
             epoch_id,
             groups: BoundedVec::new(chunk)?,
-            ext: Default::default(),
+            ext: hub_core::room_scoped_writer::AudienceGrantExtensions {
+                audience_root,
+                ..Default::default()
+            },
         };
         let step = next_step_after(store, writer, account_id, device, &chain)?;
         let signed = sign_writer_control(device, author, writer, step, &action, now_ms)?;

@@ -190,7 +190,14 @@ pub struct RoomScopedWriterKeysSealedV2Action {
     pub kind: RoomScopedWriterActionKind,
     pub epoch_id: ChannelKeyEpochId,
     pub groups: BoundedVec<CompactKeyGrantGroup, ROOM_SCOPED_KEYS_SEALED_V2_GROUPS>,
-    pub ext: OpaqueExtensions,
+    pub ext: AudienceGrantExtensions,
+}
+
+crate::codec::extensions! {
+    pub struct AudienceGrantExtensions {
+        /// Critical signed grant-kind discriminator; None is a channel-epoch grant.
+        3 => audience_root: [u8; 32],
+    }
 }
 
 impl RoomScopedWriterKeysSealedV2Action {
@@ -199,7 +206,8 @@ impl RoomScopedWriterKeysSealedV2Action {
     /// [`CompactKeyGrantGroup::validate_shape`].
     pub fn validate_shape(&self) -> Result<(), RoomScopedWriterShapeError> {
         let groups = self.groups.as_slice();
-        if self.kind != RoomScopedWriterActionKind::KEYS_SEALED_V2
+        if self.ext.audience_root == Some([0; 32])
+            || self.kind != RoomScopedWriterActionKind::KEYS_SEALED_V2
             || self.epoch_id.as_bytes() == &[0; 32]
             || groups.is_empty()
             || !groups

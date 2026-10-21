@@ -62,6 +62,57 @@ pub fn derive_audience_id(body: &AudiencePolicyBody<'_>) -> Result<[u8; 32], Can
     Ok(blake3::derive_key(AudienceDomain::Id.as_str(), &canonical))
 }
 
+/// A channel carries only this fixed-size binding in its derived state. The root
+/// context stays in the authenticated root announcement, identified by `operation`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudienceChannelBinding {
+    pub root_id: [u8; 32],
+    /// Exact live grant identities at the signed channel binding; prevents A-B-A reuse.
+    pub policy_stamp: [u8; 32],
+    pub audience_id: [u8; 32],
+    pub channel: RoomChannelId,
+    pub epoch: ChannelKeyEpochId,
+    /// None only on the root's own carrier announcement (avoids a signed-ID cycle).
+    pub operation: Option<crate::ids::RoomOperationId>,
+}
+impl AudienceChannelBinding {
+    pub fn valid(&self) -> bool {
+        self.root_id != [0; 32]
+            && self.audience_id != [0; 32]
+            && self.channel.as_bytes() != &[0; 32]
+            && self.epoch.as_bytes() != &[0; 32]
+            && self.operation.is_none_or(|id| id.as_bytes() != &[0; 32])
+    }
+}
+
+/// A fingerprint of already authenticated governance identities, not a key KDF.
+/// Fixed-width Space/channel/count/ID framing prevents ambiguous concatenation.
+pub fn audience_policy_stamp(
+    room: RoomId,
+    channel: RoomChannelId,
+    grants: impl IntoIterator<Item = crate::ids::RoomOperationId>,
+) -> [u8; 32] {
+    let grants: std::collections::BTreeSet<_> = grants.into_iter().collect();
+    let mut hash = blake3::Hasher::new();
+    hash.update(room.as_bytes());
+    hash.update(channel.as_bytes());
+    hash.update(&(grants.len() as u64).to_le_bytes());
+    for grant in grants {
+        hash.update(grant.as_bytes());
+    }
+    *hash.finalize().as_bytes()
+}
+
+/// Public Space audience; membership changes rotate the epoch, not the audience ID.
+pub fn space_audience_id(room_id: RoomId) -> Result<[u8; 32], CanonicalWireError> {
+    derive_audience_id(&AudiencePolicyBody {
+        version: WireVersion::new(),
+        room_id,
+        readers: b"Everyone",
+        history: b"channel-scoped",
+    })
+}
+
 /// Pre-key identity: neither commitments nor the enclosing operation ID enter this hash.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudienceRootEpochIdBody {

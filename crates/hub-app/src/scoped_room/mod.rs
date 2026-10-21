@@ -49,6 +49,7 @@ mod attachment_holders;
 mod attachment_permit;
 #[cfg(test)]
 mod attachment_tests;
+mod audience_keys;
 mod authoring;
 // ADR 0055 plan slice P3: accepted account authorities, cached while their
 // store inputs are unchanged, held by `registry::ScopedRoomRuntime`.
@@ -1789,7 +1790,23 @@ impl ScopedRoomUseCases {
         )?;
         let operation_id = signed.unsigned.operation_id;
 
-        let granted = governance::state(&self.app, room_id)?;
+        let mut granted = governance::state(&self.app, room_id)?;
+        let mut context = vec![signed];
+        if state.is_private(channel_id) && !granted.is_private(channel_id) {
+            let epoch = self.author_channel_epoch(
+                device,
+                &local_authority,
+                &granted,
+                channel_id,
+                &context,
+                now_ms,
+            )?;
+            context.extend(epoch.operations);
+            self.app
+                .scoped_room_runtime
+                .cache_channel_epoch_key(epoch.epoch_id, epoch.epoch_key);
+            granted = governance::state(&self.app, room_id)?;
+        }
         // ADR 0055 plan slice S35: a reader the grant gives the whole history
         // is sealed every retained epoch it lacks, the current one included,
         // and any other reader without a key of the current epoch that one.
@@ -1810,13 +1827,12 @@ impl ScopedRoomUseCases {
             &local_authority,
             &granted,
             channel_id,
-            std::slice::from_ref(&signed),
+            &context,
             epoch_grants,
             now_ms,
         )?;
 
-        let mut operations = Vec::with_capacity(1 + sealed_operations.len());
-        operations.push(signed);
+        let mut operations = context;
         operations.extend(sealed_operations);
 
         let introduced = gained_private_readers(&state, &granted, channel_id);
@@ -1906,6 +1922,28 @@ impl ScopedRoomUseCases {
             });
         }
 
+        // Retire the public root while its delivery lane is still public. This also
+        // publishes the retirement when the last public channel becomes private.
+        let mut prefix = Vec::new();
+        if state
+            .live_access_grants(channel_id)
+            .get(&grant_operation_id)
+            .is_some_and(|(grantee, _)| *grantee == RoomChannelAccessGrantee::Everyone)
+            && let Some(epoch) = state
+                .channel_key_epoch(channel_id)
+                .filter(|e| e.audience.is_some())
+        {
+            let mut next = epoch.epoch_id_body;
+            use hub_crypto::EntropySource;
+            hub_crypto::OsEntropy.fill(&mut next.nonce)?;
+            next.epoch = next.epoch.saturating_add(1);
+            next.issuer_account_id = account_id;
+            next.issuer_device_id = device.device_id();
+            next.issuer_device_generation = device.generation();
+            if let Some(root) = self.prepare_audience_epoch(device, &state, &next, &[], now_ms)? {
+                prefix.extend(root.operations);
+            }
+        }
         let action = RoomChannelAccessRevokedAction {
             version: WireVersion::new(),
             grant_operation_id,
@@ -1920,10 +1958,11 @@ impl ScopedRoomUseCases {
             channel,
             &local_authority,
             &control,
-            &[],
+            &prefix,
             now_ms,
         )?;
         let operation_id = revocation.unsigned.operation_id;
+        prefix.push(revocation);
 
         let revoked = governance::state(&self.app, room_id)?;
         let rotate = revoked.channel_access(account_id, channel_id).is_some();
@@ -1933,7 +1972,7 @@ impl ScopedRoomUseCases {
         self.author_loss_batch(
             device,
             local_authority,
-            vec![revocation],
+            prefix,
             rotate,
             vec![
                 StateInvalidationScope::Space { room_id },
@@ -1980,6 +2019,26 @@ impl ScopedRoomUseCases {
         // What one channel's seals change touches no other channel.
         let state = governance::state(&self.app, room_id)?;
         let mut operations: Vec<SignedRoomScopedOperation> = Vec::new();
+        let root_granted = if let Some(membership) = state.membership(joiner_account_id)
+            && let Some((channel, _)) = state.channels().find(|(id, _)| {
+                state.channel_line(*id) == Some(state.space_line())
+                    && !state.is_channel_archived(*id)
+                    && state.channel_access(account_id, *id).is_some()
+            })
+            && let Some((epoch, seals)) = self.author_audience_grants(
+                device,
+                &local_authority,
+                &state,
+                channel,
+                &[(joiner_account_id, membership)],
+                &[],
+                now_ms,
+            )? {
+            operations.extend(seals);
+            Some(epoch)
+        } else {
+            None
+        };
         for channel_id in projection::known_channel_ids(&self.app, room_id)? {
             let readable = state.channel_access(account_id, channel_id).is_some();
             let deleted = state.is_archived() || state.is_channel_archived(channel_id);
@@ -2000,6 +2059,14 @@ impl ScopedRoomUseCases {
             } else {
                 continue;
             };
+            let grants = grants
+                .into_iter()
+                .filter(|grant| {
+                    !state
+                        .audience_binding(grant.epoch_id)
+                        .is_some_and(|binding| Some(binding.epoch) == root_granted)
+                })
+                .collect();
             let sealed = authoring::author_keys_sealed_operations(
                 &self.app,
                 device,
@@ -3929,7 +3996,7 @@ impl ScopedRoomUseCases {
     ) -> Result<Option<Arc<ChannelEpochKey>>, ScopedRoomError> {
         // An old plaintext cache cannot bless a Pending/ineffective Root.
         let state = governance::state(&self.app, room_id)?;
-        let Some(epoch) = state.channel_key_epoch_by_id(channel_id, epoch_id).copied() else {
+        let Some(epoch) = state.channel_key_epoch_by_id(channel_id, epoch_id).cloned() else {
             return Ok(None);
         };
         match key_bundle::epoch_sealing(&self.app, &state, &epoch) {
@@ -3963,7 +4030,7 @@ impl ScopedRoomUseCases {
         epoch_id: ChannelKeyEpochId,
         state: &Arc<GovernanceState>,
     ) -> Result<Option<Arc<ChannelEpochKey>>, ScopedRoomError> {
-        let Some(epoch) = state.channel_key_epoch_by_id(channel_id, epoch_id).copied() else {
+        let Some(epoch) = state.channel_key_epoch_by_id(channel_id, epoch_id).cloned() else {
             return Ok(None);
         };
         if let Some(cached) = self

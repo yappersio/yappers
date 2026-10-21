@@ -2581,9 +2581,24 @@ fn cached_mirror_fixture(
 
 #[tokio::test]
 async fn cached_mirror_proof_pins_real_authenticated_bytes_and_preserves_own() {
+    for shared in [false, true] {
+        cached_mirror_proof_case(shared).await;
+    }
+}
+
+async fn cached_mirror_proof_case(shared: bool) {
     use std::sync::atomic::AtomicBool;
     let owner = TestAccount::create("cached-mirror-actual-bytes").await;
     let (room, channel) = setup_owned_channel(&owner, 1000);
+    let channel = if shared {
+        owner
+            .app
+            .scoped_rooms()
+            .create_channel(owner.device(), room, "second public", 1050)
+            .unwrap()
+    } else {
+        channel
+    };
     let sent = owner
         .app
         .scoped_rooms()

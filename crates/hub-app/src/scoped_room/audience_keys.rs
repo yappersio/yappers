@@ -1,0 +1,459 @@
+//! Shared roots are sealed once; channel epoch keys and historical grants stay scoped.
+use super::{ScopedRoomError, ScopedRoomUseCases, authoring, epoch_rotation, governance, index};
+use hub_core::{
+    audience_key::{
+        AudienceChannelBinding, AudienceRootContext, AudienceRootEpochIdBody,
+        derive_audience_root_epoch_id,
+    },
+    channel_epoch_key_grant::CompactKeyGrantAad,
+    channel_key_epoch::{ChannelKeyEpochIdBody, derive_channel_key_epoch_id},
+    ids::RoomOperationId,
+    room_scoped_control::ChannelKeyHistory,
+    room_scoped_operation::SignedRoomScopedOperation,
+    room_scoped_writer::{decode_room_scoped_writer_keys_sealed_v2, keys_sealed_v2_grantor},
+    wire::{WireVersion, derive_encryption_key_id},
+};
+use hub_crypto::{
+    DeviceKeyBundle, OsEntropy,
+    audience_key::{
+        AudienceHistoryRootKey, AudienceRootKey, open_audience_root_grant, seal_audience_root_grant,
+    },
+};
+use hub_room::{AcceptedRoomAccountAuthority, GovernanceState, ScopedChannelKeyEpoch};
+use std::sync::Arc;
+
+pub(super) type AudienceRoots = (Arc<AudienceRootKey>, Option<Arc<AudienceHistoryRootKey>>);
+
+pub(super) struct AudienceEpoch {
+    pub binding: AudienceChannelBinding,
+    pub root: AudienceRootContext,
+    pub key: Arc<AudienceRootKey>,
+    pub history: Option<Arc<AudienceHistoryRootKey>>,
+    pub operations: Vec<SignedRoomScopedOperation>,
+}
+impl AudienceEpoch {
+    pub fn channel_history(
+        &self,
+        channel: &ChannelKeyEpochIdBody,
+    ) -> Result<Option<ChannelKeyHistory>, ScopedRoomError> {
+        self.history
+            .as_ref()
+            .map(|history| {
+                let key = history.channel_key(&self.root, channel)?;
+                Ok(ChannelKeyHistory {
+                    key_commitment: hub_crypto::derive_channel_history_key_commitment(
+                        derive_channel_key_epoch_id(channel)?,
+                        &key,
+                    ),
+                    link: None,
+                })
+            })
+            .transpose()
+    }
+}
+impl ScopedRoomUseCases {
+    pub(super) fn open_audience_roots(
+        &self,
+        device: &DeviceKeyBundle,
+        state: &GovernanceState,
+        epoch: &ScopedChannelKeyEpoch,
+        pending: &[SignedRoomScopedOperation],
+    ) -> Result<Option<AudienceRoots>, ScopedRoomError> {
+        let (Some(binding), Some(root)) = (epoch.audience, epoch.audience_root.as_ref()) else {
+            return Ok(None);
+        };
+        if let Some(keys) = self
+            .app
+            .scoped_room_runtime
+            .cached_audience_roots(binding.root_id)
+        {
+            return Ok(Some(keys));
+        }
+        // The uncommitted batch is locally signed and already judged by governance::sign.
+        for operation in pending {
+            let Ok(action) = decode_room_scoped_writer_keys_sealed_v2(operation) else {
+                continue;
+            };
+            if action.epoch_id != binding.epoch || action.ext.audience_root != Some(binding.root_id)
+            {
+                continue;
+            }
+            for group in action.groups.as_slice() {
+                if let Some(grant) = group.device(device.device_id()) {
+                    let aad = group.aad(
+                        binding.epoch,
+                        &keys_sealed_v2_grantor(operation),
+                        grant,
+                        device.encryption_key().key_id(),
+                    );
+                    if let Ok(keys) = open_audience_root_grant(device, &aad, root, grant) {
+                        return Ok(Some(
+                            self.app
+                                .scoped_room_runtime
+                                .cache_audience_roots(binding.root_id, keys),
+                        ));
+                    }
+                }
+            }
+        }
+        for counted in index::counted_key_grants(
+            self.app.store(),
+            state,
+            binding.epoch,
+            Some(device.device_id()),
+        )? {
+            let grant = &counted.grant;
+            if grant.audience_root != Some(binding.root_id) {
+                continue;
+            }
+            let aad = grant.group.aad(
+                binding.epoch,
+                &grant.grantor,
+                &grant.device,
+                device.encryption_key().key_id(),
+            );
+            if let Ok(keys) = open_audience_root_grant(device, &aad, root, &grant.device) {
+                return Ok(Some(
+                    self.app
+                        .scoped_room_runtime
+                        .cache_audience_roots(binding.root_id, keys),
+                ));
+            }
+        }
+        if let Some(carrier) = state.channel_key_epoch_by_id(binding.channel, binding.epoch)
+            && let Some(part) = self.app.store().room_scoped_key_part(
+                state.room_id(),
+                binding.channel,
+                binding.epoch,
+            )?
+            && super::key_bundle::open_part(&self.app, device, state, carrier, &part)?.is_some()
+            && let Some(grant) = part.group.device(device.device_id())
+        {
+            let aad = part.group.aad(
+                binding.epoch,
+                &part.grantor,
+                grant,
+                device.encryption_key().key_id(),
+            );
+            if let Ok(keys) = open_audience_root_grant(device, &aad, root, grant) {
+                return Ok(Some(
+                    self.app
+                        .scoped_room_runtime
+                        .cache_audience_roots(binding.root_id, keys),
+                ));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Current-root delivery only: never grants a retired root for historical repair.
+    pub(super) fn author_audience_grants(
+        &self,
+        device: &DeviceKeyBundle,
+        author: &AcceptedRoomAccountAuthority,
+        state: &GovernanceState,
+        channel: hub_core::ids::RoomChannelId,
+        recipients: &[(hub_core::ids::AccountId, RoomOperationId)],
+        pending: &[SignedRoomScopedOperation],
+        now_ms: u64,
+    ) -> Result<
+        Option<(
+            hub_core::ids::ChannelKeyEpochId,
+            Vec<SignedRoomScopedOperation>,
+        )>,
+        ScopedRoomError,
+    > {
+        if state.is_archived() || state.channel_line(channel) != Some(state.space_line()) {
+            return Ok(None);
+        }
+        let Some(epoch) = state.channel_key_epoch(state.space_line()) else {
+            return Ok(None);
+        };
+        let Some(binding) = epoch.audience else {
+            return Ok(None);
+        };
+        if !state.audience_grantable(binding.root_id, binding.audience_id) {
+            return Ok(None);
+        }
+        let Some((key, history)) = self.open_audience_roots(device, state, epoch, pending)? else {
+            return Ok(None);
+        };
+        let material = AudienceEpoch {
+            binding,
+            root: (**epoch.audience_root.as_ref().unwrap()).clone(),
+            key,
+            history,
+            operations: Vec::new(),
+        };
+        let held = index::counted_key_holders(self.app.store(), state, epoch.epoch_id)?;
+        let mut grants = Vec::new();
+        for (account, membership) in recipients {
+            if state.membership(*account) != Some(*membership) {
+                continue;
+            }
+            let recipient = match self.resolve_authority(state.room_id(), *account) {
+                Ok(recipient) => recipient,
+                Err(ScopedRoomError::AuthorityUnavailable { .. }) => continue,
+                Err(error) => return Err(error),
+            };
+            // At most the recipient's served devices; never enumerate other members on join.
+            for grant in
+                seal_root_to_account(device, author, state, &material, &recipient, *membership)?
+            {
+                let target = &grant.entry.device;
+                if !held.contains(&(*account, target.device_id, target.device_generation)) {
+                    grants.push(grant);
+                }
+            }
+        }
+        let operations = authoring::author_keys_sealed_operations_with_root(
+            &self.app,
+            device,
+            author,
+            state,
+            channel,
+            pending,
+            grants,
+            now_ms,
+            Some(binding.root_id),
+        )?;
+        Ok(Some((epoch.epoch_id, operations)))
+    }
+
+    fn audience_unexposed(
+        &self,
+        state: &GovernanceState,
+        epoch: &ScopedChannelKeyEpoch,
+    ) -> Result<bool, ScopedRoomError> {
+        let mut authorities = std::collections::BTreeMap::new();
+        for (account, device, generation) in
+            index::counted_key_holders(self.app.store(), state, epoch.epoch_id)?
+        {
+            if state.membership(account).is_none() {
+                return Ok(false);
+            }
+            if !authorities.contains_key(&account) {
+                match self.resolve_authority(state.room_id(), account) {
+                    Ok(authority) => {
+                        authorities.insert(account, epoch_rotation::AccountDevices::of(&authority));
+                    }
+                    Err(ScopedRoomError::AuthorityUnavailable { .. }) => continue,
+                    Err(error) => return Err(error),
+                }
+            }
+            if authorities
+                .get(&account)
+                .is_some_and(|devices| devices.inactive.contains(&(device, generation)))
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Called only by the existing epoch-authoring paths, never by join.
+    pub(super) fn prepare_audience_epoch(
+        &self,
+        device: &DeviceKeyBundle,
+        state: &GovernanceState,
+        channel: &ChannelKeyEpochIdBody,
+        pending: &[SignedRoomScopedOperation],
+        now_ms: u64,
+    ) -> Result<Option<AudienceEpoch>, ScopedRoomError> {
+        let Some(audience_id) = state.channel_audience(channel.channel_id) else {
+            return Ok(None);
+        };
+        let line = state.space_line();
+        let previous = state.channel_key_epoch(line);
+        let previous_root = previous.and_then(|e| e.audience).map(|b| b.root_id);
+        let replacing = state
+            .channel_key_epoch(channel.channel_id)
+            .and_then(|e| e.audience)
+            .map(|b| b.root_id);
+        if let Some(carrier) = previous
+            && carrier
+                .audience
+                .is_some_and(|b| Some(b.root_id) != replacing)
+            && state.audience_active(carrier.audience.unwrap().root_id, audience_id)
+            && self.audience_unexposed(state, carrier)?
+            && let Some((key, history)) =
+                self.open_audience_roots(device, state, carrier, pending)?
+        {
+            let mut binding = carrier.audience.unwrap();
+            binding.operation = Some(carrier.operation_id);
+            binding.policy_stamp = state.channel_policy_stamp(channel.channel_id);
+            return Ok(Some(AudienceEpoch {
+                binding,
+                root: (**carrier.audience_root.as_ref().unwrap()).clone(),
+                key,
+                history,
+                operations: Vec::new(),
+            }));
+        }
+        let mut entropy = OsEntropy;
+        let key = AudienceRootKey::generate(&mut entropy)?;
+        let history = AudienceHistoryRootKey::generate(&mut entropy)?;
+        let root_channel = ChannelKeyEpochIdBody {
+            channel_id: line,
+            epoch: previous.map_or(1, |e| e.epoch.saturating_add(1)),
+            ..*channel
+        };
+        let carrier_id = derive_channel_key_epoch_id(&root_channel)?;
+        let nonce = carrier_id.into_bytes();
+        let root_epoch = AudienceRootEpochIdBody {
+            version: WireVersion::new(),
+            room_id: channel.room_id,
+            audience_id,
+            epoch: previous
+                .and_then(|e| e.audience_root.as_ref())
+                .map_or(1, |r| r.epoch.epoch.saturating_add(1)),
+            issuer_account_id: channel.issuer_account_id,
+            issuer_device_id: channel.issuer_device_id,
+            issuer_device_generation: channel.issuer_device_generation,
+            nonce,
+        };
+        let root_id = derive_audience_root_epoch_id(&root_epoch)?;
+        let root = AudienceRootContext {
+            epoch: root_epoch,
+            root_id,
+            key_commitment: key.commitment(&root_id),
+            history_commitment: history.commitment(&root_id),
+            anchor: authoring::current_anchor_after(
+                self.app.store(),
+                state,
+                channel.room_id,
+                None,
+                pending,
+            )?,
+            previous_root_id: previous_root,
+        };
+        let binding = AudienceChannelBinding {
+            root_id,
+            audience_id,
+            policy_stamp: [0; 32],
+            channel: line,
+            epoch: carrier_id,
+            operation: None,
+        };
+        let (key, history) = self
+            .app
+            .scoped_room_runtime
+            .cache_audience_roots(root_id, (key, Some(history)));
+        let mut material = AudienceEpoch {
+            binding,
+            root,
+            key,
+            history,
+            operations: Vec::new(),
+        };
+        let epoch_key = material.key.channel_key(&material.root, &root_channel)?;
+        let mut action = hub_core::room_scoped_control::ChannelKeyEpochAnnouncementAction {
+            version: WireVersion::new(),
+            epoch: root_channel,
+            reason: if previous.is_some() {
+                hub_core::room_scoped_control::ChannelKeyEpochReasonKind::MEMBERSHIP_CHANGED
+            } else {
+                hub_core::room_scoped_control::ChannelKeyEpochReasonKind::INITIAL
+            },
+            previous_epoch_id: previous.map(|e| e.epoch_id),
+            key_commitment: hub_crypto::derive_channel_epoch_key_commitment(carrier_id, &epoch_key),
+            ext: Default::default(),
+        };
+        action.ext.audience = Some(binding);
+        action.ext.audience_root = Some(material.root.clone());
+        let author = self.local_account_authority(state.room_id())?;
+        let control =
+            hub_core::room_scoped_control::RoomScopedControlAction::channel_key_epoch(&action)?
+                .anchored(material.root.anchor.clone());
+        let announcement = governance::sign(
+            &self.app,
+            device,
+            authoring::space_scope(state.room_id()),
+            &author,
+            &control,
+            pending,
+            now_ms,
+        )?;
+        let mut batch = pending.to_vec();
+        batch.push(announcement.clone());
+        let mut grants = Vec::new();
+        for (account, membership) in state.members() {
+            let recipient = match self.resolve_authority(state.room_id(), account) {
+                Ok(recipient) => recipient,
+                Err(ScopedRoomError::AuthorityUnavailable { .. }) => continue,
+                Err(error) => return Err(error),
+            };
+            grants.extend(seal_root_to_account(
+                device, &author, state, &material, &recipient, membership,
+            )?);
+        }
+        let sealed = authoring::author_keys_sealed_operations_with_root(
+            &self.app,
+            device,
+            &author,
+            state,
+            channel.channel_id,
+            &batch,
+            grants,
+            now_ms,
+            Some(material.root.root_id),
+        )?;
+        material.operations.push(announcement.clone());
+        material.operations.extend(sealed);
+        material.binding.operation = Some(announcement.unsigned.operation_id);
+        material.binding.policy_stamp = state.channel_policy_stamp(channel.channel_id);
+        Ok(Some(material))
+    }
+}
+
+pub(super) fn seal_root_to_account(
+    device: &DeviceKeyBundle,
+    author: &AcceptedRoomAccountAuthority,
+    state: &GovernanceState,
+    material: &AudienceEpoch,
+    recipient: &AcceptedRoomAccountAuthority,
+    membership: RoomOperationId,
+) -> Result<Vec<authoring::SealedEpochKey>, ScopedRoomError> {
+    let mut grants = Vec::new();
+    let mut entropy = OsEntropy;
+    let history = state
+        .channels()
+        .filter(|(id, _)| state.channel_line(*id) == Some(state.space_line()))
+        .all(|(id, _)| epoch_rotation::reads_whole_history(state, recipient.account_id(), id))
+        .then_some(material.history.as_deref())
+        .flatten();
+    for entry in epoch_rotation::served_devices(recipient) {
+        let aad = CompactKeyGrantAad {
+            version: WireVersion::new(),
+            epoch_id: material.binding.epoch,
+            grantor_account_id: author.account_id(),
+            grantor_device_id: device.device_id(),
+            grantor_device_generation: device.generation(),
+            grantor_manifest_id: author.current_manifest().manifest_id,
+            target_account_id: recipient.account_id(),
+            target_device_id: entry.device_id,
+            target_device_generation: entry.device_generation,
+            target_manifest_id: recipient.current_manifest().manifest_id,
+            target_encryption_key_id: derive_encryption_key_id(&entry.encryption_public_key),
+            recipient_membership_operation_id: membership,
+        };
+        let sealed = seal_audience_root_grant(
+            entry.encryption_public_key,
+            &aad,
+            &material.root,
+            &material.key,
+            history,
+            &mut entropy,
+        )?;
+        grants.push(authoring::SealedEpochKey {
+            epoch_id: material.binding.epoch,
+            entry: hub_core::key_bundle::KeyBundleEntry {
+                target_account_id: recipient.account_id(),
+                recipient_membership_operation_id: membership,
+                target_manifest_id: recipient.current_manifest().manifest_id,
+                device: sealed,
+            },
+        });
+    }
+    Ok(grants)
+}

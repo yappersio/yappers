@@ -457,6 +457,16 @@ fn draft_reads(
     authority: Option<RoomOperationId>,
 ) -> Result<Vec<SubjectKey>, GovernanceDraftError> {
     let reads = match draft.action {
+        Action::ChannelKeyEpoch(epoch) => epoch
+            .ext
+            .audience
+            .filter(|b| b.operation.is_some())
+            .map(|b| SubjectKey::Epoch {
+                channel_id: b.channel,
+                epoch_id: b.epoch,
+            })
+            .into_iter()
+            .collect(),
         Action::TargetInviteCreated(invite) => {
             let mut reads = vec![
                 SubjectKey::Member(invite.target_account_id),

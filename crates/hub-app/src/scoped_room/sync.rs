@@ -9259,10 +9259,7 @@ fn refill_bundle_headers(
         walked += 1;
         // Candidate advancement is safe for absent/ineligible records, but
         // never for a request the writer refused: keep its exact position.
-        let Some(epoch) = state
-            .line_key_epoch(channel)
-            .or_else(|| state.channel_key_epoch(channel))
-        else {
+        let Some(epoch) = super::key_bundle::current_sealing_epoch(&state, channel) else {
             peer.bundle_scan_after = Some(channel);
             continue;
         };
@@ -9288,7 +9285,7 @@ fn refill_bundle_headers(
                 .key_bundle
                 .expect("original requires commitment")
                 .hash;
-            ask_bundle_header(queue, peer, *epoch, action, grantor)?;
+            ask_bundle_header(queue, peer, epoch.clone(), action, grantor)?;
             if !peer.bundle_headers.contains_key(&hash) {
                 peer.bundle_refill_due = Some(now + Duration::from_secs(1));
                 return Ok(());
@@ -9470,7 +9467,7 @@ fn request_admitted_bundle_headers(
             if let Some(epoch) = state.channel_key_epoch_by_id(action.epoch.channel_id, epoch_id)
                 && let Some((original, grantor)) = super::key_bundle::original(app, &state, epoch)?
             {
-                ask_bundle_header(queue, peer, *epoch, original, grantor)?;
+                ask_bundle_header(queue, peer, epoch.clone(), original, grantor)?;
             }
         }
     }

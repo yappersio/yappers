@@ -111,7 +111,7 @@ impl ScopedRoomUseCases {
             let Some(epoch) = actor
                 .state()
                 .channel_key_epoch_by_id(target.channel_id, *id)
-                .copied()
+                .cloned()
             else {
                 drop(held);
                 return Ok(None);
@@ -125,7 +125,7 @@ impl ScopedRoomUseCases {
         {
             return Ok(None);
         }
-        let Some(epoch) = epochs.first().copied() else {
+        let Some(epoch) = epochs.first().cloned() else {
             return Ok(None);
         };
         let base_bytes = source.evidence_bytes();
@@ -140,8 +140,13 @@ impl ScopedRoomUseCases {
             operations.push(operation);
         }
         let mut grants = Vec::new();
-        for selected_epoch in &epochs {
-            let epoch_id = selected_epoch.epoch_id;
+        let selected_ids: BTreeSet<_> = epochs
+            .iter()
+            .flat_map(|epoch| {
+                std::iter::once(epoch.epoch_id).chain(epoch.audience.map(|binding| binding.epoch))
+            })
+            .collect();
+        for epoch_id in selected_ids {
             let mut after = None;
             loop {
                 if cancelled.load(Ordering::Relaxed) {
@@ -366,7 +371,13 @@ impl ScopedRoomUseCases {
         let grants: Vec<_> = prepared
             .grants
             .iter()
-            .filter(|grant| grant.key.get(..32) == Some(epoch_id.as_bytes().as_slice()))
+            .filter(|grant| {
+                grant.grant.epoch_id == epoch_id
+                    || epoch.audience.is_some_and(|binding| {
+                        grant.grant.epoch_id == binding.epoch
+                            && grant.grant.audience_root == Some(binding.root_id)
+                    })
+            })
             .cloned()
             .collect();
         let key =

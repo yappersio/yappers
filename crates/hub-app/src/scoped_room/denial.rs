@@ -848,14 +848,27 @@ impl ScopedRoomUseCases {
             .iter()
             .map(|revocation| revocation.unsigned.operation_id)
             .collect();
+        let before = governance::state_before_authored(&self.app, room_id)?;
         let channel_ids = match revocations
             .last()
-            .and_then(|revocation| revocation.unsigned.id_body.scope.channel_id)
+            .and_then(|r| r.unsigned.id_body.scope.channel_id)
         {
-            Some(channel_id) => vec![channel_id],
+            Some(channel)
+                if before
+                    .channel_key_epoch(channel)
+                    .is_some_and(|e| e.audience.is_some()) =>
+            {
+                before
+                    .channels()
+                    .filter_map(|(id, _)| {
+                        (id == channel || before.channel_line(id) == Some(before.space_line()))
+                            .then_some(id)
+                    })
+                    .collect()
+            }
+            Some(channel) => vec![channel],
             None => projection::known_channel_ids(&self.app, room_id)?,
         };
-        let before = governance::state_before_authored(&self.app, room_id)?;
         // ADR 0055 plan slice S41c: a deleted channel, and every channel of a
         // deleted Space, is owed no record and no rotation.
         let seen: Vec<RoomChannelId> = channel_ids
@@ -950,7 +963,10 @@ impl ScopedRoomUseCases {
             .members()
             .filter(|(account_id, _)| state.channel_lane_basis(channel_id, *account_id).is_some())
             .count();
-        Ok(2 + readers.div_ceil(ROOM_SCOPED_KEYS_SEALED_V2_GROUPS))
+        Ok(
+            2 + usize::from(state.channel_audience(channel_id).is_some())
+                + readers.div_ceil(ROOM_SCOPED_KEYS_SEALED_V2_GROUPS),
+        )
     }
 
     /// Rotates, one channel per batch and each under the room lock of its

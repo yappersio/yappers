@@ -525,11 +525,11 @@ fn view_of(state: &GovernanceState, accounts: &[AccountId]) -> View {
             .collect(),
         epochs: ids
             .iter()
-            .map(|channel_id| state.channel_key_epoch(*channel_id).copied())
+            .map(|channel_id| state.channel_key_epoch(*channel_id).cloned())
             .collect(),
         all_epochs: ids
             .iter()
-            .map(|channel_id| state.channel_key_epochs(*channel_id).copied().collect())
+            .map(|channel_id| state.channel_key_epochs(*channel_id).cloned().collect())
             .collect(),
         pins: ids
             .iter()
@@ -2533,6 +2533,7 @@ fn channel_line_at_walks_once_per_anchor_and_late_original_revocation_invalidate
         governance::channel_line_at(&observer.app, room, channel, space_line, &heads).unwrap(),
         space_line
     );
+    import_space(&owner, &observer, room);
     import_scope(&owner, &observer, room, scope);
     assert_eq!(
         governance::channel_line_at(&observer.app, room, channel, space_line, &heads).unwrap(),

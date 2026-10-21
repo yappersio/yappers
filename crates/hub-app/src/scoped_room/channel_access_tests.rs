@@ -674,6 +674,7 @@ fn a_read_only_channel_refuses_a_members_send() {
             2_000,
         )
         .expect("create an announcement channel");
+    import_scope(&owner, &bob, room_id, authoring::space_scope(room_id));
     import_channel(&owner, &bob, room_id, news);
     assert_eq!(
         listed_channels(&bob, room_id),

@@ -1204,6 +1204,7 @@ fn p8_reader_sweep_skips_other_accounts_holder_scans() {
         .scoped_rooms()
         .create_channel(owner.device(), room, "public", 2000)
         .unwrap();
+    import_scope(&owner, &reader, room, authoring::space_scope(room));
     import_channel(&owner, &reader, room, channel);
     import_lane(&owner, &reader, room, channel);
     let before = super::epoch_rotation::key_refresh_reads();

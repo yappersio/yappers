@@ -412,6 +412,10 @@ extensions! {
         2 => history: ChannelKeyHistory,
         /// The key bundle the epoch's readers fetch their keys from.
         4 => key_bundle: ChannelKeyBundleCommitment,
+        /// Critical: this channel key is derived from the named audience root.
+        3 => audience: crate::audience_key::AudienceChannelBinding,
+        /// Present only on the root carrier; its bundle, if any, carries root grants.
+        5 => audience_root: crate::audience_key::AudienceRootContext,
     }
 }
 
@@ -432,6 +436,34 @@ impl ChannelKeyEpochAnnouncementAction {
         self.epoch
             .validate_shape()
             .map_err(|_| RoomScopedControlShapeError::InvalidChannelKeyEpoch)?;
+        if let Some(binding) = &self.ext.audience {
+            let own = crate::channel_key_epoch::derive_channel_key_epoch_id(&self.epoch).ok();
+            if !binding.valid()
+                || (binding.operation.is_none()
+                    && (Some(binding.epoch) != own || binding.channel != self.epoch.channel_id))
+            {
+                return Err(RoomScopedControlShapeError::InvalidChannelKeyEpoch);
+            }
+        }
+        if let Some(root) = &self.ext.audience_root {
+            if root.validate_shape().is_err()
+                || self.ext.audience.as_ref().is_none_or(|binding| {
+                    binding.operation.is_some()
+                        || binding.root_id != root.root_id
+                        || binding.audience_id != root.epoch.audience_id
+                        || binding.epoch.as_bytes() != &root.epoch.nonce
+                })
+                || root.epoch.room_id != self.epoch.room_id
+            {
+                return Err(RoomScopedControlShapeError::InvalidChannelKeyEpoch);
+            }
+        } else if self
+            .ext
+            .audience
+            .is_some_and(|binding| binding.operation.is_none())
+        {
+            return Err(RoomScopedControlShapeError::InvalidChannelKeyEpoch);
+        }
         if self.key_commitment == [0; 32] {
             return Err(RoomScopedControlShapeError::ZeroIdentifier);
         }

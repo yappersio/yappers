@@ -2709,6 +2709,17 @@ impl<'a> IndexBatch<'a> {
             return Ok(ContentStanding::NoEffect(reason));
         }
         if let Some(epoch_id) = epoch {
+            // A Space root is a grant carrier, never a shared content key. Only
+            // signed physical-channel bindings may name audience-derived content.
+            if kind != ContentKind::KeysSealed
+                && state
+                    .audience_binding(epoch_id)
+                    .is_some_and(|binding| binding.operation.is_none())
+            {
+                return Ok(ContentStanding::NoEffect(
+                    ScopedRejectReason::ChannelKeyEpochMismatch,
+                ));
+            }
             let at_line = if state.is_space_line_epoch(epoch_id) {
                 self.line_at_anchor(state, &chain, seq)?
             } else {
@@ -4119,7 +4130,23 @@ impl<'a> IndexBatch<'a> {
             );
         }
         if effective {
-            derived::release(&mut self.rows, self.room_id, epoch_id)?;
+            self.release_epoch(epoch_id)?;
+        }
+        Ok(())
+    }
+
+    fn release_epoch(&mut self, epoch: ChannelKeyEpochId) -> Result<(), ScopedRoomError> {
+        derived::release(&mut self.rows, self.room_id, epoch)?;
+        let state = self.state()?;
+        if state.is_space_line_epoch(epoch) {
+            for (channel, _) in state.channels() {
+                for bound in state
+                    .channel_key_epochs(channel)
+                    .filter(|e| e.audience.is_some_and(|b| b.epoch == epoch))
+                {
+                    derived::release(&mut self.rows, self.room_id, bound.epoch_id)?;
+                }
+            }
         }
         Ok(())
     }
@@ -4161,7 +4188,7 @@ impl<'a> IndexBatch<'a> {
                     && row.standing == ContentStanding::Effective
                     && let Some(epoch) = row.epoch
                 {
-                    derived::release(&mut self.rows, self.room_id, epoch)?;
+                    self.release_epoch(epoch)?;
                 }
             }
         }
@@ -4281,6 +4308,22 @@ impl<'a> IndexBatch<'a> {
                 Ok(DecodedRoomScopedControlAction::SpaceCreated(action)) if action.kind == hub_core::room_scoped_control::RoomSpaceCreatedKind::GENESIS))
             && empty_index_source(self.app.store(), self.room_id)? {
             self.rows.put(Table::IndexMeta, &index_meta_key(self.room_id), IndexMeta::ready(0).encode());
+        }
+        // Root seals can precede their Space announcement. Rejudge them through the
+        // existing bounded epoch fallout queue when that dependency arrives.
+        let state = self.state()?;
+        for (line, epoch) in changed_epochs {
+            if *line == state.space_line() {
+                for (channel, _) in state.channels() {
+                    self.enqueue(
+                        channel_topic(self.room_id, channel)?,
+                        &FalloutTask::Epoch {
+                            epoch: *epoch,
+                            cursor: None,
+                        },
+                    )?;
+                }
+            }
         }
         self.release_named_seals(operations)?;
         for operation in operations
@@ -5940,6 +5983,7 @@ fn sealed_grants(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct SealedKeyGrant {
     pub(super) epoch_id: ChannelKeyEpochId,
+    pub(super) audience_root: Option<[u8; 32]>,
     pub(super) grantor: KeyGrantor,
     pub(super) group: CompactKeyGrantGroup,
     pub(super) device: CompactKeyGrantDevice,
@@ -5968,6 +6012,7 @@ impl SealedKeyGrant {
             .ok_or_else(corrupt)?;
         Ok(Self {
             epoch_id: action.epoch_id,
+            audience_root: action.ext.audience_root,
             grantor: keys_sealed_v2_grantor(operation),
             group: group.clone(),
             device: device.clone(),
@@ -6051,10 +6096,19 @@ pub(super) fn mirror_grant_from_source(
     else {
         return Err(corrupt());
     };
+    let root = state
+        .is_space_line_epoch(epoch)
+        .then(|| state.audience_binding(epoch))
+        .flatten()
+        .filter(|binding| {
+            state
+                .channel_key_epochs(channel)
+                .any(|e| e.audience.is_some_and(|b| b.root_id == binding.root_id))
+        });
     if operation.unsigned.operation_id != seal
         || derive_room_scope_id(&operation.unsigned.id_body.scope)? != scope
         || operation.unsigned.id_body.scope.room_id != state.room_id()
-        || operation.unsigned.id_body.scope.channel_id != Some(channel)
+        || (operation.unsigned.id_body.scope.channel_id != Some(channel) && root.is_none())
         || operation.unsigned.id_body.scope.kind != hub_core::room_scope::RoomScopeKind::WRITER_LANE
     {
         return Err(corrupt());
@@ -6074,6 +6128,9 @@ pub(super) fn mirror_grant_from_source(
         return Err(corrupt());
     }
     let grant = SealedKeyGrant::of_seal(operation, index)?;
+    if root.is_some_and(|binding| grant.audience_root != Some(binding.root_id)) {
+        return Err(corrupt());
+    }
     Ok(CountedKeyGrant {
         key: row.key().to_vec(),
         target_account_id: account,
@@ -6148,6 +6205,21 @@ fn counted_key_rows(
 /// a device said its key does not open (`super::key_wanted`) is left out
 /// for that device.
 pub(super) fn counted_key_holders(
+    store: &Store,
+    state: &GovernanceState,
+    epoch_id: ChannelKeyEpochId,
+) -> Result<Vec<(AccountId, DeviceId, u32)>, ScopedRoomError> {
+    let mut holders = counted_key_holders_exact(store, state, epoch_id)?;
+    if let Some(binding) = state
+        .audience_binding(epoch_id)
+        .filter(|b| b.epoch != epoch_id)
+    {
+        holders.extend(counted_key_holders_exact(store, state, binding.epoch)?);
+    }
+    Ok(holders)
+}
+
+pub(super) fn counted_key_holders_exact(
     store: &Store,
     state: &GovernanceState,
     epoch_id: ChannelKeyEpochId,
@@ -6242,6 +6314,26 @@ pub(super) fn counted_account_device_holds(
 /// each counting grant. Who holds a key is [`counted_key_holders`]'s, which
 /// reads no seal.
 pub(super) fn counted_key_grants(
+    store: &Store,
+    state: &GovernanceState,
+    epoch_id: ChannelKeyEpochId,
+    device_id: Option<DeviceId>,
+) -> Result<Vec<CountedKeyGrant>, ScopedRoomError> {
+    let mut grants = counted_key_grants_exact(store, state, epoch_id, device_id)?;
+    if let Some(binding) = state
+        .audience_binding(epoch_id)
+        .filter(|b| b.epoch != epoch_id)
+    {
+        grants.extend(
+            counted_key_grants_exact(store, state, binding.epoch, device_id)?
+                .into_iter()
+                .filter(|g| g.grant.audience_root == Some(binding.root_id)),
+        );
+    }
+    Ok(grants)
+}
+
+pub(super) fn counted_key_grants_exact(
     store: &Store,
     state: &GovernanceState,
     epoch_id: ChannelKeyEpochId,

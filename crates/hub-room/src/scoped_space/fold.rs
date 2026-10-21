@@ -4589,10 +4589,8 @@ fn authorize_channel_key_epoch(
     action: &ChannelKeyEpochAnnouncementAction,
 ) -> ScopedAuthorization {
     let body = &operation.unsigned.id_body;
-    let Some(channel_id) = body.scope.channel_id else {
-        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
-    };
-    if !state.channels.contains_key(&channel_id) {
+    let channel_id = action.epoch.channel_id;
+    if body.scope.channel_id.is_some() && !state.channels.contains_key(&channel_id) {
         return ScopedAuthorization::Reject(ScopedRejectReason::UnknownChannel);
     }
     let context_previous = match action.previous_epoch_id {
@@ -4616,7 +4614,12 @@ fn authorize_channel_key_epoch(
     if state.channel_key_epochs.contains_key(&epoch_id) {
         return ScopedAuthorization::Reject(ScopedRejectReason::ChannelKeyEpochAlreadyInitialized);
     }
-    require_channel_permission(
+    let require = if body.scope.channel_id.is_some() {
+        require_channel_permission
+    } else {
+        require_permission
+    };
+    require(
         state,
         operation,
         RoomPermissions::MANAGE_CHANNELS,
@@ -7799,8 +7802,8 @@ fn authorize_keys_sealed(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
 ) -> ScopedAuthorization {
-    let epoch_id = match decode_room_scoped_writer_keys_sealed_v2(operation) {
-        Ok(action) => action.epoch_id,
+    let (epoch_id, root_id) = match decode_room_scoped_writer_keys_sealed_v2(operation) {
+        Ok(action) => (action.epoch_id, action.ext.audience_root),
         Err(_) => {
             return ScopedAuthorization::Reject(
                 ScopedRejectReason::InvalidChannelKeyEpochSealedContext,
@@ -7814,7 +7817,27 @@ fn authorize_keys_sealed(
     let Some(channel_id) = operation.unsigned.id_body.scope.channel_id else {
         return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
     };
-    if let Err(verdict) = channel_key_epoch_standing(state, channel_id, epoch_id) {
+    let line = if let Some(root_id) = root_id {
+        let line = hub_core::room_scoped_control::derive_space_key_line_id(state.room_id);
+        if !state
+            .channel_key_epochs
+            .get(&epoch_id)
+            .is_some_and(|epoch| {
+                epoch.epoch_id_body.channel_id == line
+                    && epoch
+                        .audience
+                        .is_some_and(|binding| binding.root_id == root_id)
+            })
+        {
+            return ScopedAuthorization::Pending {
+                missing: Vec::new(),
+            };
+        }
+        line
+    } else {
+        channel_id
+    };
+    if let Err(verdict) = channel_key_epoch_standing(state, line, epoch_id) {
         return verdict;
     }
     standing
@@ -8386,15 +8409,16 @@ fn apply_admitted_governance(
         // rotations naming the same predecessor, the first one canonical
         // order admits stays current and the other stays resolvable.
         DecodedRoomScopedControlAction::ChannelKeyEpoch(action) => {
-            if let Some(channel_id) = body.scope.channel_id
-                && let Ok(epoch_id) = derive_channel_key_epoch_id(&action.epoch)
-            {
+            if let Ok(epoch_id) = derive_channel_key_epoch_id(&action.epoch) {
+                let channel_id = action.epoch.channel_id;
                 let supersedes = state
                     .channel_key_epoch(channel_id)
                     .is_none_or(|current| action.epoch.epoch > current.epoch);
                 state.channel_key_epochs.insert(
                     epoch_id,
                     ScopedChannelKeyEpoch {
+                        audience: action.ext.audience,
+                        audience_root: action.ext.audience_root.clone().map(std::sync::Arc::new),
                         epoch_id,
                         epoch_id_body: action.epoch,
                         epoch: action.epoch.epoch,

@@ -164,9 +164,11 @@ pub struct ScopedHistoryAnchor {
 /// admits (plan slice S32; see "Channel key epochs" in the module
 /// documentation), and `ScopedSpaceState::channel_key_epoch` names its
 /// current one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedChannelKeyEpoch {
     pub epoch_id: ChannelKeyEpochId,
+    pub audience: Option<hub_core::audience_key::AudienceChannelBinding>,
+    pub audience_root: Option<std::sync::Arc<hub_core::audience_key::AudienceRootContext>>,
     pub epoch_id_body: ChannelKeyEpochIdBody,
     pub epoch: u32,
     /// The announcement's commitment to the epoch's key

@@ -641,9 +641,44 @@ impl Book {
                 self.dirty.insert(Part::Account(*account));
             }
             Contribution::Epoch(channel, epoch) => {
+                if epoch.audience.is_some_and(|b| b.operation.is_none())
+                    && let Some(previous) = epoch
+                        .audience_root
+                        .as_ref()
+                        .and_then(|r| r.previous_root_id)
+                {
+                    state.audience_successors.update(
+                        previous,
+                        |ids| {
+                            if add {
+                                ids.insert(id);
+                            } else {
+                                ids.remove(&id);
+                            }
+                        },
+                        BTreeSet::is_empty,
+                    );
+                }
+                if let Some(binding) = epoch.audience {
+                    state.audience_channels.update(
+                        binding.root_id,
+                        |channels| {
+                            let ids = channels.entry(*channel).or_default();
+                            if add {
+                                ids.insert(id, binding.policy_stamp);
+                            } else {
+                                ids.remove(&id);
+                            }
+                            if ids.is_empty() {
+                                channels.remove(channel);
+                            }
+                        },
+                        BTreeMap::is_empty,
+                    );
+                }
                 state.epochs.update(
                     epoch.epoch_id,
-                    |announcements| keep(announcements, id, *epoch, add),
+                    |announcements| keep(announcements, id, epoch.clone(), add),
                     BTreeMap::is_empty,
                 );
                 state.channel_epochs.update(
@@ -1319,6 +1354,19 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
                 given.push(Contribution::Epoch(
                     announcement.epoch.channel_id,
                     ScopedChannelKeyEpoch {
+                        audience: announcement.ext.audience,
+                        audience_root: announcement
+                            .ext
+                            .audience_root
+                            .clone()
+                            .or_else(|| {
+                                let node = ctx.lookup(announcement.ext.audience?.operation?)?;
+                                match &ctx.record(node).action {
+                                    Action::ChannelKeyEpoch(root) => root.ext.audience_root.clone(),
+                                    _ => None,
+                                }
+                            })
+                            .map(Arc::new),
                         epoch_id,
                         epoch_id_body: announcement.epoch,
                         epoch: announcement.epoch.epoch,
@@ -1761,7 +1809,10 @@ fn lost_ownerships(graph: &Graph, chain: &[NodeId]) -> BTreeMap<AccountId, Vec<G
 /// The history policy the invite `invite_id` read: of the policy records
 /// its read of the Space's history policy names as seen, the current one
 /// by the conflict order; `ALL_RETAINED` when it names none with effect.
-fn invite_history(ctx: &Ctx<'_>, invite_id: RoomOperationId) -> RoomHistoryEntitlement {
+pub(in crate::governance) fn invite_history(
+    ctx: &Ctx<'_>,
+    invite_id: RoomOperationId,
+) -> RoomHistoryEntitlement {
     let graph = ctx.graph();
     let policy = SubjectKey::SpaceField(SpaceField::HistoryPolicy);
     let subject = SubjectId::of(&policy);

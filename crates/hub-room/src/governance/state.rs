@@ -84,6 +84,7 @@ mod tracker;
 
 pub use lines::BundleEpochStanding;
 pub(super) use tracker::StateTracker;
+pub(super) use tracker::invite_history;
 
 /// One effective denial as the reads see it: a kick, ban or leave of
 /// `subject_account_id`, its Space-scope cutoffs -- those it states, and the
@@ -273,6 +274,9 @@ pub struct GovernanceState {
     /// Each channel's effective announcements, by (epoch, id): the last is
     /// its current epoch.
     channel_epochs: Sharded<RoomChannelId, BTreeMap<(u32, RoomOperationId), ChannelKeyEpochId>>,
+    audience_successors: Sharded<[u8; 32], BTreeSet<RoomOperationId>>,
+    audience_channels:
+        Sharded<[u8; 32], BTreeMap<RoomChannelId, BTreeMap<RoomOperationId, [u8; 32]>>>,
     /// Each epoch an admitted announcement without effect announced, to
     /// those announcements and the channel each names.
     ineffective_epochs: Sharded<ChannelKeyEpochId, BTreeMap<RoomOperationId, RoomChannelId>>,
@@ -355,6 +359,8 @@ impl GovernanceState {
             roles: Sharded::default(),
             epochs: Sharded::default(),
             channel_epochs: Sharded::default(),
+            audience_channels: Sharded::default(),
+            audience_successors: Sharded::default(),
             ineffective_epochs: Sharded::default(),
             channel_authors: Sharded::default(),
             pins: Sharded::default(),
@@ -430,6 +436,8 @@ impl GovernanceState {
             roles,
             epochs,
             channel_epochs,
+            audience_channels,
+            audience_successors,
             ineffective_epochs,
             channel_authors,
             pins,
@@ -1010,6 +1018,31 @@ impl GovernanceState {
     #[must_use]
     pub fn joined_accounts(&self) -> BTreeSet<AccountId> {
         self.founders.values().copied().collect()
+    }
+
+    /// Roster-only scale fixture for cross-crate unit tests. It is never admitted,
+    /// checkpointed or available without the existing test oracle feature.
+    #[cfg(feature = "fold-oracle")]
+    pub fn with_member_roster_for_test(
+        &self,
+        accounts: impl IntoIterator<Item = AccountId>,
+    ) -> Self {
+        let mut state = self.clone();
+        for account in accounts {
+            if !state.members.contains_key(&account) {
+                state.members.insert(
+                    account,
+                    Member {
+                        membership: RoomOperationId::from_bytes(*account.as_bytes()),
+                        permissions: state.view.default_mask,
+                        admin: false,
+                        appointments: BTreeSet::new(),
+                        roles: BTreeMap::new(),
+                    },
+                );
+            }
+        }
+        state
     }
 
     /// Every current member and its current incarnation, ascending by
@@ -1771,6 +1804,34 @@ impl GovernanceState {
         }
     }
 
+    fn audience_grants(
+        &self,
+        channel: RoomChannelId,
+    ) -> Vec<(
+        RoomChannelAccessGrantee,
+        RoomHistoryEntitlement,
+        RoomOperationId,
+    )> {
+        let grants = self.live_grants.get(&channel);
+        let open = grants.is_some_and(|grants| {
+            grants.values().any(|g| {
+                g.grantee == RoomChannelAccessGrantee::Everyone
+                    && g.history == RoomHistoryEntitlement::ALL_RETAINED
+            })
+        });
+        grants.into_iter().flatten().filter(|(_, grant)| !matches!(grant.grantee,
+            RoomChannelAccessGrantee::Member { membership_operation_id, .. }
+                if open && self.join_history(membership_operation_id) == Some(RoomHistoryEntitlement::ALL_RETAINED)))
+            .map(|(id, grant)| (grant.grantee, grant.history, *id)).collect()
+    }
+
+    /// Only the public Space line shares roots. Private predicates never enter it.
+    pub fn channel_audience(&self, channel: RoomChannelId) -> Option<[u8; 32]> {
+        (channel == self.space_line() || self.channel_line(channel) == Some(self.space_line()))
+            .then(|| hub_core::audience_key::space_audience_id(self.room_id).ok())
+            .flatten()
+    }
+
     /// Every current member with access to the channel now.
     #[must_use]
     pub fn channel_readers(&self, channel_id: RoomChannelId) -> BTreeSet<AccountId> {
@@ -1801,6 +1862,49 @@ impl GovernanceState {
             .get(epoch_id)?
             .last_key_value()
             .map(|(_, epoch)| epoch)
+    }
+
+    /// A policy split permanently retires a root's distribution to new readers.
+    /// Historical bindings are retained: a channel moving away cannot erase its reach.
+    pub fn audience_active(&self, root: [u8; 32], audience: [u8; 32]) -> bool {
+        !self.audience_successors.contains_key(&root)
+            && self.audience_channels.get(&root).is_some_and(|channels| {
+                channels.iter().all(|(channel, stamps)| {
+                    self.channel_audience(*channel) == Some(audience)
+                        && (*channel == self.space_line()
+                            || stamps
+                                .values()
+                                .all(|stamp| *stamp == self.channel_policy_stamp(*channel)))
+                })
+            })
+    }
+
+    /// Archived channels are not granted to new readers. Keep the existing epoch
+    /// without a new rotation trigger and deliver only derived keys for live channels.
+    pub fn audience_grantable(&self, root: [u8; 32], audience: [u8; 32]) -> bool {
+        self.audience_active(root, audience)
+            && self.audience_channels.get(&root).is_some_and(|channels| {
+                channels.keys().all(|channel| {
+                    *channel == self.space_line() || !self.is_channel_archived(*channel)
+                })
+            })
+    }
+
+    pub fn channel_policy_stamp(&self, channel: RoomChannelId) -> [u8; 32] {
+        hub_core::audience_key::audience_policy_stamp(
+            self.room_id,
+            channel,
+            self.audience_grants(channel)
+                .into_iter()
+                .map(|grant| grant.2),
+        )
+    }
+
+    pub fn audience_binding(
+        &self,
+        epoch: ChannelKeyEpochId,
+    ) -> Option<hub_core::audience_key::AudienceChannelBinding> {
+        self.epoch(&epoch)?.audience
     }
 
     /// The channel's current epoch: of its effective announcements, the
