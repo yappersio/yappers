@@ -99,11 +99,13 @@ pub fn screen_share_streamers(
 }
 
 #[tauri::command]
+#[cfg_attr(target_os = "android", allow(dead_code))]
 pub fn screen_share_arm_capture(state: State<'_, DesktopState>) -> Result<(), CommandError> {
     state.screen_share_arm_capture().map_err(Into::into)
 }
 
 #[tauri::command]
+#[cfg_attr(target_os = "android", allow(dead_code))]
 pub fn screen_share_disarm_capture(state: State<'_, DesktopState>) {
     state.screen_share_disarm_capture();
 }
@@ -254,6 +256,7 @@ pub(crate) fn spawn_events(app: AppHandle) {
 
 /// Hooks the webview's screen capture into the capture gate (see the module
 /// doc), on the platforms whose webview captures.
+#[cfg_attr(target_os = "android", allow(dead_code))]
 pub(crate) fn install_capture_guard(app: &AppHandle) {
     let gate = app.state::<DesktopState>().screen_share_capture_gate();
     install_platform_guard(app, gate);
@@ -261,6 +264,7 @@ pub(crate) fn install_capture_guard(app: &AppHandle) {
 
 /// The webviews that capture natively, or not at all, have no hook.
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+#[cfg_attr(target_os = "android", allow(dead_code))]
 fn install_platform_guard(_app: &AppHandle, _gate: Arc<CaptureGate>) {}
 
 /// WebView2 raises `ScreenCaptureStarting` before its picker: a capture the

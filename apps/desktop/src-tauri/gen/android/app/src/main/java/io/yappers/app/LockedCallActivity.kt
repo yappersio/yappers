@@ -19,13 +19,12 @@ import java.lang.ref.WeakReference
 import java.util.Locale
 
 /**
- * The only screen Yappers shows over the phone's lock screen (security review F1): an incoming
- * call's caller line, Decline and Answer, nothing of the chat. It is not exported and is shown
- * over the keyguard only after the intent's app-owned ring receipt is checked and that call still
- * rings; any other start finishes at once without touching a window flag. Answer asks the system
- * to unlock first (`requestDismissKeyguard`) and then opens the app on the call; Decline declines
- * it in Rust. It finishes when the ring ends (Rust cancels the ring), so the lock-screen flags
- * never outlive the call.
+ * The only screen shown over the keyguard: generic/caller text and call controls, never chats.
+ * Live rings require the existing owned receipt and active notification before window flags.
+ * A cold hint instead requires its own unexpired local receipt; it grants no call authority.
+ * Cold Accept opens the normal app after phone unlock; app unlock and authenticated call checks
+ * follow in Rust. Cold Decline only dismisses. Live calls keep the existing Lock setting and
+ * may use native controls without opening the app when that setting permits it.
  */
 class LockedCallActivity : ComponentActivity() {
   companion object {
@@ -39,6 +38,9 @@ class LockedCallActivity : ComponentActivity() {
     const val ANSWER = "lockedCallAnswer"
     @Volatile private var current: WeakReference<LockedCallActivity>? = null
     private const val PREFS = "hub-lock"
+    internal fun endCold(token: String? = null) { current?.get()?.let { screen ->
+      screen.runOnUiThread { if (screen.cold && (token == null || token == screen.token)) screen.close() }
+    } }
     /** The ring of `callId` stopped: an unanswered screen goes (and its lock-screen flags with it). */
     fun endFor(callId: String) { current?.get()?.let { screen -> screen.runOnUiThread { if (screen.callId == callId && !screen.answered) screen.close() } } }
     /** The call `callId` is over: an answered screen goes too. */
@@ -56,6 +58,9 @@ class LockedCallActivity : ComponentActivity() {
      */
     fun holdsAnsweredCall(): Boolean = current?.get()?.let { it.answered && it.inFront && !it.isFinishing } == true
   }
+  private var cold = false
+  private val expiryHandler = android.os.Handler(android.os.Looper.getMainLooper())
+  private val expire = Runnable { if (cold) { ColdPushNotifications.dismiss(this, token); close() } }
   private var callId = ""
   private var token = ""
   private var shownOverLock = false
@@ -75,11 +80,12 @@ class LockedCallActivity : ComponentActivity() {
     super.onCreate(savedInstanceState)
     token = intent.getStringExtra(TOKEN) ?: ""
     callId = intent.getStringExtra(CALL) ?: ""
+    cold = intent.getBooleanExtra(ColdPushNotifications.COLD, false)
     // Validate first: an invalid, stale or forged start changes no flag and shows nothing.
-    if (!AndroidNotificationEngine.ringStillValid(this, token, callId)) { finish(); return }
+    if (!(if (cold) ColdPushNotifications.ringing(this, token) else AndroidNotificationEngine.ringStillValid(this, token, callId))) { finish(); return }
     current = WeakReference(this)
     // Not locked (a heads-up tapped on an unlocked phone): straight to the app, nothing over a lock.
-    if (getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != true) { openCall(answer = false); return }
+    if (!cold && getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != true) { openCall(answer = false); return }
     if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(true); setTurnScreenOn(true) }
     else @Suppress("DEPRECATION") window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
     shownOverLock = true
@@ -93,8 +99,8 @@ class LockedCallActivity : ComponentActivity() {
     fun line(text: String, size: Float) = TextView(this).apply {
       this.text = text; textSize = size; setTextColor(Color.WHITE); gravity = Gravity.CENTER; setPadding(0, dp(8), 0, dp(8))
     }
-    root.addView(line(intent.getStringExtra(TITLE)?.take(120) ?: strings.getString(R.string.locked_call_title), 24f))
-    root.addView(line(intent.getStringExtra(BODY)?.take(240) ?: "", 16f))
+    root.addView(line(if (cold) strings.getString(R.string.locked_call_title) else intent.getStringExtra(TITLE)?.take(120) ?: strings.getString(R.string.locked_call_title), 24f))
+    if (!cold) root.addView(line(intent.getStringExtra(BODY)?.take(240) ?: "", 16f))
     val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, dp(32), 0, 0) }
     buttons.addView(Button(this).apply {
       text = strings.getString(R.string.locked_call_decline); minimumHeight = dp(56); minimumWidth = dp(140)
@@ -106,9 +112,14 @@ class LockedCallActivity : ComponentActivity() {
     }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(8) })
     root.addView(buttons)
     setContentView(root)
+    if (cold) {
+      expiryHandler.postDelayed(expire, ColdPushNotifications.remaining(this, token))
+      if (intent.getBooleanExtra(ColdPushNotifications.ACCEPT, false)) root.post { answer() }
+    }
   }
 
   private fun decline() {
+    if (cold) { ColdPushNotifications.dismiss(this, token); close(); return }
     if (AndroidNotificationEngine.ringStillValid(this, token, callId)) {
       try { nativeDecline(callId) } catch (_: Throwable) { /* No native side yet: the ring times out. */ }
     }
@@ -121,8 +132,9 @@ class LockedCallActivity : ComponentActivity() {
    * controls show; the app stays behind the keyguard.
    */
   private fun answer() {
+    if (cold && !ColdPushNotifications.ringing(this, token)) { close(); return }
     val keyguard = getSystemService(KeyguardManager::class.java)
-    if (keyguard?.isKeyguardLocked == true && !callsRequireUnlock(this)) { answerHere(); return }
+    if (!cold && keyguard?.isKeyguardLocked == true && !callsRequireUnlock(this)) { answerHere(); return }
     if (Build.VERSION.SDK_INT >= 26 && keyguard?.isKeyguardLocked == true) {
       unlocking = true
       keyguard.requestDismissKeyguard(this, object : KeyguardManager.KeyguardDismissCallback() {
@@ -135,6 +147,12 @@ class LockedCallActivity : ComponentActivity() {
 
   /** Opens the app on the call; `answer` (Accept, after the unlock) accepts it there at once. */
   private fun openCall(answer: Boolean) {
+    if (cold) {
+      if (answer && ColdPushNotifications.ringing(this, token)) startActivity(Intent(this, MainActivity::class.java)
+        .setAction(ColdPushNotifications.OPEN).putExtra(AndroidNotificationEngine.TOKEN_EXTRA, token)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP))
+      close(); return
+    }
     if (AndroidNotificationEngine.ringStillValid(this, token, callId)) {
       startActivity(Intent(this, MainActivity::class.java).apply {
         action = AndroidNotificationEngine.TAP_ACTION
@@ -184,6 +202,7 @@ class LockedCallActivity : ComponentActivity() {
   }
 
   private fun close() {
+    expiryHandler.removeCallbacks(expire)
     answered = false
     if (shownOverLock) {
       if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(false); setTurnScreenOn(false) }
@@ -209,6 +228,8 @@ class LockedCallActivity : ComponentActivity() {
     super.onStop()
     if (!isFinishing && !unlocking && !answered) close()
   }
+
+  override fun onDestroy() { expiryHandler.removeCallbacks(expire); super.onDestroy() }
 
   private fun localized(): Context {
     val locale = getSharedPreferences("voice_ui", MODE_PRIVATE).getString("locale", null)

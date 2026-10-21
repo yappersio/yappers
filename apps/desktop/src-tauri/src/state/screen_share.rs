@@ -524,6 +524,7 @@ impl DesktopState {
     }
 
     /// The gate the platform hook of the webview's capture asks.
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     pub(crate) fn screen_share_capture_gate(&self) -> Arc<CaptureGate> {
         Arc::clone(&self.screen_share.capture)
     }
@@ -531,6 +532,7 @@ impl DesktopState {
     /// The page is about to call `getDisplayMedia` for a click of the user's:
     /// the next capture the webview starts is allowed. Refused while the app
     /// is locked.
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     pub fn screen_share_arm_capture(&self) -> Result<(), DesktopStateError> {
         self.require_app_unlocked()?;
         self.screen_share.capture.arm(Instant::now());
@@ -538,6 +540,7 @@ impl DesktopState {
     }
 
     /// The page's `getDisplayMedia` settled: no capture is expected.
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     pub fn screen_share_disarm_capture(&self) {
         self.screen_share.capture.disarm();
     }

@@ -127,6 +127,7 @@ impl DiscardSpaceAttachmentSelectionResponse {
 }
 
 impl DesktopState {
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     pub fn register_space_attachment_selection(
         &self,
         space_id: String,
@@ -338,6 +339,7 @@ pub(crate) struct AttachmentSelectionRegistry {
 }
 
 impl AttachmentSelectionRegistry {
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     pub(crate) fn register(
         &mut self,
         account_id: AccountId,

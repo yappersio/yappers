@@ -727,16 +727,29 @@ impl DesktopState {
         call_id: String,
         owner: DmCallOwnerDto,
     ) -> Result<DmCallStateResponse, DesktopStateError> {
+        self.dm_call_accept_guarded(call_id, owner, || Ok(())).await
+    }
+
+    async fn dm_call_accept_guarded(
+        &self,
+        call_id: String,
+        owner: DmCallOwnerDto,
+        allowed: impl Fn() -> Result<(), DesktopStateError>,
+    ) -> Result<DmCallStateResponse, DesktopStateError> {
+        allowed()?;
         let call_id = parse_call_id(&call_id)?;
         let (owner, context) = self.dm_call_context(&owner).await?;
         let devices = self.selected_dm_devices().await;
         self.dm_call_context_current(context, owner)?;
+        allowed()?;
         let mut media = self.dm_calls.media.lock().await;
         self.dm_call_context_current(context, owner)?;
+        allowed()?;
         let (handle, io) = live_audio_media_channel();
         let view = {
             let _operation = self.operations.lock().await;
             self.dm_call_context_current(context, owner)?;
+            allowed()?;
             self.app
                 .dm_calls()
                 .accept_for_owner(owner, call_id, io)
@@ -745,6 +758,35 @@ impl DesktopState {
         self.dm_call_open_media(&mut media, view, Arc::new(handle), &devices)
             .await;
         self.dm_call_complete_owned(&mut media, view, context).await
+    }
+
+    /// The cold notification only authorizes a lookup after unlock, not a call identity.
+    /// Recheck the exact authenticated incoming ring and app lock across media/operation waits.
+    #[cfg(any(target_os = "android", test))]
+    pub(crate) async fn dm_call_accept_cold_push(
+        &self,
+        call_id: &str,
+        deadline: tokio::time::Instant,
+    ) -> Result<(), DesktopStateError> {
+        let allowed = || {
+            self.require_app_unlocked()?;
+            if tokio::time::Instant::now() >= deadline {
+                return Err(DesktopStateError::DmCall(DmCallErrorKind::StateChanged));
+            }
+            Ok(())
+        };
+        allowed()?;
+        let view = *self.subscribe_dm_call().borrow();
+        let Some(view) = view.filter(|v| {
+            v.direction == DmCallDirection::Incoming
+                && v.phase == DmCallPhase::Ringing
+                && encode_id(v.call_id.as_bytes()) == call_id
+        }) else {
+            return Ok(());
+        };
+        self.dm_call_accept_guarded(call_id.to_owned(), owner_dto(view.owner), allowed)
+            .await
+            .map(|_| ())
     }
 
     /// Declines call `call_id`, which rings here.
@@ -1582,6 +1624,38 @@ mod tests {
             !speaking.borrow().remote,
             "a stopped media speaks for no one"
         );
+    }
+
+    #[tokio::test]
+    async fn cold_push_accept_requires_unlock_and_an_existing_authenticated_ring() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state.create_account().await.unwrap();
+        let id = "0a".repeat(16);
+        state
+            .dm_call_accept_cold_push(
+                &id,
+                tokio::time::Instant::now() + std::time::Duration::from_secs(60),
+            )
+            .await
+            .unwrap();
+        assert!(state.subscribe_dm_call().borrow().is_none());
+        state
+            .app_password_set(None, "cold call test password".to_owned())
+            .await
+            .unwrap();
+        state.app_lock().unwrap();
+        assert!(matches!(
+            state
+                .dm_call_accept_cold_push(
+                    &id,
+                    tokio::time::Instant::now() + std::time::Duration::from_secs(60)
+                )
+                .await,
+            Err(DesktopStateError::AppLock(_))
+        ));
+        assert!(state.subscribe_dm_call().borrow().is_none());
+        assert!(state.network.lock().await.push_network().is_none());
     }
 
     #[tokio::test]

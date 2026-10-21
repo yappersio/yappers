@@ -92,6 +92,7 @@ pub async fn scoped_export_attachment(
 ) -> Result<Option<ScopedExportAttachmentResponse>, CommandError> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
+        use crate::state::DesktopStateError;
         use tauri_plugin_dialog::DialogExt;
 
         let picked = state

@@ -1,0 +1,134 @@
+package io.yappers.app
+
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.os.Build
+import android.os.SystemClock
+import android.provider.Settings
+import androidx.core.app.NotificationCompat
+import androidx.core.app.Person
+import androidx.core.content.ContextCompat
+import org.json.JSONObject
+import java.util.Locale
+import java.util.UUID
+
+/** Cold delivery reads native preferences only: no Activity, Rust library, vault or network boot. */
+internal object ColdPushNotifications {
+    const val COLD = "coldPushCall"
+    const val ACCEPT = "coldPushAccept"
+    const val OPEN = "io.yappers.app.COLD_PUSH_ACCEPT"
+    const val DISMISS = "io.yappers.app.COLD_PUSH_DISMISS"
+    const val CALL_TAG = "cold-push-call"
+    const val MESSAGE_TAG = "cold-push-message"
+    private const val SLOT = "coldCallReceipt"
+    private const val ID = 940
+    private fun prefs(c: Context) = c.getSharedPreferences("hub-native-notifications", Context.MODE_PRIVATE)
+    private fun manager(c: Context) = c.getSystemService(NotificationManager::class.java)
+    private fun boot(c: Context) = Settings.Global.getInt(c.contentResolver, Settings.Global.BOOT_COUNT, -1)
+    private fun read(c: Context): ColdCallReceipt? = try {
+        val v = JSONObject(prefs(c).getString(SLOT, "") ?: "")
+        ColdCallReceipt(v.getString("token"), v.getLong("issued"), v.getInt("boot"), v.getBoolean("pending"))
+    } catch (_: Exception) { null }
+    private fun save(c: Context, r: ColdCallReceipt) = prefs(c).edit().putString(SLOT,
+        JSONObject().put("token", r.token).put("issued", r.issued).put("boot", r.boot).put("pending", r.pending).toString()).commit()
+    private fun strings(c: Context): Context {
+        val locale = c.getSharedPreferences("voice_ui", 0).getString("locale", null)
+        return if (locale == "en" || locale == "tr") c.createConfigurationContext(Configuration(c.resources.configuration).apply { setLocale(Locale.forLanguageTag(locale)) }) else c
+    }
+    private fun permitted(c: Context): Boolean = AndroidPushBridge.enabled(c) &&
+        prefs(c).getBoolean("pushNotifyEnabled", true) && !prefs(c).getBoolean("pushDoNotDisturb", false) &&
+        (Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(c, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) &&
+        manager(c).areNotificationsEnabled()
+
+    @Synchronized fun show(c: Context, wakeClass: Int): Boolean {
+        if (!permitted(c) || wakeClass !in 1..2) return false
+        val copy = strings(c)
+        val calls = wakeClass == 2
+        val channel = if (calls) AndroidNotificationEngine.CALLS else AndroidNotificationEngine.AUDIBLE
+        // Reuse existing channel preferences; never change an existing channel's visibility/sound.
+        if (manager(c).getNotificationChannel(channel) == null) manager(c).createNotificationChannel(
+            NotificationChannel(channel, copy.getString(if (calls) R.string.locked_call_title else R.string.push_new_message),
+                if (calls) NotificationManager.IMPORTANCE_HIGH else NotificationManager.IMPORTANCE_DEFAULT))
+        if (manager(c).getNotificationChannel(channel)?.importance == NotificationManager.IMPORTANCE_NONE) return false
+        val title = copy.getString(if (calls) R.string.locked_call_title else R.string.app_name)
+        val builder = NotificationCompat.Builder(copy, channel).setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(title).setVisibility(NotificationCompat.VISIBILITY_PUBLIC).setOnlyAlertOnce(true)
+        if (!calls) {
+            val open = PendingIntent.getActivity(c, ID, Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            val body = copy.getString(R.string.push_new_message)
+            val notice = builder.setContentText(body).setContentIntent(open).setAutoCancel(true)
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE).build()
+            notice.publicVersion = NotificationCompat.Builder(copy, channel).setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle(title).setContentText(body).setVisibility(NotificationCompat.VISIBILITY_PUBLIC).build()
+            return try { manager(c).notify(MESSAGE_TAG, ID, notice); true } catch (_: SecurityException) { false }
+        }
+        val receipt = ColdCallReceipt(UUID.randomUUID().toString(), SystemClock.elapsedRealtime(), boot(c))
+        if (receipt.boot < 0 || !save(c, receipt)) return false
+        fun screen(accept: Boolean) = PendingIntent.getActivity(c, if (accept) ID + 2 else ID + 1,
+            Intent(c, LockedCallActivity::class.java).putExtra(COLD, true).putExtra(ACCEPT, accept)
+                .putExtra(LockedCallActivity.TOKEN, receipt.token)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_USER_ACTION),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val decline = PendingIntent.getBroadcast(c, ID + 3, Intent(c, ColdPushDismissReceiver::class.java)
+            .setAction(DISMISS).putExtra(LockedCallActivity.TOKEN, receipt.token), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val open = screen(false)
+        builder.setContentIntent(open).setDeleteIntent(decline).setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(NotificationCompat.PRIORITY_MAX).setOngoing(true).setTimeoutAfter(ColdCallReceipt.TTL_MS)
+            .setStyle(NotificationCompat.CallStyle.forIncomingCall(Person.Builder().setName(title).build(), decline, screen(true)))
+        if (Build.VERSION.SDK_INT < 34 || manager(c).canUseFullScreenIntent()) builder.setFullScreenIntent(open, true)
+        val notice = builder.build()
+        notice.publicVersion = NotificationCompat.Builder(copy, channel).setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(title).setVisibility(NotificationCompat.VISIBILITY_PUBLIC).build()
+        return try { manager(c).notify(CALL_TAG, ID, notice); true } catch (_: SecurityException) { dismiss(c, receipt.token); false }
+    }
+    @Synchronized fun ringing(c: Context, token: String): Boolean {
+        val r = read(c) ?: return false
+        return !r.pending && r.remaining(token, SystemClock.elapsedRealtime(), boot(c)) > 0 &&
+            manager(c).activeNotifications.any { it.tag == CALL_TAG && it.id == ID }
+    }
+    @Synchronized fun remaining(c: Context, token: String): Long = read(c)?.remaining(token, SystemClock.elapsedRealtime(), boot(c)) ?: 0
+    /** Only a validated user Accept enters the pending phase; notification intents carry no call id. */
+    @Synchronized fun beginAccept(c: Context, token: String): Boolean {
+        if (!ringing(c, token) || !AndroidPushBridge.enabled(c)) return false
+        val accepted = read(c)?.accept(token, SystemClock.elapsedRealtime(), boot(c)) ?: return false
+        if (!save(c, accepted)) return false
+        manager(c).cancel(CALL_TAG, ID)
+        return true
+    }
+    /** Rust calls this after normal app unlock; one consumption, bounded lifetime, same boot. */
+    @Synchronized fun consume(c: Context, token: String): Long {
+        val r = read(c) ?: return 0
+        if (!r.pending || !AndroidPushBridge.enabled(c)) return 0
+        val remaining = r.remaining(token, SystemClock.elapsedRealtime(), boot(c))
+        if (remaining == 0L || !prefs(c).edit().remove(SLOT).commit()) return 0
+        return remaining
+    }
+    @Synchronized fun clear(c: Context) {
+        prefs(c).edit().remove(SLOT).commit()
+        manager(c).cancel(CALL_TAG, ID)
+        manager(c).cancel(MESSAGE_TAG, ID)
+        LockedCallActivity.endCold()
+    }
+    @Synchronized fun dismiss(c: Context, token: String) {
+        if (read(c)?.token != token) return
+        prefs(c).edit().remove(SLOT).apply()
+        manager(c).cancel(CALL_TAG, ID)
+        LockedCallActivity.endCold(token)
+    }
+}
+
+/** Non-exported notification action. Decline does not load/call the native core. */
+class ColdPushDismissReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == ColdPushNotifications.DISMISS)
+            ColdPushNotifications.dismiss(context, intent.getStringExtra(LockedCallActivity.TOKEN) ?: "")
+    }
+}

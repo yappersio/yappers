@@ -54,3 +54,7 @@ lcov.info
 *.mobileprovision
 *.p12
 *.p8
+
+# Owner-supplied Firebase client configuration
+google-services.json
+/.yappers/
