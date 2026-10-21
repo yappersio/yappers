@@ -76,6 +76,15 @@ export function ScopedWordFilterEditorView({
   const { localeTag, messages } = useI18n();
   const text = messages.wordFilter.section;
   const errors = messages.scopedSpaces;
+  const outcome =
+    state.phase === "loading" || state.phase === "error" || state.draft === null ||
+    state.saved === null || !state.saved.canModerate ? null : state.outcome;
+  // A save that went through is a toast (#23); only a failure keeps its line under the actions.
+  useEffect(() => {
+    if (outcome === null || outcome.kind === "failed") return;
+    toast.show({ tone: outcome.kind === "saved" ? "positive" : "info", title: outcome.kind === "saved" ? text.saved : text.nothingChanged,
+      dedupeKey: "word-filter", owner: "space-settings" });
+  }, [outcome, text]);
 
   if (state.phase === "loading") {
     return (
@@ -125,13 +134,6 @@ export function ScopedWordFilterEditorView({
     problem === null
       ? null
       : text.entryProblem(problem.problem, problem.problem === "duplicate" ? problem.label : "");
-  const outcome = state.outcome;
-  // A save that went through is a toast (#23); only a failure keeps its line under the actions.
-  useEffect(() => {
-    if (outcome === null || outcome.kind === "failed") return;
-    toast.show({ tone: outcome.kind === "saved" ? "positive" : "info", title: outcome.kind === "saved" ? text.saved : text.nothingChanged,
-      dedupeKey: "word-filter", owner: "space-settings" });
-  }, [outcome, text]);
 
   return (
     <div data-scope="word-filter" data-part="editor"
