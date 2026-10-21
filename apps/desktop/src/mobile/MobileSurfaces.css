@@ -335,6 +335,31 @@
     max-inline-size: none;
     max-block-size: none;
   }
+  /* Phone forms occupy their own page; the body scrolls between one header and footer. */
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content[role="dialog"][data-mobile-presentation="page"] {
+    position: fixed; inset: 0; box-sizing: border-box; margin: 0;
+    inline-size: 100%; max-inline-size: none;
+    block-size: var(--hub-mobile-viewport-height, 100dvh); max-block-size: none;
+    display: flex; flex-direction: column; min-block-size: 0;
+    border: 0; border-radius: 0; translate: none; transform: none;
+    padding-block: var(--hub-mobile-safe-top, 0px) var(--hub-mobile-safe-bottom, 0px);
+    background: var(--hub-surface-reading-solid);
+  }
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content[role="dialog"][data-mobile-presentation="page"] > .hub-part-body {
+    flex: 1 1 auto; min-block-size: 0; overflow-y: auto; overscroll-behavior: contain;
+  }
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content[role="dialog"][data-mobile-presentation="page"] > :is(.hub-part-header, .hub-part-footer, .hub-part-feedback) { flex: none; }
+  :root[data-mobile-runtime] .hub-scope-admin-seed.hub-part-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  :root[data-mobile-runtime] .hub-scope-admin-seed.hub-part-index { z-index: 1; color: var(--hub-text-secondary); }
+
+  :root[data-mobile-runtime] .hub-scope-stream-stage.hub-part-bar {
+    box-sizing:border-box; display:grid; grid-template-columns:minmax(0,1fr) 48px 48px;
+    inline-size:calc(100% - 16px); max-inline-size:calc(100% - 16px); gap:4px; padding:8px;
+    border-radius:min(16px,var(--hub-radius-control,16px));
+  }
+  :root[data-mobile-runtime] .hub-scope-stream-volume.hub-part-root { min-inline-size:0; gap:4px; }
+  :root[data-mobile-runtime] .hub-scope-stream-volume .hub-scope-slider.hub-part-root { flex:1; min-inline-size:0; inline-size:0; }
+  :root[data-mobile-runtime] .hub-scope-stream-stage.hub-part-bar > button { inline-size:48px; min-inline-size:48px; block-size:48px; padding:0; }
   @keyframes hub-mobile-page-in {
     from { transform: translate3d(100%, 0, 0); }
     to { transform: translate3d(0, 0, 0); }

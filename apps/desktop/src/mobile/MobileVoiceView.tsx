@@ -1,5 +1,5 @@
 import { useEffect, type ReactNode } from "react";
-import { HeadphoneOff, MicOff, UserPlus } from "lucide-react";
+import { HeadphoneOff, MicOff, MonitorPlay, UserPlus } from "lucide-react";
 import { useNavigate } from "react-router";
 import { buildSpaceChannelRoute, productRoutePaths, productLocationState } from "../app/router/routeDescriptors";
 import { SCOPED_SPACE_LIST_KEY, scopedChannelsKey, scopedVoiceParticipantsKey } from "../features/scopedSpaces/scopedSpaceQueryRuntime";
@@ -12,7 +12,7 @@ import { useScopedNaming } from "../features/scopedSpaces/useScopedNaming";
 import { scopedAuthor } from "../features/scopedSpaces/scopedTimelineAdapter";
 import { useI18n } from "../i18n/I18nProvider";
 import { HubAvatar } from "../shared/ui/primitive/HubAvatar";
-import { HubButton } from "../shared/ui/primitive/HubButton";
+import { HubButton, HubIconButton } from "../shared/ui/primitive/HubButton";
 import { HubSkeleton } from "../shared/ui/primitive/HubSkeleton";
 import { MobileHeaderPrimary } from "./MobileHeaderPrimary";
 import { MobileHeaderBack } from "./MobileHeaderBack";
@@ -100,7 +100,7 @@ export function MobileVoiceView({accountId,spaceId,channelId,channelName,onInvit
           <strong dir="auto" data-user-text="">{name}</strong>
           {pathLabel&&<span className="mobile-voice-path" data-path={path??undefined}>{pathLabel}</span>}
           {(personMuted||personDeafened)&&<span className="mobile-voice-person-flags">{personMuted&&<MicOff size={18} aria-label={messages.voice.muted}/>} {personDeafened&&<HeadphoneOff size={18} aria-label={messages.voice.deafened}/>}</span>}
-          {!person.isLocal&&liveStreams.has(`${person.accountId}:${person.deviceId}`)&&<HubButton variant="secondary" onClick={()=>watchVoiceTile(spaceId,channelId,person)}>{messages.screenShare.watch}</HubButton>}
+          {!person.isLocal&&liveStreams.has(`${person.accountId}:${person.deviceId}`)&&<HubIconButton label={messages.screenShare.watch} icon={<MonitorPlay />} onClick={()=>watchVoiceTile(spaceId,channelId,person)}/>}
         </div>;
       })}
         {alone&&onInvite&&<div className="mobile-voice-invite-card"><UserPlus size={24} aria-hidden="true"/><p>{copy.aloneShort}</p><HubButton variant="secondary" onClick={onInvite}>{copy.inviteShort}</HubButton></div>}

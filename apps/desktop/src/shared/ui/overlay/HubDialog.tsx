@@ -46,6 +46,8 @@ export interface HubDialogProps {
   title: ReactNode;
   description?: ReactNode;
   size?: DialogSize;
+  /** Short single-field prompts stay compact on phones; longer forms use a page. */
+  mobilePresentation?: "page" | "compact";
   /** Async work in flight: Escape, the backdrop and the close button do nothing. */
   dismissLocked?: boolean;
   /** Where focus goes first (an element, or the close button); by default the order above. */
@@ -206,6 +208,7 @@ function DialogSurface({
   title,
   description,
   size = "md",
+  mobilePresentation = size === "lg" || size === "xl" ? "page" : "compact",
   dismissLocked = false,
   footer,
   feedback,
@@ -298,6 +301,7 @@ function DialogSurface({
 "data-scope": "dialog",
 "data-part": "content",
 "data-size": size,
+"data-mobile-presentation": mobilePresentation,
 "data-role": role,
 "data-state": "open",
 "data-status": status,
@@ -340,7 +344,7 @@ function DialogSurface({
               if (!dismissLocked && !staticSpecimen && !closing) onClose();
             }} className="hub-has-scope hub-scope-dialog hub-has-part hub-part-close"
           >
-            {isMobileRuntime() ? <ArrowLeft aria-hidden="true" size={18} /> : <CloseIcon aria-hidden="true" size={18} />}
+            {isMobileRuntime() && mobilePresentation === "page" ? <ArrowLeft aria-hidden="true" size={18} /> : <CloseIcon aria-hidden="true" size={18} />}
           </button>
         </header>
         <div data-scope="dialog" data-part="body" className="hub-has-scope hub-scope-dialog hub-has-part hub-part-body">

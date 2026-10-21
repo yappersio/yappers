@@ -43,11 +43,9 @@
   .mobile-voice-alone { font:var(--mobile-caption); margin-block:12px; }
   .mobile-voice-footer { flex:none; background:var(--hub-surface-nav-solid); }
   .mobile-voice-footer > button { inline-size:calc(100% - 32px); margin:8px 16px; min-block-size:48px; }
-  .mobile-voice-controls-labelled { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); align-items:stretch; gap:8px; min-block-size:0; padding:12px 16px; }
-  .mobile-voice-controls-labelled[data-extra] { grid-template-columns:repeat(5,minmax(0,1fr)); gap:6px; padding-inline:12px; }
-  .mobile-voice-controls-labelled > .hub-scope-button.hub-part-root { display:flex; flex-direction:column; justify-content:center; gap:6px; min-inline-size:0; min-block-size:48px; block-size:auto; padding:10px 4px; white-space:normal; }
-  :root[data-mobile-runtime] .mobile-voice-controls-labelled .hub-scope-button.hub-part-label { font:var(--mobile-caption); min-inline-size:0; white-space:normal; overflow-wrap:anywhere; text-align:center; }
-  .mobile-voice-controls-labelled .hub-scope-button.hub-part-icon { margin:0; inline-size:24px; block-size:24px; }
+  .mobile-voice-controls-labelled { display:grid; grid-template-columns:repeat(4,48px); justify-content:space-between; align-items:center; gap:4px; min-block-size:0; padding:12px; }
+  .mobile-voice-controls-labelled[data-extra] { grid-template-columns:repeat(5,48px); }
+  .mobile-voice-body .hub-scope-stream-frame.hub-part-root { inline-size:100%; aspect-ratio:16 / 10; min-block-size:200px; margin-block-end:16px; }
   /* Push to talk (#30): one wide hold target over the controls, lit while the microphone sends. */
   .mobile-voice-controls > .mobile-voice-ptt { grid-column:1 / -1; display:flex; align-items:center; justify-content:center; gap:10px; block-size:auto; padding:16px; border:1px solid var(--hub-line-strong); border-radius:var(--hub-radius-control); background:var(--hub-surface-raised); color:var(--hub-text-primary); font:600 16px/24px var(--hub-font-ui); touch-action:none; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; cursor:pointer; }
   .mobile-voice-ptt[data-held] { background:var(--hub-accent); color:var(--hub-text-on-accent); border-color:transparent; }
@@ -57,9 +55,9 @@
   .mobile-native-voice-bar > .hub-scope-button.hub-part-root { flex:0 0 48px; inline-size:48px; min-inline-size:48px; block-size:48px; }
   .mobile-native-voice-bar:has(> .mobile-voice-bar-notice) { flex-wrap:wrap; }
   .mobile-voice-bar-notice { flex:1 1 100%; min-inline-size:0; margin:0; font:var(--mobile-caption); color:var(--hub-text-secondary); overflow-wrap:anywhere; }
-  .mobile-dm-call-view { display:grid; gap:16px; min-inline-size:0; padding:16px; box-sizing:border-box; background:var(--hub-surface-reading-solid); }
+  .mobile-dm-call-view { display:grid; grid-template-columns:minmax(0,1fr); gap:16px; min-inline-size:0; padding:16px; box-sizing:border-box; background:var(--hub-surface-reading-solid); }
   .mobile-dm-call-view h2 { margin:0; font:var(--mobile-section); text-transform:none; letter-spacing:normal; overflow-wrap:anywhere; }
-  .mobile-dm-call-view .mobile-voice-controls { padding-inline:0; }
+  .mobile-dm-call-view .mobile-voice-controls { padding-inline:12px; margin-inline:0; }
   button.mobile-voice-avatar { min-inline-size:48px; min-block-size:48px; background:transparent; color:inherit; cursor:pointer; }
   .mobile-voice-peer-volume { display:grid; gap:8px; margin-block-end:16px; overflow-wrap:anywhere; }
   .mobile-voice-peer-volume input { inline-size:100%; min-inline-size:0; min-block-size:48px; }
@@ -70,4 +68,27 @@
   .mobile-native-voice-bar-name strong, .mobile-native-voice-bar-name small { max-inline-size:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .mobile-native-voice-bar-name strong { font:var(--mobile-section); }
   .mobile-native-voice-bar-name small { font:var(--mobile-caption); color:var(--hub-text-secondary); }
+}
+
+@layer hub.mobile-skins {
+  :root[data-mobile-runtime] .mobile-voice-controls-labelled { padding:12px; padding-block-end:max(12px,var(--hub-mobile-safe-bottom,0px)); }
+  :root[data-mobile-runtime] .mobile-dm-call-view .mobile-voice-controls.mobile-voice-controls-labelled { margin-inline:0; padding:12px; }
+  :root[data-mobile-runtime] .mobile-voice-controls-labelled > .hub-scope-icon-button.hub-part-root {
+    flex:none; inline-size:48px; min-inline-size:48px; max-inline-size:48px; block-size:48px; min-block-size:48px; max-block-size:48px; padding:0;
+    border-radius:min(12px,var(--hub-radius-control,12px)); background:var(--hub-surface-raised); border:1px solid var(--hub-line-default);
+  }
+  :root[data-mobile-runtime] .mobile-voice-controls-labelled > .hub-scope-icon-button.hub-part-root[data-mobile-voice-leave] { background:var(--hub-danger-fill); color:var(--hub-danger-fill-fg); }
+  :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles { grid-template-columns:minmax(0,1fr); gap:8px; }
+  :root[data-mobile-runtime] .mobile-voice-view[data-kit-stage] .mobile-voice-person,
+  :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-person {
+    display:grid; grid-template-columns:48px minmax(0,1fr) 48px; align-items:center; gap:2px 10px; padding:12px;
+  }
+  :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-person > .mobile-voice-avatar { grid-column:1; grid-row:1 / span 2; padding:2px; box-sizing:border-box; inline-size:48px; block-size:48px; }
+  :root[data-mobile-runtime] .mobile-voice-view[data-kit-stage] .mobile-voice-tiles .mobile-voice-person > .mobile-voice-avatar > .hub-scope-avatar.hub-part-root,
+  :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-avatar > .hub-scope-avatar.hub-part-root { inline-size:40px; block-size:40px; min-inline-size:40px; max-inline-size:40px; min-block-size:40px; max-block-size:40px; }
+  :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-person > strong { grid-column:2; text-align:start; padding:0; background:transparent; }
+  :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-person > .mobile-voice-path { grid-column:2; text-align:start; }
+  :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-person > .hub-scope-icon-button { grid-column:3; grid-row:1 / span 2; inline-size:48px; block-size:48px; }
+  :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-person > .mobile-voice-self-label { grid-column:3; grid-row:1 / span 2; justify-self:end; }
+  :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-person-flags { grid-column:2; }
 }

@@ -9,6 +9,7 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
   pairingRefreshed: "Yeni bir eşleştirme kodu oluşturuldu.",
   pairingOldCodeEnded: "Eskisi artık çalışmaz.",
   progressLabel: "Kurulum adımları",
+  stepChatMode: "Sohbet modu",
   stepConnectionPrivacy: "Bağlantı",
   stepExperience: "Tema",
   stepAccount: "Hesap",

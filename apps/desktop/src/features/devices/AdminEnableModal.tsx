@@ -1,10 +1,10 @@
-import { KeyRound } from "lucide-react";
+import { Eye, EyeOff, KeyRound } from "lucide-react";
 import { useId, useRef, useState, type ClipboardEvent, type FormEvent } from "react";
 
 import { commandErrorCode, enableDeviceAdmin, type AppSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { beginModalAsyncOperation } from "../../shared/utility/modalAsyncOperation";
-import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubSecretField } from "../../shared/ui/primitive/HubSecretField";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 
@@ -96,6 +96,7 @@ export function AdminEnableModal({
       portal={portal}
       onClose={close}
       size="md"
+      mobilePresentation="page"
       dismissLocked={busy}
       busy={busy}
       closeLabel={messages.common.close}
@@ -142,7 +143,10 @@ export function AdminEnableModal({
           <legend data-scope="admin-seed" data-part="legend" data-type="section-label"
             className="hub-has-scope hub-scope-admin-seed hub-has-part hub-part-legend"
           >
-            {messages.devices.seedWords}
+            <span>{messages.devices.seedWords}</span>
+            <HubIconButton label={messages.devices.showSeedWords} pressed={revealed}
+              icon={revealed ? <EyeOff /> : <Eye />} onPointerDown={event => event.preventDefault()}
+              onClick={() => setRevealed(value => !value)} />
           </legend>
           <ol data-scope="admin-seed" data-part="grid" data-count={words.length}
             className="hub-has-scope hub-scope-admin-seed hub-has-part hub-part-grid"
@@ -162,6 +166,7 @@ export function AdminEnableModal({
                   }}
                   value={word}
                   revealed={revealed}
+                  revealControl={false}
                   onRevealedChange={setRevealed}
                   revealLabel={messages.devices.showSeedWords}
                   aria-label={messages.devices.seedWordN(index + 1)}

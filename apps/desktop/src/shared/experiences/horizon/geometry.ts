@@ -139,12 +139,23 @@ export interface BeaconPose {
 
 /**
  * Where the beacon `k` places from the focus stands in a window `width` wide.
- * A window narrower than the mockup's 1440 draws the arc's fan narrower (by
- * the width ratio to the power 1.5), so the beacons beside the focus keep
- * clear of the top bar's pills at either end.
+ * Wide windows scale the arc's fan by the width ratio to the power 1.5.
+ * Below 1100 px, fixed spacing in a separate row keeps discs and toolbar clear.
  */
 export function beaconPose(k: number, width: number): BeaconPose {
   const a = Math.abs(k);
+  // Before the arc reaches the toolbar, reserve a separate row instead of compressing its discs.
+  if (width < 1100) {
+    const size = beaconSize(a);
+    const x = width / 2 + k * 64;
+    const visible = a <= BEACON_REACH && x - size / 2 >= 8 && x + size / 2 <= width - 8;
+    return {
+      x, y: arcY(x, width), size, scale: size / BEACON_BOX,
+      act: Math.max(0, 1 - a), label: a === 0 ? 1 : 0,
+      opacity: visible ? 1 : 0, badge: visible ? 1 : 0,
+      z: 100 - Math.round(a * 10), reachable: visible,
+    };
+  }
   const spread = Math.min(1, width / REFERENCE.w) ** 1.5;
   // In the narrowest windows the second ring's labels would meet the first's: they fade sooner.
   const labelEdge = Math.min(2.15, Math.max(1.15, 1.15 + (spread - 0.4) * 5));

@@ -19,7 +19,7 @@ export const dockMessages: MessageCatalog["dock"] = {
     }
   },
   newGroup: "Yeni grup",
-  renameGroupTitle: "Grubu yeniden adlandır",
+  renameGroupTitle: "Grup adı",
   groupName: "Grup adı",
   groupNameInvalid: "Bir grup adı gir.",
   groupRenameFailed: "Grup adı bu cihaza kaydedilemedi.",

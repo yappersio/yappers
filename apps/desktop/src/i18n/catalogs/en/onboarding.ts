@@ -8,6 +8,7 @@ export const onboardingMessages = {
   pairingOldCodeEnded: "The old one no longer works.",
   // The pre-product frame and the stepper (design-system 10.13).
   progressLabel: "Setup progress",
+  stepChatMode: "Chat mode",
   stepConnectionPrivacy: "Connection",
   stepExperience: "Experience",
   stepAccount: "Account",

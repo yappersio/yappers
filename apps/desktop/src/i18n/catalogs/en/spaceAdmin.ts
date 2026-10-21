@@ -152,7 +152,7 @@ export const spaceAdminMessages = {
   removeAvatarTitle: "Remove the Space avatar?",
   removeAvatarDetail: "Everyone sees the Space's generated art instead.",
   categoriesCount: (count: number) => (count === 1 ? "1 category" : `${count} categories`),
-  renameCategoryTitle: "Rename category",
+  renameCategoryTitle: "Category name",
   renameCategoryAction: (name: string) => `Rename ${name}`,
   archiveCategoryAction: (name: string) => `Archive ${name}`,
   archiveCategoryTitle: (name: string) => `Archive category ${name}?`,

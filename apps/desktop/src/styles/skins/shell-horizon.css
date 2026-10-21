@@ -601,14 +601,14 @@
     }
   }
 
-  /* .jump: "Jump to..." 214 x 32, 16 px clear of the brand */
+  /* Keep the wordmark clear while preserving the action pills' right edge. */
   .hub-scope-search-pill.hub-part-root {
     position: absolute;
-    left: 102px;
+    left: 142px;
     top: 13px;
     z-index: var(--hub-layer-local-overlay);
     gap: 8px;
-    width: 214px;
+    width: 174px;
     min-width: 0;
     height: 32px;
     padding: 0 6px 0 12px;
@@ -1034,29 +1034,6 @@
         [data-kind="join"],
         [data-kind="more"]
       ) {
-      left: 142px;
-    }
-
-    .hub-scope-switcher.hub-part-entry[data-kind="join"] {
-      left: 182px;
-    }
-
-    .hub-scope-switcher.hub-part-entry[data-kind="more"] {
-      left: 222px;
-    }
-  }
-
-  /* Below 900 px the drawer's toggle leads the brand: the pills move one step along. */
-  @container hub-shell (width < 900px) {
-    .hub-scope-search-pill.hub-part-root {
-      left: 142px;
-    }
-
-    .hub-scope-switcher.hub-part-entry:is(
-        [data-kind="create"],
-        [data-kind="join"],
-        [data-kind="more"]
-      ) {
       left: 182px;
     }
 
@@ -1066,6 +1043,42 @@
 
     .hub-scope-switcher.hub-part-entry[data-kind="more"] {
       left: 262px;
+    }
+  }
+
+  /* Narrow windows reserve separate rows for window chrome, actions and the Space dock. */
+  @container hub-shell (width < 1100px) {
+    /* Move the presentation row, keeping the tested arc geometry and beacon sizes intact. */
+    .hub-scope-switcher.hub-part-entry[data-arc] { top: 76px; }
+    .hub-scope-shell.hub-part-layout[data-layout="horizon"] {
+      --hub-layout-switcher-extent: 196px;
+    }
+
+    .hub-scope-search-pill.hub-part-root {
+      left: 18px;
+      top: 52px;
+    }
+
+    .hub-scope-shell.hub-part-status {
+      right: 14px;
+      top: 52px;
+    }
+
+    .hub-scope-switcher.hub-part-entry:is(
+        [data-kind="create"],
+        [data-kind="join"],
+        [data-kind="more"]
+      ) {
+      left: 58px;
+      top: 52px;
+    }
+
+    .hub-scope-switcher.hub-part-entry[data-kind="join"] {
+      left: 98px;
+    }
+
+    .hub-scope-switcher.hub-part-entry[data-kind="more"] {
+      left: 138px;
     }
   }
 

@@ -10,6 +10,8 @@ export interface HubSecretFieldProps extends Omit<HubTextFieldChromeProps, "scop
   onRevealedChange?(revealed: boolean): void;
   /** The reveal toggle's one constant label ("Show words"; design-system 6.8: a toggle's label never switches to "Hide"). */
   revealLabel: string;
+  /** A grouped secret form may own one shared reveal control. Masking and clipboard guards stay here. */
+  revealControl?: boolean;
 }
 
 /**
@@ -22,7 +24,7 @@ export interface HubSecretFieldProps extends Omit<HubTextFieldChromeProps, "scop
  * `desktopContextMenuModel`'s job, unchanged.
  */
 export const HubSecretField = forwardRef<HTMLInputElement, HubSecretFieldProps>(function HubSecretField(
-  { revealed: revealedProp, onRevealedChange, revealLabel, onCopy, onCut, ...props },
+  { revealed: revealedProp, onRevealedChange, revealLabel, revealControl = true, onCopy, onCut, ...props },
   ref,
 ) {
   const [internalRevealed, setInternalRevealed] = useState(false);
@@ -53,7 +55,7 @@ export const HubSecretField = forwardRef<HTMLInputElement, HubSecretFieldProps>(
         // anatomy (data-scope="icon-button") stays intact for its own skin
         // rules, and `[data-scope="secret-field"] [data-part="reveal"]`
         // still reaches this exact button for the ones that need to.
-        <span data-scope="secret-field" data-part="reveal"
+        revealControl ? <span data-scope="secret-field" data-part="reveal"
           className="hub-has-scope hub-scope-secret-field hub-has-part hub-part-reveal"
         >
           <HubIconButton
@@ -67,7 +69,7 @@ export const HubSecretField = forwardRef<HTMLInputElement, HubSecretFieldProps>(
           >
             {revealed ? <EyeOff aria-hidden="true" size={16} /> : <Eye aria-hidden="true" size={16} />}
           </HubIconButton>
-        </span>
+        </span> : undefined
       }
       {...props}
     />

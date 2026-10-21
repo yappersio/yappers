@@ -79,6 +79,7 @@ export function ScopedCategoryManagerDialog({
         onClose={onClose}
         title={text.manageCategoriesTitle}
         size="md"
+        mobilePresentation="page"
         closeLabel={text.close}
         dismissLocked={creating}
         footer={
@@ -136,7 +137,7 @@ export function ScopedCategoryManagerDialog({
         open={renaming !== null}
         onClose={() => setRenaming(null)}
         title={messages.spaceAdmin.renameCategoryTitle}
-        fieldLabel={text.renameCategoryLabel(renaming?.name ?? "")}
+        fieldLabel={messages.spaceAdmin.renameCategoryTitle}
         value={renaming?.name ?? ""}
         maxLength={CATEGORY_NAME_MAX}
         submitLabel={text.saveEdit}
