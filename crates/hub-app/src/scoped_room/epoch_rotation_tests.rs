@@ -11,7 +11,10 @@
 //! their doc comments about copying rather than sharing helpers across
 //! sibling test modules.
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use hub_core::{
     channel_object::derive_channel_object_commitment_digest,
@@ -264,9 +267,10 @@ fn current_epoch(
     room_id: RoomId,
     channel_id: RoomChannelId,
 ) -> ScopedChannelKeyEpoch {
-    *space_state(account, room_id)
+    space_state(account, room_id)
         .channel_key_epoch(channel_id)
         .expect("the channel has an epoch")
+        .clone()
 }
 
 /// Asserts that `account`'s current epoch of `channel_id` rotated
@@ -280,9 +284,10 @@ fn rotated_epoch(
     replaced: &ScopedChannelKeyEpoch,
 ) -> ScopedChannelKeyEpoch {
     let state = space_state(account, room_id);
-    let rotated = *state
+    let rotated = state
         .channel_key_epoch(channel_id)
-        .expect("the channel has an epoch");
+        .expect("the channel has an epoch")
+        .clone();
     assert_eq!(rotated.epoch, replaced.epoch + 1);
     assert_eq!(
         state.channel_key_epoch_by_id(channel_id, replaced.epoch_id),
@@ -637,9 +642,27 @@ async fn key_wanted_is_bounded_and_reaches_a_reseal() {
     );
     let state = space_state(&owner, room_id);
     assert!(holders(&owner, &state, epoch.epoch_id).contains(&bob_key));
-    assert!(bob.app.scoped_room_runtime.note_key_wanted(epoch.epoch_id));
-    assert!(!bob.app.scoped_room_runtime.note_key_wanted(epoch.epoch_id));
+    assert!(bob.app.scoped_room_runtime.note_key_wanted(
+        epoch.epoch_id,
+        bob.device().device_id(),
+        bob.device().generation()
+    ));
+    assert!(!bob.app.scoped_room_runtime.note_key_wanted(
+        epoch.epoch_id,
+        bob.device().device_id(),
+        bob.device().generation()
+    ));
 
+    assert!(bob.app.scoped_room_runtime.note_key_wanted(
+        epoch.epoch_id,
+        bob.device().device_id(),
+        bob.device().generation() + 1
+    ));
+    assert!(!bob.app.scoped_room_runtime.note_key_wanted(
+        epoch.epoch_id,
+        bob.device().device_id(),
+        bob.device().generation() + 1
+    ));
     let disown = || {
         super::key_wanted::disown(
             &owner.app,
@@ -852,6 +875,7 @@ fn leave_is_rotated_by_the_owners_next_send() {
     assert_eq!(current_epoch(&owner, room_id, channel_id), rotated);
     assert_eq!(bound(&owner, owner_second), rotated.epoch_id);
 
+    import_scope(&owner, &carol, room_id, authoring::space_scope(room_id));
     import_scope(&owner, &carol, room_id, channel);
     let owner_lane = writer_lane(&owner, room_id, channel_id, &owner);
     import_scope(&owner, &carol, room_id, owner_lane);
@@ -1734,4 +1758,505 @@ fn p8_complete_keys_are_reused_until_governance_or_seals_change() {
         channel,
         &space_state(&owner, room)
     ));
+}
+
+/// W5: measure the real sealer before changing it, including a separate private audience.
+#[test]
+fn ten_public_channels_share_ban_seals_and_keep_a_private_audience_separate() {
+    for private in [false, true] {
+        let owner = TestAccount::create("audience-owner");
+        let bob = TestAccount::create("audience-bob");
+        let carol = TestAccount::create("audience-carol");
+        let (room, general) = room_with_members(&owner, &[&bob, &carol], 1_000);
+        let rooms = owner.app.scoped_rooms();
+        let mut public = vec![general];
+        for index in 1..10 {
+            public.push(
+                rooms
+                    .create_channel(
+                        owner.device(),
+                        room,
+                        &format!("public-{index}"),
+                        1_500 + index,
+                    )
+                    .unwrap(),
+            );
+        }
+        let mut channels = public.clone();
+        if private {
+            let membership = space_state(&owner, room)
+                .membership(bob.account_id())
+                .unwrap();
+            channels.push(
+                rooms
+                    .create_channel_with_access(
+                        owner.device(),
+                        room,
+                        "private",
+                        &[(
+                            RoomChannelAccessGrantee::Member {
+                                account_id: bob.account_id(),
+                                membership_operation_id: membership,
+                            },
+                            RoomChannelAccessMode::READ_WRITE,
+                        )],
+                        1_600,
+                    )
+                    .unwrap(),
+            );
+        }
+        let before = space_state(&owner, room);
+        assert!(public.iter().all(|channel| !before.is_private(*channel)));
+        let declared_lines: BTreeSet<_> = public
+            .iter()
+            .filter_map(|channel| before.channel_line(*channel))
+            .collect();
+        assert_eq!(
+            declared_lines.len(),
+            1,
+            "the ten public channels already advertise one reader line"
+        );
+        let epochs = |state: &GovernanceState| {
+            channels
+                .iter()
+                .filter_map(|channel| state.channel_key_epoch(*channel))
+                .map(|epoch| {
+                    epoch
+                        .audience
+                        .map_or((epoch.epoch_id.into_bytes(), epoch.epoch_id), |binding| {
+                            (binding.root_id, binding.epoch)
+                        })
+                })
+                .collect::<BTreeMap<_, _>>()
+        };
+        let before_ids = epochs(&before);
+        rooms
+            .ban_member(owner.device(), room, bob.account_id(), None, 2_000)
+            .unwrap();
+        let after = space_state(&owner, room);
+        let new_ids: Vec<_> = epochs(&after)
+            .into_iter()
+            .filter(|(id, _)| !before_ids.contains_key(id))
+            .map(|(_, epoch)| epoch)
+            .collect();
+        let seals: usize = new_ids
+            .iter()
+            .map(|epoch| holders(&owner, &after, *epoch).len())
+            .sum();
+        eprintln!(
+            "W5_BASELINE public_channels=10 private={private} declared_public_lines={} new_seal_sets={} recipient_seals={seals}",
+            declared_lines.len(),
+            new_ids.len()
+        );
+        assert_eq!(
+            new_ids.len(),
+            1 + usize::from(private),
+            "one rotation and seal set per audience"
+        );
+        assert_eq!(
+            seals,
+            2 + usize::from(private),
+            "owner + remaining public reader, and owner alone in private"
+        );
+    }
+}
+
+#[test]
+fn w5_authorized_channel_reload_needs_no_foreign_private_scope() {
+    let owner = TestAccount::create("w5-scope-owner");
+    let late = TestAccount::create("w5-scope-late");
+    let (room, a) = room_with_members(&owner, &[], 1_000);
+    let rooms = owner.app.scoped_rooms();
+    let b = rooms
+        .create_channel(owner.device(), room, "public-b", 1_100)
+        .unwrap();
+    assert_eq!(
+        current_epoch(&owner, room, a).audience.unwrap().root_id,
+        current_epoch(&owner, room, b).audience.unwrap().root_id
+    );
+    let old_a = current_epoch(&owner, room, a);
+    let old_b = current_epoch(&owner, room, b);
+    let a_message = send(&owner, room, a, "private history", 1_110);
+    let b_message = send(&owner, room, b, "allowed history", 1_120);
+    let everyone = space_state(&owner, room)
+        .live_access_grants(a)
+        .into_iter()
+        .find(|(_, (grantee, _))| *grantee == RoomChannelAccessGrantee::Everyone)
+        .unwrap()
+        .0;
+    rooms
+        .revoke_channel_access(owner.device(), room, a, everyone, 1_200)
+        .unwrap();
+    assert!(space_state(&owner, room).is_private(a));
+    let current_root = current_epoch(&owner, room, b).audience.unwrap();
+    assert_ne!(current_root.root_id, old_b.audience.unwrap().root_id);
+    send(&owner, room, b, "after split", 1_210);
+    for (from, to) in [(&owner, &late), (&late, &owner)] {
+        to.app.scoped_rooms().register_account_authority(
+            from.app
+                .scoped_rooms()
+                .local_account_authority(room)
+                .unwrap(),
+        );
+    }
+    let ticket = rooms
+        .invite(owner.device(), room, late.account_id(), 1_300)
+        .unwrap();
+    import_scope(&owner, &late, room, authoring::space_scope(room));
+    let request = late
+        .app
+        .scoped_rooms()
+        .request_join(late.device(), &ticket, 1_310)
+        .unwrap();
+    let acceptance = late
+        .app
+        .scoped_rooms()
+        .accept_join(late.device(), &ticket, request, 1_320)
+        .unwrap();
+    rooms
+        .import_operations(room, vec![acceptance], Vec::new())
+        .unwrap();
+    rooms
+        .seal_open_channels(owner.device(), room, late.account_id(), 1_330)
+        .unwrap();
+    let owner_state = space_state(&owner, room);
+    assert!(owner_state.channel_access(late.account_id(), a).is_none());
+    assert!(owner_state.channel_access(late.account_id(), b).is_some());
+    import_scope(&owner, &late, room, authoring::space_scope(room));
+    let report = import_scope(&owner, &late, room, authoring::channel_scope(room, b));
+    let late_state = space_state(&late, room);
+    assert!(late_state.channel_access(late.account_id(), b).is_some());
+    eprintln!(
+        "W5_SCOPE_BOUNDARY authorized_b=true authorized_a=false pending={:?}",
+        report.pending
+    );
+    assert!(
+        late_state.channel_key_epoch(b).is_some(),
+        "B's authorized current/history keys must not depend on importing A's private authority scope"
+    );
+    import_scope(&owner, &late, room, writer_lane(&owner, room, b, &owner));
+    assert_eq!(
+        readable_texts(&late, room, b),
+        ["allowed history", "after split"]
+    );
+    let allowed = late
+        .app
+        .scoped_rooms()
+        .resolve_channel_epoch_key(room, b, late.device(), old_b.epoch_id)
+        .unwrap()
+        .expect("selective historical grant");
+    assert!(opens(
+        &owner,
+        writer_lane(&owner, room, b, &owner),
+        b_message,
+        &allowed
+    ));
+    assert!(
+        !opens(
+            &owner,
+            writer_lane(&owner, room, a, &owner),
+            a_message,
+            &allowed
+        ),
+        "real AEAD rejects the other channel"
+    );
+    assert!(
+        late.app
+            .scoped_rooms()
+            .open_audience_roots(late.device(), &late_state, &old_a, &[])
+            .unwrap()
+            .is_none(),
+        "entitled history never gives the retired cross-channel root"
+    );
+    let late = late.restart(1_400);
+    assert_eq!(
+        readable_texts(&late, room, b),
+        ["allowed history", "after split"]
+    );
+    rooms
+        .grant_channel_access(
+            owner.device(),
+            room,
+            a,
+            RoomChannelAccessGrantee::Everyone,
+            RoomChannelAccessMode::READ_WRITE,
+            1_500,
+        )
+        .unwrap();
+    let reopened = current_epoch(&owner, room, a).audience.unwrap();
+    assert_eq!(
+        reopened.root_id, current_root.root_id,
+        "reopening uses the current public root"
+    );
+    assert_ne!(
+        reopened.root_id,
+        old_a.audience.unwrap().root_id,
+        "never revive the retired root"
+    );
+}
+
+#[test]
+fn w5_offline_reader_recovers_every_epoch_after_many_bans_and_restart() {
+    let owner = TestAccount::create("w5-offline-owner");
+    let reader = TestAccount::create("w5-offline-reader");
+    let victims: Vec<_> = (0..6)
+        .map(|i| TestAccount::create(&format!("w5-victim-{i}")))
+        .collect();
+    let mut members = vec![&reader];
+    members.extend(victims.iter());
+    let (room, channel) = room_with_members(&owner, &members, 1_000);
+    send(&owner, room, channel, "epoch-0", 2_000);
+    let mut roots = BTreeSet::new();
+    roots.insert(
+        current_epoch(&owner, room, channel)
+            .audience
+            .unwrap()
+            .root_id,
+    );
+    for (i, victim) in victims.iter().enumerate() {
+        let now = 3_000 + i as u64 * 100;
+        owner
+            .app
+            .scoped_rooms()
+            .ban_member(owner.device(), room, victim.account_id(), None, now)
+            .unwrap();
+        send(&owner, room, channel, &format!("epoch-{}", i + 1), now + 1);
+        assert!(
+            roots.insert(
+                current_epoch(&owner, room, channel)
+                    .audience
+                    .unwrap()
+                    .root_id
+            )
+        );
+    }
+    for i in 0..256u64 {
+        owner.app.scoped_rooms().rename_space(owner.device(), room, &format!("Space-{i}"), 3_700 + i).unwrap();
+        owner
+            .app
+            .scoped_rooms()
+            .update_channel(
+                owner.device(),
+                room,
+                channel,
+                Some(&format!("public-{i}")),
+                None,
+                None,
+                3_700 + i,
+            )
+            .unwrap();
+    }
+    let checkpoints = owner
+        .app
+        .scoped_rooms()
+        .author_checkpoints(owner.device(), room, 3_999)
+        .unwrap();
+    assert_eq!(checkpoints.len(), 2, "both public Space roots and channel bindings cross a checkpoint");
+    let reader = reader.restart(4_000);
+    for account in std::iter::once(&owner).chain(victims.iter()) {
+        reader.app.scoped_rooms().register_account_authority(
+            account
+                .app
+                .scoped_rooms()
+                .local_account_authority(room)
+                .unwrap(),
+        );
+    }
+    // Content and channel bindings arrive before their Space roots.
+    import_scope(
+        &owner,
+        &reader,
+        room,
+        writer_lane(&owner, room, channel, &owner),
+    );
+    import_scope(&owner, &reader, room, authoring::space_scope(room));
+    import_scope(
+        &owner,
+        &reader,
+        room,
+        authoring::channel_scope(room, channel),
+    );
+    assert_eq!(
+        readable_texts(&reader, room, channel),
+        (0..=6).map(|i| format!("epoch-{i}")).collect::<Vec<_>>()
+    );
+    assert_eq!(roots.len(), 7);
+    for checkpoint in checkpoints {
+        assert!(space_state(&reader, room).is_effective(checkpoint));
+    }
+}
+
+#[test]
+fn w5_join_root_delivery_has_only_joiner_targets_in_a_5000_member_shape() {
+    let owner = TestAccount::create("w5-join-owner");
+    let joiner = TestAccount::create("w5-join-new");
+    let (room, channel) = room_with_members(&owner, &[&joiner], 1_000);
+    let state = space_state(&owner, room);
+    let before = state.channel_key_epoch(state.space_line()).unwrap().clone();
+    // The unit boundary takes the joiner recipient, not the room's member roster.
+    // 4,999 distinct other recipient identities must never appear in its output.
+    let mut others: BTreeSet<_> = (1..4_999u32)
+        .map(|n| {
+            let mut bytes = [0x6d; 32];
+            bytes[..4].copy_from_slice(&n.to_le_bytes());
+            AccountId::from_bytes(bytes)
+        })
+        .collect();
+    others.insert(owner.account_id());
+    let shaped = state.with_member_roster_for_test(others.iter().copied());
+    assert_eq!(shaped.members().count(), 5_000);
+    let rooms = owner.app.scoped_rooms();
+    let author = rooms.local_account_authority(room).unwrap();
+    let (same_root, planned) = rooms
+        .author_audience_grants(
+            owner.device(),
+            &author,
+            &shaped,
+            channel,
+            &[(
+                joiner.account_id(),
+                state.membership(joiner.account_id()).unwrap(),
+            )],
+            &[],
+            2_000,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(same_root, before.epoch_id);
+    assert!(
+        planned
+            .iter()
+            .all(|op| op.unsigned.id_body.operation_kind != RoomOperationKind::GOVERNANCE),
+        "no join-time root rotation"
+    );
+    let planned_grants: Vec<_> = planned
+        .iter()
+        .filter_map(|op| {
+            hub_core::room_scoped_writer::decode_room_scoped_writer_keys_sealed_v2(op).ok()
+        })
+        .collect();
+    assert_eq!(planned_grants.len(), 1);
+    for group in planned_grants.iter().flat_map(|g| g.groups.as_slice()) {
+        assert_eq!(group.target_account_id, joiner.account_id());
+        assert!(!others.contains(&group.target_account_id));
+        assert!(group.device(joiner.device().device_id()).is_some());
+        assert!(group.device(owner.device().device_id()).is_none());
+    }
+    owner
+        .app
+        .scoped_rooms()
+        .seal_open_channels(owner.device(), room, joiner.account_id(), 2_000)
+        .unwrap();
+    let after = space_state(&owner, room);
+    assert_eq!(
+        after.channel_key_epoch(after.space_line()),
+        Some(&before),
+        "join never rotates"
+    );
+    let root = before.audience.unwrap();
+    let operations = authoring::fetch_scope_operations(
+        owner.app.store(),
+        writer_lane(&owner, room, channel, &owner),
+    )
+    .unwrap();
+    let seals: Vec<_> = operations
+        .iter()
+        .filter(|op| op.unsigned.id_body.created_at_ms == 2_000)
+        .filter_map(|op| {
+            hub_core::room_scoped_writer::decode_room_scoped_writer_keys_sealed_v2(op).ok()
+        })
+        .collect();
+    assert_eq!(seals.len(), 1);
+    assert_eq!(seals[0].ext.audience_root, Some(root.root_id));
+    for group in seals.iter().flat_map(|s| s.groups.as_slice()) {
+        assert_eq!(group.target_account_id, joiner.account_id());
+        assert!(!others.contains(&group.target_account_id));
+        assert!(group.device(joiner.device().device_id()).is_some());
+        assert!(group.device(owner.device().device_id()).is_none());
+    }
+}
+
+#[test]
+fn w5_last_public_channel_retires_the_space_root_before_becoming_private() {
+    let owner = TestAccount::create("w5-last-owner");
+    let (room, channel) = room_with_members(&owner, &[], 1_000);
+    let before = current_epoch(&owner, room, channel).audience.unwrap();
+    let everyone = space_state(&owner, room)
+        .live_access_grants(channel)
+        .into_iter()
+        .find(|(_, (g, _))| *g == RoomChannelAccessGrantee::Everyone)
+        .unwrap()
+        .0;
+    owner
+        .app
+        .scoped_rooms()
+        .revoke_channel_access(owner.device(), room, channel, everyone, 2_000)
+        .unwrap();
+    let state = space_state(&owner, room);
+    assert!(state.is_private(channel));
+    let retired = state
+        .channel_key_epoch(state.space_line())
+        .unwrap()
+        .audience
+        .unwrap();
+    assert_ne!(retired.root_id, before.root_id);
+    assert!(!state.audience_active(before.root_id, before.audience_id));
+    let next = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room, "new public", 2_100)
+        .unwrap();
+    assert_eq!(
+        current_epoch(&owner, room, next).audience.unwrap().root_id,
+        retired.root_id
+    );
+}
+
+#[test]
+fn w5_space_root_cannot_be_used_directly_as_a_channel_content_epoch() {
+    let owner = TestAccount::create("w5-root-content-owner");
+    let reader = TestAccount::create("w5-root-content-reader");
+    let (room, channel) = room_with_members(&owner, &[&reader], 1_000);
+    let good = send(&owner, room, channel, "channel content", 2_000);
+    let operation = authoring::find_scope_operation(
+        owner.app.store(),
+        writer_lane(&owner, room, channel, &owner),
+        good,
+    )
+    .unwrap()
+    .unwrap();
+    let mut publication = decode_scoped_channel_publication(&operation).unwrap();
+    let object_id = derive_channel_object_commitment_digest(&publication.commitment).unwrap();
+    let object = owner
+        .app
+        .store()
+        .room_scoped_object(object_id)
+        .unwrap()
+        .unwrap();
+    let state = space_state(&owner, room);
+    publication.epoch_id = state
+        .channel_key_epoch(state.space_line())
+        .unwrap()
+        .epoch_id;
+    let mut unsigned = operation.unsigned.clone();
+    unsigned.id_body.operation_body = hub_core::bounded::BoundedBytes::new(
+        hub_core::codec::encode_canonical_body(&publication).unwrap(),
+    )
+    .unwrap();
+    unsigned.operation_id =
+        hub_core::room_scoped_operation::derive_room_scoped_operation_id(&unsigned.id_body)
+            .unwrap();
+    let forged = owner.device().sign_room_scoped_operation(unsigned).unwrap();
+    let id = forged.unsigned.operation_id;
+    reader
+        .app
+        .scoped_rooms()
+        .import_operations(room, vec![forged], vec![object])
+        .unwrap();
+    assert_eq!(
+        index::stored_standing(reader.app.store(), id).unwrap(),
+        Some(index::ContentStanding::NoEffect(
+            hub_room::ScopedRejectReason::ChannelKeyEpochMismatch
+        ))
+    );
 }

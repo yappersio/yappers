@@ -20,6 +20,21 @@ use std::{collections::BTreeMap, sync::Arc};
 /// gates land. Tests can exercise the real sealer branch directly.
 pub(super) const BUNDLE_ROTATIONS_ENABLED: bool = false;
 
+/// Physical channel bindings select their exact root; independently gated channel
+/// bundles retain their own line even while the public Space has a root.
+pub(super) fn current_sealing_epoch(
+    state: &GovernanceState,
+    channel: hub_core::ids::RoomChannelId,
+) -> Option<&ScopedChannelKeyEpoch> {
+    match state.channel_key_epoch(channel) {
+        Some(epoch) => match epoch.audience {
+            Some(binding) => state.channel_key_epoch_by_id(binding.channel, binding.epoch),
+            None => Some(epoch),
+        },
+        None => state.line_key_epoch(channel),
+    }
+}
+
 /// How an epoch's key reaches its readers, as far as this device can tell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum EpochSealing {
@@ -162,7 +177,7 @@ pub(super) fn pending_epoch(
         && action == pending.action
         && grantor == pending.grantor
     {
-        return Ok(Some((*epoch, action, grantor)));
+        return Ok(Some((epoch.clone(), action, grantor)));
     }
     Ok(None)
 }
@@ -253,6 +268,17 @@ pub(super) fn open_part(
         grant,
         device.encryption_key().key_id(),
     );
+    if let Some(root) = &epoch.audience_root {
+        let Ok((key, _)) =
+            hub_crypto::audience_key::open_audience_root_grant(device, &aad, root, grant)
+        else {
+            return Ok(None);
+        };
+        let key = key.channel_key(root, &epoch.epoch_id_body)?;
+        return Ok((derive_channel_epoch_key_commitment(epoch.epoch_id, &key)
+            == epoch.key_commitment)
+            .then_some(key));
+    }
     let Ok((key, _)) = hub_crypto::open_compact_key_grant(device, &aad, grant) else {
         return Ok(None);
     };
@@ -263,11 +289,24 @@ pub(super) fn open_part(
 }
 
 pub(super) fn open_saved_part(
-    app: &HubApp,
+    app: &Arc<HubApp>,
     device: &DeviceKeyBundle,
     state: &GovernanceState,
     epoch: &ScopedChannelKeyEpoch,
 ) -> Result<Option<ChannelEpochKey>, ScopedRoomError> {
+    if epoch
+        .audience
+        .is_some_and(|binding| binding.epoch != epoch.epoch_id)
+        && let Some((root_key, _)) =
+            app.scoped_rooms()
+                .open_audience_roots(device, state, epoch, &[])?
+        && let Some(root) = &epoch.audience_root
+    {
+        let key = root_key.channel_key(root, &epoch.epoch_id_body)?;
+        return Ok((derive_channel_epoch_key_commitment(epoch.epoch_id, &key)
+            == epoch.key_commitment)
+            .then_some(key));
+    }
     let Some(part) = app.store().room_scoped_key_part(
         state.room_id(),
         epoch.epoch_id_body.channel_id,
@@ -488,17 +527,11 @@ pub(super) fn current_device_exposure(
     state: &GovernanceState,
     channel: hub_core::ids::RoomChannelId,
 ) -> Result<Option<DeviceExposureProof>, ScopedRoomError> {
-    let Some(expected) = state
-        .line_key_epoch(channel)
-        .or_else(|| state.channel_key_epoch(channel))
-    else {
+    let Some(expected) = current_sealing_epoch(state, channel) else {
         return Ok(None);
     };
     let fresh = governance::state(app, state.room_id())?;
-    let Some(epoch) = fresh
-        .line_key_epoch(channel)
-        .or_else(|| fresh.channel_key_epoch(channel))
-    else {
+    let Some(epoch) = current_sealing_epoch(&fresh, channel) else {
         return unavailable();
     };
     if epoch.epoch_id != expected.epoch_id || epoch.operation_id != expected.operation_id {
@@ -749,15 +782,10 @@ pub(super) fn account_revocation_exposure_with_chunk(
         return unavailable();
     }
     let fresh = governance::state(app, state.room_id())?;
-    let Some(epoch) = fresh
-        .line_key_epoch(channel)
-        .or_else(|| fresh.channel_key_epoch(channel))
-    else {
+    let Some(epoch) = current_sealing_epoch(&fresh, channel) else {
         return Ok(None);
     };
-    let expected = state
-        .line_key_epoch(channel)
-        .or_else(|| state.channel_key_epoch(channel));
+    let expected = current_sealing_epoch(state, channel);
     if expected.is_none_or(|expected| {
         expected.epoch_id != epoch.epoch_id || expected.operation_id != epoch.operation_id
     }) {
@@ -798,9 +826,7 @@ pub(super) fn account_revocation_exposure_with_chunk(
                         // the chunk read. The source commitment is the fence.
                         let latest = account_authority(app, state.room_id(), current.account_id())?;
                         let latest_state = governance::state(app, state.room_id())?;
-                        let latest_epoch = latest_state
-                            .line_key_epoch(channel)
-                            .or_else(|| latest_state.channel_key_epoch(channel));
+                        let latest_epoch = current_sealing_epoch(&latest_state, channel);
                         if latest.commitment() != current.commitment()
                             || latest_epoch.is_none_or(|latest| {
                                 latest.epoch_id != epoch.epoch_id
@@ -831,9 +857,7 @@ pub(super) fn account_revocation_exposure_with_chunk(
     // epoch; callers cannot memoize an absence across a concurrent revoke.
     let latest = account_authority(app, state.room_id(), current.account_id())?;
     let latest_state = governance::state(app, state.room_id())?;
-    let latest_epoch = latest_state
-        .line_key_epoch(channel)
-        .or_else(|| latest_state.channel_key_epoch(channel));
+    let latest_epoch = current_sealing_epoch(&latest_state, channel);
     if latest.commitment() != current.commitment()
         || latest_epoch.is_none_or(|latest| {
             latest.epoch_id != epoch.epoch_id || latest.operation_id != epoch.operation_id
@@ -854,9 +878,7 @@ fn confirm_current_account_exposure(
 ) -> Result<bool, ScopedRoomError> {
     let authority = account_authority(app, state.room_id(), proof.account)?;
     let fresh = governance::state(app, state.room_id())?;
-    let current = fresh
-        .line_key_epoch(channel)
-        .or_else(|| fresh.channel_key_epoch(channel));
+    let current = current_sealing_epoch(&fresh, channel);
     Ok(authority.commitment() == &proof.authority_commitment
         && exact_account_freeze(&authority, proof.device, proof.generation, &proof.freeze).as_ref()
             == Some(&proof.original)

@@ -254,6 +254,7 @@ fn room_with_member(
         .scoped_rooms()
         .create_channel(owner.device(), room_id, "general", at_ms + 40)
         .expect("create channel");
+    import_scope(owner, member, room_id, authoring::space_scope(room_id));
     import_scope(
         owner,
         member,

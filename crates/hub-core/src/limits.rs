@@ -60,6 +60,8 @@ pub const CHANNEL_KEY_EPOCH_ID_BODY_BYTES: usize = 171;
 /// V1 byte + channel key epoch id body + reason byte + optional 32-byte previous epoch id +
 /// 32-byte key commitment (ADR 0055 plan slice S46a).
 pub const CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES: usize = 238;
+/// Bounded audience-root context and channel binding extension region.
+pub const CHANNEL_KEY_EPOCH_EXTENSION_BYTES: usize = 8_192;
 pub const ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
 pub const FRIEND_REQUEST_REJECTION_COOLDOWN_MS: u64 = 24 * 60 * 60 * 1_000;
 pub const MEDIA_ADMISSION_LEASE_UNSIGNED_BYTES: usize = 254 + crate::limits::SMALL_EXTENSION_BYTES;

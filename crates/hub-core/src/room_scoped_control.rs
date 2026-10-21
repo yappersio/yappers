@@ -37,8 +37,8 @@ use crate::{
         ManifestId, RoomCategoryId, RoomChannelId, RoomId, RoomOperationId,
     },
     limits::{
-        CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES, MAX_KEY_BUNDLE_CHUNKS,
-        ROOM_ADMIN_APPOINTED_ACTION_BYTES, ROOM_ADMIN_REMOVED_ACTION_BYTES,
+        CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES, CHANNEL_KEY_EPOCH_EXTENSION_BYTES,
+        MAX_KEY_BUNDLE_CHUNKS, ROOM_ADMIN_APPOINTED_ACTION_BYTES, ROOM_ADMIN_REMOVED_ACTION_BYTES,
         ROOM_CATEGORY_ARCHIVED_ACTION_BYTES, ROOM_CATEGORY_CREATED_ACTION_BYTES,
         ROOM_CATEGORY_UPDATED_ACTION_BYTES, ROOM_CHANNEL_ACCESS_GRANTED_ACTION_BYTES,
         ROOM_CHANNEL_ACCESS_REVOKED_ACTION_BYTES, ROOM_CHANNEL_ARCHIVED_ACTION_BYTES,
@@ -440,11 +440,11 @@ canonical!(
     ROOM_CHANNEL_PLACEMENT_SET_ACTION_BYTES,
     "invalid channel placement set action"
 );
-canonical!(
-    ChannelKeyEpochAnnouncementAction,
-    "channel-key-epoch-announcement-action-v1",
-    CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES,
-    "invalid channel key epoch announcement"
+crate::codec::canonical_body!(
+    ChannelKeyEpochAnnouncementAction, "channel-key-epoch-announcement-action-v1",
+    CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES + CHANNEL_KEY_EPOCH_EXTENSION_BYTES,
+    Self::validate_shape => |_| CanonicalShapeError::new("invalid channel key epoch announcement");
+    ext = CHANNEL_KEY_EPOCH_EXTENSION_BYTES
 );
 canonical!(
     RoomSpaceAvatarSetAction,

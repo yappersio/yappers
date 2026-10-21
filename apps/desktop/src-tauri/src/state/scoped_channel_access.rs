@@ -636,6 +636,8 @@ mod tests {
             assert_eq!(row["isPrivate"], is_private);
         }
 
+        // Public channel bindings depend on the Space-line root announcement.
+        import_scope(&owner, &member, &space_id, None);
         for channel_id in [&open, &staff, &hidden, &news] {
             import_scope(&owner, &member, &space_id, Some(channel_id.as_str()));
         }

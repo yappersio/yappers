@@ -939,11 +939,21 @@ async fn denial_refusals_are_typed_and_author_nothing() {
     owner_use_cases
         .ban_member(&owner.device, room_id, carol_account, None, 2_090)
         .expect("owner bans carol");
+    let after_ban = space_operation_count(&owner);
+    assert_eq!(
+        after_ban,
+        owner_before + 2,
+        "the accepted denial and its public Space root"
+    );
     assert!(matches!(
         owner_use_cases.ban_member(&owner.device, room_id, carol_account, None, 2_100),
         Err(ScopedRoomError::AccountBanned { account_id, .. }) if account_id == carol_account
     ));
-    assert_eq!(space_operation_count(&owner), owner_before + 1);
+    assert_eq!(
+        space_operation_count(&owner),
+        after_ban,
+        "the refused repeat authors nothing"
+    );
 
     // Carol's own device learns of the ban: it writes nothing more there.
     import_scope(&owner, &carol, room_id, authoring::space_scope(room_id));

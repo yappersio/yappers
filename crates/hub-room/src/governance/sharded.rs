@@ -42,6 +42,12 @@ id_shard_key!(
     RoomOperationId
 );
 
+impl ShardKey for [u8; 32] {
+    fn shard(&self) -> usize {
+        usize::from(self[0]) * SHARDS / 256
+    }
+}
+
 impl<A: ShardKey, B: Ord> ShardKey for (A, B) {
     fn shard(&self) -> usize {
         self.0.shard()

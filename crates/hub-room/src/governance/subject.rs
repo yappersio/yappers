@@ -266,13 +266,18 @@ pub(crate) fn action_references(action: &DecodedRoomScopedControlAction) -> Vec<
             RoomPermissionOverrideTarget::Role { role_id } => vec![role_id],
             _ => Vec::new(),
         },
+        Action::ChannelKeyEpoch(epoch) => epoch
+            .ext
+            .audience
+            .and_then(|b| b.operation)
+            .into_iter()
+            .collect(),
         Action::GovernanceCheckpoint(checkpoint) => checkpoint.previous.into_iter().collect(),
         Action::TargetInviteCreated(invite) => invite.ext.link.into_iter().collect(),
         Action::JoinLinkRevoked(revocation) => vec![revocation.link_operation_id],
         Action::SpaceCreated(_)
         | Action::ChannelCreated(_)
         | Action::JoinLinkCreated(_)
-        | Action::ChannelKeyEpoch(_)
         | Action::CategoryCreated(_)
         | Action::CategoryUpdated(_)
         | Action::CategoryArchived(_)
@@ -307,6 +312,12 @@ pub(crate) fn action_references(action: &DecodedRoomScopedControlAction) -> Vec<
 pub(super) fn subject_references(action: &DecodedRoomScopedControlAction) -> Vec<RoomOperationId> {
     use DecodedRoomScopedControlAction as Action;
     match action {
+        Action::ChannelKeyEpoch(epoch) => epoch
+            .ext
+            .audience
+            .and_then(|b| b.operation)
+            .into_iter()
+            .collect(),
         Action::RoleUnassigned(unassignment) => vec![unassignment.assignment_operation_id],
         Action::AdminRemoved(removal) => vec![removal.appointment_operation_id],
         Action::ChannelAccessRevoked(revocation) => vec![revocation.grant_operation_id],
@@ -533,6 +544,10 @@ fn implied_writes(graph: &Graph, node: NodeId) -> Option<Vec<SubjectId>> {
 fn read_allowed(action: &DecodedRoomScopedControlAction, subject: SubjectId) -> bool {
     use DecodedRoomScopedControlAction as Action;
     match (action, subject) {
+        (Action::ChannelKeyEpoch(epoch), SubjectId::Epoch(channel, id)) => epoch
+            .ext
+            .audience
+            .is_some_and(|b| b.operation.is_some() && b.channel == channel && b.epoch == id),
         (Action::TargetInviteCreated(invite), SubjectId::Member(account_id)) => {
             invite.target_account_id == account_id
         }

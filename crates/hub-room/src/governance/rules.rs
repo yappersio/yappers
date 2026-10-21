@@ -2780,6 +2780,7 @@ impl<'a> Ctx<'a> {
                 self.access_revoked(node, revocation.grant_operation_id)
             }
             Action::ChannelKeyEpoch(announcement) => {
+                self.audience_binding(node, announcement)?;
                 self.epoch_announced(node, &announcement.epoch, announcement.previous_epoch_id)
             }
             Action::CategoryCreated(creation) => {
@@ -3606,6 +3607,164 @@ impl<'a> Ctx<'a> {
     /// announced in the channel's scope by a reader holding
     /// `manage_channels`, or the Space's, announced in the Space scope by a
     /// member holding it (D5); a line's previous epoch is of the same line.
+    fn audience_policy_at(&self, node: NodeId) -> Judged<([u8; 32], [u8; 32])> {
+        let record = self.record(node);
+        let room = record.body().scope.room_id;
+        let audience = hub_core::audience_key::space_audience_id(room)
+            .map_err(|_| reject(ScopedRejectReason::InvalidPayload))?;
+        let Some(channel) = record.channel() else {
+            return Ok((audience, [0; 32]));
+        };
+        let past = checkpoint::covered(self.graph, &[node], false);
+        let revoked: BTreeSet<_> = past
+            .iter()
+            .filter_map(|id| {
+                let r = self.record(*id);
+                match &r.action {
+                    Action::ChannelAccessRevoked(action)
+                        if r.channel() == Some(channel) && self.verdict(*id).is_effective() =>
+                    {
+                        Some(action.grant_operation_id)
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
+        let grants: Vec<_> = past
+            .iter()
+            .filter_map(|id| {
+                let r = self.record(*id);
+                match &r.action {
+                    Action::ChannelAccessGranted(grant)
+                        if r.channel() == Some(channel)
+                            && !revoked.contains(&r.id())
+                            && self.verdict(*id).is_effective() =>
+                    {
+                        Some((grant.grantee, grant.history, r.id()))
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
+        let open = grants.iter().any(|(grantee, history, _)| {
+            *grantee == RoomChannelAccessGrantee::Everyone
+                && *history == hub_core::room_permissions::RoomHistoryEntitlement::ALL_RETAINED
+        });
+        let grants: Vec<_> = grants
+            .into_iter()
+            .filter(|(grantee, _, _)| {
+                let RoomChannelAccessGrantee::Member {
+                    membership_operation_id,
+                    ..
+                } = grantee
+                else {
+                    return true;
+                };
+                if !open {
+                    return true;
+                }
+                let whole = self
+                    .lookup(*membership_operation_id)
+                    .is_some_and(|member| match &self.record(member).action {
+                        Action::SpaceCreated(_) => true,
+                        Action::TargetInviteAccepted(acceptance) => {
+                            super::state::invite_history(self, acceptance.invite_operation_id)
+                                == hub_core::room_permissions::RoomHistoryEntitlement::ALL_RETAINED
+                        }
+                        _ => false,
+                    });
+                !whole
+            })
+            .collect();
+        let stamp = hub_core::audience_key::audience_policy_stamp(
+            record.body().scope.room_id,
+            channel,
+            grants.iter().map(|g| g.2),
+        );
+        if !grants
+            .iter()
+            .any(|(grantee, _, _)| *grantee == RoomChannelAccessGrantee::Everyone)
+        {
+            return Err(reject(ScopedRejectReason::InvalidChannelKeyEpochContext));
+        }
+        Ok((audience, stamp))
+    }
+
+    fn audience_binding(
+        &self,
+        node: NodeId,
+        announcement: &hub_core::room_scoped_control::ChannelKeyEpochAnnouncementAction,
+    ) -> Judged<()> {
+        let Some(binding) = announcement.ext.audience else {
+            return Ok(());
+        };
+        let bad = || reject(ScopedRejectReason::InvalidChannelKeyEpochContext);
+        if self.audience_policy_at(node)? != (binding.audience_id, binding.policy_stamp) {
+            return Err(bad());
+        }
+        let carrier = match binding.operation {
+            Some(id) => {
+                let carrier = self.lookup(id).ok_or_else(|| missing(id))?;
+                self.rests_on(carrier)?;
+                carrier
+            }
+            None => node,
+        };
+        let Action::ChannelKeyEpoch(root_announcement) = &self.record(carrier).action else {
+            return Err(bad());
+        };
+        let root = root_announcement
+            .ext
+            .audience_root
+            .as_ref()
+            .ok_or_else(bad)?;
+        let root_binding = root_announcement.ext.audience.ok_or_else(bad)?;
+        let body = self.record(carrier).body();
+        if self.record(carrier).channel().is_some()
+            || root_binding.operation.is_some()
+            || root.root_id != binding.root_id
+            || root.epoch.audience_id != binding.audience_id
+            || root_announcement.epoch.channel_id != binding.channel
+            || derive_channel_key_epoch_id(&root_announcement.epoch).ok() != Some(binding.epoch)
+            || root.epoch.room_id != body.scope.room_id
+            || root.epoch.issuer_account_id != body.author_account_id
+            || root.epoch.issuer_device_id != body.author_device_id
+            || root.epoch.issuer_device_generation != body.author_device_generation
+            || self.record(carrier).anchor.as_ref() != Some(&root.anchor)
+        {
+            return Err(bad());
+        }
+        if carrier == node {
+            let previous = announcement.previous_epoch_id.and_then(|id| {
+                self.bucket(Watch::EpochId(id))
+                    .iter()
+                    .copied()
+                    .find(|node| self.verdict(*node).is_effective())
+            });
+            let previous_root = previous.and_then(|previous| {
+                let Action::ChannelKeyEpoch(action) = &self.record(previous).action else {
+                    return None;
+                };
+                let binding = action.ext.audience?;
+                let carrier = binding
+                    .operation
+                    .and_then(|id| self.lookup(id))
+                    .unwrap_or(previous);
+                match &self.record(carrier).action {
+                    Action::ChannelKeyEpoch(root) => root.ext.audience_root.as_ref(),
+                    _ => None,
+                }
+            });
+            if root.previous_root_id != previous_root.map(|r| r.root_id)
+                || Some(root.epoch.epoch)
+                    != previous_root.map_or(Some(1), |r| r.epoch.epoch.checked_add(1))
+            {
+                return Err(bad());
+            }
+        }
+        Ok(())
+    }
+
     fn epoch_announced(
         &self,
         node: NodeId,

@@ -181,6 +181,12 @@ pub(super) fn epoch_refresh(
     let Some(current) = state.channel_key_epoch(channel_id) else {
         return Ok(EpochRefresh::Fresh);
     };
+    if current
+        .audience
+        .is_some_and(|b| !state.audience_active(b.root_id, b.audience_id))
+    {
+        return Ok(EpochRefresh::Rotate);
+    }
     let holders = epoch_holders(store, state, current.epoch_id)?;
     let exposed = holders
         .iter()
@@ -553,7 +559,16 @@ impl ScopedRoomUseCases {
             nonce,
         };
         let epoch_id = derive_channel_key_epoch_id(&epoch_body)?;
-        let epoch_key = ChannelEpochKey::generate(&mut entropy)?;
+        // The independently gated bundle prototype retains its existing per-channel contract.
+        let audience = if bundles {
+            None
+        } else {
+            self.prepare_audience_epoch(device, state, &epoch_body, context, now_ms)?
+        };
+        let epoch_key = match &audience {
+            Some(material) => material.key.channel_key(&material.root, &epoch_body)?,
+            None => ChannelEpochKey::generate(&mut entropy)?,
+        };
         let mut action = ChannelKeyEpochAnnouncementAction {
             version: WireVersion::new(),
             epoch: epoch_body,
@@ -562,6 +577,23 @@ impl ScopedRoomUseCases {
             key_commitment: derive_channel_epoch_key_commitment(epoch_id, &epoch_key),
             ext: Default::default(),
         };
+        if let Some(material) = &audience {
+            action.ext.audience = Some(material.binding);
+            action.ext.history = material.channel_history(&epoch_body)?;
+            let control = RoomScopedControlAction::channel_key_epoch(&action)?;
+            let mut batch = context.to_vec();
+            batch.extend(material.operations.clone());
+            let announcement =
+                governance::sign(&self.app, device, channel, author, &control, &batch, now_ms)?;
+            let mut operations = material.operations.clone();
+            operations.push(announcement);
+            return Ok(AuthoredChannelEpoch {
+                operations,
+                epoch_id,
+                epoch_key,
+            });
+        }
+
         let mut grants = Vec::new();
         let mut missing_authority = None;
         for (member_account_id, _) in state.members() {
@@ -576,9 +608,14 @@ impl ScopedRoomUseCases {
                 }
                 Err(other) => return Err(other),
             };
-            grants.extend(seal_epoch_to_account(
-                device, author, epoch_id, &epoch_key, &member, membership,
-            )?);
+            grants.extend(match &audience {
+                Some(material) => super::audience_keys::seal_root_to_account(
+                    device, author, state, material, &member, membership,
+                )?,
+                None => seal_epoch_to_account(
+                    device, author, epoch_id, &epoch_key, &member, membership,
+                )?,
+            });
         }
 
         if bundles && let Some(account_id) = missing_authority {
@@ -645,8 +682,16 @@ impl ScopedRoomUseCases {
         )?;
         let mut batch = context.to_vec();
         batch.push(announcement.clone());
-        let sealed = authoring::author_keys_sealed_operations(
-            &self.app, device, author, state, channel_id, &batch, grants, now_ms,
+        let sealed = authoring::author_keys_sealed_operations_with_root(
+            &self.app,
+            device,
+            author,
+            state,
+            channel_id,
+            &batch,
+            grants,
+            now_ms,
+            audience.as_ref().map(|a| a.root.root_id),
         )?;
         let mut operations = Vec::with_capacity(1 + sealed.len());
         operations.push(announcement);
@@ -825,6 +870,18 @@ impl ScopedRoomUseCases {
     ) -> Result<(), ScopedRoomError> {
         let room_id = state.room_id();
         let author = self.local_account_authority(room_id)?;
+        if let Some((_, sealed)) = self.author_audience_grants(
+            device,
+            &author,
+            state,
+            channel_id,
+            &recipients,
+            &[],
+            now_ms,
+        )? {
+            let authorities = BTreeMap::from([((room_id, author.account_id()), author)]);
+            return self.commit_operations(room_id, sealed, Vec::new(), &authorities, Vec::new());
+        }
         let grants = self.seal_current_epoch(device, &author, state, channel_id, &recipients)?;
         let sealed = authoring::author_keys_sealed_operations(
             &self.app,
@@ -1047,7 +1104,7 @@ impl ScopedRoomUseCases {
 /// The devices of `recipient`'s current manifest a peer seals to
 /// (P-DEVICE-CAP, `hub_viewbase::served_devices`): at most five, its most
 /// recently authorized.
-fn served_devices(
+pub(super) fn served_devices(
     recipient: &AcceptedRoomAccountAuthority,
 ) -> Vec<hub_core::manifest::ActiveDeviceEntry> {
     hub_viewbase::served_devices(

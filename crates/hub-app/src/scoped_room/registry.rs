@@ -35,7 +35,9 @@ use std::{
 };
 
 use hub_core::{
-    ids::{AccountId, ChannelKeyEpochId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
+    ids::{
+        AccountId, ChannelKeyEpochId, DeviceId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId,
+    },
     room_scope::derive_room_scope_id,
     room_scoped_operation::SignedRoomScopedOperation,
 };
@@ -515,6 +517,7 @@ pub(crate) struct ScopedRoomRuntime {
     /// reference, rebuild only where required" shape `authorities` above
     /// already uses for its own non-`Clone` secret-bearing value.
     channel_epoch_keys: Mutex<BTreeMap<ChannelKeyEpochId, Arc<ChannelEpochKey>>>,
+    audience_roots: Mutex<BTreeMap<[u8; 32], super::audience_keys::AudienceRoots>>,
     /// ADR 0055 plan slices S46f and S46a: the epochs none of whose
     /// counting grants to this device gave the announced key, until the
     /// room's governance or those grants change; see
@@ -587,7 +590,7 @@ pub(crate) struct ScopedRoomRuntime {
     /// #35: see [`Self::outgoing_join_wake`].
     outgoing_join_wake: tokio::sync::Notify,
     /// Review finding 2: see [`Self::note_key_wanted`].
-    keys_wanted: Mutex<BTreeSet<ChannelKeyEpochId>>,
+    keys_wanted: Mutex<BTreeSet<(ChannelKeyEpochId, DeviceId, u32)>>,
     /// #51: see [`Self::reaction_outbox`].
     reaction_outbox: super::reaction_sync::ReactionOutbox,
     /// ADR 0055 plan slice S37f: see [`Self::removal_notices`].
@@ -1740,6 +1743,36 @@ impl ScopedRoomRuntime {
     /// run. `None` is never itself meaningful evidence -- see
     /// `super::mod::ScopedRoomUseCases::resolve_channel_epoch_key`'s own
     /// durable fallback.
+    pub(super) fn cached_audience_roots(
+        &self,
+        id: [u8; 32],
+    ) -> Option<super::audience_keys::AudienceRoots> {
+        self.audience_roots
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&id)
+            .cloned()
+    }
+    pub(super) fn cache_audience_roots(
+        &self,
+        id: [u8; 32],
+        keys: (
+            hub_crypto::audience_key::AudienceRootKey,
+            Option<hub_crypto::audience_key::AudienceHistoryRootKey>,
+        ),
+    ) -> super::audience_keys::AudienceRoots {
+        let mut cache = self
+            .audience_roots
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let (key, history) = keys;
+        let entry = cache.entry(id).or_insert_with(|| (Arc::new(key), None));
+        if entry.1.is_none() {
+            entry.1 = history.map(Arc::new);
+        }
+        entry.clone()
+    }
+
     pub(super) fn cached_channel_epoch_key(
         &self,
         epoch_id: ChannelKeyEpochId,
@@ -1971,16 +2004,25 @@ impl ScopedRoomRuntime {
 
     /// Review finding 2: whether this device has not yet asked for a key of
     /// `epoch` (`super::key_wanted::want`), noting that it now has. At most
-    /// [`KEYS_WANTED`] epochs are kept; past it the oldest asks go.
-    pub(super) fn note_key_wanted(&self, epoch: ChannelKeyEpochId) -> bool {
+    /// [`KEYS_WANTED`] exact (epoch, device, generation) requests are kept.
+    pub(super) fn note_key_wanted(
+        &self,
+        epoch: ChannelKeyEpochId,
+        device: DeviceId,
+        generation: u32,
+    ) -> bool {
         let mut wanted = self
             .keys_wanted
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let request = (epoch, device, generation);
+        if wanted.contains(&request) {
+            return false;
+        }
         if wanted.len() >= KEYS_WANTED {
             wanted.pop_first();
         }
-        wanted.insert(epoch)
+        wanted.insert(request)
     }
 
     /// #35: wakes the task asking about this device's pending join requests

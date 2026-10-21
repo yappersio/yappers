@@ -1424,15 +1424,12 @@ impl ScopedRoomUseCases {
         // this targeted account set is inspected. An inline epoch, all of them
         // while bundle rotations are off, asks no account: one ORIGINAL read.
         let bundle_line = manages_channels
-            && state
-                .line_key_epoch(channel_id)
-                .or_else(|| state.channel_key_epoch(channel_id))
-                .is_some_and(|epoch| {
-                    !matches!(
-                        super::key_bundle::epoch_sealing(&self.app, &state, epoch),
-                        Ok(super::key_bundle::EpochSealing::Inline)
-                    )
-                });
+            && super::key_bundle::current_sealing_epoch(&state, channel_id).is_some_and(|epoch| {
+                !matches!(
+                    super::key_bundle::epoch_sealing(&self.app, &state, epoch),
+                    Ok(super::key_bundle::EpochSealing::Inline)
+                )
+            });
         let mut account_bundle_exposed = false;
         if bundle_line {
             for account in accounts {

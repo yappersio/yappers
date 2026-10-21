@@ -3094,7 +3094,21 @@ fn channel_creation_announces_first_epoch_and_seals_it() {
         .first()
         .expect("the owner's own device must already hold a self-sealed epoch key grant")
         .grant;
-    assert_eq!(grant.epoch_id, epoch_id);
+    let binding = epoch
+        .audience
+        .expect("a public channel binds the Space root");
+    assert_eq!(grant.epoch_id, binding.epoch);
+    assert_eq!(grant.audience_root, Some(binding.root_id));
+    let key = owner
+        .app
+        .scoped_rooms()
+        .resolve_channel_epoch_key(room_id, channel_id, owner.device(), epoch_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        hub_crypto::derive_channel_epoch_key_commitment(epoch_id, &key),
+        epoch.key_commitment
+    );
     assert_eq!(grant.device.device_id, owner.device().device_id());
 }
 
@@ -4746,6 +4760,14 @@ fn next_author_step_from_the_chain_tips_matches_the_scope_scan() {
             },
             RoomChannelAccessMode::READ_WRITE,
             1_110,
+        )
+        .unwrap();
+    member_rooms
+        .import_operations(
+            room_id,
+            authoring::fetch_scope_operations(owner.app.store(), authoring::space_scope(room_id))
+                .unwrap(),
+            Vec::new(),
         )
         .unwrap();
     let report = member_rooms

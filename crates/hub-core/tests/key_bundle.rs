@@ -17,9 +17,9 @@ use hub_core::{
         KeyBundleIdentity, derive_key_bundle_hash, header_matches,
     },
     limits::{
-        CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES, KEY_BUNDLE_CHUNK_BYTES,
-        KEY_BUNDLE_CHUNK_DEVICES, KEY_BUNDLE_HEADER_BYTES, MAX_KEY_BUNDLE_CHUNKS,
-        SMALL_EXTENSION_BYTES,
+        CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES, CHANNEL_KEY_EPOCH_EXTENSION_BYTES,
+        KEY_BUNDLE_CHUNK_BYTES, KEY_BUNDLE_CHUNK_DEVICES, KEY_BUNDLE_HEADER_BYTES,
+        MAX_KEY_BUNDLE_CHUNKS,
     },
     room_scoped_control::{
         ChannelKeyBundleCommitment, ChannelKeyEpochAnnouncementAction, ChannelKeyEpochReasonKind,
@@ -74,7 +74,7 @@ fn announcement_history_and_bundle_fields_round_trip_inside_the_region_cap() {
     assert!(encoded.len() <= ChannelKeyEpochAnnouncementAction::MAX_BODY_BYTES);
     assert_eq!(
         ChannelKeyEpochAnnouncementAction::MAX_BODY_BYTES,
-        CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES + SMALL_EXTENSION_BYTES
+        CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES + CHANNEL_KEY_EPOCH_EXTENSION_BYTES
     );
     assert_eq!(
         decode_canonical_body::<ChannelKeyEpochAnnouncementAction>(&encoded).unwrap(),
@@ -114,10 +114,10 @@ fn announcement_region_keeps_later_even_fields_and_stops_at_odd_ones() {
     assert_eq!(encode_canonical_body(&decoded).unwrap(), even);
 
     let mut odd = core;
-    odd.extend_from_slice(&[3, 5, 1, 7]);
+    odd.extend_from_slice(&[3, 7, 1, 7]);
     assert!(matches!(
         decode_canonical_body::<ChannelKeyEpochAnnouncementAction>(&odd),
-        Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(5)))
+        Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(7)))
     ));
 }
 

@@ -1637,14 +1637,11 @@ fn epochs_of<'a>(
         let Some(input) = evaluator.stored(*operation_id) else {
             continue;
         };
-        let Some(channel) = input.operation.unsigned.id_body.scope.channel_id else {
-            continue;
-        };
         if let Ok(DecodedRoomScopedControlAction::ChannelKeyEpoch(announcement)) =
             decode_room_scoped_control_action(&input.operation)
             && let Ok(epoch_id) = derive_channel_key_epoch_id(&announcement.epoch)
         {
-            epochs.insert((channel, epoch_id));
+            epochs.insert((announcement.epoch.channel_id, epoch_id));
         }
     }
     epochs

@@ -1031,7 +1031,29 @@ fn open_compact_epoch_key(
 fn open_sealed_grant(
     local_device: &DeviceKeyBundle,
     grant: &index::SealedKeyGrant,
+    epoch: &ScopedChannelKeyEpoch,
 ) -> Option<ChannelEpochKey> {
+    if let Some(root_id) = grant.audience_root {
+        let binding = epoch.audience?;
+        let root = epoch.audience_root.as_ref()?;
+        if binding.root_id != root_id || binding.epoch != grant.epoch_id {
+            return None;
+        }
+        let aad = grant.group.aad(
+            grant.epoch_id,
+            &grant.grantor,
+            &grant.device,
+            local_device.encryption_key().key_id(),
+        );
+        let (key, _) = hub_crypto::audience_key::open_audience_root_grant(
+            local_device,
+            &aad,
+            root,
+            &grant.device,
+        )
+        .ok()?;
+        return key.channel_key(root, &epoch.epoch_id_body).ok();
+    }
     open_compact_epoch_key(
         local_device,
         grant.epoch_id,
@@ -1070,6 +1092,9 @@ impl ScopedRoomUseCases {
             Some(local_device.device_id()),
         )?;
         if grants.is_empty() {
+            if epoch.audience.is_some() {
+                super::key_wanted::want(&self.app, state, epoch, local_device);
+            }
             return Ok(None);
         }
         let keys: Vec<Vec<u8>> = grants.iter().map(|counted| counted.key.clone()).collect();
@@ -1078,7 +1103,7 @@ impl ScopedRoomUseCases {
             return Ok(None);
         }
         for counted in &grants {
-            if let Some(epoch_key) = open_sealed_grant(local_device, &counted.grant)
+            if let Some(epoch_key) = open_sealed_grant(local_device, &counted.grant, epoch)
                 && derive_channel_epoch_key_commitment(epoch.epoch_id, &epoch_key)
                     == epoch.key_commitment
             {
@@ -1101,7 +1126,7 @@ impl ScopedRoomUseCases {
         grants: &[index::CountedKeyGrant],
     ) -> Result<Option<ChannelEpochKey>, ScopedRoomError> {
         for counted in grants {
-            if let Some(key) = open_sealed_grant(local_device, &counted.grant)
+            if let Some(key) = open_sealed_grant(local_device, &counted.grant, epoch)
                 && derive_channel_epoch_key_commitment(epoch.epoch_id, &key) == epoch.key_commitment
             {
                 return Ok(Some(key));
