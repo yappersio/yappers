@@ -222,6 +222,7 @@
 }
 
 /* Filenames and origins use the whole row; only the size and action share a line. */
+.settings-downloads { margin-block-start: var(--hub-space-2); scroll-margin-block: var(--hub-space-6); }
 .downloads-heading, .downloads-file-footer {
   display: flex;
   align-items: center;
@@ -244,7 +245,7 @@
 .downloads-more { display: flex; justify-content: flex-end; }
 .downloads-loading { display: flex; align-items: center; gap: var(--hub-space-2); }
 @container hub-stage (width < 560px) {
-  .settings-route:has(.settings-downloads) { padding: var(--hub-space-2); }
+  .settings-route:has(.settings-downloads) { padding-inline: var(--hub-space-2); }
   .settings-downloads > .hub-scope-surface.hub-part-header,
   .settings-downloads > .hub-scope-surface.hub-part-body { padding-inline: var(--hub-space-3); }
 }
