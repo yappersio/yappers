@@ -13,9 +13,9 @@ dependencies, no cookies, no analytics and no requests to any other host.
 ## Layout
 
 ```text
-build.mjs              builds public/*.html, sprites.css and _headers (Node 18+, no packages)
-src/i18n/en.json       every string, English
-src/i18n/tr.json       every string, Turkish (build fails if the two key sets differ)
+build.mjs              one LANGUAGES roster; builds pages, sitemap, sprites.css and _headers
+src/i18n/en.json       every string, English (Node 18+, no build packages)
+src/i18n/tr.json       Turkish; every available catalog must match the English key set
 src/pages/*.html       page templates: index (home), privacy, 404
 src/partials/*         shared pieces: head, header, footer, theme picker, icons, the scroll story
 src/sprites.mjs        Pixel City and Relay pixel art (from the app's Pixel City pack)
@@ -76,8 +76,8 @@ copies keep their names.
 
 ## Budgets and behaviour
 
-- First load of the home page: about 250 KB over the wire on Windows (fonts come from the system
-  there), about 360 KB elsewhere; the hero picture is the largest file (100-145 KB AVIF). Other
+- The sharper October refresh allows up to 290 KB per large hero (AVIF and WebP) and 145 KB per
+  small hero. The full-page background reuses that image, without a low-resolution blur. Other
   worlds' art loads only when a world is chosen; the picker's previews load when it opens.
 - Animations are transform and opacity, except the mesh canvas and a few masked radii during a
   world switch. The mesh pauses off screen and in background tabs and lowers its resolution if
@@ -86,11 +86,41 @@ copies keep their names.
   instead of the portals.
 - Without JavaScript the page reads fully in the Relay world.
 
-## Placeholders to confirm before launch
+## Local visual verification
 
-- Download buttons point to <https://github.com/yappersio/yappers/releases/latest> for Windows and
-  Linux; macOS and Android say *coming soon*. Update `src/pages/index.html` when releases exist.
+With the local server running, use an existing Playwright installation (no install or network
+download is needed):
+
+```sh
+node tools/preview_check.mjs --module <absolute-path-to-playwright/index.mjs> --capture
+node tools/preview_check.mjs --module <absolute-path-to-playwright/index.mjs> --header-only --capture
+python tools/contrast_check.py output/batch14/preview-results.json output/batch14/header-results.json
+node tools/check_languages.mjs --module <absolute-path-to-playwright/index.mjs>
+```
+
+The preview script checks rendered node, label and chip boxes in all nine looks, both languages,
+at 375, 768, 1440 and 1920 pixels. It checks the packet clearance masks, the canvas reservations,
+the app scenes and both small feature illustrations. It exits with a failure for overlaps,
+horizontal overflow, browser errors, cookies or external requests. Captures sample the SVG's
+24-second combined cycle, the scenes' 10-second cycle and the hero mesh's delivery/fallback cycle.
+The contrast check compares foregrounds against actual text-free screenshot pixels, including
+footer hover states, and reports the worst pixel per text element. Results and screenshots stay
+under ignored `output/batch14/`. `--quick` checks three looks at two widths; `--contrast-only`
+skips the scene sweep. `--header-only` also captures and measures the open native language menu.
+
+The language roster also reserves `es`, `pt-BR`, `de` and `fr`; their JSON files are not included
+until translations are ready. English stays at `/`, and other languages use their lowercase
+path (`/pt-br/` for `pt-BR`). Every available language gets home, privacy and 404 pages, a native
+HTML language picker, hreflang alternates and sitemap entries. The language check temporarily
+copies English into missing catalogs, verifies the build and native picker, then removes only
+those fixtures and their generated pages in `finally`. The 404 pages stay out of the sitemap.
+
+## Before launch
+
+- Download buttons point to <https://github.com/yappersio/yappers/releases/latest> for Windows,
+  Linux and experimental Android builds; availability depends on the release assets. Mac and
+  iPhone remain in the works. No live release check was made for this offline refresh.
 - contact@yappers.io and security@yappers.io must be live.
-- The privacy policy describes Cloudflare as the host and the app's relays, mailbox and pkarr
-  discovery as they are in the alpha: only the project's own server (relay1.yappers.io), with
-  users free to add their own relays and mailbox in Settings. Re-read it whenever that changes.
+- App claims were checked against iroh-hub revision `4701bb43f`: regional relays and pkarr,
+  relay-only DHT address publication, sealed short-code DHT records, n0 relay fallback, mobile
+  wake-up push and Private/Standard modes. Re-read the policy whenever these change.

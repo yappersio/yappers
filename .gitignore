@@ -2,3 +2,5 @@ __pycache__/
 node_modules/
 *.tmp.woff2
 .DS_Store
+
+output/
