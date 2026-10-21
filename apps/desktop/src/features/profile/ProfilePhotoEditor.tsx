@@ -60,7 +60,7 @@ export function ProfilePhotoEditor({
   hint: string;
   onChange(change: ProfilePhotoChange): Promise<ProfilePhotoOutcome>;
 }) {
-  const { messages, locale } = useI18n();
+  const { messages } = useI18n();
   const text = messages.photos;
   const confirm = useConfirm();
   const [file, setFile] = useState<File | null>(null);
@@ -127,7 +127,7 @@ export function ProfilePhotoEditor({
       className="hub-has-scope hub-scope-profile-photo hub-has-part hub-part-actions"
     >
       <HubFileTrigger
-        label={compact ? (locale === "tr" ? "Değiştir" : "Change") : hasPhoto ? text.change : text.choose}
+        label={compact ? text.changeShort : hasPhoto ? text.change : text.choose}
         icon={<ImagePlus aria-hidden="true" size={14} />}
         size="sm"
         accept={PHOTO_ACCEPT}
@@ -137,7 +137,7 @@ export function ProfilePhotoEditor({
       {hasPhoto && (
         <HubButton type="button" variant="quiet" size="sm" disabled={blocked} onClick={() => void requestRemove()}>
           <Trash2 aria-hidden="true" size={14} />
-          {compact ? (locale === "tr" ? "Kaldır" : "Remove") : text.remove}
+          {compact ? text.removeShort : text.remove}
         </HubButton>
       )}
     </div>

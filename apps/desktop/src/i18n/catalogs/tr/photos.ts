@@ -54,6 +54,8 @@ export const photosMessages: MessageCatalog["photos"] = {
   profileOptionalHint: "İsteğe bağlı. Arkadaşların ve Space'lerindeki kişiler görür.",
   choose: "Fotoğraf seç",
   change: "Fotoğrafı değiştir",
+  changeShort: "Değiştir",
+  removeShort: "Kaldır",
   remove: "Fotoğrafı kaldır",
   profileCropTitle: "Fotoğrafını kırp",
   profileUse: "Fotoğrafı kullan",

@@ -1,3 +1,4 @@
+import { isMobileRuntime } from "../shared/platform/mobileRuntime";
 // Save-file bridge (test round 1, T26 and J): the two commands that open the native save dialog
 // and write a file the user picks. Mirrors `save_logs` and `save_recovery_words`, registered from
 // `src-tauri/src/lib.rs` and defined in `src-tauri/src/save_file_commands.rs`.
@@ -10,7 +11,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 
-import { androidAttachmentRuntime, saveViaAndroidPicker } from "../mobile/androidAttachmentActions";
+import { saveViaAndroidPicker } from "../mobile/androidAttachmentActions";
 import { assertNonEmptyString, exactKeys, record } from "./scopedValidation";
 
 /** A file the desktop wrote. */
@@ -45,7 +46,7 @@ export async function saveRecoveryWords(words: string, header: string): Promise<
   assertNonEmptyString(words, "words");
   const stage = () => invoke<unknown>("save_recovery_words", { words, header }).then(parseSavedFile);
   // Android: the system picker chooses the document; the result names it (#pickers).
-  if (androidAttachmentRuntime()) {
+  if (isMobileRuntime()) {
     const saved = await saveViaAndroidPicker("yappers-recovery-words.txt", "text/plain", stage);
     return saved === null ? null : { destination: saved.name };
   }

@@ -3,6 +3,8 @@ import { useRef, useState, type ReactElement } from "react";
 
 import type { ScopedSpaceAvatarSummary } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
+import { isIosRuntime } from "../../shared/platform/iosRuntime";
+import { pickIosPhoto } from "../../shared/platform/iosPhotoPicker";
 import { toast } from "../../shared/ui/overlay/toast";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { PHOTO_ACCEPT, PhotoCropDialog, type PhotoApplyResult } from "../../shared/ui/photo/PhotoCropDialog";
@@ -188,7 +190,12 @@ export function ScopedSpaceAvatarEditor({
         <HubMenu
           label={text.changeAvatar}
           items={[
-            { id: "set", label: text.setAvatar, icon: <ImagePlus aria-hidden="true" size={18} />, disabled: removing, onSelect: () => picker.current?.click() },
+            { id: "set", label: text.setAvatar, icon: <ImagePlus aria-hidden="true" size={18} />, disabled: removing, onSelect: () => {
+              if (!isIosRuntime()) { picker.current?.click(); return; }
+              void pickIosPhoto().then((files) => { if (files) pick(files); }, () => {
+                toast.show({ tone: "danger", title: photos.readError("unreadable"), owner: "space-settings" });
+              });
+            } },
             ...(avatar === null ? [] : [{ id: "remove", label: text.removeAvatar, icon: <Trash2 aria-hidden="true" size={18} />,
               tone: "danger" as const, disabled: removing, onSelect: () => void removeAvatar() }]),
           ]}

@@ -21,6 +21,14 @@ pub(crate) fn mobile_export_destination(
     staging_folder(cache.join("mobile-exports"))
 }
 
+// iOS Application Support and Caches are siblings; its private export cache is outside the store.
+#[cfg(target_os = "ios")]
+pub(crate) fn mobile_backup_export_destination(
+    app: &tauri::AppHandle,
+) -> Result<PathBuf, crate::state::DesktopStateError> {
+    mobile_export_destination(app)
+}
+
 /// The same handoff in the app's own external cache (`Android/data/<app>/cache`), outside the
 /// data folder: an account backup export may not be written inside the data folder it backs
 /// up (`hub_store::admit_account_export_destination`). Only ciphertext is staged there.
@@ -60,14 +68,14 @@ fn staging_folder(root: PathBuf) -> Result<PathBuf, crate::state::DesktopStateEr
 /// The copy of a document the user opened on Android (`files.open` in `AndroidFileEngine.kt`):
 /// accepted only as a regular file directly in a `<32 hex>` folder of `<cache>/mobile-imports`,
 /// so the webview can name no other file. `None` for anything else.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub(crate) fn mobile_import_file(app: &tauri::AppHandle, path: &str) -> Option<PathBuf> {
     use tauri::Manager;
     let root = app.path().app_cache_dir().ok()?.join("mobile-imports");
     checked_import(&root.canonicalize().ok()?, Path::new(path))
 }
 
-#[cfg(any(target_os = "android", test))]
+#[cfg(any(target_os = "android", target_os = "ios", test))]
 fn checked_import(root: &Path, path: &Path) -> Option<PathBuf> {
     if !path.is_absolute() || !std::fs::symlink_metadata(path).ok()?.file_type().is_file() {
         return None;
@@ -84,7 +92,7 @@ fn checked_import(root: &Path, path: &Path) -> Option<PathBuf> {
 
 /// Deletes an opened document's copy and its folder once it was read; best effort, as the next
 /// start clears the folder anyway.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub(crate) fn remove_mobile_import(file: &Path) {
     let _ = std::fs::remove_file(file);
     if let Some(folder) = file.parent() {

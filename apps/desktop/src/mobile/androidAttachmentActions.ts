@@ -1,4 +1,5 @@
 import { requestAndroidNative } from "../shared/platform/androidNative";
+import { isIosRuntime } from "../shared/platform/iosRuntime";
 import type { ExpectedAttachmentMetadata } from "../shared/files/attachmentSafety";
 import { canonicalStore } from "../state/canonical/canonicalStore";
 import { attachmentAccountIsCurrent } from "../shared/ui/viewer/attachmentActions";
@@ -35,7 +36,8 @@ export async function saveAndroidExport<T extends ExportReceipt>(exportFile: () 
  */
 export async function saveViaAndroidPicker<T extends ExportReceipt>(fileName: string, mediaType: string,
   stage: () => Promise<T | null>, check: () => void = () => undefined): Promise<{ receipt: T; name: string } | null> {
-  const prepared = await requestAndroidNative<NativeSave>("files.save", { prepareOnly: true, suggestedName: fileName, mime: mediaType });
+  const method = isIosRuntime() ? "files.export" : "files.save";
+  const prepared = await requestAndroidNative<NativeSave>(method, { prepareOnly: true, suggestedName: fileName, mime: mediaType });
   if (!prepared.requestId) return null;
   let staged: T | null = null;
   try {
@@ -43,7 +45,7 @@ export async function saveViaAndroidPicker<T extends ExportReceipt>(fileName: st
     staged = await stage();
     if (!staged) return null;
     check();
-    const saved = await requestAndroidNative<NativeSave>("files.save", { requestId: prepared.requestId, path: staged.destination });
+    const saved = await requestAndroidNative<NativeSave>(method, { requestId: prepared.requestId, path: staged.destination });
     check();
     return saved.destination === null ? null : { receipt: { ...staged, destination: saved.destination }, name: saved.name || fileName };
   } finally { await discard(prepared.requestId, staged?.destination); }

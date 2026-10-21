@@ -1,6 +1,9 @@
 import AVFoundation
 import Darwin
+import ImageIO
+import PhotosUI
 import UIKit
+import UniformTypeIdentifiers
 import UserNotifications
 import WebKit
 
@@ -30,6 +33,7 @@ private final class IOSNativeBridge: NSObject, WKScriptMessageHandler, UNUserNot
   private weak var webView: WKWebView?
   private let files: IOSFileEngine
   private let qr = IOSQrScanner()
+  private let photos = IOSPhotoPicker()
   private var navigation: IOSNavigationRecovery?
   private var notificationContext: [String: Any] = [:]
   private var openURLs: [String] = []
@@ -102,7 +106,8 @@ private final class IOSNativeBridge: NSObject, WKScriptMessageHandler, UNUserNot
       openURLs.removeAll()
       if openOverflow { urls.append("yappers://invalid"); openOverflow = false }
       reply(Self.ok(urls))
-    case "files.save", "files.view", "files.discard": files.handle(method, args: args, reply: reply)
+    case "files.save", "files.export", "files.open", "files.view", "files.discard": files.handle(method, args: args, reply: reply)
+    case "photos.pick": photos.pick(reply: reply)
     case "qr.scan", "qr.cancel": qr.handle(method, args: args, reply: reply)
     case let value where value.hasPrefix("notifications."): handleNotification(value, args: args, reply: reply)
     default: reply(Self.failure("ios_native_unavailable"))
@@ -296,9 +301,95 @@ private final class IOSNavigationRecovery: NSObject, WKNavigationDelegate {
   }
 }
 
-private final class IOSFileEngine {
+private final class IOSPhotoPicker: NSObject, PHPickerViewControllerDelegate {
+  private var reply: (([String: Any]) -> Void)?
+  private var operation: UUID?
+  private var progress: Progress?
+  private var observation: NSKeyValueObservation?
+  private var loading: UIAlertController?
+
+  func pick(reply: @escaping ([String: Any]) -> Void) {
+    guard self.reply == nil, let host = topController() else {
+      reply(IOSNativeBridge.failure("mobile_files_busy")); return
+    }
+    self.reply = reply
+    operation = UUID()
+    var configuration = PHPickerConfiguration()
+    configuration.filter = .images
+    configuration.selectionLimit = 1
+    configuration.preferredAssetRepresentationMode = .current
+    let picker = PHPickerViewController(configuration: configuration)
+    picker.delegate = self
+    host.present(picker, animated: true)
+  }
+
+  func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+    picker.dismiss(animated: true) { [self] in
+      guard let provider = results.first?.itemProvider, let id = operation else {
+        finish(IOSNativeBridge.ok(["jpeg": NSNull()])); return
+      }
+      guard let host = topController() else {
+        finish(IOSNativeBridge.failure("mobile_photo_failed")); return
+      }
+      let tr = Locale.preferredLanguages.first?.hasPrefix("tr") == true
+      let alert = UIAlertController(title: tr ? "Fotoğraf açılıyor…" : "Opening photo…",
+        message: "0%", preferredStyle: .alert)
+      alert.addAction(UIAlertAction(title: tr ? "İptal" : "Cancel", style: .cancel) { [weak self] _ in
+        self?.progress?.cancel()
+        self?.finish(IOSNativeBridge.ok(["jpeg": NSNull()]))
+      })
+      loading = alert
+      host.present(alert, animated: true)
+      // Consume the temporary representation before this callback returns. ImageIO decodes
+      // only the bounded working image, even for a full-resolution HEIC from iCloud.
+      let transfer = provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { [weak self] url, error in
+        let jpeg: Data? = autoreleasepool {
+          guard error == nil, let url,
+            let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+            let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+              kCGImageSourceCreateThumbnailFromImageAlways: true,
+              kCGImageSourceCreateThumbnailWithTransform: true,
+              kCGImageSourceThumbnailMaxPixelSize: 2048,
+              kCGImageSourceShouldCacheImmediately: true
+            ] as CFDictionary) else { return nil }
+          return UIImage(cgImage: thumbnail).jpegData(compressionQuality: 0.9)
+        }
+        DispatchQueue.main.async {
+          guard let self, self.operation == id else { return }
+          guard let jpeg, jpeg.count <= 4 * 1024 * 1024 else {
+            self.finish(IOSNativeBridge.failure("mobile_photo_failed")); return
+          }
+          self.finish(IOSNativeBridge.ok(["jpeg": jpeg.base64EncodedString()]))
+        }
+      }
+      progress = transfer
+      observation = transfer.observe(\.fractionCompleted, options: [.initial, .new]) { [weak self] progress, _ in
+        let percent = Int(progress.fractionCompleted * 100)
+        DispatchQueue.main.async {
+          guard self?.operation == id else { return }
+          self?.loading?.message = "\(percent)%"
+        }
+      }
+    }
+  }
+
+  private func finish(_ result: [String: Any]) {
+    let callback = reply
+    reply = nil; operation = nil; observation = nil; progress = nil
+    let alert = loading
+    loading = nil
+    if let alert, alert.presentingViewController != nil {
+      alert.dismiss(animated: true) { callback?(result) }
+    } else { callback?(result) }
+  }
+}
+
+private final class IOSFileEngine: NSObject, UIDocumentPickerDelegate {
   private let root: URL
   private let rootPath: String
+  private let imports: URL
+  private var documentReply: (([String: Any]) -> Void)?
+  private var exportFile: URL?
   private var requests = Set<String>()
   private var sharing = false
   private var activeFolders = Set<String>()
@@ -307,17 +398,28 @@ private final class IOSFileEngine {
     try? FileManager.default.createDirectory(at: URL(fileURLWithPath: cachePath), withIntermediateDirectories: true)
     rootPath = (Self.canonical(cachePath) ?? cachePath) + "/mobile-exports"
     root = URL(fileURLWithPath: rootPath)
+    imports = URL(fileURLWithPath: cachePath).appendingPathComponent("mobile-imports")
+    super.init()
     sweepOldFiles()
+    sweepImports()
   }
 
   func handle(_ method: String, args: [String: Any], reply: @escaping ([String: Any]) -> Void) {
-    if method == "files.save" || method == "files.view" {
+    if method == "files.save" || method == "files.export" || method == "files.view" {
       let requestedFolder = (args["path"] as? String).flatMap { checked($0) }
         .flatMap { Self.canonical($0.path) }.map { ($0 as NSString).deletingLastPathComponent }
       sweepOldFiles(protecting: requestedFolder)
     }
     switch method {
-    case "files.save":
+    case "files.open":
+      guard !sharing, let host = topController() else { reply(IOSNativeBridge.failure("mobile_files_busy")); return }
+      sharing = true
+      documentReply = reply
+      let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data], asCopy: false)
+      picker.allowsMultipleSelection = false
+      picker.delegate = self
+      host.present(picker, animated: true)
+    case "files.save", "files.export":
       if args["prepareOnly"] as? Bool == true {
         let token = UUID().uuidString
         requests.insert(token)
@@ -333,6 +435,14 @@ private final class IOSFileEngine {
         }
         sharing = true
         activeFolders.insert(folder)
+        if method == "files.export" {
+          exportFile = file
+          documentReply = reply
+          let picker = UIDocumentPickerViewController(forExporting: [file], asCopy: true)
+          picker.delegate = self
+          host.present(picker, animated: true)
+          return
+        }
         let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
         sheet.completionWithItemsHandler = { [weak self] _, completed, _, error in
           self?.sharing = false
@@ -375,6 +485,83 @@ private final class IOSFileEngine {
       }
       reply(IOSNativeBridge.ok(["destination": NSNull()]))
     default: reply(IOSNativeBridge.failure("ios_native_unavailable"))
+    }
+  }
+
+  func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+    finishDocument(IOSNativeBridge.ok([exportFile == nil ? "path" : "destination": NSNull()]))
+  }
+
+  func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+    guard let url = urls.first else { documentPickerWasCancelled(controller); return }
+    if exportFile != nil {
+      finishDocument(IOSNativeBridge.ok(["destination": url.lastPathComponent, "name": url.lastPathComponent]))
+      return
+    }
+    let root = imports
+    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+      let accessed = url.startAccessingSecurityScopedResource()
+      defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+      var coordinationError: NSError?
+      var staged: URL?
+      NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinationError) { source in
+        let folder = root.appendingPathComponent(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased())
+        do {
+          let values = try source.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey])
+          guard values.isRegularFile == true, (values.fileSize ?? 0) <= 2 * 1024 * 1024 else { return }
+          let file = try FileHandle(forReadingFrom: source)
+          defer { try? file.close() }
+          var data = Data()
+          while data.count <= 2 * 1024 * 1024 {
+            let chunk = try file.read(upToCount: min(64 * 1024, 2 * 1024 * 1024 + 1 - data.count)) ?? Data()
+            if chunk.isEmpty { break }
+            data.append(chunk)
+          }
+          guard data.count <= 2 * 1024 * 1024 else { return }
+          try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700])
+          let name = source.lastPathComponent.components(separatedBy: .controlCharacters).joined()
+          let destination = folder.appendingPathComponent(name.isEmpty ? "backup.yabk" : name)
+          try data.write(to: destination, options: [.atomic, .completeFileProtection])
+          if let modified = values.contentModificationDate {
+            try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: destination.path)
+          }
+          staged = destination
+        } catch { try? FileManager.default.removeItem(at: folder) }
+      }
+      DispatchQueue.main.async {
+        if let staged, coordinationError == nil {
+          self?.finishDocument(IOSNativeBridge.ok(["path": staged.path]))
+        } else {
+          if let staged { try? FileManager.default.removeItem(at: staged.deletingLastPathComponent()) }
+          self?.finishDocument(IOSNativeBridge.failure("mobile_file_open_failed"))
+        }
+      }
+    }
+  }
+
+  private func finishDocument(_ result: [String: Any]) {
+    if let file = exportFile {
+      let folder = file.deletingLastPathComponent()
+      if let canonical = Self.canonical(folder.path) { activeFolders.remove(canonical) }
+      try? FileManager.default.removeItem(at: folder)
+    }
+    let callback = documentReply
+    documentReply = nil; exportFile = nil; sharing = false
+    callback?(result)
+  }
+
+  private func sweepImports() {
+    let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey]
+    guard let folders = FileManager.default.enumerator(at: imports, includingPropertiesForKeys: Array(keys),
+      options: [.skipsSubdirectoryDescendants]) else { return }
+    for _ in 0..<128 {
+      guard let folder = folders.nextObject() as? URL else { break }
+      guard folder.lastPathComponent.range(of: "^[0-9a-f]{32}$", options: .regularExpression) != nil,
+        let values = try? folder.resourceValues(forKeys: keys), values.isDirectory == true,
+        values.isSymbolicLink != true, let date = values.contentModificationDate,
+        date < Date().addingTimeInterval(-3600) else { continue }
+      try? FileManager.default.removeItem(at: folder)
     }
   }
 

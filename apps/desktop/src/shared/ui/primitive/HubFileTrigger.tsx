@@ -1,5 +1,9 @@
 import { anatomyClass } from "../anatomy";
-import { useRef, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
+import { useI18n } from "../../../i18n/I18nProvider";
+import { isIosRuntime } from "../../platform/iosRuntime";
+import { pickIosPhoto } from "../../platform/iosPhotoPicker";
+import { toast } from "../overlay/toast";
 
 import { HubButton, type HubButtonSize, type HubButtonVariant } from "./HubButton";
 
@@ -37,10 +41,20 @@ export function HubFileTrigger({
   className,
 }: HubFileTriggerProps) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const [picking, setPicking] = useState(false);
+  const { messages } = useI18n();
 
   const handleClick = () => {
     if (onPick !== undefined) {
       onPick();
+      return;
+    }
+    if (isIosRuntime() && onFiles && !multiple && accept?.split(",").every((type) => type.startsWith("image/"))) {
+      if (picking) return;
+      setPicking(true);
+      void pickIosPhoto().then((files) => { if (files) onFiles(files); }, () => {
+        toast.show({ tone: "danger", title: messages.photos.readError("unreadable"), owner: "photo-picker" });
+      }).finally(() => setPicking(false));
       return;
     }
     inputRef.current?.click();
@@ -48,7 +62,7 @@ export function HubFileTrigger({
 
   return (
     <span className={anatomyClass("file-trigger", "root", ["hub-file-trigger", className].filter(Boolean).join(" "))} data-scope="file-trigger" data-part="root">
-      <HubButton variant={variant} size={size} icon={icon} disabled={disabled} busy={busy} onClick={handleClick}>
+      <HubButton variant={variant} size={size} icon={icon} disabled={disabled} busy={busy || picking} onClick={handleClick}>
         {label}
       </HubButton>
       {onFiles !== undefined && (

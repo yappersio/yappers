@@ -1,3 +1,4 @@
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { invoke } from "@tauri-apps/api/core";
 import { appearanceStore } from "../../state/appearance/appearanceStore";
 import { APPEARANCE_STORAGE_KEY, parseAppearance } from "../../state/appearance/appearanceSchema";
@@ -14,7 +15,7 @@ import { storageKey } from "../../state/layout/storageAdapter";
 import { isLocale } from "../../i18n/locale";
 import { writeLocalePreference, type LocalePreference } from "../../i18n/localePreference";
 import { commandErrorCode } from "../../bridge/backend";
-import { androidAttachmentRuntime, openViaAndroidPicker, saveViaAndroidPicker } from "../../mobile/androidAttachmentActions";
+import { openViaAndroidPicker, saveViaAndroidPicker } from "../../mobile/androidAttachmentActions";
 
 export interface CapturedAccountPreferences {
   accountId: string;
@@ -86,7 +87,7 @@ export async function exportAccountBackup(accountId: string, language: LocalePre
     const input = captureAccountPreferences(accountId, language);
     const save = () => invoke<unknown>("export_account_backup", { input, rootPassword: rootPassword.length === 0 ? null : rootPassword });
     // Android: the system picker chooses the document first; the result names it (#pickers).
-    const result = !androidAttachmentRuntime() ? await save() : await saveViaAndroidPicker("yappers-account-backup.yabk",
+    const result = !isMobileRuntime() ? await save() : await saveViaAndroidPicker("yappers-account-backup.yabk",
       "application/octet-stream", async () => { const staged = await save(); return isStaged(staged) ? staged : null; })
       .then((saved) => saved === null ? null : { ...saved.receipt, destination: saved.name });
     if (result === null) return { kind: "cancelled" };
@@ -208,7 +209,7 @@ function rootPasswordArgument(rootPassword: string): string | null {
 /** Picks a backup file and adopts it into this account; settings come back from the newest one. */
 export async function importAccountBackup(accountId: string, rootPassword: string): Promise<AccountBackupImportResult> {
   try {
-    const path = androidAttachmentRuntime() ? await openViaAndroidPicker() : undefined;
+    const path = isMobileRuntime() ? await openViaAndroidPicker() : undefined;
     if (path === null) return { kind: "cancelled" };
     const result = await invoke<unknown>("import_account_backup", { accountId, rootPassword: rootPasswordArgument(rootPassword), ...(path ? { path } : {}) });
     if (result === null) return { kind: "cancelled" };
@@ -234,7 +235,7 @@ export type RestoreBackupStageResult =
 /** During a restore: picks the backup file to import once the restore finishes. */
 export async function stageRestoreAccountBackup(accountId: string): Promise<RestoreBackupStageResult> {
   try {
-    const path = androidAttachmentRuntime() ? await openViaAndroidPicker() : undefined;
+    const path = isMobileRuntime() ? await openViaAndroidPicker() : undefined;
     if (path === null) return { kind: "cancelled" };
     const result = await invoke<unknown>("stage_restore_account_backup", { accountId, ...(path ? { path } : {}) });
     if (result === null) return { kind: "cancelled" };

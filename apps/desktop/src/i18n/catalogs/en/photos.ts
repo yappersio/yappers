@@ -56,6 +56,8 @@ export const photosMessages = {
   profileOptionalHint: "Optional. Friends and the people in your Spaces see it.",
   choose: "Choose photo",
   change: "Change photo",
+  changeShort: "Change",
+  removeShort: "Remove",
   remove: "Remove photo",
   profileCropTitle: "Crop your photo",
   profileUse: "Use photo",

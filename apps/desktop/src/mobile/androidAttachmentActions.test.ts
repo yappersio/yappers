@@ -3,7 +3,7 @@ const native = vi.hoisted(() => vi.fn());
 vi.mock("../shared/platform/androidNative", () => ({ requestAndroidNative: native }));
 vi.mock("../state/canonical/canonicalStore", () => ({ canonicalStore: { getState: () => ({ loadState: { kind: "ready", snapshot: { account: { state: "ready", accountId: "a" } } } }) } }));
 vi.mock("../shared/ui/viewer/attachmentActions", () => ({ attachmentAccountIsCurrent: () => true }));
-import { saveAndroidExport } from "./androidAttachmentActions";
+import { saveAndroidExport, saveViaAndroidPicker } from "./androidAttachmentActions";
 
 const metadata = { fileName: "note.txt", mediaType: "text/plain", plaintextBytes: 4 };
 describe("Android document save authorization order", () => {
@@ -43,5 +43,23 @@ describe("Android document save authorization order", () => {
     await expect(saveAndroidExport(exportFile, metadata, () => current)).rejects.toMatchObject({ code: "attachment_save_intent_changed" });
     expect(native).toHaveBeenCalledTimes(2);
     expect(native).toHaveBeenLastCalledWith("files.discard", { requestId: "r", path: "/private/mobile-exports/nonce/note.txt" });
+  });
+});
+
+describe("iOS document export", () => {
+  beforeEach(() => { vi.stubGlobal("navigator", { userAgent: "iPhone" }); native.mockReset(); });
+  afterEach(() => vi.unstubAllGlobals());
+  it("uses the document export picker and returns the chosen file name", async () => {
+    native.mockResolvedValueOnce({ requestId: "r" })
+      .mockResolvedValueOnce({ destination: "words.txt", name: "words.txt" }).mockResolvedValueOnce({});
+    const result = await saveViaAndroidPicker("words.txt", "text/plain", async () => ({ destination: "/private/words.txt" }));
+    expect(native).toHaveBeenNthCalledWith(2, "files.export", { requestId: "r", path: "/private/words.txt" });
+    expect(result).toEqual({ receipt: { destination: "words.txt" }, name: "words.txt" });
+    expect(native).toHaveBeenLastCalledWith("files.discard", { requestId: "r", path: "/private/words.txt" });
+  });
+  it("cancels without a saved result and discards already-staged recovery words", async () => {
+    native.mockResolvedValueOnce({ requestId: "r" }).mockResolvedValueOnce({ destination: null }).mockResolvedValueOnce({});
+    expect(await saveViaAndroidPicker("words.txt", "text/plain", async () => ({ destination: "/private/words.txt" }))).toBeNull();
+    expect(native).toHaveBeenLastCalledWith("files.discard", { requestId: "r", path: "/private/words.txt" });
   });
 });
