@@ -551,29 +551,34 @@ export function createShareController(
       return { ok: false, reason: "cancelled" };
     }
 
-    const encoder = dependencies.createEncoder({
-      onFrame: (frame) => {
-        if (running(candidate)) candidate.pipeline?.accept(frame);
-      },
-      onError: () => void teardown(candidate, "encoder_failed", true),
-    });
-    candidate.encoder = encoder;
-    candidate.pipeline = createPushPipeline(
-      { push: (message) => handle.pushFrame(message), errorCode: dependencies.errorCode },
-      {
-        requestKeyframe: () => encoder.requestKeyframe(),
-        onStale: () => markStale(candidate),
-        onFailed: () => void teardown(candidate, "encoder_failed", true),
-      },
-    );
-    encoder.start({
-      readable: dependencies.readFrames(candidate.track),
-      choice: candidate.choice,
-      size: candidate.size,
-      fps: candidate.fps,
-      bitrateBps: candidate.bitrateBps,
-      generation: BigInt(handle.generation),
-    });
+    try {
+      const encoder = dependencies.createEncoder({
+        onFrame: (frame) => {
+          if (running(candidate)) candidate.pipeline?.accept(frame);
+        },
+        onError: () => void teardown(candidate, "encoder_failed", true),
+      });
+      candidate.encoder = encoder;
+      candidate.pipeline = createPushPipeline(
+        { push: (message) => handle.pushFrame(message), errorCode: dependencies.errorCode },
+        {
+          requestKeyframe: () => encoder.requestKeyframe(),
+          onStale: () => markStale(candidate),
+          onFailed: () => void teardown(candidate, "encoder_failed", true),
+        },
+      );
+      encoder.start({
+        readable: dependencies.readFrames(candidate.track),
+        choice: candidate.choice,
+        size: candidate.size,
+        fps: candidate.fps,
+        bitrateBps: candidate.bitrateBps,
+        generation: BigInt(handle.generation),
+      });
+    } catch (error) {
+      await teardown(candidate, "encoder_failed", true);
+      return { ok: false, reason: "capture_failed", name: error instanceof Error ? error.name : "Error" };
+    }
     update({
       phase: "live",
       generation: handle.generation,
@@ -613,6 +618,11 @@ export function createShareController(
     }
     candidate.busy = true;
     update({ changing: true });
+    const previousTrack = candidate.track;
+    // Opening the other camera can end the current track before getUserMedia resolves.
+    // That belongs to this handoff, not to the lifetime of the whole share.
+    const camera = candidate.surface === "camera";
+    if (camera) candidate.removeTrackListener?.();
     try {
       const facing = flipped(candidate.facing);
       const cap =
@@ -656,6 +666,10 @@ export function createShareController(
       }
       return { ok: true };
     } finally {
+      if (camera && running(candidate) && candidate.track === previousTrack) {
+        if (previousTrack.readyState === "ended") await teardown(candidate, "source_closed", true);
+        else listenForEnd(candidate, previousTrack);
+      }
       candidate.busy = false;
       if (session === candidate) update({ changing: false });
     }

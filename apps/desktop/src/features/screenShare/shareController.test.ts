@@ -70,6 +70,7 @@ const Q1440_60: ShareQuality = { resolution: "p1440", frameRate: 60 };
 
 class FakeTrack {
   stopped = false;
+  readyState: MediaStreamTrackState = "live";
   contentHint = "";
   constraints: MediaTrackConstraints[] = [];
   private listeners = new Set<() => void>();
@@ -103,9 +104,11 @@ class FakeTrack {
   }
   stop() {
     this.stopped = true;
+    this.readyState = "ended";
   }
   /** The shared window closes, or the user stops sharing. */
   end() {
+    this.readyState = "ended";
     for (const listener of [...this.listeners]) listener();
   }
   get listenerCount() {
@@ -170,7 +173,7 @@ function picker() {
   };
 }
 
-function harness(options: { caps?: ScreenShareCapabilities } = {}) {
+function harness(options: { caps?: ScreenShareCapabilities; encoderStartError?: Error } = {}) {
   const pick = picker();
   const order: string[] = [];
   const encoders: Array<ReturnType<typeof fakeEncoder>> = [];
@@ -205,6 +208,7 @@ function harness(options: { caps?: ScreenShareCapabilities } = {}) {
     createEncoder: (given) => {
       const encoder = fakeEncoder();
       encoder.bind(given);
+      if (options.encoderStartError) encoder.client.start = () => { throw options.encoderStartError; };
       encoders.push(encoder);
       return encoder.client;
     },
@@ -709,6 +713,18 @@ describe("pushing frames", () => {
 });
 
 describe("ending a share", () => {
+  it("cleans up capture and the backend when worker startup throws synchronously", async () => {
+    const h = harness({ encoderStartError: new DOMException("stream transfer unsupported", "DataCloneError") });
+    const pending = h.controller.start({ surface: "monitor", quality: Q1080, capabilities: capabilities() });
+    await tick();
+    const stream = new FakeStream(new FakeTrack({ width: 1_280, height: 720 }));
+    h.pick.answers[0]!.resolve(stream);
+    expect(await pending).toEqual({ ok: false, reason: "capture_failed", name: "DataCloneError" });
+    expect(stream.getVideoTracks()[0]!.stopped).toBe(true);
+    expect(h.encoder().named("stop")).toHaveLength(1);
+    expect(h.handle.stop).toHaveBeenCalledOnce();
+    expect(h.controller.getState().phase).toBe("idle");
+  });
   it("stops the encoder, the capture and the share when the encoder fails", async () => {
     const h = harness();
     const { track } = await h.goLive();
@@ -1173,6 +1189,47 @@ describe("the camera", () => {
     expect(h.controller.getState().facing).toBe("environment");
     expect(h.encoder().named("replaceSource")).toHaveLength(1);
     expect(h.backendStart).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the share when opening the other camera ends the previous track", async () => {
+    const { h, track } = await cameraLive();
+    const changing = h.controller.changeSource();
+    track.end();
+    await tick();
+    const replacement = new FakeTrack({ width: 360, height: 640 });
+    h.pick.answers.at(-1)?.resolve(new FakeStream(replacement));
+    expect(await changing).toEqual({ ok: true });
+    expect(h.handle.stop).not.toHaveBeenCalled();
+    expect(h.controller.getState()).toMatchObject({ phase: "live", facing: "environment", ended: null });
+    expect(track.listenerCount).toBe(0);
+    expect(replacement.listenerCount).toBe(1);
+    replacement.end();
+    await tick();
+    expect(h.handle.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("restores the old camera's end listener if a rejected flip leaves it live", async () => {
+    const { h, track } = await cameraLive();
+    const changing = h.controller.changeSource();
+    h.pick.answers.at(-1)?.reject(Object.assign(new Error("no"), { name: "NotAllowedError" }));
+    expect(await changing).toEqual({ ok: false, reason: "capture_denied" });
+    expect(h.controller.getState()).toMatchObject({ phase: "live", facing: "user", changing: false });
+    expect(track.listenerCount).toBe(1);
+    track.end();
+    await tick();
+    expect(h.handle.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("cleans up a rejected flip if the old camera already ended", async () => {
+    const { h, track } = await cameraLive();
+    const changing = h.controller.changeSource();
+    track.end();
+    h.pick.answers.at(-1)?.reject(Object.assign(new Error("no"), { name: "NotReadableError" }));
+    expect((await changing).ok).toBe(false);
+    expect(h.controller.getState()).toMatchObject({ phase: "idle", ended: { reason: "source_closed" } });
+    expect(track.listenerCount).toBe(0);
+    expect(h.handle.stop).toHaveBeenCalledTimes(1);
+    expect(h.encoder().named("stop")).toHaveLength(1);
   });
 
   it("answers a refused camera as denied, and a device without a camera preset as unsupported", async () => {

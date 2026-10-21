@@ -7,6 +7,11 @@ import type {
   EncodeStart,
   EncodeTargets,
 } from "./encodeRuntime";
+import { sendFrameSource } from "./frameChannel";
+
+export type EncodeWorkerRequest = Exclude<EncodeRequest, { type: "start" | "source" }>
+  | ({ type: "start"; port: MessagePort } & Omit<EncodeStart, "readable">)
+  | { type: "source"; port: MessagePort };
 
 /** One encoded frame, as a frame message (`bridge/screenShareFrame.ts`) ready to push. */
 export interface EncodedFrame {
@@ -24,14 +29,14 @@ export interface EncodeHandlers {
 
 /** What the client needs of a worker. */
 export interface EncodeWorkerLike {
-  postMessage(message: EncodeRequest, transfer?: Transferable[]): void;
+  postMessage(message: EncodeWorkerRequest, transfer?: Transferable[]): void;
   terminate(): void;
   onmessage: ((event: MessageEvent<EncodeResponse>) => void) | null;
   onerror: ((event: ErrorEvent) => void) | null;
 }
 
 export interface EncodeClient {
-  /** Starts encoding the frames of `input.readable`, which moves to the worker. */
+  /** Starts encoding demand-driven frames over a transferable port. */
   start(input: EncodeStart): void;
   /** A new capture track: its frames replace the old ones', and the next frame is a keyframe. */
   replaceSource(readable: ReadableStream<VideoFrame>): void;
@@ -55,6 +60,19 @@ export function createEncodeClient(
 ): EncodeClient {
   const worker = createWorker();
   let stopped = false;
+  let source: ReturnType<typeof sendFrameSource> | undefined;
+  const moveSource = (readable: ReadableStream<VideoFrame>, request: Omit<EncodeStart, "readable"> | null) => {
+    source?.cancel();
+    source = sendFrameSource(readable);
+    try {
+      worker.postMessage(request === null ? { type: "source", port: source.port }
+        : { type: "start", ...request, port: source.port }, [source.port]);
+    } catch (error) {
+      source.cancel();
+      source.port.close();
+      throw error;
+    }
+  };
   worker.onmessage = (event) => {
     if (stopped) return;
     const response = event.data;
@@ -73,10 +91,11 @@ export function createEncodeClient(
   };
   return {
     start(input) {
-      worker.postMessage({ type: "start", ...input }, [input.readable]);
+      const { readable, ...settings } = input;
+      moveSource(readable, settings);
     },
     replaceSource(readable) {
-      worker.postMessage({ type: "source", readable }, [readable]);
+      moveSource(readable, null);
     },
     setTargets(targets) {
       worker.postMessage({ type: "targets", ...targets });
@@ -87,8 +106,9 @@ export function createEncodeClient(
     stop() {
       if (stopped) return;
       stopped = true;
-      worker.postMessage({ type: "stop" });
-      worker.terminate();
+      source?.cancel();
+      try { worker.postMessage({ type: "stop" }); }
+      finally { worker.terminate(); }
     },
   };
 }

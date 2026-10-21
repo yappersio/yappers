@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { createEncodeClient, type EncodeWorkerLike } from "./encodeClient";
-import type { EncodeRequest, EncodeResponse } from "./encodeRuntime";
+import { createEncodeClient, type EncodeWorkerLike, type EncodeWorkerRequest } from "./encodeClient";
+import type { EncodeResponse } from "./encodeRuntime";
 import type { EncoderChoice } from "./screenSharePresets";
 
 function fakeWorker() {
-  const posted: Array<{ request: EncodeRequest; transfer: Transferable[] | undefined }> = [];
+  const posted: Array<{ request: EncodeWorkerRequest; transfer: Transferable[] | undefined }> = [];
   const worker: EncodeWorkerLike = {
     postMessage: (request, transfer) => void posted.push({ request, transfer }),
     terminate: vi.fn(),
@@ -26,7 +26,7 @@ const choice: EncoderChoice = {
 };
 
 describe("the encode client", () => {
-  it("moves the capture stream to the worker with the start", () => {
+  it("moves a port rather than the unsupported capture stream with the start", () => {
     const { worker, posted } = fakeWorker();
     const client = createEncodeClient({ onFrame: vi.fn(), onError: vi.fn() }, () => worker);
     const stream = readable();
@@ -41,13 +41,14 @@ describe("the encode client", () => {
     expect(posted).toHaveLength(1);
     expect(posted[0]?.request).toMatchObject({
       type: "start",
-      readable: stream,
       size: { width: 1_280, height: 720 },
       fps: 30,
       bitrateBps: 1_500_000,
       generation: 7n,
     });
-    expect(posted[0]?.transfer).toEqual([stream]);
+    expect(posted[0]?.request).not.toHaveProperty("readable");
+    expect(posted[0]?.transfer?.[0]).toBeInstanceOf(MessagePort);
+    client.stop();
   });
 
   it("passes a new source, the targets and a keyframe request on", () => {
@@ -58,12 +59,13 @@ describe("the encode client", () => {
     client.setTargets({ bitrateBps: 900_000, fps: 15, size: { width: 640, height: 360 }, choice });
     client.requestKeyframe();
     expect(posted.map(({ request }) => request)).toEqual([
-      { type: "source", readable: stream },
+      { type: "source", port: expect.any(MessagePort) },
       { type: "targets", bitrateBps: 900_000, fps: 15, size: { width: 640, height: 360 }, choice },
       { type: "keyframe" },
     ]);
-    expect(posted[0]?.transfer).toEqual([stream]);
+    expect(posted[0]?.transfer?.[0]).toBeInstanceOf(MessagePort);
     expect(posted[1]?.transfer).toBeUndefined();
+    client.stop();
   });
 
   it("hands on the frames the worker posts, and its failures", () => {

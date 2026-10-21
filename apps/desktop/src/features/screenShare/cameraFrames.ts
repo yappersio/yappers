@@ -39,13 +39,15 @@ export function cameraFrames(track: MediaStreamTrack): ReadableStream<VideoFrame
     },
     pull(controller) {
       if (stopped || callback !== null) return;
-      const frame: VideoFrameRequestCallback = (now, metadata) => {
+      const frame: VideoFrameRequestCallback = (now) => {
         callback = null;
         if (stopped) return;
         if (now - last < 1_000 / 15) { callback = video.requestVideoFrameCallback(frame); return; }
         clearTimeout(deadline);
         try {
-          controller.enqueue(new VideoFrame(video, { timestamp: Math.round(metadata.mediaTime * 1_000_000) }));
+          // WebKit can report mediaTime=0 for every live camera frame. Use the
+          // callback's monotonic clock so the encoder does not drop them as duplicates.
+          controller.enqueue(new VideoFrame(video, { timestamp: Math.round(now * 1_000) }));
           last = now;
         } catch (error) { controller.error(error); cleanup(); }
       };

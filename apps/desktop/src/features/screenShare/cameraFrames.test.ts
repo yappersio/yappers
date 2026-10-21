@@ -16,7 +16,7 @@ function setup(play = Promise.resolve()) {
   vi.stubGlobal("VideoFrame", class { constructor(_source: unknown, init: { timestamp: number }) { frames.push(init); } });
   const track = Object.assign(new EventTarget(), { readyState: "live", stop: vi.fn() });
   const reader = cameraFrames(track as unknown as MediaStreamTrack).getReader();
-  const frame = (now: number) => { const current = callback; callback = undefined; current?.(now, { mediaTime: now / 1_000 } as VideoFrameCallbackMetadata); };
+  const frame = (now: number, mediaTime = now / 1_000) => { const current = callback; callback = undefined; current?.(now, { mediaTime } as VideoFrameCallbackMetadata); };
   return { video, track, frames, reader, frame };
 }
 describe("WebKit camera frames", () => {
@@ -49,6 +49,13 @@ describe("WebKit camera frames", () => {
     expect(video.srcObject).toBeNull();
     expect(video.remove).toHaveBeenCalledOnce();
     expect(track.stop).not.toHaveBeenCalled();
+  });
+  it("advances live camera timestamps when WebKit reports a constant mediaTime", async () => {
+    const { reader, frames, frame } = setup();
+    const first = reader.read(); await Promise.resolve(); frame(100, 0); await first;
+    const second = reader.read(); await Promise.resolve(); frame(180, 0); await second;
+    expect(frames).toEqual([{ timestamp: 100_000 }, { timestamp: 180_000 }]);
+    await reader.cancel();
   });
   it("closes a pending read when the source ends", async () => {
     const { reader, track, video } = setup();

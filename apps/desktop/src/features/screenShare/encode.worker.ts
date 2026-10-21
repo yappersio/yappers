@@ -2,11 +2,13 @@
 // (`worker: { format: "es" }`). It hands every message to the encode runtime
 // (`encodeRuntime.ts`), which holds all the logic; this entry only names the worker's own scope.
 
-import { createEncodeRuntime, type EncodeRequest, type EncodeResponse } from "./encodeRuntime";
+import { createEncodeRuntime, type EncodeResponse } from "./encodeRuntime";
+import type { EncodeWorkerRequest } from "./encodeClient";
+import { receiveFrameSource } from "./frameChannel";
 
 interface EncodeWorkerScope {
   postMessage(message: EncodeResponse, transfer: Transferable[]): void;
-  addEventListener(type: "message", listener: (event: MessageEvent<EncodeRequest>) => void): void;
+  addEventListener(type: "message", listener: (event: MessageEvent<EncodeWorkerRequest>) => void): void;
   setTimeout(callback: () => void, ms: number): number;
   clearTimeout(timer: number): void;
   performance: Pick<Performance, "now">;
@@ -27,4 +29,9 @@ const runtime = createEncodeRuntime({
   now: () => scope.performance.now(),
 });
 
-scope.addEventListener("message", (event) => runtime.handle(event.data));
+scope.addEventListener("message", ({ data }) => {
+  if (data.type === "start" || data.type === "source") {
+    const { port, ...request } = data;
+    runtime.handle({ ...request, readable: receiveFrameSource(port) });
+  } else runtime.handle(data);
+});
