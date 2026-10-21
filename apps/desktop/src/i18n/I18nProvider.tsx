@@ -76,6 +76,11 @@ export function I18nProvider({
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
 }
 
+/** The i18n context, or null outside an I18nProvider: for shared primitives that must render standalone. */
+export function useOptionalI18n(): I18nContextValue | null {
+  return useContext(I18nContext);
+}
+
 export function useI18n(): I18nContextValue {
   const value = useContext(I18nContext);
   if (value === null) {
