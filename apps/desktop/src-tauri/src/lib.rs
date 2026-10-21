@@ -31,10 +31,12 @@ mod installer_splash;
 mod invalidation;
 #[cfg(target_os = "ios")]
 mod ios_audio;
-#[cfg(target_os = "ios")]
-mod ios_push;
 #[cfg(any(target_os = "ios", test))]
 mod ios_backup;
+#[cfg(target_os = "ios")]
+mod ios_biometric;
+#[cfg(target_os = "ios")]
+mod ios_push;
 mod latency_trace;
 mod link_image;
 mod link_metadata;

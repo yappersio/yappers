@@ -20,7 +20,7 @@ import {
 import { commandErrorCode } from "../../bridge/commandErrors";
 import { lockSettingsStatus, unlockWithBiometric } from "../../bridge/lockSettingsBridge";
 import { useI18n } from "../../i18n/I18nProvider";
-import { isAndroidRuntime } from "../../shared/platform/mobileRuntime";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubField } from "../../shared/ui/primitive/HubField";
@@ -274,7 +274,7 @@ export function LockPrompt({ kind }: { kind: "sealed" | "locked" }) {
   };
   const asked = useRef(false);
   useEffect(() => {
-    if (!isAndroidRuntime()) return;
+    if (!isMobileRuntime()) return;
     void lockSettingsStatus().then((settings) => {
       setBiometric(settings.biometricOffered);
       if (settings.biometricOffered && !asked.current) { asked.current = true; void fingerprint(); }

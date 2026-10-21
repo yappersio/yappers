@@ -100,13 +100,51 @@ pub(crate) fn wrap_aad(account: &[u8; 32], binding: &[u8; 32]) -> [u8; 32] {
 
 /// This boot's identity; `None` where the system does not tell one (no biometric unlock there).
 pub(crate) fn current_boot() -> Option<String> {
-    if !cfg!(target_os = "android") {
-        return None;
+    #[cfg(target_os = "ios")]
+    {
+        use std::ffi::{c_char, c_int, c_void};
+        unsafe extern "C" {
+            fn sysctlbyname(
+                name: *const c_char,
+                old: *mut c_void,
+                len: *mut usize,
+                new: *mut c_void,
+                new_len: usize,
+            ) -> c_int;
+        }
+        let mut bytes = [0u8; 64];
+        let mut length = bytes.len();
+        // A read-only per-boot UUID, not the boot volume UUID. Never fall back to a
+        // persisted/random identifier: an unavailable OS value requires the password.
+        let result = unsafe {
+            sysctlbyname(
+                c"kern.bootsessionuuid".as_ptr(),
+                bytes.as_mut_ptr().cast(),
+                &mut length,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if result != 0 || length == 0 || length > bytes.len() {
+            return None;
+        }
+        let value = std::ffi::CStr::from_bytes_with_nul(&bytes[..length])
+            .ok()?
+            .to_str()
+            .ok()?;
+        return (!value.is_empty()).then(|| value.to_owned());
     }
-    std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
-        .ok()
-        .map(|boot| boot.trim().to_owned())
-        .filter(|boot| !boot.is_empty() && boot.len() <= 64)
+    #[cfg(target_os = "android")]
+    {
+        std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+            .ok()
+            .map(|boot| boot.trim().to_owned())
+            .filter(|boot| !boot.is_empty() && boot.len() <= 64)
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        None
+    }
 }
 
 fn sidecar_path(data_dir: &Path) -> PathBuf {

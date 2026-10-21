@@ -43,6 +43,8 @@ pub async fn app_password_set(
     let status = state
         .app_password_set(current_password, new_password)
         .await?;
+    #[cfg(target_os = "ios")]
+    crate::ios_biometric::forget(&state);
     emit(&app, status);
     emit_deadhand_status(&app);
     Ok(status)
@@ -55,6 +57,8 @@ pub async fn app_password_remove(
     state: State<'_, DesktopState>,
 ) -> Result<AppLockStatusResponse, CommandError> {
     let status = state.app_password_remove(current_password).await?;
+    #[cfg(target_os = "ios")]
+    crate::ios_biometric::forget(&state);
     emit(&app, status);
     emit_deadhand_status(&app);
     Ok(status)

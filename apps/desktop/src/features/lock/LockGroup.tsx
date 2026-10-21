@@ -18,7 +18,7 @@ import {
   type LockSettingsStatus,
 } from "../../bridge/lockSettingsBridge";
 import { useI18n } from "../../i18n/I18nProvider";
-import { isAndroidRuntime } from "../../shared/platform/mobileRuntime";
+import { isAndroidRuntime, isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { toast } from "../../shared/ui/overlay/toast";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
@@ -34,7 +34,7 @@ type Change = { kind: "biometric"; on: boolean } | { kind: "calls"; on: boolean 
 export function LockGroup({ passwordSet, revision = 0 }: { passwordSet: boolean; revision?: number }) {
   const { messages } = useI18n();
   const text = messages.lock.lockGroup;
-  const phone = isAndroidRuntime();
+  const phone = isMobileRuntime();
   const [settings, setSettings] = useState<LockSettingsStatus | null>(null);
   const [passwordForm, setPasswordForm] = useState<"set" | "remove" | null>(null);
   const [change, setChange] = useState<Change | null>(null);
@@ -95,7 +95,7 @@ export function LockGroup({ passwordSet, revision = 0 }: { passwordSet: boolean;
         <HubSwitch label={text.biometric} checked={settings.biometricEnabled} disabled={busy}
           onCheckedChange={(on) => ask({ kind: "biometric", on })} />
       )}
-      {phone && (
+      {isAndroidRuntime() && (
         <HubSwitch label={text.callsRequireUnlock} checked={settings?.callsRequireUnlock ?? true} disabled={busy}
           onCheckedChange={(on) => ask({ kind: "calls", on })} />
       )}

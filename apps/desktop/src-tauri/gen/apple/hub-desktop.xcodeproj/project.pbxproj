@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A10B10000000000000000013 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = A10B10000000000000000014 /* InfoPlist.strings */; };
+		A10B10000000000000000011 /* IOSBiometric.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10B10000000000000000012 /* IOSBiometric.swift */; };
 		A10B10000000000000000001 /* IOSPush.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10B10000000000000000002 /* IOSPush.swift */; };
 		A10B10000000000000000003 /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = A10B10000000000000000004 /* Localizable.strings */; };
 		1736D83BA3A438882A4B2A10 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = C554DF4171E7467EBD2F7113 /* Assets.xcassets */; };
@@ -29,6 +31,9 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		A10B10000000000000000015 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		A10B10000000000000000016 /* tr */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = tr; path = tr.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		A10B10000000000000000012 /* IOSBiometric.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSBiometric.swift; sourceTree = "<group>"; };
 		A10B10000000000000000002 /* IOSPush.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSPush.swift; sourceTree = "<group>"; };
 		A10B10000000000000000005 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/Localizable.strings; sourceTree = "<group>"; };
 		A10B10000000000000000006 /* tr */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = tr; path = tr.lproj/Localizable.strings; sourceTree = "<group>"; };
@@ -298,8 +303,10 @@
 			isa = PBXGroup;
 			children = (
 				A0252C45C693B84D00B86062 /* IOSNativeBridge.swift */,
+				A10B10000000000000000012 /* IOSBiometric.swift */,
 				A10B10000000000000000002 /* IOSPush.swift */,
 				A10B10000000000000000004 /* Localizable.strings */,
+				A10B10000000000000000014 /* InfoPlist.strings */,
 				F099EB5716C33B3D4FADAED7 /* main.mm */,
 				2ECAB60BA093F23D324AB91B /* bindings */,
 			);
@@ -641,6 +648,7 @@
 			files = (
 				1736D83BA3A438882A4B2A10 /* Assets.xcassets in Resources */,
 				A10B10000000000000000003 /* Localizable.strings in Resources */,
+				A10B10000000000000000013 /* InfoPlist.strings in Resources */,
 				28E1C07D48CA5751F8D07DE7 /* LaunchScreen.storyboard in Resources */,
 				846A0527149975300107D024 /* assets in Resources */,
 				84D7534CBEE8A6BE770DEB84 /* libapp.a in Resources */,
@@ -679,6 +687,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				6EB8E1626612C21AB8C79B13 /* IOSNativeBridge.swift in Sources */,
+				A10B10000000000000000011 /* IOSBiometric.swift in Sources */,
 				A10B10000000000000000001 /* IOSPush.swift in Sources */,
 				527E3E33AAB0AEFC0AA3F1E9 /* main.mm in Sources */,
 			);
@@ -687,6 +696,7 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin XCBuildConfiguration section */
+		A10B10000000000000000014 /* InfoPlist.strings */ = {isa = PBXVariantGroup; children = (A10B10000000000000000015, A10B10000000000000000016); name = InfoPlist.strings; sourceTree = "<group>"; };
 		A10B10000000000000000004 /* Localizable.strings */ = {isa = PBXVariantGroup; children = (A10B10000000000000000005, A10B10000000000000000006); name = Localizable.strings; sourceTree = "<group>"; };
 		550000625DF9A2F369378808 /* release */ = {
 			isa = XCBuildConfiguration;

@@ -94,6 +94,8 @@ pub(crate) async fn wipe_and_restart<T>(
     app: &AppHandle,
     state: &DesktopState,
 ) -> Result<T, CommandError> {
+    #[cfg(target_os = "ios")]
+    let biometric_alias = crate::ios_biometric::alias(state).ok();
     let window = app.get_webview_window(MAIN_WINDOW_LABEL);
     if let Some(window) = &window {
         let _ = window.hide();
@@ -110,6 +112,10 @@ pub(crate) async fn wipe_and_restart<T>(
     }
     if let Some(window) = &window {
         let _ = window.clear_all_browsing_data();
+    }
+    #[cfg(target_os = "ios")]
+    if let Some(alias) = biometric_alias {
+        crate::ios_biometric::delete(alias);
     }
     app.request_restart();
     std::future::pending().await

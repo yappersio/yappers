@@ -28,8 +28,8 @@ pub struct LockSettingsStatus {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BiometricPromptCopy {
-    title: String,
-    use_password: String,
+    pub(crate) title: String,
+    pub(crate) use_password: String,
 }
 
 fn unavailable() -> CommandError {
@@ -166,7 +166,10 @@ mod native {
     }
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(target_os = "ios")]
+use crate::ios_biometric as native;
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod native {
     use zeroize::Zeroizing;
 
