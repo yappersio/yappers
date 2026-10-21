@@ -9,8 +9,8 @@ export function installIosKeyboardViewport(): void {
   const publish = () => {
     frame = 0;
     const height = viewport?.height ?? window.innerHeight;
-    // iOS reduces innerHeight by the outer focus scroll; adding it back recovers the layout height.
-    const layoutHeight = window.innerHeight + window.scrollY;
+    // The layout viewport stays stable when WKWebView scrolls a focused input into view.
+    const layoutHeight = root.clientHeight;
     const inset = Math.max(0, layoutHeight - height);
     root.style.setProperty("--hub-mobile-viewport-height", `${height}px`);
     root.style.setProperty("--hub-mobile-keyboard-inset", `${inset}px`);
