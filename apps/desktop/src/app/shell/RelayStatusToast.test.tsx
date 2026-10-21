@@ -56,13 +56,13 @@ describe("relayToastMessage", () => {
 
   it("says a relay fell back and came back, in English", () => {
     expect(relayToastMessage(toast("fell_back", "relay.example.org"), networkMessages)).toBe(
-      "Your relay relay.example.org isn't answering. Yappers switched to the default relays.",
+      "relay.example.org isn't answering. Yappers is using another relay.",
     );
     expect(relayToastMessage(toast("fell_back", null), networkMessages)).toBe(
-      "Your relays aren't answering. Yappers switched to the default relays.",
+      "Preferred relays aren't answering. Yappers is using another relay.",
     );
     expect(relayToastMessage(toast("recovered", "relay.example.org"), networkMessages)).toBe(
-      "Your relay relay.example.org is answering again. Yappers is using it.",
+      "relay.example.org is answering again. Yappers is using it.",
     );
   });
 

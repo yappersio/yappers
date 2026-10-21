@@ -137,7 +137,7 @@ describe("NetworkSettingsView", () => {
 
   it("says the default relays are the Yappers relays", () => {
     const html = render();
-    expect(option(html, "default")).toContain("The Yappers relays (Europe, US).");
+    expect(option(html, "default")).toContain("Space relays first, then Yappers relays (Europe, US).");
     expect(option(render({ locale: "tr" }), "default")).toContain(
       "Yappers sunucuları (Avrupa, ABD).",
     );
@@ -229,7 +229,7 @@ describe("NetworkSettingsView", () => {
     [
       { kind: "fallen_back", home: "https://default.example.org/", seq: 1 },
       true,
-      "Your relay isn&#x27;t answering, so Yappers is using the default relays.",
+      "Preferred relays aren&#x27;t answering, so Yappers is using the app&#x27;s relays.",
     ],
     [{ kind: "off", home: null, seq: 1 }, true, "Relays are off while the network isn&#x27;t running."],
     [{ kind: "off", home: null, seq: 1 }, false, "Relays are off on the local network."],
@@ -248,7 +248,7 @@ describe("NetworkSettingsView", () => {
         locale: "tr",
         status: { kind: "fallen_back", home: "https://default.example.org/", seq: 1 },
       }),
-    ).toContain("Sunucun yanıt vermiyor");
+    ).toContain("Tercih edilen sunucular yanıt vermiyor");
     expect(
       render({ locale: "tr", settings: { ...DEFAULT_SETTINGS, applies: false } }),
     ).toContain("Yerel ağda aktarma sunucusu kullanılmıyor.");
