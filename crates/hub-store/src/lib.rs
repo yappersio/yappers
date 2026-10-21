@@ -58,7 +58,6 @@ pub use account_export_destination::{
     admit_account_export_destination,
 };
 mod account_restore;
-mod account_verified_signatures;
 mod account_view;
 mod audio_session;
 mod authority_commit;

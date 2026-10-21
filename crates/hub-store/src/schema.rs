@@ -179,10 +179,6 @@ pub(crate) const ROOM_SCOPED_GOV_STUBS: TableDefinition<&[u8], &[u8]> =
 /// (`crate::parked_unknown`).
 pub(crate) const PARKED_UNKNOWN: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("parked_unknown");
-/// P-ACCOUNT-LOG AL3: the account source signatures this device verified
-/// (`crate::account_verified_signatures`).
-pub(crate) const ACCOUNT_VERIFIED_SIGNATURES: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("account_verified_signatures");
 /// P-NO-CAPS D2: the block index (`crate::account_blocks`).
 pub(crate) const ACCOUNT_BLOCKS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("account_blocks");

@@ -219,7 +219,7 @@ impl HubApp {
             .account_views()
             .load_checkpoint_candidate(local_account)?
             .with_projected_peer_governance(projected_peer)?;
-        let prepared = prepare_account_view_from_evidence(self.store(), evidence, false, None)?;
+        let prepared = prepare_account_view_from_evidence(evidence, false, None)?;
         let PreparedAccountViewPublication {
             evidence,
             checkpoint,
@@ -630,7 +630,7 @@ pub(crate) fn prepare_account_view_publication(
     let evidence = store
         .account_views()
         .load_publication_candidate(account_id, packet_id)?;
-    prepare_account_view_from_evidence(store, evidence, true, None)
+    prepare_account_view_from_evidence(evidence, true, None)
 }
 
 pub(crate) fn prepare_rebuilt_account_view(
@@ -651,7 +651,7 @@ pub(crate) fn prepare_growth_account_view(
     let evidence = store
         .account_views()
         .load_growth_candidate(account_id, peer)?;
-    prepare_account_view_from_evidence(store, evidence, false, None)
+    prepare_account_view_from_evidence(evidence, false, None)
 }
 
 pub(crate) fn prepare_rebuilt_account_view_with_authority(
@@ -670,7 +670,7 @@ pub(crate) fn prepare_rebuilt_account_view_with_authority(
         }
         None => None,
     };
-    prepare_account_view_from_evidence(store, evidence, false, authority)
+    prepare_account_view_from_evidence(evidence, false, authority)
 }
 
 /// SW-23: the account's current view for a read-only fold -- the Space
@@ -696,7 +696,7 @@ pub(crate) fn prepare_account_view_for_reading(
         }
         None => None,
     };
-    prepare_account_view_from_evidence(store, evidence, false, authority)
+    prepare_account_view_from_evidence(evidence, false, authority)
 }
 
 pub(crate) fn prepare_checkpoint_candidate_with_peer_governance(
@@ -709,11 +709,10 @@ pub(crate) fn prepare_checkpoint_candidate_with_peer_governance(
     if evidence.peer_governance().is_empty() {
         return Ok(None);
     }
-    prepare_account_view_from_evidence(store, evidence, false, None).map(Some)
+    prepare_account_view_from_evidence(evidence, false, None).map(Some)
 }
 
 fn prepare_account_view_from_evidence(
-    store: &Store,
     evidence: UntrustedAccountViewEvidence,
     finalize_publication: bool,
     cached_authority: Option<&crate::CurrentManifestAuthority>,
@@ -785,13 +784,8 @@ fn prepare_account_view_from_evidence(
         },
         |catalog| catalog,
     );
-    let (applied_checkpoint, source_reductions, account_documents) = reduce_local_account_evidence(
-        store,
-        account_id,
-        local_governance,
-        local_manifests,
-        &evidence,
-    )?;
+    let (applied_checkpoint, source_reductions, account_documents) =
+        reduce_local_account_evidence(account_id, local_governance, local_manifests, &evidence)?;
     let document_catalog = DocumentCatalog::new(account_id, &account_documents)?;
     let input = AccountReducerInput {
         account_id,
@@ -841,7 +835,6 @@ fn prepare_account_view_from_evidence(
 }
 
 fn reduce_local_account_evidence(
-    store: &Store,
     account_id: AccountId,
     governance: &CompleteGovernance,
     manifests: &ManifestCatalog,
@@ -912,8 +905,7 @@ fn reduce_local_account_evidence(
     // Every chain reduces under the account's winning checkpoint, which links a covered selector
     // over its pruned operations (P-ACCOUNT-LOG AL5). A container whose rotating checkpoint does
     // not apply yet leaves the account under the previous checkpoint; it never blocks the view.
-    let reduced = crate::rebuild::reduce_account_sources_once_verified(
-        store,
+    let reduced = hub_viewbase::checkpoint::reduce_verified_account_sources_with_rotation(
         account_id,
         governance,
         &operations_by_selector,

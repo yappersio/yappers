@@ -830,3 +830,100 @@ fn unsupported_or_unverified_restore_files_never_replace_a_valid_newest_copy() {
         Some(offers.newer)
     );
 }
+
+/// V5 uses the production backup record-ingress path, not a mock verifier.
+#[test]
+fn v5_stored_rebuild_trusts_corruption_but_record_ingress_rejects_without_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(dir.path())).unwrap();
+    let password = VaultPassword::new("w3-ingress-boundary");
+    app.create_account(InitialVaultProtector::Password(&password))
+        .unwrap();
+    set_profile(&app, &password, "Admitted profile", 1001);
+    let identity = app.store().local_identity().unwrap().unwrap();
+    let owner = identity.account_id();
+    let selector = hub_store::SourceSelector {
+        account_id: owner,
+        device_id: identity.device_id(),
+        device_generation: identity.device_generation(),
+    };
+    let head = app.store().local_sources().head(selector).unwrap().unwrap();
+    let chain = app.store().local_sources().load_chain(selector).unwrap();
+    let mut unsigned = chain.last().unwrap().unsigned.clone();
+    unsigned.id_body.source_seq = head.source_seq + 1;
+    unsigned.id_body.previous_operation_id = Some(head.operation_id);
+    unsigned.id_body.created_at_ms += 1;
+    unsigned.operation_id = hub_core::governance::derive_operation_id(&unsigned.id_body).unwrap();
+    let device = app.unlock_local_device_password(&password, 1002).unwrap();
+    let mut corrupted = device.signing_device().sign_operation(unsigned).unwrap();
+    let mut signature = corrupted.device_signature.into_bytes();
+    signature[0] ^= 1;
+    corrupted.device_signature = hub_core::wire::Ed25519Signature::from_bytes(signature);
+    let root = unlock_root(&app, &password);
+    let backup = app
+        .export_account_state(Some(&root), preferences("dark"), &mut OsEntropy)
+        .unwrap();
+    let mut snapshot: AccountStateExport =
+        decode_canonical_body(&root.open_account_backup(backup.bytes()).unwrap()).unwrap();
+    snapshot.account_carry = BoundedVec::new(vec![corrupted.clone()]).unwrap();
+    let evidence = app.backup_adoption_evidence(owner).unwrap();
+    let before = app.store().persisted_rows_fingerprint().unwrap();
+    // This is exactly the record-admission method called by adopt_account_backup;
+    // the outer encrypted-file journal is outside the record acceptance boundary.
+    assert_eq!(
+        app.merge_backup_account_records(identity, &snapshot, Some(&evidence)),
+        (0, 1)
+    );
+    assert_eq!(app.store().persisted_rows_fingerprint().unwrap(), before);
+    let descriptor = AccountDocumentDescriptor::account_core_generation(owner, 1).unwrap();
+    let verified = crate::rebuild_account_from_store_with_evidence(
+        app.store(),
+        owner,
+        std::slice::from_ref(&descriptor.body),
+        std::slice::from_ref(&corrupted),
+    )
+    .unwrap();
+    assert!(
+        verified
+            .sources
+            .iter()
+            .flat_map(|s| s.rejected())
+            .any(|rejected| {
+                rejected.operation_id == corrupted.unsigned.operation_id
+                    && rejected.reason == hub_viewbase::SourceRejectionReason::InvalidSignature
+            })
+    );
+    assert_eq!(app.store().persisted_rows_fingerprint().unwrap(), before);
+    // Simulate corruption of already-admitted journal bytes; append is not an ingress API.
+    app.store()
+        .local_sources()
+        .append(&corrupted, Some(head))
+        .unwrap();
+    let before_rebuild = app.store().persisted_rows_fingerprint().unwrap();
+    let stored = crate::rebuild_account_from_store(
+        app.store(),
+        owner,
+        std::slice::from_ref(&descriptor.body),
+    )
+    .unwrap();
+    assert!(
+        stored
+            .sources
+            .iter()
+            .flat_map(|s| s.accepted())
+            .any(|accepted| accepted.operation() == &corrupted)
+    );
+    assert_eq!(
+        app.store().persisted_rows_fingerprint().unwrap(),
+        before_rebuild
+    );
+    // Even the same now-held bytes must not turn a fresh external record into trusted input.
+    assert_eq!(
+        app.merge_backup_account_records(identity, &snapshot, Some(&evidence)),
+        (0, 1)
+    );
+    assert_eq!(
+        app.store().persisted_rows_fingerprint().unwrap(),
+        before_rebuild
+    );
+}

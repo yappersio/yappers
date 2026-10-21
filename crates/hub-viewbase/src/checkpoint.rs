@@ -35,8 +35,8 @@ use crate::{
     governance::CompleteGovernance,
     manifest_catalog::ManifestCatalog,
     source::{
-        AcceptedSourceOperation, SourceReduceError, SourceReduction, SourceRejectionReason,
-        VerifiedSignatures, reduce_covered_source_generation,
+        AcceptedSourceOperation, SourceAdmission, SourceReduceError, SourceReduction,
+        SourceRejectionReason, reduce_covered_source_generation,
     },
 };
 
@@ -612,33 +612,31 @@ impl Candidate {
 /// covered head, and the accepted operations at or below its covered heads that are not
 /// prunable match its count and digest. One whose current operations have not all arrived yet
 /// waits; one whose digest differs is passed over. Without a valid candidate every chain is
-/// reduced as it stands. A signature `signatures` holds verified is not checked again (AL3).
-pub fn reduce_account_sources(
+/// reduced as it stands. Every input signature is verified.
+pub fn reduce_verified_account_sources(
     account_id: AccountId,
     governance: &CompleteGovernance,
     chains: &BTreeMap<SourceSelectorKey, Vec<SignedOp>>,
     manifests: &ManifestCatalog,
-    signatures: &VerifiedSignatures,
 ) -> AccountSourceReductions {
     reduce_account_sources_inner(
         account_id,
         governance,
         chains,
         manifests,
-        signatures,
+        SourceAdmission::VerifiedInput,
         None,
         &BTreeMap::new(),
     )
 }
 
-/// [`reduce_account_sources`] that also judges rotating checkpoints, each against the container
+/// [`reduce_verified_account_sources`] that also judges rotating checkpoints, each against the container
 /// `rotations` holds for its generation. `documents` places every operation's document.
-pub fn reduce_account_sources_with_rotation(
+pub fn reduce_verified_account_sources_with_rotation(
     account_id: AccountId,
     governance: &CompleteGovernance,
     chains: &BTreeMap<SourceSelectorKey, Vec<SignedOp>>,
     manifests: &ManifestCatalog,
-    signatures: &VerifiedSignatures,
     documents: &DocumentCatalog,
     rotations: &BTreeMap<u32, RotatingCheckpointDocument>,
 ) -> AccountSourceReductions {
@@ -647,7 +645,37 @@ pub fn reduce_account_sources_with_rotation(
         governance,
         chains,
         manifests,
-        signatures,
+        SourceAdmission::VerifiedInput,
+        Some(documents),
+        rotations,
+    )
+}
+
+/// Reduces operations already admitted to durable storage without rechecking their
+/// device signatures. `store_admitted` must come only from the local source journal;
+/// `chains` can additionally contain untrusted replicated candidates. Only an exact
+/// journal copy skips verification, never another signature variant with the same ID.
+/// Integrity, manifests, governance, source links, freezes and checkpoints are checked.
+pub fn reduce_store_admitted_account_sources_with_rotation(
+    account_id: AccountId,
+    governance: &CompleteGovernance,
+    chains: &BTreeMap<SourceSelectorKey, Vec<SignedOp>>,
+    store_admitted: &BTreeMap<SourceSelectorKey, Vec<SignedOp>>,
+    manifests: &ManifestCatalog,
+    documents: &DocumentCatalog,
+    rotations: &BTreeMap<u32, RotatingCheckpointDocument>,
+) -> AccountSourceReductions {
+    let admitted = store_admitted
+        .values()
+        .flatten()
+        .map(|operation| (operation.unsigned.operation_id, operation))
+        .collect();
+    reduce_account_sources_inner(
+        account_id,
+        governance,
+        chains,
+        manifests,
+        SourceAdmission::StoreAdmitted(&admitted),
         Some(documents),
         rotations,
     )
@@ -658,7 +686,7 @@ fn reduce_account_sources_inner(
     governance: &CompleteGovernance,
     chains: &BTreeMap<SourceSelectorKey, Vec<SignedOp>>,
     manifests: &ManifestCatalog,
-    signatures: &VerifiedSignatures,
+    admission: SourceAdmission<'_>,
     documents: Option<&DocumentCatalog>,
     rotations: &BTreeMap<u32, RotatingCheckpointDocument>,
 ) -> AccountSourceReductions {
@@ -674,7 +702,7 @@ fn reduce_account_sources_inner(
             chains,
             manifests,
             Some(&candidate.checkpoint),
-            signatures,
+            admission,
         );
         let Some(rotation) = rotations
             .get(&candidate.core_generation)
@@ -767,7 +795,7 @@ fn reduce_account_sources_inner(
     }
     AccountSourceReductions {
         checkpoint: None,
-        reductions: reduce_chains(account_id, governance, chains, manifests, None, signatures),
+        reductions: reduce_chains(account_id, governance, chains, manifests, None, admission),
         diagnostics,
     }
 }
@@ -835,7 +863,7 @@ fn reduce_chains(
     chains: &BTreeMap<SourceSelectorKey, Vec<SignedOp>>,
     manifests: &ManifestCatalog,
     checkpoint: Option<&AccountCheckpoint>,
-    signatures: &VerifiedSignatures,
+    admission: SourceAdmission<'_>,
 ) -> BTreeMap<SourceSelectorKey, Result<SourceReduction, SourceReduceError>> {
     // A covered selector whose every operation was pruned still holds its covered head.
     let mut selectors = chains.keys().copied().collect::<BTreeSet<_>>();
@@ -865,7 +893,7 @@ fn reduce_chains(
                 operations,
                 manifests,
                 covered,
-                signatures,
+                admission,
             );
             ((device_id, device_generation), reduction)
         })

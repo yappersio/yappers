@@ -675,12 +675,11 @@ fn accepted_backup_core_records(
             }
         }
     }
-    let reduced = hub_viewbase::checkpoint::reduce_account_sources_with_rotation(
+    let reduced = hub_viewbase::checkpoint::reduce_verified_account_sources_with_rotation(
         owner,
         &evidence.governance,
         &chains,
         &evidence.manifests,
-        &hub_viewbase::source::VerifiedSignatures::default(),
         &catalog,
         &rotations,
     );

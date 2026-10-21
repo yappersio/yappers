@@ -21,8 +21,8 @@ use hub_core::{
 };
 use hub_viewbase::{
     AccountDocumentDescriptor, BlockInterval, DocumentCatalog, DocumentLimits, ManifestCatalog,
-    ValidatedAccountViewCheckpoint, VerifiedSignatures,
-    checkpoint::{RotatingCheckpointDocument, reduce_account_sources_with_rotation},
+    ValidatedAccountViewCheckpoint,
+    checkpoint::{RotatingCheckpointDocument, reduce_verified_account_sources_with_rotation},
     extract_saved_account_document, validate_complete_governance,
 };
 use redb::{ReadableDatabase, ReadableTable, WriteTransaction};
@@ -547,12 +547,11 @@ fn derive_revoke_target_head(
         .or_default();
     let documents = DocumentCatalog::new(selector.account_id, &descriptors)
         .map_err(|_| AccountViewEvidenceStoreError::InvalidCrossEvidence)?;
-    let mut reductions = reduce_account_sources_with_rotation(
+    let mut reductions = reduce_verified_account_sources_with_rotation(
         selector.account_id,
         &governance,
         &chains,
         &manifests,
-        &VerifiedSignatures::default(),
         &documents,
         &rotations,
     )

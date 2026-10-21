@@ -26,11 +26,11 @@ use hub_core::{
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
 use hub_viewbase::{
     AccountReducerInput, AccountReduction, AppliedAccountCheckpoint, CompleteGovernance,
-    DocumentCatalog, ExtractedDocument, ManifestCatalog, SourceReduction, VerifiedSignatures,
+    DocumentCatalog, ExtractedDocument, ManifestCatalog, SourceReduction,
     account_document::AccountDocumentDescriptor,
     checkpoint::{
         RotatingCheckpointDocument, prepare_rotating_account_checkpoint,
-        reduce_account_sources_with_rotation, rotating_current_set, rotation_retention,
+        reduce_verified_account_sources_with_rotation, rotating_current_set, rotation_retention,
         rotation_trails,
     },
     domain::DecodedDomainBody,
@@ -241,12 +241,11 @@ fn fold(world: &World, documents: &BTreeMap<u32, BTreeMap<OperationId, SignedOp>
             }
         }
     }
-    let reduced = reduce_account_sources_with_rotation(
+    let reduced = reduce_verified_account_sources_with_rotation(
         world.account_id,
         &world.governance,
         &chains,
         &world.manifests,
-        &VerifiedSignatures::default(),
         &catalog,
         &rotations,
     );

@@ -26,8 +26,8 @@ use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, 
 use hub_viewbase::{
     AccountReduceError, AccountReducerInput, AccountReduction, AccountSourceReductions,
     CompleteGovernance, DocumentCatalog, ManifestCatalog, SourceReduction, SourceRejectionReason,
-    SourceSelectorKey, VerifiedSignatures, reduce_account, reduce_account_sources,
-    reduce_source_generation, validate_complete_governance,
+    SourceSelectorKey, reduce_account, reduce_source_generation, reduce_verified_account_sources,
+    validate_complete_governance,
 };
 
 const MNEMONIC: &str =
@@ -477,7 +477,7 @@ fn account_view_reduces_with_more_than_the_directory_bound() {
 }
 
 #[test]
-fn verified_signatures_are_checked_once_and_never_vouch_for_a_forgery() {
+fn store_admitted_and_verified_input_have_distinct_signature_boundaries() {
     let fixture = &Fixture::new();
     let (a, b) = (&fixture.device_a, &fixture.device_b);
     let first_edit = fixture.profile_operation(a, 1, None, 1, &[], "first");
@@ -492,18 +492,23 @@ fn verified_signatures_are_checked_once_and_never_vouch_for_a_forgery() {
         "third",
     );
     let full = vec![first_edit, second_edit, profile_edit.clone()];
-    let first = VerifiedSignatures::default();
-    let sources = fixture.account_sources_with(&full, &first);
-    let (verified, dropped) = first.changes();
-    assert_eq!(verified.len(), full.len());
-    assert!(dropped.is_empty());
+    let sources = fixture.account_sources(&full);
+    let reduce_stored = |operations: &[SignedOp], admitted: &[SignedOp]| {
+        hub_viewbase::checkpoint::reduce_store_admitted_account_sources_with_rotation(
+            fixture.account_id,
+            &fixture.governance,
+            &source_chains(operations),
+            &source_chains(admitted),
+            &fixture.manifests,
+            &fixture.documents,
+            &BTreeMap::new(),
+        )
+    };
+    assert_eq!(
+        ok_sources(&reduce_stored(&full, &full)),
+        ok_sources(&sources)
+    );
 
-    let known = VerifiedSignatures::new(verified.iter().copied());
-    let again = fixture.account_sources_with(&full, &known);
-    assert_eq!(known.changes(), (Vec::new(), Vec::new()));
-    assert_eq!(ok_sources(&again), ok_sources(&sources));
-
-    // A cached verdict names the signature it checked: a forged copy is verified afresh.
     let mut forged = profile_edit.clone();
     let mut signature_bytes = forged.device_signature.into_bytes();
     signature_bytes[0] ^= 1;
@@ -518,12 +523,20 @@ fn verified_signatures_are_checked_once_and_never_vouch_for_a_forgery() {
             }
         })
         .collect();
-    let known = VerifiedSignatures::new(verified.iter().copied());
-    let sources = fixture.account_sources_with(&held, &known);
-    // The forgery is checked and refused, and the genuine edit's verdict, unmet, is dropped.
-    let (added, dropped) = known.changes();
-    assert!(added.is_empty());
-    assert_eq!(dropped.len(), 1);
+    let stored = reduce_stored(&held, &held);
+    assert_eq!(
+        ok_sources(&stored)
+            .iter()
+            .map(|s| s.accepted().len())
+            .sum::<usize>(),
+        full.len()
+    );
+    let sources = fixture.account_sources(&held);
+    // A forged replicated variant cannot borrow the journal copy's admission.
+    assert_eq!(
+        ok_sources(&reduce_stored(&held, &full)),
+        ok_sources(&sources)
+    );
     let device_a = sources
         .reductions()
         .get(&(fixture.device_a.device_id(), fixture.device_a.generation()))
@@ -546,7 +559,7 @@ fn rotation_preserves_original_left_against_late_joined_and_rejoin_in_both_order
         },
         checkpoint::{
             RotatingCheckpointDocument, prepare_rotating_account_checkpoint,
-            reduce_account_sources_with_rotation, rotating_current_set,
+            reduce_verified_account_sources_with_rotation, rotating_current_set,
         },
         reducer::reduce_account_with_rotation,
     };
@@ -696,12 +709,11 @@ fn rotation_preserves_original_left_against_late_joined_and_rejoin_in_both_order
                         .or_default()
                         .push(op);
                 }
-                let reduced = reduce_account_sources_with_rotation(
+                let reduced = reduce_verified_account_sources_with_rotation(
                     fixture.account_id,
                     &fixture.governance,
                     &chains,
                     &fixture.manifests,
-                    &VerifiedSignatures::default(),
                     &documents,
                     &BTreeMap::from([(2, provenance.clone())]),
                 );
@@ -747,7 +759,7 @@ fn generation_three_derives_carried_origins_and_refuses_other_documents() {
         },
         checkpoint::{
             RotatingCheckpointDocument, prepare_rotating_account_checkpoint,
-            reduce_account_sources_with_rotation,
+            reduce_verified_account_sources_with_rotation,
         },
         reducer::reduce_account_with_rotation,
     };
@@ -899,12 +911,11 @@ fn generation_three_derives_carried_origins_and_refuses_other_documents() {
             .or_default()
             .push(op);
     }
-    let reduced = reduce_account_sources_with_rotation(
+    let reduced = reduce_verified_account_sources_with_rotation(
         fixture.account_id,
         &fixture.governance,
         &chains,
         &fixture.manifests,
-        &VerifiedSignatures::default(),
         &catalog,
         &BTreeMap::from([(3, provenance)]),
     );
@@ -937,7 +948,7 @@ fn rotation_carried_authority_digest_barrier_and_freezes_agree_after_compaction(
         },
         checkpoint::{
             RotatingCheckpointDocument, prepare_rotating_account_checkpoint,
-            reduce_account_sources_with_rotation,
+            reduce_verified_account_sources_with_rotation,
         },
         profile::ProfileRejectionReason,
         reducer::reduce_account_with_rotation,
@@ -1075,12 +1086,11 @@ fn rotation_carried_authority_digest_barrier_and_freezes_agree_after_compaction(
                 .or_default()
                 .push(op.clone());
         }
-        reduce_account_sources_with_rotation(
+        reduce_verified_account_sources_with_rotation(
             fixture.account_id,
             &fixture.governance,
             &chains,
             &fixture.manifests,
-            &VerifiedSignatures::default(),
             &documents,
             &BTreeMap::from([(2, provenance)]),
         )
@@ -1268,12 +1278,11 @@ fn rotation_carried_authority_digest_barrier_and_freezes_agree_after_compaction(
                 .or_default()
                 .push(op.clone());
         }
-        let sources = reduce_account_sources_with_rotation(
+        let sources = reduce_verified_account_sources_with_rotation(
             fixture.account_id,
             &revoked,
             &revoked_chains,
             &revoked_manifests,
-            &VerifiedSignatures::default(),
             &documents,
             &BTreeMap::from([(2, provenance.clone())]),
         );
@@ -1506,31 +1515,13 @@ impl Fixture {
         )
     }
 
-    /// Every chain of `operations`, reduced without a rotating checkpoint.
+    /// Every chain of `operations`, verified without a rotating checkpoint.
     fn account_sources(&self, operations: &[SignedOp]) -> AccountSourceReductions {
-        self.account_sources_with(operations, &VerifiedSignatures::default())
-    }
-
-    /// [`Self::account_sources`], skipping the signatures `signatures` holds verified.
-    fn account_sources_with(
-        &self,
-        operations: &[SignedOp],
-        signatures: &VerifiedSignatures,
-    ) -> AccountSourceReductions {
-        let mut chains = BTreeMap::<SourceSelectorKey, Vec<SignedOp>>::new();
-        for operation in operations {
-            let body = &operation.unsigned.id_body;
-            chains
-                .entry((body.author_device_id, body.author_device_generation))
-                .or_default()
-                .push(operation.clone());
-        }
-        reduce_account_sources(
+        reduce_verified_account_sources(
             self.account_id,
             &self.governance,
-            &chains,
+            &source_chains(operations),
             &self.manifests,
-            signatures,
         )
     }
 
@@ -1685,4 +1676,16 @@ impl EntropySource for ScriptEntropy {
         self.index += 1;
         Ok(())
     }
+}
+
+fn source_chains(operations: &[SignedOp]) -> BTreeMap<SourceSelectorKey, Vec<SignedOp>> {
+    let mut chains = BTreeMap::<SourceSelectorKey, Vec<SignedOp>>::new();
+    for operation in operations {
+        let body = &operation.unsigned.id_body;
+        chains
+            .entry((body.author_device_id, body.author_device_generation))
+            .or_default()
+            .push(operation.clone());
+    }
+    chains
 }

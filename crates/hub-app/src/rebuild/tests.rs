@@ -312,6 +312,7 @@ impl RebuildFixture {
             &[],
             &std::collections::BTreeMap::new(),
             RebuildLimits::PRODUCTION,
+            RebuildAdmission::StoreAdmitted,
             checkpoint,
         )
     }
@@ -328,6 +329,7 @@ impl RebuildFixture {
             evidence,
             &std::collections::BTreeMap::new(),
             limits,
+            RebuildAdmission::VerifiedInput,
             |_| {},
         )
     }

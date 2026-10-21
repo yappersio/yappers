@@ -12,11 +12,13 @@ use hub_store::{
 
 use crate::sync::{AccountDocumentDescriptor, DocumentError, DocumentLimits, SignedOpDocument};
 use hub_viewbase::{
-    AccountReduceError, AccountReducerInput, AccountReduction, AccountSourceReductions,
-    CompleteGovernance, CompleteGovernanceError, DocumentCatalog, ManifestCatalog,
-    ManifestCatalogError, SourceReduceError, SourceReduction, SourceSelectorKey,
-    VerifiedSignatures,
-    checkpoint::{RotatingCheckpointDocument, reduce_account_sources_with_rotation},
+    AccountReduceError, AccountReducerInput, AccountReduction, CompleteGovernance,
+    CompleteGovernanceError, DocumentCatalog, ManifestCatalog, ManifestCatalogError,
+    SourceReduceError, SourceReduction,
+    checkpoint::{
+        RotatingCheckpointDocument, reduce_store_admitted_account_sources_with_rotation,
+        reduce_verified_account_sources_with_rotation,
+    },
     reduce_account,
     reducer::reduce_account_with_rotation,
     validate_complete_governance,
@@ -28,40 +30,10 @@ const MANIFEST_PAGE_RECORDS: usize = 256;
 const SOURCE_CATALOG_PAGE_RECORDS: usize = 1_024;
 const SOURCE_PAGE_RECORDS: usize = 1_024;
 
-/// [`reduce_account_sources_with_rotation`] under the store's verified-signature cache
-/// (P-ACCOUNT-LOG AL3): a signature this device checked before is not checked again, and the
-/// cache gains what this reduction verified and drops what it no longer met. The cache only saves
-/// work, so a store failure on it is logged and the reduction checks every signature.
-pub(crate) fn reduce_account_sources_once_verified(
-    store: &Store,
-    account_id: AccountId,
-    governance: &CompleteGovernance,
-    chains: &BTreeMap<SourceSelectorKey, Vec<SignedOp>>,
-    manifests: &ManifestCatalog,
-    documents: &DocumentCatalog,
-    rotations: &BTreeMap<u32, RotatingCheckpointDocument>,
-) -> AccountSourceReductions {
-    let known = store
-        .account_verified_signatures(account_id)
-        .unwrap_or_else(|error| {
-            tracing::warn!(%error, "account view: verified signatures unreadable");
-            Vec::new()
-        });
-    let signatures = VerifiedSignatures::new(known);
-    let reductions = reduce_account_sources_with_rotation(
-        account_id,
-        governance,
-        chains,
-        manifests,
-        &signatures,
-        documents,
-        rotations,
-    );
-    let (added, dropped) = signatures.changes();
-    if let Err(error) = store.update_account_verified_signatures(account_id, &added, &dropped) {
-        tracing::warn!(%error, "account view: verified signatures not kept");
-    }
-    reductions
+#[derive(Clone, Copy)]
+enum RebuildAdmission {
+    StoreAdmitted,
+    VerifiedInput,
 }
 
 #[derive(Clone, Copy)]
@@ -121,15 +93,16 @@ pub fn rebuild_account_from_store(
         &replicated_operations,
         &rotations,
         RebuildLimits::PRODUCTION,
+        RebuildAdmission::StoreAdmitted,
         |_| {},
     )
 }
 
-/// Rebuilds from proof-gated local journals plus untrusted replicated evidence.
+/// Rebuilds from local journals plus untrusted replicated evidence.
 ///
 /// Replicated operations never enter the local journal. They are grouped and
 /// passed through the same manifest, signature, source-chain, and freeze
-/// validation as local operations.
+/// validation. Mixing in untrusted evidence verifies the whole input.
 pub fn rebuild_account_from_store_with_evidence(
     store: &Store,
     account_id: AccountId,
@@ -146,6 +119,7 @@ pub fn rebuild_account_from_store_with_evidence(
         &all_replicated,
         &rotations,
         RebuildLimits::PRODUCTION,
+        RebuildAdmission::VerifiedInput,
         |_| {},
     )
 }
@@ -165,6 +139,7 @@ fn rebuild_account_from_store_with_checkpoint(
     replicated_operations: &[SignedOp],
     rotations: &BTreeMap<u32, RotatingCheckpointDocument>,
     limits: RebuildLimits,
+    admission: RebuildAdmission,
     mut checkpoint: impl FnMut(RebuildCheckpoint),
 ) -> Result<PersistedAccountRebuild, AccountRebuildError> {
     let source_usage_before = store.local_sources().usage_snapshot(account_id)?;
@@ -222,6 +197,17 @@ fn rebuild_account_from_store_with_checkpoint(
     }
     checkpoint(RebuildCheckpoint::SourceChainsComplete);
 
+    // Automerge documents can retain unverified variants. Only the source journal
+    // is admitted; retain its exact operations separately before merging evidence.
+    let store_admitted = loaded_chains
+        .iter()
+        .map(|(selector, operations)| {
+            (
+                (selector.device_id, selector.device_generation),
+                operations.clone(),
+            )
+        })
+        .collect();
     let mut canonical_operations = std::collections::HashSet::new();
     for operation in loaded_chains.values().flatten() {
         canonical_operations.insert(encode_canonical_body(operation).map_err(|_| {
@@ -303,16 +289,26 @@ fn rebuild_account_from_store_with_checkpoint(
         .collect();
     let documents = DocumentCatalog::new(account_id, document_descriptors)
         .map_err(AccountRebuildError::DocumentCatalog)?;
-    let (applied, reductions) = reduce_account_sources_once_verified(
-        store,
-        account_id,
-        &governance,
-        &chains,
-        &manifests,
-        &documents,
-        rotations,
-    )
-    .into_parts();
+    let reduced = match admission {
+        RebuildAdmission::StoreAdmitted => reduce_store_admitted_account_sources_with_rotation(
+            account_id,
+            &governance,
+            &chains,
+            &store_admitted,
+            &manifests,
+            &documents,
+            rotations,
+        ),
+        RebuildAdmission::VerifiedInput => reduce_verified_account_sources_with_rotation(
+            account_id,
+            &governance,
+            &chains,
+            &manifests,
+            &documents,
+            rotations,
+        ),
+    };
+    let (applied, reductions) = reduced.into_parts();
     let mut sources = Vec::new();
     for ((device_id, device_generation), reduction) in reductions {
         match reduction {

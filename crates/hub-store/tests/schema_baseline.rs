@@ -63,7 +63,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 214] = [
+const EXPECTED_TABLES: [&str; 213] = [
     "message_archive_pending_cleanup",
     "physical_blob_owner_locators",
     "mirror_room_progress",
@@ -249,7 +249,6 @@ const EXPECTED_TABLES: [&str; 214] = [
     "room_scoped_gov_member_counts",
     "room_scoped_gov_attestations",
     "parked_unknown",
-    "account_verified_signatures",
     "room_scoped_gov_stubs",
     "account_blocks",
     "room_scoped_lane_floors",
@@ -551,4 +550,17 @@ fn a_store_with_the_retired_reaction_tables_opens_and_gains_the_states() {
         .collect::<BTreeSet<_>>();
     assert!(names.contains("room_scoped_reaction_states"));
     assert!(names.contains("room_scoped_reaction_reactors"));
+}
+
+#[test]
+fn fresh_schema_never_creates_a_verified_signature_cache() {
+    let temp = tempfile::tempdir().unwrap();
+    for _ in 0..2 {
+        drop(Store::open(Some(temp.path())).unwrap());
+        assert!(
+            !schema_snapshot(temp.path())
+                .tables
+                .contains("account_verified_signatures")
+        );
+    }
 }

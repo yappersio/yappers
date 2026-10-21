@@ -226,7 +226,6 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_GOV_MEMBER_COUNTS)?;
     write.open_table(schema::ROOM_SCOPED_GOV_ATTESTATIONS)?;
     write.open_table(schema::PARKED_UNKNOWN)?;
-    write.open_table(schema::ACCOUNT_VERIFIED_SIGNATURES)?;
     write.open_table(schema::ROOM_SCOPED_GOV_STUBS)?;
     write.open_table(schema::ACCOUNT_BLOCKS)?;
     write.open_table(schema::ROOM_SCOPED_LANE_FLOORS)?;

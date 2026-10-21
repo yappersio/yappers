@@ -1,7 +1,4 @@
-use std::{
-    cell::RefCell,
-    collections::{BTreeMap, BTreeSet},
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
     codec::encode_canonical_body,
@@ -34,65 +31,26 @@ impl SourceLimits {
     };
 }
 
-/// The context of [`verified_signature_digest`].
-const VERIFIED_SIGNATURE_CONTEXT: &str = "hub.verified-source-signature.v1";
-
-/// P-ACCOUNT-LOG AL3: which source operation signatures were verified already, so a rebuild
-/// of the account view checks each signature once in the store's life, not once per rebuild.
-/// A signature is named by [`verified_signature_digest`]: the signing key and the whole signed
-/// operation, signature included, so a hit stands for exactly the check it skips. It holds the
-/// digests the caller loaded and records the ones this reduction relied on, so the caller can
-/// keep the new ones and drop those of operations it no longer holds ([`Self::changes`]).
-#[derive(Debug, Default)]
-pub struct VerifiedSignatures {
-    known: BTreeSet<[u8; 32]>,
-    used: RefCell<BTreeSet<[u8; 32]>>,
+/// Only the named store-admitted reducer bypasses signature verification. All other
+/// canonical, manifest, governance, selector and source-chain checks remain mandatory.
+#[derive(Clone, Copy)]
+pub(crate) enum SourceAdmission<'a> {
+    VerifiedInput,
+    StoreAdmitted(&'a BTreeMap<OperationId, &'a SignedOp>),
 }
 
-impl VerifiedSignatures {
-    /// Signatures verified before, by their digests.
-    #[must_use]
-    pub fn new(known: impl IntoIterator<Item = [u8; 32]>) -> Self {
-        Self {
-            known: known.into_iter().collect(),
-            used: RefCell::default(),
+impl SourceAdmission<'_> {
+    fn verify(self, key: Ed25519PublicKey, operation: &SignedOp) -> Result<(), ()> {
+        match self {
+            Self::VerifiedInput => verify_device_operation(key, operation).map_err(drop),
+            Self::StoreAdmitted(admitted)
+                if admitted.get(&operation.unsigned.operation_id) == Some(&operation) =>
+            {
+                Ok(())
+            }
+            Self::StoreAdmitted(_) => verify_device_operation(key, operation).map_err(drop),
         }
     }
-
-    /// What the reductions so far changed: the digests they verified that were not known, and
-    /// the known ones they did not meet.
-    #[must_use]
-    pub fn changes(&self) -> (Vec<[u8; 32]>, Vec<[u8; 32]>) {
-        let used = self.used.borrow();
-        (
-            used.difference(&self.known).copied().collect(),
-            self.known.difference(&used).copied().collect(),
-        )
-    }
-
-    /// Verifies `operation`'s signature under `key`, unless it was verified before.
-    fn verify(&self, key: Ed25519PublicKey, operation: &SignedOp) -> Result<(), ()> {
-        let Some(digest) = verified_signature_digest(key, operation) else {
-            return verify_device_operation(key, operation).map_err(drop);
-        };
-        if !self.known.contains(&digest) && !self.used.borrow().contains(&digest) {
-            verify_device_operation(key, operation).map_err(drop)?;
-        }
-        self.used.borrow_mut().insert(digest);
-        Ok(())
-    }
-}
-
-/// The digest naming one verified signature: BLAKE3 derive-key
-/// `hub.verified-source-signature.v1` over the signing key and the operation's canonical
-/// encoding, signature included. `None` for an operation that does not encode.
-#[must_use]
-pub fn verified_signature_digest(key: Ed25519PublicKey, operation: &SignedOp) -> Option<[u8; 32]> {
-    let encoded = encode_canonical_body(operation).ok()?;
-    let mut hasher = blake3::Hasher::new_derive_key(VERIFIED_SIGNATURE_CONTEXT);
-    hasher.update(key.as_bytes());
-    hasher.update(&encoded);
-    Some(*hasher.finalize().as_bytes())
 }
 
 /// Read-only access to semantically verified historical manifests.
@@ -297,12 +255,12 @@ pub fn reduce_source_generation(
         operations,
         manifests,
         None,
-        &VerifiedSignatures::default(),
+        SourceAdmission::VerifiedInput,
     )
 }
 
 /// [`reduce_source_generation`] under an account checkpoint's covered head for this selector,
-/// skipping the signatures `signatures` holds verified.
+/// retaining all non-signature checks for store-admitted operations.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn reduce_covered_source_generation(
     account_id: AccountId,
@@ -312,7 +270,7 @@ pub(crate) fn reduce_covered_source_generation(
     operations: &[SignedOp],
     manifests: &ManifestCatalog,
     covered: Option<AccountCheckpointCoveredHead>,
-    signatures: &VerifiedSignatures,
+    admission: SourceAdmission<'_>,
 ) -> Result<SourceReduction, SourceReduceError> {
     let governance = governance.reduction();
     if governance.account_id != account_id {
@@ -348,7 +306,7 @@ pub(crate) fn reduce_covered_source_generation(
         Some(&accepted_governance),
         SourceLimits::PRODUCTION,
         covered,
-        signatures,
+        admission,
     )?;
     reduction.governance_manifest_id = Some(governance_manifest_id);
     Ok(reduction)
@@ -374,7 +332,7 @@ pub(crate) fn reduce_source_generation_with_lookup_and_limits(
         accepted_governance,
         limits,
         None,
-        &VerifiedSignatures::default(),
+        SourceAdmission::VerifiedInput,
     )
 }
 
@@ -388,7 +346,7 @@ fn reduce_covered_with_lookup_and_limits(
     accepted_governance: Option<&BTreeSet<GovernanceOpId>>,
     limits: SourceLimits,
     covered: Option<AccountCheckpointCoveredHead>,
-    signatures: &VerifiedSignatures,
+    admission: SourceAdmission<'_>,
 ) -> Result<SourceReduction, SourceReduceError> {
     let covered = covered.filter(|head| {
         head.device_id == device_id && head.device_generation == generation.device_generation
@@ -406,7 +364,7 @@ fn reduce_covered_with_lookup_and_limits(
         operations,
         manifests,
         accepted_governance,
-        signatures,
+        admission,
     );
     validate_links(&mut statuses, covered.as_ref());
 
@@ -468,7 +426,7 @@ fn validate_and_dedupe(
     operations: &[SignedOp],
     manifests: &impl ManifestLookup,
     accepted_governance: Option<&BTreeSet<GovernanceOpId>>,
-    signatures: &VerifiedSignatures,
+    admission: SourceAdmission<'_>,
 ) -> BTreeMap<OperationId, Status> {
     let mut grouped: BTreeMap<OperationId, Vec<&SignedOp>> = BTreeMap::new();
     for operation in operations {
@@ -490,7 +448,7 @@ fn validate_and_dedupe(
                     operation,
                     manifests,
                     accepted_governance,
-                    signatures,
+                    admission,
                 ) {
                     Ok(()) => return (operation_id, Status::Valid(Box::new(operation.clone()))),
                     Err(status) => {
@@ -533,7 +491,7 @@ fn validate_operation(
     operation: &SignedOp,
     manifests: &impl ManifestLookup,
     accepted_governance: Option<&BTreeSet<GovernanceOpId>>,
-    signatures: &VerifiedSignatures,
+    admission: SourceAdmission<'_>,
 ) -> Result<(), Status> {
     let body = &operation.unsigned.id_body;
     if body.account_id != account_id {
@@ -583,7 +541,7 @@ fn validate_operation(
             SourceRejectionReason::DeviceNotActiveInManifest,
         ));
     };
-    signatures
+    admission
         .verify(device.signing_public_key, operation)
         .map_err(|()| Status::Rejected(SourceRejectionReason::InvalidSignature))
 }
