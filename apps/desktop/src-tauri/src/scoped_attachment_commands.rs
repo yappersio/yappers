@@ -13,7 +13,7 @@ use tauri::{AppHandle, State};
 
 use crate::commands::CommandError;
 use crate::state::{
-    DesktopState, DesktopStateError, ScopedAttachmentSelectionRef, ScopedExportAttachmentResponse,
+    DesktopState, ScopedAttachmentSelectionRef, ScopedExportAttachmentResponse,
     ScopedFetchAttachmentResponse, ScopedSendAttachmentsResponse,
 };
 
@@ -90,6 +90,7 @@ pub async fn scoped_export_attachment(
 ) -> Result<Option<ScopedExportAttachmentResponse>, CommandError> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
+        use crate::state::DesktopStateError;
         use tauri_plugin_dialog::DialogExt;
 
         let picked = state

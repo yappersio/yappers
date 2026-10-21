@@ -9,6 +9,8 @@ mod android_background;
 #[cfg(target_os = "android")]
 mod android_logs;
 #[cfg(target_os = "android")]
+mod android_push;
+#[cfg(target_os = "android")]
 mod android_vault;
 mod app_health_commands;
 mod app_lock_commands;
@@ -223,7 +225,8 @@ pub fn run() {
     let builder = builder
         .plugin(android_vault::init())
         .plugin(android_audio::init())
-        .plugin(android_background::init());
+        .plugin(android_background::init())
+        .plugin(android_push::init());
     // Only iOS has a startup notice; it is known once setup prepared the data folder.
     #[cfg(not(target_os = "ios"))]
     let builder = builder.manage(startup_notice_commands::StartupStoreNoticeState::new(None));

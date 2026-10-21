@@ -8,6 +8,16 @@ plugins {
     id("rust")
 }
 
+// Owner-provided Firebase client configuration, never a committed credential.
+val googleServices = file("google-services.json")
+val googleServicesSource = System.getenv("YAPPERS_GOOGLE_SERVICES_JSON")?.let(::file)
+    ?: file("../../../../../../.yappers/google-services.json")
+if (googleServicesSource.isFile && googleServicesSource.canonicalFile != googleServices.canonicalFile) {
+    googleServicesSource.copyTo(googleServices, overwrite = true)
+}
+val hasFirebase = googleServices.isFile
+if (hasFirebase) apply(plugin = "com.google.gms.google-services")
+
 val tauriProperties = Properties().apply {
     val propFile = file("tauri.properties")
     if (propFile.exists()) {
@@ -79,6 +89,7 @@ android {
         targetSdk = 36
         versionCode = appVersionCode.toInt()
         versionName = appVersion
+        buildConfigField("boolean", "HUB_FCM_CONFIGURED", hasFirebase.toString())
         buildConfigField("boolean", "HUB_RELEASE_BENCHMARK", releaseBenchmark.toString())
         buildConfigField("String", "HUB_DISTRIBUTION", "\"$hubDistribution\"")
     }
@@ -161,6 +172,8 @@ rust {
 }
 
 dependencies {
+    implementation(platform("com.google.firebase:firebase-bom:34.0.0"))
+    implementation("com.google.firebase:firebase-messaging:25.0.0")
     // Owner-approved offline QR decoder; core has no additional runtime dependencies.
     implementation("com.google.zxing:core:3.5.4")
     implementation("androidx.webkit:webkit:1.14.0")

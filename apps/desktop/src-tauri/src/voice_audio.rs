@@ -134,9 +134,6 @@ pub(crate) enum VoiceAudioPurpose {
     #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
     MicrophoneTest,
 }
-/// Native elapsed time and actual encoded-speech activity; independent of JS/background timers.
-#[cfg(target_os = "android")]
-pub(crate) use crate::voice_idle::VoiceIdlePolicy;
 pub(crate) fn next_audio_session() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)

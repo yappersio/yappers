@@ -505,6 +505,7 @@ fn parse_shared_content_kind(value: &str) -> Result<SharedContentKind, DesktopSt
 impl DesktopState {
     /// Registers `paths` as a selection for the conversation with
     /// `peer_account_id` (the DM twin of `register_space_attachment_selection`).
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     pub fn register_dm_attachment_selection(
         &self,
         peer_account_id: String,

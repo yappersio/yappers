@@ -1472,6 +1472,7 @@ impl DesktopState {
     /// `mentions` -- the accounts the mention picker picked -- are each told
     /// of the message, best effort (P-PRESENCE-SCALE D4,
     /// `ScopedRoomUseCases::notify_mentions`).
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     pub async fn scoped_send_text(
         &self,
         space_id: String,

@@ -280,6 +280,7 @@ trait NativeControl: Send + Sync {
 
 struct Control<R: Runtime>(PluginHandle<R>);
 #[derive(Serialize)]
+#[cfg_attr(target_os = "android", allow(dead_code))]
 struct EmptyRequest {}
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]

@@ -44,6 +44,7 @@ const PASTED_ATTACHMENT_DIRECTORY: &str = "pasted-attachments";
 pub(super) const PASTED_ATTACHMENT_MAX_BYTES: usize = 32 * 1024 * 1024;
 
 /// How many dropped paths stay granted at once; the oldest is forgotten first.
+#[cfg_attr(target_os = "android", allow(dead_code))]
 const DROPPED_PATHS_KEPT: usize = 64;
 
 /// The paths the operating system dropped on the window, which a drop may add to a selection. The
@@ -57,6 +58,7 @@ pub(super) struct DroppedPaths {
 
 impl DroppedPaths {
     /// Grants `paths`. A path dropped again is granted afresh, at the newest place.
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     fn grant(&mut self, paths: &[PathBuf]) {
         for path in paths {
             self.kept.retain(|kept| kept != path);
@@ -142,6 +144,7 @@ impl DesktopState {
 
     /// Records the paths the operating system dropped on the window: the only ones a drop can add
     /// to a selection. Called for every drop event the window receives.
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     pub fn grant_dropped_paths(&self, paths: &[PathBuf]) {
         // A poisoned lock grants nothing, and the drop then fails cleanly.
         if let Ok(mut granted) = self.dropped_paths.lock() {

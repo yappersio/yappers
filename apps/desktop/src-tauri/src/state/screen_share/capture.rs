@@ -20,11 +20,13 @@ use std::{
 
 /// How long an arming lasts if no capture starts: the page calls
 /// `getDisplayMedia` right after it arms.
+#[cfg_attr(target_os = "android", allow(dead_code))]
 pub(crate) const ARM_WINDOW: Duration = Duration::from_secs(10);
 
 /// Whether a capture the webview starts is one the host asked for.
 #[derive(Debug, Default)]
 pub(crate) struct CaptureGate {
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     armed_until: Mutex<Option<Instant>>,
     guard_ready: AtomicBool,
 }
@@ -32,6 +34,7 @@ pub(crate) struct CaptureGate {
 impl CaptureGate {
     /// Lets the next capture that starts before [`ARM_WINDOW`] has passed
     /// since `now` through.
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     pub(crate) fn arm(&self, now: Instant) {
         *self
             .armed_until
@@ -40,6 +43,7 @@ impl CaptureGate {
     }
 
     /// The page's `getDisplayMedia` settled: no capture is expected.
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     pub(crate) fn disarm(&self) {
         *self
             .armed_until

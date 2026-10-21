@@ -190,8 +190,16 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
   }
 
   /** Rust's notification while the webview is paused (#3). */
-  fun showBackground(accountId: String, title: String, body: String, target: String?): Boolean =
-    !closed && post(accountId, title, body, target ?: "", false, null)
+  fun showBackground(accountId: String, title: String, body: String, target: String?): Boolean {
+    if (closed || !AndroidPushBridge.background()) return false
+    // The authenticated message observer, not fetched control-item counts, decides what is new.
+    // With FCM enabled background notices are generic even if content display is enabled.
+    val generic = AndroidPushBridge.enabled(activity)
+    val locale = activity.getSharedPreferences("voice_ui", 0).getString("locale", null)
+    val copy = if (locale == "tr") "Yeni mesaj" else "New message"
+    return post(accountId, if (generic) activity.getString(R.string.app_name) else title,
+      if (generic) copy else body, target ?: "", false, null, forceGeneric = generic)
+  }
 
   /** An incoming call while the webview is paused: full screen where allowed, else heads-up. */
   fun ring(accountId: String, callId: String, title: String, body: String, target: String?, caller: String? = null): Boolean =
@@ -199,16 +207,16 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
 
   fun cancelRing(callId: String) { manager.cancel("ring:$callId", RING_ID); LockedCallActivity.endFor(callId) }
 
-  private fun post(accountId: String, rawTitle: String, rawBody: String, targetText: String, quiet: Boolean, call: String?, caller: String? = null): Boolean {
+  private fun post(accountId: String, rawTitle: String, rawBody: String, targetText: String, quiet: Boolean, call: String?, caller: String? = null, forceGeneric: Boolean = false): Boolean {
     if (accountId != context.optString("accountId") || context.optString("accountId").isEmpty() || !context.optBoolean("enabled", false) ||
       context.optBoolean("doNotDisturb", false) || !status().optBoolean("enabled")) return false
     val locked = context.optBoolean("locked", true)
     val silent = call == null && (quiet || !context.optBoolean("sounds", false))
     if (call == null && !status().optBoolean(if (silent) "silentChannelEnabled" else "audibleChannelEnabled")) return false
     val genericTitle = bounded(context.optString("genericTitle", activity.getString(R.string.app_name)), 120)
-    val genericBody = bounded(context.optString("genericBody", ""), 240)
-    val title = if (locked) genericTitle else bounded(rawTitle.ifEmpty { genericTitle }, 120)
-    val body = if (locked && call == null) genericBody else if (!context.optBoolean("showContent", false) && call == null) bounded(context.optString("hiddenBody", genericBody), 240) else bounded(rawBody, 240)
+    val genericBody = if (forceGeneric) rawBody else bounded(context.optString("genericBody", ""), 240)
+    val title = if (forceGeneric) activity.getString(R.string.app_name) else if (locked) genericTitle else bounded(rawTitle.ifEmpty { genericTitle }, 120)
+    val body = if (forceGeneric) genericBody else if (locked && call == null) genericBody else if (!context.optBoolean("showContent", false) && call == null) bounded(context.optString("hiddenBody", genericBody), 240) else bounded(rawBody, 240)
     val token = UUID.randomUUID().toString()
     // IDs remain in the private owned receipt while visible title/body are masked.
     val rawTarget = targetText.takeIf { validTarget(it) }
