@@ -96,9 +96,6 @@ impl CallbackRing {
                 .sum::<f32>()
                 / channels as f32
         });
-        if let Some(waker) = self.waker.get() {
-            waker.unpark();
-        }
     }
 
     /// Fills one device callback's interleaved output frames from the mono
@@ -190,6 +187,11 @@ impl CallbackRing {
         }
         self.tail
             .store(tail.wrapping_add(accepted), Ordering::Release);
+        if accepted > 0
+            && let Some(waker) = self.waker.get()
+        {
+            waker.unpark();
+        }
         let refused = count - accepted;
         if refused > 0 {
             self.dropped.fetch_add(
@@ -228,6 +230,25 @@ mod tests {
             std::thread::park_timeout(std::time::Duration::from_secs(5));
         }
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        push.join().unwrap();
+    }
+
+    /// A ring whose output side already plays at full gain, as it does once
+    #[test]
+    fn a_stereo_tap_push_wakes_the_registered_thread() {
+        let ring = std::sync::Arc::new(CallbackRing::new(CAPACITY));
+        ring.wake_on_push(std::thread::current());
+        let pusher = std::sync::Arc::clone(&ring);
+        let started = std::time::Instant::now();
+        let push = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            pusher.push(&[0.25; 960]);
+        });
+        while ring.len() == 0 && started.elapsed() < std::time::Duration::from_secs(5) {
+            std::thread::park_timeout(std::time::Duration::from_secs(5));
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(ring.len(), 960);
         push.join().unwrap();
     }
 

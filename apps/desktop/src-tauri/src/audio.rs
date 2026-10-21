@@ -190,7 +190,7 @@ impl DesktopAudioBridge for HubDesktopAudioBridge {
 pub(crate) struct PlatformVoiceAudio;
 
 impl PlatformVoiceAudio {
-    /// Opens the devices for `purpose` under `session` (Android takes its audio session with
+    /// Opens the devices for `purpose` under `session` (mobile takes its audio session with
     /// them; desktop needs neither).
     fn open_for(
         &self,
@@ -201,7 +201,7 @@ impl PlatformVoiceAudio {
         purpose: crate::voice_audio::VoiceAudioPurpose,
         session: u64,
     ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioError> {
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let _ = (purpose, session);
         #[cfg(target_os = "android")]
         if media.is_stopped() {
@@ -227,9 +227,11 @@ impl PlatformVoiceAudio {
         let streams =
             crate::android_audio::AndroidNativeStreams::open(selection, lease.session_key())?;
         #[cfg(target_os = "ios")]
-        let streams = crate::ios_audio::IosNativeStreams::open_for_current(
+        let streams = crate::ios_audio::IosNativeStreams::open_for(
             selection,
             Arc::downgrade(&media),
+            purpose,
+            session,
         )?;
         let bridge = HubDesktopAudioBridge {
             #[cfg(target_os = "android")]
@@ -256,11 +258,6 @@ impl VoiceAudioBackend for PlatformVoiceAudio {
         purpose: crate::voice_audio::VoiceAudioPurpose,
         session: u64,
     ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioError> {
-        #[cfg(target_os = "ios")]
-        return crate::ios_audio::with_purpose(purpose, session, || {
-            self.open_for(selection, media, gate, fault, purpose, session)
-        });
-        #[cfg(not(target_os = "ios"))]
         self.open_for(selection, media, gate, fault, purpose, session)
     }
     fn devices(&self) -> Result<VoiceAudioDevices, VoiceAudioError> {

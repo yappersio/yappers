@@ -16,8 +16,8 @@
 //! The conditions are read off the async runtime, and only a change reaches the
 //! content server. They are read again when the platform tells of a change: on
 //! Windows the network status and power source notifications (code review P5 #7).
-//! macOS reads every [`POLL_INTERVAL`] for now (its battery notification is for the
-//! Mac build). Linux and mobile read once: nothing there ever changes them.
+//! macOS uses power-source and Network.framework callbacks. Linux and mobile
+//! read once: nothing there ever changes them.
 
 use std::{sync::Arc, time::Duration};
 
@@ -30,7 +30,7 @@ use tauri::{AppHandle, Manager};
 
 use crate::state::DesktopState;
 
-#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+#[cfg(windows)]
 const POLL_INTERVAL: Duration = Duration::from_secs(30);
 
 /// When the conditions are read again.
@@ -251,12 +251,14 @@ mod platform {
     use std::{
         ffi::{CStr, c_char, c_void},
         sync::{
-            Once,
+            Arc, Once, OnceLock,
             atomic::{AtomicU8, Ordering},
         },
     };
 
+    use block2::{DynBlock, RcBlock};
     use hub_app::ContentResourceCondition;
+    use tokio::sync::Notify;
 
     type CfTypeRef = *const c_void;
     type NwObject = *mut c_void;
@@ -324,6 +326,12 @@ mod platform {
     unsafe extern "C" {
         static _NSConcreteGlobalBlock: BlockClass;
         fn dispatch_queue_create(label: *const c_char, attributes: *const c_void) -> *mut c_void;
+        fn notify_register_dispatch(
+            name: *const c_char,
+            token: *mut i32,
+            queue: *mut c_void,
+            handler: *mut DynBlock<dyn Fn(i32)>,
+        ) -> u32;
     }
 
     static DESCRIPTOR: BlockDescriptor = BlockDescriptor {
@@ -335,10 +343,35 @@ mod platform {
     /// constrained.
     static PATH_CONDITION: AtomicU8 = AtomicU8::new(0);
     static START_PATH_MONITOR: Once = Once::new();
+    static START_POWER_WATCH: Once = Once::new();
+    static CHANGED: OnceLock<Arc<Notify>> = OnceLock::new();
 
-    /// macOS reads every [`super::POLL_INTERVAL`] for now (see the module doc).
+    /// Registrations live as long as the content server, for the process lifetime.
     pub(super) fn watch() -> super::Watch {
-        super::Watch::Every(super::POLL_INTERVAL)
+        let changed = CHANGED.get_or_init(|| Arc::new(Notify::new()));
+        START_POWER_WATCH.call_once(|| {
+            let changed = Arc::clone(changed);
+            let handler = RcBlock::new(move |_: i32| changed.notify_one());
+            let mut token = 0;
+            // libnotify copies the block and owns it until cancellation. This
+            // process-lifetime registration intentionally has no early teardown.
+            let status = unsafe {
+                let queue = dispatch_queue_create(c"hub.power-signals".as_ptr(), std::ptr::null());
+                if queue.is_null() {
+                    return;
+                }
+                notify_register_dispatch(
+                    c"com.apple.system.powersources.source".as_ptr(),
+                    &mut token,
+                    queue,
+                    RcBlock::as_ptr(&handler),
+                )
+            };
+            if status != 0 {
+                tracing::warn!(status, "power notification registration failed");
+            }
+        });
+        super::Watch::Events(Arc::clone(changed))
     }
 
     pub(super) fn battery() -> ContentResourceCondition {
@@ -420,6 +453,9 @@ mod platform {
             ContentResourceCondition::Constrained => 2,
         };
         PATH_CONDITION.store(code, Ordering::Release);
+        if let Some(changed) = CHANGED.get() {
+            changed.notify_one();
+        }
     }
 }
 

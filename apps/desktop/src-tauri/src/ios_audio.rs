@@ -79,23 +79,6 @@ fn active() -> &'static Mutex<Option<Active>> {
     ACTIVE.get_or_init(|| Mutex::new(None))
 }
 
-thread_local! { static PURPOSE: std::cell::Cell<(VoiceAudioPurpose, u64)> = const { std::cell::Cell::new((VoiceAudioPurpose::Space, 0)) }; }
-pub(crate) fn with_purpose<T>(
-    purpose: VoiceAudioPurpose,
-    key: u64,
-    operation: impl FnOnce() -> T,
-) -> T {
-    let before = PURPOSE.with(|value| value.replace((purpose, key)));
-    struct Reset((VoiceAudioPurpose, u64));
-    impl Drop for Reset {
-        fn drop(&mut self) {
-            PURPOSE.with(|value| value.set(self.0));
-        }
-    }
-    let _reset = Reset(before);
-    operation()
-}
-
 pub(crate) fn route_state(
     speaker: Option<bool>,
     expected: Option<u64>,
@@ -240,11 +223,12 @@ impl IosNativeStreams {
             },
         })
     }
-    pub(crate) fn open_for_current(
+    pub(crate) fn open_for(
         selection: &VoiceDeviceSelection,
         media: Weak<LiveAudioMediaHandle>,
+        purpose: VoiceAudioPurpose,
+        key: u64,
     ) -> Result<Self, VoiceAudioError> {
-        let (purpose, key) = PURPOSE.with(|value| value.get());
         Self::open(selection, purpose, key, Some(media))
     }
     pub(crate) fn open_test(selection: &VoiceDeviceSelection) -> Result<Self, VoiceAudioError> {

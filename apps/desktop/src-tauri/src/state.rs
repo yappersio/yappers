@@ -1218,7 +1218,7 @@ async fn enter_network_operation_gate(
 
 impl DesktopState {
     /// Known-root fresh accounts for backend fixtures, never user word restore.
-    #[cfg(all(test, windows))]
+    #[cfg(test)]
     async fn create_seeded_account_fixture(
         &self,
         words: String,
@@ -1234,10 +1234,21 @@ impl DesktopState {
                 .lock()
                 .map_err(|_| DesktopStateError::StateUnavailable)?,
         )?;
+        #[cfg(windows)]
+        let protector = hub_app::InitialVaultProtector::WindowsUser;
+        #[cfg(not(windows))]
+        let password = hub_crypto::VaultPassword::new("seeded test fixture password");
+        #[cfg(not(windows))]
+        let protector = hub_app::InitialVaultProtector::Password(&password);
         let identity = self
             .app
-            .create_seeded_account_fixture(&words, hub_app::InitialVaultProtector::WindowsUser)
+            .create_seeded_account_fixture(&words, protector)
             .expect("known-root fresh fixture must initialize through creation primitives");
+        #[cfg(not(windows))]
+        self.app
+            .unlock_app_password(password, 0)
+            .await
+            .expect("fixture password must unlock its vault");
         *self
             .account
             .lock()
@@ -3809,7 +3820,7 @@ mod recovery_tests;
 #[cfg(test)]
 mod tests;
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 #[path = "../../../../crates/hub-app/tests/support/seeded_fresh_account.rs"]
 mod seeded_fresh_account;
 

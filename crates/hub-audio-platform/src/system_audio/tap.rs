@@ -13,14 +13,14 @@
 //! - The device's IO block runs inside its IO cycle, so it only copies the
 //!   samples into a lock-free ring: anything slower there makes every app's
 //!   sound crackle.
-//! - A thread of this module's own drains the ring every 10 ms, resamples to
+//! - A thread of this module's own wakes when samples arrive, resamples to
 //!   48 kHz where the tap's stream runs at another rate, and cuts 20 ms
 //!   frames on a clock that starts with the tap and moves with its samples.
 //!   The rate is the aggregate's input stream's, at which the IO block runs,
 //!   read from that stream's format.
 //! - A change of that format -- its rate follows the output device's -- sets
-//!   the tap up again, and a tap that could not be set up is tried again,
-//!   once a second.
+//!   the tap up again. Failed opens back off for at most six attempts, then
+//!   report blocked and stop; restarting capture starts a new attempt budget.
 //! - The first tap asks the person once for "System Audio Recording Only"
 //!   (`NSAudioCaptureUsageDescription` in the app's Info.plist), and its
 //!   start waits on the answer. So a capture starts its thread and returns at
@@ -79,11 +79,11 @@ use objc2_foundation::{NSArray, NSNumber, NSString, NSUUID};
 use super::{SystemAudioError, SystemAudioSink, assembler::FrameAssembler};
 use crate::{callback_ring::CallbackRing, resampler::MonoResampler};
 
+#[path = "tap_listeners.rs"]
+mod listeners;
+
 /// How often the thread drains the ring.
 const DRAIN_EVERY: Duration = Duration::from_millis(10);
-/// How often the thread checks the tap's stream format, and tries again a
-/// tap that could not be set up.
-const CHECK_EVERY: Duration = Duration::from_secs(1);
 /// The ring holds about a second of stereo, at up to 96 kHz.
 const RING_SAMPLES: usize = 96_000 * STREAM_AUDIO_CHANNELS;
 /// The IO block copies this many frames at a time, from its stack.
@@ -120,7 +120,7 @@ impl Capture {
         if !probe() {
             return Err(SystemAudioError::Unsupported);
         }
-        Self::start_with(sink, SystemTaps)
+        Self::start_with(sink, SystemTaps::default())
     }
 
     fn start_with<T: Taps + Send + 'static>(
@@ -150,6 +150,9 @@ impl Drop for Capture {
     /// down; one a pending permission prompt holds is left to end by itself.
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        if let Some(thread) = &self.thread {
+            thread.thread().unpark();
+        }
         let ended = matches!(
             self.done.recv_timeout(STOP_WAIT),
             Err(RecvTimeoutError::Disconnected) | Ok(())
@@ -173,6 +176,10 @@ struct InputFormat {
 /// fake in the tests.
 trait Taps {
     type Tap;
+    type Watch;
+    fn watch(&self) -> Result<Self::Watch, SystemAudioError>;
+    fn refresh(&self, watch: &mut Self::Watch);
+    fn changed(&self) -> bool;
     /// Sets a tap up, its IO feeding `ring`; what it delivers.
     fn open(
         &mut self,
@@ -185,16 +192,30 @@ trait Taps {
 }
 
 /// The system's process taps.
-struct SystemTaps;
+#[derive(Default)]
+struct SystemTaps {
+    changes: listeners::Changes,
+}
 
 impl Taps for SystemTaps {
     type Tap = TapStream;
+    type Watch = listeners::Processes;
+
+    fn watch(&self) -> Result<Self::Watch, SystemAudioError> {
+        listeners::Processes::new(&self.changes)
+    }
+    fn refresh(&self, watch: &mut Self::Watch) {
+        watch.refresh(&self.changes);
+    }
+    fn changed(&self) -> bool {
+        self.changes.take()
+    }
 
     fn open(
         &mut self,
         ring: &Arc<CallbackRing>,
     ) -> Result<(TapStream, InputFormat), SystemAudioError> {
-        let stream = TapStream::open(ring)?;
+        let stream = TapStream::open(ring, &self.changes)?;
         let format = stream.format;
         Ok((stream, format))
     }
@@ -262,20 +283,28 @@ impl SilenceWatch {
     }
 }
 
-/// The capture thread: sets the tap up -- again once a second while it
-/// cannot, or when its stream's format changed -- and drains it until `stop`
+/// The capture thread: sets the tap up on format changes, with bounded
+/// backoff after failure, and drains it until `stop`
 /// is set or the sink refuses a frame (see the module doc).
 fn run<T: Taps>(stop: &AtomicBool, mut sink: Box<dyn SystemAudioSink>, mut taps: T) {
     let ring = Arc::new(CallbackRing::new(RING_SAMPLES));
+    ring.wake_on_push(thread::current());
+    let Ok(mut watch) = taps.watch() else {
+        sink.sound_blocked();
+        return;
+    };
     let mut running: Option<Running<T::Tap>> = None;
-    let mut checked: Option<Instant> = None;
+    let mut retry_at = Some(Instant::now());
+    let mut failures = 0;
+    let mut playing = taps.others_playing();
     let mut silence = SilenceWatch::new(Instant::now());
     while !stop.load(Ordering::Acquire) {
-        if checked.is_none_or(|at| at.elapsed() >= CHECK_EVERY) {
-            checked = Some(Instant::now());
-            if silence.check(taps.others_playing(), Instant::now()) {
-                sink.sound_blocked();
-            }
+        let changed = taps.changed();
+        if changed {
+            taps.refresh(&mut watch);
+            playing = taps.others_playing();
+        }
+        if (changed && running.is_some()) || retry_at.is_some_and(|at| Instant::now() >= at) {
             let current = running
                 .as_ref()
                 .is_some_and(|running| taps.format(&running.tap) == Some(running.format));
@@ -284,7 +313,21 @@ fn run<T: Taps>(stop: &AtomicBool, mut sink: Box<dyn SystemAudioSink>, mut taps:
                 // left in the ring goes with it.
                 drop(running.take());
                 let _ = ring.drain(usize::MAX);
-                running = Running::open(&mut taps, &ring).ok();
+                match Running::open(&mut taps, &ring) {
+                    Ok(tap) => {
+                        running = Some(tap);
+                        failures = 0;
+                        retry_at = None;
+                    }
+                    Err(_) => {
+                        failures += 1;
+                        let Some(delay) = retry_delay(failures) else {
+                            sink.sound_blocked();
+                            return;
+                        };
+                        retry_at = Some(Instant::now() + delay);
+                    }
+                }
                 // A stop while the tap was set up -- a pending permission
                 // prompt holds that -- hands nothing on.
                 if stop.load(Ordering::Acquire) {
@@ -292,10 +335,13 @@ fn run<T: Taps>(stop: &AtomicBool, mut sink: Box<dyn SystemAudioSink>, mut taps:
                 }
             }
         }
-        thread::sleep(DRAIN_EVERY);
+        thread::park_timeout(DRAIN_EVERY);
         let samples = ring.drain(usize::MAX);
         if samples.iter().any(|&sample| sample != 0.0) {
             silence.heard(Instant::now());
+        }
+        if silence.check(playing, Instant::now()) {
+            sink.sound_blocked();
         }
         if let Some(tap) = running.as_mut()
             && !tap.convert.feed(&samples, &mut *sink)
@@ -303,6 +349,12 @@ fn run<T: Taps>(stop: &AtomicBool, mut sink: Box<dyn SystemAudioSink>, mut taps:
             return;
         }
     }
+}
+
+fn retry_delay(failures: u32) -> Option<Duration> {
+    (1..6)
+        .contains(&failures)
+        .then(|| Duration::from_secs(1 << (failures - 1)))
 }
 
 /// A tap that runs, what it delivers, and what turns that into frames.
@@ -330,6 +382,7 @@ impl<Tap> Running<Tap> {
 /// The tap, the aggregate device it feeds and the IO block on that device,
 /// let go in the reverse order of their making when dropped.
 struct TapStream {
+    format_listener: Option<listeners::Listener>,
     tap: AudioObjectID,
     device: AudioObjectID,
     io: AudioDeviceIOProcID,
@@ -342,11 +395,16 @@ struct TapStream {
 impl TapStream {
     /// Sets up a tap of every process but this one, and starts its device's
     /// IO into `ring`.
-    fn open(ring: &Arc<CallbackRing>) -> Result<Self, SystemAudioError> {
+    fn open(
+        ring: &Arc<CallbackRing>,
+        changes: &listeners::Changes,
+    ) -> Result<Self, SystemAudioError> {
         // Without this process's own object its voices would be captured:
         // no tap then, as there is no plain loopback (the parent module).
         let own = own_process().ok_or(SystemAudioError::Setup)?;
         let mut stream = Self::build(&[own])?;
+        stream.format_listener =
+            Some(changes.listen(stream.input, kAudioStreamPropertyVirtualFormat)?);
         let ring = Arc::clone(ring);
         let layout = stream.format.layout;
         let block = RcBlock::new(
@@ -382,6 +440,7 @@ impl TapStream {
     /// started: refused unless the device shows the tap's stream alone.
     fn build(exclude: &[AudioObjectID]) -> Result<Self, SystemAudioError> {
         let mut stream = Self {
+            format_listener: None,
             tap: kAudioObjectUnknown,
             device: kAudioObjectUnknown,
             io: None,
@@ -437,6 +496,7 @@ fn setup(status: i32) -> Result<(), SystemAudioError> {
 
 impl Drop for TapStream {
     fn drop(&mut self) {
+        drop(self.format_listener.take());
         // SAFETY: each object was made by this stream and is let go once, in
         // the reverse order of its making. A stop from outside the IO thread
         // returns once the block no longer runs; a stop of an IO proc that
@@ -993,6 +1053,7 @@ mod tests {
     /// permission prompt holds a tap's start. Every open and close is logged.
     #[derive(Clone)]
     struct Script {
+        dirty: Arc<AtomicBool>,
         rate: Arc<std::sync::atomic::AtomicU32>,
         refuse: Arc<std::sync::atomic::AtomicUsize>,
         gate: Arc<std::sync::Mutex<Option<Receiver<()>>>>,
@@ -1002,6 +1063,7 @@ mod tests {
     impl Script {
         fn new() -> Self {
             Self {
+                dirty: Arc::default(),
                 rate: Arc::new(std::sync::atomic::AtomicU32::new(44_100)),
                 refuse: Arc::default(),
                 gate: Arc::default(),
@@ -1043,6 +1105,14 @@ mod tests {
 
     impl Taps for FakeTaps {
         type Tap = FakeTap;
+        type Watch = ();
+        fn watch(&self) -> Result<(), SystemAudioError> {
+            Ok(())
+        }
+        fn refresh(&self, _: &mut ()) {}
+        fn changed(&self) -> bool {
+            self.0.dirty.swap(false, Ordering::AcqRel)
+        }
 
         fn open(
             &mut self,
@@ -1088,6 +1158,7 @@ mod tests {
         let running = capture(&script);
         assert_eq!(script.wait_for(&["open 44100"]), ["open 44100"]);
         script.rate.store(48_000, Ordering::Release);
+        script.dirty.store(true, Ordering::Release);
         let expected = ["open 44100", "close", "open 48000"];
         assert_eq!(script.wait_for(&expected), expected);
         drop(running);
@@ -1139,6 +1210,22 @@ mod tests {
         let expected = ["refused", "open 44100"];
         assert_eq!(script.wait_for(&expected), expected);
         drop(running);
+    }
+
+    /// R04: silence while others play all along is told once, after
+    #[test]
+    fn failed_opens_back_off_and_stop_after_six_attempts() {
+        assert_eq!(
+            (1..=6).map(retry_delay).collect::<Vec<_>>(),
+            vec![
+                Some(Duration::from_secs(1)),
+                Some(Duration::from_secs(2)),
+                Some(Duration::from_secs(4)),
+                Some(Duration::from_secs(8)),
+                Some(Duration::from_secs(16)),
+                None,
+            ]
+        );
     }
 
     /// R04: silence while others play all along is told once, after
