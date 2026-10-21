@@ -12,8 +12,6 @@
 use tauri::{AppHandle, State};
 
 use crate::commands::CommandError;
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-use crate::state::DesktopStateError;
 use crate::state::{
     DesktopState, ScopedAttachmentSelectionRef, ScopedExportAttachmentResponse,
     ScopedFetchAttachmentResponse, ScopedSendAttachmentsResponse,
