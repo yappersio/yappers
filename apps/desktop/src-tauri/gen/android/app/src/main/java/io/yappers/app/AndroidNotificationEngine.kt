@@ -34,9 +34,9 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
   companion object {
     const val TAP_ACTION = "io.yappers.app.NOTIFICATION_TAP"
     const val TOKEN_EXTRA = "hubNotificationReceipt"
-    private const val AUDIBLE = "hub_messages_audible_v1"
+    internal const val AUDIBLE = "hub_messages_audible_v1"
     private const val SILENT = "hub_messages_silent_v1"
-    private const val CALLS = "hub_calls_v1"
+    internal const val CALLS = "hub_calls_v1"
     private const val MESSAGE_ID = 1
     private const val RING_ID = 2
     private const val RING_TIMEOUT_MS = 60_000L
@@ -143,6 +143,8 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
       (queued != null && queued!!.optLong("expires") <= System.currentTimeMillis())) {
       queued = null; storage.edit().remove("queuedClick").apply()
     }
+    storage.edit().putBoolean("pushNotifyEnabled", args.optBoolean("enabled", false))
+      .putBoolean("pushDoNotDisturb", args.optBoolean("doNotDisturb", false)).apply()
     channels(args)
   }
 

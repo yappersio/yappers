@@ -8,11 +8,14 @@ class YappersMessagingService : FirebaseMessagingService() {
         if (BuildConfig.HUB_FCM_CONFIGURED && AndroidPushBridge.enabled(this)) AndroidPushBridge.token(token)
     }
     override fun onMessageReceived(message: RemoteMessage) {
-        if (!BuildConfig.HUB_FCM_CONFIGURED || !AndroidPushBridge.enabled(this)) return
-        val wakeClass = PushPayload.wakeClass(message.data, message.notification != null) ?: return
-        // FCM's worker thread stays alive for the bounded existing fetch (20s maximum).
-        // Actual message admission drives generic notices; actual ringing state drives F1.
-        // A class-only hint never fabricates a message or a call receipt.
-        AndroidPushBridge.wake(wakeClass)
+        deliverPush(this, message.data, message.notification != null)
     }
+}
+
+/** Same entry used by the service and cold-process integration checks. */
+internal fun deliverPush(context: android.content.Context, data: Map<String, String>, hasNotification: Boolean): Boolean {
+    if (!BuildConfig.HUB_FCM_CONFIGURED || !AndroidPushBridge.enabled(context)) return false
+    val wakeClass = PushPayload.wakeClass(data, hasNotification) ?: return false
+    if (AndroidPushBridge.wake(wakeClass)) return true
+    return ColdPushNotifications.show(context, wakeClass)
 }

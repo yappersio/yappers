@@ -113,14 +113,14 @@ impl From<PushSnapshot> for PushSettingsResponse {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PushIncomingCall {
-    call_id: String,
+    pub(crate) call_id: String,
     peer_account_id: String,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PushWakeResponse {
     fetched_items: u32,
-    incoming_call: Option<PushIncomingCall>,
+    pub(crate) incoming_call: Option<PushIncomingCall>,
     timed_out: bool,
 }
 impl From<PushWakeOutcome> for PushWakeResponse {

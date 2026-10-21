@@ -189,3 +189,12 @@ dependencies {
 }
 
 apply(from = "tauri.build.gradle.kts")
+
+// Instrumentation executes inside the tested app: use the same transitive versions, not older
+// minimum versions from its dependencies' POMs (notably Firebase's transport-api).
+afterEvaluate {
+    configurations.filter { "AndroidTest" in it.name && it.name.endsWith("Classpath") }.forEach {
+        val tested = configurations.findByName(it.name.replace("AndroidTest", ""))
+        if (tested != null) it.shouldResolveConsistentlyWith(tested)
+    }
+}

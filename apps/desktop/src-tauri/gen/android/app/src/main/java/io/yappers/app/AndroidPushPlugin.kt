@@ -38,6 +38,8 @@ class AndroidPushPlugin(private val activity: Activity) : Plugin(activity) {
         engine.handle("notifications.permission", JSONObject()) { result ->
             if (!result.optBoolean("ok") || result.optJSONObject("value")?.optBoolean("enabled") != true) {
                 answer(invoke, "permission")
+            } else if (!AndroidPushBridge.allowedToEnable()) {
+                answer(invoke, "no native push")
             } else {
                 AndroidPushBridge.setEnabled(activity, true)
                 fcm.isAutoInitEnabled = true
@@ -51,6 +53,20 @@ class AndroidPushPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    @Command fun suspendDelivery(invoke: Invoke) {
+        // An older Off event must not overwrite a later On choice.
+        if (!AndroidPushBridge.allowedToEnable()) {
+            AndroidPushBridge.setEnabled(activity, false)
+            ColdPushNotifications.clear(activity)
+        }
+        answer(invoke)
+    }
+
+    @Command fun consumeColdCall(invoke: Invoke) {
+        val token = invoke.getArgs().optString("token")
+        invoke.resolve(JSObject().apply { put("remainingMs", ColdPushNotifications.consume(activity, token)) })
+    }
+
     @Command fun disable(invoke: Invoke) {
         AndroidPushBridge.setEnabled(activity, false)
         val fcm = messaging() ?: run { answer(invoke); return }
@@ -61,15 +77,15 @@ class AndroidPushPlugin(private val activity: Activity) : Plugin(activity) {
     }
 }
 
-/** Native callback bridge; absent/cold Rust runtime fails closed and never launches an Activity. */
+/** Probe the existing runtime only; a missing runtime returns to the native cold-notification path. */
 internal object AndroidPushBridge {
     fun enabled(context: Context) = context.getSharedPreferences("hub-fcm", Context.MODE_PRIVATE).getBoolean("enabled", false)
-    fun setEnabled(context: Context, enabled: Boolean) { context.getSharedPreferences("hub-fcm", Context.MODE_PRIVATE).edit().putBoolean("enabled", enabled).apply() }
+    fun setEnabled(context: Context, enabled: Boolean) { context.getSharedPreferences("hub-fcm", Context.MODE_PRIVATE).edit().putBoolean("enabled", enabled).commit() }
     fun background() = !ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
     private external fun nativeToken(token: String)
-    private external fun nativeWake(wakeClass: Int)
+    private external fun nativeWake(wakeClass: Int): Boolean
     private external fun nativeEnabled(): Boolean
     fun allowedToEnable(): Boolean = try { nativeEnabled() } catch (_: UnsatisfiedLinkError) { false }
     fun token(token: String) { try { nativeToken(token) } catch (_: UnsatisfiedLinkError) { /* App start fetches the current token again. */ } }
-    fun wake(wakeClass: Int) { try { nativeWake(wakeClass) } catch (_: UnsatisfiedLinkError) { /* No headless vault unlock contract: B13-Q1. */ } }
+    fun wake(wakeClass: Int): Boolean = try { nativeWake(wakeClass) } catch (_: UnsatisfiedLinkError) { false }
 }

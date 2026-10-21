@@ -67,6 +67,10 @@ impl PushHost for Host {
         })
     }
     fn changed(&self, snapshot: PushSnapshot) {
+        #[cfg(target_os = "android")]
+        if !snapshot.enabled {
+            tauri::async_runtime::spawn(crate::android_push::suspend_delivery());
+        }
         let _ = self.0.emit(
             "push-settings-changed",
             PushSettingsResponse::from(snapshot),
@@ -118,7 +122,14 @@ pub(crate) async fn push_settings_set(
     enabled: bool,
     state: State<'_, DesktopState>,
 ) -> Result<PushSettingsResponse, CommandError> {
-    state.push_settings_set(enabled).map_err(Into::into)
+    let result = state
+        .push_settings_set(enabled)
+        .map_err(CommandError::from)?;
+    #[cfg(target_os = "android")]
+    if !enabled {
+        crate::android_push::suspend_delivery().await;
+    }
+    Ok(result)
 }
 #[tauri::command]
 pub(crate) async fn push_token_updated(

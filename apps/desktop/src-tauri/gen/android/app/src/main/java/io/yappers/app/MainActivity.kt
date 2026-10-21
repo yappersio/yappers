@@ -229,10 +229,17 @@ class MainActivity : TauriActivity() {
   fun notifications(): AndroidNotificationEngine? = notificationEngine
 
   /** A call accepted on the lock screen, accepted here once this Activity is resumed (audio needs it). */
+  private var pendingColdAnswer: String? = null
+  private external fun nativeAcceptColdCall(token: String)
   private var pendingAnswer: String? = null
   private external fun nativeAcceptCall(callId: String)
 
   private fun acceptNotificationIntent(source: Intent) {
+    if (source.action == ColdPushNotifications.OPEN) {
+      val token = source.getStringExtra(AndroidNotificationEngine.TOKEN_EXTRA) ?: ""
+      if (ColdPushNotifications.beginAccept(this, token)) pendingColdAnswer = token
+      return
+    }
     // Accept only that call, only while it still rings, only with its app-owned receipt; checked
     // before the receipt is consumed below.
     source.getStringExtra(LockedCallActivity.ANSWER)?.let { call ->
@@ -287,6 +294,10 @@ class MainActivity : TauriActivity() {
   override fun onResume() {
     super.onResume()
     pendingAnswer?.let { call -> pendingAnswer = null; try { nativeAcceptCall(call) } catch (_: Throwable) { /* The in-app card still offers Accept. */ } }
+    pendingColdAnswer?.takeIf { getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked != true }?.let { token ->
+      pendingColdAnswer = null
+      try { nativeAcceptColdCall(token) } catch (_: UnsatisfiedLinkError) { /* Normal startup failed; receipt expires without joining. */ }
+    }
     notificationEngine?.foreground()
   }
 
