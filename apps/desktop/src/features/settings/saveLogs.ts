@@ -13,6 +13,8 @@ import { saveLogs, type SavedFile } from "../../bridge/saveFilesBridge";
 import type { MessageCatalog } from "../../i18n/types";
 import type { ToastOptions } from "../../shared/ui/overlay/toast";
 import { requestAndroidNative } from "../../shared/platform/androidNative";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { isIosRuntime } from "../../shared/platform/iosRuntime";
 
 export type SaveLogsResult =
   | { kind: "saved"; destination: string }
@@ -27,7 +29,7 @@ export type SaveLogsResult =
 export async function runSaveLogs(
   makeReport: () => Promise<string>,
   save: (report: string) => Promise<SavedFile | null> = saveLogs,
-  share: ((path: string) => Promise<unknown>) | null = onAndroid() ? shareOnAndroid : null,
+  share: ((path: string) => Promise<unknown>) | null = isMobileRuntime() ? shareOnMobile : null,
 ): Promise<SaveLogsResult> {
   try {
     const saved = await save(await makeReport());
@@ -42,12 +44,17 @@ export async function runSaveLogs(
   }
 }
 
-function onAndroid(): boolean {
-  return /Android/iu.test(globalThis.navigator?.userAgent ?? "");
-}
-
-/** Android: the file the desktop staged goes to the share sheet (`files.share`). */
-function shareOnAndroid(path: string): Promise<unknown> {
+/** Both native bridges share the same transport; iOS uses its completion-aware save action. */
+async function shareOnMobile(path: string): Promise<unknown> {
+  if (isIosRuntime()) {
+    let requestId: string | undefined;
+    try {
+      ({ requestId } = await requestAndroidNative<{ requestId: string }>("files.save", { prepareOnly: true }));
+      return await requestAndroidNative("files.save", { requestId, path });
+    } finally {
+      await requestAndroidNative("files.discard", { requestId, path }).catch(() => undefined);
+    }
+  }
   return requestAndroidNative("files.share", { path, mime: "text/plain" });
 }
 

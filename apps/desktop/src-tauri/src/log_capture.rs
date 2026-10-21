@@ -86,7 +86,6 @@ fn record(bytes: &[u8]) {
 }
 
 /// The kept lines, oldest first: the newest [`LOG_CAPTURE_MAX_BYTES`] at most.
-#[cfg(not(target_os = "ios"))]
 pub(crate) fn recent_logs() -> String {
     let held = ring();
     let mut text = String::with_capacity(held.bytes);

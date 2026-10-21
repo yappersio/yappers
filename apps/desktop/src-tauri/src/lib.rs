@@ -6,7 +6,7 @@ mod account_backup_commands;
 mod android_audio;
 #[cfg(target_os = "android")]
 mod android_background;
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 mod android_logs;
 #[cfg(target_os = "android")]
 mod android_vault;
@@ -40,7 +40,6 @@ mod link_preview_commands;
 mod link_video_window;
 mod lock_settings_commands;
 mod log_capture;
-#[cfg(not(target_os = "ios"))]
 mod log_redaction;
 mod mailbox_commands;
 mod mobile_audio_commands;
@@ -415,7 +414,7 @@ pub fn run() {
             system_notification::show_system_notification,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             save_file_commands::save_logs,
-            #[cfg(target_os = "android")]
+            #[cfg(any(target_os = "android", target_os = "ios"))]
             android_logs::save_logs,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             save_file_commands::save_recovery_words,
@@ -706,6 +705,15 @@ pub fn run() {
             single_instance::release_startup_guard(app);
         }
     });
+}
+
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+pub extern "C" fn hub_ios_web_content_terminated(attempt: u32) {
+    tracing::warn!(
+        attempt,
+        "iOS web content process terminated; recovering the UI"
+    );
 }
 
 #[cfg(target_os = "ios")]

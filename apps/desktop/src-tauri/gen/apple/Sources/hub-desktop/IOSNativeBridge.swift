@@ -4,6 +4,9 @@ import UIKit
 import UserNotifications
 import WebKit
 
+@_silgen_name("hub_ios_web_content_terminated")
+private func hubIOSWebContentTerminated(_ attempt: UInt32)
+
 // The Rust setup installs this on Tauri's own WKWebView. No second webview or IPC origin exists.
 @_cdecl("hub_ios_native_install")
 func hubIOSNativeInstall(_ rawView: UnsafeMutableRawPointer?, _ cachePath: UnsafePointer<CChar>?) {
@@ -27,6 +30,7 @@ private final class IOSNativeBridge: NSObject, WKScriptMessageHandler, UNUserNot
   private weak var webView: WKWebView?
   private let files: IOSFileEngine
   private let qr = IOSQrScanner()
+  private var navigation: IOSNavigationRecovery?
   private var notificationContext: [String: Any] = [:]
   private var openURLs: [String] = []
   private var openOverflow = false
@@ -41,6 +45,8 @@ private final class IOSNativeBridge: NSObject, WKScriptMessageHandler, UNUserNot
     if current?.webView === view { return }
     let bridge = IOSNativeBridge(view: view, cachePath: cachePath)
     current = bridge
+    bridge.navigation = IOSNavigationRecovery(forwarding: view.navigationDelegate)
+    view.navigationDelegate = bridge.navigation
     let controller = view.configuration.userContentController
     controller.add(bridge, name: "hubNative")
     #if DEBUG
@@ -248,6 +254,46 @@ private final class IOSNativeBridge: NSObject, WKScriptMessageHandler, UNUserNot
 
   static func ok(_ value: Any) -> [String: Any] { ["ok": true, "value": value] }
   static func failure(_ code: String) -> [String: Any] { ["ok": false, "error": code] }
+}
+
+// Preserve Tauri's navigation policy, downloads and IPC initialization callbacks.
+private final class IOSNavigationRecovery: NSObject, WKNavigationDelegate {
+  private let original: WKNavigationDelegate?
+  private var attempts = 0
+
+  init(forwarding original: WKNavigationDelegate?) {
+    self.original = original
+    super.init()
+  }
+
+  override func responds(to selector: Selector!) -> Bool {
+    super.responds(to: selector) || (original?.responds(to: selector) ?? false)
+  }
+
+  override func forwardingTarget(for selector: Selector!) -> Any? {
+    original?.responds(to: selector) == true ? original : super.forwardingTarget(for: selector)
+  }
+
+  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+    attempts += 1
+    NSLog("Yappers WebContent terminated; recovery attempt %d", attempts)
+    hubIOSWebContentTerminated(UInt32(clamping: attempts))
+    // The native Rust session survives. Reload only the page, never restart the app.
+    if attempts <= 3 {
+      DispatchQueue.main.asyncAfter(deadline: .now() + Double(1 << (attempts - 1))) { [weak webView] in
+        webView?.reload()
+      }
+    } else if let host = topController() {
+      let tr = Locale.preferredLanguages.first?.hasPrefix("tr") == true
+      let alert = UIAlertController(title: "Yappers",
+        message: tr ? "Ekran kapandı. Yeniden yüklemeyi dene." : "The screen stopped. Try reloading it.", preferredStyle: .alert)
+      alert.addAction(UIAlertAction(title: tr ? "Yeniden yükle" : "Reload", style: .default) { [weak self, weak webView] _ in
+        self?.attempts = 0
+        webView?.reload()
+      })
+      host.present(alert, animated: true)
+    }
+  }
 }
 
 private final class IOSFileEngine {

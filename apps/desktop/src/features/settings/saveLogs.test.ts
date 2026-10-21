@@ -1,9 +1,13 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { SavedFile } from "../../bridge/saveFilesBridge";
 import { enCatalog } from "../../i18n/catalogs/en";
 import { trCatalog } from "../../i18n/catalogs/tr";
 import { runSaveLogs, saveLogsNotice } from "./saveLogs";
+import { requestAndroidNative } from "../../shared/platform/androidNative";
+
+vi.mock("../../shared/platform/androidNative", () => ({ requestAndroidNative: vi.fn() }));
+afterEach(() => { vi.unstubAllGlobals(); vi.mocked(requestAndroidNative).mockReset(); });
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
@@ -19,6 +23,25 @@ const CODES = [
 ];
 
 describe("runSaveLogs (test round 1, T26)", () => {
+  it("shares staged iOS logs and discards the private copy after completion", async () => {
+    vi.stubGlobal("navigator", { userAgent: "iPhone" });
+    vi.mocked(requestAndroidNative).mockResolvedValueOnce({ requestId: "share" })
+      .mockResolvedValueOnce({ destination: "share-sheet" }).mockResolvedValueOnce({});
+    await expect(runSaveLogs(async () => REPORT, async () => ({ destination: "/cache/log.txt" })))
+      .resolves.toEqual({ kind: "shared" });
+    expect(requestAndroidNative).toHaveBeenNthCalledWith(2, "files.save", { requestId: "share", path: "/cache/log.txt" });
+    expect(requestAndroidNative).toHaveBeenLastCalledWith("files.discard", { requestId: "share", path: "/cache/log.txt" });
+  });
+
+  it("surfaces an iOS share failure and still discards the private copy", async () => {
+    vi.stubGlobal("navigator", { userAgent: "iPhone" });
+    vi.mocked(requestAndroidNative).mockResolvedValueOnce({ requestId: "share" })
+      .mockRejectedValueOnce({ code: "mobile_file_save_failed" }).mockResolvedValueOnce({});
+    await expect(runSaveLogs(async () => REPORT, async () => ({ destination: "/cache/log.txt" })))
+      .resolves.toEqual({ kind: "failed", code: "mobile_file_save_failed" });
+    expect(requestAndroidNative).toHaveBeenLastCalledWith("files.discard", { requestId: "share", path: "/cache/log.txt" });
+  });
+
   it("makes the report once and hands exactly it to the save dialog", async () => {
     const makeReport = vi.fn(async () => REPORT);
     const save = vi.fn<Save>(async () => ({ destination: "C:\\logs\\hub-logs.txt" }));
