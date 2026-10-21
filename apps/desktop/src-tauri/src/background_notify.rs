@@ -168,6 +168,14 @@ fn policy() -> Option<Arc<Policy>> {
         .clone()
 }
 
+/// CallKit follows the same locked/content-hidden caller policy as native Android calls.
+#[cfg(target_os = "ios")]
+pub(crate) fn ios_caller(peer: &str, locked: bool) -> Option<String> {
+    policy()
+        .filter(|policy| policy.show_content && !locked)
+        .and_then(|policy| policy.contacts.get(peer).cloned())
+}
+
 /// The window went to the background (`now_ms`) or came back (`None`).
 pub(crate) fn set_background(now_ms: Option<u64>) {
     BACKGROUND_SINCE_MS.store(now_ms.unwrap_or(0), Ordering::Release);

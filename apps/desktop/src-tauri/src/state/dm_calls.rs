@@ -769,7 +769,7 @@ impl DesktopState {
     /// Declines the incoming call `call_id` while it still rings here, as the device that owns the
     /// ring: the Android lock-screen call screen has no webview owner of its own. Anything else
     /// (another call, an answered or ended one) is left alone.
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     pub(crate) async fn dm_call_decline_ringing(
         &self,
         call_id: &str,
@@ -789,7 +789,7 @@ impl DesktopState {
 
     /// Accepts the incoming call `call_id` while it still rings here, as the device that owns the
     /// ring: the user accepted it on the Android lock-screen call screen and then unlocked.
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     pub(crate) async fn dm_call_accept_ringing(
         &self,
         call_id: &str,
@@ -809,7 +809,7 @@ impl DesktopState {
 
     /// The current call when it is `call_id`, with its owner: the lock-screen call screen acts
     /// as the device that owns the call (it has no webview owner of its own).
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     fn own_dm_call(&self, call_id: &str) -> Option<DmCallOwnerDto> {
         let view = *self.subscribe_dm_call().borrow();
         view.filter(|view| encode_id(view.call_id.as_bytes()) == call_id)
@@ -817,7 +817,7 @@ impl DesktopState {
     }
 
     /// Hangs up `call_id` from the lock-screen call screen, if it is still the current call.
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     pub(crate) async fn dm_call_hang_up_own(&self, call_id: &str) -> Result<(), DesktopStateError> {
         let Some(owner) = self.own_dm_call(call_id) else {
             return Ok(());
@@ -828,7 +828,7 @@ impl DesktopState {
     }
 
     /// Mutes or unmutes `call_id` from the lock-screen call screen (never deafens).
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     pub(crate) async fn dm_call_mute_own(
         &self,
         call_id: &str,

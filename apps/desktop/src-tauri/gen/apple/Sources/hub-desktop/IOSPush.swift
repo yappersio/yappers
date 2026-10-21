@@ -2,9 +2,12 @@ import UIKit
 import UserNotifications
 import PushKit
 import CallKit
+import LocalAuthentication
+import AVFAudio
 
 @_silgen_name("hub_ios_push_reply") private func rustPushReply(_ id: UInt64, _ status: Int32)
 @_silgen_name("hub_ios_push_event") private func rustPushEvent(_ payload: UnsafePointer<CChar>, _ id: UInt64)
+@_silgen_name("yappers_callkit_audio_active") private func callkitAudioActive(_ active: Bool)
 
 @_cdecl("hub_ios_push_boot")
 public func iosPushBoot() {
@@ -52,6 +55,11 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
   private var next: UInt64 = 1
   private var replies: [UInt64: ([String: Any]) -> Void] = [:]
   private var calls: [UUID: String] = [:]
+  private var waiting: [UUID: CXAnswerCallAction] = [:]
+  private var authentication: [UUID: LAContext] = [:]
+  private var activating: [UUID: Bool] = [:]
+  private var answered = Set<UUID>()
+  private var pendingEnds = Set<UUID>()
 
   func observeLaunch() {
     launch = NotificationCenter.default.addObserver(forName: UIApplication.didFinishLaunchingNotification,
@@ -163,6 +171,7 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
   }
   func deliver(_ id: UInt64, data: Data) {
     let value = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+    if id == 0 { install(); callChanged(value); return }
     replies.removeValue(forKey: id)?(value)
   }
   func pushRegistry(_ registry: PKPushRegistry, didReceiveIncomingPushWith payload: PKPushPayload,
@@ -175,23 +184,28 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
     // Required on every push, before any async wake, even if disabled or duplicated.
     provider?.reportNewIncomingCall(with: uuid, update: update) { [weak self] error in
       completion()
-      if error != nil { self?.calls.removeValue(forKey: uuid) }
+      if error != nil { DispatchQueue.main.async { self?.remove(uuid) } }
     }
+    calls[uuid] = ""
     send(["kind": "wake", "class": 2], seconds: 25) { [weak self] value in
       guard let self else { return }
+      guard self.calls[uuid] != nil else { return }
       guard self.enabled, let call = value["incomingCall"] as? [String: Any], let id = call["callId"] as? String,
-        !self.calls.values.contains(id) else {
-        self.provider?.reportCall(with: uuid, endedAt: Date(), reason: .remoteEnded); return
+        !self.calls.contains(where: { $0.key != uuid && $0.value == id }) else {
+        self.end(uuid, reason: .remoteEnded); return
       }
       self.calls[uuid] = id
-      // Identity remains generic until the local privacy-aware caller lookup is connected.
+      if self.pendingEnds.contains(uuid) {
+        self.callAction("end", uuid: uuid) { _, _ in }; self.remove(uuid); return
+      }
+      if let action = self.waiting.removeValue(forKey: uuid) { self.answer(action) }
     }
   }
   func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
     withCompletionHandler completion: @escaping (UNNotificationPresentationOptions) -> Void) {
     if notification.request.trigger is UNPushNotificationTrigger {
       completion([])
-      send(["kind": "wake", "class": 1], seconds: 10) { _ in }
+      DispatchQueue.main.async { self.send(["kind": "wake", "class": 1], seconds: 10) { _ in } }
     } else if let delegate = previousNotifications,
       delegate.responds(to: #selector(userNotificationCenter(_:willPresent:withCompletionHandler:))) {
       delegate.userNotificationCenter?(center, willPresent: notification, withCompletionHandler: completion)
@@ -204,14 +218,133 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
       delegate.userNotificationCenter?(center, didReceive: response, withCompletionHandler: completion)
     } else { completion() }
   }
-  func providerDidReset(_ provider: CXProvider) { calls.removeAll() }
+  private func callChanged(_ state: [String: Any]) {
+    let id = state["callId"] as? String
+    for (uuid, existing) in calls where !existing.isEmpty && existing != id { end(uuid, reason: .remoteEnded) }
+    guard let id else { return }
+    var uuid = calls.first(where: { $0.value == id })?.key
+    if uuid == nil, state["ringing"] as? Bool == true {
+      uuid = calls.first(where: { $0.value.isEmpty })?.key
+      if let uuid { calls[uuid] = id }
+      else if UIApplication.shared.applicationState != .active {
+        let fresh = UUID()
+        let update = callUpdate(state)
+        calls[fresh] = id; uuid = fresh
+        provider?.reportNewIncomingCall(with: fresh, update: update) { [weak self] error in
+          if error != nil { DispatchQueue.main.async { self?.remove(fresh) } }
+        }
+      }
+    }
+    guard let uuid else { return }
+    if pendingEnds.contains(uuid) {
+      callAction("end", uuid: uuid) { _, _ in }; remove(uuid); return
+    }
+    provider?.reportCall(with: uuid, updated: callUpdate(state))
+    if let action = waiting.removeValue(forKey: uuid) { answer(action) }
+    if state["ringing"] as? Bool == false && !answered.contains(uuid) {
+      end(uuid, reason: .answeredElsewhere)
+    }
+  }
+  private func callUpdate(_ state: [String: Any]) -> CXCallUpdate {
+    let update = CXCallUpdate()
+    update.localizedCallerName = state["caller"] as? String ?? "Yappers"
+    update.remoteHandle = CXHandle(type: .generic, value: "Yappers")
+    update.supportsHolding = false; update.supportsGrouping = false; update.supportsUngrouping = false
+    return update
+  }
+  private func remove(_ uuid: UUID) {
+    calls.removeValue(forKey: uuid)
+    waiting.removeValue(forKey: uuid)?.fail()
+    authentication.removeValue(forKey: uuid)?.invalidate()
+    activating.removeValue(forKey: uuid)
+    answered.remove(uuid)
+    pendingEnds.remove(uuid)
+  }
+  private func end(_ uuid: UUID, reason: CXCallEndedReason) {
+    if reason == .failed { callAction("end", uuid: uuid) { _, _ in } }
+    provider?.reportCall(with: uuid, endedAt: Date(), reason: reason)
+    remove(uuid)
+  }
+  private func callAction(_ action: String, uuid: UUID, extra: [String: Any] = [:], reply: @escaping (Bool, [String: Any]) -> Void) {
+    guard let id = calls[uuid], !id.isEmpty else { reply(false, [:]); return }
+    var payload = extra
+    payload["kind"] = "call"; payload["action"] = action; payload["callId"] = id
+    send(payload, seconds: 10) { value in reply(value["ok"] as? Bool == true, value) }
+  }
+  func providerDidReset(_ provider: CXProvider) {
+    callkitAudioActive(false)
+    for uuid in Array(calls.keys) { callAction("end", uuid: uuid) { _, _ in }; remove(uuid) }
+  }
   func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
-    // Step 7 supplies the owned call action and audio activation. Never expose the WebView.
+    guard let id = calls[action.callUUID] else { action.fail(); return }
+    if id.isEmpty { waiting[action.callUUID] = action; return }
+    answer(action)
+  }
+  private func answer(_ action: CXAnswerCallAction) {
+    let uuid = action.callUUID
+    callAction("prepare", uuid: uuid) { [weak self] ok, result in
+      guard let self, !action.isComplete, self.calls[uuid] != nil else { return }
+      guard ok else { action.fail(); self.end(uuid, reason: .failed); return }
+      let prepare: (Bool) -> Void = { [weak self] authorized in
+        guard let self, !action.isComplete, self.calls[uuid] != nil else { return }
+        do {
+          try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
+          self.answered.insert(uuid)
+          self.activating[uuid] = authorized
+          action.fulfill()
+          // CallKit owns session activation. Rust's device open starts only in didActivate.
+          DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+            guard self?.activating[uuid] != nil else { return }
+            self?.end(uuid, reason: .failed)
+          }
+        } catch { action.fail(); self.end(uuid, reason: .failed) }
+      }
+      if result["requiresUnlock"] as? Bool != true { prepare(false); return }
+      let context = LAContext()
+      self.authentication[uuid] = context
+      let tr = Locale.preferredLanguages.first?.hasPrefix("tr") == true
+      // This proves the phone owner for a call, and never unlocks the app or vault.
+      context.evaluatePolicy(.deviceOwnerAuthentication,
+        localizedReason: tr ? "Aramayı yanıtlamak için telefonunun kilidini aç." : "Unlock your phone to answer the call.") { [weak self] success, _ in
+        DispatchQueue.main.async {
+          self?.authentication.removeValue(forKey: uuid)?.invalidate()
+          if success { prepare(true) } else { action.fail() }
+        }
+      }
+    }
+  }
+  func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
+    callkitAudioActive(true)
+    let pending = activating
+    activating.removeAll()
+    for (uuid, authorized) in pending {
+      callAction("accept", uuid: uuid, extra: ["authorized": authorized]) { [weak self] ok, _ in
+        if !ok { self?.end(uuid, reason: .failed) }
+      }
+    }
+  }
+  func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
+    callkitAudioActive(false)
+  }
+  func provider(_ provider: CXProvider, timedOutPerforming action: CXAction) {
     action.fail()
-    provider.reportCall(with: action.callUUID, endedAt: Date(), reason: .failed)
-    calls.removeValue(forKey: action.callUUID)
+    if let call = action as? CXCallAction { end(call.callUUID, reason: .failed) }
   }
   func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
-    calls.removeValue(forKey: action.callUUID); action.fulfill()
+    if calls[action.callUUID] == "" {
+      pendingEnds.insert(action.callUUID)
+      waiting.removeValue(forKey: action.callUUID)?.fail()
+      action.fulfill()
+      return
+    }
+    callAction("end", uuid: action.callUUID) { [weak self] ok, _ in
+      if ok { action.fulfill() } else { action.fail() }
+      self?.remove(action.callUUID)
+    }
+  }
+  func provider(_ provider: CXProvider, perform action: CXSetMutedCallAction) {
+    callAction("mute", uuid: action.callUUID, extra: ["muted": action.isMuted]) { ok, _ in
+      if ok { action.fulfill() } else { action.fail() }
+    }
   }
 }

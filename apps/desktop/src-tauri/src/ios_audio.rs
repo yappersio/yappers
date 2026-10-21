@@ -26,6 +26,7 @@ type Fault = unsafe extern "C" fn(*const c_void);
 unsafe extern "C" {
     fn yappers_voice_open(
         speaker: bool,
+        direct_call: bool,
         context: *const c_void,
         capture: PcmCapture,
         playback: PcmPlayback,
@@ -190,6 +191,7 @@ impl IosNativeStreams {
         let result = unsafe {
             yappers_voice_open(
                 speaker,
+                matches!(purpose, VoiceAudioPurpose::Direct),
                 context,
                 capture,
                 playback,

@@ -36,6 +36,8 @@ mod ios_backup;
 #[cfg(target_os = "ios")]
 mod ios_biometric;
 #[cfg(target_os = "ios")]
+mod ios_callkit;
+#[cfg(target_os = "ios")]
 mod ios_push;
 mod latency_trace;
 mod link_image;
@@ -795,6 +797,8 @@ fn register_appimage_deep_links(app: &tauri::App) {
 fn start_services(app: &AppHandle) {
     #[cfg(target_os = "ios")]
     ios_push::ready();
+    #[cfg(target_os = "ios")]
+    ios_callkit::start(app);
     app.state::<state::DesktopState>()
         .start_push_registration(app.clone());
     invalidation::spawn(app.clone());

@@ -99,8 +99,17 @@ enum Event {
     Wake {
         class: u8,
     },
+    Call {
+        action: String,
+        #[serde(rename = "callId")]
+        call_id: String,
+        #[serde(default)]
+        muted: bool,
+        #[serde(default)]
+        authorized: bool,
+    },
 }
-fn deliver(id: u64, value: serde_json::Value) {
+pub(crate) fn deliver(id: u64, value: serde_json::Value) {
     if let (Some(hooks), Ok(json)) = (HOOKS.get(), CString::new(value.to_string())) {
         // Swift copies this temporary string before dispatching to its main queue.
         unsafe { (hooks.deliver)(id, json.as_ptr()) };
@@ -151,6 +160,14 @@ pub unsafe extern "C" fn hub_ios_push_event(payload: *const c_char, id: u64) {
                 Event::Wake { class: 1 | 2 } => {
                     serde_json::to_value(state.handle_push_wake(class, budget).await).ok()
                 }
+                Event::Call {
+                    action,
+                    call_id,
+                    muted,
+                    authorized,
+                } => Some(
+                    crate::ios_callkit::action(&state, &action, &call_id, muted, authorized).await,
+                ),
                 _ => None,
             }
         })

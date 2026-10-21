@@ -18,7 +18,7 @@ import {
   type LockSettingsStatus,
 } from "../../bridge/lockSettingsBridge";
 import { useI18n } from "../../i18n/I18nProvider";
-import { isAndroidRuntime, isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { toast } from "../../shared/ui/overlay/toast";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
@@ -95,7 +95,7 @@ export function LockGroup({ passwordSet, revision = 0 }: { passwordSet: boolean;
         <HubSwitch label={text.biometric} checked={settings.biometricEnabled} disabled={busy}
           onCheckedChange={(on) => ask({ kind: "biometric", on })} />
       )}
-      {isAndroidRuntime() && (
+      {phone && (
         <HubSwitch label={text.callsRequireUnlock} checked={settings?.callsRequireUnlock ?? true} disabled={busy}
           onCheckedChange={(on) => ask({ kind: "calls", on })} />
       )}

@@ -1,6 +1,14 @@
 #import <AVFAudio/AVFAudio.h>
 #import <AudioToolbox/AudioToolbox.h>
 #import <UIKit/UIKit.h>
+#include <stdatomic.h>
+
+static atomic_bool callKitActive = false;
+static NSString *const callKitAudioChanged = @"YappersCallKitAudioChanged";
+void yappers_callkit_audio_active(bool active) {
+    atomic_store(&callKitActive, active);
+    [NSNotificationCenter.defaultCenter postNotificationName:callKitAudioChanged object:nil];
+}
 
 // Compiled into the iOS app target. PCM stays in the Rust audio worker's bounded rings.
 typedef void (*YappersCapture)(const void *, const int16_t *, uint32_t);
@@ -28,6 +36,7 @@ static UIApplicationState appState(void) {
     BOOL interrupted;
     BOOL resumeAfterInterruption;
     BOOL closed;
+    BOOL callKitManaged;
 }
 @end
 
@@ -36,7 +45,8 @@ static UIApplicationState appState(void) {
     resumeAfterInterruption = NO;
     NSError *error = nil;
     AVAudioSession *session = AVAudioSession.sharedInstance;
-    if (![session setActive:YES error:&error]) { if (fault) fault(context); return; }
+    if (callKitManaged && !atomic_load(&callKitActive)) return;
+    if (!callKitManaged && ![session setActive:YES error:&error]) { if (fault) fault(context); return; }
     sessionActive = YES;
     if (![self applyRoute] || AudioOutputUnitStart(unit) != noErr) {
         if (fault) fault(context);
@@ -61,7 +71,7 @@ static UIApplicationState appState(void) {
             if (!interrupted) return;
             interrupted = NO;
             if (!resumeAfterInterruption) return;
-            if (state == UIApplicationStateActive) [self resumeOrFault];
+            if (state == UIApplicationStateActive || (callKitManaged && atomic_load(&callKitActive))) [self resumeOrFault];
             else if (state == UIApplicationStateBackground) {
                 resumeAfterInterruption = NO;
                 if (fault) fault(context);
@@ -82,10 +92,21 @@ static UIApplicationState appState(void) {
 - (void)enteredBackground:(NSNotification *)notification {
     (void)notification;
     @synchronized (self) {
-        if (!closed && !interrupted && resumeAfterInterruption) {
+        if (!closed && !interrupted && resumeAfterInterruption && !callKitManaged) {
             resumeAfterInterruption = NO;
             if (fault) fault(context);
         }
+    }
+}
+- (void)callKitChanged:(NSNotification *)notification {
+    (void)notification;
+    @synchronized (self) {
+        if (closed || !callKitManaged) return;
+        if (!atomic_load(&callKitActive)) {
+            resumeAfterInterruption = resumeAfterInterruption || started;
+            if (started) AudioOutputUnitStop(unit);
+            started = NO; sessionActive = NO;
+        } else if (!interrupted && resumeAfterInterruption && !started) { [self resumeOrFault]; }
     }
 }
 - (void)routeChanged:(NSNotification *)notification {
@@ -176,13 +197,15 @@ static OSStatus renderOutput(void *ref, AudioUnitRenderActionFlags *flags,
 }
 
 // Returns 0 on success, 2 for denied microphone permission, 1 for device failure.
-int32_t yappers_voice_open(bool speaker, const void *context, YappersCapture capture,
+int32_t yappers_voice_open(bool speaker, bool directCall, const void *context, YappersCapture capture,
                            YappersPlayback playback, YappersFault fault, void **result) {
     *result = NULL;
-    if (appState() == UIApplicationStateBackground) return 1;
+    BOOL managed = directCall && atomic_load(&callKitActive);
+    if (appState() == UIApplicationStateBackground && !managed) return 1;
     AVAudioSession *session = AVAudioSession.sharedInstance;
     AVAudioSessionRecordPermission permission = session.recordPermission;
     if (permission == AVAudioSessionRecordPermissionUndetermined) {
+        if (appState() == UIApplicationStateBackground) return 2;
         dispatch_semaphore_t signal = dispatch_semaphore_create(0);
         __block BOOL granted = NO;
         [session requestRecordPermission:^(BOOL allowed) { granted = allowed; dispatch_semaphore_signal(signal); }];
@@ -191,15 +214,16 @@ int32_t yappers_voice_open(bool speaker, const void *context, YappersCapture cap
     } else if (permission != AVAudioSessionRecordPermissionGranted) {
         return 2;
     }
-    if (appState() == UIApplicationStateBackground) return 1;
+    if (appState() == UIApplicationStateBackground && !(managed && atomic_load(&callKitActive))) return 1;
     YappersVoiceIO *io = [YappersVoiceIO new];
     io->context = context; io->capture = capture; io->playback = playback; io->fault = fault;
     io->wantsSpeaker = speaker;
+    io->callKitManaged = managed;
     if (![io applyRoute]) return 1;
     NSError *error = nil;
     [session setPreferredSampleRate:48000 error:&error];
     [session setPreferredIOBufferDuration:0.02 error:&error];
-    if (![session setActive:YES error:&error]) return 1;
+    if (!managed && ![session setActive:YES error:&error]) return 1;
     io->sessionActive = YES;
     if (![io applyRoute]) goto failed;
     AudioComponentDescription desc = { .componentType = kAudioUnitType_Output,
@@ -230,11 +254,12 @@ int32_t yappers_voice_open(bool speaker, const void *context, YappersCapture cap
     [NSNotificationCenter.defaultCenter addObserver:io selector:@selector(routeChanged:) name:AVAudioSessionRouteChangeNotification object:session];
     [NSNotificationCenter.defaultCenter addObserver:io selector:@selector(becameActive:) name:UIApplicationDidBecomeActiveNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:io selector:@selector(enteredBackground:) name:UIApplicationDidEnterBackgroundNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:io selector:@selector(callKitChanged:) name:callKitAudioChanged object:nil];
     *result = (__bridge_retained void *)io;
     return 0;
 failed:
     if (io->unit) AudioComponentInstanceDispose(io->unit);
-    [session setActive:NO error:nil];
+    if (!managed) [session setActive:NO error:nil];
     return 1;
 }
 
@@ -245,10 +270,11 @@ int32_t yappers_voice_start(void *handle) {
         if (io->closed) return 1;
         if (io->interrupted) { io->resumeAfterInterruption = YES; return 0; }
         if (io->started) return 0;
-        if (state == UIApplicationStateBackground) return 1;
+        if (state == UIApplicationStateBackground && !(io->callKitManaged && atomic_load(&callKitActive))) return 1;
         if (!io->sessionActive) {
             NSError *error = nil;
-            if (![AVAudioSession.sharedInstance setActive:YES error:&error]) return 1;
+            if (io->callKitManaged && !atomic_load(&callKitActive)) return 1;
+            if (!io->callKitManaged && ![AVAudioSession.sharedInstance setActive:YES error:&error]) return 1;
             io->sessionActive = YES;
             if (![io applyRoute]) return 1;
         }
@@ -266,7 +292,7 @@ int32_t yappers_voice_pause(void *handle) {
         io->started = NO;
         if (io->sessionActive && !io->interrupted) {
             NSError *error = nil;
-            if (![AVAudioSession.sharedInstance setActive:NO error:&error]) return 1;
+            if (!io->callKitManaged && ![AVAudioSession.sharedInstance setActive:NO error:&error]) return 1;
             io->sessionActive = NO;
         }
         return 0;
@@ -283,11 +309,11 @@ void yappers_voice_close(void *handle) {
         AudioUnitUninitialize(io->unit);
         AudioComponentInstanceDispose(io->unit);
         io->unit = NULL;
-        [AVAudioSession.sharedInstance setActive:NO error:nil];
+        if (!io->callKitManaged) [AVAudioSession.sharedInstance setActive:NO error:nil];
         io->sessionActive = NO;
         // A completed voice call must not leave later UI cues on the receiver/voiceChat route.
         NSError *error = nil;
-        if (![AVAudioSession.sharedInstance setCategory:AVAudioSessionCategoryAmbient
+        if (!atomic_load(&callKitActive) && ![AVAudioSession.sharedInstance setCategory:AVAudioSessionCategoryAmbient
                 mode:AVAudioSessionModeDefault options:0 error:&error]) {
             NSLog(@"Yappers could not restore the ambient audio session: %@", error.localizedDescription);
         }
