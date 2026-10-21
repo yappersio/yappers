@@ -102,7 +102,7 @@ pub(crate) fn wrap_aad(account: &[u8; 32], binding: &[u8; 32]) -> [u8; 32] {
 pub(crate) fn current_boot() -> Option<String> {
     #[cfg(target_os = "ios")]
     {
-        use std::ffi::{c_char, c_int, c_void};
+        use std::ffi::{c_char, c_int, c_long, c_void};
         unsafe extern "C" {
             fn sysctlbyname(
                 name: *const c_char,
@@ -112,27 +112,34 @@ pub(crate) fn current_boot() -> Option<String> {
                 new_len: usize,
             ) -> c_int;
         }
-        let mut bytes = [0u8; 64];
-        let mut length = bytes.len();
-        // A read-only per-boot UUID, not the boot volume UUID. Never fall back to a
-        // persisted/random identifier: an unavailable OS value requires the password.
+        // Darwin timeval: time_t is long, suseconds_t is int (including on arm64).
+        #[repr(C)]
+        struct BootTime {
+            seconds: c_long,
+            microseconds: c_int,
+        }
+        let mut boot = BootTime {
+            seconds: 0,
+            microseconds: 0,
+        };
+        let mut length = std::mem::size_of::<BootTime>();
+        // iOS 18 removed apps' access to kern.bootsessionuuid. Use the public boot
+        // timestamp, without rounding or tolerance. Clock corrections can require the
+        // password again; never guess that two different timestamps mean the same boot.
         let result = unsafe {
             sysctlbyname(
-                c"kern.bootsessionuuid".as_ptr(),
-                bytes.as_mut_ptr().cast(),
+                c"kern.boottime".as_ptr(),
+                (&mut boot as *mut BootTime).cast(),
                 &mut length,
                 std::ptr::null_mut(),
                 0,
             )
         };
-        if result != 0 || length == 0 || length > bytes.len() {
+        if result != 0 || length != std::mem::size_of::<BootTime>() {
+            tracing::warn!(result, length, "iOS biometric boot time unavailable");
             return None;
         }
-        let value = std::ffi::CStr::from_bytes_with_nul(&bytes[..length])
-            .ok()?
-            .to_str()
-            .ok()?;
-        return (!value.is_empty()).then(|| value.to_owned());
+        return ios_boot_stamp(boot.seconds, boot.microseconds);
     }
     #[cfg(target_os = "android")]
     {
@@ -145,6 +152,12 @@ pub(crate) fn current_boot() -> Option<String> {
     {
         None
     }
+}
+
+#[cfg(any(target_os = "ios", test))]
+fn ios_boot_stamp(seconds: i64, microseconds: i32) -> Option<String> {
+    (seconds > 0 && (0..1_000_000).contains(&microseconds))
+        .then(|| format!("ios-boot:{seconds}:{microseconds}"))
 }
 
 fn sidecar_path(data_dir: &Path) -> PathBuf {

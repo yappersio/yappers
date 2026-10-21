@@ -78,10 +78,12 @@ pub async fn biometric_unlock_enable(
         .await
         .map_err(CommandError::from)?;
     let alias = native::alias(&state)?;
-    let wrap = native::wrap(alias, aad, dek, copy).await?;
-    state
-        .finish_biometric_unlock(wrap)
-        .map_err(CommandError::from)
+    let wrap = native::wrap(alias.clone(), aad, dek, copy).await?;
+    if let Err(error) = state.finish_biometric_unlock(wrap) {
+        native::delete(alias);
+        return Err(CommandError::from(error));
+    }
+    Ok(())
 }
 
 #[tauri::command]
