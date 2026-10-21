@@ -22,6 +22,12 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { ScopedMirrorControl } from "./ScopedMirrorControl";
 import { ScopedSpaceRelayControls } from "./ScopedSpaceRelayControls";
 import { HubAccordion, type HubAccordionItem } from "../../shared/ui/primitive/HubAccordion";
+import { HubDialog } from "../../shared/ui/overlay/HubDialog";
+import { HubPromptDialog } from "../../shared/ui/overlay/HubPromptDialog";
+import { toast } from "../../shared/ui/overlay/toast";
+import { spaceNameError } from "./scopedCreateSpaceFlow";
+import { renameScopedSpaceAction } from "./scopedSpaceManageActions";
+import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import "../../mobile/MobileSpaceAdmin.css";
@@ -156,6 +162,7 @@ export function ScopedSpaceSettingsSections({
   const [open, setOpen] = useState<readonly string[]>(["space"]);
   const [categoriesOpen, setCategoriesOpen] = useState(false);
   const [backdropOpen, setBackdropOpen] = useState(false);
+  const [shortSetting, setShortSetting] = useState<"name" | "history" | "joining" | null>(null);
 
   const content: Record<SpaceSettingsSectionId, ReactNode> = {
     space: (
@@ -242,6 +249,20 @@ export function ScopedSpaceSettingsSections({
           onClose={() => setCategoriesOpen(false)}
         />
       )}
+      <HubPromptDialog open={shortSetting === "name"} onClose={() => setShortSetting(null)}
+        title={text.spaceNameLabel} fieldLabel={text.spaceNameLabel} value={spaceName}
+        submitLabel={messages.spaceManage.spaceNameSave} validate={value => spaceNameError(value, messages)}
+        onSubmit={async value => {
+          const result = await renameScopedSpaceAction(scopedSpaceQueryStore, spaceId, value);
+          if (!result.ok) return { ok: false, message: messages.spaceManage.errorMessage(result.errorCode) };
+          toast.show({ tone: "positive", title: messages.spaceManage.spaceNameSaved, owner: "space-settings", dedupeKey: `space-name:${spaceId}` });
+          setShortSetting(null); return { ok: true };
+        }} />
+      <HubDialog open={shortSetting === "history" || shortSetting === "joining"} onClose={() => setShortSetting(null)}
+        title={shortSetting === "joining" ? admin.sectionTitles.joining : admin.sectionTitles.history}
+        closeLabel={messages.common.close} mobilePresentation="compact" size="md">
+        {shortSetting === "history" || shortSetting === "joining" ? content[shortSetting] : null}
+      </HubDialog>
       <SpaceBackdropDialog spaceId={spaceId} spaceName={spaceName} open={backdropOpen} onClose={() => setBackdropOpen(false)} />
     </>
   );
@@ -269,13 +290,13 @@ export function ScopedSpaceSettingsSections({
         {can.manageSpace && <ScopedSpaceAvatarEditor spaceId={spaceId} spaceName={spaceName} avatar={avatar} layout="row" />}
         <div className="mobile-settings-index">
           <section>
-            {can.manageSpace && row("name", <Pencil size={22} aria-hidden="true" />, text.spaceNameLabel, () => onMobilePage?.("name"), spaceName)}
+            {can.manageSpace && row("name", <Pencil size={22} aria-hidden="true" />, text.spaceNameLabel, () => setShortSetting("name"), spaceName)}
             {row("backdrop", SECTION_ICONS.space, admin.backdropLabel, () => setBackdropOpen(true))}
             <ScopedSpaceRelayControls spaceId={spaceId} spaceName={spaceName} canEdit={can.manageSpace} mobile />
           </section>
           <section>
             {pages.map((id) => row(id, SECTION_ICONS[id], admin.sectionTitles[id],
-              () => (id === "categories" ? setCategoriesOpen(true) : onMobilePage?.(id))))}
+              () => (id === "categories" ? setCategoriesOpen(true) : id === "history" || id === "joining" ? setShortSetting(id) : onMobilePage?.(id))))}
           </section>
         </div>
         {can.deleteSpace && <ScopedSpaceDeleteZone spaceId={spaceId} spaceName={spaceName} />}

@@ -25,6 +25,8 @@ export interface HubFieldControlProps {
 
 export interface HubFieldProps {
   label: string;
+  /** Keep the accessible name without repeating a self-explanatory dialog title. */
+  labelHidden?: boolean;
   /** The field's helper text (design-system 6.10); the canonical name. */
   description?: string;
   /** Legacy name for `description`, kept for existing callers. */
@@ -66,6 +68,7 @@ const MIN_MESSAGE_LINES = 1;
  */
 export function HubField({
   label,
+  labelHidden = false,
   description,
   hint,
   error,
@@ -94,10 +97,11 @@ export function HubField({
     counter !== undefined ? counterId : null,
     ownProps["aria-describedby"] ?? null,
   ].filter((id): id is string => id !== null);
-  const namesItself = ownProps["aria-label"] !== undefined || ownProps["aria-labelledby"] !== undefined;
+  const namesItself = labelHidden || ownProps["aria-label"] !== undefined || ownProps["aria-labelledby"] !== undefined;
 
   const control = cloneElement(children, {
     id: ownProps.id ?? controlId,
+    "aria-label": ownProps["aria-label"] ?? (labelHidden ? label : undefined),
     "aria-labelledby": namesItself ? ownProps["aria-labelledby"] : labelId,
     "aria-describedby": describedByIds.length > 0 ? describedByIds.join(" ") : undefined,
     "aria-invalid": invalid ? true : ownProps["aria-invalid"],
@@ -113,7 +117,7 @@ export function HubField({
       data-invalid={invalid ? "" : undefined}
       data-required={required === true ? "" : undefined}
     >
-      <label className="hub-field-label hub-has-scope hub-scope-field hub-has-part hub-part-label" data-scope="field" data-part="label" htmlFor={control.props.id}>
+      {!labelHidden && <label className="hub-field-label hub-has-scope hub-scope-field hub-has-part hub-part-label" data-scope="field" data-part="label" htmlFor={control.props.id}>
         <span id={labelId} data-type="body">
           {label}
         </span>
@@ -128,7 +132,7 @@ export function HubField({
             </span>
           )
         )}
-      </label>
+      </label>}
       <div data-scope="field" data-part="control" className="hub-has-scope hub-scope-field hub-has-part hub-part-control">
         {control}
       </div>

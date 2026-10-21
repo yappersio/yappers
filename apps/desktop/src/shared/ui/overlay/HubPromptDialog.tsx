@@ -44,6 +44,7 @@ export function HubPromptDialog({
 
   return (
     <HubFormDialog
+      mobilePresentation="compact"
       {...dialog}
       open={open}
       initialFocus={inputRef}
@@ -54,11 +55,11 @@ export function HubPromptDialog({
         return onSubmit(value);
       }}
     >
-      <HubField label={fieldLabel} error={error}>
+      <HubField label={fieldLabel} labelHidden error={error} messageLines={error ? 1 : 0} className="hub-prompt-field">
         <HubTextField
           ref={inputRef}
           value={value}
-          placeholder={placeholder}
+          placeholder={placeholder ?? fieldLabel}
           maxLength={maxLength}
           onChange={(event) => setValue(event.target.value)}
         />

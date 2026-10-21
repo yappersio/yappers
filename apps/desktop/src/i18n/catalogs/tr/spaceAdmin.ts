@@ -149,7 +149,7 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
   removeAvatarTitle: "Space görseli kaldırılsın mı?",
   removeAvatarDetail: "Herkes onun yerine Space'in hazır simgesini görür.",
   categoriesCount: (count: number) => `${count} kategori`,
-  renameCategoryTitle: "Kategoriyi yeniden adlandır",
+  renameCategoryTitle: "Kategori adı",
   renameCategoryAction: (name: string) => `${name} kategorisini yeniden adlandır`,
   archiveCategoryAction: (name: string) => `${name} kategorisini arşivle`,
   archiveCategoryTitle: (name: string) => `${name} kategorisi arşivlensin mi?`,

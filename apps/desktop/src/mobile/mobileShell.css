@@ -28,13 +28,13 @@
   .mobile-shell[data-platform="mobile"] .mobile-header[data-search="open"] .mobile-header-search { flex: 1; }
   .mobile-shell[data-platform="mobile"] .mobile-header-search [data-mobile-host="mobileSearch"] { inline-size: 100%; block-size: 48px; min-inline-size: 0; }
   .mobile-shell[data-platform="mobile"] .mobile-header-search .hub-scope-space-search-field.hub-part-root { position: static; display: flex; inline-size: 100%; min-inline-size: 0; block-size: 48px; min-block-size: 48px; max-block-size: 48px; margin: 0; padding: 0; }
-  .mobile-shell[data-platform="mobile"] .mobile-header-search .hub-scope-space-search-field.hub-part-trigger { display: grid; place-items: center; inline-size: 48px; min-inline-size: 48px; block-size: 48px; padding: 0; border: 0; background: transparent; box-shadow: none; color: var(--hub-text-body); }
+  .mobile-shell[data-platform="mobile"] .mobile-header-search .hub-scope-space-search-field.hub-part-trigger { display: grid; place-items: center; inline-size: 48px; min-inline-size: 48px; block-size: 48px; padding: 0; border: 0; background: transparent; box-shadow: none; color: var(--mobile-header-ink, var(--hub-text-body)); }
   .mobile-shell[data-platform="mobile"] .mobile-header-search .hub-scope-space-search-field.hub-part-icon { inline-size: 24px; block-size: 24px; }
   .mobile-shell[data-platform="mobile"] .mobile-header-search .hub-scope-space-search-field.hub-part-placeholder { display: none; }
   .mobile-shell[data-platform="mobile"] .mobile-header-search .hub-scope-space-search-field.hub-part-field { position: static; inset: auto; inline-size: 100%; min-inline-size: 0; block-size: 48px; translate: none; transform: none; animation: none; }
   .mobile-shell[data-platform="mobile"] .mobile-header-search .hub-scope-search-field.hub-part-root { display: block; inline-size: 100%; min-inline-size: 0; }
   .mobile-shell[data-platform="mobile"] .mobile-header-search .hub-scope-search-field.hub-part-control { display: flex; inline-size: 100%; min-inline-size: 0; block-size: 48px; min-block-size: 48px; padding: 0; border: 0; background: transparent; box-shadow: none; }
-  .mobile-shell[data-platform="mobile"] .mobile-header-search .hub-scope-search-field.hub-part-input { flex: 1; inline-size: 0; min-inline-size: 0; block-size: 48px; padding: 0 8px; font: 400 16px/24px var(--hub-font-ui); color: var(--hub-text-body); }
+  .mobile-shell[data-platform="mobile"] .mobile-header-search .hub-scope-search-field.hub-part-input { flex: 1; inline-size: 0; min-inline-size: 0; block-size: 48px; padding: 0 8px; font: 400 16px/24px var(--hub-font-ui); color: var(--mobile-header-ink, var(--hub-text-body)); }
   .mobile-shell[data-platform="mobile"] .mobile-header-search .hub-scope-search-field.hub-part-leading { display: none; }
   .mobile-shell[data-platform="mobile"] .mobile-header-search .hub-scope-search-field.hub-part-trailing button { min-inline-size: 48px; min-block-size: 48px; }
   .mobile-stage { position: relative; display: flex; flex: 1; min-block-size: 0; min-inline-size: 0; overflow: hidden; container: hub-stage / size; background: var(--hub-surface-reading-solid); }

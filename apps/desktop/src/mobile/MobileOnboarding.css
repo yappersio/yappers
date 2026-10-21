@@ -1,7 +1,6 @@
 /* Mobile presentation of the existing gated onboarding/recovery owners. */
 @layer hub.mobile {
-  /* Phone ambient belongs to its kit. Two decorative wordmarks must not add a dozen
-     independent desktop SVG loops behind the picker. */
+  /* Phone ambient belongs to its kit; the outer wordmark does not run desktop SVG loops. */
   :root[data-mobile-runtime] .hub-scope-pre-product .hub-scope-brand-bird * { animation: none; }
   :root[data-mobile-runtime] .hub-scope-pre-product.hub-part-root {
     --hub-layout-chrome-h: calc(var(--hub-mobile-safe-top, env(safe-area-inset-top)) + var(--hub-control-sm));
@@ -65,7 +64,7 @@
     min-inline-size: 0;
     overflow: hidden;
   }
-  /* Seven journey steps get a full row below Back and the wordmark. Keep each look's markers;
+  /* The phone journey gets a full row below Back. Keep each look's markers;
      desktop connector lines and slashes must not consume a phone's remaining width. */
   :root[data-mobile-runtime] .hub-scope-onboarding-card .hub-scope-stepper.hub-part-root {
     flex-wrap: nowrap;

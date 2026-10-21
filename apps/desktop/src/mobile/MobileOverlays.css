@@ -21,6 +21,8 @@
   :root[data-mobile-runtime] header.hub-scope-sheet.hub-part-header { align-items: center; justify-content: flex-start; gap: var(--hub-space-2); padding: var(--hub-space-2) var(--hub-space-4) var(--hub-space-2) var(--hub-space-2); }
   :root[data-mobile-runtime] :is(.hub-scope-sheet, .hub-scope-dialog).hub-part-heading { flex: 1 1 auto; text-align: start; }
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-header { justify-content: flex-start; }
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content[data-mobile-presentation="compact"] > header > .hub-part-close { order:1; }
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content:has(.hub-prompt-field) > .hub-part-feedback:empty { display:none; }
   /* A dialog that is a page on a phone (channel settings #55, a new group's people #11): full screen,
      no inset or corners, Back left of the title. */
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-positioner:not([data-static]):has(> [data-mobile-page]) { padding: 0; }

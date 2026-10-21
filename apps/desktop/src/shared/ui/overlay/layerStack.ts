@@ -449,7 +449,10 @@ const browserHost: LayerStackHost = {
     const liveRoot = live === null ? undefined : roots.find(([, root]) => root.contains(live))?.[0];
     const inPage = liveRoot === "app" || liveRoot === "floating" || liveRoot === "sheet";
     for (const [name, root] of roots) {
-      root.inert = live !== null && !root.contains(live) && !(inPage && IN_PAGE_FLOATING.has(name));
+      // Modal sheets have no inline notification sink. Their toast deck stays
+      // interactive above the sheet; dialogs and in-page lock layers keep it inert.
+      const sheetToast = liveRoot === "sheet" && name === "toast";
+      root.inert = live !== null && !root.contains(live) && !(inPage && IN_PAGE_FLOATING.has(name)) && !sheetToast;
     }
     markPageAround(live, roots.find(([name]) => name === "app")?.[1] ?? null);
   },
@@ -469,7 +472,8 @@ const browserHost: LayerStackHost = {
     return element.closest("[data-hub-layer-root]") ?? element;
   },
   aboveLayers(target) {
-    return target instanceof Element && target.closest("[data-hub-lock-layer]") !== null;
+    return target instanceof Element && (target.closest("[data-hub-lock-layer]") !== null ||
+      (target.closest('[data-hub-layer-root="toast"]') !== null && target.closest("[inert]") === null));
   },
   announce(change, layer) {
     const sound = layerSound(change, layer);

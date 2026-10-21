@@ -18,7 +18,7 @@ export const dockMessages = {
     }
   },
   newGroup: "New group",
-  renameGroupTitle: "Rename group",
+  renameGroupTitle: "Group name",
   groupName: "Group name",
   groupNameInvalid: "Enter a group name.",
   groupRenameFailed: "Group name could not be saved on this device.",

@@ -86,6 +86,11 @@ export function ScopedWordFilterEditorView({
       dedupeKey: "word-filter", owner: "space-settings" });
   }, [outcome, text]);
 
+  const added = state.phase === "ready" && state.saved?.canModerate ? state.lastAdded : 0;
+  useEffect(() => {
+    if (added > 0) toast.show({ tone: "positive", title: text.added(added), dedupeKey: "word-filter-added", owner: "space-settings" });
+  }, [added, text]);
+
   if (state.phase === "loading") {
     return (
       <div data-scope="word-filter" data-part="loading" role="status" aria-label={text.loading}
@@ -195,13 +200,7 @@ export function ScopedWordFilterEditorView({
         >
           {text.actionHints[state.action]}
         </p>
-        {state.lastAdded > 0 && (
-          <p data-scope="word-filter" data-part="added" data-type="caption" role="status"
-            className="hub-has-scope hub-scope-word-filter hub-has-part hub-part-added"
-          >
-            {text.added(state.lastAdded)}
-          </p>
-        )}
+
       </form>
 
       <div data-scope="word-filter" data-part="entries"

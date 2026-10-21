@@ -118,6 +118,7 @@ export function ScopedRoleDialog({
       onClose={onClose}
       title={shown?.kind === "edit" ? text.editRoleTitle(shown.role.name) : text.createRoleTitle}
       size="md"
+      mobilePresentation="page"
       initialFocus={nameRef}
       dirty={dirty}
       submitLabel={editing ? text.saveEdit : text.createRole}

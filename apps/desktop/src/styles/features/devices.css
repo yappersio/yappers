@@ -392,7 +392,11 @@
 }
 
 .hub-scope-admin-seed.hub-part-legend {
-  display: block;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  inline-size: 100%;
+  gap: var(--hub-space-2);
   margin-block-end: var(--hub-space-2);
   color: var(--hub-text-tertiary);
 }

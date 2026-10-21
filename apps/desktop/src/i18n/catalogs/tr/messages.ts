@@ -29,7 +29,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
   canvasNameInvalid: "Kontrol karakteri içermeyen kısa bir ad gir.",
   canvasCreateFailed: "Tuval bu cihazda oluşturulamadı.",
   renameCanvas: "Yeniden adlandır",
-  renameCanvasTitle: "Tuvali yeniden adlandır",
+  renameCanvasTitle: "Tuval adı",
   canvasRenameFailed: "Yeni ad bu cihaza kaydedilemedi.",
   canvasModalUnavailable:
     "Bu tuval artık yok. Pencereyi kapatıp tekrar dene.",

@@ -25,7 +25,7 @@ export const messagesMessages = {
   canvasNameInvalid: "Enter a short name without control characters.",
   canvasCreateFailed: "The Canvas could not be created on this device.",
   renameCanvas: "Rename Canvas",
-  renameCanvasTitle: "Rename Canvas",
+  renameCanvasTitle: "Canvas name",
   canvasRenameFailed: "The new name could not be saved on this device.",
   canvasModalUnavailable:
     "This Canvas is no longer available. Close this dialog and try again.",

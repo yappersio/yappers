@@ -34,6 +34,7 @@ import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubStepper, type HubStepperStep } from "../../shared/ui/primitive/HubStepper";
 import { KeptThrough } from "./visual/OnboardingStage";
 import { anatomyProps } from "../../shared/ui/anatomy";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { useMobileLayer } from "../../mobile/useMobileLayer";
 import "../../mobile/MobileOnboarding.css";
 
@@ -104,8 +105,9 @@ type Catalog = ReturnType<typeof useI18n>["messages"]["onboarding"];
 function stepLabel(step: OnboardingStep, copy: Catalog): string {
   switch (step) {
     case "experience":
-    case "chat-mode":
       return copy.stepExperience;
+    case "chat-mode":
+      return copy.stepChatMode;
     case "connection-privacy":
       return copy.stepConnectionPrivacy;
     case "account":
@@ -130,8 +132,9 @@ export function stepperSteps(
   path: OnboardingPath,
   step: OnboardingStep,
   copy: Catalog,
+  mobile = false,
 ): HubStepperStep[] {
-  const steps = PATHS[path];
+  const steps = mobile ? PATHS[path].flatMap(id => id === "connection-privacy" ? [id, "chat-mode" as const] : [id]) : PATHS[path];
   const current = steps.indexOf(step);
   return steps.map((id, index) => ({
     id,
@@ -200,7 +203,7 @@ export function OnboardingCard({
   const ownTitleId = useId();
   const titleId = titleIdProp ?? ownTitleId;
   const titleRef = useRef<HTMLHeadingElement>(null);
-  const steps = step === undefined ? null : stepperSteps(path ?? journeyPath, step, copy);
+  const steps = step === undefined ? null : stepperSteps(path ?? journeyPath, step, copy, isMobileRuntime());
   const number = steps === null ? 0 : steps.findIndex((row) => row.status === "current") + 1;
   const [motion, setMotion] = useState(() => entranceMotion(steps !== null, ghost));
   useMobileLayer(back !== undefined && !ghost, () => {
@@ -265,7 +268,7 @@ export function OnboardingCard({
                 />
               </span>
             ) : null}
-            {wordmark ? (
+            {wordmark && !isMobileRuntime() ? (
               <span {...anatomyProps("span", {
         "data-scope": "onboarding-card",
         "data-part": "wordmark",
