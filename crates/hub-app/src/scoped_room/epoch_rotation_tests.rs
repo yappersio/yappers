@@ -2031,7 +2031,11 @@ fn w5_offline_reader_recovers_every_epoch_after_many_bans_and_restart() {
         );
     }
     for i in 0..256u64 {
-        owner.app.scoped_rooms().rename_space(owner.device(), room, &format!("Space-{i}"), 3_700 + i).unwrap();
+        owner
+            .app
+            .scoped_rooms()
+            .rename_space(owner.device(), room, &format!("Space-{i}"), 3_700 + i)
+            .unwrap();
         owner
             .app
             .scoped_rooms()
@@ -2051,7 +2055,11 @@ fn w5_offline_reader_recovers_every_epoch_after_many_bans_and_restart() {
         .scoped_rooms()
         .author_checkpoints(owner.device(), room, 3_999)
         .unwrap();
-    assert_eq!(checkpoints.len(), 2, "both public Space roots and channel bindings cross a checkpoint");
+    assert_eq!(
+        checkpoints.len(),
+        2,
+        "both public Space roots and channel bindings cross a checkpoint"
+    );
     let reader = reader.restart(4_000);
     for account in std::iter::once(&owner).chain(victims.iter()) {
         reader.app.scoped_rooms().register_account_authority(

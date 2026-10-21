@@ -139,11 +139,12 @@ describe("the word filter editor with a filter", () => {
     expect(empty).toContain("Type a word first.");
   });
 
-  it("says how many words the last add took", () => {
+  it("keeps the rejected-word reason inline and shows no inline added line (the count is a toast)", () => {
     const html = render(stateOf([{ type: "input", text: "one, two, !!!" }, { type: "add" }]));
-    expect(html).toContain("Added 2 words.");
+    expect(html).not.toContain("Added 2 words.");
+    expect(html).not.toContain('data-part="added"');
     expect(html).toContain("A word needs at least a letter or a digit.");
-    expect(render(stateOf([{ type: "input", text: "one" }, { type: "add" }]))).toContain("Added 1 word.");
+    expect(render(stateOf([{ type: "input", text: "one" }, { type: "add" }]))).not.toContain("Added 1 word.");
   });
 
   it("shows each built-in list with its action, or off, and the days a held message waits", () => {
