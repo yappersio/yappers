@@ -61,6 +61,17 @@
 //! indistinguishable, collapsing steps 1 and 2 into one refusal reason. It
 //! is one point read of the origin's content row, which names its lane and
 //! channel (ADR 0055 plan slice S46f); nothing folds the channel's content.
+//!
+//! # Not held, or a full permit book
+//!
+//! The wire has one refusal for both, `NOT_CUSTODIED`: either way this device
+//! cannot serve the ciphertext now and the requester asks another holder, or
+//! waits for one (`super::attachment_retries`). Inside the app they stay
+//! apart: a refusal for a file not held here logs at debug, one for a full
+//! book at warn with the quota that was full, and each counts on its own in
+//! [`ScopedRoomUseCases::attachment_serve_stats`].
+
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use hub_core::{
     channel_publication::ChannelPublicationKind,
@@ -104,6 +115,56 @@ pub(crate) enum ScopedAttachmentPermitOutcome {
         ciphertext_bytes: u64,
     },
     Refused(RoomScopedAttachmentPermitRefusal),
+}
+
+/// How this device answered the live attachment permit requests its sessions
+/// served since the app started, for diagnostics and the bot swarm's report.
+/// The two causes of `NOT_CUSTODIED` stay apart (see the module doc), and a
+/// full permit book is told by the quota that was full.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScopedAttachmentServeStats {
+    /// Permits granted, an identical one still outstanding included.
+    pub granted: u64,
+    /// `NOT_CUSTODIED`: this device holds no copy of the file.
+    pub not_held: u64,
+    /// `NOT_CUSTODIED`: the requesting endpoint's quota was full.
+    pub endpoint_full: u64,
+    /// `NOT_CUSTODIED`: the requesting account's quota was full.
+    pub account_full: u64,
+    /// `NOT_CUSTODIED`: the Space's quota was full.
+    pub room_full: u64,
+    /// `NOT_CUSTODIED`: the whole book was full.
+    pub global_full: u64,
+    /// Every other refusal: no such attachment, no access, a message deleted,
+    /// a revoked device.
+    pub other_refusals: u64,
+}
+
+impl ScopedAttachmentServeStats {
+    /// Refusals for a full permit book, whichever quota was full.
+    #[must_use]
+    pub const fn book_full(&self) -> u64 {
+        self.endpoint_full
+            .saturating_add(self.account_full)
+            .saturating_add(self.room_full)
+            .saturating_add(self.global_full)
+    }
+}
+
+/// The counters behind [`ScopedAttachmentServeStats`], held by the registry.
+#[derive(Default)]
+pub(super) struct PermitAnswers {
+    granted: AtomicU64,
+    not_held: AtomicU64,
+    /// By [`permit_quota`]'s index: endpoint, account, room, global.
+    book_full: [AtomicU64; 4],
+    other_refusals: AtomicU64,
+}
+
+impl PermitAnswers {
+    fn note(counter: &AtomicU64) {
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 impl ScopedRoomUseCases {
@@ -389,6 +450,7 @@ impl ScopedRoomUseCases {
         local_device: &DeviceKeyBundle,
         now_ms: u64,
     ) -> Result<RoomScopedAttachmentPermitResult, ScopedRoomError> {
+        let answers = self.app.scoped_room_runtime.attachment_permit_answers();
         // Membership is not enough: a device revoked after session authentication must
         // neither reserve nor consume a fresh attachment permit under its old endpoint.
         if !self.scoped_attachment_requester_endpoint_is_active(
@@ -396,6 +458,7 @@ impl ScopedRoomUseCases {
             peer_account_id,
             peer_endpoint_id,
         )? {
+            PermitAnswers::note(&answers.other_refusals);
             return Ok(RoomScopedAttachmentPermitResult::Refused(
                 RoomScopedAttachmentPermitRefusal::SCOPE_NOT_VISIBLE,
             ));
@@ -408,6 +471,15 @@ impl ScopedRoomUseCases {
         )?;
         let (channel_id, content_id, ciphertext_blob_hash, ciphertext_bytes) = match outcome {
             ScopedAttachmentPermitOutcome::Refused(reason) => {
+                if reason == RoomScopedAttachmentPermitRefusal::NOT_CUSTODIED {
+                    // A non-holder's normal answer: the requester asks the next holder.
+                    PermitAnswers::note(&answers.not_held);
+                    tracing::debug!(?room_id, peer = ?peer_account_id,
+                        origin = ?origin_operation_id,
+                        "scoped attachment permit refused: no copy held here");
+                } else {
+                    PermitAnswers::note(&answers.other_refusals);
+                }
                 return Ok(RoomScopedAttachmentPermitResult::Refused(reason));
             }
             ScopedAttachmentPermitOutcome::Granted {
@@ -453,6 +525,7 @@ impl ScopedRoomUseCases {
         );
         match reserved {
             Ok(digest) => {
+                PermitAnswers::note(&answers.granted);
                 tracing::info!(?room_id, peer = ?peer_account_id, endpoint = ?peer_endpoint_id,
                     ?digest, origin = ?origin_operation_id, "scoped attachment permit reserved");
             }
@@ -460,17 +533,22 @@ impl ScopedRoomUseCases {
                 // The identical permit (same endpoint, same exact intent) is
                 // still outstanding and consumable: the grant it promised is
                 // simply answered again.
+                PermitAnswers::note(&answers.granted);
                 tracing::debug!(?room_id, peer = ?peer_account_id, endpoint = ?peer_endpoint_id,
                     origin = ?origin_operation_id, "scoped attachment permit already reserved");
             }
-            Err(error) if is_permit_quota(error) => {
+            Err(error) => {
+                let Some(quota) = permit_quota(error) else {
+                    return Err(error.into());
+                };
+                PermitAnswers::note(&answers.book_full[quota]);
                 tracing::warn!(?room_id, peer = ?peer_account_id, endpoint = ?peer_endpoint_id,
-                    origin = ?origin_operation_id, ?error, "scoped attachment permit quota full");
+                    origin = ?origin_operation_id, ?error,
+                    "scoped attachment permit refused: permit book full");
                 return Ok(RoomScopedAttachmentPermitResult::Refused(
                     RoomScopedAttachmentPermitRefusal::NOT_CUSTODIED,
                 ));
             }
-            Err(error) => return Err(error.into()),
         }
 
         Ok(RoomScopedAttachmentPermitResult::Granted(
@@ -530,6 +608,22 @@ impl ScopedRoomUseCases {
         })
     }
 
+    /// How this device answered the live attachment permit requests its
+    /// sessions served since the app started (see the module doc).
+    pub fn attachment_serve_stats(&self) -> ScopedAttachmentServeStats {
+        let answers = self.app.scoped_room_runtime.attachment_permit_answers();
+        let read = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
+        ScopedAttachmentServeStats {
+            granted: read(&answers.granted),
+            not_held: read(&answers.not_held),
+            endpoint_full: read(&answers.book_full[0]),
+            account_full: read(&answers.book_full[1]),
+            room_full: read(&answers.book_full[2]),
+            global_full: read(&answers.book_full[3]),
+            other_refusals: read(&answers.other_refusals),
+        }
+    }
+
     fn scoped_attachment_requester_endpoint_is_active(
         &self,
         room_id: RoomId,
@@ -550,14 +644,16 @@ impl ScopedRoomUseCases {
     }
 }
 
-/// An exhausted permit-book quota: a full book, answered with a typed
-/// refusal (see [`ScopedRoomUseCases::grant_scoped_attachment_permit`]).
-const fn is_permit_quota(error: ScopedAttachmentPermitError) -> bool {
-    matches!(
-        error,
-        ScopedAttachmentPermitError::EndpointQuota
-            | ScopedAttachmentPermitError::AccountQuota
-            | ScopedAttachmentPermitError::RoomQuota
-            | ScopedAttachmentPermitError::GlobalQuota
-    )
+/// An exhausted permit-book quota -- a full book, answered with a typed
+/// refusal (see [`ScopedRoomUseCases::grant_scoped_attachment_permit`]) -- as
+/// its index in [`PermitAnswers`]'s `book_full`: endpoint, account, room,
+/// global.
+const fn permit_quota(error: ScopedAttachmentPermitError) -> Option<usize> {
+    match error {
+        ScopedAttachmentPermitError::EndpointQuota => Some(0),
+        ScopedAttachmentPermitError::AccountQuota => Some(1),
+        ScopedAttachmentPermitError::RoomQuota => Some(2),
+        ScopedAttachmentPermitError::GlobalQuota => Some(3),
+        _ => None,
+    }
 }

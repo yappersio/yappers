@@ -10,13 +10,21 @@
 // plain function call, the same reasoning `scopedAttachmentActions.ts`'s
 // own doc gives for the composer's pick/remove/discard/send.
 
-import { scopedExportAttachment, scopedFetchAttachment } from "../../bridge/scopedAttachmentsBridge";
+import {
+  scopedCancelAttachmentWait,
+  scopedExportAttachment,
+  scopedFetchAttachment,
+} from "../../bridge/scopedAttachmentsBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
 import { uiSound } from "../../app/sounds/uiSounds";
 import { saveMobileExport } from "../../shared/platform/mobileAttachmentActions";
 import { attachmentMetadataSnapshot, type AttachmentFetchPurpose, type ExpectedAttachmentMetadata } from "../../shared/files/attachmentSafety";
 
-export type ScopedAttachmentDownloadResult = { ok: true } | { ok: false; errorCode: string };
+/**
+ * `waiting`: no holder could serve the file, which now waits for one (the backend fetches it on
+ * its own and the card reads `waiting`); not a failure.
+ */
+export type ScopedAttachmentDownloadResult = { ok: true; waiting: boolean } | { ok: false; errorCode: string };
 
 export async function downloadScopedAttachment(
   spaceId: string,
@@ -28,8 +36,24 @@ export async function downloadScopedAttachment(
 ): Promise<ScopedAttachmentDownloadResult> {
   const metadata = attachmentMetadataSnapshot(expected);
   try {
-    await scopedFetchAttachment(spaceId, channelId, createOperationId, originOperationId, purpose, metadata);
-    if (purpose === "manual") uiSound("transferDone");
+    const response = await scopedFetchAttachment(spaceId, channelId, createOperationId, originOperationId, purpose, metadata);
+    if (purpose === "manual" && !response.waiting) uiSound("transferDone");
+    return { ok: true, waiting: response.waiting };
+  } catch (error) {
+    return { ok: false, errorCode: commandErrorCode(error) };
+  }
+}
+
+export type ScopedAttachmentCancelWaitResult = { ok: true } | { ok: false; errorCode: string };
+
+/** Ends a file's wait for a holder; it was fetched or given up meanwhile when nothing waited. */
+export async function cancelScopedAttachmentWait(
+  spaceId: string,
+  channelId: string,
+  originOperationId: string,
+): Promise<ScopedAttachmentCancelWaitResult> {
+  try {
+    await scopedCancelAttachmentWait(spaceId, channelId, originOperationId);
     return { ok: true };
   } catch (error) {
     return { ok: false, errorCode: commandErrorCode(error) };

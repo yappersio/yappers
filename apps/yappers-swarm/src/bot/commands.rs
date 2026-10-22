@@ -1003,6 +1003,40 @@ fn expected_metadata(attachment: &Value) -> Result<ReceivedAttachmentExpectedMet
     .map_err(|error| CmdError::new("attachment_metadata", error.to_string()))
 }
 
+/// Waits until the Space file `file_name` of the message carrying `nonce` is on this device,
+/// fetched by the app's own retry; an error once it no longer waits without arriving. The
+/// file check's own deadline bounds the wait.
+async fn await_space_file(
+    bot: &Bot,
+    space: &str,
+    channel: &str,
+    nonce: &str,
+    file_name: &str,
+) -> Result<(), CmdError> {
+    loop {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let message = view::find_space_message(bot, space, channel, nonce).await?;
+        let state = message["content"]["attachments"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|attachment| str_field(attachment, "fileName") == Some(file_name))
+            .and_then(|attachment| str_field(attachment, "state"))
+            .unwrap_or_default()
+            .to_owned();
+        match state.as_str() {
+            "available" => return Ok(()),
+            "waiting" => {}
+            other => {
+                return Err(CmdError::new(
+                    "scoped_attachment_wait_ended",
+                    format!("{file_name} reads {other}"),
+                ));
+            }
+        }
+    }
+}
+
 fn is_transient(code: &str) -> bool {
     code.contains("unreachable")
         || code.contains("network_unavailable")
@@ -1172,6 +1206,14 @@ async fn verify_inner(
                     )
                     .await
                 {
+                    Ok(response) if response.waits_for_holder() => {
+                        // The app fetches it again on its own once a holder is back.
+                        set_stage("space file waits for a holder");
+                        tracing::info!(target: "swarm", nonce = %nonce, file = %file_name,
+                            "file verify: Space file waits for a holder");
+                        await_space_file(bot, &space, &channel, &nonce, &file_name).await?;
+                        break;
+                    }
                     Ok(_) => break,
                     Err(error) => {
                         let error = CmdError::from(error);

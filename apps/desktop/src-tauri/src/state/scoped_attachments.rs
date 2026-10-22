@@ -124,6 +124,11 @@ pub struct ScopedSendAttachmentsResponse {
     operation_id: String,
 }
 
+/// `waiting` is true when no holder could serve the file and it now waits for
+/// one (`hub_app::AccountAttachmentFetcher::wait_for_holder`): `fetched` is
+/// then false, and the channel reads the attachment `waiting` until a retry
+/// fetches it or the wait ends.
+///
 /// `fetched` is true both when this call actually downloaded the
 /// attachment's ciphertext and when this device already held it locally --
 /// the same "already have it" fold [`DesktopState::scoped_fetch_space_avatar`]
@@ -137,6 +142,7 @@ pub struct ScopedSendAttachmentsResponse {
 #[serde(rename_all = "camelCase")]
 pub struct ScopedFetchAttachmentResponse {
     fetched: bool,
+    waiting: bool,
     content_id: Option<String>,
     ciphertext_blob_hash: Option<String>,
     ciphertext_bytes: Option<u64>,
@@ -147,12 +153,40 @@ impl ScopedFetchAttachmentResponse {
     fn already_available() -> Self {
         Self {
             fetched: true,
+            waiting: false,
             content_id: None,
             ciphertext_blob_hash: None,
             ciphertext_bytes: None,
             provider_account_id: None,
         }
     }
+
+    fn waiting_for_holder() -> Self {
+        Self {
+            fetched: false,
+            waiting: true,
+            content_id: None,
+            ciphertext_blob_hash: None,
+            ciphertext_bytes: None,
+            provider_account_id: None,
+        }
+    }
+
+    /// Test-only (the bot swarm's file checks, `swarm_hooks`): whether the file
+    /// waits for a holder rather than being here.
+    #[cfg(feature = "swarm-hooks")]
+    #[must_use]
+    pub const fn waits_for_holder(&self) -> bool {
+        self.waiting
+    }
+}
+
+/// What `scoped_cancel_attachment_wait` answers: whether the file waited for a
+/// holder until now.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedCancelAttachmentWaitResponse {
+    cancelled: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -283,6 +317,25 @@ fn map_scoped_attachment_fetch_network_error(
         E::Fetch(inner) => scoped_attachment_fetch_error_kind(inner),
     };
     DesktopStateError::Scoped(kind)
+}
+
+#[cfg(feature = "swarm-hooks")]
+impl DesktopState {
+    /// Test-only (the bot swarm's report, `swarm_hooks`): how this device
+    /// answered the Space file permits it served, and what its downloads
+    /// waiting for a holder did.
+    pub(crate) fn swarm_attachment_stats(
+        &self,
+    ) -> (
+        hub_app::ScopedAttachmentServeStats,
+        hub_app::ScopedAttachmentRetryStats,
+    ) {
+        let scoped = self.app.scoped_rooms();
+        (
+            scoped.attachment_serve_stats(),
+            scoped.attachment_retry_stats(),
+        )
+    }
 }
 
 // -- File-name sanitization (security-critical, see module doc) --
@@ -473,6 +526,7 @@ fn scoped_available_attachment_reference(
     match reference.state {
         ScopedAttachmentState::Available => Ok(reference),
         ScopedAttachmentState::NotDownloaded
+        | ScopedAttachmentState::Waiting
         | ScopedAttachmentState::Pending
         | ScopedAttachmentState::Invalid => {
             Err(DesktopStateError::Scoped(ScopedErrorKind::Rejected))
@@ -493,9 +547,9 @@ fn require_scoped_previewable_attachment(
     let reference = scoped_message_attachment_reference(content, origin_operation_id)?;
     match reference.state {
         ScopedAttachmentState::Available => Ok(()),
-        ScopedAttachmentState::NotDownloaded => Err(DesktopStateError::Scoped(
-            ScopedErrorKind::AttachmentNotDownloaded,
-        )),
+        ScopedAttachmentState::NotDownloaded | ScopedAttachmentState::Waiting => Err(
+            DesktopStateError::Scoped(ScopedErrorKind::AttachmentNotDownloaded),
+        ),
         ScopedAttachmentState::Pending | ScopedAttachmentState::Invalid => {
             Err(DesktopStateError::Scoped(ScopedErrorKind::Rejected))
         }
@@ -763,6 +817,12 @@ impl DesktopState {
     /// `scoped_fetch_space_avatar` already applies to its own identical
     /// `AlreadyAvailable` case.
     ///
+    /// A fetch no holder could serve -- holders offline, holding no copy or
+    /// with a full permit book -- is no failure while the file can wait for a
+    /// holder: it answers `waiting: true`, and hub-app fetches it again on its
+    /// own. Only a fetch that cannot wait (the bound is full) or a real error
+    /// (no access, the message deleted) is an error.
+    ///
     /// R-DESK-2: the `network` lock is held only to start the network and take
     /// its attachment fetcher; the transfer runs with the lock released, so
     /// other network commands never queue behind a download, and at most
@@ -893,6 +953,7 @@ impl DesktopState {
                     match result {
                         Ok(outcome) => Ok(ScopedFetchAttachmentResponse {
                             fetched: true,
+                            waiting: false,
                             content_id: Some(encode_id(outcome.content_id.as_bytes())),
                             ciphertext_blob_hash: Some(encode_id(
                                 outcome.ciphertext_blob_hash.as_bytes(),
@@ -905,7 +966,22 @@ impl DesktopState {
                         Err(ScopedAttachmentFetchError::AlreadyAvailable) => {
                             Ok(ScopedFetchAttachmentResponse::already_available())
                         }
-                        Err(other) => Err(map_scoped_attachment_fetch_network_error(other.into())),
+                        Err(other) => {
+                            if fetcher.wait_for_holder(
+                                room_id,
+                                channel_id,
+                                create_operation_id,
+                                origin_operation_id,
+                                &intent,
+                                &other,
+                            ) {
+                                tracing::info!(error = ?other,
+                                    "scoped attachment fetch waits for a holder");
+                                Ok(ScopedFetchAttachmentResponse::waiting_for_holder())
+                            } else {
+                                Err(map_scoped_attachment_fetch_network_error(other.into()))
+                            }
+                        }
                     }
                 })
                 .await;
@@ -922,6 +998,28 @@ impl DesktopState {
         .await;
         device.lock();
         result
+    }
+
+    /// Ends the wait of a Space file waiting for a holder, and its retry in
+    /// flight (`hub_app::ScopedRoomUseCases::cancel_attachment_wait`): the
+    /// channel reads it `not_downloaded` again. `cancelled: false` when it was
+    /// not waiting (fetched or given up meanwhile).
+    pub fn scoped_cancel_attachment_wait(
+        &self,
+        space_id: String,
+        channel_id: String,
+        origin_operation_id: String,
+    ) -> Result<ScopedCancelAttachmentWaitResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let origin_operation_id = parse_scoped_operation_id(&origin_operation_id)?;
+        Ok(ScopedCancelAttachmentWaitResponse {
+            cancelled: self.app.scoped_rooms().cancel_attachment_wait(
+                room_id,
+                channel_id,
+                origin_operation_id,
+            ),
+        })
     }
 
     #[allow(clippy::too_many_arguments)]

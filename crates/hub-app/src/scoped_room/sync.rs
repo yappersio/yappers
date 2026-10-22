@@ -3203,14 +3203,10 @@ async fn serve_attachment_permit_request(
         }
     };
     match &result {
-        // A device without the ciphertext gives a non-holder's normal answer: the requester asks
-        // the next holder, so it is no warning.
+        // No copy here, or a full permit book: the grant logged and counted which. Either is a
+        // non-holder's normal answer, and the requester asks the next holder.
         RoomScopedAttachmentPermitResult::Refused(reason)
-            if *reason == RoomScopedAttachmentPermitRefusal::NOT_CUSTODIED =>
-        {
-            tracing::debug!(?room_id, peer = ?peer_account_id, origin = ?origin_operation_id,
-                "scoped attachment permit refused: not custodied here");
-        }
+            if *reason == RoomScopedAttachmentPermitRefusal::NOT_CUSTODIED => {}
         RoomScopedAttachmentPermitResult::Refused(reason) => {
             tracing::warn!(?room_id, peer = ?peer_account_id, origin = ?origin_operation_id, ?reason,
                 "scoped attachment permit refused");

@@ -250,6 +250,7 @@ export function scopedAttachmentCardState(state: ScopedAttachmentState): Attachm
       return "available";
     case "not_downloaded":
       return "downloadable";
+    case "waiting":
     case "pending":
       return "transferring";
     case "invalid":

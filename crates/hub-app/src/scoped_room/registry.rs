@@ -581,6 +581,12 @@ pub(crate) struct ScopedRoomRuntime {
     /// P-ATTACHMENT-SWARM: the attachments session peers announced they
     /// hold; see [`Self::attachment_holders`].
     attachment_holders: super::attachment_holders::ScopedAttachmentHolders,
+    /// How this device answered the attachment permit requests it served;
+    /// see [`Self::attachment_permit_answers`].
+    attachment_permit_answers: super::attachment_permit::PermitAnswers,
+    /// The Space downloads waiting for a holder; see
+    /// [`Self::attachment_retries`].
+    attachment_retries: Arc<super::attachment_retries::AttachmentRetryBook>,
     /// ADR 0055 plan slice S37e: see [`Self::authority_changes`].
     authority_changes: ScopedAuthorityChanges,
     bundle_sources: super::key_bundle_sources::Sources,
@@ -1931,6 +1937,23 @@ impl ScopedRoomRuntime {
         &self,
     ) -> &super::attachment_holders::ScopedAttachmentHolders {
         &self.attachment_holders
+    }
+
+    /// How this device answered the attachment permit requests its sessions
+    /// served (`super::attachment_permit`).
+    pub(super) const fn attachment_permit_answers(
+        &self,
+    ) -> &super::attachment_permit::PermitAnswers {
+        &self.attachment_permit_answers
+    }
+
+    /// The Space downloads waiting for a holder
+    /// (`super::attachment_retries`): the account network's retry task works
+    /// them off, the projection reads them as waiting.
+    pub(crate) const fn attachment_retries(
+        &self,
+    ) -> &Arc<super::attachment_retries::AttachmentRetryBook> {
+        &self.attachment_retries
     }
 
     /// R-NET-1: the endpoints this app's account router knows. The account

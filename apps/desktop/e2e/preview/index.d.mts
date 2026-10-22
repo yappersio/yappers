@@ -45,6 +45,7 @@ export type PreviewScenarioName =
   | "dm-update-required"
   | "dm-edited"
   | "space-several-typing"
+  | "space-file-waiting"
   // The six concept-mockup worlds (docs/design/mockups, fixtures/mockups.mjs):
   // never a bare `?scenario=`, only ever reached through a mockup-<exp>-chat
   // or mockup-<exp>-voice catalogue entry's own `world` field.
@@ -75,6 +76,8 @@ export interface PreviewWorld {
   /** Whether the app snapshot is held back for good (the `startup` scenario). */
   readonly holdSnapshot: boolean;
   readonly offline: boolean;
+  /** `space-file-waiting`: no holder of a Space file is online, so every download waits for one. */
+  readonly holdersOffline: boolean;
   /** The network is not running yet (C27): short codes are refused while this holds. */
   networkStarting: boolean;
   /** `network-cold-start`: when the stopped first snapshot's network runs, else `null`. */

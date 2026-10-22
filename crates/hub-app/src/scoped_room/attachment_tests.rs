@@ -469,6 +469,154 @@ async fn duplicate_and_over_quota_permit_requests_are_answered_not_errors() {
     );
 }
 
+/// A permit refused for a full book and one refused for a file not held here are the same
+/// `NOT_CUSTODIED` on the wire, and apart in the serving device's stats, the full book by the
+/// quota that was full.
+#[tokio::test]
+async fn book_full_and_not_held_are_told_apart_in_the_serve_stats() {
+    use hub_core::{
+        room_scoped_session::{
+            RoomScopedAttachmentPermitRefusal, RoomScopedAttachmentPermitResult,
+        },
+        space_blob_get::{SpaceBlobChunkRange, SpaceBlobChunkRanges},
+    };
+    // `hub_net`'s per-endpoint permit quota
+    // (`SCOPED_ATTACHMENT_PERMIT_ENDPOINT_LIMIT`).
+    const ENDPOINT_PERMITS: u64 = 32;
+    let owner = TestAccount::create("perf-files-serve-stats").await;
+    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+    let source = tempfile::tempdir().unwrap();
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_with_attachments(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            channel_id,
+            "",
+            vec![outgoing_attachment(
+                source.path(),
+                "burst.bin",
+                "application/octet-stream",
+                b"asked for by everyone at once",
+            )],
+            owner.staging_dir(),
+            1_100,
+        )
+        .await
+        .unwrap();
+    let origin_operation_id = sent_attachment_origin(&owner, room_id, channel_id);
+    let grant = |start_chunk: u64| {
+        let range = SpaceBlobChunkRange::new(start_chunk, None).unwrap();
+        let ranges = SpaceBlobChunkRanges::new(vec![range]).unwrap();
+        owner
+            .app
+            .scoped_rooms()
+            .grant_scoped_attachment_permit(
+                room_id,
+                owner._identity.account_id(),
+                owner._identity.iroh_endpoint_id(),
+                origin_operation_id,
+                ranges,
+                owner.device(),
+                2_000,
+            )
+            .unwrap()
+    };
+    let refused =
+        RoomScopedAttachmentPermitResult::Refused(RoomScopedAttachmentPermitRefusal::NOT_CUSTODIED);
+
+    for start_chunk in 0..ENDPOINT_PERMITS {
+        assert!(matches!(
+            grant(start_chunk),
+            RoomScopedAttachmentPermitResult::Granted(_)
+        ));
+    }
+    assert_eq!(grant(ENDPOINT_PERMITS), refused, "the book is full");
+    let stats = owner.app.scoped_rooms().attachment_serve_stats();
+    assert_eq!(stats.granted, ENDPOINT_PERMITS);
+    assert_eq!((stats.endpoint_full, stats.book_full()), (1, 1));
+    assert_eq!((stats.not_held, stats.other_refusals), (0, 0));
+
+    let reference = message_reference(&owner, room_id, channel_id, sent.operation_id);
+    remove_fetch_test_custody(&owner, &reference);
+    assert_eq!(grant(ENDPOINT_PERMITS + 1), refused, "no copy is held here");
+    let stats = owner.app.scoped_rooms().attachment_serve_stats();
+    assert_eq!((stats.not_held, stats.book_full()), (1, 1));
+}
+
+/// A Space file whose fetch found no holder reads `Waiting` while it waits for one, and
+/// `NotDownloaded` again once the person cancels the wait; a cancel naming another channel
+/// leaves it waiting.
+#[tokio::test]
+async fn a_file_waiting_for_a_holder_reads_waiting_until_its_wait_is_cancelled() {
+    let owner = TestAccount::create("perf-files-waiting").await;
+    let (room, channel) = setup_owned_channel(&owner, 1_000);
+    let source = tempfile::tempdir().unwrap();
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_with_attachments(
+            owner.device(),
+            &owner.blobs,
+            room,
+            channel,
+            "file",
+            vec![outgoing_attachment(
+                source.path(),
+                "itinerary.pdf",
+                "application/pdf",
+                b"waiting for a holder",
+            )],
+            owner.staging_dir(),
+            1_100,
+        )
+        .await
+        .unwrap();
+    let reference = message_reference(&owner, room, channel, sent.operation_id);
+    remove_fetch_test_custody(&owner, &reference);
+    let state = || message_reference(&owner, room, channel, sent.operation_id).state;
+    assert_eq!(state(), ScopedAttachmentState::NotDownloaded);
+
+    let origin = reference.origin_operation_id;
+    assert!(owner.app.scoped_room_runtime.attachment_retries().wait(
+        super::RetryRequest {
+            room_id: room,
+            channel_id: channel,
+            create_operation_id: sent.operation_id,
+            origin_operation_id: origin,
+            content_id: reference.content_id,
+            uploader_account_id: reference.origin_account_id,
+            intent: AttachmentFetchIntent::manual(AttachmentFetchMetadata::from(&reference)),
+        },
+        tokio::time::Instant::now(),
+    ));
+    assert_eq!(state(), ScopedAttachmentState::Waiting);
+    // A waiting file is still one a person may fetch.
+    assert!(
+        !preflight_scoped_attachment_fetch(
+            &owner.app,
+            owner.device(),
+            room,
+            channel,
+            sent.operation_id,
+            origin,
+            &AttachmentFetchIntent::manual(AttachmentFetchMetadata::from(&reference)),
+        )
+        .unwrap()
+    );
+
+    let scoped = owner.app.scoped_rooms();
+    assert!(!scoped.cancel_attachment_wait(room, RoomChannelId::from_bytes([9; 32]), origin));
+    assert_eq!(state(), ScopedAttachmentState::Waiting);
+    assert!(scoped.cancel_attachment_wait(room, channel, origin));
+    assert_eq!(state(), ScopedAttachmentState::NotDownloaded);
+    assert!(!scoped.cancel_attachment_wait(room, channel, origin));
+    let stats = scoped.attachment_retry_stats();
+    assert_eq!((stats.queued, stats.cancelled, stats.waiting), (1, 1, 0));
+}
+
 #[tokio::test]
 async fn message_with_text_and_two_attachments_round_trips() {
     let owner = TestAccount::create("s23b2-owner-1").await;

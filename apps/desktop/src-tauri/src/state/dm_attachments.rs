@@ -402,6 +402,7 @@ struct ScopedSharedAttachmentSnapshot {
 enum ScopedSharedAttachmentStateSnapshot {
     Available,
     NotDownloaded,
+    Waiting,
     Pending,
     Invalid,
 }
@@ -1499,6 +1500,9 @@ fn scoped_shared_content_response(page: ScopedSharedContentPage) -> ScopedShared
                                     }
                                     ScopedAttachmentState::NotDownloaded => {
                                         ScopedSharedAttachmentStateSnapshot::NotDownloaded
+                                    }
+                                    ScopedAttachmentState::Waiting => {
+                                        ScopedSharedAttachmentStateSnapshot::Waiting
                                     }
                                     ScopedAttachmentState::Pending => {
                                         ScopedSharedAttachmentStateSnapshot::Pending

@@ -47,6 +47,15 @@ mod attachment_holders;
 // read-only projection, even though it leans on the latter for its own
 // liveness check.
 mod attachment_permit;
+pub use attachment_permit::ScopedAttachmentServeStats;
+// The Space downloads that wait for a holder, and the task that fetches them
+// again.
+mod attachment_retries;
+pub use attachment_retries::ScopedAttachmentRetryStats;
+pub(crate) use attachment_retries::{
+    AttachmentRetryRuntime, RetryFetchFuture, RetryOutcome, RetryRequest, RetrySource,
+    waits_for_holder,
+};
 #[cfg(test)]
 mod attachment_tests;
 mod audience_keys;

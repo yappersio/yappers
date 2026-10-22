@@ -35,6 +35,9 @@
 //!   (P-SPAM-DEFENSE-2), all off until a bot turns them on.
 //! - [`table_sizes`] lists the database's tables with their entries and
 //!   bytes, for the bloat scenario's disk breakdown.
+//! - [`attachment_stats`] is how the device answered the Space file permits
+//!   it served -- no copy held apart from a full permit book -- and what its
+//!   downloads waiting for a holder did.
 //! - [`mirror_spaces`] and [`set_mirror_space`] are the mirror settings'
 //!   `scoped_mirror_spaces` and `scoped_set_mirror_space`, bound to the
 //!   device's current session as the settings switch binds them;
@@ -277,6 +280,16 @@ pub use hub_store::swarm_hooks::TableSize;
 /// bloat scenario's disk breakdown.
 pub fn table_sizes(state: &DesktopState) -> Result<Vec<TableSize>, String> {
     state.swarm_table_sizes()
+}
+
+pub use hub_app::{ScopedAttachmentRetryStats, ScopedAttachmentServeStats};
+
+/// How the device answered the Space file permits it served, and what its
+/// downloads waiting for a holder did, since its app started.
+pub fn attachment_stats(
+    state: &DesktopState,
+) -> (ScopedAttachmentServeStats, ScopedAttachmentRetryStats) {
+    state.swarm_attachment_stats()
 }
 
 /// Saves a downloaded Space file into `destination_parent`, as

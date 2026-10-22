@@ -574,6 +574,7 @@ export function messageHandlers(context) {
       if (attachment.state === "available") {
         return {
           fetched: true,
+          waiting: false,
           contentId: null,
           ciphertextBlobHash: null,
           ciphertextBytes: null,
@@ -581,15 +582,47 @@ export function messageHandlers(context) {
         };
       }
       if (context.offline) refuse("scoped_network_unavailable");
+      // No holder is online: the file waits for one, as the backend's retry book keeps it.
+      if (context.world.holdersOffline) {
+        if (attachment.state !== "waiting") {
+          attachment.state = "waiting";
+          context.invalidate(scope.channel(space.spaceId, channel.channelId));
+        }
+        return {
+          fetched: false,
+          waiting: true,
+          contentId: null,
+          ciphertextBlobHash: null,
+          ciphertextBytes: null,
+          providerAccountId: null,
+        };
+      }
       attachment.state = "available";
       context.invalidate(scope.channel(space.spaceId, channel.channelId));
       return {
         fetched: true,
+        waiting: false,
         contentId: context.nextId("content"),
         ciphertextBlobHash: context.nextId("blob"),
         ciphertextBytes: attachment.ciphertextBytes,
         providerAccountId: message.authorAccountId,
       };
+    },
+    // A file waiting for a holder reads `not_downloaded` again.
+    scoped_cancel_attachment_wait(args) {
+      const { space, channel } = readableTextChannel(args);
+      let cancelled = false;
+      for (const message of channel.messages) {
+        if (message.content.kind !== "available") continue;
+        for (const attachment of message.content.attachments) {
+          if (attachment.originOperationId === args.originOperationId && attachment.state === "waiting") {
+            attachment.state = "not_downloaded";
+            cancelled = true;
+          }
+        }
+      }
+      if (cancelled) context.invalidate(scope.channel(space.spaceId, channel.channelId));
+      return { cancelled };
     },
     scoped_export_attachment(args) {
       const { attachment } = findAttachment(args);

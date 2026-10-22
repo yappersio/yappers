@@ -59,6 +59,8 @@ export const PREVIEW_SCENARIOS = {
     "Like default, but Tokyo Crew holds governance this build cannot apply: no management, a banner",
   "space-several-typing":
     "Like default, with four members typing in Tokyo Crew's #general: the typing line names none",
+  "space-file-waiting":
+    "Like default, with no holder of a file online: Aiko's itinerary and Kenji's menu in Tokyo Crew's #general wait for one, and every download waits",
   "dm-edited":
     "Like default, with two of Aiko's conversation's DMs edited (one each way): the (edited) marker",
   "dm-update-required":
@@ -104,6 +106,9 @@ export const PREVIEW_SCENARIO_NAMES = Object.keys(PREVIEW_SCENARIOS);
 export function resolvePreviewScenario(name) {
   return typeof name === "string" && Object.hasOwn(PREVIEW_SCENARIOS, name) ? name : "default";
 }
+
+/** The `space-file-waiting` scenario's files that wait for a holder. */
+const WAITING_FILES = new Set(["kamakura-itinerary.pdf", "izakaya-menu.png"]);
 
 /** How long every read waits in the `loading` scenario unless `?delay=` says otherwise. */
 const LOADING_DELAY_MS = 30_000;
@@ -455,6 +460,18 @@ export function buildPreviewWorld(scenario, options = {}) {
     const tokyo = spaces.find((space) => space.spaceId === spaceId("tokyo"));
     if (tokyo !== undefined) tokyo.updateRequired = true;
   }
+  // No holder of a Space file is online: the itinerary and the menu already wait for one.
+  const holdersOffline = scenario === "space-file-waiting";
+  if (holdersOffline) {
+    const tokyo = spaces.find((space) => space.spaceId === spaceId("tokyo"));
+    const general = tokyo?.channels.find((channel) => channel.channelId === channelId("tokyo", "general"));
+    for (const message of general?.messages ?? []) {
+      if (message.content.kind !== "available") continue;
+      for (const attachment of message.content.attachments) {
+        if (WAITING_FILES.has(attachment.fileName)) attachment.state = "waiting";
+      }
+    }
+  }
   const defaultRoutes = {
     "voice-connected": spacesRoute("tokyo", "general"),
     "voice-reconnecting": spacesRoute("tokyo", "general"),
@@ -463,6 +480,7 @@ export function buildPreviewWorld(scenario, options = {}) {
     "voice-forwarded": spacesRoute("tokyo", "general"),
     "space-update-required": spacesRoute("tokyo", "general"),
     "space-several-typing": spacesRoute("tokyo", "general"),
+    "space-file-waiting": spacesRoute("tokyo", "general"),
     "screen-share-away": spacesRoute("tokyo", "general"),
     "screen-share-voice": spacesRoute("tokyo", "lounge"),
     "screen-share-privacy": spacesRoute("tokyo", "lounge"),
@@ -493,6 +511,7 @@ export function buildPreviewWorld(scenario, options = {}) {
     holdSnapshot: scenario === "startup" || scenario === "startup-optimizing",
     handoffMode: onboarding ? "play" : "skip",
     offline,
+    holdersOffline,
     networkStarting,
     networkReadyAfterMs: networkColdStart ? NETWORK_COLD_START_MS : null,
     failures: scenario === "error" ? { ...SCOPED_READ_FAILURES } : {},

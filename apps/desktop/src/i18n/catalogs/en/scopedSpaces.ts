@@ -138,6 +138,8 @@ export const scopedSpacesMessages = {
   attachmentDownloading: "Downloading…",
   attachmentPending: "Waiting…",
   attachmentUnavailable: "Unavailable",
+  attachmentWaitingHolder: "Waiting for someone who has this file to come online",
+  attachmentCancelWait: "Cancel download",
 
   editMessage: "Edit message",
   deleteMessage: "Delete message",

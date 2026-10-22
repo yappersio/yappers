@@ -13,8 +13,8 @@ use tauri::{AppHandle, State};
 
 use crate::commands::CommandError;
 use crate::state::{
-    DesktopState, ScopedAttachmentSelectionRef, ScopedExportAttachmentResponse,
-    ScopedFetchAttachmentResponse, ScopedSendAttachmentsResponse,
+    DesktopState, ScopedAttachmentSelectionRef, ScopedCancelAttachmentWaitResponse,
+    ScopedExportAttachmentResponse, ScopedFetchAttachmentResponse, ScopedSendAttachmentsResponse,
 };
 
 /// `mentions`, the account ids the mention picker picked, are told of the
@@ -68,6 +68,20 @@ pub async fn scoped_fetch_attachment(
             expected_metadata,
         )
         .await
+        .map_err(Into::into)
+}
+
+/// Ends the wait of a Space file waiting for a holder (see
+/// `DesktopState::scoped_cancel_attachment_wait`).
+#[tauri::command]
+pub async fn scoped_cancel_attachment_wait(
+    space_id: String,
+    channel_id: String,
+    origin_operation_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedCancelAttachmentWaitResponse, CommandError> {
+    state
+        .scoped_cancel_attachment_wait(space_id, channel_id, origin_operation_id)
         .map_err(Into::into)
 }
 

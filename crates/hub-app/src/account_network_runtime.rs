@@ -156,6 +156,7 @@ pub enum AccountNetworkChildRuntime {
     BackupBuddies,
     DmHistory,
     CachedMirrors,
+    AttachmentRetries,
     AccountSync,
     RoutePublication,
     ManifestRefresh,
@@ -179,6 +180,7 @@ impl AccountNetworkChildRuntime {
             Self::BackupBuddies => "backup_buddies",
             Self::DmHistory => "dm_history",
             Self::CachedMirrors => "cached_mirrors",
+            Self::AttachmentRetries => "attachment_retries",
             Self::AccountSync => "account_sync",
             Self::RoutePublication => "route_publication",
             Self::ManifestRefresh => "manifest_refresh",
@@ -247,6 +249,8 @@ pub struct AccountNetworkRuntime {
     backup_buddies: crate::account_backup_buddies::BackupBuddyRuntime,
     dm_history: crate::dm_history::DmHistoryRuntime,
     cached_mirrors: Option<crate::scoped_room::CachedMirrorRuntime>,
+    /// Retries the Space files that wait for a holder, while content runs.
+    attachment_retries: Option<crate::scoped_room::AttachmentRetryRuntime>,
     relationship_publication: RelationshipPublicationRuntime,
     recovery_discovery: Option<AccountRecoveryDiscoveryRuntime>,
     content: Option<AccountContentRuntimes>,
@@ -530,6 +534,24 @@ impl AccountNetworkRuntime {
                 }),
             )
         });
+        // Through this runtime's own fetcher too: a retry shares the per-content guards with,
+        // and waits out, every fetch a person asks for.
+        let attachment_retries = content.as_ref().map(|content| {
+            let fetcher = AccountAttachmentFetcher::new(
+                Arc::clone(&app),
+                server.endpoint().clone(),
+                Some(content.blobs.clone()),
+                ScopedRoomSessionClient::clone(&backgrounds.scoped_room_sessions),
+                Arc::clone(&scoped_attachment_fetch_guards),
+                server.signing_device(),
+                server.identity().account_id(),
+            );
+            crate::scoped_room::AttachmentRetryRuntime::spawn(
+                Arc::clone(app.scoped_room_runtime.attachment_retries()),
+                Arc::new(fetcher),
+                Arc::clone(&scoped_attachment_fetch_guards.foreground),
+            )
+        });
         let sibling_wake = crate::sibling_wake::SiblingWakeRuntime::spawn(
             crate::push_registration::PushNetwork {
                 app: Arc::clone(&app),
@@ -568,6 +590,7 @@ impl AccountNetworkRuntime {
             backup_buddies,
             dm_history,
             cached_mirrors,
+            attachment_retries,
             recovery_discovery: backgrounds.recovery_discovery,
             relationship_publication,
             content,
@@ -1392,6 +1415,7 @@ impl AccountNetworkRuntime {
             backup_buddies,
             dm_history,
             cached_mirrors,
+            attachment_retries,
             relationship_publication,
             recovery_discovery,
             content,
@@ -1408,6 +1432,12 @@ impl AccountNetworkRuntime {
             .stop(
                 AccountNetworkChildRuntime::CachedMirrors,
                 cached_mirrors.map(|child| child.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::AttachmentRetries,
+                attachment_retries.map(|child| child.shutdown()),
             )
             .await;
         first_failed
