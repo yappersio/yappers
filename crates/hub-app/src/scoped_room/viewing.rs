@@ -681,6 +681,10 @@ impl ScopedRoomUseCases {
         }
         for room in changed {
             super::space_presence::mirror_changed(&self.app, room, self.is_mirrored(room));
+            // A mirror backfills to each chain's start: its pass starts or
+            // stops at once, from the durable cursors.
+            let history = self.app.scoped_room_runtime.history_backfill();
+            history.cancel(room);
             self.app
                 .scoped_room_runtime
                 .runtime_events()

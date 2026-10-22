@@ -7239,7 +7239,7 @@ async fn handle_gossip_push(
 /// governance scope's before content, by id. This session's peer is asked
 /// first for what the chase would have asked it.
 fn want_missing(
-    app: &HubApp,
+    app: &Arc<HubApp>,
     gossip: &gossip::SessionGossip,
     repair: &RepairSession,
     outcome: &InboundOpsPushOutcome,
@@ -9689,6 +9689,7 @@ fn drive_ranged_history_store(
         return Ok(());
     };
     let book = app.scoped_room_runtime.history_backfill();
+    book.mirror_walk(app, room);
     if book.idle(room) {
         return Ok(());
     }
@@ -9715,7 +9716,10 @@ fn drive_ranged_history_store(
                     .store()
                     .room_scoped_backfill_cursor(room, request.channel)
                     .map_err(ScopedRoomError::from)?;
-                if current_window != request.window || current_cursor != request.cursor {
+                if current_window != request.window
+                    || current_cursor != request.cursor
+                    || app.scoped_rooms().is_mirrored(room) != request.full
+                {
                     book.settled(room, id, request.nonce, false);
                 } else {
                     // Reuse entitled objects-only transport. A missing object
@@ -9768,6 +9772,8 @@ fn drive_ranged_history_store(
     for topic in book.fallback(room) {
         peer.want_pull(topic, RoomScopedTopicPullPart::ALL);
     }
+    // A mirror's next channels, once a settled page left none selected.
+    book.mirror_walk(app, room);
     let _accepted = book.request(app, room, id, queue, tokio::time::Instant::now())?;
     Ok(())
 }

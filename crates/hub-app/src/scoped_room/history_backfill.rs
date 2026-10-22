@@ -32,6 +32,19 @@
 //! nothing of waits for its seed instead of being repaired from the chain's
 //! start ([`Book::lane_source`]). When no session can serve pages, the
 //! channel falls back to ordinary full-history pulls.
+//!
+//! ## Mirrors
+//!
+//! While this device mirrors a windowed Space
+//! (`super::ScopedRoomUseCases::is_mirrored`), each channel is asked for
+//! from its start instead of the window's, under the same pages, budget and
+//! checks, and its cursor is marked as that pass's (`full`). The window's
+//! own cursor counts as no cursor for it, so turning the mirror on widens at
+//! once; turning it off counts the mirror's cursor as done, which stops
+//! further pages and keeps what is held, and turning it on again resumes
+//! where the pass stopped. A mirror walks its Space's readable channels a
+//! bounded batch at a time ([`Book::mirror_walk`]), from a position kept
+//! until its selection is cancelled.
 use super::{
     ScopedRoomError, authoring, governance, index, objects,
     sync::{ScopedSyncError, WriterQueue},
@@ -40,7 +53,7 @@ use crate::HubApp;
 use hub_core::{
     channel_publication::ChannelPublicationKind,
     codec::encode_canonical_body,
-    ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomScopeId},
+    ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::{
@@ -59,6 +72,21 @@ use std::{
 use tokio::time::Instant;
 
 pub(super) const ACTIVATED: bool = true;
+/// Whether this device mirrors `room`, whose channels it then backfills to
+/// their start whatever its window.
+fn mirrors(app: &Arc<HubApp>, room: RoomId) -> bool {
+    app.scoped_rooms().is_mirrored(room)
+}
+/// Whether `cursor` ends its channel's backfill for the pass `full` names:
+/// a mirror's once its own cursor is done; the window's once either cursor
+/// is, a mirror's pass covering every window.
+fn finished(cursor: RoomScopedBackfillCursor, full: bool) -> bool {
+    if full {
+        cursor.full && cursor.done
+    } else {
+        cursor.done || cursor.full
+    }
+}
 fn history_readable(
     state: &hub_room::GovernanceState,
     account: AccountId,
@@ -105,10 +133,21 @@ pub(super) struct Outstanding {
     pub(super) since: u64,
     pub(super) nonce: [u8; 16],
     pub(super) max_ops: u16,
+    /// Whether it belongs to a mirror's pass to each chain's start.
+    pub(super) full: bool,
     retry_due: Instant,
     attempts: u8,
     /// When its page first failed to land, while it keeps failing.
     parked_since: Option<Instant>,
+}
+impl Outstanding {
+    /// The position its pass goes on from: its cursor's, when the cursor
+    /// belongs to the same pass, else the channel's start.
+    pub(super) fn before(&self) -> Option<(u64, RoomOperationId)> {
+        self.cursor
+            .filter(|cursor| cursor.full == self.full)
+            .and_then(|cursor| cursor.before)
+    }
 }
 struct Topic {
     channel: RoomChannelId,
@@ -132,6 +171,13 @@ struct Room {
     /// A parked page's source fence, and when it is tried again regardless.
     waiting_source: Option<((u64, u64), Instant)>,
     index_wait: BTreeMap<u64, RoomChannelId>,
+    /// A mirror's walk of the Space's channels ([`Book::mirror_walk`]): the
+    /// last one it inspected, and when it goes on; `None` once it passed the
+    /// last or nothing is mirrored.
+    walk_after: Option<RoomChannelId>,
+    walk_due: Option<Instant>,
+    /// Counts [`Book::cancel`]s, so a walk read before one never lands.
+    generation: u64,
 }
 impl Room {
     fn new(now: Instant) -> Self {
@@ -149,6 +195,9 @@ impl Room {
             blocked: BTreeSet::new(),
             waiting_source: None,
             index_wait: BTreeMap::new(),
+            walk_after: None,
+            walk_due: Some(now),
+            generation: 0,
         }
     }
     fn replenish(&mut self, now: Instant) {
@@ -343,7 +392,7 @@ impl Book {
     /// first asked about, unless no session can serve its pages.
     pub(super) fn lane_source(
         &self,
-        app: &HubApp,
+        app: &Arc<HubApp>,
         room_id: RoomId,
         topic: RoomScopeId,
     ) -> Result<LaneSource, ScopedSyncError> {
@@ -374,10 +423,11 @@ impl Book {
         else {
             return Ok(LaneSource::Ordinary);
         };
+        let full = mirrors(app, room_id);
         if store
             .room_scoped_backfill_cursor(room_id, channel)
             .map_err(ScopedRoomError::from)?
-            .is_some_and(|cursor| cursor.done)
+            .is_some_and(|cursor| finished(cursor, full))
         {
             return Ok(LaneSource::Ranged { outstanding: false });
         }
@@ -391,7 +441,7 @@ impl Book {
     /// repair would ask for from its start, past the window.
     pub(super) fn holds_cold(
         &self,
-        app: &HubApp,
+        app: &Arc<HubApp>,
         room_id: RoomId,
         scope: &RoomScopeIdBody,
         device: DeviceId,
@@ -447,6 +497,9 @@ impl Book {
             room.waiting_source = None;
             room.blocked.clear();
             room.index_wait.clear();
+            room.walk_after = None;
+            room.walk_due = Some(Instant::now());
+            room.generation = room.generation.wrapping_add(1);
         }
         drop(rooms);
         self.wake(room).notify_waiters();
@@ -483,20 +536,25 @@ impl Book {
                     .max(room.due(now))
             });
         }
-        if room.topics.is_empty() || room.sessions.get(&id)?.1 == Capability::Unavailable {
+        if room.sessions.get(&id)?.1 == Capability::Unavailable {
             return None;
+        }
+        if room.topics.is_empty() {
+            // A mirror's walk going on, or a first look whether one is due.
+            return room.walk_due;
         }
         Some(room.due(now))
     }
     /// Only successful WriterQueue ownership records a nonce/cursor/phase.
     pub(super) fn request(
         &self,
-        app: &HubApp,
+        app: &Arc<HubApp>,
         room_id: RoomId,
         id: u64,
         queue: &WriterQueue,
         now: Instant,
     ) -> Result<bool, ScopedSyncError> {
+        let full = mirrors(app, room_id);
         let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(room) = rooms.get_mut(&room_id) else {
             return Ok(false);
@@ -549,6 +607,7 @@ impl Book {
             let from = objects::channel_objects_from(app, room_id, local, selected.channel)?;
             if window != selected.window
                 || cursor != selected.cursor
+                || full != selected.full
                 || !history_readable(&state, local, selected.channel)
                 || from.is_none_or(|from| from > selected.since)
             {
@@ -562,7 +621,7 @@ impl Book {
                 kind: RoomScopedFrameKind::HistoryPull(RoomScopedHistoryPull {
                     topic: selected.topic,
                     since_ms: selected.since,
-                    before: selected.cursor.and_then(|cursor| cursor.before),
+                    before: selected.before(),
                     max_ops: selected.max_ops,
                     ext: RoomScopedHistoryExt {
                         request_nonce: Some(selected.nonce),
@@ -610,7 +669,7 @@ impl Book {
             .store()
             .room_scoped_backfill_cursor(room_id, channel)
             .map_err(ScopedRoomError::from)?;
-        if cursor.is_some_and(|cursor| cursor.done) {
+        if cursor.is_some_and(|cursor| finished(cursor, full)) {
             room.topics.remove(&topic);
             return Ok(false);
         }
@@ -618,7 +677,13 @@ impl Book {
             room.topics.remove(&topic);
             return Ok(false);
         };
-        let since = window.since_ms.max(entitlement);
+        // A mirror asks from each chain's start; the entitlement still
+        // bounds what it reads.
+        let since = if full {
+            entitlement
+        } else {
+            window.since_ms.max(entitlement)
+        };
         let mut nonce = [0; 16];
         OsEntropy
             .fill(&mut nonce)
@@ -636,6 +701,7 @@ impl Book {
             since,
             nonce,
             max_ops: PAGE_OPS,
+            full,
             retry_due: now + Duration::from_secs(15),
             attempts: 1,
             parked_since: None,
@@ -645,7 +711,7 @@ impl Book {
             kind: RoomScopedFrameKind::HistoryPull(RoomScopedHistoryPull {
                 topic,
                 since_ms: since,
-                before: cursor.and_then(|cursor| cursor.before),
+                before: selected.before(),
                 max_ops: selected.max_ops,
                 ext: RoomScopedHistoryExt {
                     request_nonce: Some(nonce),
@@ -946,6 +1012,119 @@ impl Book {
         }
         topics
     }
+    /// A mirror's walk of its Space's channels: while this device mirrors
+    /// the windowed `room_id` and no channel is selected, the readable
+    /// channels after the walk's position whose mirror pass is not done, at
+    /// most [`MAX_TOPICS`], are selected behind every channel asked about.
+    /// The walk goes on as they complete and ends past the last channel;
+    /// [`Self::cancel`] starts it again. A Space not mirrored ends it at
+    /// once. One cursor read per channel passed, once per walk.
+    pub(super) fn mirror_walk(&self, app: &Arc<HubApp>, room_id: RoomId) {
+        let now = Instant::now();
+        let (after, generation) = {
+            let rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(room) = rooms.get(&room_id) else {
+                return;
+            };
+            if room.walk_due.is_none_or(|due| due > now)
+                || !room.topics.is_empty()
+                || room.selected.is_some()
+                || room.all_unavailable()
+            {
+                return;
+            }
+            (room.walk_after, room.generation)
+        };
+        let walked = mirror_channels_after(app, room_id, after);
+        let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(room) = rooms.get_mut(&room_id) else {
+            return;
+        };
+        if room.generation != generation {
+            return;
+        }
+        let channels = match walked {
+            Ok(Some((last, channels))) => {
+                room.walk_after = last;
+                if channels.is_empty() {
+                    room.walk_due = None;
+                }
+                channels
+            }
+            Ok(None) => {
+                room.walk_due = None;
+                return;
+            }
+            Err(error) => {
+                tracing::debug!(?error, "mirror history walk deferred");
+                room.walk_due = Some(now + PARK_RETRY);
+                return;
+            }
+        };
+        for (topic, channel) in channels {
+            if room.fell_back.contains(&topic) {
+                continue;
+            }
+            room.serial = room
+                .serial
+                .checked_add(1)
+                .expect("history topic serial exhausted");
+            room.topics.insert(
+                topic,
+                Topic {
+                    channel,
+                    priority: 2,
+                    serial: room.serial,
+                },
+            );
+        }
+        drop(rooms);
+        self.wake(room_id).notify_waiters();
+    }
+}
+
+/// One step of a mirror's walk: the last channel it inspected, and the
+/// channels, with their topics, it selects.
+type MirrorWalkStep = (Option<RoomChannelId>, Vec<(RoomScopeId, RoomChannelId)>);
+
+/// The next readable channels of the mirrored, windowed `room_id` after
+/// `after` whose mirror pass is not done, at most [`MAX_TOPICS`]; `None`
+/// when this device does not mirror it, or holds it whole by ordinary sync.
+fn mirror_channels_after(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    after: Option<RoomChannelId>,
+) -> Result<Option<MirrorWalkStep>, ScopedSyncError> {
+    let store = app.store();
+    if !mirrors(app, room_id)
+        || !store
+            .room_scoped_history_window(room_id)
+            .map_err(ScopedRoomError::from)?
+            .windowed()
+    {
+        return Ok(None);
+    }
+    let local = app.scoped_room_runtime.local_account_id(store)?;
+    let state = governance::state(app, room_id)?;
+    let mut last = after;
+    let mut channels = Vec::new();
+    for (channel, _) in state.channels_after(after) {
+        if channels.len() == MAX_TOPICS {
+            break;
+        }
+        last = Some(channel);
+        if !history_readable(&state, local, channel)
+            || store
+                .room_scoped_backfill_cursor(room_id, channel)
+                .map_err(ScopedRoomError::from)?
+                .is_some_and(|cursor| finished(cursor, true))
+        {
+            continue;
+        }
+        let topic = derive_room_scope_id(&authoring::channel_scope(room_id, channel))?;
+        channels.push((topic, channel));
+    }
+    Ok(Some((last, channels)))
 }
 
 /// A matched page as this device admits it: the runs it can link, and the
@@ -975,7 +1154,7 @@ struct Run {
 /// the request's cursor. Of the runs, this device admits those it can link
 /// (see the module doc); the rest wait for ordinary repair.
 pub(super) fn validate_page(
-    app: &HubApp,
+    app: &Arc<HubApp>,
     room: RoomId,
     request: &Outstanding,
     page: &RoomScopedHistoryPage,
@@ -995,6 +1174,7 @@ pub(super) fn validate_page(
             .room_scoped_backfill_cursor(room, request.channel)
             .map_err(ScopedRoomError::from)?
             != request.cursor
+        || mirrors(app, room) != request.full
     {
         return Err(ScopedRoomError::Pending { missing: 1 }.into());
     }
@@ -1097,7 +1277,7 @@ pub(super) fn validate_page(
             ));
         }
     }
-    let cursor = request.cursor.and_then(|cursor| cursor.before);
+    let cursor = request.before();
     for (position, run) in runs.iter().enumerate() {
         let first = &operations[run.first].unsigned.id_body;
         let continues = position == 0
@@ -1213,6 +1393,7 @@ pub(super) fn validate_page(
         next: RoomScopedBackfillCursor {
             before: page.next,
             done: page.next.is_none(),
+            full: request.full,
         },
         expected_room_revision: store
             .room_scoped_revision(room)

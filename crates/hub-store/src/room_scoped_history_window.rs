@@ -89,10 +89,14 @@ impl RoomScopedHistoryWindow {
 pub struct RoomScopedBackfillCursor {
     pub before: Option<(u64, RoomOperationId)>,
     pub done: bool,
+    /// Written by a mirror's pass to each chain's start, whatever the
+    /// window, rather than by the window's own pass.
+    pub full: bool,
 }
 impl RoomScopedBackfillCursor {
     fn encode(self) -> Option<Vec<u8>> {
-        let mut bytes = vec![1, u8::from(self.done), u8::from(self.before.is_some())];
+        let flags = u8::from(self.done) | (u8::from(self.full) << 1);
+        let mut bytes = vec![1, flags, u8::from(self.before.is_some())];
         if let Some((time, id)) = self.before {
             if id.as_bytes() == &[0; 32] {
                 return None;
@@ -103,10 +107,11 @@ impl RoomScopedBackfillCursor {
         Some(bytes)
     }
     fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.first() != Some(&1) || bytes.get(1).is_none_or(|flag| *flag > 1) {
+        if bytes.first() != Some(&1) || bytes.get(1).is_none_or(|flags| *flags > 3) {
             return None;
         }
-        let done = bytes[1] == 1;
+        let done = bytes[1] & 1 == 1;
+        let full = bytes[1] & 2 == 2;
         let before = match (bytes.get(2), bytes.len()) {
             (Some(0), 3) => None,
             (Some(1), 43) => {
@@ -119,7 +124,7 @@ impl RoomScopedBackfillCursor {
             }
             _ => return None,
         };
-        Some(Self { before, done })
+        Some(Self { before, done, full })
     }
 }
 
@@ -231,11 +236,27 @@ mod tests {
         assert!(
             RoomScopedBackfillCursor {
                 before: Some((1, RoomOperationId::from_bytes([0; 32]))),
-                done: true
+                done: true,
+                full: false,
             }
             .encode()
             .is_none()
         );
+    }
+    #[test]
+    fn a_mirror_cursor_keeps_its_pass_and_unknown_flags_are_refused() {
+        for (done, full) in [(false, false), (true, false), (false, true), (true, true)] {
+            let cursor = RoomScopedBackfillCursor {
+                before: Some((7, RoomOperationId::from_bytes([0x44; 32]))),
+                done,
+                full,
+            };
+            assert_eq!(
+                RoomScopedBackfillCursor::decode(&cursor.encode().unwrap()),
+                Some(cursor)
+            );
+        }
+        assert!(RoomScopedBackfillCursor::decode(&[1, 4, 0]).is_none());
     }
     #[test]
     fn a_stale_completion_cannot_override_a_widened_window_or_newer_cursor() {
@@ -252,6 +273,7 @@ mod tests {
         let cursor = RoomScopedBackfillCursor {
             before: Some((3_999_999_000, RoomOperationId::from_bytes([0x43; 32]))),
             done: false,
+            full: false,
         };
         assert!(
             store
@@ -261,6 +283,7 @@ mod tests {
         let completed = RoomScopedBackfillCursor {
             before: cursor.before,
             done: true,
+            full: false,
         };
         assert!(
             !store
@@ -302,6 +325,7 @@ mod tests {
         let cursor = RoomScopedBackfillCursor {
             before: Some((1, RoomOperationId::from_bytes([0x53; 32]))),
             done: false,
+            full: false,
         };
         let mut channels = Vec::new();
         for index in 1..=300u16 {
