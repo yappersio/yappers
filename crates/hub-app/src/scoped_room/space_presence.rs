@@ -4158,14 +4158,17 @@ mod tests {
         assert_eq!(shown(&presence, alice, expiry), (true, Some(NOW)));
         assert!(presence.state().rooms[&room()].online_count.contains(alice));
 
-        let effects = presence.session_ended(room(), alice, None, expiry + 1);
+        // The sweep at the expiry published; the end comes an invalidation interval later, so it
+        // publishes at once instead of leaving it to the task.
+        let ended = expiry + INVALIDATION_INTERVAL_MS;
+        let effects = presence.session_ended(room(), alice, None, ended);
         assert!(
             effects.publish.contains(&room()),
             "the account turned offline"
         );
         let stored: Vec<u64> = effects.persist.iter().map(|row| row.last_seen_ms).collect();
         assert_eq!(stored, vec![NOW]);
-        assert_eq!(shown(&presence, alice, expiry + 1), (false, Some(NOW)));
+        assert_eq!(shown(&presence, alice, ended), (false, Some(NOW)));
         assert!(!presence.state().rooms[&room()].online_count.contains(alice));
 
         let mut effects = Effects::default();

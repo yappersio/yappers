@@ -81,7 +81,11 @@ async fn connected_identity_survives_presence_expiry_and_sharing_off_then_ends_w
     assert_eq!(identity.device_id, member.device.device_id());
     assert_eq!(identity.device_generation, member.device.generation());
     tokio::time::sleep(Duration::from_millis(EXPIRY_MS + 10)).await;
-    assert!(!presence_of(&owner, room, member.account_id()).online);
+    // Owner rule (batch 16, item 11): the live session keeps the member online past its state.
+    assert!(
+        presence_of(&owner, room, member.account_id()).online,
+        "a live session shows its member online after the state expired"
+    );
     assert_eq!(
         identities().identities.len(),
         1,
@@ -100,6 +104,11 @@ async fn connected_identity_survives_presence_expiry_and_sharing_off_then_ends_w
     peer.stop().await;
     settle().await;
     assert!(identities().identities.is_empty());
+    let offline = || !presence_of(&owner, room, member.account_id()).online;
+    assert!(
+        eventually(LIVE_BOUND, offline).await,
+        "the member never went offline with its session"
+    );
 }
 
 #[tokio::test(start_paused = true)]
