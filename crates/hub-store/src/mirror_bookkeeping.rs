@@ -92,11 +92,14 @@ struct StateRow {
     complete: bool,
     cursor: Option<([u8; 32], [u8; 32], [u8; 32])>,
 }
-/// Local metadata only: which epoch's progress was proven under which custody stamp.
+/// Local metadata only: how far an epoch's progress was proven, and under which custody stamp.
+/// Advances past a gap leave it as it was, so it keeps the proven prefix.
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 struct ProofRow {
     epoch: u64,
     stamp: custody_guard::CustodyStamp,
+    cursor: Option<CursorParts>,
+    complete: bool,
 }
 /// The reference an interest row was promoted from: local metadata, never authority.
 /// Worst case row: version1+epoch10+binding74+provenance128+checksum32=245 <=256.
@@ -150,10 +153,11 @@ impl Store {
     }
 
     /// [`Self::begin_mirror_epoch`] for an enabled room that keeps proven progress. The old
-    /// epoch's cursor and completion carry into the new epoch only when `source` is current
-    /// in this writer and its custody stamp is the one a proven advance or finish of that old
-    /// epoch stored. Anything else (a stale `source`, a changed stamp, progress with a gap,
-    /// a disabled old epoch) begins from the start, as `begin_mirror_epoch` does.
+    /// epoch's proven prefix (the cursor and completion of its last proven advance or finish,
+    /// before any gap) carries into the new epoch only when `source` is current in this writer
+    /// and its custody stamp is the one that prefix was proven under. Anything else (a stale
+    /// `source`, a changed stamp, nothing proven, a disabled old epoch) begins from the start,
+    /// as `begin_mirror_epoch` does.
     pub fn resume_mirror_epoch(
         &self,
         room: RoomId,
@@ -215,8 +219,8 @@ impl Store {
     }
 
     /// Moves the cursor (and completion) of the current epoch. `proof` is the custody stamp
-    /// the new position is proven under, kept for [`Self::resume_mirror_epoch`]; `None` drops
-    /// any earlier proof of this room, since the position now covers a gap.
+    /// the new position is proven under, kept with it for [`Self::resume_mirror_epoch`]; `None`
+    /// leaves the proof row as it is, so the prefix proven before a gap still resumes.
     #[allow(clippy::too_many_arguments)]
     fn change_mirror_progress_in_write(
         &self,
@@ -246,11 +250,15 @@ impl Store {
             row.complete = finish;
             pending_transition(&mut states, was_pending, row.pending())?;
             put_state(&mut states, room, &row)?;
-            put_proof(
-                &mut states,
-                room,
-                proof.map(|stamp| ProofRow { epoch, stamp }),
-            )?;
+            if let Some(stamp) = proof {
+                let row = ProofRow {
+                    epoch,
+                    stamp,
+                    cursor: next.map(cursor_parts),
+                    complete: finish,
+                };
+                put_proof(&mut states, room, Some(row))?;
+            }
         }
         Ok(())
     }
@@ -501,18 +509,7 @@ fn state(
     {
         return Err(MirrorBookkeepingError::Corrupt);
     }
-    let cursor = row
-        .cursor
-        .map(|(topic, origin, create)| {
-            let mut raw = [0; 98];
-            raw[..2].copy_from_slice(&1u16.to_be_bytes());
-            raw[2..34].copy_from_slice(&topic);
-            raw[34..66].copy_from_slice(&origin);
-            raw[66..].copy_from_slice(&create);
-            ScopedAttachmentReferenceCursor::decode(&raw)
-                .map_err(|_| MirrorBookkeepingError::Corrupt)
-        })
-        .transpose()?;
+    let cursor = row.cursor.map(cursor_from_parts).transpose()?;
     Ok(MirrorRoomProgress {
         epoch: row.epoch,
         enabled: row.enabled,
@@ -530,14 +527,7 @@ fn put_state(
         epoch: row.epoch,
         enabled: row.enabled,
         complete: row.complete,
-        cursor: row.cursor.map(|cursor| {
-            let raw = cursor.encode();
-            let (mut topic, mut origin, mut create) = ([0; 32], [0; 32], [0; 32]);
-            topic.copy_from_slice(&raw[2..34]);
-            origin.copy_from_slice(&raw[34..66]);
-            create.copy_from_slice(&raw[66..]);
-            (topic, origin, create)
-        }),
+        cursor: row.cursor.map(cursor_parts),
     };
     table.insert(
         room.as_bytes().as_slice(),
@@ -545,9 +535,30 @@ fn put_state(
     )?;
     Ok(())
 }
+/// A cursor's (topic, origin, create) row form.
+type CursorParts = ([u8; 32], [u8; 32], [u8; 32]);
+fn cursor_parts(cursor: ScopedAttachmentReferenceCursor) -> CursorParts {
+    let raw = cursor.encode();
+    let (mut topic, mut origin, mut create) = ([0; 32], [0; 32], [0; 32]);
+    topic.copy_from_slice(&raw[2..34]);
+    origin.copy_from_slice(&raw[34..66]);
+    create.copy_from_slice(&raw[66..]);
+    (topic, origin, create)
+}
+fn cursor_from_parts(
+    (topic, origin, create): CursorParts,
+) -> Result<ScopedAttachmentReferenceCursor, MirrorBookkeepingError> {
+    let mut raw = [0; 98];
+    raw[..2].copy_from_slice(&1u16.to_be_bytes());
+    raw[2..34].copy_from_slice(&topic);
+    raw[34..66].copy_from_slice(&origin);
+    raw[66..].copy_from_slice(&create);
+    ScopedAttachmentReferenceCursor::decode(&raw).map_err(|_| MirrorBookkeepingError::Corrupt)
+}
 /// Begins `room`'s next epoch in `write`. With `current`, the custody stamp of a source this
-/// writer found current, the old enabled epoch's cursor and completion carry over when its
-/// proof row holds exactly that stamp; otherwise the new epoch begins from the start.
+/// writer found current, the old enabled epoch's proven prefix (the cursor and completion its
+/// proof row holds) carries over when that row holds exactly that stamp; otherwise the new
+/// epoch begins from the start.
 fn begin_epoch_in_write(
     write: &redb::WriteTransaction,
     room: RoomId,
@@ -566,18 +577,21 @@ fn begin_epoch_in_write(
         .ok_or(MirrorBookkeepingError::Exhausted)?;
     // A malformed proof row proves nothing; it is replaced below like any other.
     let proven = current.and_then(|_| proof(&states, room).ok().flatten());
-    let carried = current.filter(|stamp| {
-        let claim = ProofRow {
-            epoch: old.epoch,
-            stamp: *stamp,
-        };
-        old.enabled && enabled && proven == Some(claim)
-    });
+    let mut carried = None;
+    if let (Some(stamp), Some(row)) = (current, proven)
+        && old.enabled
+        && enabled
+        && row.epoch == old.epoch
+        && row.stamp == stamp
+        && let Ok(cursor) = row.cursor.map(cursor_from_parts).transpose()
+    {
+        carried = Some((row, cursor));
+    }
     let next = MirrorRoomProgress {
         epoch,
         enabled,
-        complete: carried.is_some() && old.complete,
-        cursor: carried.and(old.cursor),
+        complete: carried.is_some_and(|(row, _)| row.complete),
+        cursor: carried.and_then(|(_, cursor)| cursor),
     };
     if old.epoch == 0 {
         custody_guard::bootstrap_room_fence(&mut states, room)?;
@@ -588,7 +602,7 @@ fn begin_epoch_in_write(
     put_proof(
         &mut states,
         room,
-        carried.map(|stamp| ProofRow { epoch, stamp }),
+        carried.map(|(row, _)| ProofRow { epoch, ..row }),
     )?;
     Ok(next)
 }

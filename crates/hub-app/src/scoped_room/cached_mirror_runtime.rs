@@ -15,7 +15,10 @@
 //! Q4 non-mirror latency and Bloom global-fallback availability remain open.
 use super::{
     authoring, governance, index,
-    mirror_custody_proof::{CachedMirrorProofError, CachedMirrorRepository, ReadableCachedMirror},
+    mirror_custody_proof::{
+        CachedMirrorProofError, CachedMirrorRepository, LocalCompleteCachedMirror,
+        ReadableCachedMirror,
+    },
     mirror_files::{Fetched, MirrorFetcher, MirrorFileRequest, MirrorFiles, StatusPulse},
 };
 use crate::HubApp;
@@ -143,7 +146,12 @@ pub(super) struct CachedMirrorBook {
     /// Test-only wait before each candidate a pass looks at, so paused time passes mid-pass.
     #[cfg(test)]
     step_delay: Mutex<Option<Duration>>,
+    /// Test-only call with each pinned candidate's content, just before its promotion.
+    #[cfg(test)]
+    pin_hook: Mutex<Option<PinHook>>,
 }
+#[cfg(test)]
+pub(super) type PinHook = Arc<dyn Fn(ContentId) + Send + Sync>;
 /// What the runtime does next.
 enum Due {
     Room(RoomId),
@@ -322,6 +330,10 @@ impl CachedMirrorBook {
     #[cfg(test)]
     pub(super) fn set_step_delay_for_test(&self, delay: Option<Duration>) {
         *self.step_delay.lock().unwrap() = delay;
+    }
+    #[cfg(test)]
+    pub(super) fn set_pin_hook_for_test(&self, hook: Option<PinHook>) {
+        *self.pin_hook.lock().unwrap() = hook;
     }
     /// The first dirty Space that is urgent or not cooling down. Visits at most
     /// `DIRTY_BOUND` rows.
@@ -742,13 +754,30 @@ fn begin_epoch(
     }
     Ok(Some((next, start?)))
 }
+/// Begins the epoch after `epoch` of an enabled `room` from the start, dropping its proof.
+fn restart_epoch(
+    app: &Arc<HubApp>,
+    room: RoomId,
+    epoch: u64,
+    control: &MirrorJobControl,
+) -> Result<Option<MirrorRoomProgress>, PassError> {
+    let owner = app.scoped_rooms().room_owner(room)?;
+    let _held = owner
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(_gate) = control.admission(app, room) else {
+        return Ok(None);
+    };
+    Ok(Some(app.store().begin_mirror_epoch(room, epoch, true)?))
+}
 /// The governance actor now, while its custody stamp is still `start`'s: captured under the
-/// owner, so no admission lands between the capture and the actor read.
+/// owner, so no admission lands between the capture and the actor read. With it, whether the
+/// actor holds a record waiting for its clock.
 fn captured_state(
     app: &Arc<HubApp>,
     room: RoomId,
     start: MirrorCustodySourceSnapshot,
-) -> Result<Option<Arc<hub_room::GovernanceState>>, PassError> {
+) -> Result<Option<(Arc<hub_room::GovernanceState>, bool)>, PassError> {
     let owner = app.scoped_rooms().room_owner(room)?;
     let held = owner
         .lock()
@@ -758,7 +787,7 @@ fn captured_state(
         return Ok(None);
     }
     Ok(governance::mirror_actor_read_held(app, &held, source)?
-        .map(|actor| Arc::clone(actor.state())))
+        .map(|actor| (Arc::clone(actor.state()), actor.holds_future_dated())))
 }
 async fn blocking<T: Send + 'static>(
     job: impl FnOnce() -> Result<T, PassError> + Send + 'static,
@@ -810,8 +839,23 @@ async fn run_pass(
         let source = initial.clone();
         state = blocking(move || captured_state(&app_capture, room, source)).await?;
     }
-    let Some(state) = state else {
+    let Some((state, future_dated)) = state else {
         return Ok(None);
+    };
+    // Carried progress holds skips judged before governance began waiting on its clock; with
+    // a record waiting now, every reference is judged again from the start.
+    let progress = if future_dated && (progress.cursor.is_some() || progress.complete) {
+        let app_restart = Arc::clone(&app);
+        let ctl = Arc::clone(&control);
+        let epoch = progress.epoch;
+        let Some(restarted) =
+            blocking(move || restart_epoch(&app_restart, room, epoch, &ctl)).await?
+        else {
+            return Ok(None);
+        };
+        restarted
+    } else {
+        progress
     };
     // Only the actor's channel directory is enumerated, off-owner, never content history.
     let topic_state = Arc::clone(&state);
@@ -849,7 +893,9 @@ async fn run_pass(
     // Resumed progress: topics sort in cursor order, so the walk goes on where it stopped.
     let mut cursor = progress.cursor;
     // A readable file left unheld: progress past it proves nothing a later epoch may trust.
-    let mut gap = false;
+    // So does every skip while governance waits for its clock: a verdict may change with the
+    // clock alone, no store write moving the custody stamp.
+    let mut gap = future_dated;
     for (topic, channel) in topics {
         let mut after = match cursor {
             Some(at) if at.topic() > topic => continue,
@@ -910,6 +956,7 @@ async fn run_pass(
                         missing.push((created_at_ms, *candidate, binding));
                     }
                     Kept::Stop => return Ok(None),
+                    Kept::Gap => gap = true,
                 }
             }
             if let Some(files) = files.as_deref_mut() {
@@ -945,7 +992,7 @@ async fn run_pass(
                         }
                         Kept::Stop => return Ok(None),
                         // Fetched yet not keepable now: the next pass looks again.
-                        Kept::Skip | Kept::Missing { .. } => gap = true,
+                        Kept::Skip | Kept::Missing { .. } | Kept::Gap => gap = true,
                     }
                 }
             }
@@ -1053,12 +1100,18 @@ enum Kept {
     },
     /// The pass ends: cancelled, or a promotion or prior retention was refused.
     Stop,
+    /// Not kept after every attempt: raced each time, or not provable here now. The walk goes
+    /// on past it, as past any gap.
+    Gap,
 }
 
 /// [`keep_candidate`], proven again from the start while only plain admissions raced its proof,
 /// at most [`CANDIDATE_ATTEMPTS`] times. Each attempt is a whole new proof against exact current
-/// inputs, so a stale one is never promoted; a change of the pass's custody inputs, or its end,
-/// stops the attempts and returns the last outcome.
+/// inputs, so a stale one is never promoted; only the verified byte stream of a raced attempt
+/// is kept for the next one, which needs no second decrypt. A change of the pass's custody
+/// inputs, or its end, stops the attempts and returns the last outcome. Once the attempts run
+/// out, a refused promotion or an unprovable candidate is a [`Kept::Gap`] and the walk goes on;
+/// a racing source still ends the pass, which resumes at its proven prefix.
 async fn keep_retrying(
     inputs: &PassInputs<'_>,
     proven: &mut Proven,
@@ -1066,9 +1119,10 @@ async fn keep_retrying(
     candidate: ScopedAttachmentReferenceCandidate,
 ) -> Result<Kept, PassError> {
     let pass = inputs.pass;
+    let mut pinned = None;
     let mut attempt = 1;
     loop {
-        let outcome = keep_candidate(inputs, proven, channel, candidate).await;
+        let outcome = keep_candidate(inputs, proven, channel, candidate, &mut pinned).await;
         let raced = matches!(
             outcome,
             Ok(Kept::Stop)
@@ -1076,21 +1130,28 @@ async fn keep_retrying(
                 | Err(PassError::Source(MirrorBookkeepingError::SourceChanged))
         );
         if !raced
-            || attempt == CANDIDATE_ATTEMPTS
             || pass.control.cancelled.load(Ordering::Acquire)
             || custody_current(inputs.app, pass.room, pass.epoch, &pass.source).is_err()
         {
             return outcome;
         }
+        if attempt == CANDIDATE_ATTEMPTS {
+            return match outcome {
+                Err(PassError::Source(MirrorBookkeepingError::SourceChanged)) => outcome,
+                _ => Ok(Kept::Gap),
+            };
+        }
         attempt += 1;
     }
 }
 
+/// One attempt at `candidate`. `pinned` carries a raced attempt's verified stream to the next.
 async fn keep_candidate(
     inputs: &PassInputs<'_>,
     proven: &mut Proven,
     channel: RoomChannelId,
     candidate: ScopedAttachmentReferenceCandidate,
+    pinned: &mut Option<LocalCompleteCachedMirror>,
 ) -> Result<Kept, PassError> {
     let PassInputs {
         app,
@@ -1289,26 +1350,48 @@ async fn keep_candidate(
             created_at_ms,
         } => (readable, observed, binding, created_at_ms),
     };
-    #[cfg(test)]
-    app.scoped_room_runtime
-        .cached_mirrors()
-        .stream_decrypts
-        .fetch_add(1, Ordering::Relaxed);
-    let pinned = readable
-        .pin_local(Arc::clone(&pass.control.cancelled))
-        .await?;
-    let Some(pinned) = pinned else {
-        // A missing byte stream cannot retire prior good retention.
-        return Ok(match observed {
-            Some(_) => Kept::Stop,
-            None => Kept::Missing {
-                created_at_ms,
-                binding,
-            },
-        });
+    // A raced attempt's stream, verified against the same binding, origin and key, needs no
+    // second decrypt under this fresh proof.
+    let reused = match pinned.take() {
+        Some(earlier) => earlier.reproven(readable),
+        None => Err(readable),
+    };
+    let local = match reused {
+        Ok(local) => local,
+        Err(readable) => {
+            #[cfg(test)]
+            app.scoped_room_runtime
+                .cached_mirrors()
+                .stream_decrypts
+                .fetch_add(1, Ordering::Relaxed);
+            let local = readable
+                .pin_local(Arc::clone(&pass.control.cancelled))
+                .await?;
+            let Some(local) = local else {
+                // A missing byte stream cannot retire prior good retention.
+                return Ok(match observed {
+                    Some(_) => Kept::Stop,
+                    None => Kept::Missing {
+                        created_at_ms,
+                        binding,
+                    },
+                });
+            };
+            local
+        }
     };
     #[cfg(test)]
     {
+        let hook = app
+            .scoped_room_runtime
+            .cached_mirrors()
+            .pin_hook
+            .lock()
+            .unwrap()
+            .clone();
+        if let Some(hook) = hook {
+            hook(binding.content_id);
+        }
         let pause = pass.control.pause.lock().unwrap().take();
         if let Some(pause) = pause {
             pause.entered.send_replace(true);
@@ -1317,8 +1400,20 @@ async fn keep_candidate(
     }
     let app_promote = Arc::clone(app);
     let ctl = Arc::clone(&pass.control);
-    if !blocking(move || pinned.promote_for_runtime(&app_promote, now_ms()?, &ctl)).await? {
-        return Ok(Kept::Stop);
+    let (local, promoted) = blocking(move || {
+        let promoted = now_ms().and_then(|now| local.promote_for_runtime(&app_promote, now, &ctl));
+        Ok((local, promoted))
+    })
+    .await?;
+    match promoted {
+        Ok(true) => {}
+        // Refused, most often by an admission since this proof: the verified stream waits for
+        // the next attempt's fresh proof.
+        Ok(false) | Err(PassError::Source(MirrorBookkeepingError::SourceChanged)) => {
+            *pinned = Some(local);
+            return Ok(Kept::Stop);
+        }
+        Err(error) => return Err(error),
     }
     proven.insert(proven_key, binding);
     Ok(Kept::Held {

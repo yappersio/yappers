@@ -712,29 +712,49 @@ fn touches_custody(delta: &crate::RoomScopedIndexDelta) -> bool {
     })
 }
 
+/// Whether the counter at `key` is valid (`Some(true)`), absent under a valid format marker
+/// (`Some(false)`), or malformed, as is a missing or malformed marker (`None`).
+fn counter_state(
+    table: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    key: &[u8],
+) -> Option<bool> {
+    if !matches!(get::<u64>(table, ROOM_FORMAT), Ok(Some(1))) {
+        return None;
+    }
+    match get::<u64>(table, key) {
+        Ok(Some(_)) => Some(true),
+        Ok(None) => Some(false),
+        Err(_) => None,
+    }
+}
+
 /// O(1) update in every existing index writer, after one pass over `delta`'s tables. A known
 /// room's write bumps its room fence, and its custody fence too when it [`touches_custody`].
-/// Unknown, mixed, absent and malformed room context falls back to the global unknown fence.
-/// Ordinary admission never fails because auxiliary Mirror metadata is corrupt.
+/// A known room without such a fence was never mirrored: no capture of it can exist, and the
+/// bootstrap that first creates the fence bumps the unknown fence itself, so nothing moves and
+/// a busy Space never disturbs a mirrored one. Unknown or mixed context, and malformed
+/// metadata, fall back to the global unknown fence. Ordinary admission never fails because
+/// auxiliary Mirror metadata is corrupt.
 pub(crate) fn note_index_write_in_write(
     write: &redb::WriteTransaction,
     delta: &crate::RoomScopedIndexDelta,
 ) -> Result<(), StoreError> {
     let mut table = write.open_table(schema::MIRROR_ROOM_PROGRESS)?;
-    let Some(room) = delta
-        .room_context()
-        .filter(|room| read_room_fence(&table, *room).is_ok())
-    else {
+    let Some(room) = delta.room_context() else {
         return bump_fence(&mut table, INDEX_FENCE);
     };
-    bump_fence(&mut table, &room_fence_key(room))?;
+    match counter_state(&table, &room_fence_key(room)) {
+        Some(true) => bump_fence(&mut table, &room_fence_key(room))?,
+        Some(false) => return Ok(()),
+        None => return bump_fence(&mut table, INDEX_FENCE),
+    }
     if !touches_custody(delta) {
         return Ok(());
     }
-    if read_custody_fence(&table, room).is_ok() {
-        bump_fence(&mut table, &custody_fence_key(room))
-    } else {
-        bump_fence(&mut table, INDEX_FENCE)
+    match counter_state(&table, &custody_fence_key(room)) {
+        Some(true) => bump_fence(&mut table, &custody_fence_key(room)),
+        Some(false) => Ok(()),
+        None => bump_fence(&mut table, INDEX_FENCE),
     }
 }
 

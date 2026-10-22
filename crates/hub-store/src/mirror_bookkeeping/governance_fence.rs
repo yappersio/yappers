@@ -189,12 +189,19 @@ pub(crate) fn note_governance_index_write_in_write(
         return Ok(());
     }
     let mut table = write.open_table(schema::MIRROR_ROOM_PROGRESS)?;
-    let key = delta
-        .room_context()
-        .filter(|room| room_counter(&table, *room).is_ok())
-        .map(key)
-        .unwrap_or_else(|| UNKNOWN.to_vec());
-    bump(&mut table, &key)
+    let Some(room) = delta.room_context() else {
+        return bump(&mut table, UNKNOWN);
+    };
+    if !matches!(get::<u64>(&table, FORMAT), Ok(Some(1))) {
+        return bump(&mut table, UNKNOWN);
+    }
+    match get::<u64>(&table, &key(room)) {
+        Ok(Some(_)) => bump(&mut table, &key(room)),
+        // Never mirrored: no stamp of the room can exist, and the bootstrap that first creates
+        // its counter bumps the unknown counter itself.
+        Ok(None) => Ok(()),
+        Err(_) => bump(&mut table, UNKNOWN),
+    }
 }
 
 impl Store {

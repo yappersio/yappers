@@ -40,7 +40,7 @@ fn all_governance_tables_invalidate_own_stamp_but_not_known_foreign_room() {
     }
 }
 #[test]
-fn unknown_or_missing_room_governance_writes_cover_both_but_decrypt_writes_do_not() {
+fn unknown_room_governance_writes_cover_both_but_never_mirrored_and_decrypt_writes_do_not() {
     for context in [None, Some(room(3))] {
         let (_dir, store) = fixture();
         let one = store.mirror_governance_stamp(room(1)).unwrap();
@@ -61,6 +61,16 @@ fn unknown_or_missing_room_governance_writes_cover_both_but_decrypt_writes_do_no
             b"external-governance-derived-row",
         );
         store.commit_room_scoped_index(&gov).unwrap();
+        if context.is_none() {
+            assert_ne!(store.mirror_governance_stamp(room(1)).unwrap(), one);
+            assert_ne!(store.mirror_governance_stamp(room(2)).unwrap(), two);
+            continue;
+        }
+        // A room never mirrored has no stamp to cover; a busy one never disturbs the others.
+        assert_eq!(store.mirror_governance_stamp(room(1)).unwrap(), one);
+        assert_eq!(store.mirror_governance_stamp(room(2)).unwrap(), two);
+        // Its first mirror epoch creates its counter and covers every earlier stamp once.
+        store.begin_mirror_epoch(room(3), 0, true).unwrap();
         assert_ne!(store.mirror_governance_stamp(room(1)).unwrap(), one);
         assert_ne!(store.mirror_governance_stamp(room(2)).unwrap(), two);
     }

@@ -638,7 +638,7 @@ fn known_foreign_room_writes_do_not_stale_but_same_and_unknown_writes_do() {
 }
 
 #[test]
-fn missing_foreign_counter_and_mixed_delta_keep_global_coverage() {
+fn missing_foreign_counter_leaves_captures_but_mixed_delta_keeps_global_coverage() {
     for mixed in [false, true] {
         let (_dir, store, epoch) = fixture();
         let foreign = RoomId::from_bytes([90; 32]);
@@ -663,10 +663,17 @@ fn missing_foreign_counter_and_mixed_delta_keep_global_coverage() {
             assert_eq!(delta.room_context(), None);
         }
         store.commit_room_scoped_index(&delta).unwrap();
-        assert!(matches!(
-            store.finish_mirror_reconcile_guarded(target().room_id, epoch, None, &source),
-            Err(MirrorBookkeepingError::SourceChanged)
-        ));
+        let finished =
+            store.finish_mirror_reconcile_guarded(target().room_id, epoch, None, &source);
+        if mixed {
+            assert!(matches!(
+                finished,
+                Err(MirrorBookkeepingError::SourceChanged)
+            ));
+        } else {
+            // A room never mirrored has no capture to cover: its writes move no fence.
+            finished.unwrap();
+        }
     }
 }
 
@@ -1345,11 +1352,8 @@ fn a_resumed_epoch_keeps_progress_proven_under_the_still_current_custody_stamp()
 }
 
 #[test]
-fn custody_changes_gaps_and_off_epochs_restart_the_next_epoch_from_the_start() {
-    let later = ScopedAttachmentReferenceCursor::empty_topic(
-        hub_core::ids::RoomScopeId::from_bytes([0xff; 32]),
-    );
-    for case in 0..4 {
+fn custody_changes_and_off_epochs_restart_the_next_epoch_from_the_start() {
+    for case in 0..3 {
         let (_dir, store, epoch) = fixture();
         let room = target().room_id;
         let next = first_page_cursor(&store);
@@ -1361,16 +1365,6 @@ fn custody_changes_gaps_and_off_epochs_restart_the_next_epoch_from_the_start() {
             // A reference removed, and a key epoch's seal written.
             0 => delete_in_room(&store, RoomScopedIndexTable::AttachmentRefs, 91),
             1 => delete_in_room(&store, RoomScopedIndexTable::SealHolders, 91),
-            // A later page left a readable file unheld: its advance carries no proof.
-            2 => store
-                .advance_cached_mirror_progress_guarded(
-                    room,
-                    epoch,
-                    Some(next),
-                    later,
-                    &snapshot(&store),
-                )
-                .unwrap(),
             // Turned off between the epochs.
             _ => {
                 current = store.begin_mirror_epoch(room, epoch, false).unwrap().epoch;
@@ -1386,4 +1380,94 @@ fn custody_changes_gaps_and_off_epochs_restart_the_next_epoch_from_the_start() {
             "case {case}"
         );
     }
+}
+
+/// A cursor past every real topic, as a later page's checkpoint.
+fn later_cursor() -> ScopedAttachmentReferenceCursor {
+    ScopedAttachmentReferenceCursor::empty_topic(hub_core::ids::RoomScopeId::from_bytes([0xff; 32]))
+}
+
+#[test]
+fn a_gap_keeps_the_prefix_proven_before_it_for_the_next_epoch() {
+    let (_dir, store, epoch) = fixture();
+    let room = target().room_id;
+    let next = first_page_cursor(&store);
+    store
+        .advance_cached_mirror_progress_proven(room, epoch, None, next, &snapshot(&store))
+        .unwrap();
+    // A later page left a readable file unheld, and the walk finished past it unproven.
+    store
+        .advance_cached_mirror_progress_guarded(
+            room,
+            epoch,
+            Some(next),
+            later_cursor(),
+            &snapshot(&store),
+        )
+        .unwrap();
+    store
+        .finish_mirror_reconcile_guarded(room, epoch, Some(later_cursor()), &snapshot(&store))
+        .unwrap();
+    assert!(store.mirror_room_progress(room).unwrap().complete);
+    let resumed = store
+        .resume_mirror_epoch(room, epoch, &snapshot(&store))
+        .unwrap();
+    assert_eq!(resumed.epoch, epoch + 1);
+    assert_eq!(resumed.cursor, Some(next), "the walk resumes at the gap");
+    assert!(
+        !resumed.complete,
+        "a finish past a gap proves no completion"
+    );
+    // The resumed epoch walks on from the prefix, and its own proof extends it.
+    store
+        .advance_cached_mirror_progress_proven(
+            room,
+            resumed.epoch,
+            Some(next),
+            later_cursor(),
+            &snapshot(&store),
+        )
+        .unwrap();
+    store
+        .finish_mirror_reconcile_proven(
+            room,
+            resumed.epoch,
+            Some(later_cursor()),
+            &snapshot(&store),
+        )
+        .unwrap();
+    let finished = store
+        .resume_mirror_epoch(room, resumed.epoch, &snapshot(&store))
+        .unwrap();
+    assert_eq!(finished.cursor, Some(later_cursor()));
+    assert!(finished.complete);
+}
+
+#[test]
+fn writes_in_a_never_mirrored_room_leave_a_mirrored_rooms_captures_current() {
+    use RoomScopedIndexTable as T;
+    let (_dir, store, epoch) = fixture();
+    let other = RoomId::from_bytes([90; 32]);
+    let source = snapshot(&store);
+    for kind in [
+        T::Messages,
+        T::AttachmentRefs,
+        T::SealHolders,
+        T::GovRecords,
+    ] {
+        let mut delta = RoomScopedIndexDelta::for_room(other);
+        delta.delete(kind, &[91; 64]);
+        store.commit_room_scoped_index(&delta).unwrap();
+    }
+    assert!(
+        source == snapshot(&store),
+        "chatter in another Space moves nothing this one's capture holds"
+    );
+    // That room's first mirror epoch covers every capture taken before it once.
+    store.begin_mirror_epoch(other, 0, true).unwrap();
+    assert!(!source.same_custody(&snapshot(&store)));
+    assert!(matches!(
+        store.finish_mirror_reconcile_guarded(target().room_id, epoch, None, &source),
+        Err(MirrorBookkeepingError::SourceChanged)
+    ));
 }
