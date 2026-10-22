@@ -346,6 +346,7 @@ async fn perf_stats(bot: &Bot, memory: bool) -> Value {
         "paths": paths_json(),
         "presenceMembers": swarm_hooks::presence_members(),
         "writeChurn": write_churn_json(),
+        "attachments": attachments_json(bot),
         "catchUp": {
             "historyPages": catch_up.history_pages,
             "historyPageBytes": catch_up.history_page_bytes,
@@ -524,6 +525,34 @@ async fn space_digest(bot: &Bot, args: &Value) -> CmdResult {
         "governanceDigest": sha_hex(governance.as_bytes()),
         "ms": crate::now_ms().saturating_sub(started),
     }))
+}
+
+/// How this device answered the Space file permits it served and what its
+/// downloads waiting for a holder did, since the process started.
+fn attachments_json(bot: &Bot) -> Value {
+    let (serve, retry) = swarm_hooks::attachment_stats(&bot.state);
+    json!({
+        "serve": {
+            "granted": serve.granted,
+            "notHeld": serve.not_held,
+            "endpointFull": serve.endpoint_full,
+            "accountFull": serve.account_full,
+            "roomFull": serve.room_full,
+            "globalFull": serve.global_full,
+            "otherRefusals": serve.other_refusals,
+        },
+        "retry": {
+            "waiting": retry.waiting,
+            "queued": retry.queued,
+            "refusedFull": retry.refused_full,
+            "attempts": retry.attempts,
+            "recovered": retry.recovered,
+            "gaveUp": retry.gave_up,
+            "failed": retry.failed,
+            "cancelled": retry.cancelled,
+            "wokenEarly": retry.woken_early,
+        },
+    })
 }
 
 /// What this process wrote to its database by call site (`file:line`), plus

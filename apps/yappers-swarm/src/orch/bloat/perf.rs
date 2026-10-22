@@ -158,6 +158,28 @@ pub struct PerfSample {
     pub startup: Option<StartupRow>,
     /// The most members a presence tick walked.
     pub presence_members: u64,
+    /// The Space file counters by `serve.*` and `retry.*` name (see
+    /// [`ATTACHMENT_GAUGES`]).
+    pub attachments: BTreeMap<String, u64>,
+}
+
+/// The attachment counters that are a level now, not a running count: a
+/// window keeps their end value.
+const ATTACHMENT_GAUGES: [&str; 1] = ["retry.waiting"];
+
+/// The attachment counters of a `perf_stats` answer, flattened to
+/// `serve.<name>` and `retry.<name>`.
+fn attachment_counters(answer: &Value) -> BTreeMap<String, u64> {
+    ["serve", "retry"]
+        .into_iter()
+        .flat_map(|group| {
+            answer["attachments"][group]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(move |(name, value)| (format!("{group}.{name}"), value.as_u64().unwrap_or(0)))
+        })
+        .collect()
 }
 
 fn number(value: &Value, key: &str) -> u64 {
@@ -221,6 +243,7 @@ impl PerfSample {
                 }
             }),
             presence_members: number(answer, "presenceMembers"),
+            attachments: attachment_counters(answer),
             write_churn: rows(answer, "writeChurn", "site")
                 .into_iter()
                 .map(|(site, row)| {
@@ -304,6 +327,13 @@ impl PerfSample {
                 row.transactions = row.transactions.saturating_sub(before.transactions);
                 row.writes = row.writes.saturating_sub(before.writes);
                 row.bytes = row.bytes.saturating_sub(before.bytes);
+            }
+        }
+        for (name, count) in &mut window.attachments {
+            if let Some(before) = start.attachments.get(name)
+                && !ATTACHMENT_GAUGES.contains(&name.as_str())
+            {
+                *count = count.saturating_sub(*before);
             }
         }
         for (name, row) in &mut window.busy {
@@ -458,6 +488,8 @@ pub struct PerfReport {
     pub write_sites: usize,
     pub files: Vec<FileLine>,
     pub memory: MemoryReport,
+    /// The Space file counters over the window, summed over the devices.
+    pub attachments: BTreeMap<String, u64>,
 }
 
 /// The file line of one device's store sample.
@@ -532,6 +564,9 @@ pub fn analyze(
             line.total_ns += row.total_ns;
             line.max_ns = line.max_ns.max(row.max_ns);
         }
+        for (name, count) in &window.attachments {
+            *report.attachments.entry(name.clone()).or_default() += count;
+        }
         for (site, row) in &window.write_churn {
             let line = churn.entry(site.clone()).or_default();
             line.transactions += row.transactions;
@@ -575,7 +610,7 @@ pub fn analyze(
     report.write_sites = churn.len();
     let mut churn: Vec<ChurnLine> = churn
         .into_iter()
-        .filter(|(_, row)| row.transactions > 0)
+        .filter(|(_, row)| row.transactions > 0 || row.bytes > 0)
         .map(|(site, row)| ChurnLine {
             site,
             transactions: row.transactions,
@@ -883,8 +918,46 @@ impl PerfReport {
                 mb(line.free)
             );
         }
+        self.attachments_markdown(&mut md);
         self.memory_markdown(&mut md);
         md
+    }
+
+    fn attachments_markdown(&self, md: &mut String) {
+        let count = |name: &str| self.attachments.get(name).copied().unwrap_or(0);
+        let _ = writeln!(md, "\n### Space files: serving and waiting downloads\n");
+        if self.attachments.is_empty() {
+            let _ = writeln!(md, "No device reported its Space file counters.");
+            return;
+        }
+        let _ = writeln!(
+            md,
+            "Over the window and its drain, every device. Permits served: {} granted, {} refused because no copy was held, {} refused for a full permit book (endpoint {}, account {}, Space {}, whole book {}), {} other refusals.\n",
+            count("serve.granted"),
+            count("serve.notHeld"),
+            count("serve.endpointFull")
+                + count("serve.accountFull")
+                + count("serve.roomFull")
+                + count("serve.globalFull"),
+            count("serve.endpointFull"),
+            count("serve.accountFull"),
+            count("serve.roomFull"),
+            count("serve.globalFull"),
+            count("serve.otherRefusals"),
+        );
+        let _ = writeln!(
+            md,
+            "Downloads waiting for a holder: {} began to wait, {} recovered by a retry, {} still waiting at the end, {} gave up after 24 h, {} failed for good, {} cancelled, {} refused because 64 were waiting; {} retries, {} woken early by an announce or a holder coming online.",
+            count("retry.queued"),
+            count("retry.recovered"),
+            count("retry.waiting"),
+            count("retry.gaveUp"),
+            count("retry.failed"),
+            count("retry.cancelled"),
+            count("retry.refusedFull"),
+            count("retry.attempts"),
+            count("retry.wokenEarly"),
+        );
     }
 
     fn memory_markdown(&self, md: &mut String) {
@@ -999,6 +1072,32 @@ mod tests {
         assert_eq!(sample.catch_up.first_history_page_ms, 5);
         assert_eq!(sample.busy["watcher"].busy_ns, 4);
         assert_eq!((sample.pid, sample.cpu_ms), (7, Some(8)));
+    }
+
+    #[test]
+    fn space_file_counters_count_the_window_and_keep_the_waiting_level() {
+        let at = |granted: u64, waiting: u64| {
+            let answer = json!({ "attachments": {
+                "serve": { "granted": granted, "notHeld": 2, "roomFull": 1 },
+                "retry": { "waiting": waiting, "recovered": granted },
+            }});
+            PerfSample::from_answer(&answer, "a", 0, 7, process(1_000))
+        };
+        let (start, end) = (at(4, 5), at(10, 3));
+        let window = end.since(Some(&start));
+        assert_eq!(window.attachments["serve.granted"], 6);
+        assert_eq!(window.attachments["serve.notHeld"], 0);
+        assert_eq!(window.attachments["retry.recovered"], 6);
+        assert_eq!(window.attachments["retry.waiting"], 3);
+        let report = analyze(
+            &BTreeMap::from([("a".to_owned(), start)]),
+            &BTreeMap::from([("a".to_owned(), end)]),
+            0,
+            &BTreeMap::new(),
+        );
+        let md = report.markdown();
+        assert!(md.contains("6 granted, 0 refused because no copy was held, 0 refused for a full"));
+        assert!(md.contains("6 recovered by a retry, 3 still waiting at the end"));
     }
 
     #[test]
