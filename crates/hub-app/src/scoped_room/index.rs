@@ -1977,6 +1977,11 @@ pub(super) struct IndexBatch<'a> {
     /// seed, by chain key, read before the store's own floors for this batch
     /// alone; `None` holds the chain from its start.
     history_floors: BTreeMap<[u8; LANE_CHAIN_KEY_BYTES], Option<hub_store::RoomScopedLaneFloor>>,
+    /// Slice D: the operations a matched history page's validated runs
+    /// require, the only ones a chain's lower segment admits
+    /// ([`Self::rests_below_floor`]) and history this batch fills in rather
+    /// than late arrivals.
+    history_required: BTreeSet<RoomOperationId>,
     /// OR-3: the latest signed time content of another account takes effect
     /// at -- this device's clock plus `ALLOWED_CLOCK_SKEW_MS` -- read once per
     /// batch.
@@ -2108,6 +2113,7 @@ impl<'a> IndexBatch<'a> {
             own_read_candidates: BTreeSet::new(),
             counters: BTreeMap::new(),
             history_floors: BTreeMap::new(),
+            history_required: BTreeSet::new(),
             due_bound: None,
         }
     }
@@ -2116,12 +2122,16 @@ impl<'a> IndexBatch<'a> {
     /// floors its seeds make (`floors`, by chain key): a chain held nothing
     /// of from its seed, and a chain held from a higher floor from the
     /// lowest operation of the page's run below it. The page's commit sets
-    /// the same floors in the store.
+    /// the same floors in the store. `required` is what the page's
+    /// validated runs require: below a floor, only those fill a lower
+    /// segment.
     pub(super) fn seed_history_floors(
         &mut self,
         floors: BTreeMap<[u8; LANE_CHAIN_KEY_BYTES], Option<hub_store::RoomScopedLaneFloor>>,
+        required: BTreeSet<RoomOperationId>,
     ) {
         self.history_floors = floors;
+        self.history_required = required;
     }
 
     /// RH: whether this batch recorded `seed`, a matched history page's
@@ -2905,21 +2915,29 @@ impl<'a> IndexBatch<'a> {
         }
     }
 
-    /// Slice D: whether `operation`, below its chain's floor, belongs to the
-    /// chain's lower segment, held upward from position 1 or from a seed a
-    /// matched history page named: it is the chain's first position, or its
-    /// own chain's previous position is stored -- in the store or by this
-    /// batch -- which below a floor only the segment holds. So the segment
-    /// grows one linked position at a time, and every anchor at or below the
-    /// operation is held, as on a device holding the whole chain.
+    /// Slice D: whether `operation`, below its chain's floor, fills the
+    /// chain's lower segment, held upward from a seed a matched history page
+    /// named: it is one of the operations this batch's page requires, whose
+    /// runs the page's validation linked to the segment, and its own
+    /// chain's previous position is stored -- in the store or by this batch.
+    /// Nothing that arrives otherwise (gossip, a push, the pending buffer)
+    /// is admitted below a floor, so the segment moves only by validated
+    /// pages; every anchor at or below the operation is held, as on a device
+    /// holding the whole chain.
     fn rests_below_floor(
         &self,
         lane_scope: RoomScopeId,
         operation: &SignedRoomScopedOperation,
     ) -> Result<bool, ScopedRoomError> {
         let body = &operation.unsigned.id_body;
+        if !self
+            .history_required
+            .contains(&operation.unsigned.operation_id)
+        {
+            return Ok(false);
+        }
         let Some(previous) = body.previous_operation_id else {
-            return Ok(body.author_seq == 1);
+            return Ok(false);
         };
         Ok(self.operation(lane_scope, previous)?.is_some_and(|parent| {
             let parent_body = &parent.unsigned.id_body;
@@ -3435,7 +3453,9 @@ impl<'a> IndexBatch<'a> {
             // nothing in this replay re-populates or consumes them.
             return Ok(());
         }
-        if !row.listed() {
+        // Slice D: what a matched history page fills in is old history
+        // reaching this device, never a late arrival to count as unread.
+        if !row.listed() || self.history_required.contains(&operation_id) {
             return Ok(());
         }
         #[cfg(test)]
@@ -7184,6 +7204,37 @@ pub(super) fn history_seed(
                 .map(|(key, _)| position_of(key))
                 .transpose()
         }
+    }
+}
+
+/// Slice D: whether some writer chain of `channel_id` this device stores is
+/// held from a floor, reading at most `work` index and floor rows: once
+/// when a pass to the start finishes the channel. `None` when the bound
+/// ends the walk first.
+pub(super) fn channel_floored(
+    store: &Store,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    mut work: usize,
+) -> Result<Option<bool>, ScopedRoomError> {
+    let mut after = None;
+    loop {
+        let chain = match history_next_chain(store, room_id, channel_id, after, &mut work) {
+            Ok(Some(chain)) => chain,
+            Ok(None) => return Ok(Some(false)),
+            Err(ScopedRoomError::ActionAdmissionUnavailable) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if spend(&mut work).is_err() {
+            return Ok(None);
+        }
+        if store
+            .room_scoped_lane_floor(chain.lane_scope, chain.device_id, chain.device_generation)?
+            .is_some()
+        {
+            return Ok(Some(true));
+        }
+        after = Some(chain);
     }
 }
 

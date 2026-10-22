@@ -132,6 +132,7 @@ use hub_core::{
     channel_publication::decode_scoped_channel_publication,
     ids::{
         AccountId, ChannelObjectCommitmentDigest, DeviceId, RoomChannelId, RoomId, RoomOperationId,
+        RoomScopeId,
     },
     room_operation::RoomOperationKind,
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
@@ -586,6 +587,60 @@ fn below_floor_runs_lowest_first(
         operations[slot] = token;
     }
     Ok(operations)
+}
+
+/// Where one operation lies: its lane scope, device, generation and
+/// position on its chain.
+type ChainPosition = (RoomScopeId, DeviceId, u32, u64);
+
+/// Slice D: `landing`, a matched history page's commit context, once its
+/// rejected operations are left out (`rejected`, the group's rejections;
+/// `positions`, where each operation the page required lies on its chain).
+/// When one of them lies below its chain's floor, the operations above it
+/// on the chain wait on it, so the chain's lower segment ends where the
+/// page's landed run does: the cursor goes back to that top, or the
+/// segment's own when nothing landed there, and is not done. A page whose
+/// cursor would not move, or whose chain holds no segment yet, waits.
+fn below_floor_landing(
+    store: &hub_store::Store,
+    mut landing: hub_store::RoomScopedHistoryAdmissionContext,
+    rejected: &[ScopedAdmissionRejection],
+    positions: &BTreeMap<RoomOperationId, ChainPosition>,
+) -> Result<hub_store::RoomScopedHistoryAdmissionContext, ScopedRoomError> {
+    for rejection in rejected {
+        let Some(&(scope, device, generation, seq)) = positions.get(&rejection.operation_id) else {
+            continue;
+        };
+        let Some((floor, lower)) = store.room_scoped_lane_chain(scope, device, generation)? else {
+            continue;
+        };
+        if seq >= floor.seq {
+            continue;
+        }
+        let landed = landing
+            .required_operations
+            .iter()
+            .filter_map(|id| {
+                let &(at_scope, at_device, at_generation, at_seq) = positions.get(id)?;
+                ((at_scope, at_device, at_generation) == (scope, device, generation)
+                    && at_seq < floor.seq)
+                    .then_some((at_seq, *id))
+            })
+            .max();
+        let top = landed
+            .or(lower.map(|lower| (lower.top_seq, lower.top)))
+            .ok_or(ScopedRoomError::Pending { missing: 1 })?;
+        if landing.expected_cursor.and_then(|cursor| cursor.before) == Some(top) {
+            return Err(ScopedRoomError::Pending { missing: 1 });
+        }
+        landing.next = hub_store::RoomScopedBackfillCursor {
+            before: Some(top),
+            done: false,
+            full: landing.next.full,
+        };
+        break;
+    }
+    Ok(landing)
 }
 
 /// Narrows one [`ScopedAdmissionRejectReason`] down to the S3 reducer's own
@@ -1198,13 +1253,30 @@ impl ScopedRoomUseCases {
             }
         }
         // RH: the floors a matched history page's seeds give the chains they
-        // seed, which the content index judges the page's runs against.
+        // seed, which the content index judges the page's runs against, and
+        // where on its chain each operation the page requires lies.
         let mut history_floors = BTreeMap::new();
+        let mut history_positions: BTreeMap<RoomOperationId, ChainPosition> = BTreeMap::new();
         if let Some(context) = &history {
             for operation in submissions
                 .iter()
                 .flat_map(|submission| &submission.operations)
             {
+                if context
+                    .required_operations
+                    .contains(&operation.unsigned.operation_id)
+                {
+                    let body = &operation.unsigned.id_body;
+                    history_positions.insert(
+                        operation.unsigned.operation_id,
+                        (
+                            derive_room_scope_id(&body.scope)?,
+                            body.author_device_id,
+                            body.author_device_generation,
+                            body.author_seq,
+                        ),
+                    );
+                }
                 if context
                     .seeds
                     .iter()
@@ -1727,7 +1799,8 @@ impl ScopedRoomUseCases {
         // and again while any is stored, so a batch in any order stores what
         // it can.
         let mut index_batch = index::IndexBatch::new(&self.app, room_id);
-        index_batch.seed_history_floors(history_floors);
+        index_batch
+            .seed_history_floors(history_floors, history_positions.keys().copied().collect());
         index_batch.plan_governance(&changed_epochs, &stored_governance)?;
         #[cfg(test)]
         let _index_timer = super::metrics::Timer::start(super::metrics::Phase::IndexContent);
@@ -2110,6 +2183,20 @@ impl ScopedRoomUseCases {
                 .retain(|seed| admitted.contains(&seed.operation_id));
             Some(landing)
         });
+        // Slice D: an operation of a run below its chain's floor the content
+        // rules reject ends what the page lands on that chain: the pass goes
+        // on from the lower segment's top as landed, never past the
+        // rejected position, and a page that would land nothing more there
+        // waits instead.
+        let history_complete = match history_complete {
+            Some(landing) => Some(below_floor_landing(
+                store,
+                landing,
+                &report.rejected,
+                &history_positions,
+            )?),
+            None => None,
+        };
         // RH: a matched page lands whole or not at all -- its seeds' floors
         // hold only with every operation above them -- and waits otherwise.
         if history.is_some() && (history_complete.is_none() || !seeds_anchored) {
@@ -2714,7 +2801,13 @@ impl ScopedRoomUseCases {
         let outcome = if let Some(context) = history {
             match store.commit_room_scoped_history_admission(&batch, context, seed_tokens, limit) {
                 Ok(outcome) => outcome,
-                Err(hub_store::RoomScopedAdmissionError::StaleHistoryContext) => {
+                // A page this device's own state cannot land, as now, waits
+                // and is retried, then given up with its session's ranged
+                // history; it never ends the session.
+                Err(
+                    hub_store::RoomScopedAdmissionError::StaleHistoryContext
+                    | hub_store::RoomScopedAdmissionError::InvalidHistoryContext,
+                ) => {
                     return Err(ScopedRoomError::Pending { missing: 1 });
                 }
                 Err(error) => return Err(error.into()),

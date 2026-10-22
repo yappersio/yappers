@@ -3640,6 +3640,13 @@ async fn matched_history_receiver_commits_exact_originals_and_rejects_forged_flo
         .send_text(&owner.device, room, channel, "bound source", 3000)
         .unwrap()
         .operation_id;
+    // A window's pass, reaching back past the Space's start: it keeps its
+    // completed cursor, which an `All` Space's pass to the start removes.
+    member
+        .app
+        .scoped_rooms()
+        .set_device_history_window(room, hub_store::RoomScopedHistoryChoice::Last30Days, 3000)
+        .unwrap();
     let (request_queue, mut requests) = sync::WriterQueue::new_for_test();
     let (response_queue, mut responses) = sync::WriterQueue::new_for_test();
     let mut reader = sync::HistoryReadProbe::new(&member.app, room, owner.account_id());
@@ -3824,6 +3831,13 @@ async fn two_history_sessions_share_ownership_bytes_and_yield_to_actual_live_adm
         room,
         lane_scope(&owner, room, channel, owner.account_id()),
     );
+    // A window's pass, reaching back past the Space's start: it keeps its
+    // completed cursor, which an `All` Space's pass to the start removes.
+    member
+        .app
+        .scoped_rooms()
+        .set_device_history_window(room, hub_store::RoomScopedHistoryChoice::Last30Days, 3000)
+        .unwrap();
     for index in 0..20 {
         owner
             .app
@@ -4358,15 +4372,20 @@ fn space_written_over_days(
     owner: &TestAccount,
     members: &[&TestAccount],
 ) -> (RoomId, RoomChannelId) {
-    space_written_over_days_after(owner, members, 0)
+    space_written_over_days_after(owner, members, &[], &OVER_DAYS)
 }
 
-/// [`space_written_over_days`] whose owner first writes `early` messages,
-/// within the day its lane opened on, so far below day two's anchor.
+/// The days [`space_written_over_days`]'s owner writes on, and what.
+const OVER_DAYS: [(u64, &str); 3] = [(2, "day two"), (5, "day five"), (9, "day nine")];
+
+/// [`space_written_over_days`] whose owner first writes `bursts`, each
+/// `(at_ms, count)` messages a millisecond apart, texts `early 0` and on,
+/// and then writes on `days`, each `(day, text)` at `day` days and a second.
 fn space_written_over_days_after(
     owner: &TestAccount,
     members: &[&TestAccount],
-    early: u64,
+    bursts: &[(u64, u64)],
+    days: &[(u64, &str)],
 ) -> (RoomId, RoomChannelId) {
     let room_id = owner
         .app
@@ -4387,20 +4406,24 @@ fn space_written_over_days_after(
         .scoped_rooms()
         .ensure_writer_lane(&owner.device, room_id, channel_id, 1020)
         .expect("open owner's writer lane");
-    for index in 0..early {
-        owner
-            .app
-            .scoped_rooms()
-            .send_text(
-                &owner.device,
-                room_id,
-                channel_id,
-                &format!("early {index}"),
-                1100 + index,
-            )
-            .unwrap();
+    let mut written = 0;
+    for (at_ms, count) in bursts {
+        for index in 0..*count {
+            owner
+                .app
+                .scoped_rooms()
+                .send_text(
+                    &owner.device,
+                    room_id,
+                    channel_id,
+                    &format!("early {written}"),
+                    at_ms + index,
+                )
+                .unwrap();
+            written += 1;
+        }
     }
-    for (day, text) in [(2, "day two"), (5, "day five"), (9, "day nine")] {
+    for (day, text) in days.iter().copied() {
         owner
             .app
             .scoped_rooms()
@@ -5525,18 +5548,23 @@ async fn a_third_device_backfills_from_the_mirror_alone() {
 /// Slice D: the Space of [`space_written_over_days`] whose owner first wrote
 /// [`LONG_GAP`] messages on the day its lane opened, with `member` holding
 /// the owner's chain from day two's anchor under the last 7 days: more than
-/// three history pages below its floor. Returns the Space, its channel, the
-/// owner's chain by position and its lane.
+/// three history pages below its floor. `others` join beside `member`.
+/// Returns the Space, its channel, the owner's chain by position and its
+/// lane.
 fn seven_day_holder_above_a_long_gap(
     owner: &TestAccount,
     member: &TestAccount,
+    others: &[&TestAccount],
 ) -> (
     RoomId,
     RoomChannelId,
     Vec<SignedRoomScopedOperation>,
     RoomScopeId,
 ) {
-    let (room_id, channel_id) = space_written_over_days_after(owner, &[member], LONG_GAP);
+    let mut members = vec![member];
+    members.extend(others.iter().copied());
+    let (room_id, channel_id) =
+        space_written_over_days_after(owner, &members, &[(1100, LONG_GAP)], &OVER_DAYS);
     let chain = seven_day_holder(owner, member, room_id, channel_id);
     let lane = derive_room_scope_id(&chain[0].unsigned.id_body.scope).unwrap();
     let floor = lane_floor(member, &chain).expect("held from day two's anchor");
@@ -5586,6 +5614,25 @@ fn lane_heads(account: &TestAccount, lane: RoomScopeId) -> Vec<RoomOperationId> 
         .unwrap()
 }
 
+/// `operation` signed again by `owner`'s device, its author, `later_ms`
+/// later: a second operation at its position, resting on the same one.
+fn resigned(
+    owner: &TestAccount,
+    operation: &SignedRoomScopedOperation,
+    later_ms: u64,
+) -> SignedRoomScopedOperation {
+    let mut body = operation.unsigned.id_body.clone();
+    body.created_at_ms += later_ms;
+    owner
+        .device
+        .sign_room_scoped_operation(RoomScopedOperationUnsigned {
+            version: WireVersion::new(),
+            operation_id: derive_room_scoped_operation_id(&body).unwrap(),
+            id_body: body,
+        })
+        .unwrap()
+}
+
 /// Every message `account` shows of `channel_id`, newest first, page after
 /// page.
 fn all_message_texts(
@@ -5619,16 +5666,16 @@ fn all_message_texts(
     }
 }
 
-/// `owner`'s fresh page for `pull`, asked by `member`.
+/// `server`'s fresh page for `pull`, asked by `member`.
 fn served_page(
-    owner: &TestAccount,
+    server: &TestAccount,
     member: &TestAccount,
     room_id: RoomId,
     pull: hub_core::room_scoped_session::RoomScopedHistoryPull,
 ) -> hub_core::room_scoped_session::RoomScopedHistoryPage {
     let (reply, mut pages) = sync::WriterQueue::new_for_test();
     sync::HistoryServeProbe::new()
-        .request(&owner.app, room_id, member.account_id(), &reply, pull)
+        .request(&server.app, room_id, member.account_id(), &reply, pull)
         .unwrap();
     let RoomScopedFrameKind::HistoryPage(page) =
         reply.written_for_test(pages.try_recv().unwrap()).kind
@@ -5638,11 +5685,12 @@ fn served_page(
     page
 }
 
-/// The next request `member`'s history session writes to `queue` once the
-/// Space's byte debt allows, and `owner`'s page for it; `None` once the
-/// member asks for nothing more.
+/// The next request `member`'s history session writes to `queue`, waiting
+/// in virtual time for as long as the session says it is due -- a page's
+/// byte debt, a lap's back-off -- and `server`'s page for it; `None` once
+/// the session asks for nothing more.
 async fn next_page(
-    owner: &TestAccount,
+    server: &TestAccount,
     member: &TestAccount,
     room_id: RoomId,
     reader: &mut sync::HistoryReadProbe,
@@ -5652,18 +5700,41 @@ async fn next_page(
     hub_core::room_scoped_session::RoomScopedHistoryPull,
     hub_core::room_scoped_session::RoomScopedHistoryPage,
 )> {
-    // Well past one page's byte debt, and short of a request's retry.
-    tokio::time::advance(Duration::from_secs(10)).await;
-    reader.drive(&member.app, room_id, queue).unwrap();
-    let mut asked = None;
-    while let Ok(frame) = requests.try_recv() {
-        if let RoomScopedFrameKind::HistoryPull(pull) = queue.written_for_test(frame).kind {
-            asked = Some(pull);
+    for _ in 0..64 {
+        let mut asked = None;
+        while let Ok(frame) = requests.try_recv() {
+            if let RoomScopedFrameKind::HistoryPull(pull) = queue.written_for_test(frame).kind {
+                asked = Some(pull);
+            }
         }
+        if let Some(pull) = asked {
+            let page = served_page(server, member, room_id, pull.clone());
+            return Some((pull, page));
+        }
+        let due = reader.due(&member.app, room_id)?;
+        let wait = due.saturating_duration_since(tokio::time::Instant::now());
+        tokio::time::advance(wait.max(Duration::from_millis(1))).await;
+        reader.drive(&member.app, room_id, queue).unwrap();
     }
-    let pull = asked?;
-    let page = served_page(owner, member, room_id, pull.clone());
-    Some((pull, page))
+    None
+}
+
+/// Lands every page `server` serves `member`'s session until it asks for
+/// nothing more; how many.
+async fn land_every_page(
+    server: &TestAccount,
+    member: &TestAccount,
+    room_id: RoomId,
+    reader: &mut sync::HistoryReadProbe,
+    queue: &sync::WriterQueue,
+    requests: &mut tokio::sync::mpsc::UnboundedReceiver<sync::QueuedFrame>,
+) -> usize {
+    let mut pages = 0;
+    while let Some((_, page)) = next_page(server, member, room_id, reader, queue, requests).await {
+        pages += 1;
+        assert!(reader.receive(&member.app, room_id, queue, page).unwrap());
+    }
+    pages
 }
 
 /// Slice D: a device that chose the last 7 days holds the owner's chain from
@@ -5678,7 +5749,8 @@ async fn next_page(
 async fn a_seven_day_device_mirroring_fills_a_long_gap_below_its_floor_page_by_page() {
     let owner = TestAccount::create("lower-mirror-owner").await;
     let member = TestAccount::create("lower-mirror-member").await;
-    let (room_id, channel_id, chain, lane) = seven_day_holder_above_a_long_gap(&owner, &member);
+    let (room_id, channel_id, chain, lane) =
+        seven_day_holder_above_a_long_gap(&owner, &member, &[]);
     mirror_space(
         &owner,
         &member,
@@ -5750,13 +5822,15 @@ async fn a_seven_day_device_mirroring_fills_a_long_gap_below_its_floor_page_by_p
 /// Slice D: the same device widening its window to all, mirroring nothing,
 /// holds the chain whole too. Ordinary sync never asks below a floor, so the
 /// window change restarts the channel's cursor as a pass to the start, which
-/// fills the gap by the same pages; once done, the channel's lanes are
-/// ordinary sync's again.
+/// fills the gap by the same pages while the channel's lanes stay ordinary
+/// sync's -- whole-history pulls and repair above the floors go on -- and a
+/// finished pass leaves no cursor behind.
 #[tokio::test(start_paused = true)]
 async fn a_seven_day_device_widening_to_all_without_a_mirror_ends_whole() {
     let owner = TestAccount::create("lower-all-owner").await;
     let member = TestAccount::create("lower-all-member").await;
-    let (room_id, channel_id, chain, _) = seven_day_holder_above_a_long_gap(&owner, &member);
+    let (room_id, channel_id, chain, lane) =
+        seven_day_holder_above_a_long_gap(&owner, &member, &[]);
     assert!(!member.app.scoped_rooms().is_mirrored(room_id));
     member
         .app
@@ -5782,22 +5856,47 @@ async fn a_seven_day_device_widening_to_all_without_a_mirror_ends_whole() {
     );
     let topic = channel_topic(room_id, channel_id);
     let book = member.app.scoped_room_runtime.history_backfill();
+    let mut reader = sync::HistoryReadProbe::new(&member.app, room_id, owner.account_id());
     assert_eq!(
         book.lane_source(&member.app, room_id, topic).unwrap(),
-        super::history_backfill::LaneSource::Ranged { outstanding: true }
+        super::history_backfill::LaneSource::Ordinary,
+        "ordinary sync keeps the lanes"
     );
-    let mut reader = sync::HistoryReadProbe::new(&member.app, room_id, owner.account_id());
+    assert!(!book.idle(room_id), "while the pass is selected");
+    let lane_body = chain[0].unsigned.id_body.scope;
+    assert!(
+        !book
+            .holds_cold(
+                &member.app,
+                room_id,
+                &lane_body,
+                chain[0].unsigned.id_body.author_device_id,
+                chain[0].unsigned.id_body.author_device_generation,
+            )
+            .unwrap(),
+        "nor does it hold back repair"
+    );
     let (queue, mut requests) = sync::WriterQueue::new_for_test();
-    let mut pages = 0;
-    while let Some((pull, page)) =
-        next_page(&owner, &member, room_id, &mut reader, &queue, &mut requests).await
-    {
-        assert_eq!(pull.since_ms, 0);
-        pages += 1;
-        assert!(reader.receive(&member.app, room_id, &queue, page).unwrap());
-    }
+    let pages = land_every_page(&owner, &member, room_id, &mut reader, &queue, &mut requests).await;
     assert!(pages >= 4);
     holds_whole_chain(&member, &chain);
+    assert!(holds(&member, lane, chain[0].unsigned.operation_id));
+    assert_eq!(
+        member
+            .app
+            .store()
+            .room_scoped_backfill_cursor(room_id, channel_id)
+            .unwrap(),
+        None,
+        "a finished pass under all leaves no cursor"
+    );
+    assert!(
+        !member
+            .app
+            .store()
+            .room_scoped_backfill_cursors_held(room_id)
+            .unwrap()
+    );
     assert_eq!(
         book.lane_source(&member.app, room_id, topic).unwrap(),
         super::history_backfill::LaneSource::Ordinary
@@ -5806,6 +5905,52 @@ async fn a_seven_day_device_widening_to_all_without_a_mirror_ends_whole() {
         all_message_texts(&member, room_id, channel_id),
         all_message_texts(&owner, room_id, channel_id)
     );
+}
+
+/// Slice D (review finding 2): a window change keeps the mark a window's
+/// pass left on its channel. The same device widens to the last 30 days,
+/// then to all before the 30-day page lands; the channel still passes to
+/// its start and the chain ends whole.
+#[tokio::test(start_paused = true)]
+async fn widening_to_thirty_days_then_all_before_a_page_lands_ends_whole() {
+    let owner = TestAccount::create("lower-30-all-owner").await;
+    let member = TestAccount::create("lower-30-all-member").await;
+    let (room_id, channel_id, chain, _) = seven_day_holder_above_a_long_gap(&owner, &member, &[]);
+    let rooms = member.app.scoped_rooms();
+    rooms
+        .set_device_history_window(
+            room_id,
+            hub_store::RoomScopedHistoryChoice::Last30Days,
+            10 * DAY_MS + 1000,
+        )
+        .unwrap();
+    assert_eq!(
+        member
+            .app
+            .store()
+            .room_scoped_backfill_cursor(room_id, channel_id)
+            .unwrap(),
+        Some(hub_store::RoomScopedBackfillCursor {
+            before: None,
+            done: false,
+            full: false,
+        }),
+        "the 30-day window's pass starts over"
+    );
+    rooms
+        .set_device_history_window(
+            room_id,
+            hub_store::RoomScopedHistoryChoice::All,
+            10 * DAY_MS + 2000,
+        )
+        .unwrap();
+    let mut reader = sync::HistoryReadProbe::new(&member.app, room_id, owner.account_id());
+    let (queue, mut requests) = sync::WriterQueue::new_for_test();
+    reader
+        .select(&member.app, room_id, channel_id, &queue)
+        .unwrap();
+    land_every_page(&owner, &member, room_id, &mut reader, &queue, &mut requests).await;
+    holds_whole_chain(&member, &chain);
 }
 
 /// Slice D: a lower fill resumes from its durable segment top. Two pages
@@ -5817,7 +5962,8 @@ async fn a_seven_day_device_widening_to_all_without_a_mirror_ends_whole() {
 async fn a_lower_fill_resumes_from_its_durable_segment_top_after_a_restart() {
     let owner = TestAccount::create("lower-resume-owner").await;
     let member = TestAccount::create("lower-resume-member").await;
-    let (room_id, channel_id, chain, lane) = seven_day_holder_above_a_long_gap(&owner, &member);
+    let (room_id, channel_id, chain, lane) =
+        seven_day_holder_above_a_long_gap(&owner, &member, &[]);
     mirror_space(
         &owner,
         &member,
@@ -5882,19 +6028,23 @@ async fn a_lower_fill_resumes_from_its_durable_segment_top_after_a_restart() {
     holds_whole_chain(&member, &chain);
 }
 
-/// Slice D: a lower run that does not link is refused whole. With the gap
-/// below the floor filled up to some top, the honest next page is forged: a
-/// position left out, a run starting off the cursor, and a run reaching the
-/// floor's position with another operation than the floor's previous one
-/// are protocol errors; a run whose operation fails admission's judgement
-/// holds the page back. None of them lands anything: the segment, the
-/// floor and the cursor stay as they were.
+/// Slice D: forged or unlinkable lower runs land nothing and never end the
+/// session. With the gap below the floor filled up to some top, the honest
+/// next page is forged: a position left out and a run starting off the
+/// cursor are protocol errors, which no local state causes; a run reaching
+/// the floor's position with another operation than the floor's previous
+/// one -- what a peer holding a fork may serve -- cannot link, and since
+/// it would leave the cursor where it stood, its session serves this Space
+/// no more ranged history; and in a fresh session a run whose operation
+/// fails admission's judgement holds the page back. The segment, the floor
+/// and the cursor stay as they were throughout.
 #[tokio::test(start_paused = true)]
 async fn forged_or_unlinked_lower_runs_are_refused_and_land_nothing() {
     use hub_core::room_scoped_session::RoomScopedOpsList;
     let owner = TestAccount::create("lower-forged-owner").await;
     let member = TestAccount::create("lower-forged-member").await;
-    let (room_id, channel_id, chain, lane) = seven_day_holder_above_a_long_gap(&owner, &member);
+    let (room_id, channel_id, chain, lane) =
+        seven_day_holder_above_a_long_gap(&owner, &member, &[]);
     mirror_space(
         &owner,
         &member,
@@ -5955,41 +6105,6 @@ async fn forged_or_unlinked_lower_runs_are_refused_and_land_nothing() {
     };
     let mut gap = operations.clone();
     gap.remove(3);
-    // The floor's previous position, signed again by its author with
-    // another time: a second operation there, linking to the same one below.
-    let at_previous = operations
-        .iter()
-        .position(|operation| operation.unsigned.operation_id == floor.previous)
-        .unwrap();
-    let mut body = operations[at_previous].unsigned.id_body.clone();
-    body.created_at_ms += 1;
-    let other = owner
-        .device
-        .sign_room_scoped_operation(RoomScopedOperationUnsigned {
-            version: WireVersion::new(),
-            operation_id: derive_room_scoped_operation_id(&body).unwrap(),
-            id_body: body,
-        })
-        .unwrap();
-    let mut crossing = operations[..at_previous].to_vec();
-    crossing.push(other);
-    let forgeries = [
-        (
-            "a position left out",
-            with(gap),
-            "history run breaks its chain's link",
-        ),
-        (
-            "a run off the cursor",
-            with(operations[1..].to_vec()),
-            "history run neither seeded nor continued",
-        ),
-        (
-            "a run reaching the floor off its link",
-            with(crossing),
-            "history run crosses its chain's floor without closing it",
-        ),
-    ];
     let unchanged = |label: &str| {
         assert_eq!(
             lower_segment(&member, &chain),
@@ -6020,6 +6135,18 @@ async fn forged_or_unlinked_lower_runs_are_refused_and_land_nothing() {
             }
         }
     };
+    let forgeries = [
+        (
+            "a position left out",
+            with(gap),
+            "history run breaks its chain's link",
+        ),
+        (
+            "a run off the cursor",
+            with(operations[1..].to_vec()),
+            "history run neither seeded nor continued",
+        ),
+    ];
     for (label, forged, reason) in forgeries {
         match reader.receive(&member.app, room_id, &queue, forged) {
             Err(sync::ScopedSyncError::Protocol(refused)) => {
@@ -6029,10 +6156,314 @@ async fn forged_or_unlinked_lower_runs_are_refused_and_land_nothing() {
         }
         unchanged(label);
     }
-    // A signature that does not verify: admission's judgement refuses the
-    // operation, and what rests on it waits, so the page lands nothing.
-    let mut judged = operations.clone();
-    judged[2].device_signature = hub_core::wire::Ed25519Signature::from_bytes([9; 64]);
-    let _ = reader.receive(&member.app, room_id, &queue, with(judged));
+    // The floor's previous position, signed again by its author with
+    // another time: a second operation there, linking to the same one below.
+    let at_previous = operations
+        .iter()
+        .position(|operation| operation.unsigned.operation_id == floor.previous)
+        .unwrap();
+    let mut crossing = operations[..at_previous].to_vec();
+    crossing.push(resigned(&owner, &operations[at_previous], 1));
+    assert!(
+        reader
+            .receive(&member.app, room_id, &queue, with(crossing))
+            .unwrap(),
+        "a run off the floor's link is no protocol error"
+    );
+    unchanged("a run reaching the floor off its link");
+    assert_eq!(
+        reader.due(&member.app, room_id),
+        None,
+        "the session no longer asks for this Space's history"
+    );
+    drop(reader);
+    // A fresh session: a signature that does not verify makes admission's
+    // judgement refuse the operation, and what rests on it waits, so the
+    // page lands nothing.
+    let mut reader = sync::HistoryReadProbe::new(&member.app, room_id, owner.account_id());
+    let (queue, mut requests) = sync::WriterQueue::new_for_test();
+    reader
+        .select(&member.app, room_id, channel_id, &queue)
+        .unwrap();
+    let (_, page) = next_page(&owner, &member, room_id, &mut reader, &queue, &mut requests)
+        .await
+        .unwrap();
+    let mut judged = page.clone();
+    let mut signed = page.operations.as_slice().to_vec();
+    signed[2].device_signature = hub_core::wire::Ed25519Signature::from_bytes([9; 64]);
+    judged.operations = RoomScopedOpsList::new(signed).unwrap();
+    let _ = reader.receive(&member.app, room_id, &queue, judged);
     unchanged("an operation failing judgement");
+}
+
+/// Slice D (review finding 1a, 1b): a fork of the next position, pushed to
+/// the device below its floor, waits: only a matched page's validated runs
+/// fill a lower segment, so the fork neither lands nor moves the segment,
+/// and each later page, which judges the pending buffer again, leaves it
+/// waiting. The pages go on, the session alive, and the chain ends whole on
+/// the honest branch.
+#[tokio::test(start_paused = true)]
+async fn a_fork_pushed_below_a_floor_waits_and_the_segment_follows_the_pages() {
+    let owner = TestAccount::create("lower-push-owner").await;
+    let member = TestAccount::create("lower-push-member").await;
+    let (room_id, channel_id, chain, lane) =
+        seven_day_holder_above_a_long_gap(&owner, &member, &[]);
+    mirror_space(
+        &owner,
+        &member,
+        &[],
+        room_id,
+        channel_id,
+        9 * DAY_MS + DAY_MS * 5 / 6,
+    );
+    let mut reader = sync::HistoryReadProbe::new(&member.app, room_id, owner.account_id());
+    let (queue, mut requests) = sync::WriterQueue::new_for_test();
+    reader
+        .select(&member.app, room_id, channel_id, &queue)
+        .unwrap();
+    let (_, page) = next_page(&owner, &member, room_id, &mut reader, &queue, &mut requests)
+        .await
+        .unwrap();
+    assert!(reader.receive(&member.app, room_id, &queue, page).unwrap());
+    let lower = lower_segment(&member, &chain).expect("the first page starts the segment");
+    let honest = chain
+        .iter()
+        .find(|operation| operation.unsigned.id_body.author_seq == lower.top_seq + 1)
+        .unwrap();
+    let fork = resigned(&owner, honest, 1);
+    let fork_id = fork.unsigned.operation_id;
+    let report = member
+        .app
+        .scoped_rooms()
+        .import_operations(
+            room_id,
+            vec![fork],
+            object_of(&owner, honest).into_iter().collect(),
+        )
+        .unwrap();
+    assert!(!report.admitted.contains(&fork_id), "the fork waits");
+    assert!(!holds(&member, lane, fork_id));
+    assert_eq!(lower_segment(&member, &chain), Some(lower));
+    let honest_ids: BTreeSet<RoomOperationId> = chain
+        .iter()
+        .map(|operation| operation.unsigned.operation_id)
+        .collect();
+    while let Some((_, page)) =
+        next_page(&owner, &member, room_id, &mut reader, &queue, &mut requests).await
+    {
+        assert!(reader.receive(&member.app, room_id, &queue, page).unwrap());
+        if let Some(lower) = lower_segment(&member, &chain) {
+            assert!(
+                honest_ids.contains(&lower.top),
+                "the segment follows the honest pages"
+            );
+            assert!(!holds(&member, lane, fork_id), "the fork still waits");
+        }
+    }
+    holds_whole_chain(&member, &chain);
+}
+
+/// Slice D (review finding 1c, and the laps of finding 4): a peer holding
+/// two forks of a position below the floor serves the lowest-id one, and
+/// the chain ends there on its walk; the device's segment then tops that
+/// fork, and its pass finishes with the floor left, so it goes round again.
+/// Another peer holding only the honest branch serves the lap: the segment
+/// switches to that branch at the fork's position, and the chain ends whole
+/// -- the session never ended.
+#[tokio::test(start_paused = true)]
+async fn a_segment_on_a_fork_switches_to_another_peers_branch_and_ends_whole() {
+    let owner = TestAccount::create("lower-fork-owner").await;
+    let member = TestAccount::create("lower-fork-member").await;
+    let third = TestAccount::create("lower-fork-third").await;
+    let (room_id, channel_id, chain, lane) =
+        seven_day_holder_above_a_long_gap(&owner, &member, &[&third]);
+    import_scope(
+        &owner,
+        &third,
+        room_id,
+        lane_scope(&owner, room_id, channel_id, owner.account_id()),
+    );
+    let honest = chain
+        .iter()
+        .find(|operation| operation.unsigned.id_body.author_seq == 40)
+        .unwrap();
+    let fork = (1..=512)
+        .map(|later| resigned(&owner, honest, later))
+        .find(|fork| fork.unsigned.operation_id < honest.unsigned.operation_id)
+        .expect("a fork ordered before the honest operation");
+    let fork_id = fork.unsigned.operation_id;
+    let report = owner
+        .app
+        .scoped_rooms()
+        .import_operations(
+            room_id,
+            vec![fork],
+            object_of(&owner, honest).into_iter().collect(),
+        )
+        .unwrap();
+    assert!(report.admitted.contains(&fork_id), "{report:?}");
+    mirror_space(
+        &owner,
+        &member,
+        &[&third],
+        room_id,
+        channel_id,
+        9 * DAY_MS + DAY_MS * 5 / 6,
+    );
+    let mut reader = sync::HistoryReadProbe::new(&member.app, room_id, owner.account_id());
+    let (queue, mut requests) = sync::WriterQueue::new_for_test();
+    reader
+        .select(&member.app, room_id, channel_id, &queue)
+        .unwrap();
+    while lower_segment(&member, &chain).is_none_or(|lower| lower.top != fork_id) {
+        let (_, page) = next_page(&owner, &member, room_id, &mut reader, &queue, &mut requests)
+            .await
+            .expect("the owner serves its lowest fork");
+        assert!(reader.receive(&member.app, room_id, &queue, page).unwrap());
+    }
+    assert!(lane_floor(&member, &chain).is_some(), "the floor is left");
+    drop(reader);
+    let mut reader = sync::HistoryReadProbe::new(&member.app, room_id, third.account_id());
+    let (queue, mut requests) = sync::WriterQueue::new_for_test();
+    land_every_page(&third, &member, room_id, &mut reader, &queue, &mut requests).await;
+    holds_whole_chain(&member, &chain);
+    assert!(holds(&member, lane, fork_id), "the fork stays as evidence");
+}
+
+/// Slice D (review finding 4): an interrupted widening leaves a lower
+/// segment starting at the 30-day seed; the mirror's pass then fills from
+/// it up to the floor, merging there, and finishes with the chain held from
+/// that seed. Its check finds the floor left, so it goes round once more,
+/// from the chain's start, and the chain ends whole.
+#[tokio::test(start_paused = true)]
+async fn an_interrupted_widening_then_a_mirror_ends_whole_by_another_lap() {
+    let owner = TestAccount::create("lower-lap-owner").await;
+    let member = TestAccount::create("lower-lap-member").await;
+    // Ten messages on day 0; forty from day 1.5 on a fresh anchor, the
+    // 30-day seed; the 7-day window's anchor on day 3.
+    let (room_id, channel_id) = space_written_over_days_after(
+        &owner,
+        &[&member],
+        &[(1100, 10), (DAY_MS * 3 / 2, 40)],
+        &[(3, "day three"), (5, "day five"), (9, "day nine")],
+    );
+    let lane = lane_scope(&owner, room_id, channel_id, owner.account_id());
+    let mut chain = authoring::fetch_scope_operations(owner.app.store(), lane).unwrap();
+    chain.sort_by_key(|operation| operation.unsigned.id_body.author_seq);
+    let rooms = member.app.scoped_rooms();
+    rooms
+        .set_device_history_window(
+            room_id,
+            hub_store::RoomScopedHistoryChoice::Last7Days,
+            10 * DAY_MS + 2000,
+        )
+        .unwrap();
+    let mut reader = sync::HistoryReadProbe::new(&member.app, room_id, owner.account_id());
+    let (queue, mut requests) = sync::WriterQueue::new_for_test();
+    reader
+        .select(&member.app, room_id, channel_id, &queue)
+        .unwrap();
+    land_every_page(&owner, &member, room_id, &mut reader, &queue, &mut requests).await;
+    let floor = lane_floor(&member, &chain).expect("held from the day-three anchor");
+    drop(reader);
+    rooms
+        .set_device_history_window(
+            room_id,
+            hub_store::RoomScopedHistoryChoice::Last30Days,
+            32 * DAY_MS,
+        )
+        .unwrap();
+    let mut reader = sync::HistoryReadProbe::new(&member.app, room_id, owner.account_id());
+    let (queue, mut requests) = sync::WriterQueue::new_for_test();
+    reader
+        .select(&member.app, room_id, channel_id, &queue)
+        .unwrap();
+    let (_, page) = next_page(&owner, &member, room_id, &mut reader, &queue, &mut requests)
+        .await
+        .unwrap();
+    assert!(reader.receive(&member.app, room_id, &queue, page).unwrap());
+    let lower = lower_segment(&member, &chain).expect("the 30-day page started a segment");
+    let seed = lower
+        .from
+        .expect("at the 30-day seed, above the chain's start");
+    assert!(seed.seq > 1 && lower.top_seq + 1 < floor.seq);
+    drop(reader);
+    mirror_space(
+        &owner,
+        &member,
+        &[],
+        room_id,
+        channel_id,
+        9 * DAY_MS + DAY_MS * 5 / 6,
+    );
+    let mut reader = sync::HistoryReadProbe::new(&member.app, room_id, owner.account_id());
+    let (queue, mut requests) = sync::WriterQueue::new_for_test();
+    reader
+        .select(&member.app, room_id, channel_id, &queue)
+        .unwrap();
+    land_every_page(&owner, &member, room_id, &mut reader, &queue, &mut requests).await;
+    holds_whole_chain(&member, &chain);
+    assert_eq!(
+        all_message_texts(&member, room_id, channel_id),
+        all_message_texts(&owner, room_id, channel_id)
+    );
+}
+
+/// Slice D (review finding 3): old history filled below a floor is no late
+/// arrival. The device read the channel to its newest message; the mirror
+/// then brings more than a hundred older messages, and its unread count and
+/// unread mentions stay at zero.
+#[tokio::test(start_paused = true)]
+async fn filling_below_a_floor_counts_no_unread_message_or_mention() {
+    let owner = TestAccount::create("lower-unread-owner").await;
+    let member = TestAccount::create("lower-unread-member").await;
+    let (room_id, channel_id, chain, _) = seven_day_holder_above_a_long_gap(&owner, &member, &[]);
+    let rooms = member.app.scoped_rooms();
+    let newest = rooms
+        .messages(
+            &member.device,
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 1,
+            },
+        )
+        .unwrap()
+        .messages[0]
+        .create_operation_id;
+    rooms
+        .mark_channel_read(room_id, channel_id, newest)
+        .unwrap();
+    assert_eq!(unread_count(&member, room_id, channel_id), 0);
+    mirror_space(
+        &owner,
+        &member,
+        &[],
+        room_id,
+        channel_id,
+        9 * DAY_MS + DAY_MS * 5 / 6,
+    );
+    let mut reader = sync::HistoryReadProbe::new(&member.app, room_id, owner.account_id());
+    let (queue, mut requests) = sync::WriterQueue::new_for_test();
+    reader
+        .select(&member.app, room_id, channel_id, &queue)
+        .unwrap();
+    land_every_page(&owner, &member, room_id, &mut reader, &queue, &mut requests).await;
+    holds_whole_chain(&member, &chain);
+    for _ in 0..64 {
+        rooms.run_decrypt_chunk(&member.device, room_id).unwrap();
+    }
+    assert_eq!(unread_count(&member, room_id, channel_id), 0);
+    let history = governance::state(&member.app, room_id)
+        .unwrap()
+        .channel_history(member.account_id(), channel_id)
+        .unwrap();
+    assert_eq!(
+        rooms
+            .unread_mentions(room_id, channel_id, member.account_id(), history)
+            .unwrap()
+            .0,
+        0
+    );
 }

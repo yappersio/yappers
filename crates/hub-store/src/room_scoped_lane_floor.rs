@@ -156,20 +156,68 @@ impl ChainRow {
         })
     }
 
-    /// The row once the segment reaches the floor: when its top is the
-    /// floor's previous operation, the chain is held from the segment's
-    /// start -- from its start when that is position 1, with no row.
-    fn merged(self) -> Option<Self> {
-        match self.lower {
-            Some(lower)
-                if lower.top == self.floor.previous
-                    && lower.top_seq.checked_add(1) == Some(self.floor.seq) =>
-            {
-                lower.from.map(|floor| Self { floor, lower: None })
-            }
-            _ => Some(self),
+    /// The row once its segment reaches the floor: when the segment's top
+    /// is the floor's previous operation, or the floor's previous operation
+    /// is held (`previous_held`) -- which below a floor only the segment
+    /// holds -- the chain is held from the segment's start, from its start
+    /// when that is position 1, with no row. A segment whose top is another
+    /// operation at the floor's previous position (a fork) waits for the
+    /// floor's own link; one reaching the floor's position or above it,
+    /// which only a floor lowered past a fork leaves, is dropped, what it
+    /// held staying as evidence.
+    fn settled(self, previous_held: bool) -> Option<Self> {
+        let Some(lower) = self.lower else {
+            return Some(self);
+        };
+        if lower.top_seq.saturating_add(1) < self.floor.seq {
+            return Some(self);
         }
+        if previous_held
+            || (lower.top == self.floor.previous
+                && lower.top_seq.checked_add(1) == Some(self.floor.seq))
+        {
+            return lower.from.map(|floor| Self { floor, lower: None });
+        }
+        if lower.top_seq < self.floor.seq {
+            return Some(self);
+        }
+        Some(Self {
+            floor: self.floor,
+            lower: None,
+        })
     }
+}
+
+/// Whether `operation_id` of `lane_scope` is stored, as `write` sees it.
+pub(crate) fn held_in_write(
+    write: &redb::WriteTransaction,
+    lane_scope: RoomScopeId,
+    operation_id: RoomOperationId,
+) -> StoreResult<bool> {
+    let mut key = [0_u8; 64];
+    key[..32].copy_from_slice(lane_scope.as_bytes());
+    key[32..].copy_from_slice(operation_id.as_bytes());
+    let table = write.open_table(schema::ROOM_SCOPED_DURABLE_OPERATIONS)?;
+    Ok(table.get(key.as_slice())?.is_some())
+}
+
+/// `row` settled ([`ChainRow::settled`]), reading whether the floor's
+/// previous operation is held only when the segment reaches the floor.
+fn settle_in_write(
+    write: &redb::WriteTransaction,
+    lane_scope: RoomScopeId,
+    row: ChainRow,
+) -> StoreResult<Option<ChainRow>> {
+    let previous_held = match row.lower {
+        Some(lower)
+            if lower.top_seq.saturating_add(1) >= row.floor.seq
+                && lower.top != row.floor.previous =>
+        {
+            held_in_write(write, lane_scope, row.floor.previous)?
+        }
+        _ => false,
+    };
+    Ok(row.settled(previous_held))
 }
 
 fn read_row(write: &redb::WriteTransaction, key: &[u8]) -> StoreResult<Option<ChainRow>> {
@@ -227,8 +275,9 @@ pub(crate) fn chain_in_write(
     Ok(read_row(write, &key)?.map(|row| (row.floor, row.lower)))
 }
 
-/// Sets the chain's floor to `floor`, with no lower segment, in `write`;
-/// `None` removes the row, the chain being held from its start.
+/// Sets the chain's floor to `floor` in `write`, keeping the lower segment
+/// held below it and merging the two when they meet; `None` removes the
+/// row, the chain being held from its start.
 pub(crate) fn set_lane_floor_in_write(
     write: &redb::WriteTransaction,
     lane_scope: RoomScopeId,
@@ -237,11 +286,16 @@ pub(crate) fn set_lane_floor_in_write(
     floor: Option<RoomScopedLaneFloor>,
 ) -> StoreResult<()> {
     let key = lane_chain_key(lane_scope, device, generation);
-    write_row(
-        write,
-        &key,
-        floor.map(|floor| ChainRow { floor, lower: None }),
-    )
+    let row = match floor {
+        Some(floor) => {
+            let lower = read_row(write, &key)?
+                .and_then(|row| row.lower)
+                .filter(|lower| lower.top_seq < floor.seq);
+            settle_in_write(write, lane_scope, ChainRow { floor, lower })?
+        }
+        None => None,
+    };
+    write_row(write, &key, row)
 }
 
 /// A matched history page's `seed`, below the floor of a chain holding no
@@ -282,11 +336,15 @@ pub(crate) fn begin_lower_segment_in_write(
 
 /// `operation`, of the lane `lane_scope`, newly stored in `write`: when it
 /// lies below its chain's floor it joins what is held there (see the module
-/// doc) -- position 1 starts a lower segment, the next linked position
-/// raises the segment's top, and the floor's previous operation lowers the
-/// floor to itself -- and a segment meeting the floor merges with it.
-/// Whether it lies below its chain's floor, where the caller keeps it out of
-/// its scope's heads.
+/// doc) -- a matched page's seed its commit placed as the segment's top, a
+/// position resting on a held one within the segment, which becomes the
+/// top (the next link, or another branch the page goes on along), and the
+/// floor's previous operation, which lowers the floor to itself -- and a
+/// segment meeting the floor merges with it. Only a matched history page's
+/// run is admitted below a floor besides the floor's previous operation
+/// (`hub_app`'s content index), so nothing else moves the segment. Whether
+/// it lies below its chain's floor, where the caller keeps it out of its
+/// scope's heads.
 pub(crate) fn place_below_floor_in_write(
     write: &redb::WriteTransaction,
     lane_scope: RoomScopeId,
@@ -305,16 +363,17 @@ pub(crate) fn place_below_floor_in_write(
         return Ok(false);
     }
     let operation_id = operation.unsigned.operation_id;
+    let previous_held = match body.previous_operation_id {
+        Some(previous) => held_in_write(write, lane_scope, previous)?,
+        None => false,
+    };
     let joined = match row.lower {
-        None => (body.author_seq == 1).then_some(RoomScopedLowerSegment {
-            from: None,
-            top_seq: 1,
-            top: operation_id,
-        }),
+        None => None,
         Some(lower) if (lower.top_seq, lower.top) == (body.author_seq, operation_id) => Some(lower),
         Some(lower)
-            if lower.top_seq.checked_add(1) == Some(body.author_seq)
-                && body.previous_operation_id == Some(lower.top) =>
+            if previous_held
+                && body.author_seq > lower.start()
+                && body.author_seq <= lower.top_seq.saturating_add(1) =>
         {
             Some(RoomScopedLowerSegment {
                 top_seq: body.author_seq,
@@ -341,7 +400,11 @@ pub(crate) fn place_below_floor_in_write(
         // which neither moves the floor nor the segment.
         None => return Ok(true),
     };
-    write_row(write, &key, next.and_then(ChainRow::merged))?;
+    let next = match next {
+        Some(row) => settle_in_write(write, lane_scope, row)?,
+        None => None,
+    };
+    write_row(write, &key, next)?;
     Ok(true)
 }
 
@@ -372,7 +435,9 @@ impl Store {
             .and_then(|(_, lower)| lower))
     }
 
-    fn room_scoped_lane_chain(
+    /// The chain's floor and lower segment, read as one value; `None` when
+    /// this device holds it from position 1.
+    pub fn room_scoped_lane_chain(
         &self,
         lane_scope: RoomScopeId,
         device: DeviceId,
@@ -564,19 +629,40 @@ mod tests {
                 top: RoomOperationId::from_bytes([top; 32]),
             }),
         };
-        assert_eq!(at(None, 39, 39).merged(), None, "whole from position 1");
         assert_eq!(
-            at(Some(seed), 39, 39).merged(),
+            at(None, 39, 39).settled(false),
+            None,
+            "whole from position 1"
+        );
+        assert_eq!(
+            at(Some(seed), 39, 39).settled(false),
             Some(ChainRow {
                 floor: seed,
                 lower: None
             })
         );
-        assert_eq!(at(None, 38, 38).merged(), Some(at(None, 38, 38)));
+        assert_eq!(at(None, 38, 38).settled(false), Some(at(None, 38, 38)));
         assert_eq!(
-            at(None, 39, 77).merged(),
+            at(None, 39, 77).settled(false),
             Some(at(None, 39, 77)),
-            "a top off the floor's link stays a segment"
+            "a fork at the floor's previous position waits for the floor's link"
+        );
+        assert_eq!(
+            at(None, 39, 77).settled(true),
+            None,
+            "the floor's previous operation held closes it"
+        );
+        let past = ChainRow {
+            floor: RoomScopedLaneFloor { seq: 39, ..floor },
+            ..at(None, 39, 77)
+        };
+        assert_eq!(
+            past.settled(false),
+            Some(ChainRow {
+                floor: past.floor,
+                lower: None
+            }),
+            "a segment a lowered floor passed is dropped, never a row the decoder refuses"
         );
     }
 }

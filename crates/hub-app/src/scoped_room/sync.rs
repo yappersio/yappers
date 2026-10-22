@@ -9731,6 +9731,12 @@ fn drive_ranged_history_store(
             }
             Err(error) => return Err(error),
         };
+        // A peer that keeps serving a run below a floor this device cannot
+        // link serves this Space no ranged history; the session goes on.
+        if admissible.stalled {
+            book.unsupported(room, id);
+            return Ok(());
+        }
         let objects = page
             .objects
             .as_slice()
@@ -9740,9 +9746,6 @@ fn drive_ranged_history_store(
                 ciphertext: object.ciphertext.as_slice().to_vec(),
             })
             .collect();
-        // A page moving its cursor back to a lower segment's top leaves its
-        // channel's pass open, whatever the page says of its end.
-        let done = admissible.context.next.done;
         match app.scoped_rooms().admit_history_page(
             room,
             request.peer,
@@ -9751,7 +9754,18 @@ fn drive_ranged_history_store(
             admissible.context,
         ) {
             Ok(_) => {
+                // The cursor as it landed: a page moving it back to a lower
+                // segment's top leaves the pass open, whatever the page says
+                // of its end, and under `All` a finished pass leaves none.
+                let done = app
+                    .store()
+                    .room_scoped_backfill_cursor(room, request.channel)
+                    .map_err(ScopedRoomError::from)?
+                    .is_none_or(|cursor| cursor.done);
                 book.settled(room, id, request.nonce, done);
+                if done {
+                    book.finished_pass(app, room, request.channel)?;
+                }
                 #[cfg(feature = "swarm-hooks")]
                 book.trace_state(app, room, Some(request.channel), "history_admit_ok");
             }

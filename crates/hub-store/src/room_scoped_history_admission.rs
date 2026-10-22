@@ -166,8 +166,10 @@ impl Store {
                 return Err(RoomScopedAdmissionError::InvalidHistoryContext);
             }
         }
-        // The seeded chains below a floor, by the floor they held it from.
+        // The seeded chains below a floor, and every chain the page reaches
+        // below its floor, by the floor they held it from.
         let mut lowered: BTreeMap<ChainKey, RoomScopedLaneFloor> = BTreeMap::new();
+        let mut filled: BTreeMap<ChainKey, RoomScopedLaneFloor> = BTreeMap::new();
         for (chain, lowest) in &minimum {
             let (scope, device, generation) = *chain;
             let body = &lowest.operation().unsigned.id_body;
@@ -189,11 +191,19 @@ impl Store {
             let lower = held.and_then(|(_, lower)| lower);
             let cold = !has_tip && floor.is_none();
             let below = floor.filter(|floor| body.author_seq < floor.seq);
-            // A run going on from the lower segment's top, by its link.
-            let continues = lower.is_some_and(|lower| {
-                lower.top_seq.checked_add(1) == Some(body.author_seq)
-                    && body.previous_operation_id == Some(lower.top)
-            });
+            // A run going on within the lower segment, from a held position
+            // at most its top: by the top's link, or along another branch.
+            let continues = match (lower, body.previous_operation_id) {
+                (Some(lower), Some(previous)) => {
+                    body.author_seq > lower.start()
+                        && body.author_seq <= lower.top_seq.saturating_add(1)
+                        && room_scoped_lane_floor::held_in_write(&write, scope, previous)?
+                }
+                _ => false,
+            };
+            if let Some(floor) = below {
+                filled.insert(*chain, floor);
+            }
             match (seeded.get(chain), below) {
                 (None, None) if !cold => {}
                 (None, Some(_)) if continues => {}
@@ -273,6 +283,34 @@ impl Store {
                 })
             });
             if !merged && !open {
+                return Err(RoomScopedAdmissionError::InvalidHistoryContext);
+            }
+        }
+        // Every chain the page reaches below its floor merged with it, or
+        // holds its lower segment up to the highest operation the page
+        // landed there: nothing else moved the segment in this commit.
+        for (chain, floor) in &filled {
+            let (scope, device, generation) = *chain;
+            let mut highest = None;
+            for token in batch.operations.as_slice() {
+                let operation = token.operation();
+                let body = &operation.unsigned.id_body;
+                if !required.contains(&operation.unsigned.operation_id)
+                    || (body.author_device_id, body.author_device_generation)
+                        != (device, generation)
+                    || body.author_seq >= floor.seq
+                    || derive_room_scope_id(&body.scope)? != scope
+                {
+                    continue;
+                }
+                highest = highest.max(Some((body.author_seq, operation.unsigned.operation_id)));
+            }
+            let held = room_scoped_lane_floor::chain_in_write(&write, scope, device, generation)?;
+            let merged = held.is_none_or(|(now, _)| now != *floor);
+            let raised = held.is_some_and(|(_, lower)| {
+                lower.is_some_and(|lower| Some((lower.top_seq, lower.top)) == highest)
+            });
+            if !merged && !raised {
                 return Err(RoomScopedAdmissionError::InvalidHistoryContext);
             }
         }
