@@ -139,7 +139,8 @@ impl EndpointConfig {
     }
 
     /// Publishes to and resolves on `node`, in place of the process's
-    /// installed DHT node (`crate::dht::installed`).
+    /// installed DHT node (`crate::dht::installed`), in a mode that uses the
+    /// DHT (`crate::dht::allowed`).
     #[must_use]
     pub fn dht(mut self, node: std::sync::Arc<crate::dht::DhtNode>) -> Self {
         self.dht = Some(node);
@@ -206,7 +207,10 @@ impl EndpointConfig {
                 Some(RelayMode::Custom(map)) => Some(map.clone()),
                 _ => None,
             },
-            dht: self.dht.clone().or_else(crate::dht::installed),
+            // R7-1: privacy mode sends nothing to the DHT.
+            dht: crate::dht::allowed(self.mode)
+                .then(|| self.dht.clone().or_else(crate::dht::installed))
+                .flatten(),
         };
         let builder = match self.mode {
             EndpointMode::Public => pin_ip_port(
@@ -332,9 +336,10 @@ struct AddressLookupConfig {
     /// The relays the endpoint uses itself, where a peer most likely homes
     /// ([`HomeRelayHint`]).
     home_relays: Option<RelayMap>,
-    /// The process's DHT node, when the app installed one (`crate::dht`):
-    /// the same record goes there too, and lookups ask it after our pkarr
-    /// relays had their head start ([`dht_lookup`]).
+    /// The process's DHT node, when the app installed one (`crate::dht`) and
+    /// the mode allows it (`crate::dht::allowed`): the same record goes there
+    /// too, and lookups ask it after our pkarr relays had their head start
+    /// ([`dht_lookup`]).
     dht: Option<std::sync::Arc<crate::dht::DhtNode>>,
 }
 

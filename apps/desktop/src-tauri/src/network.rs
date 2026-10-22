@@ -477,7 +477,12 @@ impl DesktopNetwork {
     }
 
     /// Applied by the existing restart path, never mutates a live endpoint in place.
+    /// The mode the next start binds in. A mode without the DHT (privacy mode, R7-1) stops
+    /// the process's node at once: the running network keeps no DHT traffic until its restart.
     pub(crate) fn set_connection_mode(&mut self, mode: EndpointMode) {
+        if !hub_net::dht::allowed(mode) {
+            hub_net::dht::uninstall();
+        }
         if let Some(config) = self.config.as_mut() {
             config.mode = mode;
         }
@@ -890,9 +895,12 @@ impl DesktopNetwork {
                         operation: "full_start",
                     },
                 );
-                // Wave R1: discovery's DHT fallback, once per process, for public networks.
-                if config.mode != EndpointMode::LocalOnly {
+                // Wave R1: discovery's DHT fallback, for the public network only; privacy mode
+                // sends nothing to the DHT (R7-1).
+                if hub_net::dht::allowed(config.mode) {
                     ensure_dht(app.data_dir());
+                } else {
+                    hub_net::dht::uninstall();
                 }
                 // The poll never dials this process's own mailbox as a grace route.
                 let mailbox_poll = MailboxPollRuntimeConfig::default()
@@ -1609,9 +1617,9 @@ pub enum DesktopScopedInviteRedemptionNetworkError {
 /// The file the process's DHT node keeps its routing table's nodes in.
 const DHT_NODE_CACHE_FILE: &str = "dht-nodes.txt";
 
-/// Installs the process's DHT node (`hub_net::dht`) unless one is: the address lookup and
-/// short codes use it beside our pkarr servers. A node that does not start is logged and
-/// leaves discovery to the pkarr servers.
+/// Installs the process's DHT node (`hub_net::dht`) unless one is: the public network's address
+/// lookup and short codes use it beside our pkarr servers. A node that does not start is logged
+/// and leaves discovery to the pkarr servers.
 fn ensure_dht(data_dir: &std::path::Path) {
     let settings = hub_net::dht::DhtSettings {
         bootstrap: None,

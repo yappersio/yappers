@@ -1,6 +1,6 @@
 //! The endpoint's address record on the Mainline DHT (Wave R1), beside our pkarr servers
 //! (`paced_pkarr`): the same record, signed the same way, naming the home relay alone and
-//! never an IP address, in every mode.
+//! never an IP address, in the public mode only (`crate::dht::allowed`).
 //!
 //! - Publishing: the latest record goes out at once when it changes and again every
 //!   [`DHT_REPUBLISH_EVERY`], within the two hours DHT nodes keep an item. A put that fails

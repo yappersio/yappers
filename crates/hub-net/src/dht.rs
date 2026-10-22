@@ -9,9 +9,14 @@
 //! salt: key = the record's public key, `seq` = its timestamp, `v` = its DNS
 //! packet ([`to_mutable_item`], [`from_mutable_item`]).
 //!
-//! One node serves the whole process: the app installs it once
-//! ([`install`]) as its public network starts, and the address lookup and
-//! the short-code registry use it while it is installed ([`installed`]).
+//! One node serves the whole process: the app installs it ([`install`]) as
+//! its public network starts, and the address lookup and the short-code
+//! registry use it while it is installed ([`installed`]). Privacy mode
+//! ([`crate::EndpointMode::RelayOnly`]) sends nothing to the DHT (R7-1): a
+//! put or get is UDP from the device's own address to strangers' nodes, under
+//! a key every friend and Space member holds. An endpoint bound in it attaches
+//! no node ([`allowed`]), and the app stops the process's node
+//! ([`uninstall`]) when it switches to it.
 //! Nothing installs it in tests, so no test reaches the real DHT; a test that
 //! wants one starts a [`mainline::Testnet`] and installs a node bootstrapped
 //! on it. The node keeps the routing table's nodes in a file and bootstraps
@@ -82,14 +87,30 @@ pub enum DhtError {
 /// The process's DHT node (see the module doc).
 #[derive(Debug)]
 pub struct DhtNode {
-    dht: AsyncDht,
+    /// The running node; `None` once [`DhtNode::stop`]ped.
+    dht: Mutex<Option<AsyncDht>>,
     node_cache: Option<PathBuf>,
 }
 
 static INSTALLED: Mutex<Option<Arc<DhtNode>>> = Mutex::new(None);
 
+/// Whether an endpoint bound in `mode` may use the DHT: the public mode only.
+/// Privacy mode sends nothing to it (see the module doc), and the local mode
+/// reaches no network. A `swarm-hooks` build on the run's own loopback DHT
+/// keeps it in privacy mode as well: its relay-only bots stand in for devices
+/// on separate networks, and loopback reveals no address.
+#[must_use]
+pub fn allowed(mode: crate::EndpointMode) -> bool {
+    #[cfg(feature = "swarm-hooks")]
+    if mode == crate::EndpointMode::RelayOnly && crate::swarm_hooks::dht_bootstrap().is_some() {
+        return true;
+    }
+    mode == crate::EndpointMode::Public
+}
+
 /// Starts the process's node with `settings` unless one is installed
-/// already; the first one installed stays. Binds one UDP socket.
+/// already; the installed one stays until [`uninstall`]. Binds one UDP
+/// socket.
 pub fn install(settings: &DhtSettings) -> std::io::Result<Arc<DhtNode>> {
     let mut installed = INSTALLED.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(node) = installed.as_ref() {
@@ -107,6 +128,19 @@ pub fn installed() -> Option<Arc<DhtNode>> {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone()
+}
+
+/// Stops the process's node, if one is installed, and uninstalls it: from
+/// now on it sends nothing, even through an address lookup or a short-code
+/// registry that still holds it, and the next [`install`] starts a new one.
+pub fn uninstall() {
+    let node = INSTALLED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    if let Some(node) = node {
+        node.stop();
+    }
 }
 
 impl DhtNode {
@@ -136,9 +170,29 @@ impl DhtNode {
         // desktop that is not behind a firewall may also serve the DHT.
         let dht = builder.build()?.as_async();
         Ok(Self {
-            dht,
+            dht: Mutex::new(Some(dht)),
             node_cache: settings.node_cache.clone(),
         })
+    }
+
+    /// Stops the node: every later put and get is unreachable, and mainline's
+    /// thread and socket end once a call still running (at most
+    /// [`DHT_PUT_TIMEOUT`]) lets go of its handle.
+    pub fn stop(&self) {
+        let dht = self
+            .dht
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        drop(dht);
+    }
+
+    /// A handle on the running node; `None` once stopped.
+    fn handle(&self) -> Option<AsyncDht> {
+        self.dht
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Puts `packet` on the DHT as its BEP44 item, once the node found other nodes: a put
@@ -146,11 +200,12 @@ impl DhtNode {
     /// retry for nothing.
     pub async fn put(&self, packet: &SignedPacket) -> Result<(), DhtError> {
         let item = to_mutable_item(packet);
+        let dht = self.handle().ok_or(DhtError::Unreachable)?;
         let put = async {
-            if !self.dht.bootstrapped().await {
+            if !dht.bootstrapped().await {
                 return Err(DhtError::Unreachable);
             }
-            self.dht.put_mutable(item, None).await.map_err(|error| {
+            dht.put_mutable(item, None).await.map_err(|error| {
                 tracing::debug!(%error, "dht: a put was refused");
                 DhtError::Refused
             })
@@ -158,18 +213,19 @@ impl DhtNode {
         tokio::time::timeout(DHT_PUT_TIMEOUT, put)
             .await
             .map_err(|_| DhtError::Unreachable)??;
-        self.save_nodes().await;
+        self.save_nodes(&dht).await;
         Ok(())
     }
 
     /// The newest record the DHT holds under `key`; `None` when the nodes
     /// asked hold none. Unreachable when the node found no other node.
     pub async fn get(&self, key: &iroh::PublicKey) -> Result<Option<SignedPacket>, DhtError> {
+        let dht = self.handle().ok_or(DhtError::Unreachable)?;
         let lookup = async {
-            if !self.dht.bootstrapped().await {
+            if !dht.bootstrapped().await {
                 return Err(DhtError::Unreachable);
             }
-            Ok(self.dht.get_mutable_most_recent(key.as_bytes(), None).await)
+            Ok(dht.get_mutable_most_recent(key.as_bytes(), None).await)
         };
         match tokio::time::timeout(DHT_GET_TIMEOUT, lookup).await {
             Ok(Ok(Some(item))) => Ok(from_mutable_item(&item)),
@@ -179,13 +235,13 @@ impl DhtNode {
         }
     }
 
-    /// Keeps the routing table's nodes for the next start; a failure is
-    /// logged and changes nothing.
-    async fn save_nodes(&self) {
+    /// Keeps the routing table's nodes of `dht`, this node's handle, for the
+    /// next start; a failure is logged and changes nothing.
+    async fn save_nodes(&self, dht: &AsyncDht) {
         let Some(path) = &self.node_cache else {
             return;
         };
-        let mut nodes = self.dht.to_bootstrap().await;
+        let mut nodes = dht.to_bootstrap().await;
         nodes.truncate(MAX_CACHED_NODES);
         if nodes.is_empty() {
             return;
@@ -309,7 +365,7 @@ mod tests {
                 .bootstrap(&testnet.bootstrap)
                 .bind_address(Ipv4Addr::LOCALHOST);
             DhtNode {
-                dht: builder.build().unwrap().as_async(),
+                dht: Mutex::new(Some(builder.build().unwrap().as_async())),
                 node_cache: None,
             }
         };
@@ -322,5 +378,30 @@ mod tests {
         assert_eq!(reader.get(&first.public_key()).await.unwrap(), Some(second));
         let nobody = SecretKey::from_bytes(&[4; 32]).public();
         assert_eq!(reader.get(&nobody).await.unwrap(), None);
+
+        // R7-1: a stopped node puts and gets nothing, while the others still answer.
+        writer.stop();
+        assert_eq!(
+            writer.put(&record(5, "after")).await,
+            Err(DhtError::Unreachable)
+        );
+        assert_eq!(
+            writer.get(&first.public_key()).await,
+            Err(DhtError::Unreachable)
+        );
+        assert_eq!(
+            reader.get(&SecretKey::from_bytes(&[5; 32]).public()).await,
+            Ok(None),
+            "the stopped node's put reached nobody"
+        );
+    }
+
+    /// R7-1: only the public mode uses the DHT; privacy mode and the local mode never do.
+    #[test]
+    fn only_the_public_mode_uses_the_dht() {
+        assert!(allowed(crate::EndpointMode::Public));
+        assert!(!allowed(crate::EndpointMode::LocalOnly));
+        #[cfg(not(feature = "swarm-hooks"))]
+        assert!(!allowed(crate::EndpointMode::RelayOnly));
     }
 }

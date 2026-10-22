@@ -285,6 +285,18 @@ async fn the_home_relay_hint_follows_the_endpoints_relay_map() {
     second_server.shutdown().await.expect("stop the test relay");
 }
 
+/// A DHT node on the local test network `testnet`, on loopback.
+fn test_dht_node(testnet: &mainline::Testnet) -> std::sync::Arc<crate::dht::DhtNode> {
+    std::sync::Arc::new(
+        crate::dht::DhtNode::start(&crate::dht::DhtSettings {
+            bootstrap: Some(testnet.bootstrap.clone()),
+            node_cache: None,
+            bind_address: Some(Ipv4Addr::LOCALHOST),
+        })
+        .unwrap(),
+    )
+}
+
 /// Wave R1: with every pkarr relay down, a dialer on other relays finds a
 /// listener through the DHT (a local test network), where the listener put
 /// its record.
@@ -294,20 +306,11 @@ async fn a_bare_id_is_found_through_the_dht_while_pkarr_is_down() {
         .bind_address(Ipv4Addr::LOCALHOST)
         .build()
         .unwrap();
-    let node = || {
-        std::sync::Arc::new(
-            crate::dht::DhtNode::start(&crate::dht::DhtSettings {
-                bootstrap: Some(testnet.bootstrap.clone()),
-                node_cache: None,
-                bind_address: Some(Ipv4Addr::LOCALHOST),
-            })
-            .unwrap(),
-        )
-    };
+    let node = || test_dht_node(&testnet);
     let (_map, theirs, their_server) = run_relay_server().await.expect("start a local test relay");
     let (_map, ours, our_server) = run_relay_server().await.expect("start a local test relay");
     let down = closed_pkarr_relay();
-    let listener = config(EndpointMode::RelayOnly, 0x5c, &theirs, &down)
+    let listener = config(EndpointMode::Public, 0x5c, &theirs, &down)
         .dht(node())
         .bind()
         .await
@@ -328,7 +331,7 @@ async fn a_bare_id_is_found_through_the_dht_while_pkarr_is_down() {
         );
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    let dialer = config(EndpointMode::RelayOnly, 0x5d, &ours, &down)
+    let dialer = config(EndpointMode::Public, 0x5d, &ours, &down)
         .dht(node())
         .bind()
         .await
@@ -339,6 +342,50 @@ async fn a_bare_id_is_found_through_the_dht_while_pkarr_is_down() {
     listener.close().await;
     their_server.shutdown().await.expect("stop the test relay");
     our_server.shutdown().await.expect("stop the test relay");
+}
+
+/// R7-1: privacy mode sends nothing to the DHT. A relay-only endpoint handed a node puts no
+/// record there, where a public one on the same network has put its own meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_relay_only_endpoint_puts_nothing_on_the_dht() {
+    let testnet = mainline::Testnet::builder(8)
+        .bind_address(Ipv4Addr::LOCALHOST)
+        .build()
+        .unwrap();
+    let (_map, relay, relay_server) = run_relay_server().await.expect("start a local test relay");
+    let down = closed_pkarr_relay();
+    let private = config(EndpointMode::RelayOnly, 0x6a, &relay, &down)
+        .dht(test_dht_node(&testnet))
+        .bind()
+        .await
+        .unwrap();
+    let public = config(EndpointMode::Public, 0x6b, &relay, &down)
+        .dht(test_dht_node(&testnet))
+        .bind()
+        .await
+        .unwrap();
+    for endpoint in [&private, &public] {
+        tokio::time::timeout(TEST_TIMEOUT, endpoint.online())
+            .await
+            .expect("each endpoint reaches its home relay in time");
+    }
+    let reader = test_dht_node(&testnet);
+    let deadline = tokio::time::Instant::now() + TEST_TIMEOUT;
+    while reader.get(&public.id()).await.ok().flatten().is_none() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the public endpoint's record reaches the DHT in time"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(
+        reader.get(&private.id()).await,
+        Ok(None),
+        "the relay-only endpoint put no record"
+    );
+    private.close().await;
+    public.close().await;
+    relay_server.shutdown().await.expect("stop the test relay");
 }
 
 /// Wave R3, the infra-off gate's stall: iroh 1.3 forwards relay datagrams one at a time,
