@@ -7,6 +7,11 @@
 //! Activity only marks a Space dirty: a running pass is never cancelled by it,
 //! and a Space passed recently waits out a cooldown, so a steady event stream
 //! coalesces into bounded passes. Only a settings change cancels a job.
+//! A pass goes on through plain admissions and stops only when one of its custody inputs
+//! changes: a reference, a key or seal, governance, or the local account's authority. A
+//! new epoch resumes the progress proven under the custody stamp still current, so a busy
+//! Space is walked once rather than once per admission. Each promotion still proves its
+//! candidate against exact current inputs; a proof that raced an admission is redone.
 //! Q4 non-mirror latency and Bloom global-fallback availability remain open.
 use super::{
     authoring, governance, index,
@@ -43,6 +48,8 @@ const DIRTY_BOUND: usize = 512; // two bounded preference sets; overflow uses pa
 const COOLDOWN: Duration = Duration::from_secs(2);
 /// Session memory of promoted candidates; beyond it the store check still skips.
 const PROVEN_BOUND: usize = 16_384;
+/// How many whole proofs one candidate gets while only plain admissions race them.
+const CANDIDATE_ATTEMPTS: usize = 3;
 pub(super) struct MirrorJobControl {
     pub(super) cancelled: Arc<AtomicBool>,
     /// Cancelled with `cancelled`, for the job's awaits: a mirror fetch in flight.
@@ -130,6 +137,12 @@ pub(super) struct CachedMirrorBook {
     /// Test-only count of whole-attachment stream decrypts the runtime started.
     #[cfg(test)]
     stream_decrypts: std::sync::atomic::AtomicUsize,
+    /// Test-only count of attachment reference pages passes read.
+    #[cfg(test)]
+    page_reads: std::sync::atomic::AtomicUsize,
+    /// Test-only wait before each candidate a pass looks at, so paused time passes mid-pass.
+    #[cfg(test)]
+    step_delay: Mutex<Option<Duration>>,
 }
 /// What the runtime does next.
 enum Due {
@@ -301,6 +314,14 @@ impl CachedMirrorBook {
     #[cfg(test)]
     pub(super) fn stream_decrypts_for_test(&self) -> usize {
         self.stream_decrypts.load(Ordering::Relaxed)
+    }
+    #[cfg(test)]
+    pub(super) fn page_reads_for_test(&self) -> usize {
+        self.page_reads.load(Ordering::Relaxed)
+    }
+    #[cfg(test)]
+    pub(super) fn set_step_delay_for_test(&self, delay: Option<Duration>) {
+        *self.step_delay.lock().unwrap() = delay;
     }
     /// The first dirty Space that is urgent or not cooling down. Visits at most
     /// `DIRTY_BOUND` rows.
@@ -632,18 +653,35 @@ type PassError = CachedMirrorProofError;
 fn now_ms() -> Result<u64, PassError> {
     super::session_runtime::current_time_ms().ok_or(PassError::Unavailable)
 }
-fn synthetic_target(
-    app: &Arc<HubApp>,
-    room: RoomId,
-    channel: RoomChannelId,
-) -> Result<MirrorSourceTarget, PassError> {
-    Ok(MirrorSourceTarget {
+/// A capture of `room`'s pass-wide inputs for no real candidate: what a pass compares custody
+/// stamps with and hands its progress writers.
+fn room_source(app: &Arc<HubApp>, room: RoomId) -> Result<MirrorCustodySourceSnapshot, PassError> {
+    let target = MirrorSourceTarget {
         room_id: room,
-        channel_id: channel,
+        channel_id: RoomChannelId::from_bytes([1; 32]),
         local_account_id: app.scoped_rooms().local_account_id()?,
         create_operation_id: RoomOperationId::from_bytes([1; 32]),
         origin_operation_id: RoomOperationId::from_bytes([2; 32]),
-    })
+    };
+    Ok(app
+        .store()
+        .capture_mirror_custody_source(target, dummy_binding(), &[])?)
+}
+/// A fresh [`room_source`] while the pass that began at `start` still runs under the same
+/// custody stamp in its `epoch`; `SourceChanged` once a custody input changed or the epoch
+/// ended. Plain admissions in between change neither.
+fn custody_current(
+    app: &Arc<HubApp>,
+    room: RoomId,
+    epoch: u64,
+    start: &MirrorCustodySourceSnapshot,
+) -> Result<MirrorCustodySourceSnapshot, PassError> {
+    let fresh = room_source(app, room)?;
+    let progress = app.store().mirror_room_progress(room)?;
+    if !start.same_custody(&fresh) || progress.epoch != epoch || !progress.enabled {
+        return Err(MirrorBookkeepingError::SourceChanged.into());
+    }
+    Ok(fresh)
 }
 fn dummy_binding() -> MirrorContentBinding {
     MirrorContentBinding {
@@ -656,7 +694,7 @@ fn begin_epoch(
     app: &Arc<HubApp>,
     room: RoomId,
     control: &MirrorJobControl,
-) -> Result<Option<MirrorRoomProgress>, PassError> {
+) -> Result<Option<(MirrorRoomProgress, MirrorCustodySourceSnapshot)>, PassError> {
     let rooms = app.scoped_rooms();
     let owner = rooms.room_owner(room)?;
     let held = owner
@@ -666,10 +704,21 @@ fn begin_epoch(
         return Ok(None);
     };
     let progress = app.store().mirror_room_progress(room)?;
-    // Restarts never trust an old cursor without a persisted source stamp.
-    let next = app
-        .store()
-        .begin_mirror_epoch(room, progress.epoch, control.enabled)?;
+    // An old cursor is trusted only with the custody stamp it was proven under, current now;
+    // the store's writer decides. Anything else begins from the start.
+    let resumable = if control.enabled && progress.epoch != 0 {
+        room_source(app, room).ok()
+    } else {
+        None
+    };
+    let next = match &resumable {
+        Some(source) => app
+            .store()
+            .resume_mirror_epoch(room, progress.epoch, source)?,
+        None => app
+            .store()
+            .begin_mirror_epoch(room, progress.epoch, control.enabled)?,
+    };
     let revision = app
         .store()
         .room_scoped_revision(room)
@@ -678,6 +727,12 @@ fn begin_epoch(
         .store()
         .bootstrap_cached_mirror_fences(room, &next, revision)?
         || progress.epoch == 0;
+    // A resumed epoch starts from the very capture its writer found current with the proven
+    // stamp; any other start is captured now, its fences in place.
+    let start = match resumable {
+        Some(source) if next.cursor.is_some() || next.complete => Ok(source),
+        _ => room_source(app, room),
+    };
     drop(_gate);
     drop(held);
     if initialized {
@@ -685,17 +740,23 @@ fn begin_epoch(
             .cached_mirrors()
             .changed_except(room);
     }
-    Ok(Some(next))
+    Ok(Some((next, start?)))
 }
+/// The governance actor now, while its custody stamp is still `start`'s: captured under the
+/// owner, so no admission lands between the capture and the actor read.
 fn captured_state(
     app: &Arc<HubApp>,
     room: RoomId,
-    source: MirrorCustodySourceSnapshot,
+    start: MirrorCustodySourceSnapshot,
 ) -> Result<Option<Arc<hub_room::GovernanceState>>, PassError> {
     let owner = app.scoped_rooms().room_owner(room)?;
     let held = owner
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let source = room_source(app, room)?;
+    if !start.same_custody(&source) {
+        return Ok(None);
+    }
     Ok(governance::mirror_actor_read_held(app, &held, source)?
         .map(|actor| Arc::clone(actor.state())))
 }
@@ -720,13 +781,10 @@ async fn run_pass(
 ) -> Result<Option<CompletedPass>, PassError> {
     let app_begin = Arc::clone(&app);
     let ctl = Arc::clone(&control);
-    let Some(progress) = blocking(move || begin_epoch(&app_begin, room, &ctl)).await? else {
+    let Some((progress, initial)) = blocking(move || begin_epoch(&app_begin, room, &ctl)).await?
+    else {
         return Ok(None);
     };
-    let initial_target = synthetic_target(&app, room, RoomChannelId::from_bytes([1; 32]))?;
-    let initial =
-        app.store()
-            .capture_mirror_custody_source(initial_target, dummy_binding(), &[])?;
     if !control.enabled {
         return Ok(Some(CompletedPass {
             room,
@@ -777,6 +835,10 @@ async fn run_pass(
         control,
         state: Some(Arc::clone(&state)),
     };
+    // The old epoch finished under the custody stamp still current: nothing to walk.
+    if progress.complete {
+        return Ok(Some(pass));
+    }
     let inputs = PassInputs {
         app: &app,
         repository: &repository,
@@ -784,15 +846,21 @@ async fn run_pass(
         state: &state,
         pass: &pass,
     };
-    let mut cursor = None;
+    // Resumed progress: topics sort in cursor order, so the walk goes on where it stopped.
+    let mut cursor = progress.cursor;
+    // A readable file left unheld: progress past it proves nothing a later epoch may trust.
+    let mut gap = false;
     for (topic, channel) in topics {
-        let mut after = None;
+        let mut after = match cursor {
+            Some(at) if at.topic() > topic => continue,
+            Some(at) if at.topic() == topic => Some(at),
+            _ => None,
+        };
         loop {
             if pass.control.cancelled.load(Ordering::Acquire) {
                 return Ok(None);
             }
-            app.store()
-                .mirror_grant_source_is_current(&pass.source, pass.epoch)?;
+            custody_current(&app, room, pass.epoch, &pass.source)?;
             let app_page = Arc::clone(&app);
             let page = blocking(move || {
                 app_page
@@ -801,12 +869,29 @@ async fn run_pass(
                     .map_err(|_| PassError::Unavailable)
             })
             .await?;
+            #[cfg(test)]
+            app.scoped_room_runtime
+                .cached_mirrors()
+                .page_reads
+                .fetch_add(1, Ordering::Relaxed);
             let mut missing = Vec::new();
             for candidate in &page.candidates {
                 if pass.control.cancelled.load(Ordering::Acquire) {
                     return Ok(None);
                 }
-                match keep_candidate(&inputs, proven, channel, *candidate).await? {
+                #[cfg(test)]
+                {
+                    let delay = *app
+                        .scoped_room_runtime
+                        .cached_mirrors()
+                        .step_delay
+                        .lock()
+                        .unwrap();
+                    if let Some(delay) = delay {
+                        tokio::time::sleep(delay).await;
+                    }
+                }
+                match keep_retrying(&inputs, proven, channel, *candidate).await? {
                     Kept::Skip => {}
                     Kept::Held { content, promoted } => {
                         if let Some(files) = files.as_deref_mut() {
@@ -819,7 +904,11 @@ async fn run_pass(
                     Kept::Missing {
                         created_at_ms,
                         binding,
-                    } => missing.push((created_at_ms, *candidate, binding)),
+                    } => {
+                        // Without a fetcher nothing brings these bytes in this pass.
+                        gap |= files.is_none();
+                        missing.push((created_at_ms, *candidate, binding));
+                    }
                     Kept::Stop => return Ok(None),
                 }
             }
@@ -840,10 +929,14 @@ async fn run_pass(
                     };
                     match files.fetch(&app, request, &pass.control.stop).await {
                         Fetched::Got => {}
-                        Fetched::Skipped => continue,
+                        Fetched::Skipped => {
+                            // Waiting for a retry or for disk: a later pass walks to it again.
+                            gap = true;
+                            continue;
+                        }
                         Fetched::Stop => return Ok(None),
                     }
-                    match keep_candidate(&inputs, proven, channel, candidate).await? {
+                    match keep_retrying(&inputs, proven, channel, candidate).await? {
                         Kept::Held { content, promoted } => {
                             files.settled(room, content);
                             if promoted {
@@ -852,39 +945,50 @@ async fn run_pass(
                         }
                         Kept::Stop => return Ok(None),
                         // Fetched yet not keepable now: the next pass looks again.
-                        Kept::Skip | Kept::Missing { .. } => {}
+                        Kept::Skip | Kept::Missing { .. } => gap = true,
                     }
                 }
             }
-            app.store()
-                .mirror_grant_source_is_current(&pass.source, pass.epoch)?;
             let next = page
                 .resume_after
                 .unwrap_or_else(|| ScopedAttachmentReferenceCursor::empty_topic(topic));
-            let app_commit = Arc::clone(&app);
-            let ctl = Arc::clone(&pass.control);
-            let source = pass.source.clone();
-            let epoch = pass.epoch;
-            let expected = cursor;
-            if !blocking(move || {
-                let owner = app_commit.scoped_rooms().room_owner(room)?;
-                let held = owner
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let Some(_gate) = ctl.admission(&app_commit, room) else {
-                    return Ok(false);
-                };
-                app_commit
-                    .store()
-                    .advance_cached_mirror_progress_guarded(room, epoch, expected, next, &source)?;
-                drop(held);
-                Ok(true)
-            })
-            .await?
-            {
-                return Ok(None);
+            // A resumed topic with nothing past its cursor leaves the cursor where it is.
+            if cursor != Some(next) {
+                let app_commit = Arc::clone(&app);
+                let ctl = Arc::clone(&pass.control);
+                let start = pass.source.clone();
+                let epoch = pass.epoch;
+                let expected = cursor;
+                let proven_pages = !gap;
+                if !blocking(move || {
+                    let owner = app_commit.scoped_rooms().room_owner(room)?;
+                    let held = owner
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let Some(_gate) = ctl.admission(&app_commit, room) else {
+                        return Ok(false);
+                    };
+                    // Exact inputs now, under the owner, for the exact guard in the writer.
+                    let source = custody_current(&app_commit, room, epoch, &start)?;
+                    let store = app_commit.store();
+                    if proven_pages {
+                        store.advance_cached_mirror_progress_proven(
+                            room, epoch, expected, next, &source,
+                        )?;
+                    } else {
+                        store.advance_cached_mirror_progress_guarded(
+                            room, epoch, expected, next, &source,
+                        )?;
+                    }
+                    drop(held);
+                    Ok(true)
+                })
+                .await?
+                {
+                    return Ok(None);
+                }
+                cursor = Some(next);
             }
-            cursor = Some(next);
             after = page.resume_after;
             if !page.has_more {
                 break;
@@ -893,9 +997,10 @@ async fn run_pass(
     }
     let app_finish = Arc::clone(&app);
     let ctl = Arc::clone(&pass.control);
-    let source = pass.source.clone();
+    let start = pass.source.clone();
     let actor = Arc::clone(&state);
     let epoch = pass.epoch;
+    let proven_pass = !gap;
     if !blocking(move || {
         let owner = app_finish.scoped_rooms().room_owner(room)?;
         let held = owner
@@ -904,15 +1009,19 @@ async fn run_pass(
         let Some(_gate) = ctl.admission(&app_finish, room) else {
             return Ok(false);
         };
+        let source = custody_current(&app_finish, room, epoch, &start)?;
         if !governance::mirror_actor_read_held(&app_finish, &held, source.clone())?
             .as_ref()
             .is_some_and(|current| Arc::ptr_eq(current.state(), &actor))
         {
             return Ok(false);
         }
-        app_finish
-            .store()
-            .finish_mirror_reconcile_guarded(room, epoch, cursor, &source)?;
+        let store = app_finish.store();
+        if proven_pass {
+            store.finish_mirror_reconcile_proven(room, epoch, cursor, &source)?;
+        } else {
+            store.finish_mirror_reconcile_guarded(room, epoch, cursor, &source)?;
+        }
         Ok(true)
     })
     .await?
@@ -944,6 +1053,37 @@ enum Kept {
     },
     /// The pass ends: cancelled, or a promotion or prior retention was refused.
     Stop,
+}
+
+/// [`keep_candidate`], proven again from the start while only plain admissions raced its proof,
+/// at most [`CANDIDATE_ATTEMPTS`] times. Each attempt is a whole new proof against exact current
+/// inputs, so a stale one is never promoted; a change of the pass's custody inputs, or its end,
+/// stops the attempts and returns the last outcome.
+async fn keep_retrying(
+    inputs: &PassInputs<'_>,
+    proven: &mut Proven,
+    channel: RoomChannelId,
+    candidate: ScopedAttachmentReferenceCandidate,
+) -> Result<Kept, PassError> {
+    let pass = inputs.pass;
+    let mut attempt = 1;
+    loop {
+        let outcome = keep_candidate(inputs, proven, channel, candidate).await;
+        let raced = matches!(
+            outcome,
+            Ok(Kept::Stop)
+                | Err(PassError::Unavailable)
+                | Err(PassError::Source(MirrorBookkeepingError::SourceChanged))
+        );
+        if !raced
+            || attempt == CANDIDATE_ATTEMPTS
+            || pass.control.cancelled.load(Ordering::Acquire)
+            || custody_current(inputs.app, pass.room, pass.epoch, &pass.source).is_err()
+        {
+            return outcome;
+        }
+        attempt += 1;
+    }
 }
 
 async fn keep_candidate(
@@ -1010,7 +1150,9 @@ async fn keep_candidate(
             app_proof
                 .store()
                 .capture_mirror_custody_source(target, dummy_binding(), &[])?;
-        if !baseline.same_room_context(&source) {
+        // The pass's classified context only; this candidate's own exact inputs are what
+        // every later read and the promotion writer check.
+        if !baseline.same_custody(&source) {
             return Err(MirrorBookkeepingError::SourceChanged.into());
         }
         let used = std::cell::Cell::new(source.evidence_bytes());
@@ -1288,7 +1430,7 @@ async fn audit_disabled(
                         let app_begin = Arc::clone(app);
                         let ctl = Arc::clone(&control);
                         match blocking(move || begin_epoch(&app_begin, room, &ctl)).await {
-                            Ok(Some(next)) => next.epoch,
+                            Ok(Some((next, _))) => next.epoch,
                             _ => continue,
                         }
                     } else {
@@ -1297,15 +1439,7 @@ async fn audit_disabled(
                     if !cleanup {
                         continue;
                     }
-                    let Ok(target) =
-                        synthetic_target(app, room, RoomChannelId::from_bytes([1; 32]))
-                    else {
-                        continue;
-                    };
-                    let Ok(source) =
-                        app.store()
-                            .capture_mirror_custody_source(target, dummy_binding(), &[])
-                    else {
+                    let Ok(source) = room_source(app, room) else {
                         continue;
                     };
                     let pass = CompletedPass {

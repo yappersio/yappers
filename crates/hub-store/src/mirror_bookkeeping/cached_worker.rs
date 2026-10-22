@@ -30,12 +30,45 @@ impl Store {
         next: ScopedAttachmentReferenceCursor,
         source: &MirrorCustodySourceSnapshot,
     ) -> Result<(), MirrorBookkeepingError> {
+        self.advance_cached_progress(room, epoch, expected, next, source, false)
+    }
+    /// [`Self::advance_cached_mirror_progress_guarded`] for pages that left no readable file
+    /// unheld: the source's custody stamp is kept with the cursor, so a later epoch begun
+    /// under the same stamp resumes there ([`Self::resume_mirror_epoch`]).
+    pub fn advance_cached_mirror_progress_proven(
+        &self,
+        room: RoomId,
+        epoch: u64,
+        expected: Option<ScopedAttachmentReferenceCursor>,
+        next: ScopedAttachmentReferenceCursor,
+        source: &MirrorCustodySourceSnapshot,
+    ) -> Result<(), MirrorBookkeepingError> {
+        self.advance_cached_progress(room, epoch, expected, next, source, true)
+    }
+    fn advance_cached_progress(
+        &self,
+        room: RoomId,
+        epoch: u64,
+        expected: Option<ScopedAttachmentReferenceCursor>,
+        next: ScopedAttachmentReferenceCursor,
+        source: &MirrorCustodySourceSnapshot,
+        proven: bool,
+    ) -> Result<(), MirrorBookkeepingError> {
         if source.target().room_id != room {
             return Err(MirrorBookkeepingError::Conflict);
         }
         let write = crate::durable_write(&self.database())?;
         source.check_in_write(&write)?;
-        self.change_mirror_progress_in_write(&write, room, epoch, expected, Some(next), false)?;
+        let proof = proven.then(|| source.custody_stamp());
+        self.change_mirror_progress_in_write(
+            &write,
+            room,
+            epoch,
+            expected,
+            Some(next),
+            false,
+            proof,
+        )?;
         write.commit()?;
         Ok(())
     }

@@ -23,6 +23,10 @@ impl MirrorGovernanceStamp {
     pub fn admission_revision(&self) -> u64 {
         self.admission_revision
     }
+    /// The governance index counters alone, without the admission revision.
+    pub(super) fn counters(&self) -> (u64, u64) {
+        (self.room_counter, self.unknown_counter)
+    }
     pub(super) fn check_in_write(
         &self,
         write: &redb::WriteTransaction,

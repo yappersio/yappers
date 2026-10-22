@@ -971,10 +971,7 @@ pub(crate) fn apply_index_delta_in_write(
     delta: &RoomScopedIndexDelta,
 ) -> Result<(), RoomScopedAdmissionError> {
     if !delta.is_empty() {
-        crate::mirror_bookkeeping::custody_guard::note_index_write_in_write(
-            write,
-            delta.room_context(),
-        )?;
+        crate::mirror_bookkeeping::custody_guard::note_index_write_in_write(write, delta)?;
         crate::mirror_bookkeeping::governance_fence::note_governance_index_write_in_write(
             write, delta,
         )?;

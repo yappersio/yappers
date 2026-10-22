@@ -23,6 +23,9 @@ const CONTROL: &[u8] = b"pending";
 /// Prefix of a room's held-bytes counter: the sum of its interests' exact bytes, kept by every
 /// interest writer, so a status read never walks the interests.
 const HELD_BYTES_PREFIX: &[u8] = b"room-bytes/";
+/// Prefix of a room's proof row: the epoch whose cursor and completion the custody stamp
+/// beside it proves, so the next epoch begun under that same stamp resumes there.
+const PROOF_PREFIX: &[u8] = b"room-proof/";
 /// The local interest row's format.
 const INTEREST_ROW_VERSION: u16 = 2;
 const PAGE: usize = 64;
@@ -89,6 +92,12 @@ struct StateRow {
     complete: bool,
     cursor: Option<([u8; 32], [u8; 32], [u8; 32])>,
 }
+/// Local metadata only: which epoch's progress was proven under which custody stamp.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct ProofRow {
+    epoch: u64,
+    stamp: custody_guard::CustodyStamp,
+}
 /// The reference an interest row was promoted from: local metadata, never authority.
 /// Worst case row: version1+epoch10+binding74+provenance128+checksum32=245 <=256.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,6 +136,7 @@ impl Store {
 
     /// Invalidates all old workers, including during restart/cancellation.
     /// No interest or physical owner is erased by enabling OR disabling.
+    /// The new epoch begins from the start; any proven progress is dropped.
     pub fn begin_mirror_epoch(
         &self,
         room: RoomId,
@@ -134,29 +144,26 @@ impl Store {
         enabled: bool,
     ) -> Result<MirrorRoomProgress, MirrorBookkeepingError> {
         let write = crate::durable_write(&self.database())?;
-        let next = {
-            let mut states = write.open_table(schema::MIRROR_ROOM_PROGRESS)?;
-            let old = state(&states, room)?;
-            if old.epoch != expected_epoch {
-                return Err(MirrorBookkeepingError::Conflict);
-            }
-            let next = MirrorRoomProgress {
-                epoch: old
-                    .epoch
-                    .checked_add(1)
-                    .ok_or(MirrorBookkeepingError::Exhausted)?,
-                enabled,
-                complete: false,
-                cursor: None,
-            };
-            if old.epoch == 0 {
-                custody_guard::bootstrap_room_fence(&mut states, room)?;
-                governance_fence::bootstrap_in_table(&mut states, room)?;
-            }
-            pending_transition(&mut states, old.pending(), next.pending())?;
-            put_state(&mut states, room, &next)?;
-            next
-        };
+        let next = begin_epoch_in_write(&write, room, expected_epoch, enabled, None)?;
+        write.commit()?;
+        Ok(next)
+    }
+
+    /// [`Self::begin_mirror_epoch`] for an enabled room that keeps proven progress. The old
+    /// epoch's cursor and completion carry into the new epoch only when `source` is current
+    /// in this writer and its custody stamp is the one a proven advance or finish of that old
+    /// epoch stored. Anything else (a stale `source`, a changed stamp, progress with a gap,
+    /// a disabled old epoch) begins from the start, as `begin_mirror_epoch` does.
+    pub fn resume_mirror_epoch(
+        &self,
+        room: RoomId,
+        expected_epoch: u64,
+        source: &MirrorCustodySourceSnapshot,
+    ) -> Result<MirrorRoomProgress, MirrorBookkeepingError> {
+        let write = crate::durable_write(&self.database())?;
+        let current = source.target().room_id == room && source.check_in_write(&write).is_ok();
+        let stamp = current.then(|| source.custody_stamp());
+        let next = begin_epoch_in_write(&write, room, expected_epoch, true, stamp)?;
         write.commit()?;
         Ok(next)
     }
@@ -191,7 +198,7 @@ impl Store {
         finish: bool,
     ) -> Result<(), MirrorBookkeepingError> {
         let write = crate::durable_write(&self.database())?;
-        self.change_mirror_progress_in_write(&write, room, epoch, expected, next, finish)?;
+        self.change_mirror_progress_in_write(&write, room, epoch, expected, next, finish, None)?;
         write.commit()?;
         Ok(())
     }
@@ -202,10 +209,15 @@ impl Store {
         room: RoomId,
         epoch: u64,
         expected: Option<ScopedAttachmentReferenceCursor>,
+        proof: Option<custody_guard::CustodyStamp>,
     ) -> Result<(), MirrorBookkeepingError> {
-        self.change_mirror_progress_in_write(write, room, epoch, expected, expected, true)
+        self.change_mirror_progress_in_write(write, room, epoch, expected, expected, true, proof)
     }
 
+    /// Moves the cursor (and completion) of the current epoch. `proof` is the custody stamp
+    /// the new position is proven under, kept for [`Self::resume_mirror_epoch`]; `None` drops
+    /// any earlier proof of this room, since the position now covers a gap.
+    #[allow(clippy::too_many_arguments)]
     fn change_mirror_progress_in_write(
         &self,
         write: &redb::WriteTransaction,
@@ -214,6 +226,7 @@ impl Store {
         expected: Option<ScopedAttachmentReferenceCursor>,
         next: Option<ScopedAttachmentReferenceCursor>,
         finish: bool,
+        proof: Option<custody_guard::CustodyStamp>,
     ) -> Result<(), MirrorBookkeepingError> {
         {
             let mut states = write.open_table(schema::MIRROR_ROOM_PROGRESS)?;
@@ -233,6 +246,11 @@ impl Store {
             row.complete = finish;
             pending_transition(&mut states, was_pending, row.pending())?;
             put_state(&mut states, room, &row)?;
+            put_proof(
+                &mut states,
+                room,
+                proof.map(|stamp| ProofRow { epoch, stamp }),
+            )?;
         }
         Ok(())
     }
@@ -525,6 +543,81 @@ fn put_state(
         room.as_bytes().as_slice(),
         encode(room.as_bytes(), &body)?.as_slice(),
     )?;
+    Ok(())
+}
+/// Begins `room`'s next epoch in `write`. With `current`, the custody stamp of a source this
+/// writer found current, the old enabled epoch's cursor and completion carry over when its
+/// proof row holds exactly that stamp; otherwise the new epoch begins from the start.
+fn begin_epoch_in_write(
+    write: &redb::WriteTransaction,
+    room: RoomId,
+    expected_epoch: u64,
+    enabled: bool,
+    current: Option<custody_guard::CustodyStamp>,
+) -> Result<MirrorRoomProgress, MirrorBookkeepingError> {
+    let mut states = write.open_table(schema::MIRROR_ROOM_PROGRESS)?;
+    let old = state(&states, room)?;
+    if old.epoch != expected_epoch {
+        return Err(MirrorBookkeepingError::Conflict);
+    }
+    let epoch = old
+        .epoch
+        .checked_add(1)
+        .ok_or(MirrorBookkeepingError::Exhausted)?;
+    // A malformed proof row proves nothing; it is replaced below like any other.
+    let proven = current.and_then(|_| proof(&states, room).ok().flatten());
+    let carried = current.filter(|stamp| {
+        let claim = ProofRow {
+            epoch: old.epoch,
+            stamp: *stamp,
+        };
+        old.enabled && enabled && proven == Some(claim)
+    });
+    let next = MirrorRoomProgress {
+        epoch,
+        enabled,
+        complete: carried.is_some() && old.complete,
+        cursor: carried.and(old.cursor),
+    };
+    if old.epoch == 0 {
+        custody_guard::bootstrap_room_fence(&mut states, room)?;
+        governance_fence::bootstrap_in_table(&mut states, room)?;
+    }
+    pending_transition(&mut states, old.pending(), next.pending())?;
+    put_state(&mut states, room, &next)?;
+    put_proof(
+        &mut states,
+        room,
+        carried.map(|stamp| ProofRow { epoch, stamp }),
+    )?;
+    Ok(next)
+}
+fn proof_key(room: RoomId) -> Vec<u8> {
+    let mut key = PROOF_PREFIX.to_vec();
+    key.extend_from_slice(room.as_bytes());
+    key
+}
+fn proof(
+    table: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    room: RoomId,
+) -> Result<Option<ProofRow>, MirrorBookkeepingError> {
+    get(table, &proof_key(room))
+}
+/// Writes `room`'s proof row, or removes it for `None`.
+fn put_proof(
+    table: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
+    room: RoomId,
+    row: Option<ProofRow>,
+) -> Result<(), MirrorBookkeepingError> {
+    let key = proof_key(room);
+    match row {
+        Some(row) => {
+            table.insert(key.as_slice(), encode(&key, &row)?.as_slice())?;
+        }
+        None => {
+            table.remove(key.as_slice())?;
+        }
+    }
     Ok(())
 }
 fn held_bytes_key(room: RoomId) -> Vec<u8> {
