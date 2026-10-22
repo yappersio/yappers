@@ -1356,17 +1356,16 @@ impl Mirror {
         let deadline = from + Duration::from_secs(self.config.mirror.fetch_bound_s);
         let mut paused = false;
         let mut rounds = 0_u32;
-        let mut last_view: Option<Value> = None;
         let missing = loop {
             // The whole channels every third round, the cheap state between.
-            let view = if rounds % 3 == 0 {
-                last_view = self.view(MIRROR, space).await;
-                last_view.as_ref()
+            let view: Option<Value> = if rounds % 3 == 0 {
+                self.view(MIRROR, space).await
             } else {
                 None
             };
             rounds += 1;
-            let (sample, missing, done) = self.held_sample(space, phase, offline, view).await;
+            let (sample, missing, done) =
+                self.held_sample(space, phase, offline, view.as_ref()).await;
             paused |= sample.paused_for_disk;
             if done {
                 break Vec::new();
