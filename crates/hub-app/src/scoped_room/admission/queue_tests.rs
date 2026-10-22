@@ -426,40 +426,41 @@ async fn settle() {
     }
 }
 
-/// Group commit: live pushes that come within [`GROUP_COMMIT_WINDOW`] of the
-/// first are admitted as one group, one commit, though the drainer was idle
-/// when the first came; the first waits for them rather than committing
-/// alone.
+/// Group commit: once another source pushed to the room within
+/// [`GROUP_COMMIT_WINDOW`], a source's push waits for more, and the pushes
+/// of both sources that come within the window of it are admitted as one
+/// group, one commit.
 #[tokio::test(start_paused = true)]
-async fn live_pushes_within_the_window_share_one_group() {
+async fn two_sources_pushing_within_the_window_share_one_group() {
     let owner = TestAccount::create("gc-window-owner");
     let importer = TestAccount::create("gc-window-importer");
     let (room_id, channels) = space_with_channels(&owner, &importer, &["general"]);
     let messages: Vec<SignedRoomScopedOperation> = (0..3)
         .map(|index| send(&owner, room_id, channels[0], 2_000 + 10 * index))
         .collect();
-    let pusher = AccountId::from_bytes([7; 32]);
+    let first_pusher = AccountId::from_bytes([7; 32]);
+    let second_pusher = AccountId::from_bytes([8; 32]);
     let app = &importer.app;
     let queues = app.scoped_room_runtime.admission_queues();
 
-    let first = submit(app, room_id, live_push(&messages[0], pusher, 1));
+    let before = tokio::time::Instant::now();
+    let alone = submit(app, room_id, live_push(&messages[0], first_pusher, 1));
+    let alone = alone.await.expect("ran").expect("admitted");
+    assert_eq!(tokio::time::Instant::now(), before, "a lone push waits not");
+    assert!(alone.report.admitted.contains(&id(&messages[0])));
+
+    let first = submit(app, room_id, live_push(&messages[1], second_pusher, 1));
     queues.wait_queued(1).await;
     settle().await;
-    assert_eq!(queues.queued(), 1, "the first push waits for its burst");
+    assert_eq!(queues.queued(), 1, "the push waits for the other source");
     tokio::time::sleep(GROUP_COMMIT_WINDOW / 5).await;
-    let rest: Vec<_> = messages[1..]
-        .iter()
-        .zip(2_u16..)
-        .map(|(message, round)| submit(app, room_id, live_push(message, pusher, round)))
-        .collect();
+    let second = submit(app, room_id, live_push(&messages[2], first_pusher, 2));
     let group = first.await.expect("ran").expect("admitted");
-    for submitter in rest {
-        let outcome = submitter.await.expect("ran").expect("admitted");
-        assert!(Arc::ptr_eq(&outcome, &group));
-    }
+    let outcome = second.await.expect("ran").expect("admitted");
+    assert!(Arc::ptr_eq(&outcome, &group));
 
-    assert_eq!(queues.groups(), vec![messages.len()]);
-    for message in &messages {
+    assert_eq!(queues.groups(), vec![1, 2]);
+    for message in &messages[1..] {
         assert!(
             group.report.admitted.contains(&id(message)),
             "{:?}",
@@ -468,21 +469,57 @@ async fn live_pushes_within_the_window_share_one_group() {
     }
 }
 
+/// Group commit never slows a lone source: a session streaming pushes, each
+/// awaited before the next as a session does, has every push admitted at
+/// once, alone, without the clock moving.
+#[tokio::test(start_paused = true)]
+async fn a_lone_source_streaming_pushes_never_waits() {
+    let owner = TestAccount::create("gc-lone-owner");
+    let importer = TestAccount::create("gc-lone-importer");
+    let (room_id, channels) = space_with_channels(&owner, &importer, &["general"]);
+    let messages: Vec<SignedRoomScopedOperation> = (0..30)
+        .map(|index| send(&owner, room_id, channels[0], 2_000 + 10 * index))
+        .collect();
+    let pusher = AccountId::from_bytes([7; 32]);
+    let app = &importer.app;
+    let queues = app.scoped_room_runtime.admission_queues();
+
+    let before = tokio::time::Instant::now();
+    for (message, round) in messages.iter().zip(1_u16..) {
+        let push = submit(app, room_id, live_push(message, pusher, round));
+        let group = push.await.expect("ran").expect("admitted");
+        assert!(
+            group.report.admitted.contains(&id(message)),
+            "{:?}",
+            group.report
+        );
+        assert_eq!(tokio::time::Instant::now(), before, "push {round} waited");
+    }
+    assert_eq!(queues.groups(), vec![1; messages.len()]);
+}
+
 /// Group commit never holds what commits at once: while a live push waits
-/// out its window, a join's acceptance and an authored operation commit
-/// without the clock moving, neither joins the push's group, and the push is
-/// admitted alone once its window ends.
+/// out its window, as another source pushed just before, a join's
+/// acceptance and an authored operation commit without the clock moving,
+/// neither joins the push's group, and the push is admitted alone once its
+/// window ends.
 #[tokio::test(start_paused = true)]
 async fn a_waiting_group_never_holds_a_join_acceptance_or_an_authored_operation() {
     let owner = TestAccount::create("gc-alone-owner");
     let importer = TestAccount::create("gc-alone-importer");
     let (room_id, channels) = space_with_channels(&owner, &importer, &["general", "other"]);
+    let earlier = send(&owner, room_id, channels[0], 1_990);
     let pushed = send(&owner, room_id, channels[0], 2_000);
     let accepted = send(&owner, room_id, channels[1], 2_010);
+    let other_pusher = AccountId::from_bytes([8; 32]);
     let pusher = AccountId::from_bytes([7; 32]);
     let app = &importer.app;
     let queues = app.scoped_room_runtime.admission_queues();
 
+    submit(app, room_id, live_push(&earlier, other_pusher, 1))
+        .await
+        .expect("ran")
+        .expect("admitted");
     let push = submit(app, room_id, live_push(&pushed, pusher, 1));
     queues.wait_queued(1).await;
     settle().await;
@@ -521,7 +558,7 @@ async fn a_waiting_group_never_holds_a_join_acceptance_or_an_authored_operation(
     );
 
     let group = push.await.expect("ran").expect("admitted");
-    assert_eq!(queues.groups(), vec![1], "the push alone");
+    assert_eq!(queues.groups(), vec![1, 1], "the push alone");
     assert!(group.report.admitted.contains(&id(&pushed)));
     assert!(!group.report.admitted.contains(&id(&accepted)));
 }

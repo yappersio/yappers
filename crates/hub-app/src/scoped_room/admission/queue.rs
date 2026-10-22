@@ -11,15 +11,18 @@
 //! one group -- one pass and one commit, in [`AdmitMode::Woken`]
 //! (`super::ScopedRoomUseCases::admit_group`) -- hands each submitter the
 //! group's outcome, and goes on with what queued meanwhile. A group of live
-//! pushes waits until [`GROUP_COMMIT_WINDOW`] after its oldest push came, or
-//! until it is full, so a burst -- one message relayed by many peers, a
-//! busy channel -- is one commit, not one per push: every relayed commit
-//! writes its pages to the file. A group of what was pulled waits for
-//! nothing; a pull's page is one submission already. Authored operations and
-//! a join's acceptance never come here: they commit at once, waiting for the
-//! disk. A room's queue holds at most [`MAX_QUEUED_SUBMISSIONS`] submissions,
-//! waiting or admitted, and one more waits for room; a room with nothing
-//! queued keeps no queue.
+//! pushes from two sources or more, or from one while another pushed to the
+//! room within the last [`GROUP_COMMIT_WINDOW`], waits until that window
+//! after its oldest push came, or until it is full, so a burst -- one
+//! message relayed by many peers, a busy channel -- is one commit, not one
+//! per push: every relayed commit writes its pages to the file. A lone
+//! source's pushes wait for nothing: its session awaits each outcome before
+//! it reads on, so a window would only slow it. A group of what was pulled
+//! waits for nothing; a pull's page is one submission already. Authored
+//! operations and a join's acceptance never come here: they commit at once,
+//! waiting for the disk. A room's queue holds at most
+//! [`MAX_QUEUED_SUBMISSIONS`] submissions, waiting or admitted, and one more
+//! waits for room; a room with nothing queued keeps no queue.
 //!
 //! The drainer is an async task. Each group's admission runs on tokio's
 //! blocking pool as a blocking task of its own, which the drainer awaits:
@@ -58,7 +61,7 @@ use std::{
 };
 
 use hub_core::{
-    ids::{RoomId, RoomOperationId},
+    ids::{AccountId, RoomId, RoomOperationId},
     room_scope::RoomScopeIdBody,
 };
 use tokio::{
@@ -97,9 +100,10 @@ const OPERATION_BYTES: usize = 2 * 1024;
 /// it, oldest first, whatever else waits.
 const MAX_PASSED_OVER: u8 = 2;
 
-/// How long a group of live pushes waits for more after its oldest push
-/// came (see the module doc): a few relay hops' spread, short against the
-/// relayed flusher's second.
+/// How long a group of live pushes from more than one source waits for more
+/// after its oldest push came, and how recently another source must have
+/// pushed for one source's group to wait (see the module doc): a few relay
+/// hops' spread, short against the relayed flusher's second.
 pub(super) const GROUP_COMMIT_WINDOW: Duration = Duration::from_millis(50);
 
 /// PB-A (review m3): the most references one sweep no session consumed
@@ -168,12 +172,47 @@ impl RoomQueue {
     }
 }
 
+/// The last two sources that pushed to a room, the latest first, each with
+/// when it last pushed: enough to tell whether a source other than the one
+/// a group's pushes came from pushed within [`GROUP_COMMIT_WINDOW`].
+#[derive(Clone, Copy, Default)]
+struct RecentPushes([Option<(AccountId, Instant)>; 2]);
+
+impl RecentPushes {
+    /// Notes a push from `from` at `at`.
+    fn note(&mut self, from: AccountId, at: Instant) {
+        if !self.0[0].is_some_and(|(latest, _)| latest == from) {
+            self.0[1] = self.0[0];
+        }
+        self.0[0] = Some((from, at));
+    }
+
+    /// Whether any source pushed within the window before `now`.
+    fn any_within(&self, now: Instant) -> bool {
+        self.0[0].is_some_and(|(_, at)| at + GROUP_COMMIT_WINDOW > now)
+    }
+
+    /// Whether a source other than `from` pushed within the window before
+    /// `now`.
+    fn other_within(&self, from: AccountId, now: Instant) -> bool {
+        self.0
+            .iter()
+            .flatten()
+            .any(|&(source, at)| source != from && at + GROUP_COMMIT_WINDOW > now)
+    }
+}
+
 /// Every room's admission queue (see the module doc), one per room while
 /// anything is queued in it. Its lock is held for one lookup, never across
 /// an admission; a room's queue lock is taken after it, never before.
 #[derive(Default)]
 pub(crate) struct AdmissionQueues {
     rooms: Mutex<BTreeMap<RoomId, Arc<RoomQueue>>>,
+    /// Who pushed to each room within [`GROUP_COMMIT_WINDOW`], kept apart
+    /// from the queues, which a room loses whenever nothing waits in it. Its
+    /// lock is held for one lookup or note, and no other lock is taken while
+    /// it is held.
+    recent: Mutex<BTreeMap<RoomId, RecentPushes>>,
     #[cfg(test)]
     knobs: QueueTestKnobs,
 }
@@ -187,6 +226,21 @@ impl AdmissionQueues {
                 .entry(room_id)
                 .or_insert_with(|| Arc::new(RoomQueue::new())),
         )
+    }
+
+    /// Notes a push from `from` to `room_id` now, and forgets every room no
+    /// source pushed to within [`GROUP_COMMIT_WINDOW`].
+    fn note_push(&self, room_id: RoomId, from: AccountId) {
+        let now = Instant::now();
+        let mut recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
+        recent.retain(|_, pushes| pushes.any_within(now));
+        recent.entry(room_id).or_default().note(from, now);
+    }
+
+    /// Who pushed to `room_id` lately.
+    fn recent_pushes(&self, room_id: RoomId) -> RecentPushes {
+        let recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
+        recent.get(&room_id).copied().unwrap_or_default()
     }
 
     /// Forgets `room_id`'s queue once nothing is queued in it and no drainer
@@ -228,6 +282,9 @@ pub(crate) async fn admit_queued(
         .await
         .map_err(|_| QueuedAdmissionError::WorkerGone)?;
     let (reply, outcome) = oneshot::channel();
+    if let ScopedArrival::Pushed { from, .. } = &submission.arrival {
+        queues.note_push(room_id, *from);
+    }
     let start = {
         let mut state = queue.state();
         #[cfg(test)]
@@ -269,7 +326,8 @@ async fn drain(app: Arc<HubApp>, room_id: RoomId, queue: Arc<RoomQueue>) {
         queues.knobs.pass_hold().await;
         // A group of live pushes waits out its window, unless it fills first.
         loop {
-            let Some(end) = window_end(&queue.state().waiting) else {
+            let recent = queues.recent_pushes(room_id);
+            let Some(end) = window_end(&queue.state().waiting, &recent) else {
                 break;
             };
             tokio::select! {
@@ -338,9 +396,11 @@ fn take_group(waiting: &mut VecDeque<Queued>) -> Vec<Queued> {
 /// Until when the next group waits for more submissions (see the module
 /// doc): [`GROUP_COMMIT_WINDOW`] after the oldest live push waiting came,
 /// while that is still ahead; `None` -- take it now -- when no live push
-/// waits, when the oldest submission waited past [`MAX_PASSED_OVER`] groups,
-/// or when the queue or the pushes waiting would fill a group.
-fn window_end(waiting: &VecDeque<Queued>) -> Option<Instant> {
+/// waits, when the pushes waiting all came from one source and no other
+/// source pushed to the room within the window (`recent`), when the oldest
+/// submission waited past [`MAX_PASSED_OVER`] groups, or when the queue or
+/// the pushes waiting would fill a group.
+fn window_end(waiting: &VecDeque<Queued>, recent: &RecentPushes) -> Option<Instant> {
     if waiting.len() >= MAX_QUEUED_SUBMISSIONS
         || waiting
             .front()
@@ -349,18 +409,28 @@ fn window_end(waiting: &VecDeque<Queued>) -> Option<Instant> {
         return None;
     }
     let mut oldest = None;
+    let mut several = false;
     let mut operations = 0;
     let mut bytes = 0;
-    for queued in waiting.iter().filter(|queued| queued.pushed()) {
-        oldest.get_or_insert(queued.queued_at);
+    for queued in waiting {
+        let ScopedArrival::Pushed { from, .. } = &queued.submission.arrival else {
+            continue;
+        };
+        let (_, source) = *oldest.get_or_insert((queued.queued_at, *from));
+        several |= *from != source;
         operations += queued.submission.operations.len();
         bytes += submission_bytes(&queued.submission);
     }
     if operations >= MAX_GROUP_OPERATIONS || bytes >= MAX_GROUP_BYTES {
         return None;
     }
-    let end = oldest? + GROUP_COMMIT_WINDOW;
-    (end > Instant::now()).then_some(end)
+    let (oldest, source) = oldest?;
+    let now = Instant::now();
+    if !several && !recent.other_within(source, now) {
+        return None;
+    }
+    let end = oldest + GROUP_COMMIT_WINDOW;
+    (end > now).then_some(end)
 }
 
 /// What `submission` counts toward [`MAX_GROUP_BYTES`].
