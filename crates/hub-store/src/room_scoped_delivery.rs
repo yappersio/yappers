@@ -95,8 +95,6 @@ pub(crate) struct PendingRaises {
 
 struct PendingRaise {
     seq: u64,
-    /// The table held no row of the chain when the raise came.
-    new_row: bool,
 }
 
 impl PendingRaises {
@@ -364,7 +362,7 @@ impl Store {
             if let Some(raise) = held.raises.get_mut(&chain) {
                 raise.seq = seq;
             } else {
-                held.raises.insert(chain, PendingRaise { seq, new_row });
+                held.raises.insert(chain, PendingRaise { seq });
                 held.new_rows += u64::from(new_row);
             }
             chains.push(chain);
