@@ -34,6 +34,14 @@ export const deadhandMessages = {
     needsPasswordTitle: "Set an app password first",
     needsPassword:
       "These triggers need an app password (above). Removing the password turns all of them off.",
+    // A trigger switch tapped without an app password says why, as a toast titled with the
+    // trigger's group title that offers Set app password.
+    needsPasswordFor: {
+      panic: "Set an app password first. The panic shortcut works only with one.",
+      duress: "Set an app password first. The duress password works only with one.",
+      inactivity: "Set an app password first. The wipe after time away works only with one.",
+    },
+    setPassword: "Set app password",
     wipeTitle: "A wipe cannot be undone",
     wipe: "It deletes this device's account keys, messages, Space histories, files, caches, settings and logs, ends any call or transfer, and restarts Yappers as if it were just installed. Other people keep their copies, and your other devices are not told: remove this device in Settings > Devices from one of them. Afterwards only your recovery words, or another device of your account, bring the account back.",
     diskNote:

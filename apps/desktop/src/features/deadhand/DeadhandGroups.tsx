@@ -2,9 +2,9 @@
 // PIN and Telegram's "delete my account if away for" are the models). One group says what a wipe does
 // and does not reach, in plain words; then one group per trigger -- the panic shortcut, the duress
 // password and the inactivity wipe -- each a switch with its current setting and a Change button. The
-// whole pack is off until an app password exists (T30): the switches are disabled and the group says
-// why, and removing the password turns every trigger off (the backend does it, and the status event
-// says so).
+// whole pack is off until an app password exists (T30): the group says why, a switch tapped then
+// says it again as a toast that offers to set the password (owner, 2026-10-22), and removing the
+// password turns every trigger off (the backend does it, and the status event says so).
 //
 // The setting is a fact of this device (the status the backend reports), so these groups follow the
 // deadhand store and change as it does -- a change that lands from anywhere. Turning a trigger on,
@@ -22,6 +22,8 @@ import { HubKbd } from "../../shared/ui/primitive/HubKbd";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { toast } from "../../shared/ui/overlay/toast";
+import { requestSetPassword } from "../lock/LockGroup";
 import { SettingsGroup, SettingsResult, SettingsRow } from "../settings/SettingsPage";
 import { DeadhandDialog } from "./DeadhandDialog";
 import {
@@ -85,6 +87,19 @@ export function DeadhandView({
   }
 
   const available = triggersAvailable(status);
+  const triggerTitle = { panic: text.panicTitle, duress: text.duressTitle, inactivity: text.inactivityTitle };
+  /** A switch flipped: the dialog with a password, else the toast that says one is needed first. */
+  const toggle = (trigger: DeadhandTrigger, on: boolean) => {
+    if (available) { onOpen(trigger, on ? "on" : "off"); return; }
+    toast.show({
+      tone: "info",
+      title: triggerTitle[trigger],
+      description: text.needsPasswordFor[trigger],
+      action: { label: text.setPassword, onAction: requestSetPassword },
+      dedupeKey: "deadhand-needs-password",
+      owner: "deadhand",
+    });
+  };
   // A phone has no system-wide shortcut to hold, so it offers the duress password and the
   // inactivity wipe only (#30).
   const mobile = isMobileRuntime();
@@ -122,10 +137,9 @@ export function DeadhandView({
       <SettingsGroup title={text.panicTitle}>
         <HubSwitch
           checked={panicOn}
-          disabled={!available}
           label={text.panicSwitch}
           description={text.panicDescription}
-          onCheckedChange={(next) => onOpen("panic", next ? "on" : "off")}
+          onCheckedChange={(next) => toggle("panic", next)}
         />
         {panicOn && status.panicShortcut !== null && (
           <>
@@ -161,10 +175,9 @@ export function DeadhandView({
       <SettingsGroup title={text.duressTitle}>
         <HubSwitch
           checked={duressOn}
-          disabled={!available}
           label={text.duressSwitch}
           description={text.duressDescription}
-          onCheckedChange={(next) => onOpen("duress", next ? "on" : "off")}
+          onCheckedChange={(next) => toggle("duress", next)}
         />
         {duressOn && (
           <SettingsRow label={text.duressLabel} description={text.duressIsSet}>
@@ -178,10 +191,9 @@ export function DeadhandView({
       <SettingsGroup title={text.inactivityTitle}>
         <HubSwitch
           checked={inactivityOn}
-          disabled={!available}
           label={text.inactivitySwitch}
           description={text.inactivityDescription}
-          onCheckedChange={(next) => onOpen("inactivity", next ? "on" : "off")}
+          onCheckedChange={(next) => toggle("inactivity", next)}
         />
         {inactivityOn && status.inactivityDays !== null && (
           <>
