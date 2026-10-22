@@ -374,6 +374,56 @@ pub(crate) struct ScopedAttachmentFetchGuards {
     locks: std::sync::Mutex<HashMap<ContentId, Arc<tokio::sync::Mutex<()>>>>,
     /// Test round #14: one DM file fetch at a time refreshes a sender's manifest.
     pub(crate) peer_refresh: tokio::sync::Mutex<()>,
+    /// The fetches a person asked for (a download, a preview, an avatar or a photo) running now,
+    /// which a Space mirror's own fetches wait out (`crate::scoped_room::MirrorFiles`).
+    pub(crate) foreground: Arc<ForegroundFetches>,
+}
+
+/// How many fetches a person asked for are running, so background work goes after them: a
+/// Space mirror starts none while one runs and drops its own when one starts.
+#[derive(Default)]
+pub(crate) struct ForegroundFetches {
+    active: std::sync::atomic::AtomicUsize,
+    changed: tokio::sync::Notify,
+}
+
+impl ForegroundFetches {
+    /// Marks one foreground fetch running until the returned guard drops.
+    pub(crate) fn begin(&self) -> ForegroundFetch<'_> {
+        self.active
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        self.changed.notify_waiters();
+        ForegroundFetch(self)
+    }
+
+    pub(crate) fn busy(&self) -> bool {
+        self.active.load(std::sync::atomic::Ordering::Acquire) > 0
+    }
+
+    /// Returns once [`Self::busy`] is `busy`.
+    pub(crate) async fn until(&self, busy: bool) {
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if self.busy() == busy {
+                return;
+            }
+            changed.await;
+        }
+    }
+}
+
+/// One running foreground fetch (see [`ForegroundFetches::begin`]).
+pub(crate) struct ForegroundFetch<'a>(&'a ForegroundFetches);
+
+impl Drop for ForegroundFetch<'_> {
+    fn drop(&mut self) {
+        self.0
+            .active
+            .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        self.0.changed.notify_waiters();
+    }
 }
 
 impl ScopedAttachmentFetchGuards {
@@ -608,23 +658,14 @@ pub(crate) fn resolve_reviewed_reference(
     origin_operation_id: RoomOperationId,
     intent: &AttachmentFetchIntent,
 ) -> Result<ScopedMessageAttachmentReference, ScopedAttachmentFetchError> {
-    let view = app
-        .scoped_rooms()
-        .scoped_message_view(device, room_id, channel_id, create_operation_id)?
-        .ok_or(ScopedAttachmentFetchError::MessageNotFound)?;
-    let attachments = match view.content {
-        ScopedMessageContent::Deleted => return Err(ScopedAttachmentFetchError::MessageDeleted),
-        ScopedMessageContent::KeyPending
-        | ScopedMessageContent::ContentPending
-        | ScopedMessageContent::Malformed => {
-            return Err(ScopedAttachmentFetchError::ReferenceUnresolved);
-        }
-        ScopedMessageContent::Available { attachments, .. } => attachments,
-    };
-    let reference = attachments
-        .into_iter()
-        .find(|attachment| attachment.origin_operation_id == origin_operation_id)
-        .ok_or(ScopedAttachmentFetchError::AttachmentNotReferenced)?;
+    let reference = current_reference(
+        app,
+        device,
+        room_id,
+        channel_id,
+        create_operation_id,
+        origin_operation_id,
+    )?;
     intent.validate(&AttachmentFetchMetadata::from(&reference))?;
     match reference.state {
         ScopedAttachmentState::Pending => {
@@ -657,6 +698,37 @@ pub(crate) fn resolve_reviewed_reference(
         return Err(AttachmentFetchIntentError::ReferenceMismatch.into());
     }
     Ok(reference)
+}
+
+/// The reference `create_operation_id`'s current content names for
+/// `origin_operation_id`, as this device resolves it now, before any intent
+/// is checked: what a fetch no person reviewed -- a Space mirror's -- takes
+/// its intent from.
+pub(crate) fn current_reference(
+    app: &Arc<HubApp>,
+    device: &DeviceKeyBundle,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    create_operation_id: RoomOperationId,
+    origin_operation_id: RoomOperationId,
+) -> Result<ScopedMessageAttachmentReference, ScopedAttachmentFetchError> {
+    let view = app
+        .scoped_rooms()
+        .scoped_message_view(device, room_id, channel_id, create_operation_id)?
+        .ok_or(ScopedAttachmentFetchError::MessageNotFound)?;
+    let attachments = match view.content {
+        ScopedMessageContent::Deleted => return Err(ScopedAttachmentFetchError::MessageDeleted),
+        ScopedMessageContent::KeyPending
+        | ScopedMessageContent::ContentPending
+        | ScopedMessageContent::Malformed => {
+            return Err(ScopedAttachmentFetchError::ReferenceUnresolved);
+        }
+        ScopedMessageContent::Available { attachments, .. } => attachments,
+    };
+    attachments
+        .into_iter()
+        .find(|attachment| attachment.origin_operation_id == origin_operation_id)
+        .ok_or(ScopedAttachmentFetchError::AttachmentNotReferenced)
 }
 
 /// ADR 0055 plan slice S24b, owner decision 22: downloads `room_id`'s

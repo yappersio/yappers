@@ -1,5 +1,9 @@
-//! Account-owned, event-driven LOCAL cached custody. No remote GET.
-//! One actual job at a time; cancellation joins nonabortable blocking work.
+//! Account-owned, event-driven cached custody of a mirrored Space's files.
+//! A pass pages the Space's attachment references; each readable file is kept
+//! as mirror custody, and one whose bytes are not on this device is fetched
+//! first (`mirror_files`), newest first within each page, then kept at once.
+//! One actual job at a time; cancellation joins nonabortable blocking work and
+//! ends a fetch in flight.
 //! Activity only marks a Space dirty: a running pass is never cancelled by it,
 //! and a Space passed recently waits out a cooldown, so a steady event stream
 //! coalesces into bounded passes. Only a settings change cancels a job.
@@ -7,23 +11,24 @@
 use super::{
     authoring, governance, index,
     mirror_custody_proof::{CachedMirrorProofError, CachedMirrorRepository, ReadableCachedMirror},
+    mirror_files::{Fetched, MirrorFetcher, MirrorFileRequest, MirrorFiles, StatusPulse},
 };
 use crate::HubApp;
 use hub_core::{
-    ids::{AccountId, ContentId, RoomChannelId, RoomId, RoomOperationId},
+    ids::{AccountId, CiphertextBlobHash, ContentId, RoomChannelId, RoomId, RoomOperationId},
     room_scope::derive_room_scope_id,
 };
 use hub_crypto::DeviceKeyBundle;
 use hub_store::{
     MirrorBookkeepingError, MirrorContentBinding, MirrorCustodySourceSnapshot,
     MirrorInterestObservation, MirrorRoomProgress, MirrorSourceTarget,
-    ScopedAttachmentReferenceCursor,
+    ScopedAttachmentReferenceCandidate, ScopedAttachmentReferenceCursor,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
         Arc, Mutex, TryLockError, Weak,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 use tokio::{
@@ -40,6 +45,8 @@ const COOLDOWN: Duration = Duration::from_secs(2);
 const PROVEN_BOUND: usize = 16_384;
 pub(super) struct MirrorJobControl {
     pub(super) cancelled: Arc<AtomicBool>,
+    /// Cancelled with `cancelled`, for the job's awaits: a mirror fetch in flight.
+    stop: CancellationToken,
     gate: Mutex<()>,
     enabled: bool,
     identity: (hub_core::ids::AccountId, hub_core::ids::DeviceId, u32),
@@ -53,6 +60,7 @@ impl MirrorJobControl {
     ) -> Self {
         Self {
             cancelled: Arc::new(AtomicBool::new(false)),
+            stop: CancellationToken::new(),
             gate: Mutex::new(()),
             enabled,
             identity,
@@ -66,6 +74,7 @@ impl MirrorJobControl {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.cancelled.store(true, Ordering::Release);
+        self.stop.cancel();
     }
     pub(super) fn admission<'a>(
         &'a self,
@@ -114,6 +123,10 @@ struct Book {
 pub(super) struct CachedMirrorBook {
     state: Mutex<Book>,
     wake: Notify,
+    /// Mirror fetching waits for free space on the data volume (`mirror_files`).
+    disk_paused: AtomicBool,
+    /// How many times it began to wait since the app started.
+    disk_pauses: AtomicU64,
     /// Test-only count of whole-attachment stream decrypts the runtime started.
     #[cfg(test)]
     stream_decrypts: std::sync::atomic::AtomicUsize,
@@ -270,6 +283,21 @@ impl CachedMirrorBook {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .ready
     }
+    pub(super) fn disk_paused(&self) -> bool {
+        self.disk_paused.load(Ordering::Acquire)
+    }
+    pub(super) fn disk_pauses(&self) -> u64 {
+        self.disk_pauses.load(Ordering::Acquire)
+    }
+    /// Records whether mirror fetching waits for free space; `true` when that changed. Each
+    /// new pause counts one notice.
+    pub(super) fn set_disk_paused(&self, paused: bool) -> bool {
+        let changed = self.disk_paused.swap(paused, Ordering::AcqRel) != paused;
+        if changed && paused {
+            self.disk_pauses.fetch_add(1, Ordering::AcqRel);
+        }
+        changed
+    }
     #[cfg(test)]
     pub(super) fn stream_decrypts_for_test(&self) -> usize {
         self.stream_decrypts.load(Ordering::Relaxed)
@@ -332,10 +360,13 @@ pub(crate) struct CachedMirrorRuntime {
     _observer: Arc<dyn Fn(Option<RoomId>) + Send + Sync>,
 }
 impl CachedMirrorRuntime {
+    /// `files` fetches the readable files the device does not hold; without it a pass keeps
+    /// only what is already here.
     pub(crate) fn spawn(
         app: Arc<HubApp>,
         device: Arc<DeviceKeyBundle>,
         blobs: hub_net::FilesystemBlobStore,
+        files: Option<MirrorFiles>,
     ) -> Option<Self> {
         let book = app.scoped_room_runtime.cached_mirrors();
         let identity = app.store().local_identity().ok().flatten()?;
@@ -386,6 +417,8 @@ impl CachedMirrorRuntime {
             let mut completed: BTreeMap<RoomId, CompletedPass> = BTreeMap::new();
             let mut cooling: BTreeMap<RoomId, Instant> = BTreeMap::new();
             let mut proven = Proven::default();
+            let mut fetcher = files.map(MirrorFetcher::new);
+            let mut pulse = StatusPulse::default();
             // Background pages recover old OFF work; Store open stays O(1).
             if task_book.ready() {
                 audit_disabled(&app, &task_book, &task_cancel, runtime_identity).await;
@@ -406,6 +439,9 @@ impl CachedMirrorRuntime {
                     task_book.changed(None);
                 }
                 let now = Instant::now();
+                if let Some(fetcher) = fetcher.as_mut() {
+                    fetcher.wake(&app, now);
+                }
                 cooling.retain(|_, until| *until > now);
                 let wait = match task_book.next(now, &cooling) {
                     Due::Room(room) => {
@@ -421,6 +457,8 @@ impl CachedMirrorRuntime {
                                 room,
                                 Arc::clone(&control),
                                 &mut proven,
+                                fetcher.as_mut(),
+                                &mut pulse,
                             );
                             tokio::pin!(job);
                             // Activity during the pass only marks Spaces dirty.
@@ -440,8 +478,12 @@ impl CachedMirrorRuntime {
                             }
                         };
                         cooling.insert(room, Instant::now() + COOLDOWN);
+                        pulse.flush(&app);
                         if !enabled {
                             proven.forget(room);
+                            if let Some(fetcher) = fetcher.as_mut() {
+                                fetcher.forget(room);
+                            }
                         }
                         if let Ok(Some(pass)) = outcome {
                             if enabled {
@@ -465,6 +507,11 @@ impl CachedMirrorRuntime {
                     }
                     Due::At(until) => Some(until),
                     Due::Idle => None,
+                };
+                let fetch_wake = fetcher.as_ref().and_then(MirrorFetcher::next_wake);
+                let wait = match (wait, fetch_wake) {
+                    (Some(wait), Some(fetch)) => Some(wait.min(fetch)),
+                    (wait, fetch) => wait.or(fetch),
                 };
                 let cooled = async move {
                     match wait {
@@ -560,10 +607,16 @@ enum Candidate {
     Skip,
     /// The store already holds this exact interest: nothing to decrypt again.
     Held(MirrorContentBinding),
+    /// Readable, with no local custody of its bytes.
+    Missing {
+        binding: MirrorContentBinding,
+        created_at_ms: u64,
+    },
     Readable {
         readable: ReadableCachedMirror,
         observed: Option<MirrorInterestObservation>,
         binding: MirrorContentBinding,
+        created_at_ms: u64,
     },
 }
 
@@ -654,6 +707,7 @@ async fn blocking<T: Send + 'static>(
         .await
         .map_err(|_| PassError::Unavailable)?
 }
+#[allow(clippy::too_many_arguments)]
 async fn run_pass(
     app: Arc<HubApp>,
     repository: Arc<CachedMirrorRepository>,
@@ -661,6 +715,8 @@ async fn run_pass(
     room: RoomId,
     control: Arc<MirrorJobControl>,
     proven: &mut Proven,
+    mut files: Option<&mut MirrorFetcher>,
+    pulse: &mut StatusPulse,
 ) -> Result<Option<CompletedPass>, PassError> {
     let app_begin = Arc::clone(&app);
     let ctl = Arc::clone(&control);
@@ -721,6 +777,13 @@ async fn run_pass(
         control,
         state: Some(Arc::clone(&state)),
     };
+    let inputs = PassInputs {
+        app: &app,
+        repository: &repository,
+        device: &device,
+        state: &state,
+        pass: &pass,
+    };
     let mut cursor = None;
     for (topic, channel) in topics {
         let mut after = None;
@@ -738,205 +801,60 @@ async fn run_pass(
                     .map_err(|_| PassError::Unavailable)
             })
             .await?;
+            let mut missing = Vec::new();
             for candidate in &page.candidates {
                 if pass.control.cancelled.load(Ordering::Acquire) {
                     return Ok(None);
                 }
-                let proven_key = (
-                    room,
-                    candidate.origin_operation_id,
-                    candidate.create_operation_id,
-                );
-                // Promoted earlier this session at this exact binding and still
-                // held: no proof, decrypt or owner lock is needed again.
-                if let Some(binding) = proven.get(&proven_key) {
-                    if app
-                        .store()
-                        .mirror_interest_observation(room, binding.content_id)?
-                        .is_some_and(|held| held.binding == binding)
-                    {
-                        continue;
+                match keep_candidate(&inputs, proven, channel, *candidate).await? {
+                    Kept::Skip => {}
+                    Kept::Held { content, promoted } => {
+                        if let Some(files) = files.as_deref_mut() {
+                            files.settled(room, content);
+                        }
+                        if promoted {
+                            pulse.held_changed(&app);
+                        }
                     }
-                    proven.remove(&proven_key);
+                    Kept::Missing {
+                        created_at_ms,
+                        binding,
+                    } => missing.push((created_at_ms, *candidate, binding)),
+                    Kept::Stop => return Ok(None),
                 }
-                let target = MirrorSourceTarget {
-                    channel_id: channel,
-                    create_operation_id: candidate.create_operation_id,
-                    origin_operation_id: candidate.origin_operation_id,
-                    ..pass.source.target()
-                };
-                let app_proof = Arc::clone(&app);
-                let repo = Arc::clone(&repository);
-                let key = Arc::clone(&device);
-                let actor = Arc::clone(&state);
-                let baseline = pass.source.clone();
-                let ctl = Arc::clone(&pass.control);
-                let epoch = pass.epoch;
-                let readable = blocking(move || {
-                    let rooms = app_proof.scoped_rooms();
-                    // Explicit current channel access denial safely skips this topic's
-                    // hints; incomplete data/key/signature proof does NOT complete it.
-                    if actor
-                        .channel_lane_basis(channel, target.local_account_id)
-                        .is_none()
-                        || actor
-                            .channel_history(target.local_account_id, channel)
-                            .is_none()
-                    {
-                        return Ok(Candidate::Skip);
-                    }
-                    let source = app_proof.store().capture_mirror_custody_source(
-                        target,
-                        dummy_binding(),
-                        &[],
-                    )?;
-                    if !baseline.same_room_context(&source) {
-                        return Err(MirrorBookkeepingError::SourceChanged.into());
-                    }
-                    let used = std::cell::Cell::new(source.evidence_bytes());
-                    let Some(selected) = rooms.mirror_message_selection(
-                        &source,
-                        epoch,
-                        Arc::clone(&actor),
-                        &used,
-                    )?
-                    else {
-                        return Err(PassError::Unavailable);
-                    };
-                    if !actor
-                        .channel_history(target.local_account_id, channel)
-                        .expect("checked entitlement")
-                        .shows(selected.created_at_ms)
-                    {
-                        prove_history_denial(&app_proof, &actor, &source, epoch, &selected, &used)?;
-                        return Ok(Candidate::Skip);
-                    }
-                    let Some(origin) =
-                        index::mirror_indexed_attachment(&app_proof, actor, &source, epoch, &used)?
-                    else {
-                        return Err(PassError::Unavailable);
-                    };
-                    let scope = derive_room_scope_id(&authoring::writer_scope(
-                        room,
-                        channel,
-                        origin.account_id,
-                        origin.membership_operation_id,
-                    ))
-                    .map_err(super::ScopedRoomError::from)?;
-                    let remaining =
-                        hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES
-                            .checked_sub(used.get())
-                            .ok_or(MirrorBookkeepingError::EvidenceLimit)?;
-                    let Some((original, original_bytes)) =
-                        app_proof.store().mirror_key_grant_source_operation(
-                            &source,
-                            epoch,
-                            scope,
-                            target.origin_operation_id,
-                            remaining,
-                        )?
-                    else {
-                        return Err(PassError::Unavailable);
-                    };
-                    let publication =
-                        hub_core::channel_publication::decode_scoped_channel_publication(&original)
-                            .map_err(super::ScopedRoomError::from)?;
-                    let binding = MirrorContentBinding {
-                        content_id: publication.commitment.binding.content_id,
-                        blob: hub_store::PhysicalBlobKey::from_bytes(
-                            *publication
-                                .commitment
-                                .binding
-                                .ciphertext_blob_hash
-                                .as_bytes(),
+            }
+            if let Some(files) = files.as_deref_mut() {
+                // Newest first; each file fetched is kept as mirror custody at once.
+                missing.sort_by(|a, b| b.0.cmp(&a.0));
+                for (_, candidate, binding) in missing {
+                    let request = MirrorFileRequest {
+                        room_id: room,
+                        channel_id: channel,
+                        create_operation_id: candidate.create_operation_id,
+                        origin_operation_id: candidate.origin_operation_id,
+                        content_id: binding.content_id,
+                        ciphertext_blob_hash: CiphertextBlobHash::from_bytes(
+                            *binding.blob.as_bytes(),
                         ),
-                        exact_bytes: publication.commitment.binding.ciphertext_bytes,
+                        ciphertext_bytes: binding.exact_bytes,
                     };
-                    let budget =
-                        hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES
-                            .checked_sub(used.get())
-                            .and_then(|n| n.checked_sub(original_bytes))
-                            .ok_or(MirrorBookkeepingError::EvidenceLimit)?;
-                    drop(original);
-                    drop(publication);
-                    drop(source);
-                    // An interest this device already promoted (it carries its
-                    // reference provenance) at this exact binding keeps the bytes:
-                    // proving and stream-decrypting it again would change nothing.
-                    let held = app_proof
-                        .store()
-                        .mirror_interest_reproof_input(room, binding.content_id)?;
-                    if let Some(held) = &held
-                        && held.target().is_some()
-                        && held.observation().binding == binding
-                    {
-                        return Ok(Candidate::Held(binding));
+                    match files.fetch(&app, request, &pass.control.stop).await {
+                        Fetched::Got => {}
+                        Fetched::Skipped => continue,
+                        Fetched::Stop => return Ok(None),
                     }
-                    let observed = held.map(|held| held.observation());
-                    let readable = rooms.prove_readable_cached_mirror_with_budget(
-                        &repo,
-                        &key,
-                        target,
-                        binding,
-                        epoch,
-                        observed,
-                        &ctl.cancelled,
-                        budget,
-                    )?;
-                    match readable {
-                        Some(readable) => Ok(Candidate::Readable {
-                            readable,
-                            observed,
-                            binding,
-                        }),
-                        None => Err(PassError::Unavailable),
-                    }
-                })
-                .await?;
-                let (readable, observed, binding) = match readable {
-                    Candidate::Skip => continue,
-                    Candidate::Held(binding) => {
-                        proven.insert(proven_key, binding);
-                        continue;
-                    }
-                    Candidate::Readable {
-                        readable,
-                        observed,
-                        binding,
-                    } => (readable, observed, binding),
-                };
-                #[cfg(test)]
-                app.scoped_room_runtime
-                    .cached_mirrors()
-                    .stream_decrypts
-                    .fetch_add(1, Ordering::Relaxed);
-                let pinned = readable
-                    .pin_local(Arc::clone(&pass.control.cancelled))
-                    .await?;
-                let Some(pinned) = pinned else {
-                    // A missing byte stream cannot retire prior good retention.
-                    if observed.is_some() {
-                        return Ok(None);
-                    } else {
-                        continue;
-                    }
-                };
-                #[cfg(test)]
-                {
-                    let pause = pass.control.pause.lock().unwrap().take();
-                    if let Some(pause) = pause {
-                        pause.entered.send_replace(true);
-                        pause.release.cancelled().await;
+                    match keep_candidate(&inputs, proven, channel, candidate).await? {
+                        Kept::Held { content, promoted } => {
+                            files.settled(room, content);
+                            if promoted {
+                                pulse.held_changed(&app);
+                            }
+                        }
+                        Kept::Stop => return Ok(None),
+                        // Fetched yet not keepable now: the next pass looks again.
+                        Kept::Skip | Kept::Missing { .. } => {}
                     }
                 }
-                let app_promote = Arc::clone(&app);
-                let ctl = Arc::clone(&pass.control);
-                if !blocking(move || pinned.promote_for_runtime(&app_promote, now_ms()?, &ctl))
-                    .await?
-                {
-                    return Ok(None);
-                }
-                proven.insert(proven_key, binding);
             }
             app.store()
                 .mirror_grant_source_is_current(&pass.source, pass.epoch)?;
@@ -1003,6 +921,270 @@ async fn run_pass(
     }
     Ok(Some(pass))
 }
+
+/// What one pass reads every candidate with.
+struct PassInputs<'a> {
+    app: &'a Arc<HubApp>,
+    repository: &'a Arc<CachedMirrorRepository>,
+    device: &'a Arc<DeviceKeyBundle>,
+    state: &'a Arc<hub_room::GovernanceState>,
+    pass: &'a CompletedPass,
+}
+
+/// One candidate's outcome in a pass.
+enum Kept {
+    /// Nothing to keep: not readable here now, or a proven history denial.
+    Skip,
+    /// Held as mirror custody; `promoted` when this pass made it so.
+    Held { content: ContentId, promoted: bool },
+    /// Readable here, but its bytes are not on this device.
+    Missing {
+        created_at_ms: u64,
+        binding: MirrorContentBinding,
+    },
+    /// The pass ends: cancelled, or a promotion or prior retention was refused.
+    Stop,
+}
+
+async fn keep_candidate(
+    inputs: &PassInputs<'_>,
+    proven: &mut Proven,
+    channel: RoomChannelId,
+    candidate: ScopedAttachmentReferenceCandidate,
+) -> Result<Kept, PassError> {
+    let PassInputs {
+        app,
+        repository,
+        device,
+        state,
+        pass,
+    } = *inputs;
+    let room = pass.room;
+    let proven_key = (
+        room,
+        candidate.origin_operation_id,
+        candidate.create_operation_id,
+    );
+    // Promoted earlier this session at this exact binding and still
+    // held: no proof, decrypt or owner lock is needed again.
+    if let Some(binding) = proven.get(&proven_key) {
+        if app
+            .store()
+            .mirror_interest_observation(room, binding.content_id)?
+            .is_some_and(|held| held.binding == binding)
+        {
+            return Ok(Kept::Held {
+                content: binding.content_id,
+                promoted: false,
+            });
+        }
+        proven.remove(&proven_key);
+    }
+    let target = MirrorSourceTarget {
+        channel_id: channel,
+        create_operation_id: candidate.create_operation_id,
+        origin_operation_id: candidate.origin_operation_id,
+        ..pass.source.target()
+    };
+    let app_proof = Arc::clone(app);
+    let repo = Arc::clone(repository);
+    let key = Arc::clone(device);
+    let actor = Arc::clone(state);
+    let baseline = pass.source.clone();
+    let ctl = Arc::clone(&pass.control);
+    let epoch = pass.epoch;
+    let classified = blocking(move || {
+        let rooms = app_proof.scoped_rooms();
+        // Explicit current channel access denial safely skips this topic's
+        // hints; incomplete data/key/signature proof does NOT complete it.
+        if actor
+            .channel_lane_basis(channel, target.local_account_id)
+            .is_none()
+            || actor
+                .channel_history(target.local_account_id, channel)
+                .is_none()
+        {
+            return Ok(Candidate::Skip);
+        }
+        let source =
+            app_proof
+                .store()
+                .capture_mirror_custody_source(target, dummy_binding(), &[])?;
+        if !baseline.same_room_context(&source) {
+            return Err(MirrorBookkeepingError::SourceChanged.into());
+        }
+        let used = std::cell::Cell::new(source.evidence_bytes());
+        let Some(selected) =
+            rooms.mirror_message_selection(&source, epoch, Arc::clone(&actor), &used)?
+        else {
+            return Err(PassError::Unavailable);
+        };
+        let created_at_ms = selected.created_at_ms;
+        if !actor
+            .channel_history(target.local_account_id, channel)
+            .expect("checked entitlement")
+            .shows(created_at_ms)
+        {
+            prove_history_denial(&app_proof, &actor, &source, epoch, &selected, &used)?;
+            return Ok(Candidate::Skip);
+        }
+        let Some(origin) =
+            index::mirror_indexed_attachment(&app_proof, actor, &source, epoch, &used)?
+        else {
+            return Err(PassError::Unavailable);
+        };
+        let scope = derive_room_scope_id(&authoring::writer_scope(
+            room,
+            channel,
+            origin.account_id,
+            origin.membership_operation_id,
+        ))
+        .map_err(super::ScopedRoomError::from)?;
+        let remaining = hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES
+            .checked_sub(used.get())
+            .ok_or(MirrorBookkeepingError::EvidenceLimit)?;
+        let Some((original, original_bytes)) =
+            app_proof.store().mirror_key_grant_source_operation(
+                &source,
+                epoch,
+                scope,
+                target.origin_operation_id,
+                remaining,
+            )?
+        else {
+            return Err(PassError::Unavailable);
+        };
+        let publication =
+            hub_core::channel_publication::decode_scoped_channel_publication(&original)
+                .map_err(super::ScopedRoomError::from)?;
+        let binding = MirrorContentBinding {
+            content_id: publication.commitment.binding.content_id,
+            blob: hub_store::PhysicalBlobKey::from_bytes(
+                *publication
+                    .commitment
+                    .binding
+                    .ciphertext_blob_hash
+                    .as_bytes(),
+            ),
+            exact_bytes: publication.commitment.binding.ciphertext_bytes,
+        };
+        let budget = hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES
+            .checked_sub(used.get())
+            .and_then(|n| n.checked_sub(original_bytes))
+            .ok_or(MirrorBookkeepingError::EvidenceLimit)?;
+        drop(original);
+        drop(publication);
+        drop(source);
+        // An interest this device already promoted (it carries its
+        // reference provenance) at this exact binding keeps the bytes:
+        // proving and stream-decrypting it again would change nothing.
+        let held = app_proof
+            .store()
+            .mirror_interest_reproof_input(room, binding.content_id)?;
+        if let Some(held) = &held
+            && held.target().is_some()
+            && held.observation().binding == binding
+        {
+            return Ok(Candidate::Held(binding));
+        }
+        // No local custody of these bytes at all: a fetch comes first.
+        if app_proof
+            .store()
+            .physical_blobs()
+            .get(binding.blob)
+            .map_err(MirrorBookkeepingError::from)?
+            .is_none()
+        {
+            return Ok(Candidate::Missing {
+                binding,
+                created_at_ms,
+            });
+        }
+        let observed = held.map(|held| held.observation());
+        let readable = rooms.prove_readable_cached_mirror_with_budget(
+            &repo,
+            &key,
+            target,
+            binding,
+            epoch,
+            observed,
+            &ctl.cancelled,
+            budget,
+        )?;
+        match readable {
+            Some(readable) => Ok(Candidate::Readable {
+                readable,
+                observed,
+                binding,
+                created_at_ms,
+            }),
+            None => Err(PassError::Unavailable),
+        }
+    })
+    .await?;
+    let (readable, observed, binding, created_at_ms) = match classified {
+        Candidate::Skip => return Ok(Kept::Skip),
+        Candidate::Held(binding) => {
+            proven.insert(proven_key, binding);
+            return Ok(Kept::Held {
+                content: binding.content_id,
+                promoted: false,
+            });
+        }
+        Candidate::Missing {
+            binding,
+            created_at_ms,
+        } => {
+            return Ok(Kept::Missing {
+                created_at_ms,
+                binding,
+            });
+        }
+        Candidate::Readable {
+            readable,
+            observed,
+            binding,
+            created_at_ms,
+        } => (readable, observed, binding, created_at_ms),
+    };
+    #[cfg(test)]
+    app.scoped_room_runtime
+        .cached_mirrors()
+        .stream_decrypts
+        .fetch_add(1, Ordering::Relaxed);
+    let pinned = readable
+        .pin_local(Arc::clone(&pass.control.cancelled))
+        .await?;
+    let Some(pinned) = pinned else {
+        // A missing byte stream cannot retire prior good retention.
+        return Ok(match observed {
+            Some(_) => Kept::Stop,
+            None => Kept::Missing {
+                created_at_ms,
+                binding,
+            },
+        });
+    };
+    #[cfg(test)]
+    {
+        let pause = pass.control.pause.lock().unwrap().take();
+        if let Some(pause) = pause {
+            pause.entered.send_replace(true);
+            pause.release.cancelled().await;
+        }
+    }
+    let app_promote = Arc::clone(app);
+    let ctl = Arc::clone(&pass.control);
+    if !blocking(move || pinned.promote_for_runtime(&app_promote, now_ms()?, &ctl)).await? {
+        return Ok(Kept::Stop);
+    }
+    proven.insert(proven_key, binding);
+    Ok(Kept::Held {
+        content: binding.content_id,
+        promoted: true,
+    })
+}
+
 async fn cleanup_pass(app: &Arc<HubApp>, pass: &CompletedPass) {
     // Exact selected-row/fence parity is NOT a complete content/decrypt
     // projection witness. An absent derived ref cannot authorize retirement.

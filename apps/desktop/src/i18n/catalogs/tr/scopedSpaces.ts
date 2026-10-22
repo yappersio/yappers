@@ -462,6 +462,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   mirrorSpacePermissionDescription: "Bu Space'in tam kopyasını kendi cihazında tutup üyelerle paylaşabilir.",
   mirrorNotPermitted: "Rolün bu Space'i aynalamaya izin vermiyor.",
   mirrorRevoked: "Aynalık durdu: rolün artık buna izin vermiyor.",
+  mirrorHolding: (size: string): string => `Bu cihazda ${size} tutuluyor`,
+  mirrorPausedDiskFull: "Aynalık duraklatıldı: disk neredeyse dolu.",
   settingsPanelTitle: "Space ayarları",
   updateToManage: "Bu Space'i yönetmek için güncelle",
   joinPolicyHeading: "Kimler katılabilir",

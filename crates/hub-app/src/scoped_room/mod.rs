@@ -136,6 +136,8 @@ mod governance;
 #[cfg(test)]
 mod governance_tests;
 mod mirror_custody_proof;
+// A Space mirror's fetch of the files it does not hold yet.
+mod mirror_files;
 mod mirror_grants;
 // The Space mirror's gate: who may mirror, the local switch keyed on it, a
 // revoked mirror, and the presence hint counted only from permitted members.
@@ -144,6 +146,11 @@ mod mirror_gate_tests;
 pub(crate) use cached_mirror_runtime::CachedMirrorRuntime;
 #[cfg(test)]
 pub(crate) use mirror_custody_proof::CachedMirrorRepository;
+pub use mirror_files::ScopedMirrorStatus;
+pub(crate) use mirror_files::{
+    MirrorFetchConfig, MirrorFetchFailure, MirrorFetchFuture, MirrorFileRequest, MirrorFileSource,
+    MirrorFiles,
+};
 
 // ADR 0055 plan slice S35: the Space's history policy for new members.
 mod history;

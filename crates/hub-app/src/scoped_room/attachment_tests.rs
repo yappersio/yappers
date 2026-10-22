@@ -68,6 +68,7 @@ use super::{
 };
 
 mod commit_point_tests;
+mod mirror_fetch_tests;
 
 struct TestAccount {
     _dir: tempfile::TempDir,
@@ -3037,6 +3038,7 @@ async fn cached_runtime_pages_real_references_and_joins_on_off_without_removing_
             .unwrap()
             .into_shared_signing_device(),
         owner.blobs.clone(),
+        None,
     )
     .unwrap();
     wait_cached_progress(&owner, room, |progress| {
@@ -3166,6 +3168,7 @@ async fn cached_runtime_off_waits_for_actual_pinned_job_and_prevents_stale_promo
             .unwrap()
             .into_shared_signing_device(),
         owner.blobs.clone(),
+        None,
     )
     .unwrap();
     owner
@@ -3272,6 +3275,7 @@ async fn cached_runtime_unknown_preferences_preserve_prior_good_until_explicit_e
             .unwrap()
             .into_shared_signing_device(),
         owner.blobs.clone(),
+        None,
     )
     .unwrap();
     for _ in 0..32 {
@@ -3379,6 +3383,7 @@ async fn dropped_cached_runtime_keeps_registration_until_the_actual_pinned_job_e
         Arc::clone(&owner.app),
         Arc::clone(&device),
         owner.blobs.clone(),
+        None,
     )
     .unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(60), pause.entered())
@@ -3389,7 +3394,8 @@ async fn dropped_cached_runtime_keeps_registration_until_the_actual_pinned_job_e
         super::CachedMirrorRuntime::spawn(
             Arc::clone(&owner.app),
             Arc::clone(&device),
-            owner.blobs.clone()
+            owner.blobs.clone(),
+            None,
         )
         .is_none(),
         "the old actual job still owns the sole-account registration"
@@ -3401,6 +3407,7 @@ async fn dropped_cached_runtime_keeps_registration_until_the_actual_pinned_job_e
                 Arc::clone(&owner.app),
                 Arc::clone(&device),
                 owner.blobs.clone(),
+                None,
             ) {
                 break runtime;
             }
@@ -3456,6 +3463,7 @@ async fn cached_runtime_missing_derived_reference_preserves_enabled_prior_good()
             .unwrap()
             .into_shared_signing_device(),
         owner.blobs.clone(),
+        None,
     )
     .unwrap();
     wait_cached_progress(&owner, room, |progress| {
@@ -3519,6 +3527,7 @@ fn spawn_cached_runtime(owner: &TestAccount) -> super::CachedMirrorRuntime {
             .unwrap()
             .into_shared_signing_device(),
         owner.blobs.clone(),
+        None,
     )
     .unwrap()
 }

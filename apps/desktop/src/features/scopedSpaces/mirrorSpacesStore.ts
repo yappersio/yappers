@@ -2,7 +2,8 @@ import { useEffect } from "react";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 import { commandErrorCode } from "../../bridge/commandErrors";
-import { readMirrorSpaces, writeMirrorSpace } from "../../bridge/scopedMirrorBridge";
+import { readMirrorSpaces, writeMirrorSpace, type MirrorSpaceStatus } from "../../bridge/scopedMirrorBridge";
+import { listenForInvalidations } from "../../bridge/stateEvents";
 import { matchesSessionIdentity, nativeSessionKey, type NativeSessionBinding } from "../../bridge/sessionBinding";
 import { currentSessions } from "../../state/session/currentSession";
 import { deviceRevocationState } from "../devices/deviceRevocationState";
@@ -10,10 +11,12 @@ import { deviceRevocationState } from "../devices/deviceRevocationState";
 export interface MirrorSpacesState {
   binding: NativeSessionBinding | null; spaces: ReadonlySet<string>;
   requested: { spaceId: string; enabled: boolean } | null; failed: boolean;
+  /** What this device keeps per mirrored Space, re-read on every `mirror` invalidation. */
+  status: ReadonlyMap<string, MirrorSpaceStatus>; diskPauses: number;
 }
 /** How a mirror change ended: saved, refused for want of the standing to mirror, or not saved. */
 export type MirrorSetResult = "saved" | "not_permitted" | "failed";
-const empty = (): MirrorSpacesState => ({ binding: null, spaces: new Set(), requested: null, failed: false });
+const empty = (): MirrorSpacesState => ({ binding: null, spaces: new Set(), requested: null, failed: false, status: new Map(), diskPauses: 0 });
 const store = createStore<MirrorSpacesState>()(empty);
 let generation = 0, ownerKey: string | null = null, holders = 0;
 let release: (() => void) | null = null;
@@ -32,13 +35,29 @@ function synchronize() {
     if (mine !== generation || !owner.session.current() || !matchesSessionIdentity(snapshot.binding, owner.session)) return;
     const native = deviceRevocationState.getSnapshot();
     if (native !== null && nativeSessionKey(native) !== nativeSessionKey(snapshot.binding)) return;
-    store.setState({ binding: snapshot.binding, spaces: new Set(snapshot.spaceIds), failed: !snapshot.saved });
+    store.setState({ binding: snapshot.binding, spaces: new Set(snapshot.spaceIds), failed: !snapshot.saved,
+      status: snapshot.status, diskPauses: snapshot.diskPauses });
   }).catch(() => { if (mine === generation) store.setState({ failed: true }); });
+}
+/** Re-reads what the mirror holds; the toggles stay as they are while a change is in flight. */
+function refreshStatus() {
+  const owner = currentOwner(), mine = generation, binding = store.getState().binding;
+  if (owner === null || binding === null) return;
+  void readMirrorSpaces().then(snapshot => {
+    if (mine !== generation || !owner.session.current() || nativeSessionKey(snapshot.binding) !== nativeSessionKey(binding)) return;
+    store.setState(store.getState().requested === null
+      ? { spaces: new Set(snapshot.spaceIds), status: snapshot.status, diskPauses: snapshot.diskPauses }
+      : { status: snapshot.status, diskPauses: snapshot.diskPauses });
+  }).catch(() => undefined);
 }
 function hold() {
   if (++holders === 1) {
     const session = currentSessions.subscribe(synchronize), native = deviceRevocationState.subscribe(synchronize);
-    release = () => { session(); native(); };
+    let alive = true, unlisten: (() => void) | null = null;
+    void listenForInvalidations(event => {
+      if (event.full || event.scopes.some(scope => scope.kind === "mirror")) refreshStatus();
+    }).then(stop => { if (alive) unlisten = stop; else stop(); }, () => undefined);
+    release = () => { session(); native(); alive = false; unlisten?.(); };
     synchronize();
   }
   return () => { if (--holders === 0) { release?.(); release = null; ownerKey = null; generation += 1; explained.clear(); store.setState(empty()); } };
@@ -63,7 +82,8 @@ export const mirrorSpaces = {
         if (mine === generation) store.setState({ requested: null, failed: true });
         return "failed";
       }
-      store.setState({ spaces: new Set(response.spaceIds), requested: null, failed: !response.saved });
+      store.setState({ spaces: new Set(response.spaceIds), requested: null, failed: !response.saved,
+        status: response.status, diskPauses: response.diskPauses });
       return response.saved ? "saved" : "failed";
     } catch (error) {
       // A refusal for want of the standing saved nothing and changed nothing.

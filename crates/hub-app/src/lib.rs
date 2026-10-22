@@ -479,6 +479,7 @@ pub use scoped_attachment_fetch::{
 pub use scoped_invite_link::{SCOPED_INVITE_LINK_PREFIX, ScopedInviteLink, ScopedInviteLinkError};
 pub use scoped_join_link::{SCOPED_JOIN_LINK_PREFIX, ScopedJoinLink, ScopedJoinLinkError};
 pub use scoped_link_display_hint::ScopedLinkDisplayHint;
+pub use scoped_room::ScopedMirrorStatus;
 pub use scoped_room::{
     EstablishedScopedSession, JoinWorkError, MAX_SCOPED_CHANNEL_UNREAD_COUNT,
     MAX_SCOPED_MESSAGE_PAGE_MESSAGES, MAX_SCOPED_MESSAGE_REACTORS,

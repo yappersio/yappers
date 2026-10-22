@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { listenForMirrorRevoked } from "../../bridge/scopedMirrorBridge";
 import { useI18n } from "../../i18n/I18nProvider";
+import { formatBytes } from "../../i18n/format";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { toast } from "../../shared/ui/overlay/toast";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
@@ -44,7 +45,8 @@ export function useMirrorControls(accountId?: string) {
         if (!result.ok) toast.show({ tone: "danger", title: text.mirrorOnDevice, description: result.message });
       }
     }
-    return { checked, disabled, busy: state.requested !== null, failed: state.failed, change };
+    const heldBytes = state.spaces.has(spaceId) ? state.status.get(spaceId)?.heldBytes ?? null : null;
+    return { checked, disabled, busy: state.requested !== null, failed: state.failed, heldBytes, change };
   };
 }
 export function useMirrorControl(spaceId: string, accountId?: string) { return useMirrorControls(accountId)(spaceId); }
@@ -53,9 +55,15 @@ export function mirrorMenuEntry(control: ReturnType<typeof useMirrorControl>, la
     onCheckedChange: enabled => { void control.change(enabled); } };
 }
 export function ScopedMirrorControl({ spaceId }: { spaceId: string }) {
-  const control = useMirrorControl(spaceId), { messages } = useI18n(), text = messages.scopedSpaces;
+  const control = useMirrorControl(spaceId), { messages, localeTag } = useI18n(), text = messages.scopedSpaces;
+  const description = control.heldBytes === null ? text.mirrorHelp : <>
+    {text.mirrorHelp}
+    <span data-scope="mirror-control" data-part="holding" className="hub-has-scope hub-scope-mirror-control hub-has-part hub-part-holding">
+      {text.mirrorHolding(formatBytes(control.heldBytes, localeTag, messages.common.units))}
+    </span>
+  </>;
   return <>
-    <HubSwitch label={text.mirrorOnDevice} description={text.mirrorHelp} checked={control.checked}
+    <HubSwitch label={text.mirrorOnDevice} description={description} checked={control.checked}
       disabled={control.disabled} busy={control.busy} onCheckedChange={enabled => { void control.change(enabled); }} />
     {control.failed && <p role="alert">{text.mirrorNotSaved}</p>}
   </>;
@@ -75,5 +83,18 @@ export function MirrorRevokedToast() {
     }).then(stop => { if (disposed) stop(); else unlisten = stop; }).catch(() => {});
     return () => { disposed = true; unlisten?.(); };
   }, [text.mirrorRevoked]);
+  return null;
+}
+
+/** Each pause of mirror fetching for a nearly full disk, told once in a toast. */
+let toldDiskPauses = 0;
+export function MirrorDiskNotice() {
+  const state = useMirrorSpaces(), { messages } = useI18n(), text = messages.scopedSpaces;
+  const paused = [...state.status.values()].some(status => status.pausedForDisk);
+  useEffect(() => {
+    if (state.diskPauses <= toldDiskPauses) return;
+    toldDiskPauses = state.diskPauses;
+    if (paused) toast.show({ tone: "warning", title: text.mirrorPausedDiskFull, dedupeKey: "mirror-disk-paused" });
+  }, [state.diskPauses, paused, text]);
   return null;
 }

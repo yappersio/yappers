@@ -428,3 +428,102 @@ fn local_interest_worst_case_fits_the_row_bound_and_other_shapes_fail_closed() {
     truncated.pop();
     assert!(postcard::from_bytes::<InterestRow>(&truncated).is_err());
 }
+
+#[test]
+fn held_bytes_follow_every_interest_write_of_their_room() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let epoch = store.begin_mirror_epoch(room(1), 0, true).unwrap().epoch;
+    let mut large = binding(2);
+    large.exact_bytes = 250;
+    store
+        .put_mirror_interest(room(1), epoch, None, binding(1))
+        .unwrap();
+    store
+        .put_mirror_interest(room(1), epoch, None, large)
+        .unwrap();
+    let other = store.begin_mirror_epoch(room(2), 0, true).unwrap().epoch;
+    store
+        .put_mirror_interest(room(2), other, None, binding(3))
+        .unwrap();
+    assert_eq!(store.mirror_room_held_bytes(room(1)).unwrap(), 350);
+    assert_eq!(store.mirror_room_held_bytes(room(2)).unwrap(), 100);
+    assert_eq!(store.mirror_room_held_bytes(room(9)).unwrap(), 0);
+    // A renewed interest replaces its own bytes, never adds them twice.
+    let renewed = store
+        .begin_mirror_epoch(room(1), epoch, true)
+        .unwrap()
+        .epoch;
+    store
+        .put_mirror_interest(
+            room(1),
+            renewed,
+            Some(observed(epoch, binding(1))),
+            binding(1),
+        )
+        .unwrap();
+    assert_eq!(store.mirror_room_held_bytes(room(1)).unwrap(), 350);
+    let off = store
+        .begin_mirror_epoch(room(1), renewed, false)
+        .unwrap()
+        .epoch;
+    store
+        .remove_mirror_interest(room(1), off, observed(renewed, binding(1)))
+        .unwrap();
+    assert_eq!(store.mirror_room_held_bytes(room(1)).unwrap(), 250);
+    store
+        .remove_mirror_interest(room(1), off, observed(epoch, large))
+        .unwrap();
+    assert_eq!(store.mirror_room_held_bytes(room(1)).unwrap(), 0);
+    drop(store);
+    let store = Store::open(Some(dir.path())).unwrap();
+    assert_eq!(store.mirror_room_held_bytes(room(2)).unwrap(), 100);
+}
+
+#[test]
+fn mirror_custody_survives_an_eviction_pass() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let (mirrored, cached) = (binding(1), binding(2));
+    for value in [mirrored, cached] {
+        store
+            .physical_blobs()
+            .add_owner(
+                value.blob,
+                value.exact_bytes,
+                PhysicalBlobOwner {
+                    kind: PhysicalBlobOwnerKind::ScopedAttachmentCopy(value.content_id),
+                },
+                10,
+            )
+            .unwrap();
+    }
+    // A mirror's fetched copy becomes its custody, as its promotion makes it.
+    store
+        .physical_blobs()
+        .swap_scoped_attachment_mirror(
+            mirrored.blob,
+            mirrored.exact_bytes,
+            mirrored.content_id,
+            revision(&store, mirrored),
+            true,
+            11,
+        )
+        .unwrap();
+    store.set_storage_budget(crate::physical_blobs::budget::StorageBudget::Fixed(0));
+    store.enforce_storage_budget(12).unwrap();
+    assert!(store.physical_blobs().is_held(mirrored.blob).unwrap());
+    assert!(
+        store
+            .physical_blobs()
+            .owners(mirrored.blob, 10)
+            .unwrap()
+            .iter()
+            .any(|owner| owner.kind
+                == PhysicalBlobOwnerKind::ScopedAttachmentMirror(mirrored.content_id))
+    );
+    assert!(
+        !store.physical_blobs().is_held(cached.blob).unwrap(),
+        "an ordinary copy is released"
+    );
+}

@@ -87,6 +87,13 @@ pub struct StorageBudgetStatus {
     pub full: bool,
 }
 
+/// The data folder's volume: what is free for this user and its whole size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VolumeSpace {
+    pub free_bytes: u64,
+    pub total_bytes: u64,
+}
+
 #[derive(Default)]
 pub(crate) struct StoreHealth {
     tables: Mutex<Vec<StoreTableHealth>>,
@@ -539,10 +546,16 @@ impl Store {
         {
             return budget;
         }
-        volume_free_bytes(self.data_dir()).map_or(
+        volume_space(self.data_dir()).map_or(
             StorageBudget::Fixed(DEFAULT_CONTENT_STORAGE_BUDGET_BYTES),
-            StorageBudget::FreeSpace,
+            |space| StorageBudget::FreeSpace(space.free_bytes),
         )
+    }
+
+    /// The free and total bytes of the data folder's volume, `None` when the
+    /// platform does not say.
+    pub fn data_volume_space(&self) -> Option<VolumeSpace> {
+        volume_space(self.data_dir())
     }
 
     /// Replaces the budget for a test and lets the next write scan at once.
@@ -610,7 +623,7 @@ impl Store {
 }
 
 #[cfg(windows)]
-fn volume_free_bytes(path: &Path) -> Option<u64> {
+fn volume_space(path: &Path) -> Option<VolumeSpace> {
     use std::os::windows::ffi::OsStrExt;
     use windows::{Win32::Storage::FileSystem::GetDiskFreeSpaceExW, core::PCWSTR};
 
@@ -620,22 +633,26 @@ fn volume_free_bytes(path: &Path) -> Option<u64> {
         .chain(Some(0))
         .collect::<Vec<_>>();
     let mut free = 0_u64;
-    // SAFETY: `path` is NUL-terminated and outlives the call; `free` is a
-    // valid place for the one value asked for.
+    let mut total = 0_u64;
+    // SAFETY: `path` is NUL-terminated and outlives the call; `free` and
+    // `total` are valid places for the two values asked for.
     unsafe {
         GetDiskFreeSpaceExW(
             PCWSTR(path.as_ptr()),
             Some(std::ptr::addr_of_mut!(free)),
-            None,
+            Some(std::ptr::addr_of_mut!(total)),
             None,
         )
     }
     .ok()?;
-    Some(free)
+    Some(VolumeSpace {
+        free_bytes: free,
+        total_bytes: total,
+    })
 }
 
 #[cfg(unix)]
-fn volume_free_bytes(path: &Path) -> Option<u64> {
+fn volume_space(path: &Path) -> Option<VolumeSpace> {
     use std::os::unix::ffi::OsStrExt;
 
     let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
@@ -647,12 +664,17 @@ fn volume_free_bytes(path: &Path) -> Option<u64> {
     // SAFETY: `statvfs` succeeded, so it filled `stat`.
     let stat = unsafe { stat.assume_init() };
     #[allow(clippy::useless_conversion)]
-    let free = u64::from(stat.f_bavail).saturating_mul(u64::from(stat.f_frsize));
-    Some(free)
+    let block = u64::from(stat.f_frsize);
+    #[allow(clippy::useless_conversion)]
+    let space = VolumeSpace {
+        free_bytes: u64::from(stat.f_bavail).saturating_mul(block),
+        total_bytes: u64::from(stat.f_blocks).saturating_mul(block),
+    };
+    Some(space)
 }
 
 #[cfg(not(any(windows, unix)))]
-fn volume_free_bytes(_: &Path) -> Option<u64> {
+fn volume_space(_: &Path) -> Option<VolumeSpace> {
     None
 }
 

@@ -486,6 +486,8 @@ export const scopedSpacesMessages = {
   mirrorSpacePermissionDescription: "Can keep a full copy of this Space on their device and share it with members.",
   mirrorNotPermitted: "Your role doesn't allow mirroring this Space.",
   mirrorRevoked: "Mirroring stopped: your role no longer allows it.",
+  mirrorHolding: (size: string): string => `Holding ${size} on this device`,
+  mirrorPausedDiskFull: "Mirroring paused: this disk is almost full.",
   settingsPanelTitle: "Space settings",
   updateToManage: "Update to manage this Space",
   joinPolicyHeading: "Who can join",

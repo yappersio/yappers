@@ -9,6 +9,10 @@
 //! fails as a network failure (a closed endpoint, a session client whose loop
 //! is gone): the caller drops it at shutdown and checks, after it ends,
 //! whether the network it started on is still the current one.
+//!
+//! Every fetch a person asks for counts as a foreground fetch while it runs
+//! ([`crate::scoped_attachment_fetch::ForegroundFetches`]); the Space mirror's
+//! own fetches ([`MirrorFileSource`]) wait them out.
 
 use std::sync::Arc;
 
@@ -22,11 +26,15 @@ use crate::dm_attachments::{
 };
 use crate::scoped_attachment_fetch::{
     ScopedAttachmentFetchError, ScopedAttachmentFetchGuards, ScopedAttachmentFetchOutcome,
-    ScopedSpaceAvatarFetchError, ScopedSpaceAvatarFetchOutcome, fetch_scoped_attachment_ciphertext,
-    fetch_scoped_member_photo_ciphertext, fetch_scoped_space_avatar_ciphertext,
+    ScopedSpaceAvatarFetchError, ScopedSpaceAvatarFetchOutcome, current_reference,
+    fetch_scoped_attachment_ciphertext, fetch_scoped_member_photo_ciphertext,
+    fetch_scoped_space_avatar_ciphertext,
 };
-use crate::scoped_room::ScopedRoomSessionClient;
-use crate::{AttachmentFetchIntent, HubApp};
+use crate::scoped_room::{
+    MirrorFetchFailure, MirrorFetchFuture, MirrorFileRequest, MirrorFileSource,
+    ScopedRoomSessionClient,
+};
+use crate::{AttachmentFetchIntent, AttachmentFetchMetadata, HubApp};
 
 /// See the module doc.
 #[derive(Clone)]
@@ -81,6 +89,7 @@ impl AccountAttachmentFetcher {
         origin_operation_id: RoomOperationId,
         intent: &AttachmentFetchIntent,
     ) -> Result<ScopedAttachmentFetchOutcome, ScopedAttachmentFetchError> {
+        let _foreground = self.guards.foreground.begin();
         let blobs = self
             .blobs
             .as_ref()
@@ -110,6 +119,7 @@ impl AccountAttachmentFetcher {
         &self,
         room_id: RoomId,
     ) -> Result<ScopedSpaceAvatarFetchOutcome, ScopedSpaceAvatarFetchError> {
+        let _foreground = self.guards.foreground.begin();
         let blobs = self
             .blobs
             .as_ref()
@@ -134,6 +144,7 @@ impl AccountAttachmentFetcher {
         room_id: RoomId,
         account_id: AccountId,
     ) -> Result<(), ScopedSpaceAvatarFetchError> {
+        let _foreground = self.guards.foreground.begin();
         let blobs = self
             .blobs
             .as_ref()
@@ -163,6 +174,7 @@ impl AccountAttachmentFetcher {
         content_id: ContentId,
         intent: &AttachmentFetchIntent,
     ) -> Result<DirectMessageAttachmentFetchOutcome, DirectMessageAttachmentFetchError> {
+        let _foreground = self.guards.foreground.begin();
         let blobs = self
             .blobs
             .as_ref()
@@ -180,5 +192,69 @@ impl AccountAttachmentFetcher {
             intent,
         )
         .await
+    }
+
+    /// A Space mirror's fetch of `request` (`crate::scoped_room::MirrorFiles`): the ordinary
+    /// scoped attachment fetch, with no person waiting on it, so not a foreground fetch. Its
+    /// intent is the reference as this device resolves it now, which must still name the
+    /// binding the mirror found.
+    async fn fetch_for_mirror(&self, request: MirrorFileRequest) -> Result<(), MirrorFetchFailure> {
+        let blobs = self.blobs.as_ref().ok_or(MirrorFetchFailure::Unavailable)?;
+        let reference = crate::run_store_work(|| {
+            current_reference(
+                &self.app,
+                &self.device,
+                request.room_id,
+                request.channel_id,
+                request.create_operation_id,
+                request.origin_operation_id,
+            )
+        })
+        .map_err(mirror_failure)?;
+        if reference.content_id != request.content_id
+            || reference.ciphertext_blob_hash != request.ciphertext_blob_hash
+            || reference.ciphertext_bytes != request.ciphertext_bytes
+        {
+            return Err(MirrorFetchFailure::Unavailable);
+        }
+        let intent = AttachmentFetchIntent::manual(AttachmentFetchMetadata::from(&reference));
+        match fetch_scoped_attachment_ciphertext(
+            Arc::clone(&self.app),
+            &self.endpoint,
+            blobs,
+            &self.sessions,
+            &self.guards,
+            &self.device,
+            request.room_id,
+            request.channel_id,
+            request.create_operation_id,
+            request.origin_operation_id,
+            &intent,
+        )
+        .await
+        {
+            Ok(_) | Err(ScopedAttachmentFetchError::AlreadyAvailable) => Ok(()),
+            Err(error) => Err(mirror_failure(error)),
+        }
+    }
+}
+
+impl MirrorFileSource for AccountAttachmentFetcher {
+    fn fetch(&self, request: MirrorFileRequest) -> MirrorFetchFuture<'_> {
+        Box::pin(self.fetch_for_mirror(request))
+    }
+}
+
+/// What a mirror makes of a failed fetch: holders that could not serve it, or anything else.
+fn mirror_failure(error: ScopedAttachmentFetchError) -> MirrorFetchFailure {
+    match error {
+        ScopedAttachmentFetchError::NoConnectedPeer
+        | ScopedAttachmentFetchError::EveryPeerRefused(_)
+        | ScopedAttachmentFetchError::EveryTransferFailed(_)
+        | ScopedAttachmentFetchError::Stalled(_) => MirrorFetchFailure::HoldersOffline,
+        error => {
+            tracing::debug!(?error, "mirror fetch: the file is not fetchable now");
+            MirrorFetchFailure::Unavailable
+        }
     }
 }

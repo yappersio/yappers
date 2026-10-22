@@ -162,3 +162,10 @@
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
+
+/* Space mirror: what this device holds, a quiet second line of the toggle's description. */
+.hub-scope-mirror-control.hub-part-holding {
+  display: block;
+  margin-block-start: var(--hub-space-0-5);
+  overflow-wrap: anywhere;
+}

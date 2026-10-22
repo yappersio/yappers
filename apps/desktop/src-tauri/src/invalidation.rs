@@ -53,6 +53,8 @@ pub(crate) enum InvalidationScope {
     /// #37: whether this device's clock is off enough to tell its user changed
     /// (`message_clock_notice`).
     MessageClock,
+    /// What this device keeps as a Space mirror changed (`scoped_mirror_spaces`).
+    Mirror,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -393,6 +395,7 @@ fn is_query_scope(scope: &InvalidationScope) -> bool {
             | InvalidationScope::SpaceChannel { .. }
             | InvalidationScope::SpacePresence { .. }
             | InvalidationScope::MessageClock
+            | InvalidationScope::Mirror
     )
 }
 
@@ -434,6 +437,7 @@ fn map_scope(scope: StateInvalidationScope) -> Option<InvalidationScope> {
             space_id: encode_id(room_id.as_bytes()),
         },
         StateInvalidationScope::MessageClock => InvalidationScope::MessageClock,
+        StateInvalidationScope::Mirror => InvalidationScope::Mirror,
     })
 }
 
