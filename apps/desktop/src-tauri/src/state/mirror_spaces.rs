@@ -12,7 +12,9 @@
 //! Each mirrored Space keeps a storage limit beside its consent (`limitBytes`, `null` for
 //! unlimited); a Space newly mirrored, or one saved without the field, gets
 //! [`DEFAULT_MIRROR_LIMIT_BYTES`]. Turning a mirror off may also free what it held
-//! (`free`, see `ScopedRoomUseCases::free_mirror_on_off`).
+//! (`free`, see `ScopedRoomUseCases::free_mirror_on_off`). That choice is saved too
+//! (`mirror-frees.json`) before the mirror turns off, so a restart before the cleanup
+//! ends still frees; it goes once nothing is held, or when the mirror is turned on again.
 use super::scoped_spaces::{
     map_scoped_projection_error, map_scoped_room_error, parse_scoped_room_id, scoped_invalid_input,
     scoped_stale_binding,
@@ -38,6 +40,7 @@ pub(crate) const SCOPED_MIRROR_REVOKED_EVENT: &str = "scoped-mirror-revoked";
 
 const MAX_MIRROR_SPACES: usize = 256;
 const MAX_FILE_BYTES: u64 = (MAX_MIRROR_SPACES * (64 + 16) * 4) as u64;
+const MAX_FREES_FILE_BYTES: u64 = (MAX_MIRROR_SPACES * (64 + 4) * 2) as u64;
 const GIB: u64 = 1024 * 1024 * 1024;
 /// The storage limit a Space newly mirrored gets: 25 GB, as the byte formatter counts them.
 const DEFAULT_MIRROR_LIMIT_BYTES: u64 = 25 * GIB;
@@ -65,32 +68,57 @@ impl Default for MirrorPreference {
 fn valid_limit(limit: Option<u64>) -> bool {
     limit.is_none_or(|limit| limit >= MIN_MIRROR_LIMIT_BYTES)
 }
-fn read_mirrors(path: &Path) -> Result<Option<BTreeMap<String, serde_json::Value>>, String> {
+/// The JSON in `path`, at most `bound` bytes; `None` when there is no file.
+fn read_bounded<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    bound: u64,
+) -> Result<Option<T>, String> {
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.to_string()),
     };
     let mut bytes = Vec::new();
-    file.take(MAX_FILE_BYTES + 1)
+    file.take(bound + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| error.to_string())?;
-    if bytes.len() as u64 > MAX_FILE_BYTES {
+    if bytes.len() as u64 > bound {
         return Err("mirror preferences exceed the optional file bound".to_owned());
     }
     serde_json::from_slice(&bytes)
         .map(Some)
         .map_err(|error| error.to_string())
 }
+/// The Spaces of a saved list of ids; an unreadable file or entry is no free.
+fn read_frees(path: &Path) -> BTreeSet<RoomId> {
+    match read_bounded::<Vec<String>>(path, MAX_FREES_FILE_BYTES) {
+        Ok(ids) => ids
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|key| {
+                let room = parse_scoped_room_id(key).ok()?;
+                (*room.as_bytes() != [0; 32] && *key == encode_id(room.as_bytes())).then_some(room)
+            })
+            .take(MAX_MIRROR_SPACES)
+            .collect(),
+        Err(error) => {
+            eprintln!("Desktop mirror frees unreadable; none resumed: {error}");
+            BTreeSet::new()
+        }
+    }
+}
 pub(super) struct DesktopMirrorSpaces {
     path: PathBuf,
     rooms: Mutex<BTreeMap<RoomId, MirrorPreference>>,
     saved: AtomicBool,
+    frees_path: PathBuf,
+    /// The mirrors turned off with `free` that may still hold files.
+    frees: Mutex<BTreeSet<RoomId>>,
 }
 impl DesktopMirrorSpaces {
     pub(super) fn open(data_dir: &Path) -> Self {
         let path = data_dir.join("mirror-spaces.json");
-        let read = read_mirrors(&path);
+        let read = read_bounded::<BTreeMap<String, serde_json::Value>>(&path, MAX_FILE_BYTES);
         let saved = read.is_ok();
         let rooms = match read {
             Ok(map) => map
@@ -114,11 +142,58 @@ impl DesktopMirrorSpaces {
                 BTreeMap::new()
             }
         };
+        let frees_path = data_dir.join("mirror-frees.json");
+        let frees = read_frees(&frees_path);
         Self {
             path,
             rooms: Mutex::new(rooms),
             saved: AtomicBool::new(saved),
+            frees_path,
+            frees: Mutex::new(frees),
         }
+    }
+    /// The mirrors turned off with `free` whose files may not all be freed yet.
+    fn frees(&self) -> BTreeSet<RoomId> {
+        self.frees
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+    /// Adds `room` to the saved frees (`add`) or takes it out; whether the file holds it so.
+    /// Nothing changes on disk when the set already is so.
+    fn save_free(&self, room: RoomId, add: bool) -> bool {
+        let mut frees = self.frees.lock().unwrap_or_else(PoisonError::into_inner);
+        if frees.contains(&room) == add {
+            return true;
+        }
+        let mut next = frees.clone();
+        if add {
+            next.insert(room);
+        } else {
+            next.remove(&room);
+        }
+        self.write_frees(&mut frees, next)
+    }
+    /// Takes out of the saved frees each one `done` says is done.
+    fn settle_frees(&self, mut done: impl FnMut(RoomId) -> bool) {
+        let mut frees = self.frees.lock().unwrap_or_else(PoisonError::into_inner);
+        let next: BTreeSet<RoomId> = frees.iter().copied().filter(|room| !done(*room)).collect();
+        if next.len() != frees.len() {
+            self.write_frees(&mut frees, next);
+        }
+    }
+    /// Saves `next` and holds it for this run whether or not it was saved; whether it was.
+    fn write_frees(&self, frees: &mut BTreeSet<RoomId>, next: BTreeSet<RoomId>) -> bool {
+        let ids: Vec<String> = next.iter().map(|room| encode_id(room.as_bytes())).collect();
+        let saved = match write_settings_file(&self.frees_path, &ids) {
+            Ok(()) => true,
+            Err(error) => {
+                eprintln!("Desktop mirror free was not saved: {error}");
+                false
+            }
+        };
+        *frees = next;
+        saved
     }
     pub(super) fn current(&self) -> BTreeSet<RoomId> {
         self.rooms
@@ -250,11 +325,23 @@ pub struct MirrorLimitInput {
     limit_bytes: Option<u64>,
 }
 impl DesktopState {
-    /// The limits first, so a Space's first pass already keeps within its own.
+    /// The limits first, so a Space's first pass already keeps within its own. A saved free
+    /// is noted again before the Spaces are set, so the cleanup a restart resumes already
+    /// frees; one whose mirror is on again or holds nothing any more is done.
     pub(super) fn apply_mirror_spaces(&self) {
         let rooms = self.app.scoped_rooms();
+        let mirrored = self.mirror_spaces.current();
+        self.mirror_spaces.settle_frees(|room| {
+            mirrored.contains(&room)
+                || rooms
+                    .mirror_status(room)
+                    .is_ok_and(|status| status.held_bytes == 0)
+        });
+        for room in self.mirror_spaces.frees() {
+            rooms.free_mirror_on_off(room);
+        }
         rooms.set_mirror_limits(self.mirror_spaces.limits());
-        rooms.set_mirrored_spaces(self.mirror_spaces.current());
+        rooms.set_mirrored_spaces(mirrored);
     }
     /// At most `MAX_MIRROR_SPACES` counter reads, never a walk of what they hold.
     fn mirror_status(&self) -> Vec<MirrorSpaceStatus> {
@@ -327,11 +414,18 @@ impl DesktopState {
                 ));
             }
         }
-        // Noted before the mirror turns off, so its first OFF cleanup already frees.
-        if input.free && self.mirror_spaces.current().contains(&room) {
+        // Saved and noted before the mirror turns off, so its first OFF cleanup already
+        // frees, also after a restart; turning it on again cancels it first.
+        let free_saved = if input.free && self.mirror_spaces.current().contains(&room) {
+            let saved = self.mirror_spaces.save_free(room, true);
             self.app.scoped_rooms().free_mirror_on_off(room);
-        }
-        let saved = self.mirror_spaces.save(room, input.enabled)?;
+            saved
+        } else if input.enabled {
+            self.mirror_spaces.save_free(room, false)
+        } else {
+            true
+        };
+        let saved = self.mirror_spaces.save(room, input.enabled)? && free_saved;
         self.apply_mirror_spaces();
         Ok(self.mirror_spaces_saved(context, saved))
     }
@@ -869,6 +963,52 @@ mod tests {
         assert_eq!(
             reopened_limits(&owner).1,
             BTreeMap::from([(room, DEFAULT_MIRROR_LIMIT_BYTES)])
+        );
+    }
+
+    /// A free is saved across a restart until it is done or cancelled: turning the mirror on
+    /// again cancels it durably, and a free whose mirror holds nothing any more is done and
+    /// goes, here at once since nothing was fetched.
+    #[tokio::test]
+    async fn a_saved_free_lasts_until_it_is_done_or_cancelled() {
+        let (_owner_directory, owner) = ready_state().await;
+        let (_member_directory, member) = ready_state().await;
+        let space_id = space_with_member(&owner, &member).await;
+        let room = parse_scoped_room_id(&space_id).unwrap();
+        let reopened_frees =
+            |state: &DesktopState| DesktopMirrorSpaces::open(state.app.store().data_dir()).frees();
+        set(&owner, &space_id, true).await.unwrap();
+        let binding = owner.mirror_spaces_response().await.unwrap().binding;
+        let off = owner
+            .set_mirror_space(MirrorSpaceInput {
+                binding,
+                space_id: space_id.clone(),
+                enabled: false,
+                free: true,
+            })
+            .await
+            .unwrap();
+        assert!(off.saved);
+        assert!(!owner.app.scoped_rooms().is_mirrored(room));
+        assert_eq!(reopened_frees(&owner), BTreeSet::new(), "nothing was held");
+
+        // A free left by an app closed before its cleanup ended is read at the next start.
+        assert!(owner.mirror_spaces.save_free(room, true));
+        assert_eq!(reopened_frees(&owner), BTreeSet::from([room]));
+        set(&owner, &space_id, true).await.unwrap();
+        assert_eq!(
+            reopened_frees(&owner),
+            BTreeSet::new(),
+            "turning it on again cancels the free"
+        );
+
+        set(&owner, &space_id, false).await.unwrap();
+        assert!(owner.mirror_spaces.save_free(room, true));
+        owner.apply_mirror_spaces();
+        assert_eq!(
+            reopened_frees(&owner),
+            BTreeSet::new(),
+            "a mirror holding nothing is freed"
         );
     }
 

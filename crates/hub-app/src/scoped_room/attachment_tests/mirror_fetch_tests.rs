@@ -4,8 +4,9 @@
 //! source "fetches" it from the owner's own store, the holder, the way the account's scoped
 //! attachment fetch would, so a pass's discovery, order, budget, retries, disk floor, priority
 //! and custody are exercised without a network. The real fetch path over real Iroh is
-//! `crate::scoped_attachment_fetch_tests`'s mirror test. The storage limit and freeing a
-//! mirror turned off are proven here too.
+//! `crate::scoped_attachment_fetch_tests`'s mirror test; a file already held is answered as
+//! that fetch answers it (`AlreadyAvailable`, through `crate::account_attachment_fetcher`'s
+//! own mapping). The storage limit and freeing a mirror turned off are proven here too.
 
 use std::{
     collections::BTreeSet,
@@ -18,11 +19,14 @@ use std::{
 
 use hub_core::ids::ContentId;
 use hub_store::{PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobOwnerKind, VolumeSpace};
+use tokio_util::sync::CancellationToken;
 
 use super::*;
+use crate::account_attachment_fetcher::mirror_fetched;
 use crate::scoped_attachment_fetch::ForegroundFetches;
+use crate::scoped_room::mirror_files::{Fetched, MirrorFetcher, RETRY_BOUND};
 use crate::scoped_room::{
-    CachedMirrorRuntime, MirrorFetchConfig, MirrorFetchFailure, MirrorFetchFuture,
+    CachedMirrorRuntime, MirrorFetchConfig, MirrorFetchFailure, MirrorFetchFuture, MirrorFetched,
     MirrorFileRequest, MirrorFileSource, MirrorFiles,
 };
 
@@ -107,6 +111,20 @@ impl MirrorFileSource for HolderCopy {
                 gate.notified().await;
             }
             unfinished.1 = true;
+            // Held already, as a download a person asked for may have left it: the account's
+            // fetch answers `AlreadyAvailable` before it asks any holder.
+            if matches!(
+                self.target
+                    .prepare_space_blob_fetch(
+                        request.ciphertext_blob_hash,
+                        request.ciphertext_bytes
+                    )
+                    .await
+                    .map_err(|_| MirrorFetchFailure::Unavailable)?,
+                hub_net::SpaceBlobFetchPreparation::Local(_)
+            ) {
+                return mirror_fetched(Err(ScopedAttachmentFetchError::AlreadyAvailable));
+            }
             if !self.online.load(Ordering::Acquire) {
                 return Err(MirrorFetchFailure::HoldersOffline);
             }
@@ -126,7 +144,7 @@ impl MirrorFileSource for HolderCopy {
                 .map_err(|_| MirrorFetchFailure::Unavailable)?;
             self.order.lock().unwrap().push(request.content_id);
             self.finished.fetch_add(1, Ordering::AcqRel);
-            Ok(())
+            Ok(MirrorFetched::Acquired)
         })
     }
 }
@@ -135,7 +153,10 @@ impl MirrorFileSource for HolderCopy {
 struct MirrorFixture {
     owner: TestAccount,
     room: RoomId,
+    channel: RoomChannelId,
     references: Vec<ScopedMessageAttachmentReference>,
+    /// The message each of `references` was sent in.
+    messages: Vec<RoomOperationId>,
     mirror_blobs: FilesystemBlobStore,
     _mirror_dir: tempfile::TempDir,
     foreground: Arc<ForegroundFetches>,
@@ -149,6 +170,7 @@ impl MirrorFixture {
         let base = test_now_ms() - 60_000;
         let (room, channel) = setup_owned_channel(&owner, base);
         let mut references = Vec::new();
+        let mut messages = Vec::new();
         for index in 0..files {
             let sent = owner
                 .app
@@ -171,6 +193,7 @@ impl MirrorFixture {
                 .await
                 .unwrap();
             references.push(message_reference(&owner, room, channel, sent.operation_id));
+            messages.push(sent.operation_id);
         }
         while !owner
             .app
@@ -184,7 +207,9 @@ impl MirrorFixture {
         Self {
             owner,
             room,
+            channel,
             references,
+            messages,
             mirror_blobs,
             _mirror_dir: mirror_dir,
             foreground: Arc::default(),
@@ -201,8 +226,28 @@ impl MirrorFixture {
         self.owner.app.scoped_rooms().set_mirrored_spaces(rooms);
     }
 
-    fn spawn(&self, source: &Arc<HolderCopy>) -> CachedMirrorRuntime {
+    /// What the mirror fetches with: `source`, unpaced, with short retry and disk waits.
+    fn files(&self, source: &Arc<HolderCopy>) -> MirrorFiles {
         let free = Arc::clone(&self.free_bytes);
+        MirrorFiles {
+            source: Arc::clone(source) as Arc<dyn MirrorFileSource>,
+            foreground: Arc::clone(&self.foreground),
+            config: MirrorFetchConfig {
+                bytes_per_second: u64::MAX,
+                retry_first: Duration::from_millis(50),
+                retry_longest: Duration::from_millis(200),
+                disk_recheck: Duration::from_millis(50),
+                volume: Arc::new(move |_: &HubApp| {
+                    Some(VolumeSpace {
+                        free_bytes: free.load(Ordering::Acquire),
+                        total_bytes: 100 * GIB,
+                    })
+                }),
+            },
+        }
+    }
+
+    fn spawn(&self, source: &Arc<HolderCopy>) -> CachedMirrorRuntime {
         CachedMirrorRuntime::spawn(
             Arc::clone(&self.owner.app),
             self.owner
@@ -211,24 +256,23 @@ impl MirrorFixture {
                 .unwrap()
                 .into_shared_signing_device(),
             self.mirror_blobs.clone(),
-            Some(MirrorFiles {
-                source: Arc::clone(source) as Arc<dyn MirrorFileSource>,
-                foreground: Arc::clone(&self.foreground),
-                config: MirrorFetchConfig {
-                    bytes_per_second: u64::MAX,
-                    retry_first: Duration::from_millis(50),
-                    retry_longest: Duration::from_millis(200),
-                    disk_recheck: Duration::from_millis(50),
-                    volume: Arc::new(move |_: &HubApp| {
-                        Some(VolumeSpace {
-                            free_bytes: free.load(Ordering::Acquire),
-                            total_bytes: 100 * GIB,
-                        })
-                    }),
-                },
-            }),
+            Some(self.files(source)),
         )
         .unwrap()
+    }
+
+    /// The mirror's request for the file of `references[index]`.
+    fn request(&self, index: usize) -> MirrorFileRequest {
+        let reference = &self.references[index];
+        MirrorFileRequest {
+            room_id: self.room,
+            channel_id: self.channel,
+            create_operation_id: self.messages[index],
+            origin_operation_id: reference.origin_operation_id,
+            content_id: reference.content_id,
+            ciphertext_blob_hash: reference.ciphertext_blob_hash,
+            ciphertext_bytes: reference.ciphertext_bytes,
+        }
     }
 
     fn mirror_owned(&self, reference: &ScopedMessageAttachmentReference) -> bool {
@@ -301,6 +345,12 @@ impl MirrorFixture {
     /// upload. `downloaded` is also complete in the mirror's store, the way a file the user
     /// downloaded before mirroring is; the others the mirror fetches itself.
     async fn as_copies(&self, source: &HolderCopy, downloaded: &ScopedMessageAttachmentReference) {
+        self.make_copies();
+        self.download(source, downloaded).await;
+    }
+
+    /// Makes every file someone else's: a copy owner, not an own upload.
+    fn make_copies(&self) {
         let blobs = self.owner.app.store().physical_blobs();
         let now = test_now_ms();
         for reference in &self.references {
@@ -318,6 +368,11 @@ impl MirrorFixture {
                 .remove_owner(blob, reference.ciphertext_bytes, &own, now)
                 .unwrap();
         }
+    }
+
+    /// Puts `downloaded`'s bytes in the mirror's store, as a download the user asked for does;
+    /// its copy owner is the one [`Self::make_copies`] recorded.
+    async fn download(&self, source: &HolderCopy, downloaded: &ScopedMessageAttachmentReference) {
         let path = source.staging.path().join("downloaded.bin");
         source
             .holder
@@ -758,4 +813,116 @@ async fn a_mirror_turned_off_without_freeing_keeps_its_files_as_evictable_copies
         );
         assert!(fixture.held_here(reference).await);
     }
+}
+
+/// C1-01: a download a person asks for while the mirror fetches the same file goes first and
+/// lands; the mirror's fetch then resumes, finds the file held (the account fetch's real
+/// `AlreadyAvailable`) and keeps it beside the download's own copy owner rather than taking it
+/// over. Freeing the mirror turned off later removes only the mirror's owner: the download
+/// stays.
+#[tokio::test]
+async fn a_download_that_overtook_a_mirror_fetch_keeps_its_own_owner_through_a_free() {
+    let fixture = MirrorFixture::new("mirror-fetch-overtaken", 1).await;
+    let source = HolderCopy::new(&fixture.owner.blobs, &fixture.mirror_blobs);
+    let downloaded = &fixture.references[0];
+    fixture.make_copies();
+    *source.gate.lock().unwrap() = Some(Arc::new(tokio::sync::Notify::new()));
+    fixture.mirror(true);
+    let runtime = fixture.spawn(&source);
+    wait_until(|| source.started() == 1).await;
+    // The person's download starts: the mirror's fetch gives way, and the download lands.
+    let download = fixture.foreground.begin();
+    wait_until(|| source.abandoned.load(Ordering::Acquire) == 1).await;
+    *source.gate.lock().unwrap() = None;
+    fixture.download(&source, downloaded).await;
+    drop(download);
+    wait_until(|| fixture.mirror_owned(downloaded)).await;
+    assert_eq!(source.started(), 2, "the mirror's fetch resumed once");
+    assert_eq!(source.finished(), 0, "and found the file held");
+    assert!(
+        fixture
+            .owners(downloaded)
+            .contains(&PhysicalBlobOwnerKind::ScopedAttachmentCopy(
+                downloaded.content_id
+            )),
+        "the download keeps its own owner beside the mirror's"
+    );
+
+    fixture
+        .owner
+        .app
+        .scoped_rooms()
+        .free_mirror_on_off(fixture.room);
+    fixture.mirror(false);
+    wait_until(|| fixture.held_bytes() == 0 && !fixture.mirror_owned(downloaded)).await;
+    runtime.shutdown().await.unwrap();
+    assert_eq!(
+        fixture.owners(downloaded),
+        vec![PhysicalBlobOwnerKind::ScopedAttachmentCopy(
+            downloaded.content_id
+        )]
+    );
+    assert!(fixture.held_here(downloaded).await, "the download stays");
+}
+
+/// C1-03: a retry set full of failures no pass asks for again -- the files of messages since
+/// deleted, here of another Space -- does not keep a newly available file out: it is fetched
+/// at once, and the set stays bounded.
+#[tokio::test]
+async fn a_new_file_is_fetched_while_a_full_retry_set_of_stale_failures_waits() {
+    let fixture = MirrorFixture::new("mirror-fetch-full-retries", 1).await;
+    let source = HolderCopy::new(&fixture.owner.blobs, &fixture.mirror_blobs);
+    fixture.mirror(true);
+    let mut fetcher = MirrorFetcher::new(fixture.files(&source));
+    let gone = RoomId::from_bytes([0x5a; 32]);
+    let now = tokio::time::Instant::now();
+    for index in 0..RETRY_BOUND {
+        let mut content = [0; 32];
+        content[..8].copy_from_slice(&(index as u64).to_be_bytes());
+        fetcher
+            .retries_for_test()
+            .failed((gone, ContentId::from_bytes(content)), now);
+    }
+    assert_eq!(fetcher.retries_for_test().len(), RETRY_BOUND);
+    let fetched = fetcher
+        .fetch(
+            &fixture.owner.app,
+            fixture.request(0),
+            &CancellationToken::new(),
+        )
+        .await;
+    assert!(matches!(fetched, Fetched::Got { acquired: true }));
+    assert_eq!(source.finished(), 1);
+    assert!(fixture.held_here(&fixture.references[0]).await);
+    assert_eq!(fetcher.retries_for_test().len(), RETRY_BOUND);
+}
+
+/// C1-04: the user turned the mirror off with "free" and the app closed before the cleanup
+/// ran. The next start notes the free again before its runtime starts, as the desktop does
+/// from the free it kept on disk, and the runtime's first cleanup does it: what the mirror
+/// alone held goes, a download keeps its own owner.
+#[tokio::test]
+async fn a_free_noted_again_after_a_restart_is_done_by_the_next_runtime() {
+    let fixture = MirrorFixture::new("mirror-free-restart", 2).await;
+    let source = HolderCopy::new(&fixture.owner.blobs, &fixture.mirror_blobs);
+    let [downloaded, fetched] = [0, 1].map(|index| &fixture.references[index]);
+    fixture.as_copies(&source, downloaded).await;
+    fixture.mirror(true);
+    let runtime = fixture.spawn(&source);
+    wait_until(|| fixture.all_mirror_owned()).await;
+    runtime.shutdown().await.unwrap();
+
+    let rooms = fixture.owner.app.scoped_rooms();
+    rooms.free_mirror_on_off(fixture.room);
+    fixture.mirror(false);
+    let runtime = fixture.spawn(&source);
+    wait_until(|| fixture.held_bytes() == 0 && fixture.owners(fetched).is_empty()).await;
+    runtime.shutdown().await.unwrap();
+    assert_eq!(
+        fixture.owners(downloaded),
+        vec![PhysicalBlobOwnerKind::ScopedAttachmentCopy(
+            downloaded.content_id
+        )]
+    );
+    assert!(fixture.held_here(downloaded).await, "the download stays");
 }

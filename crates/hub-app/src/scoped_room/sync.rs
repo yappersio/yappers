@@ -9700,6 +9700,7 @@ fn drive_ranged_history_store(
         return Ok(());
     };
     let book = app.scoped_room_runtime.history_backfill();
+    book.rearm(app, room)?;
     book.mirror_walk(app, room);
     if book.idle(room) {
         return Ok(());
@@ -9777,7 +9778,7 @@ fn drive_ranged_history_store(
                     .is_none_or(|cursor| cursor.done);
                 book.settled(room, id, request.nonce, done);
                 if done {
-                    book.finished_pass(app, room, request.channel)?;
+                    book.finished_pass(app, room, request.channel, id)?;
                 }
                 #[cfg(feature = "swarm-hooks")]
                 book.trace_state(app, room, Some(request.channel), "history_admit_ok");
