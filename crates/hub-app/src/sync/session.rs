@@ -1,16 +1,17 @@
 use std::{
+    collections::{BTreeSet, HashMap},
     sync::{Arc, Mutex},
     time::Instant,
 };
 
 use automerge::{
     ChangeHash,
-    sync::{Capability, Message, MessageVersion, State},
+    sync::{Capability, ChunkList, Message, MessageVersion, State},
 };
 use hub_core::{
     device_sync::{AutomergeMessageBytes, SyncBudget},
     device_sync::{AutomergeSyncMessage, SyncOpen},
-    limits::DOCUMENT_SYNC_HEADS,
+    limits::{AUTOMERGE_SYNC_MESSAGE_BYTES, DOCUMENT_SYNC_HEADS},
     wire::{DocumentKind, WireVersion},
 };
 use hub_store::{
@@ -353,8 +354,13 @@ impl OwnedDocumentSyncSession {
         if message.version != MessageVersion::V1 {
             return Err(DocumentSyncSessionError::UnsupportedAutomergeMessageVersion);
         }
+        let encoded = encode_bounded_message(
+            message,
+            &mut candidate_state,
+            &sent_before,
+            self.budget.message_byte_cap(),
+        );
         let sent_changes = candidate_state.sent_hashes.difference(&sent_before).count();
-        let encoded = message.encode();
         let next = self.budget.next(encoded.len(), sent_changes)?;
         self.budget.ensure_time()?;
         let message = AutomergeMessageBytes::new(encoded)
@@ -692,6 +698,12 @@ impl SessionBudget {
         }
     }
 
+    /// The largest encoded message this session may send: the negotiated budget, never above
+    /// the wire bound.
+    pub(super) fn message_byte_cap(&self) -> usize {
+        (self.limits.max_message_bytes as usize).min(AUTOMERGE_SYNC_MESSAGE_BYTES)
+    }
+
     pub(super) fn deadline(&self) -> Instant {
         self.started_at + std::time::Duration::from_millis(self.limits.max_session_duration_ms)
     }
@@ -866,6 +878,106 @@ pub(super) fn decode_message_exact(
         return Err(DocumentSyncSessionError::InvalidAutomergeMessage);
     }
     Ok(message)
+}
+
+/// Encodes a generated V1 `message`, keeping only as many of its changes as fit `max_bytes`.
+///
+/// A backlog larger than one wire message then arrives over several rounds: the kept changes
+/// are a dependency-closed prefix in causal order, `state` records only those as sent, and the
+/// peer's next message asks for the rest. A message that fits, or whose first change alone
+/// cannot fit, is encoded unchanged so the session budget rejects only the latter.
+pub(super) fn encode_bounded_message(
+    mut message: Message,
+    state: &mut State,
+    sent_before: &BTreeSet<ChangeHash>,
+    max_bytes: usize,
+) -> Vec<u8> {
+    let chunk_bytes = |chunk: &[u8]| leb128_len(chunk.len()) + chunk.len();
+    let changes = std::mem::replace(&mut message.changes, ChunkList::empty());
+    let chunks = changes.iter().collect::<Vec<_>>();
+    // The empty envelope already holds a one-byte change count.
+    let envelope_bytes = message.clone().encode().len() - 1;
+    let full_bytes = envelope_bytes
+        + leb128_len(chunks.len())
+        + chunks.iter().map(|chunk| chunk_bytes(chunk)).sum::<usize>();
+    let ordered = (full_bytes > max_bytes)
+        .then(|| causal_order(&chunks))
+        .flatten();
+    let Some(ordered) = ordered else {
+        drop(chunks);
+        message.changes = changes;
+        return message.encode();
+    };
+    let mut kept = Vec::new();
+    let mut kept_bytes = envelope_bytes;
+    for (position, hash) in ordered {
+        let next = kept_bytes + chunk_bytes(chunks[position]);
+        if next + leb128_len(kept.len() + 1) > max_bytes {
+            break;
+        }
+        kept_bytes = next;
+        kept.push((position, hash));
+    }
+    if kept.is_empty() {
+        drop(chunks);
+        message.changes = changes;
+        return message.encode();
+    }
+    state.sent_hashes.clone_from(sent_before);
+    state.sent_hashes.extend(kept.iter().map(|(_, hash)| *hash));
+    message.changes = ChunkList::from(
+        kept.iter()
+            .map(|(position, _)| chunks[*position].to_vec())
+            .collect::<Vec<_>>(),
+    );
+    message.encode()
+}
+
+/// The chunks' positions and change hashes in a causal order that keeps their original order
+/// where it can, or `None` if a chunk does not parse.
+fn causal_order(chunks: &[&[u8]]) -> Option<Vec<(usize, ChangeHash)>> {
+    let changes = chunks
+        .iter()
+        .map(|chunk| automerge::Change::from_bytes(chunk.to_vec()).ok())
+        .collect::<Option<Vec<_>>>()?;
+    let positions = changes
+        .iter()
+        .enumerate()
+        .map(|(position, change)| (change.hash(), position))
+        .collect::<HashMap<_, _>>();
+    let mut waiting = vec![0_usize; changes.len()];
+    let mut dependents = vec![Vec::new(); changes.len()];
+    for (position, change) in changes.iter().enumerate() {
+        for dependency in change.deps() {
+            if let Some(&parent) = positions.get(dependency) {
+                waiting[position] += 1;
+                dependents[parent].push(position);
+            }
+        }
+    }
+    let mut ready = waiting
+        .iter()
+        .enumerate()
+        .filter(|(_, count)| **count == 0)
+        .map(|(position, _)| position)
+        .collect::<BTreeSet<_>>();
+    let mut order = Vec::with_capacity(changes.len());
+    while let Some(position) = ready.pop_first() {
+        order.push((position, changes[position].hash()));
+        for &dependent in &dependents[position] {
+            waiting[dependent] -= 1;
+            if waiting[dependent] == 0 {
+                ready.insert(dependent);
+            }
+        }
+    }
+    Some(order)
+}
+
+/// The LEB128 length of `value`, as Automerge frames counts and chunk lengths.
+const fn leb128_len(value: usize) -> usize {
+    let bits = usize::BITS - (value | 1).leading_zeros();
+    bits.div_ceil(7) as usize
 }
 
 fn validate_hashes(hashes: &[ChangeHash], limit: usize) -> Result<(), DocumentSyncSessionError> {

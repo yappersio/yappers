@@ -18,7 +18,7 @@ use super::{
     RelationshipDocumentRegistry, RelationshipDocumentRegistryError,
     session::{
         BudgetExceeded, OwnedDocumentContext, SessionBudget, decode_message_exact,
-        encode_state_checked, load_peer_state,
+        encode_bounded_message, encode_state_checked, load_peer_state,
     },
 };
 use crate::{HubApp, RelationshipCloseIntent, RelationshipDeliveryKey, SyncAuthorityStateError};
@@ -181,8 +181,13 @@ impl RelationshipSyncCore {
         if message.version != MessageVersion::V1 {
             return Err(RelationshipSyncSessionError::UnsupportedAutomergeMessageVersion);
         }
+        let encoded = encode_bounded_message(
+            message,
+            &mut candidate_state,
+            &sent_before,
+            self.budget.message_byte_cap(),
+        );
         let sent_changes = candidate_state.sent_hashes.difference(&sent_before).count();
-        let encoded = message.encode();
         let next = self.budget.next(encoded.len(), sent_changes)?;
         self.budget.commit(next);
         let message = AutomergeMessageBytes::new(encoded)

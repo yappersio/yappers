@@ -946,6 +946,109 @@ fn rejected_change_consumes_change_budget() {
     ));
 }
 
+#[test]
+fn offline_profile_backlog_converges_in_bounded_messages() {
+    use hub_core::domain::{
+        AccountOperationBody, AccountOperationPayload, OperationCausalParents, ProfileDisplayName,
+        ProfileSet, ProfileText,
+    };
+    use hub_core::wire::AccountOperationKind;
+
+    let left = tempfile::tempdir().unwrap();
+    let right = tempfile::tempdir().unwrap();
+    let fixture = fixture(left.path(), right.path());
+    let mut persisted = DocumentRegistry::new(fixture.app_b.store())
+        .load_or_create(
+            fixture.descriptor.clone(),
+            actor(&fixture.device_b),
+            DocumentLimits::production(),
+        )
+        .unwrap();
+    let mut previous = None;
+    // One hundred valid profile edits, below production's 256-operation/1-MiB
+    // rotation thresholds. Unique legal text avoids an unrealistically compressible fixture.
+    for sequence in 1_u64..=100 {
+        let text = |field: u8| {
+            let mut text = String::new();
+            for block in 0_u64..64 {
+                let mut input = sequence.to_be_bytes().to_vec();
+                input.push(field);
+                input.extend_from_slice(&block.to_be_bytes());
+                text.push_str(blake3::hash(&input).to_hex().as_str());
+            }
+            ProfileText::new(text).unwrap()
+        };
+        let parents = OperationCausalParents::new(previous.into_iter().collect()).unwrap();
+        let profile = ProfileSet {
+            version: WireVersion::new(),
+            revision: sequence,
+            profile_parents: parents.clone(),
+            display_name: ProfileDisplayName::new("Offline profile".to_owned()).unwrap(),
+            about: Some(text(1)),
+            status: Some(text(2)),
+            banner: None,
+            ext: Default::default(),
+        };
+        let payload = AccountOperationPayload {
+            version: WireVersion::new(),
+            operation_kind: AccountOperationKind::PROFILE_SET,
+            causal_parents: parents,
+            operation_body: AccountOperationBody::new(encode_canonical_body(&profile).unwrap())
+                .unwrap(),
+            ext: Default::default(),
+        };
+        let mut operation = opaque_operation(
+            &fixture.device_b,
+            &fixture.descriptor,
+            fixture.manifest_id,
+            sequence,
+            previous,
+        );
+        operation.unsigned.id_body.payload =
+            BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap();
+        operation.unsigned.operation_id = derive_operation_id(&operation.unsigned.id_body).unwrap();
+        let operation = fixture.device_b.sign_operation(operation.unsigned).unwrap();
+        previous = Some(operation.unsigned.operation_id);
+        persisted.document_mut().append(&operation).unwrap();
+    }
+    fixture
+        .app_b
+        .local_documents()
+        .persist_candidate(&mut persisted)
+        .unwrap();
+    drop(persisted);
+    let sender = fixture
+        .app_b
+        .rebuild_account_view(fixture.descriptor.account_id)
+        .unwrap();
+    assert!(sender.snapshot.id_body.profile.is_some());
+
+    // The backlog exceeds one wire message; it must arrive over several bounded rounds.
+    sync_history_with_limits(&fixture, DocumentLimits::production()).unwrap();
+    let stored = |app: &HubApp| {
+        app.store()
+            .documents()
+            .get(
+                fixture.descriptor.account_id,
+                fixture.descriptor.document_id,
+            )
+            .unwrap()
+            .unwrap()
+            .heads
+    };
+    assert_eq!(stored(&fixture.app_a), stored(&fixture.app_b));
+    let receiver = fixture
+        .app_a
+        .rebuild_account_view(fixture.descriptor.account_id)
+        .unwrap();
+    assert_eq!(
+        receiver.snapshot.id_body.profile,
+        sender.snapshot.id_body.profile
+    );
+    // A later session from the persisted peer state has nothing left to send.
+    sync_history_with_limits(&fixture, DocumentLimits::production()).unwrap();
+}
+
 #[cfg(feature = "scale-lab")]
 #[test]
 fn warmed_schema_cache_never_reauthorizes_a_revoked_sync_peer() {
