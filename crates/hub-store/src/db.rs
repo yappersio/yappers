@@ -28,6 +28,12 @@ pub struct Store {
     reopen_handling: Mutex<u64>,
     pub(crate) vault_guard: Mutex<()>,
     pub(crate) account_backup_guard: Mutex<()>,
+    /// The restored-history audit completed last (see `identity_init::marker`).
+    pub(crate) restored_history_audit:
+        Mutex<Option<crate::identity_init::marker::RestoredHistoryAudit>>,
+    /// Test-only: how many restored-history audits ran.
+    #[cfg(test)]
+    pub(crate) restored_history_audits: AtomicU64,
     pub(crate) mirror_source_observer:
         Mutex<Option<std::sync::Weak<crate::mirror_source_changes::MirrorSourceObserver>>>,
     pub(crate) account_view_publications:
@@ -132,6 +138,9 @@ impl Store {
             reopen_handling: Mutex::new(0),
             vault_guard: Mutex::new(()),
             account_backup_guard: Mutex::new(()),
+            restored_history_audit: Mutex::new(None),
+            #[cfg(test)]
+            restored_history_audits: AtomicU64::new(0),
             mirror_source_observer: Mutex::new(None),
             account_view_publications: Mutex::new(Default::default()),
             pairing_publications: Mutex::new(std::collections::BTreeSet::new()),
