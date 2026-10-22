@@ -1468,7 +1468,8 @@ impl GovernanceState {
     /// lookup, so a reader may ask it of every account it is about to trust.
     #[must_use]
     pub fn may_mirror(&self, account_id: AccountId) -> bool {
-        self.permission_of(account_id).is_some_and(RoomPermissions::grants_mirror)
+        self.permission_of(account_id)
+            .is_some_and(RoomPermissions::grants_mirror)
     }
 
     /// Current per-channel powers. Access remains an independent decision.

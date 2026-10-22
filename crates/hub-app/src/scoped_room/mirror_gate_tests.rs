@@ -158,7 +158,13 @@ fn give_role(
         )
         .expect("define the role");
     owner_rooms
-        .assign_role(owner.device(), room_id, role_id, holder.account_id(), at_ms + 10)
+        .assign_role(
+            owner.device(),
+            room_id,
+            role_id,
+            holder.account_id(),
+            at_ms + 10,
+        )
         .expect("assign the role");
     for reader in readers {
         import_space(owner, reader, room_id);
@@ -452,7 +458,10 @@ fn the_mirror_hint_counts_only_from_members_who_may_mirror() {
         (false, true),
         "online, but no badge without the standing"
     );
-    assert_eq!(badge_of(&owner, room_id, quiet.account_id()), (false, false));
+    assert_eq!(
+        badge_of(&owner, room_id, quiet.account_id()),
+        (false, false)
+    );
 
     // The standing moves to the plain member: the hints follow at once.
     owner
@@ -476,6 +485,9 @@ fn the_mirror_hint_counts_only_from_members_who_may_mirror() {
         rooms.mirrored_among(room_id, &asked),
         BTreeSet::from([plain.account_id()])
     );
-    assert_eq!(badge_of(&owner, room_id, keeper.account_id()), (false, true));
+    assert_eq!(
+        badge_of(&owner, room_id, keeper.account_id()),
+        (false, true)
+    );
     assert_eq!(badge_of(&owner, room_id, plain.account_id()), (true, true));
 }

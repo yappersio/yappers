@@ -8,8 +8,8 @@
 //! `scoped-mirror-revoked` tells the webview once
 //! ([`spawn_revocation_events`]).
 use super::scoped_spaces::{
-    map_scoped_projection_error, map_scoped_room_error, parse_scoped_room_id,
-    scoped_invalid_input, scoped_stale_binding,
+    map_scoped_projection_error, map_scoped_room_error, parse_scoped_room_id, scoped_invalid_input,
+    scoped_stale_binding,
 };
 use super::settings_file::write_settings_file;
 use super::{DesktopState, DesktopStateError, LocalDeviceBinding, ScopedErrorKind, encode_id};
