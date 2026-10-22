@@ -246,3 +246,14 @@ fn wake_interests_hold_only_explicit_channel_choices_beside_muted_spaces() {
     rules.do_not_disturb = true;
     assert!(!wake_interests(&rules).enabled);
 }
+
+#[test]
+fn a_call_screen_names_the_caller_only_with_content_shown_and_the_app_unlocked() {
+    let mut rules = policy();
+    assert_eq!(shown_caller(Some(&rules), "p1", false), Some(&rules.contacts["p1"]));
+    assert_eq!(shown_caller(Some(&rules), "p1", true), None, "locked");
+    assert_eq!(shown_caller(None, "p1", false), None, "a cold process has no policy yet");
+    assert_eq!(shown_caller(Some(&rules), "stranger", false), None);
+    rules.show_content = false;
+    assert_eq!(shown_caller(Some(&rules), "p1", false), None, "content hidden");
+}

@@ -249,12 +249,23 @@ fn policy() -> Option<Arc<Policy>> {
         .clone()
 }
 
+/// The caller's name a call notice or call screen may show: only while the user's setting
+/// shows content and the app is unlocked. A cold process has no policy until the webview
+/// pushes one, so its call screens stay generic.
+pub(crate) fn shown_caller<'p>(
+    policy: Option<&'p Policy>,
+    peer: &str,
+    locked: bool,
+) -> Option<&'p String> {
+    policy
+        .filter(|policy| policy.show_content && !locked)
+        .and_then(|policy| policy.contacts.get(peer))
+}
+
 /// CallKit follows the same locked/content-hidden caller policy as native Android calls.
 #[cfg(target_os = "ios")]
 pub(crate) fn ios_caller(peer: &str, locked: bool) -> Option<String> {
-    policy()
-        .filter(|policy| policy.show_content && !locked)
-        .and_then(|policy| policy.contacts.get(peer).cloned())
+    shown_caller(policy().as_deref(), peer, locked).cloned()
 }
 
 /// The window went to the background (`now_ms`) or came back (`None`).
@@ -467,10 +478,7 @@ pub(crate) fn channel_notice(
 
 pub(crate) fn call_notice(policy: &Policy, peer: &str, locked: bool) -> Notice {
     let copy = &policy.copy;
-    let name = policy
-        .contacts
-        .get(peer)
-        .filter(|_| policy.show_content && !locked);
+    let name = shown_caller(Some(policy), peer, locked);
     Notice {
         title: name.map_or_else(
             || copy.call_title_hidden.clone(),
@@ -554,7 +562,7 @@ mod watcher {
 
     use super::{
         ChannelMessage, PAGE_MESSAGES, call_notice, channel_level, channel_notice, channel_subject,
-        direct_notice, direct_open, first_tell, level_admits, policy,
+        direct_notice, direct_open, first_tell, level_admits, policy, shown_caller,
     };
     use crate::{
         android_background,
@@ -714,11 +722,7 @@ mod watcher {
         let locked = locked(app);
         let notice = call_notice(&policy, peer, locked);
         // The same rule as the title: a name only while content shows and the app is unlocked.
-        let caller = policy
-            .contacts
-            .get(peer)
-            .filter(|_| policy.show_content && !locked)
-            .map(String::as_str);
+        let caller = shown_caller(Some(&*policy), peer, locked).map(String::as_str);
         android_background::ring(&policy.account_id, call, &notice, caller);
         true
     }
