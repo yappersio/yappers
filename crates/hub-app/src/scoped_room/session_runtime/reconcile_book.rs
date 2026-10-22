@@ -1,5 +1,7 @@
 //! B1 bounded scheduling metadata. No packet decisions or wire state lives here.
-use super::{DeviceId, Instant, RetryState, RoomId, SessionKey, SessionSlot};
+use super::{
+    AccountId, DeviceId, Instant, RetryState, RoomId, SessionKey, SessionPeer, SessionSlot,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound::{Excluded, Unbounded};
 
@@ -7,6 +9,10 @@ pub(super) const ROOM_BOOK_CAP: usize = 4_096;
 pub(super) const DIRTY_ROOM_CAP: usize = 512;
 pub(super) const AUDIT_ROOMS_PER_PASS: usize = 8;
 const RETRY_KEYS_CAP: usize = 65_536;
+/// C3-05: the least time between two rearms of one room's parked pairs that
+/// local posts start ([`RetryBook::rearm_after_post`]), so a burst of posts
+/// during a partition that still holds restarts their backoff only once.
+const POST_REARM_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[derive(Default)]
 pub(super) struct RoomWork {
@@ -119,6 +125,9 @@ pub(super) struct RetryBook {
     route_cursor: Option<RoomId>,
     deadlines: BTreeSet<(Instant, SessionKey)>,
     overflow_floor: Option<RetryState>,
+    /// When a local post last rearmed each room's parked pairs, kept only for
+    /// [`POST_REARM_INTERVAL`].
+    post_rearms: BTreeMap<RoomId, Instant>,
 }
 pub(super) trait RetryStore {
     fn get(&self, key: &SessionKey) -> Option<&RetryState>;
@@ -205,6 +214,37 @@ impl RetryBook {
             }
         }
         rooms
+    }
+    /// C3-05: rearms `room`'s pairs that used up their redials once a local
+    /// user posts there, since nothing else need tell this device a healed
+    /// path is back at the same address. At most once per
+    /// [`POST_REARM_INTERVAL`] per room; the rearmed pairs then back off as
+    /// usual. Whether any pair was rearmed.
+    pub(super) fn rearm_after_post(&mut self, room: RoomId, now: Instant) -> bool {
+        self.post_rearms
+            .retain(|_, at| now.saturating_duration_since(*at) < POST_REARM_INTERVAL);
+        if self.post_rearms.contains_key(&room) {
+            return false;
+        }
+        // Only `room`'s own keys: the lowest key of a room is its lowest member's.
+        let lowest = (room, SessionPeer::Member(AccountId::from_bytes([0; 32])));
+        let mut rearmed = false;
+        for (key, state) in self
+            .states
+            .range_mut(lowest..)
+            .take_while(|(key, _)| key.0 == room)
+        {
+            if state.attempts >= super::MAX_REDIAL_FAILURES {
+                state.attempts = 0;
+                state.next_attempt_at = now;
+                self.deadlines.insert((now, *key));
+                rearmed = true;
+            }
+        }
+        if rearmed {
+            self.post_rearms.insert(room, now);
+        }
+        rearmed
     }
     pub(super) fn route_changed_rooms(&mut self) -> Vec<RoomId> {
         let rooms: Vec<_> = match self.route_cursor {

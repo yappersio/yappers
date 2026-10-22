@@ -164,6 +164,11 @@
 //!   [`reap_finished_sessions`] reads. Every end but a transport failure
 //!   also takes the pair out of the recently-sessioned members
 //!   [`reconcile_targets`] prefers.
+//! - **Parked pairs.** A pair that failed [`MAX_REDIAL_FAILURES`] times in a
+//!   row waits for a wake instead of a deadline: a view of its room, a push,
+//!   a route or authority change, or -- since a healed path need not change
+//!   any address -- a post authored here in its room, at most once per room
+//!   every 30 s (C3-05).
 //! - **One session per pair.** Both members of a pair run this exact
 //!   reconciliation independently, so both may dial each other at roughly
 //!   the same moment, which leaves two links, one each way.
@@ -3803,6 +3808,7 @@ async fn run(
                     Ok(super::registry::ScopedRuntimeEvent::Room(room))=>{priorities.refresh(&app,room);room_work.mark(room);reconcile_needed=true;}
                     Ok(super::registry::ScopedRuntimeEvent::Priority(room))=>{priorities.refresh(&app,room);room_work.mark(room);reconcile_needed=true;},
                     Ok(super::registry::ScopedRuntimeEvent::Activity(room))=>{priorities.activity(&app,room);room_work.mark(room);reconcile_needed=true;},
+                    Ok(super::registry::ScopedRuntimeEvent::Authored(room))=>{if retries.rearm_after_post(room,Instant::now()){room_work.mark(room);}reconcile_needed=true;},
                     Ok(super::registry::ScopedRuntimeEvent::MentionNotice{room_id,channel_id,operation_id})=>{priorities.notice(&app,room_id,channel_id,operation_id);room_work.mark(room_id);reconcile_needed=true;},
                     Ok(super::registry::ScopedRuntimeEvent::Viewing{before,after,first_told})=>{if let Some(room)=after{priorities.activity(&app,room);retries.rearm(|key|key.0==room);}priorities.record_plan(&app);for room in before.into_iter().chain(after){room_work.mark(room);}if first_told{room_work.audit_after_lag();}reconcile_needed=true;}
                     Ok(super::registry::ScopedRuntimeEvent::SessionFinished{room_id,task_id})=>{if completed_tasks.len()>=512{completed_tasks.pop_first();}completed_tasks.insert(task_id);room_work.mark(room_id);reconcile_needed=true;}

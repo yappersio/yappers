@@ -372,6 +372,9 @@ pub(super) enum ScopedRuntimeEvent {
     Room(RoomId),
     Priority(RoomId),
     Activity(RoomId),
+    /// A batch of `Activity` held something authored on this device: the
+    /// session runtime rearms that room's parked redials (C3-05).
+    Authored(RoomId),
     MentionNotice {
         room_id: RoomId,
         channel_id: RoomChannelId,
@@ -1821,6 +1824,14 @@ impl ScopedRoomRuntime {
         }) {
             self.runtime_events
                 .publish(ScopedRuntimeEvent::Room(room_id));
+        }
+        if admission
+            .operations
+            .iter()
+            .any(|live| matches!(live.path, ScopedAdmissionPath::Broadcast))
+        {
+            self.runtime_events
+                .publish(ScopedRuntimeEvent::Authored(room_id));
         }
         self.runtime_events
             .publish(ScopedRuntimeEvent::Activity(room_id));
