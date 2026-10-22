@@ -8,8 +8,7 @@
 // `shared/ui/portal/`) implements it and re-exports these types. Services
 // owned by later packages are declared as empty interfaces that their
 // owners complete by declaration merging from their own modules:
-// `PlaceModel` (11.4), `EffectsWorker` (5.3.5) and `TextureCache` (5.3.4),
-// all P1D.
+// `EffectsWorker` (5.3.5) and `TextureCache` (5.3.4), both P1D.
 
 import type { ComponentType } from "react";
 
@@ -18,8 +17,6 @@ import type { DecorKit, EmptyArtKind } from "./decorSlots";
 import type { MobileKit } from "./mobileKit";
 import type { ExperienceId, LookId } from "./experiences";
 
-/** The look-independent description of a place (11.4); completed by P1D. */
-export interface PlaceModel {}
 /** The one effects worker's client (5.3.5); completed by P1D. */
 export interface EffectsWorker {}
 /** The bitmap texture cache (5.3.4); completed by P1D. */
@@ -52,8 +49,6 @@ export interface PackPalette {
 
 /** Pure generators returning SVG strings (section 11). */
 export interface ArtKit {
-  renderPlace(model: PlaceModel, look: LookId, size: { w: number; h: number }): string;
-  renderThumb(model: PlaceModel, look: LookId, px: number): string;
   renderAvatar(seed: string, initials: string, look: LookId, px: number): string;
   renderEmpty(kind: EmptyArtKind, look: LookId, size: "inline" | "panel" | "page"): string;
 }
@@ -192,12 +187,6 @@ export interface ThemePack<L extends LookId = LookId> {
    * column (`"none"`). Read through `useVoiceContextMode`.
    */
   voiceContext?: VoiceContextMode;
-  /**
-   * The version of the pack's place generator, part of its generated worlds'
-   * texture keys (`worldKey`), so a changed generator never shows a world
-   * stored by an older one. Raised by the pack whenever it draws differently.
-   */
-  artVersion?: string;
 }
 
 /** See `ThemePack.voiceContext`. */
@@ -238,8 +227,6 @@ const EMPTY_ART_PX = { inline: 48, panel: 96, page: 200 } as const;
 
 /** Transparent art: the surface behind it (`--hub-bg-window` or a fill) shows through. */
 export const DEFAULT_ART_KIT: ArtKit = {
-  renderPlace: (_model, _look, size) => blankSvg(size.w, size.h),
-  renderThumb: (_model, _look, px) => blankSvg(px, px),
   renderAvatar: (_seed, _initials, _look, px) => blankSvg(px, px),
   renderEmpty: (_kind, _look, size) => blankSvg(EMPTY_ART_PX[size], EMPTY_ART_PX[size]),
 };

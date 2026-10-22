@@ -21,8 +21,8 @@ function node() {
 }
 const doc = () => ({ documentElement: { lang: "en" }, createElement: node } as unknown as Document);
 const request: PortalRequest = { kind: "space", arrivalKey: "p5-caption", navigate: () => undefined,
-  from: { place: { kind: "catalog", id: "city-copenhagen" }, label: "From" },
-  to: { place: { kind: "catalog", id: "city-copenhagen" }, label: "To", facts: {} } };
+  from: { place: { kind: "catalog", id: "sky-istanbul" }, label: "From" },
+  to: { place: { kind: "catalog", id: "sky-istanbul" }, label: "To", facts: {} } };
 function bitmap() { return { width: 17, height: 17, close: vi.fn() } as unknown as ImageBitmap; }
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>((yes) => { resolve = yes; }); return { promise, resolve }; }
 afterEach(() => vi.unstubAllGlobals());

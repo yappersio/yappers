@@ -2,13 +2,11 @@ import { describe, expect, it } from "vitest";
 
 import { colorOnTokenRatio, parseLookTokens } from "../../../theme/contrastPairs";
 import { EMPTY_ART_KINDS } from "../../../ui/art/emptyArtKinds";
-import { derivePlace } from "../../../ui/art/placeModel";
 import { fnv1a32 } from "../../../ui/art/seed";
 import { NIGHT_LINES, NIGHT_PALETTE, NIGHT_PEOPLE, lineColor, personOf } from "../palettes";
 import { renderAvatar } from "./renderAvatar";
 import { renderEmpty } from "./renderEmpty";
-import { drawnSvg, framingOf, placeBox, renderPlace } from "./renderPlace";
-import { renderThumb } from "./renderThumb";
+import { framingOf, placeBox } from "./renderPlace";
 
 const seeds = Array.from({ length: 40 }, (_, index) => `space-${index}`);
 
@@ -24,31 +22,7 @@ function elements(svg: string): number {
 }
 
 describe("Night Transit art (design-system 11.6 to 11.8)", () => {
-  it("draws the same city for the same place, and different cities for different places", () => {
-    const model = derivePlace({ kind: "generated", seed: "space-3", variant: 0 });
-    expect(renderPlace(model, "night-dark", { w: 1440, h: 900 })).toBe(
-      renderPlace(derivePlace({ kind: "generated", seed: "space-3", variant: 0 }), "night-dark", { w: 1440, h: 900 }),
-    );
-    const other = derivePlace({ kind: "generated", seed: "space-4", variant: 0 });
-    expect(renderPlace(other, "night-dark", { w: 1440, h: 900 })).not.toBe(
-      renderPlace(model, "night-dark", { w: 1440, h: 900 }),
-    );
-  });
-
-  it("keeps worlds within 1,200 elements and thumbnails within 400", () => {
-    for (const seed of seeds) {
-      for (const variant of [0, 1, 2, 3] as const) {
-        const model = derivePlace({ kind: "generated", seed, variant });
-        expect(elements(renderPlace(model, "night-dark", { w: 1920, h: 1080 }))).toBeLessThanOrEqual(1_200);
-        expect(elements(renderThumb(model, "night-dark", 256))).toBeLessThanOrEqual(400);
-      }
-    }
-  });
-
-  it("draws no words into places, thumbnails or empty states", () => {
-    const model = derivePlace({ kind: "generated", seed: "space-1", variant: 0 });
-    expect(renderPlace(model, "night-dark", { w: 1440, h: 900 })).not.toMatch(/<text/);
-    expect(drawnSvg(model, true)).not.toMatch(/<text/);
+  it("draws no words into empty states", () => {
     for (const kind of EMPTY_ART_KINDS) {
       for (const size of ["inline", "panel", "page"] as const) {
         const svg = renderEmpty(kind, "night-dark", size);
@@ -91,23 +65,21 @@ describe("Night Transit art (design-system 11.6 to 11.8)", () => {
     }
   });
 
-  it("keeps line identity independent from the selected catalog image", () => {
-    expect(lineColor("any", { kind: "catalog", id: "city-copenhagen" })).toBe(lineColor("any", { kind: "catalog", id: "city-istanbul" }));
-    expect(NIGHT_LINES.slice(2)).toContain(lineColor("any", { kind: "catalog", id: "city-istanbul" }));
+  it("gives a Space a line colour from its id alone", () => {
     for (const seed of seeds) {
-      const line = lineColor(seed, { kind: "generated", seed, variant: 0 });
+      const line = lineColor(seed);
       expect(NIGHT_LINES.slice(2)).toContain(line);
-      expect(lineColor(seed, { kind: "generated", seed, variant: 0 })).toBe(line);
+      expect(lineColor(seed)).toBe(line);
     }
   });
 
   it("frames a place like the mockup's <Place>: covering its box, the focus centred and clamped", () => {
-    const world = placeBox(1440, 900, framingOf({ kind: "catalog", id: "city-copenhagen" }, "world"));
+    const world = placeBox(1440, 900, framingOf({ kind: "catalog", id: "night-copenhagen" }, "world"));
     expect(world.height).toBe(900);
     expect(world.width).toBeCloseTo(1607.77, 1);
     expect(world.left).toBeCloseTo(-83.88, 1);
     expect(world.top).toBe(0);
-    const port = placeBox(28, 28, framingOf({ kind: "catalog", id: "city-copenhagen" }, "port"));
+    const port = placeBox(28, 28, framingOf({ kind: "catalog", id: "night-copenhagen" }, "port"));
     expect(port.height).toBeCloseTo(28, 5);
     expect(port.left).toBeLessThanOrEqual(0);
     expect(port.left + port.width).toBeGreaterThanOrEqual(28);

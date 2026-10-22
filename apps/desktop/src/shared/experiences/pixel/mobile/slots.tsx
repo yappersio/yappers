@@ -51,7 +51,7 @@ export function TabBed(_props: MobileSlotProps["MobileTabBed"]) {
 
 export function HomeHero({ place, children }: MobileSlotProps["MobileHomeHero"]) {
   return <section data-scope="pixel-mobile" data-part="hero" className="mobile-pixel-hero">
-    <div className="mobile-pixel-hero-art"><PlaceScene place={place} columns={160} scope="pixel-mobile" part="hero-place" /></div>
+    <div className="mobile-pixel-hero-art"><PlaceScene place={place} scope="pixel-mobile" part="hero-place" /></div>
     <div className="mobile-pixel-hero-plate">{children}</div>
   </section>;
 }

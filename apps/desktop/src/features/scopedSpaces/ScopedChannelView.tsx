@@ -508,7 +508,7 @@ function EmptyChannel({
 
 /** Sky's round window onto the Space's place. */
 function PlaceWindow({ place }: { place: PlaceRef }) {
-  const art = usePlaceArt({ place, kind: "thumb", size: 96 });
+  const art = usePlaceArt({ place, kind: "thumb" });
   return (
     <span data-scope="space-channel" data-part="window" aria-hidden="true" className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-window">
       {art.status === "url" && <img src={art.url} alt="" draggable={false} />}

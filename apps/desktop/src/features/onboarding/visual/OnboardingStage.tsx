@@ -8,10 +8,12 @@
 
 import { useCallback, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
+import { useStore } from "zustand";
 
 import { captureHostState, moveHost, restoreHostState, type HostState } from "../../../app/shell/hostMove";
 import { useDecor } from "../../../shared/theme/decorSlots";
-import { ONBOARDING_PLACE } from "../../../state/appearance/spaceArtStore";
+import { onboardingPlace } from "../../../state/appearance/spaceArtStore";
+import { appliedAppearanceStore } from "../../../shared/theme/applyAppearance";
 import { syncAnatomy, anatomyProps } from "../../../shared/ui/anatomy";
 
 export function OnboardingStage({ children, role }: { children: ReactNode; role: string }) {
@@ -32,11 +34,12 @@ export function OnboardingStage({ children, role }: { children: ReactNode; role:
  */
 export function IdentityGlass({ children, role }: { children: ReactNode; role: string }) {
   const Stage = useDecor("OnboardingStage");
+  const look = useStore(appliedAppearanceStore, (state) => state.effective.look);
   return (
     <KeptThrough
       part="screen"
       frame={(mount) => (
-        <Stage step={role} place={ONBOARDING_PLACE}>
+        <Stage step={role} place={onboardingPlace(look)}>
           {mount}
         </Stage>
       )}

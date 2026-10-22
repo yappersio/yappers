@@ -116,8 +116,8 @@ function fakeContext(): PortalContext {
 
 const REQUEST: PortalRequest = {
   kind: "space",
-  from: { place: { kind: "catalog", id: "city-copenhagen" }, label: "Tokyo Crew", origin: { x: 83, y: 9, width: 42, height: 42 } as DOMRect },
-  to: { place: { kind: "catalog", id: "city-istanbul" }, label: "Istanbul" },
+  from: { place: { kind: "catalog", id: "sky-copenhagen" }, label: "Tokyo Crew", origin: { x: 83, y: 9, width: 42, height: 42 } as DOMRect },
+  to: { place: { kind: "catalog", id: "sky-istanbul" }, label: "Istanbul" },
   navigate: () => undefined,
   arrivalKey: "space:istanbul",
 };

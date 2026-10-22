@@ -4,8 +4,7 @@
 //   - painting a world into a world slot: the place (the baked world bitmap,
 //     1.5 % oversized like the mockup's `.world__img`), its tilt-shift copy
 //     (the mockup's `.world__img--soft`, blurred once at paint time, masked
-//     in CSS) and the baked glass (T2) under the title strip's pills; the
-//     dusk grade of the artworks;
+//     in CSS) and the baked glass (T2) under the title strip's pills;
 //   - the portal's per-look textures, baked once at idle and kept in the
 //     texture cache: the cloud veil and the cloud rim (the mockup's
 //     `veilSVG` and `rimSVG`, turbulence and all), the ray annulus and the
@@ -36,8 +35,7 @@ import {
   massSVG,
   xorshiftRng,
   type CloudPalette,
-} from "../art/renderPlace";
-import { SKY_ART_VERSION } from "../artVersion";
+} from "../art/clouds";
 import { RIM_R0, RIM_SIZE, VEIL_H, VEIL_W } from "./curves";
 import { syncAnatomy } from "../../../ui/anatomy";
 
@@ -68,29 +66,6 @@ export function clearWorldSlot(slot: HTMLElement): void {
   }
 }
 
-/** Dusk grade of an artwork (design-system 11.10): the day painting at golden hour turning to night. */
-function gradeDusk(ctx: CanvasRenderingContext2D, width: number, height: number): void {
-  ctx.save();
-  ctx.globalCompositeOperation = "multiply";
-  const sky = ctx.createLinearGradient(0, 0, 0, height);
-  sky.addColorStop(0, "#2a2d6c");
-  sky.addColorStop(0.55, "#6c4f8e");
-  sky.addColorStop(1, "#8a6a8e");
-  ctx.fillStyle = sky;
-  ctx.fillRect(0, 0, width, height);
-  ctx.globalCompositeOperation = "soft-light";
-  ctx.fillStyle = "#e0907f";
-  ctx.globalAlpha = 0.25;
-  ctx.fillRect(0, 0, width, height);
-  ctx.restore();
-}
-
-/** Grades a canvas that shows an artwork for the dusk look (the place windows' crops). */
-export function gradeCanvasDusk(canvas: HTMLCanvasElement): void {
-  const ctx = canvas.getContext("2d");
-  if (ctx !== null) gradeDusk(ctx, canvas.width, canvas.height);
-}
-
 function sizeCanvas(canvas: HTMLCanvasElement, width: number, height: number): CanvasRenderingContext2D | null {
   const w = Math.max(1, Math.round(width));
   const h = Math.max(1, Math.round(height));
@@ -99,19 +74,8 @@ function sizeCanvas(canvas: HTMLCanvasElement, width: number, height: number): C
   return canvas.getContext("2d");
 }
 
-/**
- * Draws the world `key` into a slot's place and tilt-shift canvases.
- * `artwork`: an artwork, which the dusk look grades (generated places are
- * drawn in dusk already). Returns false while the texture is missing.
- */
-export function paintWorldSlot(
-  slot: HTMLElement,
-  key: string,
-  textures: TextureCache,
-  look: LookId,
-  artwork: boolean,
-  dpr: number,
-): boolean {
+/** Draws the world `key` into a slot's place and tilt-shift canvases. Returns false while the texture is missing. */
+export function paintWorldSlot(slot: HTMLElement, key: string, textures: TextureCache, dpr: number): boolean {
   // A same-key preparation still claims the slot, invalidating a previous local fade's cleanup.
   paintGeneration.set(slot, worldSlotGeneration(slot) + 1);
   if (paintedSlots.get(slot) === key) return true;
@@ -120,13 +84,8 @@ export function paintWorldSlot(
   const place = slot.querySelector<HTMLCanvasElement>(`canvas[data-part="${WORLD_PARTS.place}"]`);
   const soft = slot.querySelector<HTMLCanvasElement>(`canvas[data-part="${WORLD_PARTS.soft}"]`);
   if (place === null || soft === null) return false;
-  const dusk = look === "sky-dark" && artwork;
-  const main = sizeCanvas(place, bitmap.width, bitmap.height);
-  if (main !== null) {
-    main.drawImage(bitmap, 0, 0);
-    if (dusk) gradeDusk(main, bitmap.width, bitmap.height);
-  }
-  paintSoft(soft, bitmap, worldDpr(dpr), dusk);
+  sizeCanvas(place, bitmap.width, bitmap.height)?.drawImage(bitmap, 0, 0);
+  paintSoft(soft, bitmap, worldDpr(dpr));
   paintedSlots.set(slot, key);
   return true;
 }
@@ -136,14 +95,13 @@ export function paintWorldSlot(
  * shows only below 44 % (its mask), and blurred, so it is kept at half
  * resolution and only for that part (styles/skins/shell-sky.css places it).
  */
-function paintSoft(soft: HTMLCanvasElement, bitmap: ImageBitmap, dpr: number, dusk: boolean): void {
+function paintSoft(soft: HTMLCanvasElement, bitmap: ImageBitmap, dpr: number): void {
   const top = Math.round(bitmap.height * SOFT_FROM);
   const ctx = sizeCanvas(soft, bitmap.width / 2, (bitmap.height - top) / 2);
   if (ctx === null) return;
   ctx.filter = `blur(${f1(1.5 * dpr)}px) saturate(0.92)`;
   ctx.drawImage(bitmap, 0, top, bitmap.width, bitmap.height - top, 0, 0, soft.width, soft.height);
   ctx.filter = "none";
-  if (dusk) gradeDusk(ctx, soft.width, soft.height);
 }
 
 /** Whether `slot` shows any world yet. */
@@ -161,14 +119,12 @@ const GLASS_SCALE = 0.25;
 
 /**
  * Draws the baked glass (T2): the world's blurred copy at the glass material
- * (the mockup's `backdrop-filter: blur(16px) saturate(1.5)`), graded at dusk.
+ * (the mockup's `backdrop-filter: blur(16px) saturate(1.5)`).
  */
 export function paintGlass(
   canvas: HTMLCanvasElement,
   glassKey: string,
   textures: TextureCache,
-  look: LookId,
-  artwork: boolean,
   size: { width: number; height: number },
 ): boolean {
   const bitmap = textures.get(glassKey);
@@ -180,25 +136,6 @@ export function paintGlass(
   ctx.filter = "saturate(1.5)";
   ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
   ctx.filter = "none";
-  if (look === "sky-dark" && artwork) gradeDusk(ctx, canvas.width, canvas.height);
-  return true;
-}
-
-/** Draws a cached world texture into a fresh canvas (the portal's copies of worlds A and B). */
-export function drawTexture(
-  canvas: HTMLCanvasElement,
-  key: string,
-  textures: TextureCache,
-  options: { filter?: string; dusk?: boolean } = {},
-): boolean {
-  const bitmap = textures.get(key);
-  if (bitmap === null) return false;
-  const ctx = sizeCanvas(canvas, bitmap.width, bitmap.height);
-  if (ctx === null) return false;
-  if (options.filter !== undefined) ctx.filter = options.filter;
-  ctx.drawImage(bitmap, 0, 0);
-  ctx.filter = "none";
-  if (options.dusk === true) gradeDusk(ctx, bitmap.width, bitmap.height);
   return true;
 }
 
@@ -212,7 +149,7 @@ export function drawWorldCover(
   key: string,
   textures: TextureCache,
   size: { width: number; height: number },
-  options: { dusk: boolean; focus?: { x: number; y: number } },
+  focus: { x: number; y: number } = { x: 0.5, y: 0.5 },
 ): boolean {
   const bitmap = textures.get(key);
   if (bitmap === null) return false;
@@ -221,11 +158,9 @@ export function drawWorldCover(
   const scale = Math.max(canvas.width / bitmap.width, canvas.height / bitmap.height);
   const sw = canvas.width / scale;
   const sh = canvas.height / scale;
-  const focus = options.focus ?? { x: 0.5, y: 0.5 };
   const sx = Math.min(bitmap.width - sw, Math.max(0, focus.x * bitmap.width - sw / 2));
   const sy = Math.min(bitmap.height - sh, Math.max(0, focus.y * bitmap.height - sh / 2));
   ctx.drawImage(bitmap, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
-  if (options.dusk) gradeDusk(ctx, canvas.width, canvas.height);
   return true;
 }
 
@@ -400,7 +335,7 @@ export function skyTextureKey(kind: SkyTextureKind, look: LookId, dpr: number): 
   return textureKey({
     look,
     kind,
-    placeKey: `sky@${SKY_ART_VERSION}`,
+    placeKey: "sky",
     width: Math.round(size.w * scale),
     height: Math.round(size.h * scale),
     dpr: scale,

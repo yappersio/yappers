@@ -1,19 +1,13 @@
 import { describe, expect, it } from "vitest";
 
 import { EMPTY_ART_KINDS } from "../../../ui/art/emptyArtKinds";
-import { LANDMARK_KINDS } from "../../../ui/art/landmarks";
-import { derivePlace } from "../../../ui/art/placeModel";
+import { LANDMARK_KINDS, placeLandmark } from "../../../ui/art/placeModel";
 import { SPRITE_SKIN, TILE_COLOURS } from "../palettes";
 import { barArtGrid, horizonY } from "../decor/skyline";
-import { gridPixels, spriteSize, type Sprite } from "./pixelArt";
+import { spriteSize, type Sprite } from "./pixelArt";
 import { renderEmpty } from "./renderEmpty";
 import { avatarSprite, renderAvatar } from "./renderAvatar";
-import { renderPlace, sceneGrid } from "./renderPlace";
-import { renderThumb } from "./renderThumb";
 import { AVATAR_ROWS, CLOUD_ROWS, CRANE, DOOR, HOME_DOME, LANDMARK_SPRITES, SCAFFOLD, landmarkSprite } from "./sprites";
-
-const SEEDS = Array.from({ length: 16 }, (_, index) => `space-${index}`);
-const PLACES = SEEDS.flatMap((seed) => ([0, 1, 2, 3] as const).map((variant) => derivePlace({ kind: "generated", seed, variant })));
 
 function elementCount(svg: string): number {
   return (svg.match(/<[a-zA-Z]/g) ?? []).length;
@@ -36,9 +30,11 @@ describe("Pixel City sprites", () => {
     for (const rows of [...Object.values(AVATAR_ROWS), ...Object.values(CLOUD_ROWS)]) expect(rectangular(rows)).toBe(true);
   });
 
-  it("does not reuse retired-image landmarks for catalog images", () => {
-    const istanbul=derivePlace({ kind:"catalog",id:"city-istanbul" });expect(landmarkSprite(istanbul)).toBe(LANDMARK_SPRITES[istanbul.landmark.kind]);
-    const copenhagen=derivePlace({ kind:"catalog",id:"city-copenhagen" });expect(landmarkSprite(copenhagen)).toBe(LANDMARK_SPRITES[copenhagen.landmark.kind]);
+  it("draws the sprite of the landmark each catalog place's key picks", () => {
+    for (const id of ["pixel-istanbul", "pixel-copenhagen"] as const) {
+      const place = { kind: "catalog", id } as const;
+      expect(landmarkSprite(place)).toBe(LANDMARK_SPRITES[placeLandmark(place)]);
+    }
   });
 });
 
@@ -74,50 +70,15 @@ describe("Pixel City avatars (owner decision D18)", () => {
   });
 });
 
-describe("Pixel City places", () => {
-  it("is deterministic per place and differs between places", () => {
-    const [first, second] = PLACES;
-    const again = derivePlace({ kind: "generated", seed: "space-0", variant: 0 });
-    expect(renderPlace(first, "pixel-light", { w: 1440, h: 816 })).toBe(renderPlace(again, "pixel-light", { w: 1440, h: 816 }));
-    expect(renderPlace(first, "pixel-light", { w: 1440, h: 816 })).not.toBe(renderPlace(second, "pixel-light", { w: 1440, h: 816 }));
-  });
-
-  it("draws one cell per 24 px of the area (60 x 34 for the 1440 x 816 stage), every cell painted", () => {
-    for (const model of PLACES) {
-      const grid = sceneGrid(model, "pixel-light", 60, 34);
-      expect(grid.cells.every((cell) => cell !== null)).toBe(true);
-      expect(renderPlace(model, "pixel-light", { w: 1440, h: 816 })).toContain('viewBox="0 0 60 34"');
-    }
-  });
-
-  it("draws the night city under a night sky", () => {
-    const model = PLACES[0];
-    const day = sceneGrid(model, "pixel-light", 60, 34);
-    const night = sceneGrid(model, "pixel-dark", 60, 34);
-    expect(night.get(0, 0)).not.toBe(day.get(0, 0));
-    expect(["#0c1a33", "#1b1036"]).toContain(night.get(0, 0));
-  });
-
-  it("keeps thumbnails and empty art small and wordless", () => {
-    for (const model of PLACES.slice(0, 8)) {
-      const svg = renderThumb(model, "pixel-light", 256);
-      expect(elementCount(svg)).toBeLessThanOrEqual(1_200);
-      expect(svg).not.toMatch(/<text\b/);
-    }
+describe("Pixel City empty art", () => {
+  it("keeps empty art small and wordless", () => {
     for (const kind of EMPTY_ART_KINDS) {
       for (const look of ["pixel-light", "pixel-dark"] as const) {
         const svg = renderEmpty(kind, look, "page");
         expect(elementCount(svg)).toBeLessThanOrEqual(300);
-        expect(svg).not.toMatch(/<text\b/);
+        expect(svg).not.toMatch(/<text/);
       }
     }
-  });
-
-  it("writes a grid's cells as opaque RGBA bytes", () => {
-    const grid = sceneGrid(PLACES[0], "pixel-light", 4, 4);
-    const bytes = gridPixels(grid);
-    expect(bytes.length).toBe(4 * 4 * 4);
-    expect(bytes[3]).toBe(255);
   });
 });
 

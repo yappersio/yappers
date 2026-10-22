@@ -6,7 +6,7 @@
 
 import type { EmptyArtKind } from "../../../theme/decorSlots";
 import type { LookId } from "../../../theme/experiences";
-import { PAL_DAY, PAL_DUSK, cumulus, idSource, xorshiftRng, type IdSource } from "./renderPlace";
+import { PAL_DAY, PAL_DUSK, cumulus, idSource, xorshiftRng, type IdSource } from "./clouds";
 
 const EMPTY_PX = { inline: 48, panel: 96, page: 200 } as const;
 

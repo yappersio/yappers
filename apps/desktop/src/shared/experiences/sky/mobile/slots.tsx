@@ -31,7 +31,7 @@ export function TabMarker(_props: MobileSlotProps["MobileTabMarker"]) {
   return <span className="mobile-sky-tab-pip"/>;
 }
 export function DockItem({ item, current }: MobileSlotProps["MobileDockItem"]) {
-  const icon = useSpaceIconUrl(item.spaceId), art = usePlaceArt({ place: item.place, kind: "porthole", size: 48 });
+  const icon = useSpaceIconUrl(item.spaceId), art = usePlaceArt({ place: item.place, kind: "porthole" });
   const url = icon ?? (art.status === "url" ? art.url : null);
   return <span data-scope="sky-mobile" data-part="window" data-current={current ? "" : undefined} className="mobile-sky-window" aria-hidden="true">
     {url ? <img src={url} alt="" draggable={false}/> : <b>{item.code}</b>}

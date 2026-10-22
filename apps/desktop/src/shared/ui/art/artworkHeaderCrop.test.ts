@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createHeaderImageCache, headerImagePlacement, observeHeaderImage, type HeaderImageLease, type HeaderImageSpec } from "./artworkHeaderCrop";
+import { coverPosition, createHeaderImageCache, headerImagePlacement, observeHeaderImage, type HeaderImageLease, type HeaderImageSpec } from "./artworkHeaderCrop";
 
 const source = vi.hoisted(() => ({ load: vi.fn() }));
 vi.mock("./artworkDecoder", async (importOriginal) => {
@@ -13,7 +13,7 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 const spec = (source = "one", boxWidth = 240): HeaderImageSpec => ({ source, sourceWidth: 2944, sourceHeight: 1648,
-  boxWidth, boxHeight: 137, dpr: 1, framing: { positionX: .66, positionY: .22, displayHeight: 262 } });
+  boxWidth, boxHeight: 137, dpr: 1, framing: { positionX: .66, positionY: .22, displayHeight: 262 }, soften: 0 });
 afterEach(() => vi.unstubAllGlobals());
 
 describe("generic header geometry", () => {
@@ -181,10 +181,28 @@ describe("catalog cover opt-in",()=>{
     const made:HeaderImageSpec[]=[];const release=vi.fn();let resize!:(width:number,height:number)=>void;
     const cache={acquire:(next:HeaderImageSpec)=>{made.push(next);return {ready:Promise.resolve("blob:cover"),isActive:()=>true,release};}};
     const element={} as HTMLElement;
-    const controller=observeHeaderImage(element,{source:"catalog-url",sourceWidth:2944,sourceHeight:1648,dpr:2,fit:"cover",framing:{positionX:.5,positionY:.5,displayHeight:1}},()=>undefined,{cache,observe:(_element,callback)=>{resize=callback;return ()=>undefined;}});
+    const controller=observeHeaderImage(element,{source:"catalog-url",sourceWidth:2944,sourceHeight:1648,dpr:2,fit:"cover",framing:{positionX:.5,positionY:.5,displayHeight:1},soften:0},()=>undefined,{cache,observe:(_element,callback)=>{resize=callback;return ()=>undefined;}});
     resize(180,137);await Promise.resolve();resize(520,137);await Promise.resolve();
     expect(made[0]).toMatchObject({boxWidth:180,boxHeight:137,dpr:2,framing:{positionX:.5,positionY:.5,displayHeight:137}});
     expect(made[1].framing.displayHeight).toBeCloseTo(520*1648/2944,9);expect(headerImagePlacement(made[1]).left).toBeCloseTo(0,9);expect(headerImagePlacement(made[1]).outputWidth).toBe(1040);
     controller.dispose();expect(release).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("cover focal points",()=>{
+  it("centres the focus when it fits, clamps it to the image edge, and centres a fully visible axis",()=>{
+    expect(coverPosition(.5,.25)).toBeCloseTo(.5,10);
+    expect(coverPosition(.3,.4)).toBeCloseTo((.3-.2)/.6,10);
+    expect(coverPosition(.05,.4)).toBe(0);expect(coverPosition(.98,.4)).toBe(1);
+    expect(coverPosition(.1,1)).toBe(.5);
+  });
+  it("frames a portrait box around the focal point instead of the centre",async()=>{
+    const made:HeaderImageSpec[]=[];let resize!:(width:number,height:number)=>void;
+    const cache={acquire:(next:HeaderImageSpec)=>{made.push(next);return {ready:Promise.resolve("blob:focus"),isActive:()=>true,release:()=>undefined};}};
+    const controller=observeHeaderImage({} as HTMLElement,{source:"catalog-url",sourceWidth:2944,sourceHeight:1648,dpr:1,fit:"cover",framing:{positionX:.15,positionY:.5,displayHeight:1},soften:2},()=>undefined,{cache,observe:(_element,callback)=>{resize=callback;return ()=>undefined;}});
+    resize(375,812);await Promise.resolve();
+    const placement=headerImagePlacement(made[0]);const visible=375/placement.width;
+    expect(-placement.left/placement.width+visible/2).toBeCloseTo(.15,2);expect(made[0].soften).toBe(2);
+    controller.dispose();
   });
 });

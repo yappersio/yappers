@@ -21,22 +21,22 @@ const PEOPLE = {
     about: "Tokyo native, ramen critic, trip organizer",
     status: "Online",
     friend: "accepted",
-    // C25: a banner every look draws; Kenji's is a Horizon region, the default elsewhere.
-    banner: "city-istanbul",
+    // C25: a banner every look draws: any catalog image shows in any look.
+    banner: "sky-istanbul",
   },
   kenji: {
     displayName: "Kenji Sato",
     about: "Photographer. Mostly film.",
     status: "Out shooting",
     friend: "accepted",
-    banner: "region-anatolia",
+    banner: "horizon-region-anatolia",
   },
   elif: {
     displayName: "Elif Y\u0131ld\u0131z",
     about: "Istanbul to Tokyo, one noodle at a time",
     status: "Online",
     friend: "accepted",
-    banner: "abstract-03",
+    banner: "relay-abstract-03",
   },
   mert: {
     displayName: "Mert Kaya",

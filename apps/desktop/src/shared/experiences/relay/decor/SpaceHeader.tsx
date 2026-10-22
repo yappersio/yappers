@@ -44,7 +44,7 @@ const NO_WINDOW = { width: 0, height: 0 };
  */
 export function PlaceCanvas({ place, part, portal = false }: { place: SpaceHeaderProps["place"]; part: string; portal?: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null);
-  const art = usePlaceArt({ place, kind: "world", size: 0 });
+  const art = usePlaceArt({ place, kind: "world" });
   const key = art.status === "bitmap" ? art.key : null;
   const size = useSyncExternalStore(windowSizeStore.subscribe, windowSizeStore.getSnapshot, () => NO_WINDOW);
   useLayoutEffect(() => {

@@ -36,7 +36,7 @@ import { portalStore } from "../../../ui/portal/portalStore";
 import { HubButton } from "../../../ui/primitive/HubButton";
 import { HubSkeleton } from "../../../ui/primitive/HubSkeleton";
 import { HubTooltip } from "../../../ui/primitive/HubTooltip";
-import { placeFramings } from "../art/renderPlace";
+import { CATALOG_FRAMINGS } from "../art/scenes";
 import { LENS_SPRING, LENS_SPRING_MS, SYNC_TURN_MS } from "../portal/curves";
 import { Aperture } from "./aperture";
 
@@ -55,11 +55,10 @@ function formatCount(value: number): string {
 /** The glass of a Space's lens: its place at the lens framing, soft under sharp. */
 function LensGlass({ item, size }: { item: Extract<SpaceSwitcherProps["items"][number], { kind: "space" }>; size: number }) {
   const glass = size - 2 * RING_PX;
-  const framings = placeFramings(item.place);
   return (
     <span data-scope="switcher" data-part="glass" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-glass">
       {item.syncing === null && (
-        <Aperture place={item.place} w={glass} h={glass} width={framings.lens.k * glass} f={framings.lens.f} soft part="lens" />
+        <Aperture place={item.place} w={glass} h={glass} width={CATALOG_FRAMINGS.lens.k * glass} f={CATALOG_FRAMINGS.lens.f} soft part="lens" />
       )}
       <SpaceImageLayer spaceId={item.spaceId} />
     </span>

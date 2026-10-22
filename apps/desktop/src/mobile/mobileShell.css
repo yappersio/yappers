@@ -45,6 +45,15 @@
   .mobile-stage { position: relative; display: flex; flex: 1; min-block-size: 0; min-inline-size: 0; overflow: hidden; container: hub-stage / size; background: var(--hub-surface-reading-solid); }
   /* A look's still backdrop (its mobile kit) behind Home and the Spaces list. */
   .mobile-backdrop { position: absolute; inset: 0; z-index: var(--hub-layer-local-base); overflow: hidden; pointer-events: none; contain: strict; }
+  /* A look's reading paper over its backdrop: a still layer, so a page's entrance (which fades the
+     stage content) shows the paper, never the bare picture. */
+  .mobile-stage-paper { position: absolute; inset: 0; z-index: var(--hub-layer-local-base); pointer-events: none; }
+  /* Cold start: the look's surface shows until the picture is decoded, then the picture fades in
+     (opacity only, once). */
+  .mobile-backdrop canvas { transition: opacity var(--hub-motion-utility) var(--hub-ease-settle); }
+  .mobile-backdrop canvas:not([data-ready]) { opacity: 0; }
+  @media (prefers-reduced-motion: reduce) { .mobile-backdrop canvas { transition: none; } }
+  :root[data-hub-motion="reduced"] .mobile-backdrop canvas { transition: none; }
   .mobile-shell[data-backdrop] .mobile-stage-content { position: relative; z-index: var(--hub-layer-local-raised); }
   /* The layer a look's Space switch draws into (mobileSpaceSwitch.ts). */
   .mobile-space-switch { position: fixed; inset: 0; z-index: var(--hub-layer-transition); overflow: hidden; contain: strict; }

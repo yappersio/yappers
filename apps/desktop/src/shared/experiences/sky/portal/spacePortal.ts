@@ -69,10 +69,8 @@ import {
 } from "./curves";
 import {
   TEXTURE_CSS,
-  drawTexture,
   ensureSkyTexture,
   followLayer,
-  gradeCanvasDusk,
   portalLayer,
   rowPositions,
   skyTextureKey,
@@ -212,30 +210,20 @@ function worldView(
 /**
  * The destination world inside the lens, plain as the mockup's `#pdestImg`
  * (the live slot's tilt-shift copy and light fade in once the lens gives
- * way): a clone of the cached bitmap, or a copy graded at dusk for an
- * artwork, as the live slot shows it.
+ * way): a clone of the cached bitmap, as the live slot shows it.
  */
-async function lensWorld(
-  doc: Document,
-  key: string | null,
-  textures: TextureCache,
-  geometry: PortalGeometry,
-  dusk: boolean,
-): Promise<HTMLCanvasElement> {
+async function lensWorld(doc: Document, key: string | null, textures: TextureCache, geometry: PortalGeometry): Promise<HTMLCanvasElement> {
   if (key === null || !textures.has(key)) return doc.createElement("canvas");
-  if (!dusk) return textureCanvas(doc, key, textures, { w: geometry.w, h: geometry.h });
-  const canvas = doc.createElement("canvas");
-  drawTexture(canvas, key, textures, { dusk: true });
-  return canvas;
+  return textureCanvas(doc, key, textures, { w: geometry.w, h: geometry.h });
 }
 
 /**
  * World A's blurred copy: the cached glass copy of the old world (1/8 of the
  * window, blurred once in the effects worker, 4.1's recipe), drawn small with
- * the mockup's desaturation (and the dusk grade of an artwork) and shown
+ * the mockup's desaturation and shown
  * stretched. Null when it is not cached.
  */
-function blurredCopy(doc: Document, key: string | null, textures: TextureCache, dusk: boolean): HTMLCanvasElement | null {
+function blurredCopy(doc: Document, key: string | null, textures: TextureCache): HTMLCanvasElement | null {
   const bitmap = key === null ? null : textures.get(key);
   if (bitmap === null) return null;
   const canvas = doc.createElement("canvas");
@@ -246,7 +234,6 @@ function blurredCopy(doc: Document, key: string | null, textures: TextureCache, 
   ctx.filter = "saturate(0.85)";
   ctx.drawImage(bitmap, 0, 0);
   ctx.filter = "none";
-  if (dusk) gradeCanvasDusk(canvas);
   return canvas;
 }
 
@@ -511,7 +498,7 @@ export async function sceneTextures(req: PortalRequest, ctx: PortalContext, opti
       : ["sky-rim"];
   const target = currentWorldTarget();
   const [destination] = await Promise.all([
-    bakeWorld(req.to.place, target, "resident").catch(() => null),
+    bakeWorld(req.to.place, target).catch(() => null),
     ...kinds.map((kind) => ensureSkyTexture(kind, look, dpr, ctx.textures).catch(() => null)),
   ]);
   const blurred = options.full ? worldKey(req.from.place, target, "world-glass") : null;
@@ -530,8 +517,7 @@ export async function buildIrisScene(
   const key = (kind: SkyTextureKind) => skyTextureKey(kind, textures.look, textures.dpr);
   const drifts: HTMLDivElement[] = [];
   let blurA: HTMLDivElement | null = null;
-  const dusk = (_place: PortalRequest["to"]["place"]) => false; // New catalog images are already look-authored.
-  const copy = options.full ? blurredCopy(doc, textures.blurred, ctx.textures, dusk(req.from.place)) : null;
+  const copy = options.full ? blurredCopy(doc, textures.blurred, ctx.textures) : null;
   if (copy !== null) {
     blurA = portalLayer(doc, "world-blur");
     blurA.style.transformOrigin = `50% ${WORLD_ORIGIN_Y * 100}%`;
@@ -543,7 +529,7 @@ export async function buildIrisScene(
     options.full || options.veil === true
       ? textureLayer(doc, "veil", key("sky-veil"), ctx.textures, { w: VEIL_W * geometry.kx, h: VEIL_H * geometry.ky })
       : null,
-    lensWorld(doc, textures.destination, ctx.textures, geometry, dusk(req.to.place)),
+    lensWorld(doc, textures.destination, ctx.textures, geometry),
     options.full ? textureLayer(doc, "glow", key("sky-glow"), ctx.textures, TEXTURE_CSS["sky-glow"]) : null,
     textureLayer(doc, "rim", key("sky-rim"), ctx.textures, { w: RIM_SIZE, h: RIM_SIZE }),
     options.full ? textureLayer(doc, "rays", key("sky-rays"), ctx.textures, { w: RIM_SIZE, h: RIM_SIZE }) : null,

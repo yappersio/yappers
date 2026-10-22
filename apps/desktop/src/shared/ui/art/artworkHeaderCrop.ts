@@ -8,6 +8,17 @@ export interface HeaderImageSpec {
   boxHeight: number;
   dpr: number;
   framing: { positionX: number; positionY: number; displayHeight: number };
+  /** A baked blur radius in CSS px (0 for none): a softened full-size backdrop. */
+  soften: number;
+}
+
+/**
+ * The CSS percentage position (0 to 1) that keeps `focus` (a fraction of the image) in frame when
+ * `visible` (a fraction of the image) shows: centred on it, clamped to the image.
+ */
+export function coverPosition(focus: number, visible: number): number {
+  if (!(visible < 1)) return .5;
+  return Math.min(1, Math.max(0, (focus - visible / 2) / (1 - visible)));
 }
 
 /** CSS percentage positions align the same percentage point of box and image. */
@@ -39,8 +50,12 @@ async function makeHeaderImage(spec: HeaderImageSpec): Promise<Blob> {
     try {
       const ctx = canvas.getContext("2d");
       if (ctx === null) throw new Error("No header 2D canvas");
-      ctx.drawImage(master, placement.left * spec.dpr, placement.top * spec.dpr,
-        placement.width * spec.dpr, placement.height * spec.dpr);
+      // A softened picture is drawn a blur's reach larger on every side, so no soft edge shows.
+      const radius = spec.soften * spec.dpr;
+      const pad = radius > 0 ? Math.ceil(radius * 3) : 0;
+      if (radius > 0) ctx.filter = `blur(${radius}px)`;
+      ctx.drawImage(master, placement.left * spec.dpr - pad, placement.top * spec.dpr - pad,
+        placement.width * spec.dpr + 2 * pad, placement.height * spec.dpr + 2 * pad);
       return await new Promise<Blob>((resolve, reject) => {
         canvas.toBlob((blob) => blob === null ? reject(new Error("Header encode failed")) : resolve(blob), "image/png");
       });
@@ -109,7 +124,7 @@ export function createHeaderImageCache(options: {
       spec = { ...spec, framing: { ...spec.framing } };
       headerImagePlacement(spec);
       const key = JSON.stringify([spec.source, spec.sourceWidth, spec.sourceHeight, spec.boxWidth, spec.boxHeight,
-        spec.dpr, spec.framing.positionX, spec.framing.positionY, spec.framing.displayHeight]);
+        spec.dpr, spec.framing.positionX, spec.framing.positionY, spec.framing.displayHeight, spec.soften]);
       let entry = entries.get(key);
       if (entry === undefined) {
         const made = Promise.resolve().then(() => make(spec));
@@ -147,6 +162,16 @@ export const headerImages = createHeaderImageCache({ maxEntries: 16, budgetBytes
 
 export type HeaderImageSource = Omit<HeaderImageSpec, "boxWidth" | "boxHeight"> & {fit?:"cover"};
 
+function coverFraming(source: HeaderImageSource, box: { width: number; height: number }) {
+  const displayHeight = Math.max(box.height, box.width * source.sourceHeight / source.sourceWidth);
+  const displayWidth = displayHeight * source.sourceWidth / source.sourceHeight;
+  return {
+    positionX: coverPosition(source.framing.positionX, box.width / displayWidth),
+    positionY: coverPosition(source.framing.positionY, box.height / displayHeight),
+    displayHeight,
+  };
+}
+
 /** Keeps the adopted CSS URL owned until a replacement is synchronously installed. */
 export function observeHeaderImage(
   element: HTMLElement,
@@ -169,7 +194,8 @@ export function observeHeaderImage(
     if (disposed || box === null) return;
     const mine = ++generation;
     pending?.release();
-    const framing=source.fit==="cover"?{positionX:.5,positionY:.5,displayHeight:Math.max(box.height,box.width*source.sourceHeight/source.sourceWidth)}:source.framing;
+    // A cover fit reads the framing's position as the focal point to keep in frame.
+    const framing = source.fit === "cover" ? coverFraming(source, box) : source.framing;
     const lease = cache.acquire({ ...source,framing, boxWidth: box.width, boxHeight: box.height });
     pending = lease;
     void lease.ready.then((url) => {

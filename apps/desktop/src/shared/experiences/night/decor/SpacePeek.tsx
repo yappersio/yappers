@@ -69,7 +69,7 @@ export function SpacePeek({ item }: SpacePeekProps) {
       ref={root}
       data-scope="night-peek"
       data-part="root"
-      style={{ "--night-line": lineColor(item.spaceId, item.place) } as CSSProperties}
+      style={{ "--night-line": lineColor(item.spaceId) } as CSSProperties}
       className="hub-has-scope hub-scope-night-peek hub-has-part hub-part-root"
     >
       <div data-scope="night-peek" data-part="view" aria-hidden="true"

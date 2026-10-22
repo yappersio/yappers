@@ -1,7 +1,6 @@
 // Pixel City's onboarding stage (design-system 4.5.1 "Onboarding stage"):
-// the onboarding place filling the stage -- an artwork as its picture, a
-// generated place as its pixel scene of about 160 cells across, each a whole
-// number of device pixels -- with pixel clouds stepping over it (ambient).
+// the onboarding place's artwork filling the stage
+// as its picture, with pixel clouds stepping over it (ambient).
 // The card sits on it, centred.
 
 import { useRef, type CSSProperties, type RefObject } from "react";
@@ -15,7 +14,6 @@ import { PixelSprite } from "./PixelSprite";
 import { PlaceScene } from "./PlaceScene";
 import { BAR_CLOUDS, CLOUD_ENTER_PAST, CLOUD_LEAVE_AT, CLOUD_STEPS, cloudPose } from "./skyline";
 
-const STAGE_COLUMNS = 160;
 const CLOUD_PALETTE = { H: "#fffdf0", C: "#fbefcc", S: "#c9ddee" };
 /** The clouds cross this far (the stage's width is the window's; the loop only needs a long enough run). */
 const CROSSING_PX = 1920;
@@ -88,7 +86,7 @@ export function OnboardingStage({ step, place, children }: OnboardingStageProps)
       <div data-scope="onboarding-stage" data-part="backdrop" data-decor="" aria-hidden="true"
         className="hub-has-scope hub-scope-onboarding-stage hub-has-part hub-part-backdrop"
       >
-        <PlaceScene place={place} columns={STAGE_COLUMNS} scope="onboarding-stage" part="place" />
+        <PlaceScene place={place} scope="onboarding-stage" part="place" />
         {isMobileRuntime() ? <PhoneStageClouds/> : <StageClouds />}
       </div>
       <div data-scope="onboarding-stage" data-part="content"

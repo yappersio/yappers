@@ -51,7 +51,7 @@ function formatCount(value: number): string {
 
 /** The line colour an item rides on; `null` for the neutral line (groups, actions). */
 function lineOf(item: SwitcherItem | undefined): string | null {
-  return item?.kind === "space" ? lineColor(item.spaceId, item.place) : null;
+  return item?.kind === "space" ? lineColor(item.spaceId) : null;
 }
 
 function lineStyle(line: string | null): CSSProperties | undefined {

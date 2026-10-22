@@ -2,14 +2,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const deps = vi.hoisted(() => ({
   target: { look: "horizon-dark" as const, width: 100, height: 80, dpr: 2 },
-  raster: vi.fn(), glass: vi.fn(), source: vi.fn(),
+  glass: vi.fn(), source: vi.fn(),
 }));
 vi.mock("../../ui/portal/worldBakeQueue", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../ui/portal/worldBakeQueue")>();
   return { ...actual, currentWorldTarget: () => actual.normalizeWorldTarget(deps.target) };
 });
-vi.mock("../../ui/art/artRaster", () => ({ rasterizeSvg: deps.raster }));
-vi.mock("../../ui/portal/effectsClient", () => ({ bake: deps.glass, effects: {} }));
+vi.mock("../../ui/portal/effectsClient", () => ({ bake: deps.glass, effects: { bake: deps.glass } }));
 vi.mock("../../ui/art/artworkDecoder", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../ui/art/artworkDecoder")>();
   return { ...actual, artworkSources: actual.createArtworkDecoder((url: string) => deps.source(url)) };
@@ -106,7 +105,7 @@ describe("Horizon world pixels", () => {
   });
   it("explicit DPR2 world and frost keys normalize to DPR1.5 without changing CSS framing", () => {
     const target = { look: "horizon-dark", width: 1440, height: 900, dpr: 2 } as const;
-    const place = { kind: "generated", seed: "a", variant: 0 } as const;
+    const place = { kind: "catalog", id: "sky-istanbul" } as const;
     for (const kind of ["horizon-world", "horizon-glass"] as const) {
       const key = horizonKey(kind, place, target);
       expect(key).toBe(horizonKey(kind, place, { ...target, dpr: 1.5 }));
@@ -188,25 +187,28 @@ describe("Horizon world pixels", () => {
   it.each([false, true])("normalizes an explicit bake and keeps its producer pins through frost (target becomes stale: %s)", async (stale) => {
     deps.target.width = 100;
     deps.target.dpr = 2;
-    deps.raster.mockReset();
     deps.glass.mockReset();
+    deps.source.mockReset().mockResolvedValue(Object.assign(bitmap(2944, 1648), { naturalWidth: 2944, naturalHeight: 1648 }));
     const original = bitmap(150);
-    deps.raster.mockResolvedValue(original);
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => original));
     let finish!: (value: ImageBitmap) => void;
-    deps.glass.mockImplementation((_recipe, inputs: ImageBitmap[]) => {
+    const frost = deferred<void>();
+    deps.glass.mockImplementation((recipe: { downscale: number }, inputs: ImageBitmap[]) => {
+      if (recipe.downscale === 1) return Promise.resolve(inputs[0]);
       inputs.forEach((input) => input.close());
+      frost.resolve();
       return new Promise<ImageBitmap>((resolve) => { finish = resolve; });
     });
     const cache = createTextureCache({ clone: async (source) => bitmap(source.width, source.height) });
     const puts = vi.spyOn(cache, "put");
-    const place = { kind: "generated", seed: `producer-${stale}`, variant: 0 } as const;
+    const place = { kind: "catalog", id: stale ? "sky-london" : "sky-istanbul" } as const;
     const target = { ...deps.target };
     const key = horizonKey("horizon-world", place, target);
     const glassKey = horizonKey("horizon-glass", place, target);
     const result = bakeHorizonWorld(place, cache, target);
-    for (let i = 0; i < 20; i += 1) await Promise.resolve();
-    expect(deps.raster).toHaveBeenCalledWith(expect.any(String), 150, expect.any(Number));
-    expect(deps.glass.mock.calls[0][0].radius).toBe(5.625);
+    await frost.promise;
+    expect(deps.glass.mock.calls[0][0]).toMatchObject({ downscale: 1, radius: 3 });
+    expect(deps.glass.mock.calls[1][0].radius).toBe(5.625);
     cache.put("horizon-dark|pressure", bitmap(10_000, 10_000), { worldGroup: "pressure" });
     expect(cache.get(key)).toBe(original);
     expect(original.close).not.toHaveBeenCalled();
@@ -240,12 +242,13 @@ describe("Horizon shared source ownership", () => {
     });
     vi.stubGlobal("createImageBitmap", crop);
     const glass = bitmap(19, 3);
-    deps.glass.mockReset().mockImplementation(async (_recipe, inputs: ImageBitmap[]) => {
+    deps.glass.mockReset().mockImplementation(async (recipe: { downscale: number }, inputs: ImageBitmap[]) => {
+      if (recipe.downscale === 1) return inputs[0];
       inputs.forEach((input) => input.close()); return glass;
     });
     const cache = createTextureCache({ clone: async (source) => bitmap(source.width, source.height) });
     const puts = vi.spyOn(cache, "put");
-    const place = { kind: "catalog", id: stale ? "city-copenhagen" : "city-istanbul" } as const;
+    const place = { kind: "catalog", id: stale ? "sky-copenhagen" : "sky-istanbul" } as const;
     const target = { ...deps.target };
     const key = horizonKey("horizon-world", place, target);
     const result = bakeHorizonWorld(place, cache, target);
@@ -263,7 +266,7 @@ describe("Horizon shared source ownership", () => {
       expect(completed).toBeNull();
       expect(output.close).toHaveBeenCalledTimes(1);
       expect(puts).not.toHaveBeenCalled();
-      expect(deps.glass).not.toHaveBeenCalled();
+      expect(deps.glass).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ downscale: 1 }), expect.anything());
     } else {
       expect(completed?.world).toBe(key);
       expect(puts).toHaveBeenCalledWith(key, output, { worldGroup: key });

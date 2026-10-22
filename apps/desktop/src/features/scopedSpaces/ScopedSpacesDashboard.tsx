@@ -26,7 +26,8 @@ import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { defaultSpacePlace, useSpaceArt } from "../../state/appearance/spaceArtStore";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
-import { usePlaceArt } from "../../shared/ui/art/usePlaceArt";
+import type { CatalogImageId } from "../../shared/ui/art/catalogModel";
+import { useCatalogBackground } from "../../shared/ui/art/useCatalogBackground";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
@@ -188,32 +189,27 @@ export function ScopedSpacesDashboard({ accountId, spaces, contacts, localName, 
   </>;
 }
 
-/** A banner's drawn width in CSS pixels (80 px steps), so its picture is made for that size (#42). */
-function useBannerWidth(): [(element: HTMLElement | null) => void, number] {
-  const [width, setWidth] = useState(256);
-  const [element, setElement] = useState<HTMLElement | null>(null);
-  useEffect(() => {
-    if (element === null) return undefined;
-    const observer = new ResizeObserver(([entry]) => {
-      const next = Math.max(80, Math.ceil((entry?.contentRect.width ?? 0) / 80) * 80);
-      setWidth((current) => (current === next ? current : next));
-    });
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [element]);
-  return [setElement, width];
+/**
+ * A card's banner: the full catalog image drawn at the banner's device size around its focal point,
+ * shared through the header-image cache, never a stretched thumbnail (#42).
+ */
+function DashboardBanner({ id }: { id: CatalogImageId }) {
+  const dpr = useStore(appliedAppearanceStore, (state) => state.effective.dpr);
+  const picture = useRef<HTMLImageElement>(null);
+  useCatalogBackground(picture, id, dpr);
+  return (
+    <span data-scope="spaces-dashboard" data-part="banner" aria-hidden="true" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-banner">
+      <img ref={picture} alt="" draggable={false} />
+    </span>
+  );
 }
 
 /** Create and Join: one button each over a picture from the look's own backdrop catalog. */
 function DashboardActionCard({ artSeed, children }: { artSeed: string; children: ReactNode }) {
   const look = useStore(appliedAppearanceStore, (state) => state.effective.look);
-  const [bannerRef, bannerWidth] = useBannerWidth();
-  const art = usePlaceArt({ place: defaultSpacePlace(artSeed, look), kind: "thumb", size: bannerWidth });
   return (
     <div data-scope="spaces-dashboard" data-part="action-card" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-action-card">
-      <span ref={bannerRef} data-scope="spaces-dashboard" data-part="banner" aria-hidden="true" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-banner">
-        {art.status === "url" && <img src={art.url} loading="lazy" decoding="async" alt="" draggable={false} />}
-      </span>
+      <DashboardBanner id={defaultSpacePlace(artSeed, look).id} />
       {children}
     </div>
   );
@@ -230,8 +226,6 @@ function DashboardSpaceCard({ accountId, space, contacts, localName, voice, load
   const prepare = usePortalPrepare(space.spaceId);
   const recent = recentScopedDashboardChannels(space.channels);
   const place=useSpaceArt(space.spaceId);
-  const [bannerRef, bannerWidth] = useBannerWidth();
-  const banner=usePlaceArt({place,kind:"thumb",size:bannerWidth});
   const channels = space.channels?.filter((channel) => channel.channelType === "voice") ?? [];
   const at = space.lastActivityMs === null ? null : new Date(space.lastActivityMs);
   const validActivity = at !== null && Number.isFinite(at.getTime());
@@ -251,9 +245,7 @@ function DashboardSpaceCard({ accountId, space, contacts, localName, voice, load
             origin: event.currentTarget.getBoundingClientRect(), keyboard: event.detail === 0 });
         }
 })}>
-        <span ref={bannerRef} data-scope="spaces-dashboard" data-part="banner" aria-hidden="true" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-banner">
-          {banner.status==="url"&&<img src={banner.url} loading="lazy" decoding="async" alt="" draggable={false}/>}
-        </span>
+        <DashboardBanner id={place.id} />
         <span data-scope="spaces-dashboard" data-part="identity" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-identity">
         <ScopedSpaceAvatar spaceId={space.spaceId} name={space.name} avatar={space.avatar} size="large" />
         <HubTooltip kind="truncation" label={space.name}><h2 id={`dashboard-space-${space.spaceId}`} data-type="panel-title" data-user-text="">

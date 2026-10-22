@@ -6,10 +6,12 @@ import {
   SPACE_ART_STORAGE_KEY,
   createSpaceArtStore,
   defaultSpacePlace,
+  lookDefaultPlace,
+  onboardingPlace,
   parsePlaceRef,
   parseSpaceArt,
+  placeForLook,
   placesEqual,
-  DEFAULT_HOME_PLACE,ONBOARDING_PLACE,placeForLook,
 } from "./spaceArtStore";
 
 function memory(initial: Record<string, string> = {}): Storage {
@@ -27,26 +29,31 @@ function memory(initial: Record<string, string> = {}): Storage {
 }
 
 describe("place references", () => {
-  it("defaults to catalog images and drops unknown entries without a startup failure", () => {
-    expect(defaultSpacePlace("space-1").kind).toBe("catalog");
-    expect(DEFAULT_HOME_PLACE).toEqual({kind:"catalog",id:"city-istanbul"});
-    expect(ONBOARDING_PLACE).toEqual({kind:"catalog",id:"city-copenhagen"});
-    expect(parsePlaceRef({kind:"artwork",id:"istanbul"})).toBeNull();
-    expect(parsePlaceRef({kind:"unknown",id:"oops"})).toBeNull();
-    expect(parsePlaceRef({kind:"catalog",id:"unknown"})).toBeNull();
-    expect(parsePlaceRef({kind:"generated",seed:"s",variant:3})).toEqual({kind:"generated",seed:"s",variant:3});
-    expect(parsePlaceRef({kind:"generated",seed:"s",variant:4})).toBeNull();
-    expect(parsePlaceRef({kind:"generated",seed:"",variant:0})).toBeNull();
-    expect(parsePlaceRef({kind:"catalog",id:"city-istanbul",extra:1})).toBeNull();
+  it("defaults Home to the look's own picture and a Space to an image of the look's set", () => {
+    expect(lookDefaultPlace("sky-light")).toEqual({ kind: "catalog", id: "sky-abstract-01" });
+    expect(lookDefaultPlace("sky-dark")).toEqual({ kind: "catalog", id: "sky-abstract-03" });
+    expect(defaultSpacePlace("space-1", "night-dark").id.startsWith("night-")).toBe(true);
+    expect(onboardingPlace("night-dark")).toEqual({ kind: "catalog", id: "night-copenhagen" });
+    expect(onboardingPlace("lens-light")).toEqual({ kind: "catalog", id: "sky-copenhagen" });
   });
-  it("falls back for an unsupported look without erasing a valid region choice",()=>{
-    const region={kind:"catalog",id:"region-europe"} as const;
-    expect(placeForLook(region,"s","sky-light")).toEqual(defaultSpacePlace("s","sky-light"));
-    expect(placeForLook(region,"s","horizon-dark")).toBe(region);
+  it("drops a removed generated scene, a retired id and anything malformed, so the default shows", () => {
+    expect(parsePlaceRef({ kind: "artwork", id: "istanbul" })).toBeNull();
+    expect(parsePlaceRef({ kind: "catalog", id: "unknown" })).toBeNull();
+    expect(parsePlaceRef({ kind: "catalog", id: "city-istanbul" })).toBeNull();
+    expect(parsePlaceRef({ kind: "generated", seed: "s", variant: 3 })).toBeNull();
+    expect(parsePlaceRef({ kind: "catalog", id: "sky-istanbul", extra: 1 })).toBeNull();
+    expect(parsePlaceRef({ kind: "catalog", id: "horizon-region-europe" })).toEqual({ kind: "catalog", id: "horizon-region-europe" });
+  });
+  it("keeps a chosen image in every look and falls back to the look's default without one", () => {
+    const region = { kind: "catalog", id: "horizon-region-europe" } as const;
+    expect(placeForLook(region, "s", "sky-light")).toBe(region);
+    expect(placeForLook(region, "s", "pixel-dark")).toBe(region);
+    expect(placeForLook(null, "s", "pixel-dark")).toEqual(defaultSpacePlace("s", "pixel-dark"));
+    expect(placeForLook(null, HOME_PLACE_KEY, "relay-dark", true)).toEqual(lookDefaultPlace("relay-dark"));
   });
   it("compares places by value", () => {
-    expect(placesEqual({ kind: "catalog", id: "city-istanbul" }, { kind: "catalog", id: "city-istanbul" })).toBe(true);
-    expect(placesEqual(defaultSpacePlace("a"), { kind: "generated", seed: "a", variant: 1 })).toBe(false);
+    expect(placesEqual({ kind: "catalog", id: "sky-istanbul" }, { kind: "catalog", id: "sky-istanbul" })).toBe(true);
+    expect(placesEqual({ kind: "catalog", id: "sky-istanbul" }, { kind: "catalog", id: "night-istanbul" })).toBe(false);
   });
 });
 
@@ -54,7 +61,7 @@ describe("the Space art map", () => {
   it("drops invalid entries and anything past 512", () => {
     const entries: Record<string, unknown> = { bad: { kind: "artwork", id: "rome" } };
     for (let index = 0; index < SPACE_ART_MAX_ENTRIES + 10; index += 1) {
-      entries[`s${index}`] = { kind: "catalog", id: "city-copenhagen" };
+      entries[`s${index}`] = { kind: "catalog", id: "sky-copenhagen" };
     }
     const parsed = parseSpaceArt(JSON.stringify(entries));
     expect(Object.keys(parsed)).toHaveLength(SPACE_ART_MAX_ENTRIES);
@@ -66,15 +73,15 @@ describe("the Space art map", () => {
   it("stores, clears and persists device-local choices", () => {
     const storage = memory();
     const store = createSpaceArtStore(() => storage);
-    store.getState().set("space-1", { kind: "catalog", id: "city-copenhagen" });
-    store.getState().set(HOME_PLACE_KEY, { kind: "generated", seed: "me", variant: 2 });
+    store.getState().set("space-1", { kind: "catalog", id: "sky-copenhagen" });
+    store.getState().set(HOME_PLACE_KEY, { kind: "catalog", id: "relay-miami" });
     expect(JSON.parse(storage.getItem(SPACE_ART_STORAGE_KEY)!)).toEqual({
-      "space-1": { kind: "catalog", id: "city-copenhagen" },
-      home: { kind: "generated", seed: "me", variant: 2 },
+      "space-1": { kind: "catalog", id: "sky-copenhagen" },
+      home: { kind: "catalog", id: "relay-miami" },
     });
     store.getState().set("space-1", null);
     expect(createSpaceArtStore(() => storage).getState().entries).toEqual({
-      home: { kind: "generated", seed: "me", variant: 2 },
+      home: { kind: "catalog", id: "relay-miami" },
     });
   });
 
@@ -84,7 +91,7 @@ describe("the Space art map", () => {
       throw new Error("QuotaExceededError");
     };
     const store = createSpaceArtStore(() => failing);
-    store.getState().set("space-1", { kind: "catalog", id: "city-istanbul" });
-    expect(store.getState().entries["space-1"]).toEqual({ kind: "catalog", id: "city-istanbul" });
+    store.getState().set("space-1", { kind: "catalog", id: "sky-istanbul" });
+    expect(store.getState().entries["space-1"]).toEqual({ kind: "catalog", id: "sky-istanbul" });
   });
 });

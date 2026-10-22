@@ -50,7 +50,7 @@ export function SpaceHeader({ space, place, status, facts, onRetry, menu }: Spac
       data-scope="space-header"
       data-part="root"
       data-status={status}
-      style={{ "--night-line": lineColor(space.id, place) } as CSSProperties}
+      style={{ "--night-line": lineColor(space.id) } as CSSProperties}
       className="hub-has-scope hub-scope-space-header hub-has-part hub-part-root"
     >
       <div data-scope="space-header" data-part="banner" aria-hidden="true"

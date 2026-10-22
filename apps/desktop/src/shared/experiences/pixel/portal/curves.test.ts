@@ -16,8 +16,7 @@ import {
   heldKeys,
   meterFillAt,
 } from "./curves";
-import { PIXEL_ART_VERSION } from "../artVersion";
-import { catalogCrop, meterFill, pictureKey } from "./layers";
+import { meterFill, pictureKey } from "./layers";
 
 /** Every block's timing on the mockup's 30 x 17 grid, origin at the bottom left. */
 function grid() {
@@ -92,11 +91,12 @@ describe("the meter fill's poses", () => {
 describe("the portal pictures' keys", () => {
   const area = { x: 0, y: 84, w: 1440, h: 816 };
 
-  it("carry the generator's version for a generated place, never for an artwork's crop", () => {
-    const generated = pictureKey({ kind: "generated", seed: "space-1", variant: 0 }, area, "pixel-light", 1);
-    expect(generated).toContain(`@${PIXEL_ART_VERSION}`);
-    const artwork = pictureKey({ kind: "catalog", id: "city-copenhagen" }, area, "pixel-light", 1);
-    expect(artwork).not.toContain(`@${PIXEL_ART_VERSION}`);
+  it("follow the place, the look and the area only", () => {
+    const place = { kind: "catalog", id: "pixel-copenhagen" } as const;
+    const key = pictureKey(place, area, "pixel-light");
+    expect(key).toBe(pictureKey(place, { ...area, y: 0 }, "pixel-light"));
+    expect(key).not.toBe(pictureKey(place, { ...area, w: 1280 }, "pixel-light"));
+    expect(key).not.toBe(pictureKey({ kind: "catalog", id: "pixel-istanbul" }, area, "pixel-light"));
   });
 });
 
@@ -104,12 +104,5 @@ describe("held keyframes", () => {
   it("hold each value until the next offset", () => {
     expect(heldKeys([[0, { opacity: 1 }]])[0]).toEqual({ offset: 0, easing: "steps(1, jump-end)", opacity: 1 });
     expect(BLINK_KEYS.map((key) => key.offset)).toEqual([0, 0.71, 1]);
-  });
-});
-
-describe("catalog framing",()=>{
-  it("centers every catalog source over the covered stage without retired-image offsets",()=>{
-    const crop=catalogCrop({w:1440,h:816});expect(crop.sx).toBeCloseTo(17.88235,4);expect(crop.sy).toBeCloseTo(0,5);expect(crop.sw).toBeCloseTo(2908.23529,4);expect(crop.sh).toBeCloseTo(1648,5);
-    const tall=catalogCrop({w:300,h:600});expect(tall.sx).toBeGreaterThan(0);expect(tall.sy).toBeCloseTo(0,5);expect(tall.sw/tall.sh).toBeCloseTo(.5,8);
   });
 });

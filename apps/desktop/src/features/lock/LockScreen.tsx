@@ -10,6 +10,7 @@
 
 import { RefreshCw } from "lucide-react";
 import { Component, useState, type ReactNode } from "react";
+import { useStore } from "zustand";
 
 import { OnboardingStage as DefaultOnboardingStage } from "../../app/shell/decor-defaults/OnboardingStage";
 import { PreProductChrome } from "../../app/shell/WindowChromeStrip";
@@ -17,7 +18,8 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { registerDefaultDecor, useDecor } from "../../shared/theme/decorSlots";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
-import { ONBOARDING_PLACE } from "../../state/appearance/spaceArtStore";
+import { onboardingPlace } from "../../state/appearance/spaceArtStore";
+import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
 import { PanicPrompt } from "../deadhand/PanicPrompt";
 import { usePanicOpen } from "../deadhand/panicStore";
 import { OnboardingCard } from "../onboarding/OnboardingCard";
@@ -38,12 +40,13 @@ registerDefaultDecor("OnboardingStage", DefaultOnboardingStage);
 export function LockFrame({ children, plain = false }: { children: ReactNode; plain?: boolean }) {
   const Themed = useDecor("OnboardingStage");
   const Stage = plain ? DefaultOnboardingStage : Themed;
+  const look = useStore(appliedAppearanceStore, (state) => state.effective.look);
   return (
     <PreProductRoot role="lock">
       <main className="shell onboarding-shell-frame">
         <PreProductChrome />
         <section className="content">
-          <Stage step="lock" place={ONBOARDING_PLACE}>
+          <Stage step="lock" place={onboardingPlace(look)}>
             {children}
           </Stage>
         </section>

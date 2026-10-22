@@ -14,7 +14,7 @@ vi.mock("./effectsClient", () => ({
   },
 }));
 vi.mock("../art/catalogImages", () => ({
-  catalogBitmap: async (_id: string,_look:string, width: number, height: number) => {
+  catalogBitmap: async (_id: string, width: number, height: number) => {
     renders.count += 1;
     await new Promise((resolve) => setTimeout(resolve, 5));
     return { width, height, close: () => undefined };
@@ -451,7 +451,7 @@ describe("world bakes (design-system 5.3.4)", () => {
   it("shares one bake between concurrent callers of one world", async () => {
     globals.window = { innerWidth: 40, innerHeight: 30 };
     globals.createImageBitmap = async (source: ImageBitmap) => ({ width: source.width, height: source.height, close: () => undefined });
-    const place = { kind: "catalog", id: "city-copenhagen" } as const;
+    const place = { kind: "catalog", id: "sky-copenhagen" } as const;
     const target = currentWorldTarget();
     const [first, second] = await Promise.all([bakeWorld(place, target), bakeWorld(place, target)]);
     expect(first).toBe(worldKey(place, target));

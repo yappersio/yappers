@@ -12,7 +12,6 @@ import type { CSSProperties } from "react";
 import { useLocation } from "react-router";
 
 import { spaceIdOfPath } from "../../../../app/shell/spaceTravel";
-import { useSpaceArt } from "../../../../state/appearance/spaceArtStore";
 import type { ShellLayoutProps } from "../../../theme/decorSlots";
 import { lineColor } from "../palettes";
 
@@ -31,8 +30,7 @@ export function ShellLayout({
 }: ShellLayoutProps) {
   const { pathname } = useLocation();
   const spaceId = spaceIdOfPath(pathname);
-  const place = useSpaceArt(spaceId ?? "");
-  const line = spaceId === null ? null : lineColor(spaceId, place);
+  const line = spaceId === null ? null : lineColor(spaceId);
   const style = line === null ? undefined : ({ "--space-accent": line, "--night-line": line } as CSSProperties);
   return (
     <div data-scope="shell" data-part="layout" data-layout="night"

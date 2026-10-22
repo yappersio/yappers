@@ -1,13 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
 import { useAppearance } from "../../shared/theme/useAppearance";
 import { BackdropPicker } from "../../shared/ui/art/BackdropPicker";
-import { backdropChoices } from "../../shared/ui/art/catalogChoices";
+import { isCatalogImageId } from "../../shared/ui/art/catalogModel";
 import { HubFormDialog } from "../../shared/ui/overlay/HubFormDialog";
 import {
   defaultSpacePlace,
-  placesEqual,
   setSpaceArt,
   useSpaceArt,
 } from "../../state/appearance/spaceArtStore";
@@ -27,8 +26,7 @@ export function SpaceBackdropDialog({
   const text = messages.scopedSpaces;
   const {effective:{look}}=useAppearance();
   const current = useSpaceArt(spaceId);
-  const choices = useMemo(() => backdropChoices(spaceId,look), [spaceId,look]);
-  const currentKey = choices.find((choice) => placesEqual(choice.place, current))?.key ?? choices[0].key;
+  const currentKey: string = current.id;
   const [picked, setPicked] = useState(currentKey);
   const pickedRef=useRef(currentKey);
 
@@ -46,14 +44,12 @@ export function SpaceBackdropDialog({
       dirty={picked !== currentKey}
       submitLabel={text.backdropSave}
       onSubmit={() => {
-        const choice = choices.find((candidate) => candidate.key === pickedRef.current);
-        if (choice !== undefined) {
-          setSpaceArt(spaceId, placesEqual(choice.place, defaultSpacePlace(spaceId,look)) ? null : choice.place);
-        }
+        const id = pickedRef.current;
+        if (isCatalogImageId(id)) setSpaceArt(spaceId, id === defaultSpacePlace(spaceId, look).id ? null : { kind: "catalog", id });
         onClose();
       }}
     >
-      <BackdropPicker key={`${spaceId}:${look}:${open}`} seed={spaceId} look={look} legend={text.backdropLegend} value={picked}
+      <BackdropPicker key={`${spaceId}:${look}:${open}`} look={look} legend={text.backdropLegend} value={picked}
         onValueIntent={(next)=>{pickedRef.current=next;setPicked(next);}}
         onValueChange={(next)=>{if(pickedRef.current===next)setPicked(next);}}/>
     </HubFormDialog>

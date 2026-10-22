@@ -29,21 +29,15 @@ import { switcherSections, useShownInSwitcher, useSwitcherScroller } from "../..
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import { useDecor, type SpaceSwitcherProps } from "../../../theme/decorSlots";
 import type { PlaceRef } from "../../../../state/appearance/spaceArtStore";
-import { pictureKey } from "../../../ui/art/artCache";
-import { svgUrl } from "../../../ui/art/artRaster";
 import { type CatalogImageId } from "../../../ui/art/catalogModel";
 import { catalogBitmap } from "../../../ui/art/catalogImages";
-import type { LookId } from "../../../theme/experiences";
 import { artworkBitmaps, type BitmapLease } from "../../../ui/art/artworkBitmapCache";
-import { derivePlace, placeKey } from "../../../ui/art/placeModel";
-import { pictureUrls } from "../../../ui/art/useAvatarArt";
 import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
 import { portalStore } from "../../../ui/portal/portalStore";
 import { HubHoverCard } from "../../../ui/overlay/HubHoverCard";
 import { HubButton } from "../../../ui/primitive/HubButton";
 import { HubSkeleton } from "../../../ui/primitive/HubSkeleton";
 import { HubTooltip } from "../../../ui/primitive/HubTooltip";
-import { SCENE_H, SCENE_W, placeFraming, renderPlaceRegion, type Framing } from "../art/renderPlace";
 import { followLayer, spinAnimation, viewPanAnimation } from "../portal/layers";
 
 const SKELETON_ITEMS = 4;
@@ -59,39 +53,11 @@ function formatCount(value: number): string {
 
 export type PlaceFraming = "window" | "peek" | "start";
 
-/** Catalog windows show a centered cover crop, shared by source/look/box/DPR. */
-export function acquireCatalogCrop(id:CatalogImageId,framing:PlaceFraming,w:number,h:number,pad:number,dpr:number,look:LookId):BitmapLease {
+/** Catalog windows show a centered cover crop, shared by source/box/DPR. */
+export function acquireCatalogCrop(id:CatalogImageId,framing:PlaceFraming,w:number,h:number,pad:number,dpr:number):BitmapLease {
   const width=w+pad,height=h+(pad===0?0:2);
-  return artworkBitmaps.acquire(`sky-window|${look}|${placeKey({kind:"catalog",id})}|${framing}|${width}x${height}@${dpr}`,()=>catalogBitmap(id,look,width*dpr,height*dpr));
+  return artworkBitmaps.acquire(`sky-window|${id}|${framing}|${width}x${height}@${dpr}`,()=>catalogBitmap(id,width*dpr,height*dpr));
 }
-const SCENE_ASPECT=SCENE_H/SCENE_W;
-
-function clampRange(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value));
-}
-
-/**
- * The view's box inside a `w` x `h` window framing point (u, v) of a picture
- * of `aspect` at zoom z (`viewHtml`; `margin` leaves room to pan).
- */
-function framedView(
-  w: number,
-  h: number,
-  framing: Framing,
-  margin: number,
-  aspect: number,
-): { left: number; top: number; width: number; height: number } {
-  const [u, v, z] = framing;
-  const width = w * z;
-  const height = width * aspect;
-  return {
-    left: clampRange(w / 2 - u * width, w - width + margin, 0),
-    top: clampRange(h / 2 - v * height, h - height + (margin === 0 ? 0 : 2), 0),
-    width,
-    height,
-  };
-}
-
 const round1 = (value: number) => Math.round(value * 10) / 10;
 
 export interface PlaceViewProps {
@@ -105,19 +71,19 @@ export interface PlaceViewProps {
   pan?: boolean;
 }
 
-/** An artwork through a window, cropped like the mockup. */
-function CatalogView({ id, w, h, framing, pan }: { id: CatalogImageId; w: number; h: number; framing: PlaceFraming; pan: boolean }) {
+/** A place through a window: the artwork cropped like the mockup. */
+export function PlaceView({ place, w, h, framing, pan = false }: PlaceViewProps) {
+  const id = place.id;
   const layer = useRef<HTMLSpanElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const dpr = useStore(appliedAppearanceStore, (state) => state.effective.dpr);
-  const look = useStore(appliedAppearanceStore, (state) => state.effective.look);
   useAmbientLoop("drift", layer, (element) => (pan ? [viewPanAnimation(element)] : []));
   const pad = framing === "window" ? 8 : 0;
   useEffect(() => {
     const target = canvas.current;
     if (target === null) return undefined;
     let current = true;
-    const lease = acquireCatalogCrop(id, framing, w, h, pad, dpr,look);
+    const lease = acquireCatalogCrop(id, framing, w, h, pad, dpr);
     void lease.borrow((bitmap) => {
         if (!current) return;
         target.width = bitmap.width;
@@ -128,7 +94,7 @@ function CatalogView({ id, w, h, framing, pan }: { id: CatalogImageId; w: number
       current = false;
       lease.release();
     };
-  }, [dpr, look, framing, h, id, pad, w]);
+  }, [dpr, framing, h, id, pad, w]);
   return (
     <span ref={layer} data-scope="place-view" data-part="pan" className="hub-has-scope hub-scope-place-view hub-has-part hub-part-pan">
       <canvas
@@ -138,55 +104,6 @@ function CatalogView({ id, w, h, framing, pan }: { id: CatalogImageId; w: number
         style={{ left: "0px", top: "0px", width: `${w + pad}px`, height: `${h + (pad === 0 ? 0 : 2)}px` }} className="hub-has-scope hub-scope-place-view hub-has-part hub-part-view"
       />
     </span>
-  );
-}
-
-/** A generated place's framing in each kind of window (the channel start at 0.6 of the window's zoom). */
-function sceneFraming(framings: { window: Framing; peek: Framing }, framing: PlaceFraming): Framing {
-  if (framing === "peek") return framings.peek;
-  const [u, v, z] = framings.window;
-  return framing === "start" ? [u, v, z * 0.6] : framings.window;
-}
-
-/**
- * A generated place through a window: the part of its scene the mockup's
- * framing shows (`cropCss`, `viewHtml`), drawn as an SVG picture of the view.
- */
-function SceneView({ place, w, h, framing, pan }: { place: PlaceRef; w: number; h: number; framing: PlaceFraming; pan: boolean }) {
-  const layer = useRef<HTMLSpanElement>(null);
-  const look = useStore(appliedAppearanceStore, (state) => state.effective.look);
-  useAmbientLoop("drift", layer, (element) => (pan ? [viewPanAnimation(element)] : []));
-  const pad = framing === "window" ? 8 : 0;
-  const width = w + pad;
-  const height = h + (pad === 0 ? 0 : 2);
-  const url = pictureUrls.get(pictureKey(look, `sky-${framing}-${w}x${h}`, placeKey(place), width), () => {
-    const model = derivePlace(place);
-    const view = framedView(w, h, sceneFraming(placeFraming(model), framing), pad, SCENE_ASPECT);
-    const scale = SCENE_W / view.width;
-    const region = { x: -view.left * scale, y: -view.top * scale, w: width * scale, h: height * scale };
-    return svgUrl(renderPlaceRegion(model, look, region, { w: width, h: height }));
-  });
-  return (
-    <span ref={layer} data-scope="place-view" data-part="pan" className="hub-has-scope hub-scope-place-view hub-has-part hub-part-pan">
-      <img
-        data-scope="place-view"
-        data-part="view"
-        src={url}
-        alt=""
-        draggable={false}
-        decoding="async"
-        style={{ left: "0px", top: "0px", width: `${width}px`, height: `${height}px` }} className="hub-has-scope hub-scope-place-view hub-has-part hub-part-view"
-      />
-    </span>
-  );
-}
-
-/** A place through a window, framed like the mockup: an artwork's crop or a generated scene's part. */
-export function PlaceView({ place, w, h, framing, pan = false }: PlaceViewProps) {
-  return place.kind === "catalog" ? (
-    <CatalogView id={place.id} w={w} h={h} framing={framing} pan={pan} />
-  ) : (
-    <SceneView place={place} w={w} h={h} framing={framing} pan={pan} />
   );
 }
 

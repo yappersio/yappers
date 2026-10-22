@@ -9,50 +9,47 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 
 import { type LookId } from "../../shared/theme/experiences";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
-import { catalogImage, defaultCatalogImage, isCatalogImageId, type CatalogImageId } from "../../shared/ui/art/catalogModel";
+import { LOOK_DEFAULT_IMAGE, isCatalogImageId, lookSet, seededCatalogImage, type CatalogImageId } from "../../shared/ui/art/catalogModel";
 
-export type PlaceRef =
-  | { kind: "catalog"; id: CatalogImageId }
-  | { kind: "generated"; seed: string; variant: 0 | 1 | 2 | 3 };
+/** A place is one built-in catalog image; the tag keeps the stored shape. */
+export type PlaceRef = { kind: "catalog"; id: CatalogImageId };
 
 export const SPACE_ART_STORAGE_KEY = "hub.space-art.v1";
 export const SPACE_ART_MAX_ENTRIES = 512;
 /** The reserved key of the Home place inside the Space art map. */
 export const HOME_PLACE_KEY = "home";
 
-export const DEFAULT_HOME_PLACE: PlaceRef = { kind: "catalog", id: "city-istanbul" };
-export const ONBOARDING_PLACE: PlaceRef = { kind: "catalog", id: "city-copenhagen" };
-
-/** A stable image from the current look's whole canonical catalog set. No default is generated. */
-export function defaultSpacePlace(spaceId: string,look:LookId="sky-light"): PlaceRef {
-  return { kind:"catalog",id:defaultCatalogImage(spaceId,look).id };
+/** The look's own default picture: Home's place until one is chosen. */
+export function lookDefaultPlace(look: LookId): PlaceRef {
+  return { kind: "catalog", id: LOOK_DEFAULT_IMAGE[look] };
 }
-/** Preserve a globally valid choice while another look cannot render that id. */
-export function placeForLook(place:PlaceRef|null,seed:string,look:LookId,home=false):PlaceRef {
-  if(place===null)return home?DEFAULT_HOME_PLACE:defaultSpacePlace(seed,look);
-  return place.kind!=="catalog"||catalogImage(place.id,look)!==null?place:home?DEFAULT_HOME_PLACE:defaultSpacePlace(seed,look);
+
+/** Onboarding and the lock screen: Copenhagen in the look's own set (Open Sky's for a set without cities). */
+export function onboardingPlace(look: LookId): PlaceRef {
+  const id = `${lookSet(look)}-copenhagen`;
+  return { kind: "catalog", id: isCatalogImageId(id) ? id : "sky-copenhagen" };
+}
+
+/** A stable image from the current look's own set. */
+export function defaultSpacePlace(spaceId: string, look: LookId = "sky-light"): PlaceRef {
+  return { kind: "catalog", id: seededCatalogImage(spaceId, look) };
+}
+
+/** The chosen place, any image in any look; without one, the look's default. */
+export function placeForLook(place: PlaceRef | null, seed: string, look: LookId, home = false): PlaceRef {
+  return place ?? (home ? lookDefaultPlace(look) : defaultSpacePlace(seed, look));
 }
 
 export function placesEqual(a: PlaceRef, b: PlaceRef): boolean {
-  if (a.kind === "catalog") return b.kind === "catalog" && a.id === b.id;
-  return b.kind === "generated" && a.seed === b.seed && a.variant === b.variant;
+  return a.id === b.id;
 }
 
+/** A stored place; anything else (a removed generated scene, a retired id) is dropped. */
 export function parsePlaceRef(input: unknown): PlaceRef | null {
   if (typeof input !== "object" || input === null || Array.isArray(input)) return null;
   const record = input as Record<string, unknown>;
-  const keys = Object.keys(record);
-  if(record.kind==="catalog"&&keys.length===2)return isCatalogImageId(record.id)?{kind:"catalog",id:record.id}:null;
-  if (
-    record.kind === "generated" &&
-    keys.length === 3 &&
-    typeof record.seed === "string" &&
-    record.seed.length > 0 &&
-    (record.variant === 0 || record.variant === 1 || record.variant === 2 || record.variant === 3)
-  ) {
-    return { kind: "generated", seed: record.seed, variant: record.variant };
-  }
-  return null;
+  if (record.kind !== "catalog" || Object.keys(record).length !== 2 || !isCatalogImageId(record.id)) return null;
+  return { kind: "catalog", id: record.id };
 }
 
 /** Reads the map, dropping invalid entries and anything past the entry cap. */
@@ -129,7 +126,7 @@ export function setSpaceArt(spaceId: string, ref: PlaceRef | null): void {
   spaceArtStore.getState().set(spaceId, ref);
 }
 
-/** The Home place: the device-local choice or the Istanbul catalog image. */
+/** The Home place: the device-local choice or the look's default picture. */
 export function useHomePlace(): PlaceRef {
   const override = useStore(spaceArtStore, (state) => state.entries[HOME_PLACE_KEY]);
   const look=useStore(appliedAppearanceStore,(state)=>state.effective.look);

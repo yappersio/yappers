@@ -31,9 +31,8 @@ export function useWorldCanvas(
   place: PlaceRef,
   focus?: { x: number; y: number },
 ): void {
-  const look = useStore(appliedAppearanceStore, (state) => state.effective.look);
   const dpr = useStore(appliedAppearanceStore, (state) => state.effective.dpr);
-  const world = usePlaceArt({ place, kind: "world", size: 0 });
+  const world = usePlaceArt({ place, kind: "world" });
   const key = world.status === "bitmap" ? world.key : null;
   const [box, setBox] = useState<{ width: number; height: number } | null>(null);
   useEffect(() => {
@@ -51,11 +50,8 @@ export function useWorldCanvas(
   useEffect(() => {
     const element = canvas.current;
     if (element === null || key === null || box === null) return;
-    drawWorldCover(element, key, textures, { width: box.width * dpr, height: box.height * dpr }, {
-      dusk: false,
-      focus: { x: focusX, y: focusY },
-    });
-  }, [box, canvas, dpr, focusX, focusY, key, look, place.kind]);
+    drawWorldCover(element, key, textures, { width: box.width * dpr, height: box.height * dpr }, { x: focusX, y: focusY });
+  }, [box, canvas, dpr, focusX, focusY, key]);
 }
 
 /** The artwork's focal point (design-system 4.1.1). */

@@ -1,8 +1,7 @@
 import { anatomyProps } from "../../../ui/anatomy";
 // Pixel City's place header (design-system 4.5 "Place header"; the mockup's
 // `.place` and `.place-meta`): the Space's place in 136 px -- an artwork as
-// the mockup frames it, a generated place as its pixel scene (60 x 34 cells
-// at a 5 px cell snapped to device pixels) -- fading into the panel through
+// the mockup frames it -- fading into the panel through
 // a dithered edge, with the name on a cream plate (the Space menu when the
 // screen gives one; its chevron shows only then). A sign states the refresh
 // state only while it is true ("REFRESHING", "COULDN'T REFRESH" with Retry).
@@ -11,7 +10,7 @@ import { anatomyProps } from "../../../ui/anatomy";
 // shield: a Space's channels are end-to-end encrypted.
 
 import { ChevronDown, RefreshCw, ShieldCheck } from "lucide-react";
-import { useMemo, useRef } from "react";
+import { useRef } from "react";
 import { useStore } from "zustand";
 
 import { SpaceHeaderIcon } from "../../../../features/scopedSpaces/SpaceHeaderIcon";
@@ -19,41 +18,14 @@ import { SpaceHeaderPhoto } from "../../../../features/scopedSpaces/SpaceHeaderP
 import { useI18n } from "../../../../i18n/I18nProvider";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import type { SpaceHeaderProps } from "../../../theme/decorSlots";
-import type { CatalogImageId } from "../../../ui/art/catalogModel";
-import type { LookId } from "../../../theme/experiences";
 import { useCatalogBackground } from "../../../ui/art/useCatalogBackground";
-import { derivePlace } from "../../../ui/art/placeModel";
 import { HubMenu } from "../../../ui/primitive/HubMenu";
 import { HubVisuallyHidden } from "../../../ui/primitive/HubVisuallyHidden";
-import { sceneGrid } from "../art/renderPlace";
-import { PixelCanvas, snappedCell } from "./PixelSprite";
-
-function CatalogHeader({id,spaceId,dpr,look}:{id:CatalogImageId;spaceId:string;dpr:number;look:LookId}) {
-  const art=useRef<HTMLSpanElement>(null);useCatalogBackground(art,id,look,dpr);
-  return <span ref={art} data-scope="space-header" data-part="art" data-catalog={id} aria-hidden="true" style={{backgroundPosition:"0 0",backgroundSize:"100% 100%"}} className="hub-has-scope hub-scope-space-header hub-has-part hub-part-art"><SpaceHeaderPhoto spaceId={spaceId}/></span>;
-}
-
-/** A generated place's scene in the header: the mockup's 60 x 34 cells at 5 px. */
-const SCENE_COLS = 60;
-const SCENE_ROWS = 34;
-const SCENE_CELL_PX = 5;
 
 function PlaceArt({ place, spaceId }: { place: SpaceHeaderProps["place"]; spaceId: string }) {
-  const look = useStore(appliedAppearanceStore, (state) => state.effective.look);
   const dpr = useStore(appliedAppearanceStore, (state) => state.effective.dpr);
-  const grid = useMemo(
-    () => (place.kind === "catalog" ? null : sceneGrid(derivePlace(place), look, SCENE_COLS, SCENE_ROWS)),
-    [place, look],
-  );
-  if (place.kind === "catalog") {
-    return <CatalogHeader id={place.id} spaceId={spaceId} dpr={dpr} look={look} />;
-  }
-  return (
-    <span data-scope="space-header" data-part="art" aria-hidden="true" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-art">
-      {grid !== null && <PixelCanvas grid={grid} cell={snappedCell(SCENE_CELL_PX, dpr)} scope="space-header" part="scene" />}
-      <SpaceHeaderPhoto spaceId={spaceId} />
-    </span>
-  );
+  const art=useRef<HTMLSpanElement>(null);useCatalogBackground(art,place.id,dpr,true);
+  return <span ref={art} data-scope="space-header" data-part="art" data-catalog={place.id} aria-hidden="true" style={{backgroundPosition:"0 0",backgroundSize:"100% 100%"}} className="hub-has-scope hub-scope-space-header hub-has-part hub-part-art"><SpaceHeaderPhoto spaceId={spaceId}/></span>;
 }
 
 export function SpaceHeader({ space, place, status, facts, onRetry, menu }: SpaceHeaderProps) {

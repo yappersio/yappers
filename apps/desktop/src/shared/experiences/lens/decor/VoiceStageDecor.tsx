@@ -18,7 +18,6 @@ import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import type { DecorSlotProps } from "../../../theme/decorSlots";
 import { CATALOG_SIZE } from "../../../ui/art/catalogModel";
 import { STAGE_BOKEH, drawBokeh } from "../art/bokeh";
-import { SCENE_H, SCENE_W } from "../art/scenes";
 import { acquireApertureBitmap } from "./aperture";
 
 /** `.stage__place`: `inset: -90px`, `background-size: 150% auto`, at 64 % 16 %, `blur(30px) saturate(1.3) brightness(1.08)`. */
@@ -51,7 +50,7 @@ export async function paintStage(
 ): Promise<void> {
   const bw = size.w + 2 * BLEED;
   const bh = size.h + 2 * BLEED;
-  const aspect = place.kind === "catalog" ? CATALOG_SIZE.w / CATALOG_SIZE.h : SCENE_W / SCENE_H;
+  const aspect = CATALOG_SIZE.w / CATALOG_SIZE.h;
   const W = PLACE_SCALE * bw;
   const H = W / aspect;
   // `background-position: 64% 16%` as the focal point the aperture framing takes.
@@ -109,7 +108,6 @@ export function VoiceStageDecor({ place }: DecorSlotProps["VoiceStageDecor"]) {
   const dpr = useStore(appliedAppearanceStore, (state) => state.effective.dpr);
   const look = useStore(appliedAppearanceStore, (state) => state.effective.look);
   const tones = look === "lens-dark" ? STAGE_TONES["lens-dark"] : STAGE_TONES["lens-light"];
-  const placeId = place.kind === "catalog" ? `catalog:${place.id}` : `gen:${place.seed}:${place.variant}`;
   useEffect(() => {
     const element = root.current;
     const target = canvas.current;
@@ -145,8 +143,8 @@ export function VoiceStageDecor({ place }: DecorSlotProps["VoiceStageDecor"]) {
       generation += 1;
       pending?.abort();
     };
-    // `placeId` names the place (the ref object is new on every render).
-  }, [placeId, dpr, tones]);
+    // `place.id` names the place (the ref object is new on every render).
+  }, [place.id, dpr, tones]);
   return (
     <div ref={root} data-scope="voice-stage-decor" data-part="root" data-decor="" aria-hidden="true"
       className="hub-has-scope hub-scope-voice-stage-decor hub-has-part hub-part-root"

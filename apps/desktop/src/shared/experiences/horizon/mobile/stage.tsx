@@ -8,14 +8,13 @@ import { useI18n } from "../../../../i18n/I18nProvider";
 import type { MobileSlotProps } from "../../../theme/mobileKit";
 import { catalogLabel } from "../../../ui/art/catalogChoices";
 import { catalogImage } from "../../../ui/art/catalogModel";
-import { derivePlace } from "../../../ui/art/placeModel";
+import { placeCoordinates } from "../../../ui/art/placeModel";
 import { HeroBand } from "./world";
 
 export function HomeHero({ place, children }: MobileSlotProps["MobileHomeHero"]) {
   const { localeTag, messages } = useI18n();
-  const catalog = derivePlace(place).catalog;
-  const image = catalog === null ? null : catalogImage(catalog.id, "horizon-dark");
-  const coordinates = catalog?.coordinates ?? null;
+  const image = catalogImage(place.id);
+  const coordinates = placeCoordinates(place);
   const format = new Intl.NumberFormat(localeTag, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   return (
     <section data-scope="horizon-mobile" data-part="hero" className="mobile-horizon-hero">
@@ -26,13 +25,11 @@ export function HomeHero({ place, children }: MobileSlotProps["MobileHomeHero"])
           <path className="mobile-horizon-line" d="M -4 20 Q 50 4 104 20" vectorEffect="non-scaling-stroke" />
         </svg>
         <div className="mobile-horizon-hero-shade" />
-        {image !== null && (
-          <p className="mobile-horizon-hero-place" data-numeric="">
-            <span>{catalogLabel(image, messages.backdrops)}</span>
-            {coordinates !== null && <span>{" · "}{messages.experienceHorizon.home.coordinates(
-              format.format(coordinates.latitude), format.format(coordinates.longitude))}</span>}
-          </p>
-        )}
+        <p className="mobile-horizon-hero-place" data-numeric="">
+          <span>{catalogLabel(image, messages.backdrops)}</span>
+          {coordinates !== null && <span>{" · "}{messages.experienceHorizon.home.coordinates(
+            format.format(coordinates.latitude), format.format(coordinates.longitude))}</span>}
+        </p>
       </div>
       <div className="mobile-horizon-hero-content">{children}</div>
     </section>

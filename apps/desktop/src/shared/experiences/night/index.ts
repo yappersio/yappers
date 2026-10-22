@@ -9,13 +9,11 @@ import { PreviewArt } from "./PreviewArt";
 import { PhonePreviewArt } from "./PhonePreviewArt";
 
 async function art(): Promise<ArtKit> {
-  const [{ renderPlace }, { renderThumb }, { renderAvatar }, { renderEmpty }] = await Promise.all([
-    import("./art/renderPlace"),
-    import("./art/renderThumb"),
+  const [{ renderAvatar }, { renderEmpty }] = await Promise.all([
     import("./art/renderAvatar"),
     import("./art/renderEmpty"),
   ]);
-  return { renderPlace, renderThumb, renderAvatar, renderEmpty };
+  return { renderAvatar, renderEmpty };
 }
 
 async function portals(): Promise<PortalKit> {

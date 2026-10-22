@@ -1,24 +1,22 @@
-// World bakes (design-system 5.3.4, 11.6). After startup, the world of
-// every Space the account belongs to is baked at idle, one per idle
-// callback, for the active look, window size and device pixel ratio, into
-// `hub-art-cache` only (WebP), so a portal's Prepare never rasterises an SVG
-// world and memory holds no world nobody shows. A world that is shown (the
-// current place, a portal destination) is baked "resident": into the
-// texture cache, with its blurred glass copy (T2) at 1/8 size, rebuilt when
-// it was evicted. Every bake carries its target (look, size, pixel ratio)
-// in its key, concurrent bakes of one key share one promise, a bake whose
-// target is no longer current is dropped, and the queue schedules nothing
-// when it is empty. The glass copy is the blur only: the material grade and
-// luminance clamp of T2 are the pack's, applied where it draws the copy.
+// World bakes (design-system 5.3.4, 11.6). A world that is shown (the current
+// place, a portal destination) is baked into the texture cache, for the active
+// look, window size and device pixel ratio: the catalog image cover-cropped
+// around its focal point and softened once at decode (Pixel's set stays
+// crisp), with its blurred glass copy (T2) at 1/8 size, rebuilt when it was
+// evicted. A baked world is also written to `hub-art-cache` (WebP), so a later
+// bake decodes that instead of the full image. Every bake carries its target
+// (look, size, pixel ratio) in its key, concurrent bakes of one key share one
+// promise, a bake whose target is no longer current is dropped, and the idle
+// queue schedules nothing when it is empty. The glass copy is the blur only:
+// the material grade and luminance clamp of T2 are the pack's, applied where
+// it draws the copy.
 
 import type { PlaceRef } from "../../../state/appearance/spaceArtStore";
 import { appliedAppearanceStore } from "../../theme/applyAppearance";
-import { LOOKS, type LookId } from "../../theme/experiences";
-import { getThemePack, loadPackKits } from "../../theme/packRegistry";
-import { DEFAULT_ART_KIT } from "../../theme/themePack";
+import type { LookId } from "../../theme/experiences";
 import { catalogBitmap } from "../art/catalogImages";
-import { rasterizeSvg } from "../art/artRaster";
-import { derivePlace, placeKey } from "../art/placeModel";
+import { SOFTEN_CSS_PX } from "../art/catalogModel";
+import { placeKey } from "../art/placeModel";
 import { requestQuietIdle } from "./appQuiet";
 import { artCacheDb } from "./artCacheDb";
 import { effects } from "./effectsClient";
@@ -50,9 +48,6 @@ export function normalizeWorldTarget<T extends { dpr: number }>(target: T): Omit
   const dpr = worldDpr(target.dpr);
   return dpr === target.dpr ? target : { ...target, dpr };
 }
-
-/** `resident`: into the texture cache (shown now); `stored`: into `hub-art-cache` only (idle bakes). */
-export type WorldBakeMode = "resident" | "stored";
 
 // ---------------------------------------------------------------------------
 // The window size, as a store that follows resizes once they settle.
@@ -113,15 +108,12 @@ function deviceSize(target: WorldTarget): { w: number; h: number } {
 
 /**
  * The texture key of a place's world (`world`) or its glass copy
- * (`world-glass`, stored at 1/8 of the size its key names). A generated
- * place's key carries its pack's generator version (`ThemePack.artVersion`).
+ * (`world-glass`, stored at 1/8 of the size its key names).
  */
 export function worldKey(place: PlaceRef, target: WorldTarget, kind: "world" | "world-glass" = "world"): string {
   target = normalizeWorldTarget(target);
   const size = deviceSize(target);
-  const version = place.kind === "generated" ? getThemePack(LOOKS[target.look].experience).artVersion : undefined;
-  const id = version === undefined ? placeKey(place) : `${placeKey(place)}@${version}`;
-  return textureKey({ look: target.look, kind, placeKey: id, width: size.w, height: size.h, dpr: target.dpr });
+  return textureKey({ look: target.look, kind, placeKey: placeKey(place), width: size.w, height: size.h, dpr: target.dpr });
 }
 
 /** False once the look, pixel ratio or window size moved on: the bake's result is dropped. */
@@ -132,14 +124,10 @@ function stillCurrent(target: WorldTarget): boolean {
   );
 }
 
-/** Renders a world bitmap, or null when the pack draws no worlds (the default kit). */
-async function render(place: PlaceRef, target: WorldTarget): Promise<ImageBitmap | null> {
+/** Renders a world bitmap: the catalog image cover-cropped to the window, softened once here. */
+function render(place: PlaceRef, target: WorldTarget): Promise<ImageBitmap> {
   const size = deviceSize(target);
-  if (place.kind === "catalog") return catalogBitmap(place.id,target.look, size.w, size.h);
-  const kit = (await loadPackKits(LOOKS[target.look].experience)).art;
-  if (kit === DEFAULT_ART_KIT) return null;
-  const svg = kit.renderPlace(derivePlace(place), target.look, { w: target.width, h: target.height });
-  return rasterizeSvg(svg, size.w, size.h);
+  return catalogBitmap(place.id, size.w, size.h, SOFTEN_CSS_PX * target.dpr);
 }
 
 async function bakeGlass(place: PlaceRef, target: WorldTarget, key: string): Promise<void> {
@@ -154,19 +142,6 @@ async function bakeGlass(place: PlaceRef, target: WorldTarget, key: string): Pro
   else glass.close();
 }
 
-async function bakeStored(place: PlaceRef, target: WorldTarget, key: string): Promise<string | null> {
-  // A resident world writes the cache itself.
-  if (textures.get(key) !== null || (await artCacheDb.get(key)) !== null) return key;
-  const bitmap = await render(place, target);
-  if (bitmap === null) return null;
-  if (!stillCurrent(target)) {
-    bitmap.close();
-    return null;
-  }
-  await artCacheDb.put(key, await effects.encode(bitmap));
-  return key;
-}
-
 async function bakeResident(place: PlaceRef, target: WorldTarget, key: string): Promise<string | null> {
   const glassKey = worldKey(place, target, "world-glass");
   const unpinWorld = textures.pin(key);
@@ -174,10 +149,9 @@ async function bakeResident(place: PlaceRef, target: WorldTarget, key: string): 
   try {
     if (textures.get(key) === null) {
       const stored = await artCacheDb.get(key);
-      let bitmap = stored === null ? null : await createImageBitmap(stored).catch(() => null);
-      const fresh = bitmap === null;
-      bitmap ??= await render(place, target);
-      if (bitmap === null) return null;
+      const decoded = stored === null ? null : await createImageBitmap(stored).catch(() => null);
+      const fresh = decoded === null;
+      const bitmap = decoded ?? await render(place, target);
       if (!stillCurrent(target)) {
         bitmap.close();
         return null;
@@ -202,35 +176,26 @@ async function bakeResident(place: PlaceRef, target: WorldTarget, key: string): 
 const inFlight = new Map<string, Promise<string | null>>();
 
 /**
- * Bakes one world for `target` unless it is already there; resolves with its
- * texture key, or null when no art exists or the target moved on.
- * Concurrent calls for one key and mode share one bake; a resident bake
- * waits for a stored one of the same key (and then decodes its WebP).
+ * Bakes one world for `target` into the texture cache unless it is already
+ * there; resolves with its texture key, or null when the bake failed or the
+ * target moved on. Concurrent calls for one key share one bake.
  */
-export function bakeWorld(
-  place: PlaceRef,
-  target: WorldTarget = currentWorldTarget(),
-  mode: WorldBakeMode = "resident",
-): Promise<string | null> {
+export function bakeWorld(place: PlaceRef, target: WorldTarget = currentWorldTarget()): Promise<string | null> {
   target = normalizeWorldTarget(target);
   const key = worldKey(place, target);
-  const flight = `${mode}|${key}`;
-  const running = inFlight.get(flight);
+  const running = inFlight.get(key);
   if (running !== undefined) return running;
-  const other = inFlight.get(`${mode === "resident" ? "stored" : "resident"}|${key}`);
-  const promise = Promise.resolve(other)
-    .catch(() => null)
-    .then(() => (mode === "resident" ? bakeResident(place, target, key) : bakeStored(place, target, key)))
+  const promise = bakeResident(place, target, key)
     .then((result) => stillCurrent(target) ? result : null)
-    .finally(() => inFlight.delete(flight));
-  inFlight.set(flight, promise);
+    .finally(() => inFlight.delete(key));
+  inFlight.set(key, promise);
   return promise;
 }
 
 // ---------------------------------------------------------------------------
 // The idle queue.
 
-const pending = new Map<string, { place: PlaceRef; target: WorldTarget; mode: WorldBakeMode }>();
+const pending = new Map<string, { place: PlaceRef; target: WorldTarget }>();
 let scheduled = false;
 
 /** One bake per idle callback, and only in a quiet app: no bake lands in the frames of a portal or a switch. */
@@ -243,7 +208,7 @@ function schedule(): void {
     if (next.done === true) return;
     const [key, item] = next.value;
     pending.delete(key);
-    void bakeWorld(item.place, item.target, item.mode)
+    void bakeWorld(item.place, item.target)
       .catch(() => null)
       .finally(schedule);
   });
@@ -251,18 +216,14 @@ function schedule(): void {
 
 /**
  * Queues idle bakes of the given places' worlds for `target` (the current
- * one by default): `stored` for every Space after startup, `resident` for a
- * world about to be shown. A place already queued for that key is kept once.
+ * one by default): a world about to be shown. A place already queued for
+ * that key is kept once.
  */
-export function queueWorldBakes(
-  places: readonly PlaceRef[],
-  target: WorldTarget = currentWorldTarget(),
-  mode: WorldBakeMode = "stored",
-): void {
+export function queueWorldBakes(places: readonly PlaceRef[], target: WorldTarget = currentWorldTarget()): void {
   target = normalizeWorldTarget(target);
   for (const place of places) {
-    const key = `${mode}|${worldKey(place, target)}`;
-    if (!pending.has(key)) pending.set(key, { place, target, mode });
+    const key = worldKey(place, target);
+    if (!pending.has(key)) pending.set(key, { place, target });
   }
   schedule();
 }

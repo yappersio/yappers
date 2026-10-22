@@ -3,10 +3,9 @@ import { anatomyProps } from "../../../ui/anatomy";
 // `frame()` and `.lens__img`): the picture a lens, the channel start or a
 // peek shows is cut from the place at the mockup's framing -- the image
 // `W` CSS px wide with the normalised point `f` at the box's centre,
-// clamped so the box stays covered -- as a bitmap at the box's device size:
-// an artwork's crop straight from the decoded artwork, a generated place's
-// scene region rasterised. Nothing large is ever painted into a small box.
-// The bitmaps are shared by every aperture of the same place, box and
+// clamped so the box stays covered -- as a bitmap at the box's device size,
+// cropped straight from the decoded artwork. Nothing large is ever painted
+// into a small box. The bitmaps are shared by every aperture of the same place, box and
 // framing (a bounded cache); each aperture draws its copy once, into its own
 // canvas, and optionally a softened copy (the mockup's inactive lens,
 // `blur(.7px) saturate(.72) brightness(1.02)`) baked with it, so a lens
@@ -17,32 +16,26 @@ import { useStore } from "zustand";
 
 import type { PlaceRef } from "../../../../state/appearance/spaceArtStore";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
-import { rasterizeSvg } from "../../../ui/art/artRaster";
 import { CATALOG_SIZE } from "../../../ui/art/catalogModel";
 import { withCatalogImage } from "../../../ui/art/catalogImages";
-import type { LookId } from "../../../theme/experiences";
 import { artworkBitmaps, type BitmapLease } from "../../../ui/art/artworkBitmapCache";
 import { placeKey } from "../../../ui/art/placeModel";
 import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
-import { sceneSvg } from "../art/renderPlace";
-import { SCENE_H, SCENE_W, frameBox } from "../art/scenes";
+import { frameBox } from "../art/scenes";
 import { DRIFT_MS } from "../portal/curves";
 
 const CATALOG_ASPECT = CATALOG_SIZE.w / CATALOG_SIZE.h;
-const SCENE_ASPECT = SCENE_W / SCENE_H;
 /** The inactive lens's softening (`.lens__img` filter), per CSS px of blur. */
 export const SOFT_FILTER = { blur: 0.7, saturate: 0.72, brightness: 1.02 } as const;
 
 /** The part of a place a `w` x `h` box shows, as fractions of the picture. */
 export function apertureRegion(
-  place: PlaceRef,
   w: number,
   h: number,
   width: number,
   f: readonly [number, number],
 ): { u: number; v: number; uw: number; vh: number } {
-  const aspect = place.kind === "catalog" ? CATALOG_ASPECT : SCENE_ASPECT;
-  const box = frameBox(aspect, w, h, width, f);
+  const box = frameBox(CATALOG_ASPECT, w, h, width, f);
   return { u: -box.x / box.W, v: -box.y / box.H, uw: w / box.W, vh: h / box.H };
 }
 
@@ -54,36 +47,21 @@ export function acquireApertureBitmap(
   width: number,
   f: readonly [number, number],
   dpr: number,
-  look:LookId=appliedAppearanceStore.getState().effective.look,
 ): BitmapLease {
-  const key = `${look}|${placeKey(place)}|${w}x${h}|${width.toFixed(1)}|${f[0]},${f[1]}@${dpr}`;
+  const key = `${placeKey(place)}|${w}x${h}|${width.toFixed(1)}|${f[0]},${f[1]}@${dpr}`;
   return artworkBitmaps.acquire(`lens-aperture|${key}`, () => {
-  const region = apertureRegion(place, w, h, width, f);
-  const pw = Math.max(1, Math.round(w * dpr));
-  const ph = Math.max(1, Math.round(h * dpr));
-  const made =
-    place.kind === "catalog"
-      ? withCatalogImage(place.id,look, (image) =>
-          createImageBitmap(
-            image,
-            region.u * image.naturalWidth,
-            region.v * image.naturalHeight,
-            region.uw * image.naturalWidth,
-            region.vh * image.naturalHeight,
-            { resizeWidth: pw, resizeHeight: ph, resizeQuality: "high" },
-          ),
-        pw<=320&&ph<=180)
-      : rasterizeSvg(
-          sceneSvg(placeKey(place), { w: pw, h: ph }, {
-            x: region.u * SCENE_W,
-            y: region.v * SCENE_H,
-            w: region.uw * SCENE_W,
-            h: region.vh * SCENE_H,
-          }),
-          pw,
-          ph,
-        );
-  return made;
+    const region = apertureRegion(w, h, width, f);
+    const pw = Math.max(1, Math.round(w * dpr));
+    const ph = Math.max(1, Math.round(h * dpr));
+    return withCatalogImage(place.id, (image) =>
+      createImageBitmap(
+        image,
+        region.u * image.naturalWidth,
+        region.v * image.naturalHeight,
+        region.uw * image.naturalWidth,
+        region.vh * image.naturalHeight,
+        { resizeWidth: pw, resizeHeight: ph, resizeQuality: "high" },
+      ), pw <= 320 && ph <= 180);
   });
 }
 
@@ -123,11 +101,10 @@ export function Aperture({ place, w, h, width, f, soft = false, part = "picture"
   const sharp = useRef<HTMLCanvasElement>(null);
   const softened = useRef<HTMLCanvasElement>(null);
   const dpr = useStore(appliedAppearanceStore, (state) => state.effective.dpr);
-  const look=useStore(appliedAppearanceStore,(state)=>state.effective.look);
-  const key = `${look}|${placeKey(place)}|${w}|${h}|${width}|${f[0]}|${f[1]}|${dpr}|${soft ? 1 : 0}`;
+  const key = `${placeKey(place)}|${w}|${h}|${width}|${f[0]}|${f[1]}|${dpr}|${soft ? 1 : 0}`;
   useEffect(() => {
     let current = true;
-    const lease = acquireApertureBitmap(place, w, h, width, f, dpr,look);
+    const lease = acquireApertureBitmap(place, w, h, width, f, dpr);
     void lease.borrow((bitmap) => {
         if (!current) return;
         if (sharp.current !== null) paintAperture(sharp.current, bitmap);

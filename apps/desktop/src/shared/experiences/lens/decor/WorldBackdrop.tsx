@@ -15,7 +15,7 @@ export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
   const slotA = useRef<HTMLDivElement>(null);
   const slotB = useRef<HTMLDivElement>(null);
   const picture = useRef<HTMLCanvasElement>(null);
-  const world = usePlaceArt({ place, kind: "world", size: 0 });
+  const world = usePlaceArt({ place, kind: "world" });
   const key = world.status === "bitmap" ? world.key : null;
 
   useLayoutEffect(() => {

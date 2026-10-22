@@ -13,7 +13,7 @@ import { useI18n } from "../../../../i18n/I18nProvider";
 import type { HomeHeroProps } from "../../../theme/decorSlots";
 import { catalogImage } from "../../../ui/art/catalogModel";
 import { catalogLabel } from "../../../ui/art/catalogChoices";
-import { derivePlace } from "../../../ui/art/placeModel";
+import { placeCoordinates } from "../../../ui/art/placeModel";
 import { textures } from "../../../ui/portal/textureCache";
 import { HubAvatar } from "../../../ui/primitive/HubAvatar";
 import { APEX_Y, WORLD_BLEED } from "../geometry";
@@ -53,9 +53,8 @@ export function HomeHero({ place, profile, children }: HomeHeroProps) {
     const sy = (APEX_Y - BAND_HORIZON + WORLD_BLEED.top) * scale;
     ctx.drawImage(bitmap, sx, sy, width * scale, BAND_H * scale, 0, 0, element.width, element.height);
   }, [width, world.dpr, world.key, world.width]);
-  const catalog=derivePlace(place).catalog;
-  const image=catalog===null?null:catalogImage(catalog.id,"horizon-dark");
-  const coordinates=catalog?.coordinates??null;
+  const image=catalogImage(place.id);
+  const coordinates=placeCoordinates(place);
   const format = new Intl.NumberFormat(localeTag, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   return (
     <section data-scope="home-hero" data-part="root"

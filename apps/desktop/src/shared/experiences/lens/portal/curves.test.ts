@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { SCENE_FRAMINGS } from "../art/scenes";
+import { CATALOG_FRAMINGS } from "../art/scenes";
 import {
   A_B,
   A_MIN,
@@ -27,8 +27,8 @@ import { compose, invert, local, translateScale } from "./layers";
 
 const ORIGIN = { x: 83, y: 77, g: 30 };
 const FRAME = portalFrame(1440, 900, ORIGIN);
-const FJORD = SCENE_FRAMINGS.fjord;
-const TARGET = { win: { x: 300, y: 54, w: 176, h: 48 }, camera: FJORD.win };
+const FRAMINGS = CATALOG_FRAMINGS;
+const TARGET = { win: { x: 300, y: 54, w: 176, h: 48 }, camera: FRAMINGS.win };
 
 describe("Aperture portal timeline", () => {
   it("keeps the mockup's 1100 ms with the pass held from 814 (phase d) and the cover at 460", () => {
@@ -92,12 +92,12 @@ describe("Aperture lens poses (the mockup's portalApply)", () => {
   });
 
   it("moves the camera from the lens framing to the portal framing, centred on the lens", () => {
-    const start = passCamera(0, FRAME, FJORD, lensPose(0, FRAME));
-    expect(start).toMatchObject({ W: FJORD.lens.k * ORIGIN.g, f: FJORD.lens.f, sx: ORIGIN.x, sy: ORIGIN.y });
-    const pass = passCamera(PH.b[1], FRAME, FJORD, lensPose(PH.b[1], FRAME));
-    expect(pass.W).toBeCloseTo(FJORD.portal.W, 6);
-    expect(pass.f).toEqual(FJORD.portal.f);
-    expect(passCamera(PH.c[1], FRAME, FJORD, lensPose(PH.c[1], FRAME)).W).toBeCloseTo(FJORD.portal.W * 1.06, 6);
+    const start = passCamera(0, FRAME, FRAMINGS, lensPose(0, FRAME));
+    expect(start).toMatchObject({ W: FRAMINGS.lens.k * ORIGIN.g, f: FRAMINGS.lens.f, sx: ORIGIN.x, sy: ORIGIN.y });
+    const pass = passCamera(PH.b[1], FRAME, FRAMINGS, lensPose(PH.b[1], FRAME));
+    expect(pass.W).toBeCloseTo(FRAMINGS.portal.W, 6);
+    expect(pass.f).toEqual(FRAMINGS.portal.f);
+    expect(passCamera(PH.c[1], FRAME, FRAMINGS, lensPose(PH.c[1], FRAME)).W).toBeCloseTo(FRAMINGS.portal.W * 1.06, 6);
   });
 });
 
@@ -109,19 +109,19 @@ describe("Aperture settle (phase d)", () => {
 
   it("ends with the window's framing: the focal point where the window's image box puts it", () => {
     const aspect = 16 / 9;
-    const end = settleCamera(1, FRAME, FJORD, TARGET, aspect);
-    expect(end.f).toEqual(FJORD.win.f);
-    expect(end.W).toBeCloseTo(FJORD.win.W, 6);
+    const end = settleCamera(1, FRAME, FRAMINGS, TARGET, aspect);
+    expect(end.f).toEqual(FRAMINGS.win.f);
+    expect(end.W).toBeCloseTo(FRAMINGS.win.W, 6);
     const H = end.W / aspect;
     // The image box is 200 wide from 12 px before the window; the focal point sits at its centre unless clamped.
     const left = end.sx - end.f[0] * end.W;
     const top = end.sy - end.f[1] * H;
     expect(left).toBeLessThanOrEqual(288);
-    expect(left + end.W).toBeGreaterThanOrEqual(488);
+    expect(left + end.W).toBeGreaterThanOrEqual(488 - 1e-6);
     expect(top).toBeLessThanOrEqual(54);
-    expect(top + H).toBeGreaterThanOrEqual(102);
-    const start = settleCamera(PH.d[0], FRAME, FJORD, TARGET, aspect);
-    expect(start).toMatchObject({ sx: 720, sy: 446, f: FJORD.portal.f });
+    expect(top + H).toBeGreaterThanOrEqual(102 - 1e-6);
+    const start = settleCamera(PH.d[0], FRAME, FRAMINGS, TARGET, aspect);
+    expect(start).toMatchObject({ sx: 720, sy: 446, f: FRAMINGS.portal.f });
   });
 
   it("steps the old Space back to 0.955 as it focuses out, and names the way while the lens flies", () => {

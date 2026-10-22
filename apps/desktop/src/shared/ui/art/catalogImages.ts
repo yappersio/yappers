@@ -1,50 +1,43 @@
-import type { LookId } from "../../theme/experiences";
+import { effects } from "../portal/effectsClient";
 import { artworkSources } from "./artworkDecoder";
-import { CATALOG_SIZE,catalogImage,type CatalogImageId } from "./catalogModel";
+import { coverPosition } from "./artworkHeaderCrop";
+import { CATALOG_SIZE,SET_SOFTENED,catalogImage,type CatalogFocus,type CatalogImageId } from "./catalogModel";
 
 // Full files are separate lazy chunks. The eager map imports only small thumbnail URLs.
 const full=import.meta.glob<string>(["../../../assets/backdrops/**/*.avif","!../../../assets/backdrops/thumbs/**/*.avif"],{query:"?url",import:"default"});
 const thumbs=import.meta.glob<string>("../../../assets/backdrops/thumbs/**/*.avif",{query:"?url",import:"default",eager:true});
-const mids=import.meta.glob<string>("../../../assets/backdrops/mid/**/*.webp",{query:"?url",import:"default",eager:true});
 const prefix="../../../assets/backdrops/";
-export function catalogThumbnail(id:CatalogImageId,look:LookId):string|null {
-  const image=catalogImage(id,look);return image===null?null:thumbs[prefix+image.thumbnail]??null;
+/** The 320 px thumbnail: picker cards and small previews only. */
+export function catalogThumbnail(id:CatalogImageId):string {
+  return thumbs[prefix+catalogImage(id).thumbnail];
 }
-export async function catalogSource(id:CatalogImageId,look:LookId):Promise<string> {
-  const image=catalogImage(id,look);
-  const load=image===null?undefined:full[prefix+image.asset];
-  if(load===undefined)throw new Error("Unavailable catalog image");
-  return load();
+export function catalogSource(id:CatalogImageId):Promise<string> {
+  return full[prefix+catalogImage(id).asset]();
 }
 /** The pool owns masters; a borrow lasts across the caller's entire async use. */
-export async function withCatalogImage<T>(id:CatalogImageId,look:LookId,use:(master:HTMLImageElement)=>T|Promise<T>,small=false):Promise<T> {
-  const url=small?catalogThumbnail(id,look):await catalogSource(id,look);
-  if(url===null)throw new Error("Unavailable catalog thumbnail");
-  return artworkSources.withArtwork(url,use);
+export async function withCatalogImage<T>(id:CatalogImageId,use:(master:HTMLImageElement)=>T|Promise<T>,small=false):Promise<T> {
+  return artworkSources.withArtwork(small?catalogThumbnail(id):await catalogSource(id),use);
 }
-export function catalogCoverCrop(width:number,height:number) {
+/** The source rectangle (in catalog units) a `width` x `height` box shows, keeping `focus` in frame. */
+export function catalogCoverCrop(width:number,height:number,focus:CatalogFocus={x:.5,y:.5}) {
   if(!Number.isFinite(width)||width<=0||!Number.isFinite(height)||height<=0)throw new RangeError("Invalid catalog box");
   const scale=Math.max(width/CATALOG_SIZE.w,height/CATALOG_SIZE.h);
   const sw=width/scale,sh=height/scale;
-  return {sx:(CATALOG_SIZE.w-sw)/2,sy:(CATALOG_SIZE.h-sh)/2,sw,sh};
+  return {sx:coverPosition(focus.x,sw/CATALOG_SIZE.w)*(CATALOG_SIZE.w-sw),sy:coverPosition(focus.y,sh/CATALOG_SIZE.h)*(CATALOG_SIZE.h-sh),sw,sh};
 }
-/** The catalog thumbnails' width: a card drawn wider than this (in device pixels) takes the mid size. */
-export const CATALOG_THUMB_WIDTH = 320;
 
 /**
- * The 800 px WebP of a catalog image (scripts/build-backdrop-mids.mjs), for cards drawn wider than a
- * thumbnail (#42): sharp at 2x on a dashboard card, and no device ever decodes the 2944 px original
- * into an <img> (~35 MB of bitmap, the phone's memory-kill class of problem).
+ * An owned, cover-cropped resize; only this result can be closed or transferred by a caller.
+ * `soften` is the blur radius in output pixels for a full-size backdrop (0 for none). The blur is
+ * baked once here, in the effects worker with stretched edges, so no frame pays for it and no soft
+ * border shows; a set that never softens (Pixel) ignores it.
  */
-export function catalogMidUrl(id:CatalogImageId,look:LookId):string|null {
-  const image=catalogImage(id,look);
-  return image===null?null:mids[prefix+"mid/"+image.asset.replace(/\.avif$/u,".webp")]??null;
-}
-
-/** An owned resize. Only this result can be closed or transferred by a caller. */
-export function catalogBitmap(id:CatalogImageId,look:LookId,width:number,height:number):Promise<ImageBitmap> {
-  const crop=catalogCoverCrop(width,height);
-  return withCatalogImage(id,look,(master)=>createImageBitmap(master,crop.sx*master.naturalWidth/CATALOG_SIZE.w,crop.sy*master.naturalHeight/CATALOG_SIZE.h,crop.sw*master.naturalWidth/CATALOG_SIZE.w,crop.sh*master.naturalHeight/CATALOG_SIZE.h,{
-    resizeWidth:Math.max(1,Math.round(width)),resizeHeight:Math.max(1,Math.round(height)),resizeQuality:"high",
+export async function catalogBitmap(id:CatalogImageId,width:number,height:number,soften=0):Promise<ImageBitmap> {
+  const image=catalogImage(id);const crop=catalogCoverCrop(width,height,image.focus);
+  const w=Math.max(1,Math.round(width)),h=Math.max(1,Math.round(height));
+  const bitmap=await withCatalogImage(id,(master)=>createImageBitmap(master,crop.sx*master.naturalWidth/CATALOG_SIZE.w,crop.sy*master.naturalHeight/CATALOG_SIZE.h,crop.sw*master.naturalWidth/CATALOG_SIZE.w,crop.sh*master.naturalHeight/CATALOG_SIZE.h,{
+    resizeWidth:w,resizeHeight:h,resizeQuality:"high",
   }),width<=320&&height<=180);
+  if(soften<=0||!SET_SOFTENED[image.set])return bitmap;
+  return effects.bake({kind:"blur",width:w,height:h,downscale:1,radius:soften,output:"full"},[bitmap]);
 }

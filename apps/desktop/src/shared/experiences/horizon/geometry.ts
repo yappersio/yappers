@@ -9,11 +9,11 @@
 /** The arc's apex below the window's top (`--horizon-apex`). */
 export const APEX_Y = 50;
 /** The globe's radius (`--globe-radius`). */
-export const GLOBE_R = 3_200;
+const GLOBE_R = 3_200;
 /** The pivot's height: the world rolls and the glint turns about (W / 2, PIVOT_Y). */
-export const PIVOT_Y = APEX_Y + GLOBE_R;
+const PIVOT_Y = APEX_Y + GLOBE_R;
 /** The mockup's window. */
-const REFERENCE = { w: 1_440, h: 900 } as const;
+const REFERENCE = { w: 1_440 } as const;
 
 /** The limb runs this far past both window edges (the mockup's `x0 = -60`). */
 const LIMB_OVERHANG = 60;
@@ -196,26 +196,3 @@ export function poseProperties(pose: BeaconPose): Record<string, string> {
 // portal can roll them about the pivot without showing their edges.
 
 export const WORLD_BLEED = { top: 96, bottom: 64 } as const;
-
-/**
- * A scene box at the mockup's 1440 x 900 (left, top, width, height, its
- * horizon on the apex at y 50), placed for another window with its horizon at
- * `apexY`: scaled about the horizon so it always covers the window, from the
- * world's bleed above to its bleed below.
- */
-export function placeScene(
-  box: { left: number; top: number; w: number; h: number },
-  width: number,
-  height: number,
-  apexY: number = APEX_Y,
-): { left: number; top: number; w: number; h: number } {
-  const above = (apexY + WORLD_BLEED.top) / (APEX_Y - box.top);
-  const below = (height + WORLD_BLEED.bottom - apexY) / (box.top + box.h - APEX_Y);
-  const k = Math.max(width / REFERENCE.w, height / REFERENCE.h, above, below);
-  return {
-    left: width / 2 + (box.left - REFERENCE.w / 2) * k,
-    top: apexY + (box.top - APEX_Y) * k,
-    w: box.w * k,
-    h: box.h * k,
-  };
-}

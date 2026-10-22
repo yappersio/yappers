@@ -50,8 +50,6 @@ import { DOOR_COLUMN, doorColumnOverflow, type DoorColumnEntry } from "./doorLay
 import { Barcode } from "./Texture";
 
 const SKELETON_ITEMS = 4;
-/** The door art's CSS box (the thumbnail is drawn at least at 256 px). */
-const DOOR_ART_PX = 88;
 
 function formatCount(value: number): string {
   return value > 99 ? "99+" : String(value);
@@ -83,7 +81,7 @@ function useDoorGlitch(ref: RefObject<HTMLElement | null>, spaceId: string, stil
 }
 
 export function DoorArt({ item, still }: { item: SwitcherSpaceItem; still: boolean }) {
-  const art = usePlaceArt({ place: item.place, kind: "thumb", size: DOOR_ART_PX });
+  const art = usePlaceArt({ place: item.place, kind: "thumb" });
   // The Space's uploaded icon (test round 1, T9) takes the door's art, under the same duotone.
   const icon = useSpaceIconUrl(item.spaceId);
   // A new ref when the door turns still or starts to glitch, so the ambient

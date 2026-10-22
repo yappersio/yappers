@@ -1,8 +1,8 @@
 /**
  * The `gallery-art` page (hub-rebuild-plan.md 6.3, design-system 11): the
- * default generators with 24 seeds per art kind (places as their models,
- * the four variants of one Space, landmarks, avatars, empty-state art, Space
- * codes), each shown through the active pack's kit when it has art, and the
+ * catalog places as their thumbnails, avatars,
+ * empty-state art and Space codes, each shown through the active pack's kit
+ * when it has art, and the
  * portal lab: a miniature shell whose regions and world are registered with
  * the portal engine, so the crossfade portal, a late arrival and a synthetic
  * stress portal (eight full-screen layers) and a peer portal can be reviewed and measured
@@ -30,8 +30,7 @@ import { useDecor } from "../../shared/theme/decorSlots";
 import type { PortalDirector, PortalRequest, PreparedPortal } from "../../shared/theme/themePack";
 import { EMPTY_ART_KINDS } from "../../shared/ui/art/emptyArtKinds";
 import { idInitials, initials } from "../../shared/ui/art/initials";
-import { LANDMARK_KINDS, landmarkShapes, type LandmarkKind, type Shape, type ShapeRole } from "../../shared/ui/art/landmarks";
-import { derivePlace } from "../../shared/ui/art/placeModel";
+import type { CatalogImageId } from "../../shared/ui/art/catalogModel";
 import { spaceCodes } from "../../shared/ui/art/spaceCode";
 import { useAvatarArt } from "../../shared/ui/art/useAvatarArt";
 import { usePlaceArt } from "../../shared/ui/art/usePlaceArt";
@@ -51,7 +50,7 @@ import { anatomyClass, syncAnatomy } from "../../shared/ui/anatomy";
 
 const copy = {
   title: "Art foundations",
-  detail: "Default generators, 24 seeds per kind, and the portal lab.",
+  detail: "Catalog places, default generators, and the portal lab.",
   lab: "Portal lab",
   labDetail: "A miniature shell registered with the portal engine.",
   crossfade: "Crossfade",
@@ -65,12 +64,9 @@ const copy = {
   labFooter: "You",
   labLoading: "Loading",
   places: "Places",
-  variants: "Four variants of one Space",
-  landmarks: "Landmarks",
   avatars: "Avatars",
   emptyArt: "Empty-state art",
   codes: "Space codes",
-  noPackArt: "No pack art yet",
 } as const;
 
 /** The destination's first query is held this long in the late-arrival run (plan 6.4). */
@@ -78,35 +74,11 @@ const LATE_ARRIVAL_MS = 600;
 /** Layers of the synthetic stress portal (plan 7.5). */
 const STRESS_LAYERS = 8;
 
-/** Distinct Space names, so the 24 seeds show 24 codes. */
-const SPACE_NAMES = [
-  "Harbor Lights",
-  "Old Town",
-  "Night Shift",
-  "Field Lab",
-  "Tokyo",
-  "Istanbul",
-  "Aile",
-  "Kyoto Club",
-  "Signal Room",
-  "Hill Station",
-  "Grid City",
-  "Blue Hour",
-  "Pier Nine",
-  "Study Hall",
-  "Mountain Base",
-  "Book Club",
-  "Garage Band",
-  "Desert Camp",
-  "Lake House",
-  "Ferry Crew",
-  "Rooftop",
-  "Dev Ops",
-  "Weekend Hikes",
-  "Plateau",
+/** Catalog places shown as thumbnails: one or two from each set. */
+const GALLERY_PLACES: readonly CatalogImageId[] = [
+  "sky-istanbul", "sky-abstract-01", "night-new-york", "night-abstract-03", "lens-abstract-09", "horizon-region-europe",
+  "horizon-abstract-03", "pixel-istanbul", "pixel-abstract-01", "relay-miami", "relay-abstract-01", "generative-07",
 ];
-
-const SEEDS = SPACE_NAMES.map((_, index) => `gallery-space-${String(index + 1).padStart(2, "0")}`);
 
 const PEOPLE = [
   "Ada Lovelace",
@@ -150,86 +122,12 @@ const CODE_NAMES = [
   "\u00c7ay Oca\u011f\u0131",
 ];
 
-// ---------------------------------------------------------------------------
-// The model renderer: the neutral default generator of design-system 11.4
-// and 11.5, coloured by tokens so it reads in every look.
-
-const ROLE_FILL: Record<ShapeRole, string> = {
-  body: "var(--hub-text-primary)",
-  accent: "var(--hub-accent)",
-  light: "var(--hub-attention)",
-  glass: "var(--hub-info)",
-  shadow: "var(--hub-line-strong)",
-};
-
-function shapeElement(shape: Shape, key: number) {
-  if (shape.type === "circle") {
-    return <circle key={key} cx={shape.cx} cy={shape.cy} r={shape.r} fill={ROLE_FILL[shape.role]} />;
-  }
-  const points = shape.points.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
-  if (shape.type === "line") {
-    return (
-      <polyline key={key} points={points} fill="none" stroke={ROLE_FILL[shape.role]} strokeWidth={Math.max(0.6, shape.width)} />
-    );
-  }
-  return <polygon key={key} points={points} fill={ROLE_FILL[shape.role]} />;
-}
-
-const BLUEPRINT = { w: 320, h: 180 };
-const LAYER_FILL = ["var(--hub-line-default)", "var(--hub-text-tertiary)", "var(--hub-text-secondary)"];
-
 /** Memoised: the lab re-renders at `navigate()`, inside the portal, and must stay cheap there. */
-const PlaceBlueprint = memo(function PlaceBlueprint({ place }: { place: PlaceRef }) {
-  const model = useMemo(() => derivePlace(place), [place]);
-  const { w, h } = BLUEPRINT;
-  const ground = model.horizonY * h;
-  const ridges = (model.relief ?? []).map((ridge) => {
-    const points: string[] = [];
-    for (let step = 0; step <= 32; step += 1) {
-      const x = step / 32;
-      const y = ridge.baseY + ridge.waves.reduce((sum, wave) => sum + wave.amplitude * Math.sin(wave.frequency * x * Math.PI * 2 + wave.phase), 0);
-      points.push(`${(x * w).toFixed(1)},${(y * h).toFixed(1)}`);
-    }
-    return `M0,${ground} L${points.join(" L")} L${w},${ground} Z`;
-  });
-  const skyline = model.layers.map((layer) =>
-    layer.buildings
-      .map((building) => {
-        const x = building.x * w;
-        const bw = building.w * w;
-        const top = ground - building.h * h;
-        return `M${x.toFixed(1)},${ground} V${top.toFixed(1)} H${(x + bw).toFixed(1)} V${ground} Z`;
-      })
-      .join(" "),
-  );
-  const landmark = landmarkShapes(model.landmark.kind, {
-    x: model.landmark.x * w,
-    baseY: ground,
-    height: model.landmark.height * h,
-    seed: model.key,
-  });
-  return (
-    <svg
-      viewBox={`0 0 ${w} ${h}`}
-      preserveAspectRatio="xMidYMid slice"
-      aria-hidden="true"
-      data-hub-art=""
-      style={{ display: "block", inlineSize: "100%", blockSize: "100%" }}
-    >
-      <rect width={w} height={h} fill="var(--hub-surface-sunken)" />
-      {ridges.map((d, index) => (
-        <path key={`ridge-${index}`} d={d} fill="var(--hub-line-subtle)" />
-      ))}
-      {skyline.map((d, index) => (
-        <path key={`layer-${index}`} d={d} fill={LAYER_FILL[index]} />
-      ))}
-      {model.water !== null ? (
-        <rect y={model.water.shoreY * h} width={w} height={h - model.water.shoreY * h} fill="var(--hub-info-soft)" />
-      ) : null}
-      <rect y={ground} width={w} height={h - ground} fill="var(--hub-surface-raised)" opacity={model.water === null ? 1 : 0} />
-      {landmark.map(shapeElement)}
-    </svg>
-  );
+const PlaceThumb = memo(function PlaceThumb({ place }: { place: PlaceRef }) {
+  const art = usePlaceArt({ place, kind: "thumb" });
+  return art.status === "url" ? (
+    <img src={art.url} alt="" style={{ display: "block", inlineSize: "100%", blockSize: "100%", objectFit: "cover" }} />
+  ) : null;
 });
 
 // ---------------------------------------------------------------------------
@@ -272,73 +170,29 @@ function Block({ title, children }: { title: string; children: ReactNode }) {
 // ---------------------------------------------------------------------------
 // Art kinds.
 
-function PlaceCard({ place, caption }: { place: PlaceRef; caption: string }) {
-  const model = useMemo(() => derivePlace(place), [place]);
-  const art = usePlaceArt({ place, kind: "thumb", size: 256 });
+function PlaceCard({ id }: { id: CatalogImageId }) {
+  const place = useMemo((): PlaceRef => ({ kind: "catalog", id }), [id]);
   return (
     <figure style={card} data-part="place-card" className={anatomyClass(undefined, "place-card")}>
       <div style={frame}>
-        <PlaceBlueprint place={place} />
-      </div>
-      <div style={{ ...frame, aspectRatio: "4 / 1", display: "grid", placeItems: "center" }}>
-        {art.status === "url" ? (
-          <img src={art.url} alt="" style={{ inlineSize: "100%", blockSize: "100%", objectFit: "cover" }} />
-        ) : (
-          <span data-type="micro" style={{ color: "var(--hub-text-tertiary)" }}>
-            {copy.noPackArt}
-          </span>
-        )}
+        <PlaceThumb place={place} />
       </div>
       <figcaption data-type="caption" style={{ color: "var(--hub-text-secondary)" }}>
-        <span data-type="kicker" style={{ color: "var(--hub-text-primary)" }}>
-          {caption}
-        </span>{" "}
-        {model.archetype} {"\u00b7"} {model.landmark.kind}
+        {id}
       </figcaption>
     </figure>
   );
 }
 
 function PlacesGallery() {
-  const codes = useMemo(() => spaceCodes(SEEDS.map((seed, index) => ({ id: seed, name: SPACE_NAMES[index] }))), []);
-  const places = useMemo(() => SEEDS.map((seed): PlaceRef => ({ kind: "generated", seed, variant: 0 })), []);
-  const variants = useMemo(
-    () => ([0, 1, 2, 3] as const).map((variant): PlaceRef => ({ kind: "generated", seed: SEEDS[0], variant })),
-    [],
-  );
   return (
-    <>
-      <Block title={`${copy.places} (${SEEDS.length})`}>
-        <div style={grid(200)}>
-          {places.map((place, index) => (
-            <PlaceCard key={SEEDS[index]} place={place} caption={`${codes.get(SEEDS[index]) ?? ""} ${SPACE_NAMES[index]}`} />
-          ))}
-        </div>
-      </Block>
-      <Block title={copy.variants}>
-        <div style={grid(200)}>
-          {variants.map((place) => (
-            <PlaceCard key={place.kind === "generated" ? place.variant : 0} place={place} caption={`v${place.kind === "generated" ? place.variant : 0}`} />
-          ))}
-        </div>
-      </Block>
-    </>
-  );
-}
-
-function LandmarkTile({ kind }: { kind: LandmarkKind }) {
-  const shapes = useMemo(() => landmarkShapes(kind, { x: 100, baseY: 110, height: 96, seed: kind }), [kind]);
-  return (
-    <figure style={card}>
-      <svg viewBox="0 0 200 120" aria-hidden="true" data-hub-art="" style={{ display: "block", inlineSize: "100%" }}>
-        <rect width={200} height={120} fill="var(--hub-surface-sunken)" />
-        <rect y={110} width={200} height={10} fill="var(--hub-line-default)" />
-        {shapes.map(shapeElement)}
-      </svg>
-      <figcaption data-type="caption" style={{ color: "var(--hub-text-secondary)" }}>
-        {kind}
-      </figcaption>
-    </figure>
+    <Block title={`${copy.places} (${GALLERY_PLACES.length})`}>
+      <div style={grid(200)}>
+        {GALLERY_PLACES.map((id) => (
+          <PlaceCard key={id} id={id} />
+        ))}
+      </div>
+    </Block>
   );
 }
 
@@ -418,9 +272,9 @@ interface LabSpace {
 }
 
 const LAB_SPACES: readonly LabSpace[] = [
-  { id: "lab-tokyo", name: "Tokyo", place: { kind: "generated", seed: "lab-tokyo", variant: 0 }, members: 12, channels: 5 },
-  { id: "lab-night-shift", name: "Night Shift", place: { kind: "generated", seed: "lab-night-shift", variant: 0 }, members: 48, channels: 9 },
-  { id: "lab-field-lab", name: "Field Lab", place: { kind: "generated", seed: "lab-field-lab", variant: 0 }, members: 7, channels: 3 },
+  { id: "lab-tokyo", name: "Tokyo", place: { kind: "catalog", id: "sky-istanbul" }, members: 12, channels: 5 },
+  { id: "lab-night-shift", name: "Night Shift", place: { kind: "catalog", id: "night-new-york" }, members: 48, channels: 9 },
+  { id: "lab-field-lab", name: "Field Lab", place: { kind: "catalog", id: "horizon-region-europe" }, members: 7, channels: 3 },
 ];
 
 const LAB_NAMES = ["crossfade", "late-arrival", "stress", "peer"] as const;
@@ -661,10 +515,10 @@ function PortalLab() {
         style={{ position: "relative", blockSize: "min(560px, 70vh)", borderRadius: "var(--hub-radius-stage)", overflow: "hidden" }}
       >
         <div ref={slotA} style={slotStyle} aria-hidden="true">
-          <PlaceBlueprint place={LAB_SPACES[slots[0]].place} />
+          <PlaceThumb place={LAB_SPACES[slots[0]].place} />
         </div>
         <div ref={slotB} style={slotStyle} aria-hidden="true">
-          <PlaceBlueprint place={LAB_SPACES[slots[1]].place} />
+          <PlaceThumb place={LAB_SPACES[slots[1]].place} />
         </div>
         <div
           style={{
@@ -751,13 +605,6 @@ export function ArtSection() {
       </header>
       <PortalLab />
       <PlacesGallery />
-      <Block title={`${copy.landmarks} (${LANDMARK_KINDS.length})`}>
-        <div style={grid(150)}>
-          {LANDMARK_KINDS.map((kind) => (
-            <LandmarkTile key={kind} kind={kind} />
-          ))}
-        </div>
-      </Block>
       <Block title={`${copy.avatars} (${PEOPLE.length})`}>
         <div style={grid(120)}>
           {PEOPLE.map((name, index) => (

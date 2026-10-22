@@ -5,7 +5,7 @@ import { expandSwitcherFolders, visibleFolderOf } from "./switcherFolderView";
 
 function space(id: string, folderId: string | null = null): SwitcherSpaceItem {
   return { kind: "space", id: `space:${id}`, spaceId: id, ref: { kind: "space", spaceId: id }, name: id,
-    pinned: false, docked: true, folderId, place: { kind: "generated", seed: id, variant: 0 }, code: id,
+    pinned: false, docked: true, folderId, place: { kind: "catalog", id: "sky-istanbul" }, code: id,
     avatar: null, channelCount: 0, unread: null, attention: null, voiceLive: null, refreshing: false,
     syncing: null, owner: false, canManage: false, canMirror: false };
 }

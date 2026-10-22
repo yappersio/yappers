@@ -4,9 +4,9 @@
 // unread totals. Every fetch waits for an idle period and at least 100 ms
 // after the one before, and none starts while a portal or an experience
 // switch animates (a fetch's result commits the switcher): the pass waits for
-// both to settle. Lists already cached are skipped. The same pass queues the
-// idle world bakes of every Space's place (design-system 5.3.4). A new
-// account or a new Space list restarts the pass; a finished or cancelled pass
+// both to settle. Lists already cached are skipped. Full catalog images decode
+// on an active view or intent, never in a Space-list sweep. A new account or a
+// new Space list restarts the pass; a finished or cancelled pass
 // leaves no timer or subscription behind.
 
 import { useEffect } from "react";
@@ -17,8 +17,6 @@ import { scopedChannelsKey } from "../../features/scopedSpaces/scopedSpaceQueryR
 import { scopedSpaceQueryStore } from "../../features/scopedSpaces/scopedSpaceQueryStore";
 import { switchStatusStore } from "../../shared/theme/experienceSwitch";
 import { portalStore } from "../../shared/ui/portal/portalStore";
-import { queueWorldBakes } from "../../shared/ui/portal/worldBakeQueue";
-import { placeOfSpace } from "./spaceTravel";
 
 /** At least this many milliseconds between two channel-list fetches (D6; a logic timer). */
 export const PREFETCH_SPACING_MS = 100;
@@ -41,8 +39,6 @@ export function useSwitcherPrefetch(accountId: string, spaces: readonly ScopedSp
     let timer: number | null = null;
     let idle: number | null = null;
     let unsubscribe: (() => void) | null = null;
-
-    queueWorldBakes(queue.map(placeOfSpace).filter((place)=>place.kind==="generated")); // Full catalog files decode on active view/intent, not a Space-list sweep.
 
     function schedule() {
       timer = null;
