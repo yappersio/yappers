@@ -19,6 +19,9 @@
 //! - **Custody** ([`install_scoped_attachment_custody`]): pin, then owner row; only a fresh
 //!   pin is unwound if the owner write fails. A held copy is announced to the channel's
 //!   session peers, and [`wake_projection`] re-reads the channel (best effort).
+//! - **No holder.** A fetch no holder could serve may wait for one and run again on its own
+//!   (`crate::scoped_room`'s attachment retries, through
+//!   [`crate::AccountAttachmentFetcher::wait_for_holder`]).
 
 mod swarm;
 
@@ -678,7 +681,9 @@ pub(crate) fn resolve_reviewed_reference(
         ScopedAttachmentState::Invalid => {
             return Err(ScopedAttachmentFetchError::AttachmentInvalid);
         }
-        ScopedAttachmentState::Available | ScopedAttachmentState::NotDownloaded => {}
+        ScopedAttachmentState::Available
+        | ScopedAttachmentState::NotDownloaded
+        | ScopedAttachmentState::Waiting => {}
     }
     let binding = app
         .scoped_rooms()

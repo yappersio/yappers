@@ -25,12 +25,16 @@ import {
   U32_MAX,
 } from "./scopedValidation";
 
-/** `ScopedAttachmentStateDto` (`#[serde(rename_all = "snake_case")]`, its own convention apart from every other scoped enum's camelCase tag). */
-export type ScopedAttachmentState = "available" | "not_downloaded" | "pending" | "invalid";
+/**
+ * `ScopedAttachmentStateDto` (`#[serde(rename_all = "snake_case")]`, its own convention apart from every other scoped enum's camelCase tag).
+ * `waiting` is `not_downloaded` with no holder able to serve it yet: the backend fetches it again on its own.
+ */
+export type ScopedAttachmentState = "available" | "not_downloaded" | "waiting" | "pending" | "invalid";
 
 const SCOPED_ATTACHMENT_STATES: readonly ScopedAttachmentState[] = [
   "available",
   "not_downloaded",
+  "waiting",
   "pending",
   "invalid",
 ];

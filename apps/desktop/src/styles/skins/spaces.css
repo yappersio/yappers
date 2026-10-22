@@ -2791,6 +2791,14 @@
       text-transform: uppercase;
     }
 
+    /* A message line (a file waiting for a holder, a saved or failed note) starts under the
+       name, clear of the kind tag on the icon tile's corner, and keeps the tile's 10 below. */
+    .hub-scope-space-attachment.hub-part-root:has(> .hub-scope-space-attachment.hub-part-kind-tag)
+      .hub-scope-attachment-card.hub-part-message:not(:empty) {
+      padding-inline-start: 48px;
+      padding-block-end: 10px;
+    }
+
     /* .bc: the seeded barcode 44 x 24, faded, before the download hairline */
     .hub-scope-space-attachment.hub-part-root > .hub-scope-relay-barcode.hub-part-root {
       position: absolute;
@@ -2801,8 +2809,11 @@
       opacity: 0.55;
     }
 
-    /* A state word in the action column ("Waiting") widens it past the barcode's fixed offset. */
+    /* A state word in the action column ("Waiting") widens it past the barcode's fixed offset, and
+       a message line runs under where the centred barcode would sit. */
     .hub-scope-space-attachment.hub-part-root:has(.hub-scope-space-attachment.hub-part-state)
+      > .hub-scope-relay-barcode.hub-part-root,
+    .hub-scope-space-attachment.hub-part-root:has(.hub-scope-attachment-card.hub-part-message:not(:empty))
       > .hub-scope-relay-barcode.hub-part-root {
       display: none;
     }

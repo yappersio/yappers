@@ -43,6 +43,9 @@
 //!   what the process wrote to its database by call site, with the file's
 //!   length over time; [`memory_components`] the entries of the app's big
 //!   in-memory tables and the main database's page cache.
+//! - [`attachment_stats`] is how the device answered the Space file permits
+//!   it served -- no copy held apart from a full permit book -- and what its
+//!   downloads waiting for a holder did.
 //! - [`mirror_spaces`] and [`set_mirror_space`] are the mirror settings'
 //!   `scoped_mirror_spaces` and `scoped_set_mirror_space`, bound to the
 //!   device's current session as the settings switch binds them;
@@ -302,6 +305,16 @@ pub fn table_sizes(state: &DesktopState) -> Result<Vec<TableSize>, String> {
 /// writer, so a caller runs it on the blocking pool at an interval of its own.
 pub fn database_space(state: &DesktopState) -> Result<DatabaseSpace, String> {
     state.swarm_database_space()
+}
+
+pub use hub_app::{ScopedAttachmentRetryStats, ScopedAttachmentServeStats};
+
+/// How the device answered the Space file permits it served, and what its
+/// downloads waiting for a holder did, since its app started.
+pub fn attachment_stats(
+    state: &DesktopState,
+) -> (ScopedAttachmentServeStats, ScopedAttachmentRetryStats) {
+    state.swarm_attachment_stats()
 }
 
 /// Saves a downloaded Space file into `destination_parent`, as

@@ -822,6 +822,11 @@ pub enum ScopedAttachmentState {
     /// device: fetching one over a scoped session is ADR 0055 plan slice
     /// S23c, not yet implemented.
     NotDownloaded,
+    /// [`Self::NotDownloaded`], and a fetch of it ended because no holder
+    /// could serve it: it waits for one and is fetched again without anyone
+    /// asking (`super::attachment_retries`). A person may still fetch it, or
+    /// cancel the wait.
+    Waiting,
     /// `origin_operation_id` does not resolve to *any* admitted operation
     /// this device knows about yet -- it may simply not have synced. Unlike
     /// [`Self::Invalid`], more evidence arriving later can turn this into
@@ -2498,6 +2503,13 @@ impl ScopedRoomUseCases {
                 let state =
                     if self.scoped_attachment_blob_is_local(reference.ciphertext_blob_hash)? {
                         ScopedAttachmentState::Available
+                    } else if self
+                        .app
+                        .scoped_room_runtime
+                        .attachment_retries()
+                        .is_waiting(reference.origin_operation_id)
+                    {
+                        ScopedAttachmentState::Waiting
                     } else {
                         ScopedAttachmentState::NotDownloaded
                     };

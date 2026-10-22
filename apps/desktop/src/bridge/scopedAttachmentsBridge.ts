@@ -66,6 +66,8 @@ export interface ScopedSendAttachmentsResponse {
  */
 export interface ScopedFetchAttachmentResponse {
   fetched: boolean;
+  /** No holder could serve the file: it waits for one, and the backend fetches it on its own. */
+  waiting: boolean;
   contentId: string | null;
   ciphertextBlobHash: string | null;
   ciphertextBytes: number | null;
@@ -137,10 +139,11 @@ function parseScopedFetchAttachmentResponse(value: unknown): ScopedFetchAttachme
   const response = record(value, "Scoped fetch attachment response");
   exactKeys(
     response,
-    ["fetched", "contentId", "ciphertextBlobHash", "ciphertextBytes", "providerAccountId"],
+    ["fetched", "waiting", "contentId", "ciphertextBlobHash", "ciphertextBytes", "providerAccountId"],
     "Scoped fetch attachment response",
   );
   assertBoolean(response.fetched, "Scoped fetch attachment response fetched");
+  assertBoolean(response.waiting, "Scoped fetch attachment response waiting");
   assertOptionalScopedId(response.contentId, "contentId");
   assertOptionalScopedId(response.ciphertextBlobHash, "ciphertextBlobHash");
   if (response.ciphertextBytes !== null) {
@@ -149,6 +152,7 @@ function parseScopedFetchAttachmentResponse(value: unknown): ScopedFetchAttachme
   assertOptionalScopedId(response.providerAccountId, "providerAccountId");
   return {
     fetched: response.fetched,
+    waiting: response.waiting,
     contentId: response.contentId,
     ciphertextBlobHash: response.ciphertextBlobHash,
     ciphertextBytes: response.ciphertextBytes as number | null,
@@ -226,6 +230,30 @@ export async function scopedFetchAttachment(
     purpose: validateAttachmentFetchPurpose(purpose),
     expectedMetadata: validateExpectedAttachmentMetadata(expected),
   }).then(parseScopedFetchAttachmentResponse);
+}
+
+/**
+ * Ends the wait of a file waiting for a holder (`waiting`); its card reads
+ * `not_downloaded` again. Resolves whether it was waiting.
+ */
+export async function scopedCancelAttachmentWait(
+  spaceId: string,
+  channelId: string,
+  originOperationId: string,
+): Promise<boolean> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(channelId, "channelId");
+  assertScopedId(originOperationId, "originOperationId");
+  return invoke<unknown>("scoped_cancel_attachment_wait", {
+    spaceId,
+    channelId,
+    originOperationId,
+  }).then((value) => {
+    const response = record(value, "Scoped cancel attachment wait response");
+    exactKeys(response, ["cancelled"], "Scoped cancel attachment wait response");
+    assertBoolean(response.cancelled, "Scoped cancel attachment wait response cancelled");
+    return response.cancelled;
+  });
 }
 
 /** `null` means the user cancelled the native folder picker -- mirroring legacy `exportSpaceAttachment`'s own `cancelled` flag, but as `Option<T>` on the Rust side here instead of a boolean field (see `scoped_export_attachment`'s own Tauri wrapper doc in `scoped_attachment_commands.rs`). */

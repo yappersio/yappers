@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   previewScopedAttachment,
+  scopedCancelAttachmentWait,
   scopedExportAttachment,
   scopedFetchAttachment,
   scopedSendAttachments,
@@ -132,7 +133,7 @@ describe("scopedFetchAttachment", () => {
     await expect(scopedFetchAttachment(SPACE_ID, CHANNEL_ID, CREATE_OPERATION_ID, ORIGIN_OPERATION_ID,
       "automatic", undefined as never)).rejects.toThrow();
     expect(invoke).not.toHaveBeenCalled();
-    vi.mocked(invoke).mockResolvedValue({ fetched: true, contentId: null, ciphertextBlobHash: null,
+    vi.mocked(invoke).mockResolvedValue({ fetched: true, waiting: false, contentId: null, ciphertextBlobHash: null,
       ciphertextBytes: null, providerAccountId: null });
     const raw = { ...expectedMetadata, fileName: "photo\u061c.png", mediaType: "IMAGE/PNG" };
     const fetching = scopedFetchAttachment(SPACE_ID, CHANNEL_ID, CREATE_OPERATION_ID, ORIGIN_OPERATION_ID, "automatic", raw);
@@ -145,6 +146,7 @@ describe("scopedFetchAttachment", () => {
   it("returns every field on a freshly resolved fetch", async () => {
     vi.mocked(invoke).mockResolvedValue({
       fetched: true,
+      waiting: false,
       contentId: CONTENT_ID,
       ciphertextBlobHash: CIPHERTEXT_BLOB_HASH,
       ciphertextBytes: 4_096,
@@ -171,6 +173,7 @@ describe("scopedFetchAttachment", () => {
   it("returns every optional field as null when the fetch folded into 'already available'", async () => {
     vi.mocked(invoke).mockResolvedValue({
       fetched: true,
+      waiting: false,
       contentId: null,
       ciphertextBlobHash: null,
       ciphertextBytes: null,
@@ -186,6 +189,7 @@ describe("scopedFetchAttachment", () => {
     );
     expect(response).toEqual({
       fetched: true,
+      waiting: false,
       contentId: null,
       ciphertextBlobHash: null,
       ciphertextBytes: null,
@@ -197,9 +201,11 @@ describe("scopedFetchAttachment", () => {
     ["negative ciphertextBytes", { ciphertextBytes: -1 }],
     ["bad contentId", { contentId: "short" }],
     ["bad providerAccountId", { providerAccountId: "short" }],
+    ["non-boolean waiting", { waiting: "yes" }],
   ])("rejects: %s", async (_label, change) => {
     vi.mocked(invoke).mockResolvedValue({
       fetched: true,
+      waiting: false,
       contentId: CONTENT_ID,
       ciphertextBlobHash: CIPHERTEXT_BLOB_HASH,
       ciphertextBytes: 1,
@@ -209,6 +215,25 @@ describe("scopedFetchAttachment", () => {
     await expect(
       scopedFetchAttachment(SPACE_ID, CHANNEL_ID, CREATE_OPERATION_ID, ORIGIN_OPERATION_ID, "manual", expectedMetadata),
     ).rejects.toThrow();
+  });
+});
+
+describe("scopedCancelAttachmentWait", () => {
+  it("names the file by its Space, channel and origin and returns whether it waited", async () => {
+    vi.mocked(invoke).mockResolvedValue({ cancelled: true });
+    await expect(scopedCancelAttachmentWait(SPACE_ID, CHANNEL_ID, ORIGIN_OPERATION_ID)).resolves.toBe(true);
+    expect(invoke).toHaveBeenCalledWith("scoped_cancel_attachment_wait", {
+      spaceId: SPACE_ID,
+      channelId: CHANNEL_ID,
+      originOperationId: ORIGIN_OPERATION_ID,
+    });
+  });
+
+  it("refuses a bad id before native IPC and an unexpected answer after it", async () => {
+    await expect(scopedCancelAttachmentWait("short", CHANNEL_ID, ORIGIN_OPERATION_ID)).rejects.toThrow();
+    expect(invoke).not.toHaveBeenCalled();
+    vi.mocked(invoke).mockResolvedValue({ cancelled: true, extra: 1 });
+    await expect(scopedCancelAttachmentWait(SPACE_ID, CHANNEL_ID, ORIGIN_OPERATION_ID)).rejects.toThrow();
   });
 });
 

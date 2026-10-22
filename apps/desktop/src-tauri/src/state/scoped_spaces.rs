@@ -542,6 +542,7 @@ struct ScopedMessageAttachmentDto {
 enum ScopedAttachmentStateDto {
     Available,
     NotDownloaded,
+    Waiting,
     Pending,
     Invalid,
 }
@@ -761,6 +762,7 @@ const fn scoped_attachment_state_dto(state: ScopedAttachmentState) -> ScopedAtta
     match state {
         ScopedAttachmentState::Available => ScopedAttachmentStateDto::Available,
         ScopedAttachmentState::NotDownloaded => ScopedAttachmentStateDto::NotDownloaded,
+        ScopedAttachmentState::Waiting => ScopedAttachmentStateDto::Waiting,
         ScopedAttachmentState::Pending => ScopedAttachmentStateDto::Pending,
         ScopedAttachmentState::Invalid => ScopedAttachmentStateDto::Invalid,
     }

@@ -1,4 +1,4 @@
-import { Download } from "lucide-react";
+import { Download, X } from "lucide-react";
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { scopedExportAttachment, previewScopedAttachment } from "../../bridge/scopedAttachmentsBridge";
@@ -24,7 +24,7 @@ import { AttachmentViewer, type ViewerSaveResult } from "../../shared/ui/viewer/
 import type { ViewerSource } from "../../shared/ui/viewer/previewContent";
 import { InlineAttachmentMedia } from "../../shared/ui/viewer/InlineAttachmentMedia";
 
-import { downloadScopedAttachment, saveScopedAttachment } from "./scopedAttachmentReceiveActions";
+import { cancelScopedAttachmentWait, downloadScopedAttachment, saveScopedAttachment } from "./scopedAttachmentReceiveActions";
 import { scopedAttachmentCardState } from "./scopedTimelineAdapter";
 
 type Busy = "idle" | "downloading" | "exporting";
@@ -68,7 +68,10 @@ export function scopedAttachmentViewerSource(
  * -- `available` saves to a folder the user picks, `not_downloaded` fetches
  * its ciphertext (the channel's invalidation then refetches the page and
  * flips the state; the card never marks it available itself) -- and
- * `pending` and `invalid` show a label in the same fixed action box. Saved
+ * `pending` and `invalid` show a label in the same fixed action box. A file
+ * `waiting` for a holder -- its fetch found none online, and the backend
+ * fetches it on its own -- says so in the message line, never as a failure,
+ * and its action cancels the wait. Saved
  * and error notes open the card's message line. A file that is on this
  * device also opens the attachment viewer when the card is pressed (a layer
  * over the card, under its Save button and before it in the tab order); the
@@ -113,6 +116,7 @@ export function ScopedMessageAttachmentView({
   const { effective } = useAppearance();
   const Texture = useDecor("Texture");
   const [busy, setBusy] = useState<Busy>("idle");
+  const [cancelling, setCancelling] = useState(false);
   const [note, setNote] = useState<{ tone: "positive" | "danger"; text: string } | null>(null);
   const [viewer, setViewer] = useState<"never" | "open" | "closed">("never");
   const openRef = useRef<HTMLButtonElement | null>(null);
@@ -127,6 +131,7 @@ export function ScopedMessageAttachmentView({
   useLayoutEffect(() => {
     generation.current += 1;
     setBusy("idle");
+    setCancelling(false);
     setNote(null);
     return () => { generation.current += 1; };
   }, [actionTarget.key]);
@@ -142,7 +147,17 @@ export function ScopedMessageAttachmentView({
     if (mine !== generation.current || !actionTarget.isCurrent()) return false;
     setBusy("idle");
     if (!result.ok && purpose === "manual") setNote({ tone: "danger", text: text.errorMessage(result.errorCode) });
-    return result.ok;
+    return result.ok && !result.waiting;
+  }
+
+  async function cancelWait(): Promise<void> {
+    if (cancelling || !actionTarget.isCurrent()) return;
+    const mine = generation.current;
+    setCancelling(true);
+    const result = await cancelScopedAttachmentWait(spaceId, channelId, attachment.originOperationId);
+    if (mine !== generation.current) return;
+    setCancelling(false);
+    if (!result.ok) toast.show({ tone: "danger", title: text.errorMessage(result.errorCode) });
   }
 
   async function run(kind: Exclude<Busy, "idle">): Promise<boolean> {
@@ -197,6 +212,18 @@ export function ScopedMessageAttachmentView({
       );
       break;
     }
+    case "waiting":
+      action = (
+        <HubIconButton
+          label={text.attachmentCancelWait}
+          size="md"
+          icon={cancelling ? <HubSpinner size={16} /> : <X aria-hidden="true" />}
+          aria-busy={cancelling || undefined}
+          aria-disabled={cancelling || undefined}
+          onClick={() => void cancelWait()}
+        />
+      );
+      break;
     case "pending":
     case "invalid":
       action = (
@@ -251,7 +278,7 @@ export function ScopedMessageAttachmentView({
         size={meta}
         state={scopedAttachmentCardState(attachment.state)}
         action={action}
-        message={note}
+        message={attachment.state === "waiting" ? { tone: "neutral", text: text.attachmentWaitingHolder } : note}
         messageContent={<AttachmentSafetyNotice fileName={attachment.fileName} safety={safety} compact />}
       />
       {/* Relay's kind tag on the icon's corner and its seeded barcode before the download rail. */}

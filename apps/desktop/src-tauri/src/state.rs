@@ -210,8 +210,8 @@ use push_settings::DesktopPushSettings;
 pub use push_settings::{PushSettingsResponse, PushWakeResponse};
 mod short_codes;
 pub use scoped_attachments::{
-    ScopedAttachmentSelectionRef, ScopedExportAttachmentResponse, ScopedFetchAttachmentResponse,
-    ScopedSendAttachmentsResponse,
+    ScopedAttachmentSelectionRef, ScopedCancelAttachmentWaitResponse,
+    ScopedExportAttachmentResponse, ScopedFetchAttachmentResponse, ScopedSendAttachmentsResponse,
 };
 pub use scoped_channel_access::{
     ScopedChannelAccessChoice, ScopedChannelAccessResponse, ScopedChannelGranteeInput,

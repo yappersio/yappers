@@ -13,9 +13,11 @@
 //! that announced the attachment first
 //! ([`ScopedRoomUseCases::announced_attachment_holders`]). A notice is a
 //! hint, never a grant: the permit request still decides whether the peer
-//! serves, under its own settings. Everything here is ephemeral: it lives in
-//! this app's memory ([`ScopedAttachmentHolders`], held by the registry),
-//! and nothing of it is stored or forwarded.
+//! serves, under its own settings. A notice also wakes a download of the
+//! same file that waits for a holder (`super::attachment_retries`).
+//! Everything here is ephemeral: it lives in this app's memory
+//! ([`ScopedAttachmentHolders`], held by the registry), and nothing of it is
+//! stored or forwarded.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -260,7 +262,8 @@ impl SessionHolders {
 
     /// Takes the peer's `ObjectHave` naming `objects` on `topic` (see the
     /// module doc): kept when the peer reads `topic` and it is one of the
-    /// Space's channels.
+    /// Space's channels, and a download of one of them waiting for a holder
+    /// is due at once.
     pub(super) fn received(&self, topic: RoomScopeId, objects: Vec<ContentId>) {
         if !self.readers.reads(self.peer, &topic)
             || channel_of(&self.app, self.room_id, &topic).is_none()
@@ -276,6 +279,13 @@ impl SessionHolders {
             .state()
             .announced
             .record(self.room_id, self.number, self.peer, &objects, now_ms);
+        let room_id = self.room_id;
+        self.app
+            .scoped_room_runtime
+            .attachment_retries()
+            .wake_where(tokio::time::Instant::now(), |request| {
+                request.room_id == room_id && objects.contains(&request.content_id)
+            });
     }
 }
 

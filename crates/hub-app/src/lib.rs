@@ -521,6 +521,7 @@ pub use scoped_room::{
     MAX_SCOPED_HELD_MESSAGES, SCOPED_WORD_FILTER_DEFAULT_HOLD_DAYS, ScopedHeldMessage,
     ScopedMessageReview, ScopedOutgoingTextCheck, ScopedWordFilter, ScopedWordFilterRule,
 };
+pub use scoped_room::{ScopedAttachmentRetryStats, ScopedAttachmentServeStats};
 pub use scoped_room::{ScopedChannelPermissionOverride, ScopedChannelPermissions};
 pub use scoped_room::{
     ScopedJoinLinkKind, ScopedJoinPreview, ScopedJoinPreviewDetails, ScopedJoinPreviewLink,

@@ -743,6 +743,8 @@ impl Effects {
         for peer in self.came_online.iter().filter(|peer| **peer != account_id) {
             app.signal_delivery_retry(account_id, *peer);
         }
+        // A Space file waiting for its uploader, or a mirror of its Space, is fetched now.
+        super::attachment_retries::holders_came_online(app, &self.came_online);
         let scopes: Vec<StateInvalidationScope> = self
             .publish
             .iter()

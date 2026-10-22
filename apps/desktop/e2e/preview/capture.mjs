@@ -139,6 +139,7 @@ const SCENARIO_ROUTES = {
   error: ["tokyo", "tokyo-general", "tokyo-lounge", "settings-voice", "settings-mailbox"],
   onboarding: ["entry"],
   offline: ["home", "messages-aiko", "tokyo", "tokyo-general", "activity", "settings-mailbox"],
+  "space-file-waiting": ["tokyo-general"],
   startup: ["entry"],
 };
 

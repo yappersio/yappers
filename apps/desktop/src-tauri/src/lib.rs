@@ -536,6 +536,7 @@ pub fn run() {
             scoped_settings_commands::scoped_deny_join_request,
             scoped_attachment_commands::scoped_send_attachments,
             scoped_attachment_commands::scoped_fetch_attachment,
+            scoped_attachment_commands::scoped_cancel_attachment_wait,
             scoped_attachment_commands::scoped_export_attachment,
             scoped_attachment_commands::scoped_preview_attachment,
             attachment_thumbnail_commands::attachment_selection_thumbnail,

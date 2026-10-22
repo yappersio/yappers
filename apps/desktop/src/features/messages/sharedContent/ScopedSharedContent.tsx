@@ -355,7 +355,7 @@ function ScopedSharedFile({
           ? "failed"
           : attachment.state === "not_downloaded"
             ? "downloadable"
-            : attachment.state === "pending"
+            : attachment.state === "pending" || attachment.state === "waiting"
               ? "waiting"
               : "unavailable";
   const stateLabels: Record<SharedFileState, string> = {

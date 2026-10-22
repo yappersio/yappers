@@ -487,6 +487,85 @@ mod tests {
             .unwrap();
     }
 
+    /// One range permit of `requester`'s `range`th concurrent fetch, all in one Space: every
+    /// requester its own account and endpoint, every permit its own intent.
+    fn burst_permit(
+        requester: u16,
+        range: u16,
+    ) -> (
+        IrohEndpointId,
+        SpaceBlobGetIntentV1,
+        ScopedAttachmentPermitAuthority,
+    ) {
+        let mut account = [0x11; 32];
+        account[..2].copy_from_slice(&requester.to_be_bytes());
+        let mut hash = [0x22; 32];
+        hash[..2].copy_from_slice(&requester.to_be_bytes());
+        hash[2..4].copy_from_slice(&range.to_be_bytes());
+        let endpoint = IrohEndpointId::from_bytes(account);
+        let intent = SpaceBlobGetIntentV1::new(
+            CiphertextBlobHash::from_bytes(hash),
+            vec![SpaceBlobChunkRange::new(0, None).unwrap()],
+        )
+        .unwrap();
+        let authority = ScopedAttachmentPermitAuthority {
+            requester_account_id: AccountId::from_bytes(account),
+            requester_endpoint_id: endpoint,
+            room_id: RoomId::from_bytes([0x33; 32]),
+            channel_id: Some(RoomChannelId::from_bytes([0x44; 32])),
+            origin_operation_id: RoomOperationId::from_bytes([0x55; 32]),
+            content_id: ContentId::from_bytes([0x66; 32]),
+            ciphertext_blob_hash: CiphertextBlobHash::from_bytes(hash),
+            ciphertext_bytes: 1,
+        };
+        (endpoint, intent, authority)
+    }
+
+    /// Reserves `ranges` permits for each of `requesters` at one instant, every one within the
+    /// TTL of the others; how many a quota refused.
+    fn burst(requesters: u16, ranges: u16) -> usize {
+        let book = ScopedAttachmentPermitBook::default();
+        let mut refused = 0;
+        for requester in 0..requesters {
+            for range in 0..ranges {
+                let (endpoint, intent, authority) = burst_permit(requester, range);
+                match book.reserve(endpoint, intent, authority, 100, 15_000) {
+                    Ok(_) => {}
+                    Err(
+                        ScopedAttachmentPermitError::EndpointQuota
+                        | ScopedAttachmentPermitError::AccountQuota
+                        | ScopedAttachmentPermitError::RoomQuota
+                        | ScopedAttachmentPermitError::GlobalQuota,
+                    ) => refused += 1,
+                    Err(error) => panic!("unexpected reservation error {error:?}"),
+                }
+            }
+        }
+        refused
+    }
+
+    /// The download burst the bloat scenario puts on one holder -- the uploader of a new file,
+    /// asked by every other member at once -- fits the book many times over: a requester asks a
+    /// holder for one range per fetch at a time (the swarm), and runs at most four downloads,
+    /// one mirror fetch and one retry, so 19 members hold at most 114 permits, against an
+    /// endpoint quota of 32 and a room quota of 1,024. A full book is not what failed the bloat
+    /// run's downloads; the quota stays. At Space scale the room quota is the bound: a 5k-member
+    /// burst is held to 1,024 outstanding permits (2 MiB of records) per Space and 4,096 (8 MiB)
+    /// per device, the requesters past it asking another holder or waiting for one.
+    #[test]
+    fn a_space_burst_fits_the_permit_book_and_its_room_quota_bounds_a_crowd() {
+        assert_eq!(
+            burst(19, 6),
+            0,
+            "the bloat scenario's burst is never refused"
+        );
+        // Up to the endpoint quota, one requester is never refused either.
+        assert_eq!(burst(1, 32), 0);
+        assert_eq!(burst(1, 33), 1);
+        // A crowd of single-range requesters fills the room quota, then is refused.
+        assert_eq!(burst(1_100, 1), 1_100 - SCOPED_ATTACHMENT_PERMIT_ROOM_LIMIT);
+    }
+
     #[test]
     fn endpoint_binding_is_enforced_at_reservation() {
         let book = ScopedAttachmentPermitBook::default();
