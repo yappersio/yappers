@@ -11,6 +11,7 @@ use crate::{
 use hub_core::{
     ids::{DeviceId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
     room_scope::{RoomScopeKind, derive_room_scope_id},
+    room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::RoomScopedHistoryFloor,
 };
 use hub_room::VerifiedRoomScopedOperation;
@@ -27,9 +28,10 @@ pub struct RoomScopedHistoryAdmissionContext {
     pub expected_room_revision: u64,
     pub required_operations: Vec<RoomOperationId>,
     pub required_scopes: BTreeMap<RoomOperationId, RoomScopeId>,
-    /// The page's seeds this commit moves a floor with: each the lowest
-    /// required operation of a chain this device holds nothing of (a cold
-    /// chain) or holds only from a floor above it (a downward run).
+    /// The page's seeds: each the lowest required operation of a chain this
+    /// device holds nothing of (a cold chain, which it then holds from the
+    /// seed) or holds only from a floor above it with nothing below (where
+    /// the seed starts a lower segment).
     pub seeds: Vec<RoomScopedHistoryFloor>,
 }
 
@@ -41,12 +43,15 @@ impl Store {
     /// Signed new boundaries, Originals, objects, index and cursor share one writer.
     ///
     /// Every chain the page reaches either continues what this device holds
-    /// or is seeded: a cold chain's floor is set at its seed before the batch
-    /// lands, and a downward run, committed highest position first, lowers
-    /// the floor one position at a time down to its seed. A cold or downward
-    /// chain without a seed, a seed that is not its chain's lowest required
-    /// operation, or a floor that does not end at its seed refuses the whole
-    /// commit.
+    /// -- above its tip, or from its lower segment's top by its link -- or is
+    /// seeded: a cold chain's floor is set at its seed before the batch
+    /// lands, and a seed below a floor starts the chain's lower segment,
+    /// which the batch, committed lowest position first, raises one linked
+    /// position at a time and merges with the floor once it reaches it
+    /// (`crate::room_scoped_lane_floor`). A cold chain or a run below a
+    /// floor that neither seeds nor goes on from the segment's top, a seed
+    /// that is not its chain's lowest required operation, or a seeded chain
+    /// not ending held from its seed refuses the whole commit.
     pub fn commit_room_scoped_history_admission(
         &self,
         batch: &RoomScopedAdmissionBatch,
@@ -125,9 +130,8 @@ impl Store {
         if minimum.len() > 9 {
             return Err(RoomScopedAdmissionError::InvalidHistoryContext);
         }
-        // Each seed's signed operation, matched to its claim, and the floor
-        // its chain holds once the batch lands.
-        let mut seeded: BTreeMap<ChainKey, Option<RoomScopedLaneFloor>> = BTreeMap::new();
+        // Each seed's signed operation, matched to its claim.
+        let mut seeded: BTreeMap<ChainKey, &SignedRoomScopedOperation> = BTreeMap::new();
         for advertised in &context.seeds {
             let Some(token) = seed_tokens
                 .iter()
@@ -157,13 +161,13 @@ impl Store {
                 || body.scope.channel_id != Some(context.channel)
                 || body.scope.kind != RoomScopeKind::WRITER_LANE
                 || lowest != Some(advertised.operation_id)
-                || seeded
-                    .insert(chain, RoomScopedLaneFloor::at(operation))
-                    .is_some()
+                || seeded.insert(chain, operation).is_some()
             {
                 return Err(RoomScopedAdmissionError::InvalidHistoryContext);
             }
         }
+        // The seeded chains below a floor, by the floor they held it from.
+        let mut lowered: BTreeMap<ChainKey, RoomScopedLaneFloor> = BTreeMap::new();
         for (chain, lowest) in &minimum {
             let (scope, device, generation) = *chain;
             let body = &lowest.operation().unsigned.id_body;
@@ -180,16 +184,21 @@ impl Store {
                     .as_slice(),
                 )?
                 .is_some();
-            let floor = write
-                .open_table(schema::ROOM_SCOPED_LANE_FLOORS)?
-                .get(crate::lane_chain_key(scope, device, generation).as_slice())?
-                .and_then(|value| RoomScopedLaneFloor::decode(value.value()));
+            let held = room_scoped_lane_floor::chain_in_write(&write, scope, device, generation)?;
+            let floor = held.map(|(floor, _)| floor);
+            let lower = held.and_then(|(_, lower)| lower);
             let cold = !has_tip && floor.is_none();
-            let downward = floor.is_some_and(|floor| body.author_seq < floor.seq);
-            match (cold || downward, seeded.get(chain)) {
-                (false, None) => {}
-                (true, Some(seed)) => {
-                    if cold && let Some(seed) = seed {
+            let below = floor.filter(|floor| body.author_seq < floor.seq);
+            // A run going on from the lower segment's top, by its link.
+            let continues = lower.is_some_and(|lower| {
+                lower.top_seq.checked_add(1) == Some(body.author_seq)
+                    && body.previous_operation_id == Some(lower.top)
+            });
+            match (seeded.get(chain), below) {
+                (None, None) if !cold => {}
+                (None, Some(_)) if continues => {}
+                (Some(seed), _) if cold => {
+                    if let Some(floor) = RoomScopedLaneFloor::at(seed) {
                         // Exact sequence/id/previous come from the verified
                         // signed Original, never from the advertised claim.
                         room_scoped_lane_floor::set_lane_floor_in_write(
@@ -197,9 +206,15 @@ impl Store {
                             scope,
                             device,
                             generation,
-                            Some(*seed),
+                            Some(floor),
                         )?;
                     }
+                }
+                (Some(seed), Some(floor)) if lower.is_none() => {
+                    if !room_scoped_lane_floor::begin_lower_segment_in_write(&write, scope, seed)? {
+                        return Err(RoomScopedAdmissionError::InvalidHistoryContext);
+                    }
+                    lowered.insert(*chain, floor);
                 }
                 _ => return Err(RoomScopedAdmissionError::InvalidHistoryContext),
             }
@@ -241,12 +256,23 @@ impl Store {
                 return Err(RoomScopedAdmissionError::InvalidHistoryContext);
             }
         }
-        for ((scope, device, generation), expected) in &seeded {
-            let floor = write
-                .open_table(schema::ROOM_SCOPED_LANE_FLOORS)?
-                .get(crate::lane_chain_key(*scope, *device, *generation).as_slice())?
-                .and_then(|value| RoomScopedLaneFloor::decode(value.value()));
-            if floor != *expected {
+        // A cold chain is held from its seed. A seeded chain below a floor
+        // holds a lower segment from its seed, or one that reached the floor
+        // and merged: it is held from the seed.
+        for (chain, seed) in &seeded {
+            let (scope, device, generation) = *chain;
+            let held = room_scoped_lane_floor::chain_in_write(&write, scope, device, generation)?;
+            let from = RoomScopedLaneFloor::at(seed);
+            let merged = held == from.map(|floor| (floor, None));
+            let open = lowered.get(chain).is_some_and(|floor| {
+                held.is_some_and(|(now, lower)| {
+                    now == *floor
+                        && lower.is_some_and(|lower| {
+                            lower.from == from && lower.top_seq >= seed.unsigned.id_body.author_seq
+                        })
+                })
+            });
+            if !merged && !open {
                 return Err(RoomScopedAdmissionError::InvalidHistoryContext);
             }
         }

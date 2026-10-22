@@ -1844,12 +1844,12 @@ fn commit_batch_in_transaction(
                 return Err(RoomScopedAdmissionError::StableReadMismatch);
             }
 
-            // P-RANGED-HISTORY part 1: the operation a floor's operation
-            // names as its previous lowers that floor, and is no head: its
-            // successor is held.
-            let extends_floor = body.scope.kind == RoomScopeKind::WRITER_LANE
-                && room_scoped_lane_floor::extend_floor_in_write(write, scope_id, operation)?;
-            if !extends_floor {
+            // P-RANGED-HISTORY: an operation below its chain's floor joins
+            // the floor or the lower segment there, and is no head: it is
+            // older than everything held from the floor up.
+            let below_floor = body.scope.kind == RoomScopeKind::WRITER_LANE
+                && room_scoped_lane_floor::place_below_floor_in_write(write, scope_id, operation)?;
+            if !below_floor {
                 heads_cache
                     .get_mut(&(scope_id, generation_id))
                     .expect("entry just ensured")

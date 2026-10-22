@@ -550,11 +550,11 @@ fn content_order(
 }
 
 /// RH: `operations`, a matched history page's verified batch, with the
-/// operations lying below their chain's floor -- a downward run -- kept in
-/// their places but highest position first, so the store lowers each floor
-/// one position at a time, every step by its successor's link
-/// (`hub_store`'s floor extension).
-fn downward_runs_first_highest(
+/// operations lying below their chain's floor kept in their places but
+/// lowest position first, so the store raises each chain's lower segment
+/// one position at a time, every step by its predecessor's link, until it
+/// meets the floor (`hub_store`'s lower segment).
+fn below_floor_runs_lowest_first(
     store: &hub_store::Store,
     mut operations: Vec<VerifiedRoomScopedOperation>,
 ) -> Result<Vec<VerifiedRoomScopedOperation>, ScopedRoomError> {
@@ -581,7 +581,7 @@ fn downward_runs_first_highest(
     }
     let mut run: Vec<VerifiedRoomScopedOperation> =
         slots.iter().map(|slot| operations[*slot].clone()).collect();
-    run.sort_by_key(|token| std::cmp::Reverse(token.operation().unsigned.id_body.author_seq));
+    run.sort_by_key(|token| token.operation().unsigned.id_body.author_seq);
     for (slot, token) in slots.into_iter().zip(run) {
         operations[slot] = token;
     }
@@ -2683,7 +2683,7 @@ impl ScopedRoomUseCases {
         );
         let store = self.app.store();
         let operations = if history.is_some() {
-            downward_runs_first_highest(store, operations)?
+            below_floor_runs_lowest_first(store, operations)?
         } else {
             operations
         };

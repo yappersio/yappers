@@ -2808,8 +2808,10 @@ impl<'a> IndexBatch<'a> {
     /// floored, a causal parent of another chain, whose position no
     /// operation names. Below its own chain's floor an operation is taken
     /// only as the one the floor's operation names as previous, which
-    /// extends the floor down when stored; any other waits for that one.
-    /// Floors are never read by a verdict: they only say what is held.
+    /// extends the floor down when stored, or as part of the chain's lower
+    /// segment ([`Self::rests_below_floor`]); any other waits for the
+    /// floor's previous. Floors are never read by a verdict: they only say
+    /// what is held.
     fn dependencies(
         &self,
         operation: &SignedRoomScopedOperation,
@@ -2834,6 +2836,7 @@ impl<'a> IndexBatch<'a> {
             && body.author_seq < floor.seq
             && (body.author_seq.saturating_add(1) != floor.seq
                 || floor.previous != operation.unsigned.operation_id)
+            && !self.rests_below_floor(lane_scope, operation)?
         {
             return Ok(Err(ContentJudgment::Pending(vec![(
                 body.scope,
@@ -2900,6 +2903,31 @@ impl<'a> IndexBatch<'a> {
         } else {
             Ok(Err(ContentJudgment::Pending(missing)))
         }
+    }
+
+    /// Slice D: whether `operation`, below its chain's floor, belongs to the
+    /// chain's lower segment, held upward from position 1 or from a seed a
+    /// matched history page named: it is the chain's first position, or its
+    /// own chain's previous position is stored -- in the store or by this
+    /// batch -- which below a floor only the segment holds. So the segment
+    /// grows one linked position at a time, and every anchor at or below the
+    /// operation is held, as on a device holding the whole chain.
+    fn rests_below_floor(
+        &self,
+        lane_scope: RoomScopeId,
+        operation: &SignedRoomScopedOperation,
+    ) -> Result<bool, ScopedRoomError> {
+        let body = &operation.unsigned.id_body;
+        let Some(previous) = body.previous_operation_id else {
+            return Ok(body.author_seq == 1);
+        };
+        Ok(self.operation(lane_scope, previous)?.is_some_and(|parent| {
+            let parent_body = &parent.unsigned.id_body;
+            parent_body.author_account_id == body.author_account_id
+                && parent_body.author_device_id == body.author_device_id
+                && parent_body.author_device_generation == body.author_device_generation
+                && parent_body.author_seq.checked_add(1) == Some(body.author_seq)
+        }))
     }
 
     /// The store floor refusing `operation_id` at position `seq` of `chain`
@@ -7104,14 +7132,22 @@ pub(super) fn history_next_chain(
 /// position carries the governance every later one is judged under until
 /// the next anchor, so a device holding the chain from there judges each of
 /// those positions as a device holding the whole chain does. `None` for a
-/// chain held from an unanchored floor, which seeds no other device.
+/// chain held from an unanchored floor, which seeds no other device. A
+/// chain's lower segment below its floor is never served: its anchors are
+/// passed over, and the floor's own position is the lowest one served.
 pub(super) fn history_seed(
     store: &Store,
     chain: &HistoryChain,
     since_ms: u64,
     work: &mut usize,
 ) -> Result<Option<(u64, RoomOperationId)>, ScopedRoomError> {
-    let start = chain.position_key(0, RoomOperationId::from_bytes(ZERO_ID));
+    spend(work)?;
+    let floor =
+        store.room_scoped_lane_floor(chain.lane_scope, chain.device_id, chain.device_generation)?;
+    let start = chain.position_key(
+        floor.map_or(0, |floor| floor.seq),
+        RoomOperationId::from_bytes(ZERO_ID),
+    );
     let mut ceiling = chain
         .position_key(u64::MAX, RoomOperationId::from_bytes(MAX_ID))
         .to_vec();
@@ -7130,12 +7166,7 @@ pub(super) fn history_seed(
         }
         ceiling = before(&key);
     }
-    spend(work)?;
-    match store.room_scoped_lane_floor(
-        chain.lane_scope,
-        chain.device_id,
-        chain.device_generation,
-    )? {
+    match floor {
         Some(floor) => {
             let anchored = store
                 .room_scoped_index_get(

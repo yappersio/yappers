@@ -9718,7 +9718,7 @@ fn drive_ranged_history_store(
                     .map_err(ScopedRoomError::from)?;
                 if current_window != request.window
                     || current_cursor != request.cursor
-                    || app.scoped_rooms().is_mirrored(room) != request.full
+                    || super::history_backfill::to_start(app, room, current_window) != request.full
                 {
                     book.settled(room, id, request.nonce, false);
                 } else {
@@ -9740,6 +9740,9 @@ fn drive_ranged_history_store(
                 ciphertext: object.ciphertext.as_slice().to_vec(),
             })
             .collect();
+        // A page moving its cursor back to a lower segment's top leaves its
+        // channel's pass open, whatever the page says of its end.
+        let done = admissible.context.next.done;
         match app.scoped_rooms().admit_history_page(
             room,
             request.peer,
@@ -9748,7 +9751,7 @@ fn drive_ranged_history_store(
             admissible.context,
         ) {
             Ok(_) => {
-                book.settled(room, id, request.nonce, page.next.is_none());
+                book.settled(room, id, request.nonce, done);
                 #[cfg(feature = "swarm-hooks")]
                 book.trace_state(app, room, Some(request.channel), "history_admit_ok");
             }
