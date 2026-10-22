@@ -323,8 +323,30 @@ fn audit_identity(store: &Store, identity: LocalIdentity) -> StoreResult<()> {
 /// connects. So a history that fails here is reported as degraded rather
 /// than refusing to open the store; the authorization and manifest the
 /// marker names must still exist and match it.
+///
+/// Code review C2-02: an unchanged history is audited once, not on every read: the audit
+/// completed last is kept by [`RestoredHistoryAudit`], and the next one runs only when its key
+/// moved.
 fn audit_restored_history(store: &Store, identity: LocalIdentity) -> StoreResult<()> {
-    let read = store.database().begin_read()?;
+    let (generation, read) = {
+        let database = store.database();
+        (database.generation(), database.begin_read()?)
+    };
+    // A frontier that does not read is no key: the audit runs and reports it.
+    let key = crate::governance::persisted_frontier_token_in_read(&read, identity.account_id)
+        .ok()
+        .map(|frontier| RestoredHistoryAudit {
+            identity,
+            generation,
+            frontier,
+        });
+    if key.is_some() && *lock_audit(store) == key {
+        return Ok(());
+    }
+    #[cfg(test)]
+    store
+        .restored_history_audits
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let finding = match crate::governance::snapshot_in_read(&read, identity.account_id) {
         Err(error) => Some(format!(
             "restored history unreadable: {}",
@@ -361,7 +383,28 @@ fn audit_restored_history(store: &Store, identity: LocalIdentity) -> StoreResult
             );
         }
     }
+    if let Some(key) = key {
+        *lock_audit(store) = Some(key);
+    }
     Ok(())
+}
+
+/// What a completed restored-history audit read: the identity, the database generation and
+/// the account's persisted governance frontier. Governance only grows by appends, and each
+/// moves the frontier; a reopen after an I/O error moves the generation, and a new store
+/// starts with none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RestoredHistoryAudit {
+    identity: LocalIdentity,
+    generation: u64,
+    frontier: Vec<GovernanceOpId>,
+}
+
+fn lock_audit(store: &Store) -> std::sync::MutexGuard<'_, Option<RestoredHistoryAudit>> {
+    store
+        .restored_history_audit
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[derive(Serialize, Deserialize)]

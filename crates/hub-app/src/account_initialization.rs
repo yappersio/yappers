@@ -124,8 +124,17 @@ impl HubApp {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             self.store().account_backup().begin(account_id)?;
         }
-        self.initialize_account_platform_user(mnemonic, device_password, true, true, &mut entropy)
-            .await
+        let result = self
+            .initialize_account_platform_user(mnemonic, device_password, true, true, &mut entropy)
+            .await;
+        if result.is_err() {
+            let _backup_operation = self
+                .account_backup_operations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.abandon_account_backup(account_id);
+        }
+        result
     }
 
     /// Imports the account as `create_account_platform_user` creates one.
@@ -305,13 +314,29 @@ impl HubApp {
         let mnemonic = AccountMnemonic::generate(entropy)?;
         let account_id = mnemonic.derive_root_signing_key()?.account_id();
         self.store().account_backup().begin(account_id)?;
-        self.initialize_account(
+        let result = self.initialize_account(
             mnemonic,
             protector,
             matches!(protector, InitialVaultProtector::WindowsUser),
             true,
             entropy,
-        )
+        );
+        if result.is_err() {
+            self.abandon_account_backup(account_id);
+        }
+        result
+    }
+
+    /// Code review C2-01: a create that failed before its install began drops its backup
+    /// reminder, so a retry in this process is not refused. The caller holds the backup
+    /// operation lock; the store keeps a reminder an install or a vault may own.
+    fn abandon_account_backup(&self, account_id: AccountId) {
+        if let Err(error) = self.store().account_backup().abandon(account_id) {
+            tracing::warn!(
+                ?error,
+                "a failed create's backup reminder stays until restart"
+            );
+        }
     }
 
     #[cfg(test)]

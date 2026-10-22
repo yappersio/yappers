@@ -218,11 +218,26 @@ impl DesktopState {
                         Ok(setting) => self.set_mailbox_settings(setting).await.is_ok(),
                         Err(_) => false,
                     },
+                    "content-contribution" => match serde_json::from_str(value) {
+                        Ok(document) => self.restore_content_contribution(document).await.is_ok(),
+                        Err(_) => false,
+                    },
                     _ => false,
                 };
             if !applied {
                 skipped.push(key.to_owned());
             }
+        }
+        // Code review C2-03: the Spaces the backup mirrored, each behind its current guards.
+        let mirrors: Vec<_> = preferences
+            .spaces
+            .as_slice()
+            .iter()
+            .filter(|space| space.mirror)
+            .map(|space| space.room_id)
+            .collect();
+        if !mirrors.is_empty() && !self.restore_mirror_spaces(mirrors).await {
+            skipped.push("space-mirrors".to_owned());
         }
         if let Some(enabled) = preferences.protect_trusted_friends
             && self.set_backup_friends_enabled(enabled).await.is_err()
@@ -343,5 +358,68 @@ mod tests {
                 .is_none()
         );
         assert_eq!(state.app.store().local_identity().unwrap(), Some(identity));
+    }
+
+    #[tokio::test]
+    async fn a_backup_restores_content_contribution_and_reports_a_refused_mirror() {
+        use hub_core::{
+            account_state_export::{ExportPreferenceDocument, ExportSpacePreference},
+            bounded::{BoundedString, BoundedVec},
+            ids::RoomId,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(dir.path())).unwrap();
+        state.create_account().await.unwrap();
+        let mut policy = state
+            .app
+            .store()
+            .content_resource_policy()
+            .get()
+            .unwrap()
+            .policy;
+        policy.enabled = !policy.enabled;
+        policy.paused = !policy.paused;
+        let document = serde_json::to_string(
+            &super::super::content::ContentContributionDocument::from(policy),
+        )
+        .unwrap();
+        let preferences = ExportPreferences {
+            language: BoundedString::new("en".to_owned()).unwrap(),
+            theme: BoundedString::new("system".to_owned()).unwrap(),
+            requests_with_code: None,
+            requests_from_spaces: None,
+            protect_trusted_friends: None,
+            nicknames: BoundedVec::new(Vec::new()).unwrap(),
+            // A Space this device is no member of: its mirror is refused, never forced on.
+            spaces: BoundedVec::new(vec![ExportSpacePreference {
+                room_id: RoomId::from_bytes([7; 32]),
+                notification: 0,
+                mirror: true,
+            }])
+            .unwrap(),
+            desktop_documents: BoundedVec::new(vec![ExportPreferenceDocument {
+                key: BoundedString::new("content-contribution".to_owned()).unwrap(),
+                value: BoundedString::new(document).unwrap(),
+            }])
+            .unwrap(),
+            ext: Default::default(),
+        };
+        let mut skipped = Vec::new();
+        let response = state
+            .install_native_preferences(&preferences, &mut skipped)
+            .await;
+        assert!(response.documents.is_empty());
+        assert_eq!(skipped, vec!["space-mirrors".to_owned()]);
+        assert_eq!(
+            state
+                .app
+                .store()
+                .content_resource_policy()
+                .get()
+                .unwrap()
+                .policy,
+            policy
+        );
+        assert!(state.mirror_spaces.current().is_empty());
     }
 }

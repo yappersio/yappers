@@ -267,27 +267,12 @@ impl DesktopState {
                     .get()
                     .map_err(|_| error("account_export_preferences_unavailable"))?
                     .policy;
-                let condition = |value| match value {
-                    hub_store::ContentResourceConditionPolicy::RequireAllowed => "require_allowed",
-                    hub_store::ContentResourceConditionPolicy::AllowUnknown => "allow_unknown",
-                    hub_store::ContentResourceConditionPolicy::AllowConstrained => {
-                        "allow_constrained"
-                    }
-                };
                 documents.insert(
                     "content-contribution".to_owned(),
-                    serde_json::json!({
-                        "enabled": policy.enabled,
-                        "paused": policy.paused,
-                        "maxDiskBytes": policy.max_disk_bytes,
-                        "maxContentCount": policy.max_content_count,
-                        "maxServeConcurrency": policy.max_serve_concurrency,
-                        "maxUploadBytesPerSecond": policy.max_upload_bytes_per_second,
-                        "networkCondition": condition(policy.network_condition),
-                        "batteryCondition": condition(policy.battery_condition),
-                        "retentionMs": policy.retention_ms
-                    })
-                    .to_string(),
+                    serde_json::to_string(&super::content::ContentContributionDocument::from(
+                        policy,
+                    ))
+                    .map_err(|_| error("account_export_preferences_unavailable"))?,
                 );
                 let preferences = ExportPreferences {
                     language: BoundedString::new(prepared.language)

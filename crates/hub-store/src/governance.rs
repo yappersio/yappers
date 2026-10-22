@@ -522,6 +522,15 @@ pub(crate) fn get_operation_in_read(
         .transpose()
 }
 
+/// [`GovernanceRepository::persisted_frontier_token`] in `read`; never authority.
+pub(crate) fn persisted_frontier_token_in_read(
+    read: &redb::ReadTransaction,
+    account_id: AccountId,
+) -> Result<Vec<GovernanceOpId>, GovernanceStoreError> {
+    let frontiers = read.open_table(schema::GOVERNANCE_FRONTIER)?;
+    read_persisted_frontier(account_id, &frontiers)
+}
+
 pub(crate) fn snapshot_in_read(
     read: &redb::ReadTransaction,
     account_id: AccountId,

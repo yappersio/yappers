@@ -2967,6 +2967,59 @@ mod tests {
             .count();
         assert_eq!(noted, 1, "noted once however often the identity is read");
     }
+
+    #[test]
+    fn restored_identity_audits_an_unchanged_history_once() {
+        use std::sync::atomic::Ordering;
+        let ActivationFixture {
+            _dir,
+            store,
+            root,
+            governance,
+            status,
+            ..
+        } = activation_fixture();
+        let audits = || store.restored_history_audits.load(Ordering::Relaxed);
+        let identity = store.local_identity().unwrap().unwrap();
+        let before = audits();
+        for _ in 0..3 {
+            assert_eq!(store.local_identity().unwrap(), Some(identity));
+        }
+        assert_eq!(
+            audits(),
+            before,
+            "an unchanged history is not audited again"
+        );
+
+        // An append moves the frontier: the next read audits the new history, once.
+        let frontier = store.governance().frontier(status.account_id).unwrap();
+        let height = governance
+            .iter()
+            .filter(|operation| frontier.contains(&operation.unsigned.governance_op_id))
+            .map(|operation| operation.unsigned.id_body.logical_height)
+            .max()
+            .unwrap();
+        let inbox = store
+            .manifests()
+            .get_trusted(status.account_id, identity.manifest_id())
+            .unwrap()
+            .unwrap()
+            .id_body
+            .mailbox_inbox_id;
+        let added = root
+            .authorize_device(
+                &DeviceKeyBundle::generate(1, &mut Entropy(200)).unwrap(),
+                IrohEndpointId::from_bytes([199; 32]),
+                inbox,
+                hub_core::governance::GovernanceRefs::new(frontier.clone()).unwrap(),
+                height + 1,
+            )
+            .unwrap();
+        store.governance().append(&added, &frontier).unwrap();
+        assert_eq!(store.local_identity().unwrap(), Some(identity));
+        assert_eq!(store.local_identity().unwrap(), Some(identity));
+        assert_eq!(audits(), before + 1);
+    }
 }
 pub(crate) fn recover_pending(store: &Store) -> StoreResult<()> {
     let Some(mut pending) = store.restore_journal()? else {

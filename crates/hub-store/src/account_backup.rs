@@ -54,6 +54,27 @@ impl<'store> AccountBackupRepository<'store> {
         )
     }
 
+    /// Drops `account_id`'s reminder after its create failed before any identity install began,
+    /// so the user can retry at once. A reminder another state may own is kept for the open's
+    /// reconciliation: one of another account, or any once an identity, an install journal or
+    /// a vault record exists.
+    pub fn abandon(&self, account_id: AccountId) -> StoreResult<()> {
+        let _guard = self
+            .store
+            .account_backup_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let ours = read_marker(self.store.data_dir())? == Some(BackupMarker::Bound(account_id));
+        if !ours
+            || crate::identity_init::current_identity_marker(self.store)?.is_some()
+            || crate::identity_init::has_pending_install(self.store)?
+            || self.store.vault().has_any_records()?
+        {
+            return Ok(());
+        }
+        remove_marker(self.store.data_dir())
+    }
+
     pub fn pending_for(&self, account_id: AccountId) -> StoreResult<bool> {
         let _guard = self
             .store

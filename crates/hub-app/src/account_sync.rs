@@ -305,6 +305,8 @@ impl AccountSyncUseCases {
                 peer_device_generation,
                 &fetched,
             )?;
+            // Contact cards are catalog data, not a document delta: a deferred pass adopts them.
+            self.adopt_profile_cards(identity.account_id(), &fetched)?;
             let mut scopes = adoption.invalidation_scopes();
             // Each adopted peer was notified precisely at its durable commit.
             // Keep projection publication without manufacturing an unknown route audit.
@@ -429,17 +431,7 @@ impl AccountSyncUseCases {
             peer_device_generation,
             &fetched,
         )?;
-        // Test round #13: the contacts' profile cards the sibling sent, so names show at once.
-        if crate::device_catalog::adopt_catalog_profile_cards(
-            &self.app,
-            identity.account_id(),
-            fetched.profile_cards(),
-            observed_now_ms()?,
-        ) > 0
-        {
-            self.app
-                .notify_account_projection_changed(identity.account_id());
-        }
+        self.adopt_profile_cards(identity.account_id(), &fetched)?;
         let mut scopes = aggregate_sync_invalidation_scopes(
             initial_checkpoint.as_ref(),
             &final_checkpoint,
@@ -849,6 +841,25 @@ impl AccountSyncUseCases {
             return Ok(BackgroundSyncPlan::Full);
         }
         Ok(plan)
+    }
+
+    /// Test round #13: the contacts' profile cards the sibling sent, so names show at once. The
+    /// projection is invalidated only when a card was new or newer.
+    fn adopt_profile_cards(
+        &self,
+        local_account: AccountId,
+        fetched: &FetchedDeviceCatalog,
+    ) -> Result<(), AccountSyncError> {
+        if crate::device_catalog::adopt_catalog_profile_cards(
+            &self.app,
+            local_account,
+            fetched.profile_cards(),
+            observed_now_ms()?,
+        ) > 0
+        {
+            self.app.notify_account_projection_changed(local_account);
+        }
+        Ok(())
     }
 
     /// [`Self::adopt_catalog_accepted_artifacts`], unless this route's last clean adoption was

@@ -335,6 +335,30 @@ impl DesktopState {
         self.apply_mirror_spaces();
         Ok(self.mirror_spaces_saved(context, saved))
     }
+    /// Turns on the mirrors an imported backup names, behind the settings switch's guards: the
+    /// local member is current and may mirror the Space. A Space mirrored already keeps its
+    /// limit. Whether every one is on and saved.
+    pub(super) async fn restore_mirror_spaces(&self, rooms: Vec<RoomId>) -> bool {
+        let _operation = self.operations.lock().await;
+        let held = self.mirror_spaces.current();
+        let scoped = self.app.scoped_rooms();
+        let mut restored = true;
+        let mut changed = false;
+        for room in rooms.into_iter().filter(|room| !held.contains(room)) {
+            let permitted = *room.as_bytes() != [0; 32]
+                && scoped.space_members_page(room, None, 1).is_ok()
+                && scoped.may_mirror(room).unwrap_or(false);
+            if permitted && matches!(self.mirror_spaces.save(room, true), Ok(true)) {
+                changed = true;
+            } else {
+                restored = false;
+            }
+        }
+        if changed {
+            self.apply_mirror_spaces();
+        }
+        restored
+    }
     /// Sets a mirrored Space's storage limit; raising it resumes fetching at once.
     async fn set_mirror_limit(
         &self,

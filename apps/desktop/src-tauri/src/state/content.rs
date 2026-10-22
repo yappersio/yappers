@@ -243,16 +243,9 @@ impl DesktopState {
             .await?;
         let _operation = self.operations.lock().await;
         self.require_content_binding(context, &input.binding)?;
-        replace_content_resource_policy(&self.app, input.expected_revision, input.policy())
-            .map_err(map_policy_error)?;
-        // The policy is durable now, even if enforcement or a later binding read fails.
-        let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-        let signals = *self.content_resource_signals.borrow();
-        self.content_resource_signals.send_replace(signals);
-        // Actual custody is always re-read; the earlier preview was an estimate.
-        if let Ok(now_ms) = super::now_ms() {
-            let _ = enforce_content_custody(&self.app, now_ms).await;
-        }
+        let revision = self
+            .apply_content_resource_policy(input.expected_revision, input.policy())
+            .await?;
         #[cfg(test)]
         {
             let gate = self.content_policy_after_commit.lock().unwrap().clone();
@@ -265,6 +258,43 @@ impl DesktopState {
         self.build_content_resource_settings(revision, context)
             .map_err(|_| DesktopStateError::ContentResourcePolicyRefreshPending)
     }
+    /// Replaces the policy at `expected_revision` and enforces it; the caller holds
+    /// `operations`. The new settings revision, durable even if enforcement fails.
+    async fn apply_content_resource_policy(
+        &self,
+        expected_revision: u64,
+        policy: ContentResourcePolicy,
+    ) -> Result<u64, DesktopStateError> {
+        replace_content_resource_policy(&self.app, expected_revision, policy)
+            .map_err(map_policy_error)?;
+        let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        let signals = *self.content_resource_signals.borrow();
+        self.content_resource_signals.send_replace(signals);
+        // Actual custody is always re-read; the earlier preview was an estimate.
+        if let Ok(now_ms) = super::now_ms() {
+            let _ = enforce_content_custody(&self.app, now_ms).await;
+        }
+        Ok(revision)
+    }
+
+    /// Applies the content-contribution settings an imported backup carries, as the settings
+    /// page applies them, over whatever policy this device holds now.
+    pub(super) async fn restore_content_contribution(
+        &self,
+        document: ContentContributionDocument,
+    ) -> Result<(), DesktopStateError> {
+        let _operation = self.operations.lock().await;
+        let current = self
+            .app
+            .store()
+            .content_resource_policy()
+            .get()
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        self.apply_content_resource_policy(current.revision, document.policy())
+            .await
+            .map(drop)
+    }
+
     /// Records this device's metered-network and battery conditions (test
     /// round 1, T38, `crate::content_signals`), which the content server
     /// reads for every copy it serves. `true` when they changed.
@@ -453,6 +483,54 @@ impl ContentResourcePolicyInput {
         }
     }
 }
+/// The `content-contribution` document of an account backup: what the export writes and the
+/// import applies (see `account_state_export` and `account_state_import`).
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct ContentContributionDocument {
+    enabled: bool,
+    paused: bool,
+    max_disk_bytes: u64,
+    max_content_count: u32,
+    max_serve_concurrency: u16,
+    max_upload_bytes_per_second: u64,
+    network_condition: ContentConditionPolicySnapshot,
+    battery_condition: ContentConditionPolicySnapshot,
+    retention_ms: u64,
+}
+
+impl From<ContentResourcePolicy> for ContentContributionDocument {
+    fn from(policy: ContentResourcePolicy) -> Self {
+        Self {
+            enabled: policy.enabled,
+            paused: policy.paused,
+            max_disk_bytes: policy.max_disk_bytes,
+            max_content_count: policy.max_content_count,
+            max_serve_concurrency: policy.max_serve_concurrency,
+            max_upload_bytes_per_second: policy.max_upload_bytes_per_second,
+            network_condition: policy.network_condition.into(),
+            battery_condition: policy.battery_condition.into(),
+            retention_ms: policy.retention_ms,
+        }
+    }
+}
+
+impl ContentContributionDocument {
+    fn policy(&self) -> ContentResourcePolicy {
+        ContentResourcePolicy {
+            enabled: self.enabled,
+            paused: self.paused,
+            max_disk_bytes: self.max_disk_bytes,
+            max_content_count: self.max_content_count,
+            max_serve_concurrency: self.max_serve_concurrency,
+            max_upload_bytes_per_second: self.max_upload_bytes_per_second,
+            network_condition: self.network_condition.into(),
+            battery_condition: self.battery_condition.into(),
+            retention_ms: self.retention_ms,
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContentResourcePreviewResponse {
