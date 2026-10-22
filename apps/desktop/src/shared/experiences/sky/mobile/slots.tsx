@@ -55,6 +55,3 @@ export function VoiceStage({ place }: MobileSlotProps["MobileVoiceStage"]) {
   return <div data-scope="sky-mobile" data-part="voice-stage" className="mobile-sky-voice-stage"><World place={place} soft/><Weather/>
     <span className="mobile-sky-haze"/></div>;
 }
-export function ProfileBanner({ place }: MobileSlotProps["MobileProfileBanner"]) {
-  return <div className="mobile-sky-profile-banner"><World place={place}/></div>;
-}

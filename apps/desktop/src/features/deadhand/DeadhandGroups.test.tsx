@@ -130,12 +130,12 @@ describe("Settings > Privacy > Panic and deadhand, with an app password", () => 
 describe("Settings > Privacy > Panic and deadhand, without an app password", () => {
   const NONE: DeadhandStatus = { ...OFF, available: false };
 
-  it("stays off: the switches are disabled and the group says why", () => {
+  it("stays off: the group says why, and the switches stay live to say it again", () => {
     const html = render({ status: NONE });
     expect(html).toContain("Set an app password first");
     expect(html).toContain("Removing the password turns all of them off.");
     for (const label of Object.values(SWITCHES)) {
-      expect(byRole(html, "switch", label)?.attrs.disabled).toBeDefined();
+      expect(byRole(html, "switch", label)?.attrs.disabled).toBeUndefined();
       expect(isChecked(html, label)).toBe(false);
     }
   });

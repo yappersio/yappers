@@ -6,7 +6,8 @@ import { backdropChoices,catalogLabel } from "./catalogChoices";
 import { usePlaceArt } from "./usePlaceArt";
 import { isMobileRuntime } from "../../platform/mobileRuntime";
 import { MobileBackdropPicker } from "../../../mobile/MobileBackdropPicker";
-export interface BackdropPickerProps {seed:string;look:LookId;legend:string;value:string;onValueIntent(value:string):void;onValueChange(value:string):void}
+/** `seed` generates the four scene choices; `null` offers the catalog alone. */
+export interface BackdropPickerProps {seed:string|null;look:LookId;legend:string;value:string;onValueIntent(value:string):void;onValueChange(value:string):void}
 export function BackdropPicker(props: BackdropPickerProps) {
   return isMobileRuntime() ? <MobileBackdropPicker {...props} /> : <DesktopBackdropPicker {...props} />;
 }

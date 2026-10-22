@@ -24,8 +24,10 @@ const choice = (selection: LookSelection, schemePreference: PickerChoice["scheme
   schemePreference,
 });
 
-/** The D5 first-run default: Open Sky by day, Night Transit at night, preference system. */
-const D5 = choice(DEFAULT_APPEARANCE.selection, DEFAULT_APPEARANCE.schemePreference);
+/** The first-run default: Open Sky in Match Windows, so "a different look in dark mode" is off. */
+const FIRST_RUN = choice(DEFAULT_APPEARANCE.selection, DEFAULT_APPEARANCE.schemePreference);
+/** Open Sky by day, Night Transit at night, preference system: a day-and-night pairing. */
+const PAIRED = choice(auto("sky-light", "night-dark"), "system");
 
 interface InputRow {
   row: string;
@@ -180,15 +182,15 @@ const INPUT_ROWS: InputRow[] = [
     to: choice(fixed("sky-light"), "light"),
   },
   {
-    row: "onboarding: the first card click from the D5 default becomes Match Windows",
-    from: D5,
+    row: "onboarding: the first card click from the first-run default becomes Match Windows",
+    from: FIRST_RUN,
     input: { kind: "card", experience: "sky" },
     variant: "onboarding",
     to: choice(auto("sky-light", "sky-dark"), "system"),
   },
   {
-    row: "onboarding: a dark-only card from the D5 default",
-    from: D5,
+    row: "onboarding: a dark-only card from the first-run default",
+    from: FIRST_RUN,
     input: { kind: "card", experience: "night" },
     variant: "onboarding",
     to: choice(fixed("night-dark"), "system"),
@@ -329,8 +331,16 @@ const VIEW_ROWS: ViewRow[] = [
     previews: [PREVIEW_SYSTEM_LIGHT, PREVIEW_SYSTEM_LIGHT],
   },
   {
-    row: "the D5 default in Settings: Open Sky framed with Day, Night Transit with Night",
-    current: D5,
+    row: "the first-run default in Settings: Match Windows on Open Sky, day and night off",
+    current: FIRST_RUN,
+    framed: "sky",
+    dayNight: false,
+    schemeRow: { kind: "choice", value: "system" },
+    previews: [PREVIEW_SYSTEM_LIGHT, PREVIEW_DARK],
+  },
+  {
+    row: "a stored pairing in Settings: Open Sky framed with Day, Night Transit with Night",
+    current: PAIRED,
     framed: "sky",
     dayNight: true,
     tags: { sky: ["day"], night: ["night"] },
@@ -338,8 +348,8 @@ const VIEW_ROWS: ViewRow[] = [
     previews: [PREVIEW_SYSTEM_LIGHT, PREVIEW_SYSTEM_LIGHT],
   },
   {
-    row: "the D5 default in onboarding: the same tags and pairing, previews of the off rows",
-    current: D5,
+    row: "a stored pairing in onboarding: the same tags and pairing, previews of the off rows",
+    current: PAIRED,
     variant: "onboarding",
     framed: "sky",
     dayNight: true,
@@ -380,7 +390,7 @@ describe("derivePickerView (display rules)", () => {
   }
 
   it("nothing moves when Windows changes mode: the frame follows the stored selection", () => {
-    for (const current of [D5, choice(auto("sky-light", "sky-dark"), "system")]) {
+    for (const current of [PAIRED, FIRST_RUN]) {
       const light = derivePickerView(current, false, { variant: "settings", dayNightLatched: false });
       const dark = derivePickerView(current, true, { variant: "settings", dayNightLatched: false });
       expect(dark.framed).toBe(light.framed);
@@ -391,7 +401,8 @@ describe("derivePickerView (display rules)", () => {
 
   it("each card previews exactly what a click on it would select", () => {
     const states = [
-      D5,
+      FIRST_RUN,
+      PAIRED,
       choice(fixed("sky-dark"), "dark"),
       choice(fixed("relay-dark"), "light"),
       choice(auto("lens-light", "lens-dark"), "system"),
@@ -419,11 +430,11 @@ describe("derivePickerView (display rules)", () => {
 describe("the day-and-night latch", () => {
   const settings = { variant: "settings", dayNightLatched: true } as const;
 
-  it("from the D5 default in Settings, choosing a night look equal to Match Windows keeps day and night on", () => {
-    // Settings initialises the latch from the stored D5 pairing.
-    const latched = isDayNight(D5.selection, false);
+  it("from a stored pairing in Settings, choosing a night look equal to Match Windows keeps day and night on", () => {
+    // Settings initialises the latch from the stored pairing.
+    const latched = isDayNight(PAIRED.selection, false);
     expect(latched).toBe(true);
-    const next = applyPickerInput(D5, { kind: "nightLook", look: "sky-dark" }, "settings", latched);
+    const next = applyPickerInput(PAIRED, { kind: "nightLook", look: "sky-dark" }, "settings", latched);
     expect(next.selection).toEqual(auto("sky-light", "sky-dark"));
     const view = derivePickerView(next, false, settings);
     expect(view.dayNight).toBe(true);

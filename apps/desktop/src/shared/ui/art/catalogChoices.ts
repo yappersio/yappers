@@ -11,7 +11,8 @@ export function catalogLabel(image:CatalogImage,copy:BackdropCopy):string {
   if(image.group==="generative")return copy.generative(image.ordinal??0);
   return copy.names[image.name??""]??image.id;
 }
-export function backdropChoices(seed:string,look:LookId):readonly {key:string;place:PlaceRef;group:"scenes"|CatalogImage["group"];image?:CatalogImage;number?:number}[] {
-  return [...([0,1,2,3] as const).map((variant)=>({key:`scene-${variant}`,place:{kind:"generated",seed,variant} as const,group:"scenes" as const,number:variant+1})),
+/** The picker's choices: four scenes generated from `seed` (none for `null`), then the look's catalog. */
+export function backdropChoices(seed:string|null,look:LookId):readonly {key:string;place:PlaceRef;group:"scenes"|CatalogImage["group"];image?:CatalogImage;number?:number}[] {
+  return [...(seed===null?[]:([0,1,2,3] as const).map((variant)=>({key:`scene-${variant}`,place:{kind:"generated",seed,variant} as const,group:"scenes" as const,number:variant+1}))),
     ...catalogForLook(look).map((image)=>({key:image.id,place:{kind:"catalog",id:image.id} as const,group:image.group,image}))];
 }

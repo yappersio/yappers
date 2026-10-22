@@ -23,7 +23,7 @@ import {
   MAX_PROFILE_STATUS_GRAPHEMES,
   MAX_PROFILE_TEXT_BYTES,
 } from "../onboarding/create/profileDraft";
-import { profileBannerChange, profileBannerPickerValue } from "../profile/profileBanner";
+import { profileBannerChange, profileBannerImage, profileBannerPick } from "../profile/profileBanner";
 import { ProfilePhotoEditor, type ProfilePhotoOutcome } from "../profile/ProfilePhotoEditor";
 import { ProfileSummary } from "../profile/ProfileSummary";
 import {
@@ -68,7 +68,7 @@ export function SettingsProfileSection({
   const [about, setAbout] = useState(profile?.about ?? "");
   const [status, setStatus] = useState(profile?.status ?? "");
   const [statusDraft, setStatusDraft] = useState(profile?.status ?? "");
-  const [banner, setBanner] = useState(profileBannerPickerValue(profile?.banner));
+  const [banner, setBanner] = useState<string | null>(profile?.banner ?? null);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<{
     tone: "success" | "warning" | "error";
@@ -126,9 +126,13 @@ export function SettingsProfileSection({
     setAbout(profile?.about ?? "");
     setStatus(profile?.status ?? "");
     setStatusDraft(profile?.status ?? "");
-    setBanner(profileBannerPickerValue(profile?.banner));
+    setBanner(profile?.banner ?? null);
     setResult(null);
   }, [accountId]);
+
+  function pickBanner(picked: string) {
+    setBanner(profileBannerPick(profile?.banner, picked, accountId, look));
+  }
 
   function resetDraft() {
     setBaseRevision(currentRevision);
@@ -136,7 +140,7 @@ export function SettingsProfileSection({
     setAbout(profile?.about ?? "");
     setStatus(profile?.status ?? "");
     setStatusDraft(profile?.status ?? "");
-    setBanner(profileBannerPickerValue(profile?.banner));
+    setBanner(profile?.banner ?? null);
     setResult(null);
   }
 
@@ -349,9 +353,10 @@ export function SettingsProfileSection({
           </FieldsGroup>
         </div>
         <SettingsGroup>
-          <BackdropPicker key={`${accountId}:${look}`} seed={accountId} look={look}
-            legend={messages.settings.profileBanner} value={banner}
-            onValueIntent={setBanner} onValueChange={setBanner}
+          <BackdropPicker key={`${accountId}:${look}`} seed={null} look={look}
+            legend={messages.settings.profileBanner}
+            value={profileBannerImage(accountId, banner, look)}
+            onValueIntent={pickBanner} onValueChange={pickBanner}
           />
         </SettingsGroup>
         {stale && (

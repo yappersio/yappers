@@ -73,6 +73,12 @@ export const CONTRAST_PAIRS: readonly ContrastFamily[] = [
     floor: 4.5,
   },
   {
+    family: "Primary action (disabled)",
+    foregrounds: ["text-secondary"],
+    backgrounds: ["action-idle-bg"],
+    floor: 4.5,
+  },
+  {
     family: "Secondary action",
     foregrounds: ["action-secondary-fg"],
     backgrounds: ["action-secondary-bg", "action-secondary-bg-hover"],

@@ -30,6 +30,16 @@ import { RemovePasswordForm, SetPasswordForm } from "./appPasswordForms";
 
 type Change = { kind: "biometric"; on: boolean } | { kind: "calls"; on: boolean };
 
+const setPasswordListeners = new Set<() => void>();
+
+/**
+ * Opens the mounted lock group's set-password form: the action of the toast a deadhand trigger
+ * shows when it is tapped without an app password (owner, 2026-10-22).
+ */
+export function requestSetPassword(): void {
+  for (const listener of setPasswordListeners) listener();
+}
+
 /** `revision` is the lock status's sequence: a set, change or removal reads the settings again. */
 export function LockGroup({ passwordSet, revision = 0 }: { passwordSet: boolean; revision?: number }) {
   const { messages } = useI18n();
@@ -46,6 +56,12 @@ export function LockGroup({ passwordSet, revision = 0 }: { passwordSet: boolean;
     if (phone) void lockSettingsStatus().then(setSettings, () => undefined);
   }, [phone]);
   useEffect(refresh, [refresh, passwordSet, revision]);
+  useEffect(() => {
+    if (passwordSet) return undefined;
+    const open = () => setPasswordForm("set");
+    setPasswordListeners.add(open);
+    return () => { setPasswordListeners.delete(open); };
+  }, [passwordSet]);
   // Back from the phone's settings (a fingerprint enrolled or removed): read the status again.
   useEffect(() => {
     if (!phone) return undefined;

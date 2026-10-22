@@ -7,7 +7,6 @@ import { retainsAccountSecret } from "../../recovery/secretLifecycle";
 
 export interface BackupSecretSession {
   accountId: string;
-  origin: "create" | "resume";
   words: string;
   verificationPositions: [number, number, number];
 }
@@ -16,10 +15,7 @@ export type BackupSessionResult =
   | { kind: "ready"; session: BackupSecretSession }
   | { kind: "invalid"; code: "backup_response_invalid" };
 
-export function takeBackupSession(
-  response: AccountBackupResponse,
-  origin: BackupSecretSession["origin"],
-): BackupSessionResult {
+export function takeBackupSession(response: AccountBackupResponse): BackupSessionResult {
   const words = response.backupWords;
   response.backupWords = "";
   const account = response.snapshot.account;
@@ -48,7 +44,6 @@ export function takeBackupSession(
     kind: "ready",
     session: {
       accountId: account.accountId,
-      origin,
       words,
       verificationPositions: [
         positions[0],
@@ -87,12 +82,6 @@ export function canInstallBackupSession(
     requestToken === activeRequestToken &&
     retainsBackupSession(session, state)
   );
-}
-
-export function offersCreateSessionProfile(
-  session: BackupSecretSession,
-): boolean {
-  return session.origin === "create";
 }
 
 export function backupCompletionSettled(snapshot: AppSnapshot): boolean {

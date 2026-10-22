@@ -423,7 +423,9 @@ async function createReadyAccount(page, displayName) {
   await page
     .getByRole("heading", { name: "Set up your profile", exact: true })
     .waitFor();
-  await page.getByRole("button", { name: "Skip for now", exact: true }).click();
+  // The display name is required: onboarding never ends without one.
+  await page.getByLabel("Display name", { exact: true }).fill(displayName);
+  await page.getByRole("button", { name: "Save profile", exact: true }).click();
   await page.getByRole("button", { name: "Enter Yappers", exact: true }).click();
   await page.getByRole("link", { name: "People", exact: true }).waitFor();
   await invoke(page, "update_profile", {

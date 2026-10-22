@@ -32,6 +32,12 @@ export const deadhandMessages: MessageCatalog["deadhand"] = {
     needsPasswordTitle: "Önce uygulama parolası belirle",
     needsPassword:
       "Bunlar uygulama parolası ister (yukarıda). Parolayı kaldırırsan hepsi kapanır.",
+    needsPasswordFor: {
+      panic: "Önce bir uygulama şifresi belirle. Panik kısayolu yalnızca onunla çalışır.",
+      duress: "Önce bir uygulama şifresi belirle. Gizli şifre yalnızca onunla çalışır.",
+      inactivity: "Önce bir uygulama şifresi belirle. Uzun süre açılmazsa silme yalnızca onunla çalışır.",
+    },
+    setPassword: "Şifre belirle",
     wipeTitle: "Silme geri alınamaz",
     wipe: "Hesap anahtarların, mesajların, dosyaların ve ayarların bu cihazdan silinir; Yappers yeni kurulmuş gibi açılır. Diğer cihazların bundan haberdar olmaz: sonra birinden bu cihazı kaldır. Hesabını yalnızca kurtarma kelimelerin ya da başka bir cihazın geri getirir.",
     diskNote:

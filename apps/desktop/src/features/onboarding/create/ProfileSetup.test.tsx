@@ -8,7 +8,7 @@ import { ProfileSetup } from "./ProfileSetup";
 function render(locale: "en" | "tr" = "en"): string {
   return renderToStaticMarkup(
     <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
-      <ProfileSetup accountId="account-1" onSnapshot={() => true} onSettled={() => {}} />
+      <ProfileSetup accountId="account-1" onSnapshot={() => true} />
     </I18nProvider>,
   );
 }
@@ -38,9 +38,9 @@ describe("profile setup fields", () => {
     const name = byRole(html, "textbox", "Display name");
     expect(name?.attrs.placeholder).toBe("Your name or a nickname");
     expect(name?.attrs["aria-required"]).toBe("true");
-    expect(describedBy(html, "textbox", "Display name")).toContain(
-      "People you add see this name. You can change it later.",
-    );
+    // Empty, the name's help line says it is needed to go on; Save stays disabled until then.
+    expect(describedBy(html, "textbox", "Display name")).toContain("Add a name to continue.");
+    expect(html).not.toContain("Skip for now");
     expect(byRole(html, "textbox", "About")?.attrs.placeholder).toBe("A line about you");
     expect(describedBy(html, "textbox", "About")).toBe("Optional. Your accepted contacts see it.");
     expect(byRole(html, "combobox", "Profile status")?.attrs.placeholder).toBe(

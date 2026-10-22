@@ -122,6 +122,15 @@
 .hub-scope-button.hub-part-root[data-size="lg"] { min-height: var(--hub-control-lg); padding-inline: var(--hub-space-5); }
 .hub-scope-button.hub-part-root[aria-disabled="true"]:not([aria-busy="true"]) { color: var(--hub-text-disabled); cursor: default; }
 .hub-scope-button.hub-part-root[aria-disabled="true"]:not([aria-busy="true"])::before { opacity: 0.6; }
+/* A disabled primary keeps AA text (owner, 2026-10-22): secondary text on the idle action fill,
+   never the disabled grey over a faded accent. */
+.hub-scope-button.hub-part-root[data-variant="primary"][aria-disabled="true"]:not([aria-busy="true"]) {
+  color: var(--hub-text-secondary);
+}
+.hub-scope-button.hub-part-root[data-variant="primary"][aria-disabled="true"]:not([aria-busy="true"])::before {
+  background: var(--hub-action-idle-bg);
+  opacity: 1;
+}
 .hub-scope-button.hub-part-root[aria-busy="true"] { cursor: progress; }
 
 .hub-scope-button.hub-part-icon {

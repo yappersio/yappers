@@ -43,8 +43,6 @@ export interface MobileSlotProps {
   MobileHomeHero: { place: PlaceRef; children: ReactNode };
   /** The floor under a voice room's tiles. */
   MobileVoiceStage: { place: PlaceRef; participants: number };
-  /** A profile's banner art, in place of the generic scene. */
-  MobileProfileBanner: { place: PlaceRef };
 }
 
 export type MobileSlotName = keyof MobileSlotProps;

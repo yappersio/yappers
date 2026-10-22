@@ -1,9 +1,8 @@
-// Pixel City's phone kit: the landmark dock with its icon sign, the pixel tab glyphs and the
-// whole-pixel profile banner. Loaded lazily, only by the mobile runtime (shared/theme/mobileKit.ts).
+// Pixel City's phone kit: the landmark dock with its icon sign and the pixel tab glyphs. Loaded
+// lazily, only by the mobile runtime (shared/theme/mobileKit.ts).
 
 import type { MobileKit, MobileSlotProps } from "../../../theme/mobileKit";
 import { useSpaceIconUrl } from "../../../../features/scopedSpaces/spaceImages";
-import { PlaceScene } from "../decor/PlaceScene";
 import { SpaceLandmark } from "../decor/SpaceSwitcher";
 import { PIXEL_MOTION } from "../motionProfile";
 import { HeaderArt, HomeHero, TabBed, VoiceStage } from "./slots";
@@ -36,12 +35,8 @@ function DockItem({ item }: MobileSlotProps["MobileDockItem"]) {
   );
 }
 
-function ProfileBanner({ place }: MobileSlotProps["MobileProfileBanner"]) {
-  return <PlaceScene place={place} columns={144} scope="profile-banner" part="root" />;
-}
-
 export const pixelMobileKit: MobileKit = {
-  slots: { MobileTabGlyph: TabGlyph, MobileDockItem: DockItem, MobileProfileBanner: ProfileBanner,
+  slots: { MobileTabGlyph: TabGlyph, MobileDockItem: DockItem,
     MobileHeaderArt: HeaderArt, MobileTabBed: TabBed, MobileHomeHero: HomeHero, MobileVoiceStage: VoiceStage },
   fonts: { "--hub-font-ui": '"Inter", system-ui, sans-serif' },
   motion: {
