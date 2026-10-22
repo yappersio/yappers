@@ -77,12 +77,12 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
   importing: "İçe aktarılıyor",
   import: "İçe aktar",
   profileSetupTitle: "Profilini oluştur",
-  profileSetupOptional:
-    "Şimdilik isteğe bağlı. Atlayıp profilini daha sonra düzenleyebilirsin.",
+  profileSetupLead: "İnsanların göreceği adı ekle. Fotoğraf, Hakkında ve durum isteğe bağlı.",
   profilePreviewName: "Görünen adın",
   displayName: "Görünen ad",
   displayNamePlaceholder: "Adın ya da bir takma ad",
   displayNameHelp: "Eklediğin kişiler bu adı görür. Sonra değiştirebilirsin.",
+  displayNameRequired: "Devam etmek için bir ad yaz.",
   displayNameCount: (count: number, limit: number) => `${count}/${limit}`,
   about: "Hakkında",
   aboutPlaceholder: "Kendin hakkında bir satır",
@@ -101,7 +101,6 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
   profileStatusCount: (count: number, limit: number) => `${count} / ${limit} karakter`,
   profilePrivacy:
     "Aynı adı başkası da kullanabilir; adın arkadaş olmadan da görünebilir. Hakkında ve durum yalnızca arkadaşlarınla paylaşılır. Durum, çevrimiçi olduğun anlamına gelmez.",
-  skipProfile: "Şimdilik atla",
   saveProfile: "Profili kaydet",
   finalizationTitle: "Yappers'ın hazır",
   finalizationDetail: "Bu cihazda kontrol edildi.",

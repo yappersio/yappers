@@ -82,9 +82,11 @@ try {
   await page.getByRole("heading", { name: "Set up your profile" }).waitFor();
   assert.ok(
     !(await page.locator("body").innerText()).includes(phrase),
-    "confirmed mnemonic must leave the DOM before optional profile",
+    "confirmed mnemonic must leave the DOM before the profile step",
   );
-  await page.getByRole("button", { name: "Skip for now" }).click();
+  // The display name is required: onboarding never ends without one.
+  await page.getByLabel("Display name", { exact: true }).fill("Runtime");
+  await page.getByRole("button", { name: "Save profile", exact: true }).click();
   await page.getByRole("button", { name: "Enter Yappers", exact: true }).click();
   await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
   assert.equal(await page.locator(".seed-grid").count(), 0);

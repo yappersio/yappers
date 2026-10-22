@@ -79,11 +79,12 @@ export const onboardingMessages = {
   import: "Import",
   // Profile setup (10.13.6).
   profileSetupTitle: "Set up your profile",
-  profileSetupOptional: "Optional for now. You can skip it and edit your profile later.",
+  profileSetupLead: "Add the name people see. A photo, About and Status are optional.",
   profilePreviewName: "Your display name",
   displayName: "Display name",
   displayNamePlaceholder: "Your name or a nickname",
   displayNameHelp: "People you add see this name. You can change it later.",
+  displayNameRequired: "Add a name to continue.",
   displayNameCount: (count: number, limit: number) => `${count}/${limit}`,
   about: "About",
   aboutPlaceholder: "A line about you",
@@ -103,7 +104,6 @@ export const onboardingMessages = {
   profileStatusCount: (count: number, limit: number) => `${count} / ${limit} characters`,
   profilePrivacy:
     "Display names are not globally unique and may be visible before friendship. About and status are shared with accepted contacts. Status is not live presence.",
-  skipProfile: "Skip for now",
   saveProfile: "Save profile",
   // Finalization and the handoff (10.13.7).
   finalizationTitle: "Your Yappers is ready",

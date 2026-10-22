@@ -87,6 +87,34 @@ describe("deriveOnboardingStage", () => {
     }
   });
 
+  it("asks a ready account without a display name for one, whichever way it arrived", () => {
+    const snapshot = readySnapshot(10, false, "ready");
+    const named = snapshot.account.state === "ready" ? snapshot.account : null;
+    if (named === null) throw new Error("ready");
+    for (const profile of [null, { ...named.profile!, displayName: "" }, { ...named.profile!, displayName: "  " }]) {
+      const stage = deriveOnboardingStage(
+        { kind: "ready", snapshot: { ...snapshot, account: { ...named, profile } } },
+        localEntry,
+      );
+      expect(stage).toEqual({ kind: "profile_required", accountId: "account-id" });
+    }
+    // The backup comes first; the name after it.
+    const pending = readySnapshot(10, true, "ready");
+    if (pending.account.state === "ready") pending.account.profile = null;
+    expect(deriveOnboardingStage({ kind: "ready", snapshot: pending }, localEntry).kind).toBe("backup_resume");
+  });
+
+  it("waits for an incomplete hosted recovery before asking for a name", () => {
+    const snapshot = readySnapshot(10, false, "ready");
+    if (snapshot.account.state !== "ready") throw new Error("ready");
+    snapshot.account.profile = null;
+    snapshot.account.mailboxRecovery = { retrying: true };
+    expect(deriveOnboardingStage({ kind: "ready", snapshot }, localEntry)).toEqual({
+      kind: "product",
+      accountId: "account-id",
+    });
+  });
+
   it("resumes pending backup unless matching mounted words exist", () => {
     const state = {
       kind: "ready",
@@ -206,7 +234,14 @@ function readySnapshot(
       accountId: "account-id",
       deviceId: "device-id",
       deviceGeneration: 1,
-      profile: null,
+      profile: {
+        displayName: "Deniz",
+        about: null,
+        status: null,
+        hasAvatar: false,
+        banner: null,
+        revision: 1,
+      },
       friendInvite: null,
       contacts: [],
       devices: { manifestId: "manifest-id", items: [] },

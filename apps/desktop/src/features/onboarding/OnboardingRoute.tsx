@@ -6,7 +6,8 @@ import { chooseOnboardingMode } from "../groups/chatPreferences";
 // (design-system 10.13): "Pick your experience" first on every onboarding
 // start, then Entry, create (through the optional password step of test
 // round 1, T30) and backup (with its resume after a restart), import,
-// pairing and the create session's profile setup. The picker step
+// pairing, and the profile setup every ready account without a display name
+// goes through, however it arrived (owner, 2026-10-22). The picker step
 // is local UI state; everything else follows the backend's onboarding
 // stage. This module also registers P10's pre-product strip and handoff
 // host into P2A's slots (the gate imports it before it renders anything).
@@ -34,7 +35,6 @@ import {
   backupCompletionSettled,
   canInstallBackupSession,
   clearBackupSession,
-  offersCreateSessionProfile,
   retainsBackupSession,
   takeBackupSession,
   type BackupSecretSession,
@@ -54,11 +54,9 @@ type ReadyLoadState = Extract<LoadState, { kind: "ready" }>;
 export function OnboardingRoute({
   state,
   onSnapshot,
-  onProfileSessionActiveChange,
 }: {
   state: ReadyLoadState;
   onSnapshot(snapshot: AppSnapshot): boolean;
-  onProfileSessionActiveChange(active: boolean): void;
 }) {
   const { messages } = useI18n();
   const copy = messages.onboarding;
@@ -71,7 +69,6 @@ export function OnboardingRoute({
   const [backupSession, setBackupSession] = useState<BackupSecretSession | null>(null);
   const [resumeLoading, setResumeLoading] = useState(false);
   const [resumeErrorCode, setResumeErrorCode] = useState<string | null>(null);
-  const [profileAccountId, setProfileAccountId] = useState<string | null>(null);
   const backupSessionRef = useRef<BackupSecretSession | null>(null);
   const requestToken = useRef(0);
   const mounted = useRef(true);
@@ -86,18 +83,9 @@ export function OnboardingRoute({
     backupSessionRef.current = next;
     setBackupSession(next);
   }, []);
-  const settleProfile = useCallback(() => {
-    setProfileAccountId(null);
-    onProfileSessionActiveChange(false);
-  }, [onProfileSessionActiveChange]);
-
   const installResponse = useCallback(
-    (
-      response: Awaited<ReturnType<typeof createAccount>>,
-      token: number,
-      origin: BackupSecretSession["origin"],
-    ) => {
-      const result = takeBackupSession(response, origin);
+    (response: Awaited<ReturnType<typeof createAccount>>, token: number) => {
+      const result = takeBackupSession(response);
       onSnapshot(response.snapshot);
       if (result.kind === "invalid") {
         return result.code;
@@ -145,7 +133,7 @@ export function OnboardingRoute({
           }
           return;
         }
-        const code = installResponse(response, token, "resume");
+        const code = installResponse(response, token);
         if (code !== null && mounted.current && token === requestToken.current) {
           setResumeErrorCode(code);
         }
@@ -188,9 +176,8 @@ export function OnboardingRoute({
       resumeAttemptAccount.current = null;
       clearBackupSession(backupSessionRef.current);
       backupSessionRef.current = null;
-      onProfileSessionActiveChange(false);
     };
-  }, [onProfileSessionActiveChange]);
+  }, []);
 
   /** Creates the account, its device keys sealed with `password` (`null`: the OS keystore alone). */
   async function createBackup(password: string | null): Promise<string | null> {
@@ -200,7 +187,7 @@ export function OnboardingRoute({
     replaceBackupSession(null);
     try {
       const response = await createAccount(password ?? undefined);
-      return installResponse(response, token, "create");
+      return installResponse(response, token);
     } catch (error) {
       return token === requestToken.current ? commandErrorCode(error) : null;
     }
@@ -213,17 +200,12 @@ export function OnboardingRoute({
     if (session === null) {
       return "backup_response_invalid";
     }
-    const offerProfile = offersCreateSessionProfile(session);
-    if (offerProfile) {
-      onProfileSessionActiveChange(true);
-    }
     const token = requestToken.current + 1;
     requestToken.current = token;
     try {
       const snapshot = await confirmAccountBackup(verificationWords);
       if (!mounted.current || token !== requestToken.current) {
         replaceBackupSession(null);
-        onProfileSessionActiveChange(false);
         return null;
       }
       onSnapshot(snapshot);
@@ -237,25 +219,15 @@ export function OnboardingRoute({
         !canonicalAccount.backupPending
       ) {
         replaceBackupSession(null);
-        if (offerProfile) {
-          setProfileAccountId(session.accountId);
-        } else {
-          onProfileSessionActiveChange(false);
-        }
         return null;
       }
 
       if (canonicalState.kind === "ready" && canonicalState.snapshot.revision > snapshot.revision) {
         replaceBackupSession(null);
-        onProfileSessionActiveChange(false);
         return null;
       }
-      onProfileSessionActiveChange(false);
       return "backup_not_pending";
     } catch (error) {
-      if (offerProfile) {
-        onProfileSessionActiveChange(false);
-      }
       return mounted.current && token === requestToken.current ? commandErrorCode(error) : null;
     }
   }
@@ -306,14 +278,8 @@ export function OnboardingRoute({
     );
   }
 
-  if (stage.kind === "product" && profileAccountId === stage.accountId) {
-    return (
-      <ProfileSetup
-        accountId={stage.accountId}
-        onSnapshot={onSnapshot}
-        onSettled={settleProfile}
-      />
-    );
+  if (stage.kind === "profile_required") {
+    return <ProfileSetup accountId={stage.accountId} onSnapshot={onSnapshot} />;
   }
 
   if (isUninitializedOnboardingStage(stage)) {

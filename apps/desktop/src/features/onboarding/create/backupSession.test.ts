@@ -8,7 +8,6 @@ import {
   backupCompletionSettled,
   canInstallBackupSession,
   clearBackupSession,
-  offersCreateSessionProfile,
   retainsBackupSession,
   takeBackupSession,
 } from "./backupSession";
@@ -16,14 +15,13 @@ import {
 describe("backup secret session", () => {
   it("takes backend positions and erases the response carrier", () => {
     const response = backupResponse([1, 5, 9]);
-    const result = takeBackupSession(response, "create");
+    const result = takeBackupSession(response);
 
     expect(response.backupWords).toBe("");
     expect(result.kind).toBe("ready");
     if (result.kind === "ready") {
       expect(result.session.verificationPositions).toEqual([1, 5, 9]);
       expect(result.session.accountId).toBe("account-id");
-      expect(result.session.origin).toBe("create");
     }
   });
 
@@ -39,7 +37,7 @@ describe("backup secret session", () => {
       positions[2],
     ]);
 
-    expect(takeBackupSession(response, "resume")).toEqual({
+    expect(takeBackupSession(response)).toEqual({
       kind: "invalid",
       code: "backup_response_invalid",
     });
@@ -48,7 +46,7 @@ describe("backup secret session", () => {
 
   it("retains a session only for the matching canonical pending account", () => {
     const response = backupResponse([1, 5, 9]);
-    const result = takeBackupSession(response, "resume");
+    const result = takeBackupSession(response);
     if (result.kind !== "ready") throw new Error("fixture must be valid");
 
     expect(
@@ -85,7 +83,7 @@ describe("backup secret session", () => {
 
   it("rejects stale and unmounted response sessions", () => {
     const response = backupResponse([1, 5, 9]);
-    const result = takeBackupSession(response, "create");
+    const result = takeBackupSession(response);
     if (result.kind !== "ready") throw new Error("fixture must be valid");
     const state = { kind: "ready", snapshot: response.snapshot } as const;
 
@@ -100,17 +98,6 @@ describe("backup secret session", () => {
     );
   });
 
-  it("offers profile only for the still-mounted create session", () => {
-    const created = takeBackupSession(backupResponse([1, 5, 9]), "create");
-    const resumed = takeBackupSession(backupResponse([1, 5, 9]), "resume");
-    if (created.kind !== "ready" || resumed.kind !== "ready") {
-      throw new Error("fixtures must be valid");
-    }
-
-    expect(offersCreateSessionProfile(created.session)).toBe(true);
-    expect(offersCreateSessionProfile(resumed.session)).toBe(false);
-  });
-
   it.each([
     "success",
     "abandon",
@@ -120,7 +107,7 @@ describe("backup secret session", () => {
     "flow replacement",
   ])("erases words on %s", () => {
     const response = backupResponse([1, 5, 9]);
-    const result = takeBackupSession(response, "create");
+    const result = takeBackupSession(response);
     if (result.kind !== "ready") throw new Error("fixture must be valid");
 
     expect(clearBackupSession(result.session)).toBeNull();

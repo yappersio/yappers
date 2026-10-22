@@ -33,6 +33,8 @@ export type OnboardingStage =
       kind: "account_recovery";
       account: Extract<AccountSnapshot, { state: "recovery_required" }>;
     }
+  /** A ready account without a display name: created, imported or paired, it names itself first. */
+  | { kind: "profile_required"; accountId: string }
   | { kind: "product"; accountId: string };
 
 export interface LocalOnboardingState {
@@ -57,7 +59,9 @@ export function deriveOnboardingStage(
       return deriveUninitializedStage(account.pairing, local.entrySubstep);
     case "ready":
       if (!account.backupPending) {
-        return { kind: "product", accountId: account.accountId };
+        return needsDisplayName(account)
+          ? { kind: "profile_required", accountId: account.accountId }
+          : { kind: "product", accountId: account.accountId };
       }
       return local.backupSessionAccountId === account.accountId
         ? { kind: "backup_reveal", accountId: account.accountId }
@@ -88,11 +92,20 @@ export function isUninitializedOnboardingStage(
     case "backup_resume":
     case "backup_reveal":
     case "account_recovery":
+    case "profile_required":
     case "product":
       return false;
     default:
       return assertNever(stage);
   }
+}
+
+/**
+ * The account has no display name (owner, 2026-10-22: onboarding never ends without one). While a
+ * hosted recovery is still incomplete the account's own profile may yet arrive, so it waits for it.
+ */
+function needsDisplayName(account: Extract<AccountSnapshot, { state: "ready" }>): boolean {
+  return (account.profile?.displayName.trim() ?? "") === "" && (account.mailboxRecovery ?? null) === null;
 }
 
 function deriveUninitializedStage(

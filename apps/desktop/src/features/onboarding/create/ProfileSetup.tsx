@@ -1,6 +1,8 @@
-// Profile setup (design-system 10.13.6), offered only in the create
-// session: a live preview card, Display name with its counter, About, the
-// status combobox with its templates, the privacy note, Skip and Save. Each
+// Profile setup (design-system 10.13.6), the last onboarding step of every
+// ready account without a display name (owner, 2026-10-22: the name is
+// required, so there is no Skip): a live preview card, Display name with its
+// counter, About, the status combobox with its templates, the privacy note
+// and Save, disabled until the name is valid. Each
 // field has its placeholder and help; an error that belongs to a field
 // replaces that field's help in its reserved line (the field is described by
 // it and marked invalid; a failed Save announces it once, politely, and moves
@@ -43,14 +45,13 @@ const FIELD_OF_ERROR: Readonly<Record<string, ProfileField>> = {
   profile_status_uncommitted: "status",
 };
 
+/** The saved snapshot ends the step: once it names the account, onboarding moves on by itself. */
 export function ProfileSetup({
   accountId,
   onSnapshot,
-  onSettled,
 }: {
   accountId: string;
   onSnapshot(snapshot: AppSnapshot): boolean;
-  onSettled(): void;
 }) {
   const { messages } = useI18n();
   const copy = messages.onboarding;
@@ -155,7 +156,6 @@ export function ProfileSetup({
         canonical.snapshot.account.accountId === accountId &&
         canonical.snapshot.account.profile?.displayName === analysis.displayName
       ) {
-        onSettled();
         return;
       }
       setErrorCode("profile_refresh_pending");
@@ -190,7 +190,7 @@ export function ProfileSetup({
       step="profile"
       path="create"
       title={copy.profileSetupTitle}
-      lead={<p>{copy.profileSetupOptional}</p>}
+      lead={<p>{copy.profileSetupLead}</p>}
       onSubmit={(event) => void save(event)}
       feedback={
         visibleErrorCode !== null && errorField === null ? (
@@ -211,20 +211,15 @@ export function ProfileSetup({
       }
       feedbackLines={2}
       actions={
-        <>
-          <HubButton disabled={pending} onClick={onSettled}>
-            {copy.skipProfile}
-          </HubButton>
-          <HubButton
-            type="submit"
-            variant="primary"
-            size="lg"
-            busy={pending}
-            disabled={!draftAnalysis.canSubmit || statusSelectionPending}
-          >
-            {copy.saveProfile}
-          </HubButton>
-        </>
+        <HubButton
+          type="submit"
+          variant="primary"
+          size="lg"
+          busy={pending}
+          disabled={!draftAnalysis.canSubmit || statusSelectionPending}
+        >
+          {copy.saveProfile}
+        </HubButton>
       }
     >
       <div data-scope="onboarding" data-part="profile-head"
@@ -293,7 +288,9 @@ export function ProfileSetup({
       >
         <HubField
           label={copy.displayName}
-          description={copy.displayNameHelp}
+          description={
+            draftAnalysis.displayName === "" ? copy.displayNameRequired : copy.displayNameHelp
+          }
           error={fieldError("name")}
           required
           counter={copy.displayNameCount(draftAnalysis.displayNameBytes, MAX_DISPLAY_NAME_BYTES)}

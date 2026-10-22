@@ -301,9 +301,11 @@ async function exerciseSecretSafeCreate(browser, url, artifacts) {
   assert.equal(
     (await page.locator("body").innerText()).includes("sample-"),
     false,
-    "confirmed backup words remained during optional profile setup",
+    "confirmed backup words remained during the profile step",
   );
-  await page.getByRole("button", { name: "Skip for now" }).click();
+  // The display name is required: onboarding never ends without one.
+  await page.getByLabel("Display name", { exact: true }).fill("Shell Routing");
+  await page.getByRole("button", { name: "Save profile", exact: true }).click();
   await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
 
   const secretLeak = await page.evaluate(() => ({
@@ -356,7 +358,7 @@ async function exerciseOptionalProfile(browser, url, artifacts) {
   assert.equal(
     await displayName.evaluate((element) => element === document.activeElement),
     true,
-    "optional profile did not receive deterministic field focus",
+    "the profile step did not receive deterministic field focus",
   );
   const profileGeometry = await page.evaluate(() => {
     const glass = document.querySelector(".identity-glass");
