@@ -473,8 +473,8 @@ async fn sibling_wake_real_deadline_gateway_read_and_live_cancellation() {
         Some(PushWakeClass::MESSAGE),
         "use the phone's policy"
     );
-    // The same contact observation the authenticated catalog ingress publishes:
-    // it arrives inside the delay, and also suppresses the next candidate at admission.
+    // The same contact observation the authenticated catalog ingress publishes: it arrives
+    // inside the delay, and holds the next candidate back while it is under 30 s old.
     send(
         &sender,
         room,

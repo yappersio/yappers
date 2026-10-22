@@ -166,18 +166,13 @@ async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
             continue;
         }
         // Liveness is decided only for due candidates: one bounded session query per due
-        // pass, never one await per member/message. A timeout keeps them pending.
-        let mut active =
+        // pass, never one await per member/message. A timeout keeps them pending. Space
+        // presence is never liveness: a suspended phone stays "online" there until expiry.
+        let active =
             tokio::time::timeout(Duration::from_secs(1), sessions.active_sibling_devices())
                 .await
                 .ok()
                 .map(|devices| devices.into_iter().collect::<BTreeSet<_>>());
-        if let Some(active) = &mut active {
-            active.extend(app.scoped_rooms().sibling_wake_active_presence(
-                network.account_id,
-                crate::push_registration::transport::wall_ms(),
-            ));
-        }
         let now = Instant::now();
         let now_ms = crate::push_registration::transport::wall_ms();
         for (device, candidates) in pending.due(now) {

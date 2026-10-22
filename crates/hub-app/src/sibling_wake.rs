@@ -209,8 +209,10 @@ enum Liveness {
     Retry(Duration),
     Asleep,
 }
-/// `session`: whether the target holds an active sibling session, `None` when the bounded
-/// session query did not answer. `contact_at`: its last successful contact with this device.
+/// Liveness is an active sibling session or a successful contact within
+/// [`RECENT_SIBLING_ACTIVITY`], never Space presence. `session` is `None` when the bounded
+/// session query did not answer; `contact_at` is the target's last successful contact with
+/// this device. A contact from before the message holds the wake back for at most that window.
 fn liveness(
     session: Option<bool>,
     contact_at: Option<u64>,
@@ -218,12 +220,14 @@ fn liveness(
     now_ms: u64,
 ) -> Liveness {
     let recent = RECENT_SIBLING_ACTIVITY.as_millis() as u64;
-    match session {
-        Some(true) => Liveness::Live,
-        _ if contact_at.is_some_and(|at| at >= arrived_ms) => Liveness::Live,
-        _ if contact_at.is_some_and(|at| now_ms.saturating_sub(at) < recent) => Liveness::Live,
-        None => Liveness::Retry(SESSION_RETRY),
-        Some(false) => Liveness::Asleep,
+    match (session, contact_at) {
+        (Some(true), _) => Liveness::Live,
+        (_, Some(at)) if at >= arrived_ms => Liveness::Live,
+        (_, Some(at)) if now_ms.saturating_sub(at) < recent => {
+            Liveness::Retry(Duration::from_millis(recent - now_ms.saturating_sub(at)))
+        }
+        (None, _) => Liveness::Retry(SESSION_RETRY),
+        (Some(false), _) => Liveness::Asleep,
     }
 }
 fn matches(state: &SiblingWakeState, message: Message, mention: bool) -> bool {

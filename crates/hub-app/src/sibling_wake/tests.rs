@@ -112,6 +112,30 @@ async fn a_session_timeout_keeps_the_batch_and_a_contact_after_arrival_ends_it()
 }
 
 #[test]
+fn presence_is_not_liveness_and_an_old_contact_holds_a_wake_back_for_at_most_thirty_seconds() {
+    let arrived_ms = 2_000_000;
+    let due_ms = arrived_ms + SIBLING_WAKE_DELAY.as_millis() as u64;
+    // A suspended phone: its Space presence may still read online for up to 25 min, but it
+    // has had no session and no contact for 30 s: it is woken once the deadline passes.
+    assert_eq!(
+        liveness(Some(false), Some(due_ms - 30_000), arrived_ms, due_ms),
+        Liveness::Asleep
+    );
+    assert_eq!(liveness(Some(false), None, arrived_ms, due_ms), Liveness::Asleep);
+    // A woken phone reconnected 5 s before the next message, then slept again: its contact
+    // holds the next wake back only until that contact is 30 s old.
+    let contact = arrived_ms - 5_000;
+    assert_eq!(
+        liveness(Some(false), Some(contact), arrived_ms, due_ms),
+        Liveness::Retry(Duration::from_secs(15))
+    );
+    assert_eq!(
+        liveness(Some(false), Some(contact), arrived_ms, contact + 30_000),
+        Liveness::Asleep
+    );
+}
+
+#[test]
 fn matching_and_any_device_read_suppression() {
     let mut interests = state();
     let msg = message(3);
