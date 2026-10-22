@@ -165,7 +165,7 @@ export function messageHandlers(context) {
       reactions: [],
       pinned: false,
       blockedAuthor: false,
-      newcomer: false,
+      newcomer: false, roleMention: false,
       replyTo: replyReference(channel, replyTo),
       review: null,
     };
@@ -378,7 +378,7 @@ export function messageHandlers(context) {
           reactions: [],
           pinned: false,
           blockedAuthor: false,
-          newcomer: false,
+          newcomer: false, roleMention: false,
           replyTo: null,
           review: null,
         });

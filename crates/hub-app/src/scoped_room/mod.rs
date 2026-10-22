@@ -188,6 +188,7 @@ mod member_profiles_tests;
 // P-PRESENCE-SCALE D4: the notices that tell a mentioned member's devices
 // of a message naming them, and the fetch they start.
 mod mention_notice;
+mod sibling_wake;
 // ADR 0055 plan slice B1a: test-only phase timers the measurement reads; its
 // session event counters serve the scale lab too.
 #[cfg(any(test, feature = "scale-lab"))]

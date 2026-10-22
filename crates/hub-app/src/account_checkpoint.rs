@@ -147,6 +147,103 @@ impl<'app> AccountCheckpointUseCases<'app> {
         Self { app }
     }
 
+    pub(crate) fn publish_sibling_wake_state(
+        &self,
+        device: &DeviceKeyBundle,
+        state: &hub_core::sibling_wake::SiblingWakeState,
+        at: u64,
+    ) -> Result<Option<OperationId>, AccountCheckpointError> {
+        let identity = self.local_identity(device)?;
+        let selector = local_selector(identity);
+        let mut prepared = self
+            .app
+            .prepare_rebuilt_account_view(identity.account_id())?;
+        self.retry(&mut prepared, |prepared| {
+            let latest = prepared
+                .base
+                .domain()
+                .decoded
+                .iter()
+                .filter(|op| {
+                    let body = &op.operation().unsigned.id_body;
+                    body.author_device_id == selector.device_id
+                        && body.author_device_generation == selector.device_generation
+                        && matches!(op.body(), DecodedDomainBody::SiblingWakeState(_))
+                })
+                .max_by_key(|op| op.operation().unsigned.id_body.source_seq);
+            if latest.is_some_and(
+                |op| matches!(op.body(), DecodedDomainBody::SiblingWakeState(old) if old == state),
+            ) {
+                return Ok(Step::Idle);
+            }
+            self.publish_own(
+                identity,
+                selector,
+                device,
+                prepared,
+                AccountOperationKind::SIBLING_WAKE_STATE,
+                encode_canonical_body(state)?,
+                at,
+            )
+        })
+    }
+
+    /// Publish up to 128 changed durable positions; return whether another bounded chunk remains.
+    /// Old positions survive interest updates and account-core rotation.
+    pub(crate) fn publish_sibling_wake_reads(
+        &self,
+        device: &DeviceKeyBundle,
+        at: u64,
+    ) -> Result<bool, AccountCheckpointError> {
+        let identity = self.local_identity(device)?;
+        let selector = local_selector(identity);
+        let mut prepared = self
+            .app
+            .prepare_rebuilt_account_view(identity.account_id())?;
+        let mut more = false;
+        self.retry(&mut prepared, |prepared| {
+            let observed = crate::sibling_wake::observed_reads(&prepared.base.domain().decoded);
+            let mut changed: Vec<_> = self
+                .app
+                .store()
+                .room_scoped_read_markers(identity.account_id())?
+                .into_iter()
+                .filter(|(room, channel, p)| {
+                    observed
+                        .get(&(*room, *channel))
+                        .is_none_or(|seen| *seen < (p.created_at_ms, p.operation_id))
+                })
+                .take(hub_core::sibling_wake::MAX_WAKE_READS + 1)
+                .map(|(room, channel, p)| hub_core::sibling_wake::WakeRead {
+                    room,
+                    channel,
+                    created_at_ms: p.created_at_ms,
+                    operation: p.operation_id,
+                })
+                .collect();
+            more = changed.len() > hub_core::sibling_wake::MAX_WAKE_READS;
+            changed.truncate(hub_core::sibling_wake::MAX_WAKE_READS);
+            if changed.is_empty() {
+                return Ok(Step::Idle);
+            }
+            let update = hub_core::sibling_wake::SiblingWakeReads {
+                version: WireVersion::new(),
+                reads: hub_core::bounded::BoundedVec::new(changed)?,
+                ext: Default::default(),
+            };
+            self.publish_own(
+                identity,
+                selector,
+                device,
+                prepared,
+                AccountOperationKind::SIBLING_WAKE_READS,
+                encode_canonical_body(&update)?,
+                at,
+            )
+        })?;
+        Ok(more)
+    }
+
     /// Declares, signed by `device`, that this device supports account-core rotation, unless
     /// its newest declaration already does. Runs at runtime start.
     pub fn declare_support(
@@ -942,6 +1039,8 @@ fn build_operation(
 
 #[derive(Debug, thiserror::Error)]
 pub enum AccountCheckpointError {
+    #[error(transparent)]
+    ReadMarkers(#[from] hub_store::RoomScopedReadMarkerError),
     #[error("local account is not initialized")]
     AccountNotInitialized,
     #[error("unlocked local device does not match the durable identity")]

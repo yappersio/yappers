@@ -256,6 +256,7 @@ pub struct AccountNetworkRuntime {
     relay_fallback: Option<RelayRouteTasks>,
     /// #37: keeps the message clock's server offset; stops with the network.
     _message_clock: crate::message_clock::MessageClockTask,
+    sibling_wake: crate::sibling_wake::SiblingWakeRuntime,
     relay_status: Option<RelayStatusPublisher>,
     /// The relay choice every status of this runtime is published with.
     relays: RelayChoice,
@@ -512,7 +513,22 @@ impl AccountNetworkRuntime {
                 content.blobs.clone(),
             )
         });
+        let sibling_wake = crate::sibling_wake::SiblingWakeRuntime::spawn(
+            crate::push_registration::PushNetwork {
+                app: Arc::clone(&app),
+                endpoint: server.endpoint().clone(),
+                device: server.signing_device(),
+                account_id: server.identity().account_id(),
+                destination: mailbox.destination(),
+                poll: backgrounds
+                    .mailbox_poll
+                    .as_ref()
+                    .map(MailboxPollRuntime::push_handle),
+            },
+            ScopedRoomSessionClient::clone(&backgrounds.scoped_room_sessions),
+        );
         Ok(Self {
+            sibling_wake,
             app,
             mode,
             authority_manifest_id: backgrounds.authority_manifest_id,
@@ -1345,6 +1361,7 @@ impl AccountNetworkRuntime {
         // Fence new typing actions before joining any other child runtime.
         self.server.cancel_dm_typing();
         let Self {
+            sibling_wake,
             route_reconcile,
             delivery_retry,
             mailbox_poll,
@@ -1367,6 +1384,7 @@ impl AccountNetworkRuntime {
             relays,
             ..
         } = self;
+        drop(sibling_wake);
         drop(route_reconcile);
         let mut first_failed = ChildShutdowns::default();
         first_failed

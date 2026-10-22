@@ -370,8 +370,19 @@ impl ScopedRoomUseCases {
             .collect();
         let topic = index::channel_topic(room_id, channel_id)?;
         let store = self.app.store();
+        let role_names: Vec<_> = state
+            .member_roles(local_account_id)
+            .into_iter()
+            .filter_map(|id| state.role(id).map(|role| role.name))
+            .collect();
         let mut shown = Vec::with_capacity(views.len());
         for view in views.iter_mut() {
+            view.role_mention = !view.newcomer
+                && !view.blocked_author
+                && view.review.is_none()
+                && view.author_account_id != local_account_id
+                && matches!(&view.content, super::projection::ScopedMessageContent::Available {text:Some(text),..}
+                    if role_names.iter().any(|name| crate::sibling_wake::mentions_name(text,name.as_str())));
             let target = view.create_operation_id;
             if !index::shows_marks(&self.app, room_id, channel_id, target)? {
                 continue;

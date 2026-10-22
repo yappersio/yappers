@@ -2563,6 +2563,17 @@ impl ScopedSpacePresence {
             .collect()
     }
 
+    /// Verified states of this account's devices, including relayed presence.
+    pub(super) fn active_devices(&self, account: AccountId, now_ms: u64) -> BTreeSet<DeviceId> {
+        self.state()
+            .rooms
+            .values()
+            .flat_map(|room| room.held.range(device_range(account)))
+            .filter(|(_, held)| held.is_online(now_ms))
+            .map(|((_, device), _)| *device)
+            .collect()
+    }
+
     /// Test-only: whether `room_id`'s book holds a state of `account_id`,
     /// an `OFFLINE` one included.
     #[cfg(test)]

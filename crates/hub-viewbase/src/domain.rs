@@ -157,6 +157,8 @@ pub enum DecodedDomainBody {
     SpaceDirectoryLeft(SpaceDirectoryLeft),
     AccountCheckpoint(AccountCheckpoint),
     DeviceFeatures(DeviceFeatures),
+    SiblingWakeState(hub_core::sibling_wake::SiblingWakeState),
+    SiblingWakeReads(hub_core::sibling_wake::SiblingWakeReads),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -488,6 +490,10 @@ fn decode_one(
         DecodedDomainBody::SpaceDirectoryLeft(decode_selected(bytes)?)
     } else if payload.operation_kind == AccountOperationKind::ACCOUNT_CHECKPOINT {
         DecodedDomainBody::AccountCheckpoint(decode_selected(bytes)?)
+    } else if payload.operation_kind == AccountOperationKind::SIBLING_WAKE_READS {
+        DecodedDomainBody::SiblingWakeReads(decode_selected(bytes)?)
+    } else if payload.operation_kind == AccountOperationKind::SIBLING_WAKE_STATE {
+        DecodedDomainBody::SiblingWakeState(decode_selected(bytes)?)
     } else if payload.operation_kind == AccountOperationKind::DEVICE_FEATURES {
         DecodedDomainBody::DeviceFeatures(decode_selected(bytes)?)
     } else {

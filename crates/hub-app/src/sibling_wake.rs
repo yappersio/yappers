@@ -1,0 +1,214 @@
+//! Event-driven, account-private wake hints. Loss of a hint never loses a message.
+use crate::HubApp;
+use hub_core::{
+    ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
+    sibling_wake::{SiblingWakeState, WakeChannel},
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Mutex, PoisonError},
+    time::Duration,
+};
+use tokio::{sync::Notify, time::Instant};
+
+mod mentions;
+mod runtime;
+pub use mentions::mentions_name;
+#[cfg(test)]
+mod tests;
+pub(crate) use runtime::SiblingWakeRuntime;
+pub const SIBLING_WAKE_DELAY: Duration = Duration::from_secs(10);
+const MAX_PENDING: usize = 4096;
+type Message = (RoomId, RoomChannelId, RoomOperationId);
+type Device = (DeviceId, u32);
+
+#[derive(Default)]
+pub(crate) struct WakeState {
+    local: Mutex<Option<(AccountId, SiblingWakeState)>>,
+    pub(crate) reads_dirty: std::sync::atomic::AtomicBool,
+    admitted: Mutex<BTreeMap<(AccountId, Message), (Instant, u64)>>,
+    pub(crate) changed: Notify,
+    pub(crate) catchup: Notify,
+}
+impl WakeState {
+    pub(crate) fn admitted(&self, account: AccountId, message: Message, created_at_ms: u64) {
+        let mut queued = self.admitted.lock().unwrap_or_else(PoisonError::into_inner);
+        if queued.len() < MAX_PENDING {
+            queued
+                .entry((account, message))
+                .or_insert_with(|| (Instant::now(), created_at_ms));
+        }
+        self.changed.notify_one();
+    }
+    pub(crate) fn read_changed(&self) {
+        self.reads_dirty
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.changed.notify_one();
+    }
+    pub(crate) fn local(&self, account: AccountId) -> Option<SiblingWakeState> {
+        self.local
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .filter(|(owner, _)| *owner == account)
+            .map(|(_, state)| state)
+    }
+}
+impl HubApp {
+    /// Expand All-message Spaces from native metadata, independent of WebView query caches.
+    pub fn set_sibling_wake_space_interests(
+        self: &std::sync::Arc<Self>,
+        account: AccountId,
+        enabled: bool,
+        all_spaces: Vec<RoomId>,
+        channels: Vec<WakeChannel>,
+        muted: Vec<RoomId>,
+    ) -> Result<(), &'static str> {
+        let mut selected = BTreeMap::new();
+        for room in all_spaces {
+            if muted.contains(&room) {
+                continue;
+            }
+            for channel in self.scoped_rooms().channels(room).unwrap_or_default() {
+                selected.insert(
+                    (room, channel.channel_id),
+                    WakeChannel {
+                        room,
+                        channel: channel.channel_id,
+                        all: true,
+                    },
+                );
+                if selected.len() > hub_core::sibling_wake::MAX_WAKE_CHANNELS {
+                    return Err("wake_interest_capacity");
+                }
+            }
+        }
+        for channel in channels {
+            selected.insert((channel.room, channel.channel), channel);
+        }
+        self.set_sibling_wake_interests(account, enabled, selected.into_values().collect(), muted)
+    }
+
+    /// Device-local notification policy, mirrored only into this account's signed core.
+    /// Reject overflow atomically: never silently discard a mute.
+    pub fn set_sibling_wake_interests(
+        &self,
+        account: AccountId,
+        enabled: bool,
+        mut channels: Vec<WakeChannel>,
+        mut muted_spaces: Vec<RoomId>,
+    ) -> Result<(), &'static str> {
+        use hub_core::{bounded::BoundedVec, codec::CanonicalBody, wire::WireVersion};
+        if self
+            .store()
+            .local_identity()
+            .map_err(|_| "wake_identity_unavailable")?
+            .is_none_or(|id| id.account_id() != account)
+        {
+            return Err("wake_account_mismatch");
+        }
+        channels.sort_by_key(|c| (c.room, c.channel));
+        muted_spaces.sort();
+        muted_spaces.dedup();
+        let next = SiblingWakeState {
+            version: WireVersion::new(),
+            enabled,
+            channels: BoundedVec::new(channels).map_err(|_| "wake_interest_capacity")?,
+            muted_spaces: BoundedVec::new(muted_spaces).map_err(|_| "wake_interest_capacity")?,
+            ext: Default::default(),
+        };
+        next.validate_shape().map_err(|_| "wake_interest_invalid")?;
+        let mut local = self
+            .sibling_wake
+            .local
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if local
+            .as_ref()
+            .is_none_or(|(owner, current)| *owner != account || current != &next)
+        {
+            *local = Some((account, next));
+            self.sibling_wake.changed.notify_one();
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Candidate {
+    message: Message,
+    created_at_ms: u64,
+    due: Instant,
+}
+#[derive(Default)]
+struct Pending(BTreeMap<(Device, Message), Candidate>);
+impl Pending {
+    fn insert(&mut self, device: Device, message: Message, created_at_ms: u64, arrived: Instant) {
+        if self.0.len() < MAX_PENDING {
+            self.0.entry((device, message)).or_insert(Candidate {
+                message,
+                created_at_ms,
+                due: arrived + SIBLING_WAKE_DELAY,
+            });
+        }
+    }
+    fn deadline(&self) -> Option<Instant> {
+        self.0.values().map(|c| c.due).min()
+    }
+    /// Drain the whole burst for each due device, even its later messages. One wake syncs all.
+    fn due(&mut self, now: Instant) -> BTreeMap<Device, Vec<Candidate>> {
+        let devices: BTreeSet<_> = self
+            .0
+            .iter()
+            .filter(|(_, c)| c.due <= now)
+            .map(|((d, _), _)| *d)
+            .collect();
+        let mut due = BTreeMap::<_, Vec<_>>::new();
+        self.0.retain(|(device, _), c| {
+            if devices.contains(device) {
+                due.entry(*device).or_default().push(*c);
+                false
+            } else {
+                true
+            }
+        });
+        due
+    }
+}
+fn matches(state: &SiblingWakeState, message: Message, mention: bool) -> bool {
+    state.enabled
+        && !state.muted_spaces.as_slice().contains(&message.0)
+        && match state
+            .channels
+            .as_slice()
+            .iter()
+            .find(|c| (c.room, c.channel) == (message.0, message.1))
+        {
+            Some(channel) => channel.all,
+            None => mention,
+        }
+}
+pub(crate) type ReadPositions = BTreeMap<(RoomId, RoomChannelId), (u64, RoomOperationId)>;
+pub(crate) fn observed_reads(
+    operations: &[hub_viewbase::domain::DecodedDomainOperation],
+) -> ReadPositions {
+    let mut positions = ReadPositions::new();
+    for op in operations {
+        let hub_viewbase::domain::DecodedDomainBody::SiblingWakeReads(update) = op.body() else {
+            continue;
+        };
+        for read in update.reads.as_slice() {
+            let position = (read.created_at_ms, read.operation);
+            positions
+                .entry((read.room, read.channel))
+                .and_modify(|old| *old = (*old).max(position))
+                .or_insert(position);
+        }
+    }
+    positions
+}
+fn read(positions: &ReadPositions, candidate: &Candidate) -> bool {
+    positions
+        .get(&(candidate.message.0, candidate.message.1))
+        .is_some_and(|position| *position >= (candidate.created_at_ms, candidate.message.2))
+}

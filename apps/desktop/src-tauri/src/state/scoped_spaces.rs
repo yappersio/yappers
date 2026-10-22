@@ -230,10 +230,11 @@ impl ScopedMessagePageResponse {
                     text,
                     received_at_ms: message.received_at_ms.unwrap_or(message.created_at_ms),
                     newcomer: message.newcomer,
-                    mentions_reader: message
-                        .reply_to
-                        .as_ref()
-                        .is_some_and(|reply| reply.mentions_reader),
+                    mentions_reader: message.role_mention
+                        || message
+                            .reply_to
+                            .as_ref()
+                            .is_some_and(|reply| reply.mentions_reader),
                 }
             })
             .collect()
@@ -447,6 +448,7 @@ pub(super) struct ScopedMessageDto {
     reply_to: Option<ScopedMessageReplyDto>,
     review: Option<ScopedMessageReviewDto>,
     newcomer: bool,
+    role_mention: bool,
 }
 
 /// Why a message waits for review (test round 1, T34):
@@ -657,6 +659,7 @@ pub(super) fn scoped_message_dto(view: ScopedMessageView) -> ScopedMessageDto {
         reply_to: view.reply_to.map(scoped_message_reply_dto),
         review: view.review.map(scoped_message_review_dto),
         newcomer: view.newcomer,
+        role_mention: view.role_mention,
     }
 }
 
@@ -2445,6 +2448,7 @@ mod tests {
                 "receivedAtMs",
                 "replyTo",
                 "review",
+                "roleMention",
             ]
         );
         assert_eq!(message["reactions"], serde_json::json!([]));
@@ -2739,6 +2743,7 @@ mod tests {
                 reply_to: None,
                 review: None,
                 newcomer: false,
+                role_mention: false,
             }
         }
 
@@ -2780,12 +2785,20 @@ mod tests {
             reply_to: None,
             review: None,
             newcomer: false,
+            role_mention: false,
         };
 
         let blocked = serde_json::to_value(scoped_message_dto(view(true))).unwrap();
         assert_eq!(blocked["blockedAuthor"], true);
         let shown = serde_json::to_value(scoped_message_dto(view(false))).unwrap();
         assert_eq!(shown["blockedAuthor"], false);
+        assert_eq!(shown["roleMention"], false);
+        let mut role_view = view(false);
+        role_view.role_mention = true;
+        assert_eq!(
+            serde_json::to_value(scoped_message_dto(role_view)).unwrap()["roleMention"],
+            true
+        );
         let mut keys: Vec<&String> = shown.as_object().unwrap().keys().collect();
         keys.sort_unstable();
         assert_eq!(
@@ -2806,6 +2819,7 @@ mod tests {
                 "receivedAtMs",
                 "replyTo",
                 "review",
+                "roleMention",
             ]
         );
     }
@@ -2835,6 +2849,7 @@ mod tests {
             reply_to: None,
             review,
             newcomer: false,
+            role_mention: false,
         };
 
         let held = serde_json::to_value(scoped_message_dto(view(Some(ScopedMessageReview {
@@ -2883,6 +2898,7 @@ mod tests {
             }),
             review: None,
             newcomer: false,
+            role_mention: false,
         };
         let reply_of = |state| {
             serde_json::to_value(scoped_message_dto(view(state))).unwrap()["replyTo"].clone()

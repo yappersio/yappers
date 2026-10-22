@@ -166,6 +166,8 @@ export interface ScopedMessage {
    * Every parsed message carries it; the send queue's own rows may leave it out.
    */
   newcomer?: boolean;
+  /** Set on backend projections; optimistic own-send rows may omit it. */
+  roleMention?: boolean;
 }
 
 export function parseScopedMessageAttachment(value: unknown): ScopedMessageAttachment {
@@ -349,6 +351,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
       "replyTo",
       "review",
       "newcomer",
+      "roleMention",
     ],
     "Scoped message",
   );
@@ -369,6 +372,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
   assertBoolean(message.pinned, "pinned");
   assertBoolean(message.blockedAuthor, "blockedAuthor");
   assertBoolean(message.newcomer, "newcomer");
+  assertBoolean(message.roleMention, "roleMention");
   const replyTo = message.replyTo === null ? null : parseScopedMessageReply(message.replyTo);
   const review = message.review === null ? null : parseScopedMessageReview(message.review);
   return {
@@ -388,6 +392,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
     replyTo,
     review,
     newcomer: message.newcomer,
+    roleMention: message.roleMention,
   };
 }
 

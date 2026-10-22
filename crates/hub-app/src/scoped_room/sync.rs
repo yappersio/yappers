@@ -2215,6 +2215,7 @@ async fn run_scoped_sync_loop_body(
                 )),
                 work = async { tokio::select! {
                 _ = interval.tick() => LoopStep::Tick,
+                _ = app.sibling_wake.catchup.notified() => LoopStep::Tick,
                 _ = peer.opening.refresh_due() => LoopStep::OpeningRefresh,
                 _ = wait_bundle_due(bundle_due) => LoopStep::BundleDue,
                 _ = wait_history_due(history_due), if history_active => LoopStep::HistoryDue,

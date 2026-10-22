@@ -2828,6 +2828,13 @@ impl ScopedRoomUseCases {
         let mut space_changed = false;
         for operation in newly_admitted {
             let scope = &operation.unsigned.id_body.scope;
+            if let Some(channel) = scope.channel_id
+                && operation.unsigned.id_body.author_account_id != local_account_id
+                && !super::blocks::is_blocked(&self.app,operation.unsigned.id_body.author_account_id)
+                && hub_core::channel_publication::decode_scoped_channel_publication(operation)
+                    .is_ok_and(|p| p.kind == hub_core::channel_publication::ChannelPublicationKind::MESSAGE_CREATED) {
+                self.app.sibling_wake.admitted(local_account_id,(room_id,channel,operation.unsigned.operation_id),operation.unsigned.id_body.created_at_ms);
+            }
             if let Some(channel_id) = scope.channel_id {
                 channel_ids.insert(channel_id);
                 space_changed |= scope.kind != RoomScopeKind::WRITER_LANE;

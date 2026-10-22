@@ -928,6 +928,10 @@ impl PriorityRuntime {
         self.inputs.insert(room, input);
         self.record_plan(app);
     }
+    pub(super) fn push_wake(&mut self) {
+        self.last_visit.clear();
+        self.maintenance_dirty.extend(self.inputs.keys().copied());
+    }
     pub(super) fn activity(&mut self, app: &Arc<HubApp>, room: RoomId) {
         if !self.signals.contains_key(&room) && self.signals.len() >= PRIORITY_ROOM_CAP {
             self.failed = true;

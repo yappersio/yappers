@@ -36,8 +36,6 @@ const MAX_NOTICE_BODY: usize = 160;
 const PAGE_MESSAGES: usize = 20;
 /// The conversations whose last notified message is remembered.
 const MAX_REMEMBERED: usize = 512;
-/// A name shorter than this is never a mention (`mentions.ts`).
-const MIN_NAME_CHARS: usize = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -152,11 +150,64 @@ static TOLD: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
 /// The webview's snapshot of the rules (see the module doc); `null` forgets it, and nothing
 /// notifies from here until the next one.
 #[tauri::command]
-pub fn set_background_notify_policy(policy: Option<Policy>) -> Result<(), String> {
+pub fn set_background_notify_policy(
+    state: tauri::State<'_, crate::state::DesktopState>,
+    policy: Option<Policy>,
+) -> Result<(), String> {
     let policy = match policy {
         Some(policy) if !policy.bounded() => return Err("background_policy_too_large".to_owned()),
         other => other.map(Arc::new),
     };
+    if let Some(policy) = &policy {
+        let mut channels = std::collections::BTreeMap::new();
+        let mut muted = policy.muted_spaces.clone();
+        muted.extend(
+            policy
+                .levels
+                .iter()
+                .filter(|(_, level)| **level == Level::Nothing)
+                .map(|(room, _)| room.clone()),
+        );
+        muted.extend(
+            policy
+                .muted_chats
+                .iter()
+                .filter_map(|key| key.strip_prefix("group:").map(str::to_owned)),
+        );
+        for (room, space) in &policy.spaces {
+            for channel in space.channels.keys() {
+                match channel_level(policy, room, channel) {
+                    Some(Level::All) => {
+                        channels.insert((room.clone(), channel.clone()), true);
+                    }
+                    None | Some(Level::Nothing) => {
+                        channels.insert((room.clone(), channel.clone()), false);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for key in &policy.muted_channels {
+            if let Some((room, channel)) = key.split_once('/') {
+                channels.insert((room.to_owned(), channel.to_owned()), false);
+            }
+        }
+        state.sibling_wake_interests(
+            &policy.account_id,
+            policy.open(),
+            policy
+                .levels
+                .iter()
+                .filter(|(_, level)| **level == Level::All)
+                .map(|(room, _)| room.clone())
+                .collect(),
+            channels
+                .into_iter()
+                .map(|((r, c), all)| (r, c, all))
+                .collect(),
+            muted,
+        )?;
+    }
     *POLICY.lock().unwrap_or_else(PoisonError::into_inner) = policy;
     Ok(())
 }
@@ -402,69 +453,7 @@ pub(crate) fn call_notice(policy: &Policy, peer: &str, locked: bool) -> Notice {
 
 // -- Mentions (`mentions.ts`) --
 
-/// Lower case without the accents of Latin letters, the Turkish dotless i as i, whitespace runs
-/// folded to one space. The webview folds with full Unicode decomposition; this covers the
-/// letters names are written with here.
-fn fold(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    let mut space = false;
-    for character in value.trim().chars().flat_map(char::to_lowercase) {
-        if character.is_whitespace() {
-            space = true;
-            continue;
-        }
-        if ('\u{300}'..='\u{36f}').contains(&character) {
-            continue;
-        }
-        if space && !out.is_empty() {
-            out.push(' ');
-        }
-        space = false;
-        out.push(match character {
-            'à'..='å' | 'ā' | 'ă' | 'ą' => 'a',
-            'ç' | 'ć' | 'č' => 'c',
-            'è'..='ë' | 'ē' | 'ę' | 'ě' => 'e',
-            'ì'..='ï' | 'ı' | 'ī' | 'į' => 'i',
-            'ğ' => 'g',
-            'ñ' | 'ń' | 'ň' => 'n',
-            'ò'..='ö' | 'ø' | 'ō' | 'ő' => 'o',
-            'ş' | 'ś' | 'š' => 's',
-            'ù'..='ü' | 'ū' | 'ů' | 'ű' => 'u',
-            'ý' | 'ÿ' => 'y',
-            'ž' | 'ź' | 'ż' => 'z',
-            other => other,
-        });
-    }
-    out
-}
-
-fn word(character: char) -> bool {
-    character.is_alphanumeric() || character == '_'
-}
-
-/// Whether `text` mentions `name`: "@name" at word boundaries, case and accents aside.
-fn mentions_name(text: &str, name: &str) -> bool {
-    let target = fold(name);
-    if target.chars().count() < MIN_NAME_CHARS {
-        return false;
-    }
-    let haystack = fold(text);
-    let needle = format!("@{target}");
-    let mut from = 0;
-    while let Some(found) = haystack[from..].find(&needle) {
-        let at = from + found;
-        let before = haystack[..at].chars().next_back();
-        let after = haystack[at + needle.len()..].chars().next();
-        if !before.is_some_and(|c| word(c) || c == '.') && !after.is_some_and(word) {
-            return true;
-        }
-        from = at + 1;
-        while !haystack.is_char_boundary(from) {
-            from += 1;
-        }
-    }
-    false
-}
+use hub_app::sibling_wake::mentions_name;
 
 fn mentions_any(text: &str, names: &[String]) -> bool {
     names.iter().any(|name| mentions_name(text, name))

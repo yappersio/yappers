@@ -245,6 +245,10 @@ impl AccountOperationPayload {
             decode_canonical_body::<SpaceDirectoryLeft>(bytes).map(|_| ())
         } else if self.operation_kind == AccountOperationKind::ACCOUNT_CHECKPOINT {
             decode_canonical_body::<AccountCheckpoint>(bytes).map(|_| ())
+        } else if self.operation_kind == AccountOperationKind::SIBLING_WAKE_READS {
+            decode_canonical_body::<crate::sibling_wake::SiblingWakeReads>(bytes).map(|_| ())
+        } else if self.operation_kind == AccountOperationKind::SIBLING_WAKE_STATE {
+            decode_canonical_body::<crate::sibling_wake::SiblingWakeState>(bytes).map(|_| ())
         } else if self.operation_kind == AccountOperationKind::DEVICE_FEATURES {
             decode_canonical_body::<DeviceFeatures>(bytes).map(|_| ())
         } else {

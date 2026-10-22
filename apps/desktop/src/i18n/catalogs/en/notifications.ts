@@ -8,7 +8,7 @@ export const notificationsMessages = {
   section: "Notifications",
   title: "Notifications",
   pushLabel: "Wake-up push",
-  pushHint: "Lets your phone check for new messages while Yappers is closed. The push carries no message content.",
+  pushHint: "Lets your phone check for new messages while Yappers is closed. The push carries no message content. Your other devices can wake this one for mentions and replies.",
   pushPrivacy: "Off by default in privacy mode.",
   pushUnsupported: "Wake-up push is unavailable.",
   pushEnabled: "Wake-up push turned on.",

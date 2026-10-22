@@ -77,7 +77,12 @@ pub(in crate::scoped_room) fn reconcile_own_read_for_commit_with_before_write(
             .invalidate_own_read_ready(account, room_id);
     }
     match result {
-        Ok(outcome) => Ok(outcome.changed && !outcome.deferred),
+        Ok(outcome) => {
+            if outcome.changed {
+                app.sibling_wake.read_changed();
+            }
+            Ok(outcome.changed && !outcome.deferred)
+        }
         Err(error) => {
             // The source/index is already committed. Ancillary own-read
             // reconciliation never makes its author retry that durable source.

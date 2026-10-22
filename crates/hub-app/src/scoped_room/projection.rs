@@ -635,16 +635,15 @@ impl ScopedMessageCursor {
     }
 
     /// This cursor's own `created_at_ms` half of its G9 position.
-    /// `pub(super)` for the same reason as [`Self::new`]: meaningful to
-    /// [`super::read_marker`]'s own durable storage, never to an external
-    /// caller, who only ever treats a cursor as opaque.
-    pub(super) const fn created_at_ms(&self) -> u64 {
+    /// Crate-visible for durable marker and sibling-wake comparisons. External
+    /// callers still treat the cursor as opaque; construction stays within this module.
+    pub(crate) const fn created_at_ms(&self) -> u64 {
         self.created_at_ms
     }
 
     /// This cursor's own `operation_id` half of its G9 position. See
     /// [`Self::created_at_ms`].
-    pub(super) const fn operation_id(&self) -> RoomOperationId {
+    pub(crate) const fn operation_id(&self) -> RoomOperationId {
         self.operation_id
     }
 }
@@ -917,6 +916,8 @@ pub struct ScopedMessageView {
     /// text, fetches its attachments only when asked, and notifies nobody
     /// of its mentions.
     pub newcomer: bool,
+    /// A plaintext mention of a role currently assigned to the reader.
+    pub role_mention: bool,
 }
 
 /// The message a reply answers (test round 1, T20): the target's create
@@ -2183,6 +2184,7 @@ impl ScopedRoomUseCases {
                 reply_to: None,
                 review: None,
                 newcomer: message.newcomer,
+                role_mention: false,
             });
         }
         let Some(current) = &message.current else {
@@ -2202,6 +2204,7 @@ impl ScopedRoomUseCases {
                 reply_to: None,
                 review: None,
                 newcomer: message.newcomer,
+                role_mention: false,
             });
         };
         let edited = current.unsigned.operation_id != create_operation_id;
@@ -2247,6 +2250,7 @@ impl ScopedRoomUseCases {
             }),
             review,
             newcomer: message.newcomer,
+            role_mention: false,
         })
     }
 

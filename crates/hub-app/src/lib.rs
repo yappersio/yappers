@@ -73,6 +73,7 @@ pub mod downloads;
 mod lock_settings;
 mod own_devices;
 mod runtime_actor;
+pub mod sibling_wake;
 pub use dm_typing::{DmTypingError, DmTypingEvent, DmTypingSendOutcome, DmTypingSender};
 mod dm_pin_reconciliation;
 mod friend_code_resolution;
@@ -643,6 +644,7 @@ pub struct HubApp {
     friend_recovery_hints: account_restore::friends::FriendRecoveryHints,
     /// #34: this account's devices' declared labels and last-run times ([`own_devices`]).
     own_devices: own_devices::OwnDevicesState,
+    sibling_wake: sibling_wake::WakeState,
     /// A-12: the friend packet connections every delivery attempt reuses, one
     /// per peer device while a conversation is active; the network that stops
     /// their endpoint closes them (`AccountProtocolServer::shutdown`).
@@ -833,6 +835,7 @@ impl HubApp {
             account_restore: account_restore::AccountRestoreState::default(),
             friend_recovery_hints: account_restore::friends::FriendRecoveryHints::default(),
             own_devices: own_devices::OwnDevicesState::default(),
+            sibling_wake: Default::default(),
             friend_packet_connections: hub_net::ConnectionPool::default(),
             dm_typing: Arc::new(dm_typing::DmTypingRegistry::default()),
             content_lifecycle: content_lifecycle::ContentLifecycle::new(),

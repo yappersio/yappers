@@ -23,6 +23,7 @@ export interface BackgroundCopy {
 
 /** The most entries of one kind pushed; Rust refuses more than 4096. */
 const MAX_ENTRIES = 2_048;
+let lastSnapshot: string | null = null;
 
 export function backgroundPolicy(accountId: string, copy: BackgroundCopy) {
   const preferences = notificationPreferencesStore.getState().preferences;
@@ -70,7 +71,12 @@ export function pushBackgroundPolicy(accountId: string | null, copy: BackgroundC
     const policy = accountId === null ? null : backgroundPolicy(accountId, copy);
     // An account not loaded yet keeps the last snapshot; only a departed one clears it.
     if (accountId !== null && policy === null) return;
-    void invoke("set_background_notify_policy", { policy }).catch(() => undefined);
+    const snapshot = JSON.stringify(policy);
+    if (snapshot === lastSnapshot) return;
+    lastSnapshot = snapshot;
+    void invoke("set_background_notify_policy", { policy }).catch(() => {
+      if (lastSnapshot === snapshot) lastSnapshot = null;
+    });
   } catch {
     // No native side: nothing to keep.
   }

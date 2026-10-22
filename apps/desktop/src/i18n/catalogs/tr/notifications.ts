@@ -5,7 +5,7 @@ export const notificationsMessages: MessageCatalog["notifications"] = {
   section: "Bildirimler",
   title: "Bildirimler",
   pushLabel: "Uyandırma bildirimi",
-  pushHint: "Yappers kapalıyken telefonun yeni mesajları kontrol etmesini sağlar. Bildirim mesaj içeriği taşımaz.",
+  pushHint: "Yappers kapalıyken telefonun yeni mesajları kontrol etmesini sağlar. Bildirim mesaj içeriği taşımaz. Diğer cihazların, bahsetmeler ve yanıtlar için bu cihazı uyandırabilir.",
   pushPrivacy: "Gizlilik modunda varsayılan olarak kapalı.",
   pushUnsupported: "Uyandırma bildirimi kullanılamıyor.",
   pushEnabled: "Uyandırma bildirimi açıldı.",

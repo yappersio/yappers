@@ -1,0 +1,546 @@
+//! Actual signed account state, admission, deadline, local mailbox and HTTP gateway.
+use super::*;
+use hub_core::{
+    bounded::BoundedVec,
+    codec::{decode_canonical_body, encode_canonical_body},
+    push::{PushWakeBatchResponse, PushWakeClass, PushWakeResult, SignedPushWakeBatch},
+    wire::WireVersion,
+};
+use hub_crypto::push::{PushGatewaySecret, verify_push_wake_batch};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+async fn gateway() -> (
+    String,
+    Arc<PushGatewaySecret>,
+    tokio::sync::mpsc::UnboundedReceiver<PushWakeClass>,
+    tokio::task::JoinHandle<()>,
+) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let key = Arc::new(PushGatewaySecret::generate(&mut OsEntropy).unwrap());
+    let (send, receive) = tokio::sync::mpsc::unbounded_channel();
+    let secret = key.clone();
+    let task = tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let send = send.clone();
+            let secret = secret.clone();
+            tokio::spawn(async move {
+                let mut bytes = Vec::new();
+                let mut buffer = [0; 4096];
+                let (start, length) = loop {
+                    let n = stream.read(&mut buffer).await.unwrap();
+                    assert_ne!(n, 0);
+                    bytes.extend_from_slice(&buffer[..n]);
+                    assert!(bytes.len() < 100_000);
+                    if let Some(start) = bytes.windows(4).position(|p| p == b"\r\n\r\n") {
+                        let headers = String::from_utf8(bytes[..start].to_vec()).unwrap();
+                        let length = headers
+                            .lines()
+                            .find_map(|line| {
+                                line.to_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|n| n.trim().parse::<usize>().unwrap())
+                            })
+                            .unwrap();
+                        break (start + 4, length);
+                    }
+                };
+                while bytes.len() < start + length {
+                    let n = stream.read(&mut buffer).await.unwrap();
+                    assert_ne!(n, 0);
+                    bytes.extend_from_slice(&buffer[..n]);
+                }
+                let signed: SignedPushWakeBatch =
+                    decode_canonical_body(&bytes[start..start + length]).unwrap();
+                let batch = verify_push_wake_batch(&signed).unwrap();
+                let mut results = Vec::new();
+                for wake in batch.wakes.into_inner() {
+                    let token = hub_crypto::push::open_push_registration(
+                        &secret,
+                        batch.mailbox_endpoint_id,
+                        &wake.registration,
+                    )
+                    .unwrap();
+                    assert_eq!(token.token.as_slice(), b"phone-only");
+                    send.send(wake.class).unwrap();
+                    results.push(PushWakeResult::SENT);
+                }
+                let body = encode_canonical_body(&PushWakeBatchResponse {
+                    version: WireVersion::new(),
+                    results: BoundedVec::new(results).unwrap(),
+                    ext: Default::default(),
+                })
+                .unwrap();
+                stream
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+                stream.write_all(&body).await.unwrap();
+            });
+        }
+    });
+    (url, key, receive, task)
+}
+
+#[tokio::test]
+async fn sibling_wake_real_deadline_gateway_read_and_live_cancellation() {
+    let seed = fresh_seed();
+    let pc = Device::open("wake-pc-net", Some(&seed)).await;
+    let phone = Device::open("wake-phone-net", Some(&seed)).await;
+    pair(&pc, &phone);
+    let sender = Device::create("wake-sender-net").await;
+    let at = test_now_ms();
+    pc.app
+        .profile_authoring()
+        .set(
+            &pc.device,
+            crate::ProfileUpdate {
+                display_name: hub_core::domain::ProfileDisplayName::new("Wake Reader".into())
+                    .unwrap(),
+                about: None,
+                status: None,
+                avatar: crate::ProfileAvatarUpdate::Keep,
+                banner: crate::ProfileBannerUpdate::Keep,
+            },
+            at,
+        )
+        .unwrap();
+    let (room, channel, _) = room_with_members(&pc, &[&sender], at);
+    pc.app
+        .set_sibling_wake_interests(pc.account_id(), true, vec![], vec![])
+        .unwrap();
+    phone
+        .app
+        .set_sibling_wake_interests(phone.account_id(), true, vec![], vec![])
+        .unwrap();
+    phone
+        .app
+        .account_checkpoints()
+        .publish_sibling_wake_state(
+            &phone.device,
+            &phone.app.sibling_wake.local(phone.account_id()).unwrap(),
+            at + 200,
+        )
+        .unwrap();
+    sync_account_core(&phone, &pc);
+    let (url, key, mut wakes, gateway_task) = gateway().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mailbox = hub_mailbox::MailboxService::start(
+        hub_mailbox::MailboxServiceConfig::load_or_create(
+            Some(dir.path()),
+            EndpointMode::LocalOnly,
+        )
+        .unwrap()
+        .with_push(hub_mailbox::MailboxPushSettings::from_flags(
+            Some(url),
+            false,
+        )),
+    )
+    .await
+    .unwrap();
+    let route = crate::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
+    phone
+        .app
+        .unlock_app_password(VaultPassword::new(&phone.password), test_now_ms())
+        .await
+        .unwrap();
+    pc.app
+        .unlock_app_password(VaultPassword::new(&pc.password), test_now_ms())
+        .await
+        .unwrap();
+    let phone_net = crate::AccountNetworkSupervisor::start(
+        phone.app.clone(),
+        EndpointMode::LocalOnly,
+        route.clone(),
+    )
+    .await
+    .unwrap();
+    let phone_push = phone_net.push_network().unwrap();
+    let card = phone
+        .app
+        .prepare_local_hub_card_for_active_device(
+            phone.identity,
+            &phone_push.endpoint,
+            &phone.device,
+            &route,
+            test_now_ms(),
+            &mut OsEntropy,
+        )
+        .unwrap();
+    phone
+        .app
+        .publish_local_hub_card_for_active_device(
+            phone.identity,
+            &phone_push.endpoint,
+            &phone.device,
+            &route,
+            &card,
+            test_now_ms(),
+        )
+        .await
+        .unwrap();
+    let descriptor = hub_net::push::PushGatewayDescriptor {
+        key_id: hub_crypto::push::push_gateway_key_id(key.public_key()),
+        public_key: key.public_key(),
+    };
+    phone_net
+        .push_network()
+        .unwrap()
+        .register_with_gateways(
+            Some(hub_core::push::PushRegistrationPlain {
+                version: WireVersion::new(),
+                platform: hub_core::push::PushPlatform::FCM,
+                environment: hub_core::push::PushEnvironment::PRODUCTION,
+                token: hub_core::bounded::BoundedBytes::new(b"phone-only".to_vec()).unwrap(),
+                voip_token: None,
+                created_at_ms: test_now_ms(),
+                ext: Default::default(),
+            }),
+            test_now_ms(),
+            &[descriptor],
+        )
+        .await
+        .unwrap();
+    phone_net.shutdown().await.unwrap();
+    let pc_net = crate::AccountNetworkSupervisor::start(
+        pc.app.clone(),
+        EndpointMode::LocalOnly,
+        route.clone(),
+    )
+    .await
+    .unwrap();
+    // Own message and a plain message in a mentions-only channel do not wake.
+    send(&pc, room, channel, "question", test_now_ms());
+    import_room(&pc, &sender, room, channel);
+    let own = pc
+        .app
+        .scoped_rooms()
+        .messages(
+            &pc.device,
+            room,
+            channel,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 10,
+            },
+        )
+        .unwrap()
+        .messages[0]
+        .create_operation_id;
+    send(&sender, room, channel, "ordinary", test_now_ms());
+    import_room(&sender, &pc, room, channel);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(11), wakes.recv())
+            .await
+            .is_err()
+    );
+    let reply = sender
+        .app
+        .scoped_rooms()
+        .send_reply(&sender.device, room, channel, "answer", own, test_now_ms())
+        .unwrap();
+    let start = tokio::time::Instant::now();
+    import_room(&sender, &pc, room, channel);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(8), wakes.recv())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(6), wakes.recv())
+            .await
+            .unwrap(),
+        Some(PushWakeClass::MESSAGE)
+    );
+    assert!(start.elapsed() >= Duration::from_secs(10));
+    // Re-importing the same signed create is not another arrival.
+    import_room(&sender, &pc, room, channel);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(6), wakes.recv())
+            .await
+            .is_err()
+    );
+    // A read on a sibling syncs to the PC and cancels an unread wake there.
+    register(&phone, &sender, room);
+    import_room(&pc, &phone, room, channel);
+    let read_reply = sender
+        .app
+        .scoped_rooms()
+        .send_reply(
+            &sender.device,
+            room,
+            channel,
+            "read elsewhere",
+            own,
+            test_now_ms(),
+        )
+        .unwrap();
+    import_room(&sender, &pc, room, channel);
+    import_room(&sender, &phone, room, channel);
+    phone
+        .app
+        .scoped_rooms()
+        .mark_channel_read(room, channel, read_reply.operation_id)
+        .unwrap();
+    assert!(
+        !phone
+            .app
+            .account_checkpoints()
+            .publish_sibling_wake_reads(&phone.device, test_now_ms())
+            .unwrap()
+    );
+    sync_account_core(&phone, &pc);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(11), wakes.recv())
+            .await
+            .is_err()
+    );
+    // A local read also suppresses; the old receipt must not suppress a newer message.
+    let local = sender
+        .app
+        .scoped_rooms()
+        .send_reply(
+            &sender.device,
+            room,
+            channel,
+            "read here",
+            own,
+            test_now_ms(),
+        )
+        .unwrap();
+    import_room(&sender, &pc, room, channel);
+    pc.app
+        .scoped_rooms()
+        .mark_channel_read(room, channel, local.operation_id)
+        .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(11), wakes.recv())
+            .await
+            .is_err()
+    );
+    assert_ne!(reply.operation_id, local.operation_id);
+
+    // The offline device's All setting, not the PC's Mentions setting, admits this burst.
+    phone
+        .app
+        .set_sibling_wake_interests(
+            phone.account_id(),
+            true,
+            vec![hub_core::sibling_wake::WakeChannel {
+                room,
+                channel,
+                all: true,
+            }],
+            vec![],
+        )
+        .unwrap();
+    phone
+        .app
+        .account_checkpoints()
+        .publish_sibling_wake_state(
+            &phone.device,
+            &phone.app.sibling_wake.local(phone.account_id()).unwrap(),
+            test_now_ms(),
+        )
+        .unwrap();
+    sync_account_core(&phone, &pc);
+    // Authored at the permitted pace; delivered together as one arrival burst.
+    let burst_at = test_now_ms();
+    for n in 0..20 {
+        send(
+            &sender,
+            room,
+            channel,
+            &format!("ordinary burst {n}"),
+            burst_at + n * 1_000,
+        );
+    }
+    import_room(&sender, &pc, room, channel);
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(15), wakes.recv())
+            .await
+            .unwrap(),
+        Some(PushWakeClass::MESSAGE)
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_secs(11), wakes.recv())
+            .await
+            .is_err()
+    );
+    phone
+        .app
+        .set_sibling_wake_interests(phone.account_id(), true, vec![], vec![])
+        .unwrap();
+    phone
+        .app
+        .account_checkpoints()
+        .publish_sibling_wake_state(
+            &phone.device,
+            &phone.app.sibling_wake.local(phone.account_id()).unwrap(),
+            test_now_ms(),
+        )
+        .unwrap();
+    sync_account_core(&phone, &pc);
+    let mention_at = test_now_ms();
+    for n in 0..20 {
+        send(
+            &sender,
+            room,
+            channel,
+            &format!("@Wake Reader mention {n}"),
+            mention_at + n * 1_000,
+        );
+    }
+    import_room(&sender, &pc, room, channel);
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(15), wakes.recv())
+            .await
+            .unwrap(),
+        Some(PushWakeClass::MESSAGE)
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_secs(11), wakes.recv())
+            .await
+            .is_err()
+    );
+    phone
+        .app
+        .set_sibling_wake_interests(phone.account_id(), true, vec![], vec![room])
+        .unwrap();
+    phone
+        .app
+        .account_checkpoints()
+        .publish_sibling_wake_state(
+            &phone.device,
+            &phone.app.sibling_wake.local(phone.account_id()).unwrap(),
+            test_now_ms(),
+        )
+        .unwrap();
+    sync_account_core(&phone, &pc);
+    send(
+        &sender,
+        room,
+        channel,
+        "@Wake Reader target muted",
+        test_now_ms(),
+    );
+    import_room(&sender, &pc, room, channel);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(11), wakes.recv())
+            .await
+            .is_err()
+    );
+    phone
+        .app
+        .set_sibling_wake_interests(phone.account_id(), true, vec![], vec![])
+        .unwrap();
+    phone
+        .app
+        .account_checkpoints()
+        .publish_sibling_wake_state(
+            &phone.device,
+            &phone.app.sibling_wake.local(phone.account_id()).unwrap(),
+            test_now_ms(),
+        )
+        .unwrap();
+    sync_account_core(&phone, &pc);
+    pc.app
+        .update_scoped_session_priorities(crate::ScopedSessionPriorityUpdate::Snapshot {
+            choices: vec![],
+            muted_spaces: vec![room],
+            muted_channels: vec![],
+        })
+        .unwrap();
+    send(
+        &sender,
+        room,
+        channel,
+        "@Wake Reader only PC muted",
+        test_now_ms(),
+    );
+    import_room(&sender, &pc, room, channel);
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(15), wakes.recv())
+            .await
+            .unwrap(),
+        Some(PushWakeClass::MESSAGE),
+        "use the phone's policy"
+    );
+    // The same contact observation the authenticated catalog ingress publishes:
+    // it arrives inside the delay, and also suppresses the next candidate at admission.
+    send(
+        &sender,
+        room,
+        channel,
+        "@Wake Reader before active",
+        test_now_ms(),
+    );
+    import_room(&sender, &pc, room, channel);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    pc.app.note_sibling_contact(
+        pc.account_id(),
+        (pc.device_id(), pc.device.generation()),
+        (phone.device_id(), phone.device.generation()),
+    );
+    send(
+        &sender,
+        room,
+        channel,
+        "@Wake Reader already active",
+        test_now_ms(),
+    );
+    import_room(&sender, &pc, room, channel);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(11), wakes.recv())
+            .await
+            .is_err()
+    );
+    let mut account_sync = pc.app.subscribe_account_sync_wakes();
+    pc_net
+        .push_network()
+        .unwrap()
+        .handle_push_wake(PushWakeClass::CALL, Duration::ZERO)
+        .await;
+    assert!(
+        !account_sync.has_changed().unwrap(),
+        "calls keep their existing mailbox-only wake path"
+    );
+    let wake_started = tokio::time::Instant::now();
+    pc_net
+        .push_network()
+        .unwrap()
+        .handle_push_wake(PushWakeClass::MESSAGE, Duration::from_millis(50))
+        .await;
+    assert!(
+        wake_started.elapsed() >= Duration::from_millis(50),
+        "Space sync retains the native wake window"
+    );
+    assert!(
+        wake_started.elapsed() < Duration::from_secs(2),
+        "the wake budget is finite"
+    );
+    assert!(
+        account_sync.has_changed().unwrap(),
+        "MESSAGE nudges bounded account sync for unknown Spaces"
+    );
+    account_sync.borrow_and_update();
+    pc_net
+        .push_network()
+        .unwrap()
+        .handle_push_wake(PushWakeClass::MESSAGE, Duration::from_millis(1))
+        .await;
+    assert!(
+        !account_sync.has_changed().unwrap(),
+        "weak hints retain the existing one-minute spacing"
+    );
+    pc_net.shutdown().await.unwrap();
+    mailbox.shutdown().await.unwrap();
+    gateway_task.abort();
+}

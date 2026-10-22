@@ -195,12 +195,9 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
   fun showBackground(accountId: String, title: String, body: String, target: String?): Boolean {
     if (closed || !AndroidPushBridge.background()) return false
     // The authenticated message observer, not fetched control-item counts, decides what is new.
-    // With FCM enabled background notices are generic even if content display is enabled.
-    val generic = AndroidPushBridge.enabled(activity)
-    val locale = activity.getSharedPreferences("voice_ui", 0).getString("locale", null)
-    val copy = if (locale == "tr") "Yeni mesaj" else "New message"
-    return post(accountId, if (generic) activity.getString(R.string.app_name) else title,
-      if (generic) copy else body, target ?: "", false, null, forceGeneric = generic)
+    // Warm, locally decrypted notices follow the device's content and Lock settings.
+    // ColdPushNotifications remains generic and never starts the core.
+    return post(accountId, title, body, target ?: "", false, null)
   }
 
   /** An incoming call while the webview is paused: full screen where allowed, else heads-up. */

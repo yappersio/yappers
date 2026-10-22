@@ -1201,9 +1201,8 @@ enum RuntimeCommand {
     },
     /// Test-only (ADR 0055 plan slice S37d): see
     /// [`ScopedRoomSessionRuntime::sibling_peers`]'s own doc.
-    #[cfg(test)]
     SiblingPeers {
-        room_id: RoomId,
+        room_id: Option<RoomId>,
         reply: oneshot::Sender<Vec<DeviceId>>,
     },
 }
@@ -1896,6 +1895,12 @@ impl ScopedRoomSessionClient {
     /// either direction; empty when its loop is not available.
     #[cfg(test)]
     pub(crate) async fn sibling_peers(&self, room_id: RoomId) -> Vec<DeviceId> {
+        self.sibling_devices(Some(room_id)).await
+    }
+    pub(crate) async fn active_sibling_devices(&self) -> Vec<DeviceId> {
+        self.sibling_devices(None).await
+    }
+    async fn sibling_devices(&self, room_id: Option<RoomId>) -> Vec<DeviceId> {
         let (reply, reply_rx) = oneshot::channel();
         if self
             .commands
@@ -3794,6 +3799,7 @@ async fn run(
             () = std::future::ready(()), if room_work.has_pending() => { reconcile_needed=true; }
             received=runtime_events.recv(),if !runtime_events_closed=>{
                 match received {
+                    Ok(super::registry::ScopedRuntimeEvent::PushWake)=>{priorities.push_wake();room_work.audit_after_lag();retries.rearm(|_|true);reconcile_needed=true;},
                     Ok(super::registry::ScopedRuntimeEvent::Room(room))=>{priorities.refresh(&app,room);room_work.mark(room);reconcile_needed=true;}
                     Ok(super::registry::ScopedRuntimeEvent::Priority(room))=>{priorities.refresh(&app,room);room_work.mark(room);reconcile_needed=true;},
                     Ok(super::registry::ScopedRuntimeEvent::Activity(room))=>{priorities.activity(&app,room);room_work.mark(room);reconcile_needed=true;},
@@ -4104,12 +4110,11 @@ async fn run(
                     }
                     // Test-only (ADR 0055 plan slice S37d): see
                     // `ScopedRoomSessionRuntime::sibling_peers`'s own doc.
-                    #[cfg(test)]
                     Some(RuntimeCommand::SiblingPeers { room_id, reply }) => {
                         let siblings = sessions
                             .iter()
                             .filter(|((session_room_id, _, _), entry)| {
-                                *session_room_id == room_id && !entry.handle.is_finished()
+                                room_id.is_none_or(|room| *session_room_id == room) && !entry.handle.is_finished()
                             })
                             .filter_map(|((_, peer, _), _)| match peer {
                                 SessionPeer::Sibling(device_id) => Some(*device_id),

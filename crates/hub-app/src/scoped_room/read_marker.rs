@@ -12,8 +12,9 @@
 //! devices still do not affect each other. Each device also derives a local
 //! read position when it admits a verified message written by its own account,
 //! including a sibling device; that uses the existing admitted create cursor,
-//! not a synced marker. Nothing in this module's public surface signs, commits
-//! or admits a read-marker operation.
+//! not a synced UI marker. Batch 15 additionally publishes a bounded account-private
+//! wake-suppression receipt after a manual read. It never advances a sibling's UI marker
+//! and never leaves the account's own-device sync.
 //!
 //! This module never trusts a caller-supplied position directly: both
 //! methods below resolve their own position from admitted local state
@@ -158,6 +159,7 @@ impl ScopedRoomUseCases {
                 continue;
             };
             if previous != Some(selected) {
+                self.app.sibling_wake.read_changed();
                 // MC3 F1-c: the Space list only, for whatever sums a Space's
                 // unread state. The marker is this device's own, and the count
                 // it changes -- this channel's unread count in the channel list,
@@ -338,6 +340,7 @@ impl ScopedRoomUseCases {
         // unread count itself: the channel's own scope asks it to read the
         // list again (MC3 F1-c). The Space scope stays out, as for every
         // marker: nothing it stands for moved.
+        self.app.sibling_wake.read_changed();
         let _ = self.app.publish_state_invalidation(
             local_account_id,
             [
