@@ -6,7 +6,8 @@
 //! downloads, and the two open questions the design asked this run to
 //! answer: whether a person's other devices fetch the files that person
 //! sent, and how long a ban takes to land under load; then CPU by path,
-//! write churn and memory ([`super::perf`]).
+//! write churn and memory ([`super::perf`]) and CPU from every angle
+//! ([`super::angles`]).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -18,6 +19,7 @@ use serde_json::{Value, json};
 
 use super::{
     Bloat, Records,
+    angles::{self, AnglesReport},
     perf::{self, CatchUpBreakdown, PerfReport},
     plan::BloatPlan,
     sample::StoreSample,
@@ -215,6 +217,7 @@ pub struct BloatReport {
     pub read_markers: u64,
     pub typing: u64,
     pub perf: PerfReport,
+    pub angles: AnglesReport,
     pub findings: Vec<Finding>,
 }
 
@@ -1081,6 +1084,74 @@ pub fn analyze(bloat: &Bloat, ledger: &Ledger) -> BloatReport {
         messages,
         &records.finals,
     );
+
+    // CPU from every angle: per receiving device, every ok message's
+    // receivers among the devices read after the window (a channel
+    // message's: every other account's; a DM's: its recipient's), and the
+    // send burst's delivery to other members' devices.
+    let receivers = |account: &str, own: bool| {
+        records
+            .perf_end
+            .keys()
+            .filter(|device| (BloatPlan::account_of(device) == account) == own)
+            .count() as u64
+    };
+    let mut deliveries = 0;
+    for send in records.sends.values().filter(|send| send.ok) {
+        deliveries += receivers(&send.author, false);
+    }
+    for dm in records.dms.values().filter(|dm| dm.ok) {
+        if let Some(plan_dm) = plan.dms.iter().find(|item| item.nonce == dm.nonce) {
+            deliveries += receivers(&plan_dm.to, true);
+        }
+    }
+    let mut burst_values = Vec::new();
+    let mut burst_never = 0;
+    for send in records
+        .sends
+        .values()
+        .filter(|send| send.ok && send.key.starts_with("burst/"))
+    {
+        let Some(sent) = send.sent_at else { continue };
+        for (account, (joined, banned)) in &spans {
+            if *account == send.author
+                || *joined > sent
+                || banned.is_some_and(|banned| banned < sent + 60_000)
+            {
+                continue;
+            }
+            for device in devices_of(ledger, account) {
+                match ledger.seen.get(&(device.clone(), send.nonce.clone())) {
+                    Some(seen) => burst_values.push(seen.saturating_sub(sent)),
+                    None if ledger.online_at(&device, end) => burst_never += 1,
+                    None => {}
+                }
+            }
+        }
+    }
+    let burst_latency = Percentiles::of(burst_values, burst_never);
+    report.angles = angles::analyze(&angles::Inputs {
+        steady_start: &records.perf_start,
+        steady_end: &records.perf_end,
+        idle_start: &records.idle_start,
+        idle_end: &records.idle_end,
+        burst_start: &records.burst_start,
+        burst_end: &records.burst_end,
+        startups: &records.startups,
+        spikes: &records.spikes,
+        burst: records.burst_started_at.map(|_| {
+            (
+                config.burst_messages,
+                config.burst_s,
+                burst_latency.p50_ms,
+                burst_latency.p95_ms,
+                burst_latency.never,
+            )
+        }),
+        members: plan.members.len() as u64,
+        messages,
+        deliveries,
+    });
     report.pass = report.findings.iter().all(|finding| !finding.hard);
     report
 }
@@ -1447,6 +1518,7 @@ impl BloatReport {
             let _ = writeln!(md, "- cleanup: {} more", records.cleanup.len() - 10);
         }
         md.push_str(&self.perf.markdown());
+        md.push_str(&self.angles.markdown());
         md
     }
 }

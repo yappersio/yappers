@@ -2631,6 +2631,8 @@ impl GossipDriver {
     /// Hands the core every timer whose instant has passed, then sends the
     /// deferred grafts and the nudge that are due.
     fn fire_timers(&mut self) {
+        #[cfg(any(test, feature = "swarm-hooks"))]
+        let _timer = super::metrics::Timer::start(super::metrics::Phase::GossipTimers);
         let now = tokio::time::Instant::now();
         let mut actions = Vec::new();
         while let Some(Reverse((at, timer))) = self.timers.peek().copied()

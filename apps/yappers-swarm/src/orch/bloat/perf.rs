@@ -102,6 +102,41 @@ pub struct MemoryRow {
     pub heap_sites: Vec<HeapSite>,
 }
 
+/// What one process's start cost, as it read it at its ready event: from
+/// its start, the wall and CPU time, the store's open, and the paths.
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartupRow {
+    /// It opened a data directory without a database (a fresh account or a
+    /// replacement); else a restart.
+    pub first_start: bool,
+    pub wall_ms: u64,
+    pub store_open_ms: u64,
+    pub cpu_ms: Option<u64>,
+    pub paths: BTreeMap<String, PathRow>,
+}
+
+/// One process's start, by its device and pid.
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartupRecord {
+    pub device: String,
+    pub pid: u32,
+    pub row: StartupRow,
+}
+
+/// A device read every few seconds after it returned (or joined, a
+/// replacement) at `from`, after `away_ms` away.
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpikeRecord {
+    pub kind: String,
+    pub device: String,
+    pub from: u64,
+    pub away_ms: u64,
+    pub samples: Vec<PerfSample>,
+}
+
 /// One device's `perf_stats` answer with its process's CPU time and memory.
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -119,10 +154,29 @@ pub struct PerfSample {
     pub catch_up: CatchUpRow,
     pub busy: BTreeMap<String, BusyRow>,
     pub memory: MemoryRow,
+    /// What the process's start cost; `None` from a bot that did not say.
+    pub startup: Option<StartupRow>,
+    /// The most members a presence tick walked.
+    pub presence_members: u64,
 }
 
 fn number(value: &Value, key: &str) -> u64 {
     value[key].as_u64().unwrap_or(0)
+}
+
+/// The paths of the array `key` of `answer`, by name.
+fn path_rows(answer: &Value, key: &str) -> BTreeMap<String, PathRow> {
+    rows(answer, key, "name")
+        .into_iter()
+        .map(|(name, row)| {
+            let path = PathRow {
+                calls: number(row, "calls"),
+                total_ns: number(row, "totalNs"),
+                max_ns: number(row, "maxNs"),
+            };
+            (name, path)
+        })
+        .collect()
 }
 
 /// The rows of the array `key` of `answer`, by their string field `name`.
@@ -155,17 +209,18 @@ impl PerfSample {
             cpu_ms: process.map(|process| process.cpu_ms),
             rss_bytes: process.map(|process| process.rss_bytes),
             private_bytes: process.map(|process| process.private_bytes),
-            paths: rows(answer, "paths", "name")
-                .into_iter()
-                .map(|(name, row)| {
-                    let path = PathRow {
-                        calls: number(row, "calls"),
-                        total_ns: number(row, "totalNs"),
-                        max_ns: number(row, "maxNs"),
-                    };
-                    (name, path)
-                })
-                .collect(),
+            paths: path_rows(answer, "paths"),
+            startup: answer["startup"].as_object().map(|_| {
+                let startup = &answer["startup"];
+                StartupRow {
+                    first_start: startup["firstStart"].as_bool().unwrap_or(false),
+                    wall_ms: number(startup, "wallMs"),
+                    store_open_ms: number(startup, "storeOpenMs"),
+                    cpu_ms: startup["cpuMs"].as_u64(),
+                    paths: path_rows(startup, "paths"),
+                }
+            }),
+            presence_members: number(answer, "presenceMembers"),
             write_churn: rows(answer, "writeChurn", "site")
                 .into_iter()
                 .map(|(site, row)| {
@@ -277,6 +332,13 @@ impl PerfSample {
             .collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         self.busy_ms(&names)
+    }
+
+    /// What the harness spent in the process: the view polling, the
+    /// measurement commands and its files work.
+    #[must_use]
+    pub fn harness_ms(&self) -> u64 {
+        self.busy_ms(&["watcher"]) + self.measurement_ms() + self.busy_ms(&FILES_WORK)
     }
 }
 

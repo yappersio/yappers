@@ -110,6 +110,10 @@ impl PendingRouteSelector {
         app: &HubApp,
         now_ms: u64,
     ) -> Result<Vec<RetryRouteKey>, hub_store::OutboxStoreError> {
+        #[cfg(any(test, feature = "swarm-hooks"))]
+        let _timer = crate::scoped_room::metrics::Timer::start(
+            crate::scoped_room::metrics::Phase::DeliveryRetry,
+        );
         use std::ops::Bound::{Excluded, Unbounded};
         let local = self
             .due_after

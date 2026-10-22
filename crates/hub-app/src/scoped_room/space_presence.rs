@@ -3493,7 +3493,13 @@ fn tick(app: &Arc<HubApp>, room_id: RoomId, now_ms: u64) {
     let _timer = super::metrics::Timer::start(super::metrics::Phase::Presence);
     let runtime = &app.scoped_room_runtime;
     if let Ok(state) = governance::state(app, room_id) {
+        #[cfg(any(test, feature = "swarm-hooks"))]
+        let _walk_timer = super::metrics::Timer::start(super::metrics::Phase::PresenceMemberWalk);
         let members = state.members().count();
+        #[cfg(any(test, feature = "swarm-hooks"))]
+        drop(_walk_timer);
+        #[cfg(feature = "swarm-hooks")]
+        crate::swarm_hooks::note_presence_members(members);
         runtime.space_presence().note_members(room_id, members);
         runtime.authority_cache().note_members(room_id, members);
     }

@@ -37,7 +37,8 @@
 //!   bytes, for the bloat scenario's disk breakdown.
 //! - [`cpu_paths`], [`catch_up`] and [`write_churn`] read out what this
 //!   process measured, for the bloat report: hub-app's hot-path timers and
-//!   the history it received, and hub-store's writes per site;
+//!   the history it received and the members a presence tick walks, and
+//!   hub-store's writes per site;
 //!   [`memory_components`] the entries of the app's big in-memory tables
 //!   and the main database's page cache.
 //! - [`mirror_spaces`] and [`set_mirror_space`] are the mirror settings'
@@ -276,7 +277,7 @@ pub async fn export_dm_attachment(
         .await
 }
 
-pub use hub_app::swarm_hooks::{CatchUp, PathTotals, catch_up, cpu_paths};
+pub use hub_app::swarm_hooks::{CatchUp, PathTotals, catch_up, cpu_paths, presence_members};
 pub use hub_store::swarm_hooks::{CacheStats, TableSize, WriteSite, write_churn};
 
 /// The entries of the app's big in-memory tables by name, and the main

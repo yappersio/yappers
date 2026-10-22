@@ -189,12 +189,29 @@ pub(crate) enum Phase {
     /// (`crate::account_sync`), its network round trips included: elapsed
     /// time across `.await`s, not time on a CPU.
     AccountSyncPass,
+    /// A room's gossip driver firing the core's due timers, its deferred
+    /// grafts and its nudge (`super::gossip`'s `fire_timers`): the gossip
+    /// heartbeat.
+    GossipTimers,
+    /// The session runtime's reconcile pass visiting the rooms its
+    /// priorities name (`super::session_runtime`'s `visit_rooms`).
+    SessionReconcile,
+    /// The delivery retry scheduler picking the routes due
+    /// (`crate::delivery_retry_runtime`'s `due`).
+    DeliveryRetry,
+    /// A presence tick counting its Space's members
+    /// (`super::space_presence`'s `tick`): a walk over every member, which
+    /// the bloat report measures against the member count.
+    PresenceMemberWalk,
+    /// Loading a Space's governance from the store on first use
+    /// (`super::governance`'s `load`).
+    SpaceLoad,
 }
 
 /// Kept in sync with [`Phase`]'s own variant count; a mismatch here is a
 /// compile error at [`COUNTERS`]'s definition (array length vs
 /// [`Phase::ALL`]'s length), never a silent truncation.
-const PHASE_COUNT: usize = 29;
+const PHASE_COUNT: usize = 34;
 
 impl Phase {
     /// Every phase, in the fixed order [`snapshot`] reports them.
@@ -228,6 +245,11 @@ impl Phase {
         Phase::Presence,
         Phase::AccountSync,
         Phase::AccountSyncPass,
+        Phase::GossipTimers,
+        Phase::SessionReconcile,
+        Phase::DeliveryRetry,
+        Phase::PresenceMemberWalk,
+        Phase::SpaceLoad,
     ];
 
     const fn index(self) -> usize {
@@ -261,6 +283,11 @@ impl Phase {
             Phase::Presence => 26,
             Phase::AccountSync => 27,
             Phase::AccountSyncPass => 28,
+            Phase::GossipTimers => 29,
+            Phase::SessionReconcile => 30,
+            Phase::DeliveryRetry => 31,
+            Phase::PresenceMemberWalk => 32,
+            Phase::SpaceLoad => 33,
         }
     }
 
@@ -299,6 +326,11 @@ impl Phase {
             Phase::Presence => "presence",
             Phase::AccountSync => "account_sync",
             Phase::AccountSyncPass => "account_sync_pass",
+            Phase::GossipTimers => "gossip_timers",
+            Phase::SessionReconcile => "session_reconcile",
+            Phase::DeliveryRetry => "delivery_retry",
+            Phase::PresenceMemberWalk => "presence_member_walk",
+            Phase::SpaceLoad => "space_load",
         }
     }
 }

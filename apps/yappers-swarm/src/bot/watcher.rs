@@ -500,6 +500,7 @@ mod tests {
             voice,
             mirror_revocations: super::super::mirror::Revocations::default(),
             busy: super::super::busy::Busy::default(),
+            startup: std::sync::OnceLock::new(),
         };
 
         // Accumulate more than one page while the observer is offline.

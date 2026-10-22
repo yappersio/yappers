@@ -7,13 +7,16 @@
 //!   marker the UI sets;
 //! - `store_stats`: every table of the database with its entries and bytes
 //!   (`swarm_hooks::table_sizes`) and the data directory's files by part;
-//! - `perf_stats`: what this process measured since it started -- the
-//!   app's hot paths (`swarm_hooks::cpu_paths`), the history it received
+//! - `perf_stats`: what this process measured since it started -- what its
+//!   start cost up to the ready event, the app's hot paths
+//!   (`swarm_hooks::cpu_paths`), the most members a presence tick walked,
+//!   the history it received
 //!   (`swarm_hooks::catch_up`), the store's writes per site
 //!   (`swarm_hooks::write_churn`), the app's big in-memory tables and the
 //!   database's page cache (`swarm_hooks::memory_components`), the
 //!   harness's own busy time ([`super::busy`]) and, in a `mem-profile`
-//!   build, the heap by allocation site (`super::mem_profile`);
+//!   build unless `memory` is false, the heap by allocation site
+//!   (`super::mem_profile`);
 //! - `space_digest`: what this device shows of one Space, per text channel
 //!   (counts, the newest message, a digest over every message's id, state,
 //!   text, reactions and files) and its members, so devices compare equal
@@ -46,7 +49,11 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: &Value) -> Option<CmdResu
         "bloat_typing" => typing(bot, args),
         "bloat_mark_read" => mark_read(bot, args).await,
         "store_stats" => store_stats(bot).await,
-        "perf_stats" => Ok(perf_stats(bot).await),
+        "perf_stats" => Ok(perf_stats(
+            bot,
+            args.get("memory").and_then(Value::as_bool).unwrap_or(true),
+        )
+        .await),
         "space_digest" => space_digest(bot, args).await,
         _ => return None,
     })
@@ -295,25 +302,49 @@ async fn store_stats(bot: &Arc<Bot>) -> CmdResult {
     }))
 }
 
-/// What this process measured since it started (see the module doc).
-async fn perf_stats(bot: &Bot) -> Value {
+/// The app's hot paths since the process started, as `perf_stats` lists
+/// them.
+pub(super) fn paths_json() -> Value {
+    Value::Array(
+        swarm_hooks::cpu_paths()
+            .iter()
+            .map(|path| {
+                json!({
+                    "name": path.name,
+                    "calls": path.calls,
+                    "totalNs": path.total_nanos,
+                    "maxNs": path.max_nanos,
+                })
+            })
+            .collect(),
+    )
+}
+
+/// What this process measured since it started (see the module doc); the
+/// heap's allocation sites only with `memory`, since its first report
+/// resolves every live sample's stack.
+async fn perf_stats(bot: &Bot, memory: bool) -> Value {
     let catch_up = swarm_hooks::catch_up();
     let (components, cache) = swarm_hooks::memory_components(&bot.state);
     let components: BTreeMap<&str, u64> = components.into_iter().collect();
     // The first report resolves every live sample's stack: off the workers.
     #[cfg(feature = "mem-profile")]
-    let heap = tokio::task::spawn_blocking(super::mem_profile::report)
-        .await
-        .unwrap_or(Value::Null);
+    let heap = if memory {
+        tokio::task::spawn_blocking(super::mem_profile::report)
+            .await
+            .unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
     #[cfg(not(feature = "mem-profile"))]
-    let heap = Value::Null;
+    let heap = {
+        let _ = memory;
+        Value::Null
+    };
     json!({
-        "paths": swarm_hooks::cpu_paths().iter().map(|path| json!({
-            "name": path.name,
-            "calls": path.calls,
-            "totalNs": path.total_nanos,
-            "maxNs": path.max_nanos,
-        })).collect::<Vec<_>>(),
+        "startup": bot.startup.get().cloned().unwrap_or(Value::Null),
+        "paths": paths_json(),
+        "presenceMembers": swarm_hooks::presence_members(),
         "writeChurn": swarm_hooks::write_churn().iter().map(|site| json!({
             "site": site.site,
             "transactions": site.transactions,

@@ -11,7 +11,7 @@ mod ledger;
 mod mirror;
 mod moderation;
 mod plan;
-mod procs;
+pub(crate) mod procs;
 mod report;
 mod resources;
 mod spam;
@@ -149,6 +149,11 @@ pub struct SwarmArgs {
     /// Writes the configuration and the plan, then stops.
     #[arg(long)]
     pub plan_only: bool,
+    /// Prints how the product's CPU per message and per receiving device
+    /// changed per member between two bloat runs' `report.json` (the one
+    /// with fewer members first), then stops.
+    #[arg(long, num_args = 2, value_names = ["BEFORE", "AFTER"])]
+    pub compare_scaling: Vec<PathBuf>,
     /// The infra-off gate (Wave R4, a v1 release gate): our relay, pkarr server and
     /// mailbox go away, and a DM, a Space message, a friend by short code, a join by link
     /// and a pairing must still work. Runs on its own, without the seeded scenario.
@@ -268,6 +273,9 @@ struct Outcome {
 }
 
 async fn run(args: SwarmArgs) -> ExitCode {
+    if let [before, after] = args.compare_scaling.as_slice() {
+        return compare_scaling(before, after);
+    }
     let overrides = match &args.config {
         Some(path) => match std::fs::read_to_string(path)
             .map_err(|error| error.to_string())
@@ -1353,6 +1361,28 @@ fn log_warnings(run: &Run) -> Vec<report::WarningPattern> {
     patterns
 }
 
+/// Prints the scaling line of two bloat runs' reports.
+fn compare_scaling(before: &Path, after: &Path) -> ExitCode {
+    let read = |path: &Path| -> Result<bloat::angles::Scaling, String> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        let report: Value =
+            serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+        bloat::angles::Scaling::from_report(&report)
+            .ok_or_else(|| format!("{}: no bloat.angles.scaling", path.display()))
+    };
+    match (read(before), read(after)) {
+        (Ok(before), Ok(after)) => {
+            println!("{}", bloat::angles::scaling_slope(&before, &after));
+            ExitCode::SUCCESS
+        }
+        (Err(error), _) | (_, Err(error)) => {
+            eprintln!("yappers-swarm: {error}");
+            ExitCode::from(2)
+        }
+    }
+}
+
 /// The bloat preset the flags name: `--bloat-quick`, or `--bloat` with its
 /// `--profile`.
 fn bloat_preset_config(args: &SwarmArgs) -> crate::config::BloatConfig {
@@ -1750,6 +1780,7 @@ mod tests {
             &["--mirror-smoke", "--seed", "7"],
             &["--bloat", "--profile", "light", "--rate", "1"],
             &["--bloat", "--profile", "quiet"],
+            &["--compare-scaling", "a.json", "b.json"],
             &[
                 "--bloat",
                 "--bloat-set",

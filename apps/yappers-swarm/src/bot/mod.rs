@@ -75,6 +75,7 @@ pub struct BotArgs {
 /// The bot binary's entry point.
 #[must_use]
 pub fn main_entry() -> ExitCode {
+    let started = std::time::Instant::now();
     let args = BotArgs::parse();
     if let Err(error) = init_logging(&args) {
         eprintln!("yappers-bot: log file: {error}");
@@ -97,7 +98,7 @@ pub fn main_entry() -> ExitCode {
     let profile = args.work_dir.join("mem-profile.json");
     #[cfg(feature = "mem-profile")]
     mem_profile::start(profile.clone());
-    let code = runtime.block_on(run(args));
+    let code = runtime.block_on(run(args, started));
     runtime.shutdown_timeout(Duration::from_secs(5));
     #[cfg(feature = "mem-profile")]
     mem_profile::write(&profile);
@@ -189,6 +190,9 @@ pub struct Bot {
     pub mirror_revocations: mirror::Revocations,
     /// What the harness's own work costs this process.
     pub busy: busy::Busy,
+    /// What the start cost, read once at the ready event (`perf_stats`
+    /// answers it).
+    pub startup: std::sync::OnceLock<Value>,
 }
 
 /// A refused or failed command (see [`protocol::ErrorBody`]).
@@ -228,7 +232,7 @@ impl From<DesktopStateError> for CmdError {
 
 pub type CmdResult = Result<Value, CmdError>;
 
-async fn run(args: BotArgs) -> ExitCode {
+async fn run(args: BotArgs, started: std::time::Instant) -> ExitCode {
     let out = Output::new();
     tracing::info!(target: "swarm", bot = %args.name, pid = std::process::id(), "bot starting");
     if let Err(error) = std::fs::create_dir_all(&args.work_dir) {
@@ -237,6 +241,9 @@ async fn run(args: BotArgs) -> ExitCode {
         );
         return ExitCode::from(3);
     }
+    // A first start opens a data directory without a database: a fresh
+    // account or a replacement; a restart reopens one.
+    let first_start = !args.data_dir.join("hub.redb").exists();
     let opened_at = now_ms();
     let opened = if args.relay_only {
         swarm_hooks::open_relay_only(args.data_dir.clone(), args.resource_dir.clone()).await
@@ -251,6 +258,7 @@ async fn run(args: BotArgs) -> ExitCode {
             return ExitCode::from(3);
         }
     };
+    let store_open_ms = now_ms().saturating_sub(opened_at);
     let voice = swarm_hooks::SyntheticVoice::install(&state, args.work_dir.join("voice.jsonl"));
     let invalidations = swarm_hooks::start_services(&state);
     let bot = Arc::new(Bot {
@@ -265,6 +273,7 @@ async fn run(args: BotArgs) -> ExitCode {
         voice,
         mirror_revocations: mirror::Revocations::default(),
         busy: busy::Busy::default(),
+        startup: std::sync::OnceLock::new(),
     });
     watcher::spawn(Arc::clone(&bot), invalidations);
     mirror::spawn_revocations(&bot);
@@ -275,6 +284,14 @@ async fn run(args: BotArgs) -> ExitCode {
         info["endpointMode"] = json!("relay_only");
     }
     tracing::info!(target: "swarm", open_ms = now_ms().saturating_sub(opened_at), "bot ready");
+    let _ = bot.startup.set(json!({
+        "firstStart": first_start,
+        "wallMs": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        "storeOpenMs": store_open_ms,
+        "cpuMs": crate::orch::procs::sample_process(std::process::id())
+            .map(|process| process.cpu_ms),
+        "paths": bloat::paths_json(),
+    }));
     out.event(&json!({
         "event": protocol::EVENT_READY,
         "pid": std::process::id(),

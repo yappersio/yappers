@@ -7,9 +7,10 @@
 //! ([`set_corrupt_backup_offers`]).
 //!
 //! For the bloat report it also reads out what this process measured:
-//! [`cpu_paths`], the hot paths' phase timers (`scoped_room::metrics`), and
+//! [`cpu_paths`], the hot paths' phase timers (`scoped_room::metrics`),
 //! [`catch_up`], the history pages and pull answers this device received,
-//! which a newcomer's catch-up consists of.
+//! which a newcomer's catch-up consists of, and [`presence_members`], the
+//! most members a presence tick walked.
 //!
 //! A spammer bot stands for a modified client: it skips refusals an honest
 //! client makes before it signs anything, so the swarm can check that every
@@ -178,6 +179,23 @@ pub fn memory_components(app: &crate::HubApp) -> Vec<(&'static str, u64)> {
         .into_iter()
         .map(|(name, entries)| (name, u64::try_from(entries).unwrap_or(u64::MAX)))
         .collect()
+}
+
+static PRESENCE_MEMBERS: AtomicU64 = AtomicU64::new(0);
+
+/// The most members a presence tick walked so far (the
+/// `presence_member_walk` path's size).
+#[must_use]
+pub fn presence_members() -> u64 {
+    PRESENCE_MEMBERS.load(Ordering::Relaxed)
+}
+
+/// Notes the members one presence tick walked.
+pub(crate) fn note_presence_members(members: usize) {
+    PRESENCE_MEMBERS.fetch_max(
+        u64::try_from(members).unwrap_or(u64::MAX),
+        Ordering::Relaxed,
+    );
 }
 
 static HISTORY_PAGES: AtomicU64 = AtomicU64::new(0);
