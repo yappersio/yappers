@@ -6,8 +6,8 @@ use hub_core::{
     ids::{AccountId, DeliveryId, FriendRequestId, IrohEndpointId, MailboxRequestId, PacketId},
     limits::DEFAULT_MAILBOX_COPY_TTL_MS,
     mailbox::{
-        MailboxItemAuthority, MailboxSubmitRequest, derive_friend_submission_capability_id,
-        mailbox_packet_item_id,
+        MailboxItemAuthority, MailboxSubmitRequest, MailboxSubmitRequestExt,
+        derive_friend_submission_capability_id, mailbox_packet_item_id,
     },
     packet::PacketEnvelope,
     request_work::RequestWork,
@@ -394,7 +394,13 @@ async fn deliver_friend_control_now(
             carrier: body.authority().clone(),
         },
         requested_copy_expires_at_ms,
-        ext: Default::default(),
+        ext: MailboxSubmitRequestExt {
+            wake: Some(crate::supported_friend_content::mailbox_wake_class(
+                envelope.kind,
+                envelope.content_type.as_str(),
+            )),
+            ..Default::default()
+        },
     };
     let request_id = MailboxRequestId::from_bytes(request_id);
     let item = MailboxItemFrame::Packet(envelope.clone());

@@ -28,7 +28,7 @@ use hub_core::{
     },
     mailbox::{
         MailboxAuthorizedRequest, MailboxDeleteIntent, MailboxDeviceCommandUnsigned,
-        MailboxItemAuthority, MailboxRefreshIntent, MailboxSubmitRequest,
+        MailboxItemAuthority, MailboxRefreshIntent, MailboxSubmitRequest, MailboxSubmitRequestExt,
         derive_friend_submission_capability_id, derive_mailbox_payload_hash,
         mailbox_packet_item_id,
     },
@@ -2251,7 +2251,13 @@ impl<'app> DeliveryRetry<'app> {
                 carrier: authority.carrier,
             },
             requested_copy_expires_at_ms,
-            ext: Default::default(),
+            ext: MailboxSubmitRequestExt {
+                wake: Some(crate::supported_friend_content::mailbox_wake_class(
+                    envelope.kind,
+                    envelope.content_type.as_str(),
+                )),
+                ..Default::default()
+            },
         };
         #[cfg(test)]
         if let Some(hook) = &self.mailbox_submit_hook {

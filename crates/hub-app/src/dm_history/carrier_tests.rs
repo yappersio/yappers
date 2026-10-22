@@ -24,6 +24,7 @@ use hub_core::{
     ids::{AccountId, DeliveryId, DeviceId, IrohEndpointId, MailboxInboxId, PacketId},
     limits::{DEFAULT_MAILBOX_COPY_TTL_MS, DM_HISTORY_PAGE_BODY_BYTES},
     manifest::DeviceManifest,
+    push::PushWakeClass,
     wire::{ContentType, MailboxOutcome, PacketKind, PayloadClass, WireVersion},
 };
 use hub_crypto::{
@@ -637,6 +638,11 @@ async fn unconfirmed_sibling_gets_one_copy_after_the_grace_slotted_to_it_alone()
     assert_eq!(slots(&copy), vec![account.key(2)]);
     assert_eq!(copy.inbox_id, MailboxInboxId::from_bytes(INBOX));
     assert_eq!(copy.destination.id, mailbox_destination().id);
+    assert_eq!(
+        copy.wake,
+        Some(PushWakeClass::NONE),
+        "an own-device copy wakes no sibling"
+    );
     let now_ms = clock.now_ms().unwrap();
     assert!(
         copy.requested_copy_expires_at_ms <= now_ms + DEFAULT_MAILBOX_COPY_TTL_MS

@@ -19,12 +19,13 @@ use hub_core::{
     },
     friend::RETIRED_FRIEND_CONTENT_TYPES,
     profile_card::PROFILE_CARD_CONTENT_TYPE,
+    push::PushWakeClass,
     restore_locator::RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE,
     stream::{
         STREAM_ACCEPT_CONTENT_TYPE, STREAM_OFFER_CONTENT_TYPE, STREAM_REJECT_CONTENT_TYPE,
         STREAM_STOP_CONTENT_TYPE,
     },
-    wire::PayloadClass,
+    wire::{PacketKind, PayloadClass},
 };
 use hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE;
 
@@ -43,6 +44,22 @@ const VISIBLE_UNKNOWN_PREFIX: &str = "application/vnd.hub.direct-message.";
 /// Whether an unknown DM of `content_type` shows a placeholder row.
 pub(crate) fn shows_placeholder(content_type: &str) -> bool {
     content_type.starts_with(VISIBLE_UNKNOWN_PREFIX)
+}
+
+/// R5: what the mailbox's push wake for a packet of `kind` and `content_type` to a friend is for.
+/// A new DM or a friend request is new mail and a call offer rings; everything else (edits,
+/// deletes, reactions, the rest of a call's controls, profile cards, friend decisions) is sync
+/// the device fetches when it next opens, and wakes nobody.
+pub(crate) fn mailbox_wake_class(kind: PacketKind, content_type: &str) -> PushWakeClass {
+    match kind {
+        PacketKind::FRIEND_REQUEST => PushWakeClass::MESSAGE,
+        PacketKind::GENERIC => SupportedFriendPacketContent::from_content_type(content_type)
+            .map_or(
+                PushWakeClass::NONE,
+                SupportedFriendPacketContent::wake_class,
+            ),
+        _ => PushWakeClass::NONE,
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -138,6 +155,30 @@ impl SupportedFriendPacketContent {
             OPAQUE_CONTENT_TYPE => Self::Opaque,
             _ => return None,
         })
+    }
+
+    /// What a mailbox wake for this content is for ([`mailbox_wake_class`]).
+    const fn wake_class(self) -> PushWakeClass {
+        match self {
+            Self::TextPlain | Self::DirectMessageReply | Self::DirectMessageAttachments => {
+                PushWakeClass::MESSAGE
+            }
+            Self::AudioOffer => PushWakeClass::CALL,
+            Self::DirectMessageEdit
+            | Self::DirectMessageDelete
+            | Self::DirectMessageReaction
+            | Self::ProfileCard
+            | Self::RestoreRendezvousGrant
+            | Self::StreamOffer
+            | Self::StreamAccept
+            | Self::StreamReject
+            | Self::StreamStop
+            | Self::AudioAccept
+            | Self::AudioReject
+            | Self::AudioStop
+            | Self::Opaque
+            | Self::Unknown => PushWakeClass::NONE,
+        }
     }
 
     /// The payload class a known type travels in; an unknown one may come
@@ -316,6 +357,62 @@ mod tests {
                 Err(UnsupportedFriendPacketContent::PayloadClass)
             );
         }
+    }
+
+    /// R5: a new DM and a friend request wake as mail, a call offer rings, and every other packet
+    /// (edits, reactions, call controls, friend decisions, profile cards) wakes nobody.
+    #[test]
+    fn mailbox_wake_class_rings_calls_alerts_new_mail_and_silences_the_rest() {
+        for content_type in [
+            MESSAGE_ARCHIVE_CONTENT_TYPE,
+            DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
+            DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
+        ] {
+            assert_eq!(
+                mailbox_wake_class(PacketKind::GENERIC, content_type),
+                PushWakeClass::MESSAGE,
+                "{content_type}"
+            );
+        }
+        assert_eq!(
+            mailbox_wake_class(PacketKind::GENERIC, AUDIO_OFFER_CONTENT_TYPE),
+            PushWakeClass::CALL
+        );
+        for content_type in [
+            DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
+            DIRECT_MESSAGE_DELETE_CONTENT_TYPE,
+            DIRECT_MESSAGE_REACTION_CONTENT_TYPE,
+            PROFILE_CARD_CONTENT_TYPE,
+            RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE,
+            STREAM_OFFER_CONTENT_TYPE,
+            STREAM_STOP_CONTENT_TYPE,
+            AUDIO_ACCEPT_CONTENT_TYPE,
+            AUDIO_REJECT_CONTENT_TYPE,
+            AUDIO_STOP_CONTENT_TYPE,
+            OPAQUE_CONTENT_TYPE,
+            hub_core::dm_history::DM_SIBLING_COPY_CONTENT_TYPE,
+            "application/vnd.hub.unknown.v1",
+        ] {
+            assert_eq!(
+                mailbox_wake_class(PacketKind::GENERIC, content_type),
+                PushWakeClass::NONE,
+                "{content_type}"
+            );
+        }
+        assert_eq!(
+            mailbox_wake_class(
+                PacketKind::FRIEND_REQUEST,
+                hub_core::friend::FRIEND_REQUEST_CONTENT_TYPE
+            ),
+            PushWakeClass::MESSAGE
+        );
+        assert_eq!(
+            mailbox_wake_class(
+                PacketKind::FRIEND_DECISION,
+                hub_core::friend::FRIEND_DECISION_CONTENT_TYPE
+            ),
+            PushWakeClass::NONE
+        );
     }
 
     /// P-FORWARD-COMPAT: an unknown type, or an unknown schema version of a

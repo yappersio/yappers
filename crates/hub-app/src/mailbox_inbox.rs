@@ -8,10 +8,11 @@ use hub_core::{
     mailbox::{
         MAX_MAILBOX_FETCH_ITEMS, MAX_MAILBOX_LEASE_MS, MailboxAuthorizedRequest,
         MailboxDeviceCommandUnsigned, MailboxFetchIntent, MailboxItemAuthority,
-        MailboxLeaseAckIntent, MailboxLeaseItemIds, MailboxSubmitRequest,
+        MailboxLeaseAckIntent, MailboxLeaseItemIds, MailboxSubmitRequest, MailboxSubmitRequestExt,
         derive_mailbox_payload_hash, derive_mailbox_receipt_item_id,
     },
     manifest::ManifestProofBytes,
+    push::PushWakeClass,
     sender_authority::ArtifactKind,
     wire::{MailboxItemKind, MailboxOperation, MailboxOutcome, PacketKind, WireVersion},
 };
@@ -532,7 +533,11 @@ impl MailboxInbox {
                 carrier: receipt.body.authority.clone(),
             },
             requested_copy_expires_at_ms,
-            ext: Default::default(),
+            // A receipt is never new mail for the user.
+            ext: MailboxSubmitRequestExt {
+                wake: Some(PushWakeClass::NONE),
+                ..Default::default()
+            },
         };
         let mut request_id = [0_u8; 16];
         request_id.copy_from_slice(&item_id.as_bytes()[..16]);

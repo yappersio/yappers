@@ -27,9 +27,12 @@ use hub_core::{
     dm_history::{DM_SIBLING_COPY_CONTENT_TYPE, DmHistoryLogId, DmSiblingCopy},
     ids::{AccountId, DeliveryId, DeviceId, MailboxInboxId, MailboxRequestId, ManifestId},
     limits::DEFAULT_MAILBOX_COPY_TTL_MS,
-    mailbox::{MailboxItemAuthority, MailboxSubmitRequest, mailbox_packet_item_id},
+    mailbox::{
+        MailboxItemAuthority, MailboxSubmitRequest, MailboxSubmitRequestExt, mailbox_packet_item_id,
+    },
     manifest::{ActiveDeviceEntry, DeviceManifest},
     packet::PacketEnvelope,
+    push::PushWakeClass,
     sender_authority::ArtifactKind,
     wire::{
         ContentType, FriendSubmissionSecret, MailboxItemKind, MailboxOutcome, PacketKind,
@@ -249,6 +252,7 @@ pub(super) struct SubmittedCopy {
     pub(super) destination: IrohEndpointAddr,
     pub(super) inbox_id: MailboxInboxId,
     pub(super) requested_copy_expires_at_ms: u64,
+    pub(super) wake: Option<PushWakeClass>,
 }
 
 /// A test's mailbox: the outcome of one submit, `None` for a transport error.
@@ -721,7 +725,12 @@ impl Worker {
                 carrier: authority.carrier,
             },
             requested_copy_expires_at_ms,
-            ext: Default::default(),
+            // An own-device copy (a sent DM, an edit, a read marker) is sync, never new mail for
+            // the user: it wakes no sibling.
+            ext: MailboxSubmitRequestExt {
+                wake: Some(PushWakeClass::NONE),
+                ..Default::default()
+            },
         };
         match &self.submitter {
             Submitter::Mailbox(client) => {
@@ -750,6 +759,7 @@ impl Worker {
                     destination: route.destination.clone(),
                     inbox_id: request.target_inbox_id,
                     requested_copy_expires_at_ms,
+                    wake: request.ext.wake,
                 })
                 .await
             }
