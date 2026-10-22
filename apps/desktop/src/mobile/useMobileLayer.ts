@@ -9,6 +9,10 @@ let popping = false;
 let pendingBack = false;
 const KEY = "hubMobileLayer";
 
+// The four bottom-navigation roots, as MobileShell's `tabRoot` names them; Home and Activity are
+// pushed pages.
+export const mobileTabPaths: ReadonlySet<string> = new Set(["/people", "/messages", "/messages/classic", "/spaces", "/settings"]);
+
 function publish() {
   document.documentElement.dataset.mobileHistoryDepth = String(entries.filter((entry) => entry.active).length);
 }
@@ -96,7 +100,7 @@ export function useMobileRouteHistory(pathname: string, restore: (path: string) 
       return;
     }
     // Switching top-level tabs starts a destination, rather than adding an endless Back chain.
-    if (["/home", "/messages", "/messages/classic", "/spaces", "/activity"].includes(pathname)) {
+    if (mobileTabPaths.has(pathname)) {
       for (const entry of entries.filter(item => item.kind === "route")) {
         entry.active = false;
         entries.splice(entries.indexOf(entry), 1);

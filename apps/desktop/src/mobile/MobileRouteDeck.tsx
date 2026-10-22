@@ -2,10 +2,8 @@ import { Activity, Profiler, useContext, useLayoutEffect, useRef, useState, type
 import { UNSAFE_LocationContext, useLocation, useOutlet } from "react-router";
 import { RegionHostsContext, ScenePlacementContext, type RegionHosts } from "../app/shell/RegionSlots";
 import { activeMobileMotion } from "../shared/theme/mobileKit";
+import { mobileTabPaths } from "./useMobileLayer";
 
-// The four bottom-navigation roots, as MobileShell's `tabRoot` names them; Home and Activity are
-// pushed pages.
-const tabPaths = new Set(["/people", "/messages", "/messages/classic", "/spaces", "/settings"]);
 type Entry = { key: string; outlet: ReactNode; location: React.ContextType<typeof UNSAFE_LocationContext>; hosts: RegionHosts };
 function hostsFor(parent: RegionHosts): RegionHosts {
   return Object.fromEntries(Object.entries(parent).map(([name]) => {
@@ -22,7 +20,7 @@ export function MobileRouteDeck({ accountId }: { accountId: string }) {
   const path = useLocation().pathname;
   const parent = useContext(RegionHostsContext);
   const placement = useContext(ScenePlacementContext);
-  const slot = tabPaths.has(path) ? path.startsWith("/messages") ? "/messages" : path : "page";
+  const slot = mobileTabPaths.has(path) ? path.startsWith("/messages") ? "/messages" : path : "page";
   const scrollKey = slot === "page" ? path : slot;
   const [cache, setCache] = useState<{ accountId: string; entries: Entry[] }>({ accountId, entries: [] });
   const retained = cache.accountId === accountId ? cache.entries : [];
@@ -57,7 +55,7 @@ export function MobileRouteDeck({ accountId }: { accountId: string }) {
         if (previous.current && !reduced) {
           // The applied look's mobile motion: a tab settles in place, a page pushes or pops.
           const motion = activeMobileMotion();
-          const tab = tabPaths.has(path);
+          const tab = mobileTabPaths.has(path);
           animation.current = stage.animate(tab ? motion.tab : pop.current ? motion.pop : motion.push,
             { duration: tab ? motion.durations.tab : motion.durations.route, easing: motion.easing });
         }
