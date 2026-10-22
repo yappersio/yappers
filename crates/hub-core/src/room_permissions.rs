@@ -44,6 +44,10 @@ impl RoomPermissions {
     pub const STREAM: Self = Self(1 << 16);
     /// Rename/avatar/description only; grants no management action.
     pub const EDIT_INFO: Self = Self(1 << 17);
+    /// Keep a full copy of the Space on one's devices and serve it to members
+    /// (the Space mirror). A Space-level permission no channel override
+    /// reaches; MANAGE_SPACE grants the same (see [`Self::grants_mirror`]).
+    pub const MIRROR_SPACE: Self = Self(1 << 18);
     pub const GROUP_MEMBER_BASE: Self = Self::VIEW_CHANNEL
         .union(Self::SEND_MESSAGE)
         .union(Self::JOIN_VOICE)
@@ -61,7 +65,7 @@ impl RoomPermissions {
         .union(Self::STREAM);
 
     /// Every permission this build knows.
-    pub const ALL_ASSIGNABLE: Self = Self(0x3ffff);
+    pub const ALL_ASSIGNABLE: Self = Self(0x7ffff);
 
     /// Any mask, unknown bits included.
     #[must_use]
@@ -81,6 +85,14 @@ impl RoomPermissions {
     pub const fn contains(self, other: Self) -> bool {
         let wanted = other.0 & Self::ALL_ASSIGNABLE.0;
         self.0 & wanted == wanted
+    }
+
+    /// Whether this mask lets its holder mirror the Space: MANAGE_SPACE or
+    /// MIRROR_SPACE. The owner and Admins hold every bit, so this is the whole
+    /// rule once their mask is resolved.
+    #[must_use]
+    pub const fn grants_mirror(self) -> bool {
+        self.contains(Self::MANAGE_SPACE) || self.contains(Self::MIRROR_SPACE)
     }
 
     /// Every bit either mask holds.

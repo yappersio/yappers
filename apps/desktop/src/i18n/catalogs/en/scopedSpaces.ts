@@ -378,6 +378,8 @@ export const scopedSpacesMessages = {
         return "Manage roles";
       case "manage_space":
         return "Manage Space";
+      case "mirror_space":
+        return "Mirror this Space";
       case "edit_info":
         return "Edit Space details";
       case "moderate_messages":
@@ -481,6 +483,9 @@ export const scopedSpacesMessages = {
   mirrorEnable: "Enable mirror",
   mirrorHelp: "Keeps this Space's full history and files on this device and shares them with members. Yappers must stay running; closing the window keeps it in the tray.",
   mirrorNotSaved: "The mirror setting isn't saved. It may reset after restarting. Please try again.",
+  mirrorSpacePermissionDescription: "Can keep a full copy of this Space on their device and share it with members.",
+  mirrorNotPermitted: "Your role doesn't allow mirroring this Space.",
+  mirrorRevoked: "Mirroring stopped: your role no longer allows it.",
   settingsPanelTitle: "Space settings",
   updateToManage: "Update to manage this Space",
   joinPolicyHeading: "Who can join",
