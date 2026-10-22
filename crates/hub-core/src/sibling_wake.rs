@@ -28,6 +28,7 @@ pub struct WakeRead {
     pub operation: RoomOperationId,
 }
 extensions! { pub struct SiblingWakeStateExt {} }
+extensions! { pub struct SiblingWakeReadsExt {} }
 
 /// The signed author identifies the declaring device; no caller-supplied device selector.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,7 +70,7 @@ impl CanonicalBody for SiblingWakeState {
 pub struct SiblingWakeReads {
     pub version: WireVersion,
     pub reads: BoundedVec<WakeRead, MAX_WAKE_READS>,
-    pub ext: SiblingWakeStateExt,
+    pub ext: SiblingWakeReadsExt,
 }
 impl private::Sealed for SiblingWakeReads {}
 impl CanonicalBody for SiblingWakeReads {
