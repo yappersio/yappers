@@ -680,11 +680,13 @@ async fn renewals_repeat_every_minute_until_sharing_stops() {
     peer.stop().await;
 }
 
-/// Plan slice S44e: a member is online until its state expires, 150 seconds
-/// after it was created; then it shows its last seen, which the store keeps.
-/// While it is online, the owner shows its session's link.
+/// Plan slice S44e and the owner rule of batch 16 (item 11): a member is
+/// online while its state lives, 150 seconds after it was created, and past
+/// that while its session runs -- a live session means online. Once both
+/// ended it shows its last seen, which the store keeps. While it is online,
+/// the owner shows its session's link.
 #[tokio::test(start_paused = true)]
-async fn a_member_is_online_until_its_state_expires() {
+async fn a_member_is_online_until_its_state_expires_and_its_session_ends() {
     let owner = TestAccount::create("s44e-expiry-owner").await;
     let member = TestAccount::create("s44e-expiry-member").await;
     let room_id = space_with_members(&owner, &[&member], 1_000);
@@ -717,27 +719,37 @@ async fn a_member_is_online_until_its_state_expires() {
 
     let expiry = created_at_ms + EXPIRY_MS;
     tokio::time::sleep(Duration::from_millis(
-        expiry.saturating_sub(presence_now_ms()),
+        expiry.saturating_sub(presence_now_ms()) + 1_000,
     ))
     .await;
+    settle().await;
+    let shown = presence_of(&owner, room_id, member_id);
+    assert!(
+        shown.online,
+        "the live session no longer shows the member online"
+    );
+    assert_eq!(
+        shown.link.map(|link| link.path),
+        Some(HubTransportPath::Direct)
+    );
+
+    peer.stop().await;
     let offline = || !presence_of(&owner, room_id, member_id).online;
     assert!(
         eventually(LIVE_BOUND, offline).await,
-        "the member never expired"
+        "the member never went offline with its session"
     );
     let shown = presence_of(&owner, room_id, member_id);
     assert_eq!(shown.last_seen_ms, Some(created_at_ms));
     assert_eq!(shown.link, None, "no link for a member that is not online");
-    // The view turns offline at the expiry itself; the Space's task stores
-    // the last seen when its own sweep runs at that same instant, which may
-    // come after this test task resumes.
+    // The view turns offline as the session ends; its last seen goes to the
+    // store as that end's effects apply, which may come after this test task
+    // resumes.
     let stored = || stored_last_seen(&owner, room_id, member_id) == Some(created_at_ms);
     assert!(
         eventually(LIVE_BOUND, stored).await,
         "the owner never stored the member's last seen"
     );
-
-    peer.stop().await;
 }
 
 /// Plan slice S44e: a stale state, a forged one, one of an account that is

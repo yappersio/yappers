@@ -50,7 +50,9 @@
 //! superseded can be fresh any more ([`FLOOR_KEEP_MS`] after its creation),
 //! so no earlier state of the device is taken again. An account is online
 //! while one of its devices holds a state that is not `OFFLINE` and has not
-//! expired.
+//! expired, and while this device holds a live session with it, its last
+//! seen visible and no state of it `HIDDEN` or `OFFLINE`: a live session
+//! means online unless the account chose to hide or went offline.
 //!
 //! An account's last seen is the clamped creation time of its newest valid
 //! state. When that state is `HIDDEN` it is the account's tombstone instead:
@@ -454,6 +456,10 @@ struct RoomBook {
     gossip: Option<PresenceGossip>,
     /// The Space's sessions that started.
     started: usize,
+    /// How many of those run with each peer account: a live session shows
+    /// its peer online while no state of it says otherwise
+    /// ([`RoomBook::session_online`]).
+    sessions: BTreeMap<AccountId, usize>,
     /// Until when the book stays warm without a session: set by the last
     /// session's end and by every request this device sends.
     warm_until_ms: Option<u64>,
@@ -782,14 +788,18 @@ impl RoomBook {
         id
     }
 
-    /// Whether one of `account_id`'s devices holds a live state at `now_ms`.
+    /// Whether one of `account_id`'s devices holds a live state at `now_ms`,
+    /// or a live session shows it online until it ends.
     fn refresh_count(&mut self, account: AccountId, now: u64) {
-        let until = self
-            .held
-            .range(device_range(account))
-            .filter(|(_, held)| held.is_online(now))
-            .map(|(_, held)| held.expires_at_ms())
-            .max();
+        let until = if self.session_online(account, now) {
+            Some(u64::MAX)
+        } else {
+            self.held
+                .range(device_range(account))
+                .filter(|(_, held)| held.is_online(now))
+                .map(|(_, held)| held.expires_at_ms())
+                .max()
+        };
         self.online_count.set(account, until);
     }
     fn settle_count(&mut self, now: u64) {
@@ -802,6 +812,28 @@ impl RoomBook {
         self.held
             .range(device_range(account_id))
             .any(|(_, held)| held.is_online(now_ms))
+            || self.session_online(account_id, now_ms)
+    }
+
+    /// Whether a live session with `account_id` shows it online at `now_ms`
+    /// although no fresh state of it does -- its renewal was dropped on the
+    /// way, or its device was suspended: the account's last seen is visible
+    /// evidence within the retention, and neither it nor any state the book
+    /// holds of the account is `HIDDEN` or `OFFLINE`, so an account that
+    /// chose to hide or went offline never shows online through a session.
+    fn session_online(&self, account_id: AccountId, now_ms: u64) -> bool {
+        let quiet = |flags: PresenceFlags| {
+            flags.contains(PresenceFlags::HIDDEN) || flags.contains(PresenceFlags::OFFLINE)
+        };
+        self.sessions.contains_key(&account_id)
+            && self
+                .last_seen
+                .get(&account_id)
+                .is_some_and(|seen| is_retained(seen, now_ms) && !quiet(seen.state.unsigned.flags))
+            && !self
+                .held
+                .range(device_range(account_id))
+                .any(|(_, held)| quiet(held.state.unsigned.flags))
     }
 
     /// `account_id`'s last seen at `now_ms`: none for a tombstone or past
@@ -1057,6 +1089,7 @@ impl RoomBook {
         self.ids
             .retain(|_, (account_id, _)| !lost.contains(account_id));
         for account_id in lost {
+            self.sessions.remove(account_id);
             self.online_count.set(*account_id, None);
             if self.last_seen.remove(account_id).is_some() {
                 change.erase.push(*account_id);
@@ -1751,11 +1784,17 @@ impl ScopedSpacePresence {
         }
     }
 
-    /// A session in `room_id` starts at `now_ms`: counted in its book, which
-    /// authors this device's state when due (see the module doc's
-    /// "Sessions"). A state of this device that does not sign is left to the
-    /// Space's task, or the next session, to try again.
-    fn session_started(&self, room_id: RoomId, now_ms: u64, effects: &mut Effects) -> Started {
+    /// A session in `room_id` with `peer` starts at `now_ms`: counted in its
+    /// book, which authors this device's state when due (see the module
+    /// doc's "Sessions"). A state of this device that does not sign is left
+    /// to the Space's task, or the next session, to try again.
+    fn session_started(
+        &self,
+        room_id: RoomId,
+        peer: AccountId,
+        now_ms: u64,
+        effects: &mut Effects,
+    ) -> Started {
         let mut book = self.state();
         let PresenceBook {
             rooms,
@@ -1766,10 +1805,12 @@ impl ScopedSpacePresence {
         let room = rooms.entry(room_id).or_default();
         let cold = room.is_cold(now_ms);
         room.started += 1;
-        if room.started == 1 && room.note_change(now_ms) {
-            // The local account's own row turns online.
-            effects.publish.insert(room_id);
-        }
+        *room.sessions.entry(peer).or_default() += 1;
+        let mut change = RoomChange::default();
+        room.refresh(peer, now_ms, false, &mut change);
+        // The local account's own row turns online, or the peer does.
+        let publish = (room.started == 1 || change.changed) && room.note_change(now_ms);
+        effects.merge(room_id, change, publish);
         let mut started = Started {
             book: room.wake.clone(),
             authored: None,
@@ -1862,11 +1903,17 @@ impl ScopedSpacePresence {
         Greeting { state, request }
     }
 
-    /// A session of `room_id` that started in the book `book` names (see
-    /// [`Started::book`]) ends at `now_ms`: nothing when that book went, so
-    /// a session outliving the network's stop never ends one of a later
-    /// book's sessions.
-    fn session_ended(&self, room_id: RoomId, book: Option<&Arc<Notify>>, now_ms: u64) -> Effects {
+    /// A session of `room_id` with `peer` that started in the book `book`
+    /// names (see [`Started::book`]) ends at `now_ms`: nothing when that book
+    /// went, so a session outliving the network's stop never ends one of a
+    /// later book's sessions.
+    fn session_ended(
+        &self,
+        room_id: RoomId,
+        peer: AccountId,
+        book: Option<&Arc<Notify>>,
+        now_ms: u64,
+    ) -> Effects {
         let mut effects = Effects::default();
         let mut presence = self.state();
         let Some(room) = presence.rooms.get_mut(&room_id) else {
@@ -1881,12 +1928,22 @@ impl ScopedSpacePresence {
             return effects;
         }
         room.started = room.started.saturating_sub(1);
+        if let Some(count) = room.sessions.get_mut(&peer) {
+            *count -= 1;
+            if *count == 0 {
+                room.sessions.remove(&peer);
+            }
+        }
+        // Its peer may turn offline, its evidence going to the store.
+        let mut change = RoomChange::default();
+        room.refresh(peer, now_ms, false, &mut change);
         if room.started == 0 {
             room.warm_until_ms = Some(now_ms.saturating_add(room.expiry_ms()));
-            // The local account's own row may turn offline.
-            if room.note_change(now_ms) {
-                effects.publish.insert(room_id);
-            }
+        }
+        // The local account's own row may turn offline.
+        if room.started == 0 || change.changed {
+            let publish = room.note_change(now_ms);
+            effects.merge(room_id, change, publish);
             room.wake();
         }
         effects
@@ -2578,7 +2635,7 @@ impl Drop for SessionPresence {
         self.app
             .scoped_room_runtime
             .space_presence()
-            .session_ended(self.room_id, book.as_ref(), now_ms)
+            .session_ended(self.room_id, self.peer, book.as_ref(), now_ms)
             .apply(&self.app);
     }
 }
@@ -2631,7 +2688,7 @@ impl SessionPresence {
             self.app.scoped_rooms().is_mirrored(self.room_id),
         );
         let mut effects = Effects::default();
-        let started = presence.session_started(self.room_id, now_ms, &mut effects);
+        let started = presence.session_started(self.room_id, self.peer, now_ms, &mut effects);
         let _ = self.book.set(started.book);
         self.cold.store(started.cold, Ordering::Release);
         effects.apply(&self.app);
@@ -3723,7 +3780,7 @@ impl ScopedRoomUseCases {
                     evidence.push(ContactPresenceEvidence {
                         state: last.state.clone(),
                         last_seen_ms: (!is_tombstone(last)).then_some(last.last_seen_ms),
-                        online: false,
+                        online: room.session_online(peer, now_ms),
                     });
                 }
                 for (_, held) in room.held.range(device_range(peer)) {
@@ -4076,6 +4133,56 @@ mod tests {
         assert!(shown(&presence, account(1), expiry - 1).0);
         presence.tick(room(), topic(), &nobody(), expiry);
         assert!(!shown(&presence, account(1), expiry).0);
+    }
+
+    /// Owner rule (batch 16, item 11): a live session means online unless
+    /// its account chose to hide or went offline. A member whose state
+    /// expires while its session runs stays online, and counts, until the
+    /// session ends; a session again, with no new state yet, shows it online
+    /// again; a hiding state ends that at once. A peer the book has no
+    /// evidence of is not shown online by its session alone.
+    #[test]
+    fn a_live_session_keeps_a_member_online_past_its_state_s_expiry() {
+        let presence = ScopedSpacePresence::default();
+        let alice = account(1);
+        let online = state(1, 1, 1, 1, PresenceFlags::NONE, NOW);
+        presence.admit(room(), vec![online], Vec::new(), NOW);
+        let mut effects = Effects::default();
+        presence.session_started(room(), alice, NOW + 1, &mut effects);
+        let expiry = NOW + EXPIRY_MS;
+        let effects = presence.tick(room(), topic(), &nobody(), expiry);
+        assert!(
+            effects.persist.is_empty(),
+            "still online through its session"
+        );
+        assert_eq!(shown(&presence, alice, expiry), (true, Some(NOW)));
+        assert!(presence.state().rooms[&room()].online_count.contains(alice));
+
+        let effects = presence.session_ended(room(), alice, None, expiry + 1);
+        assert!(
+            effects.publish.contains(&room()),
+            "the account turned offline"
+        );
+        let stored: Vec<u64> = effects.persist.iter().map(|row| row.last_seen_ms).collect();
+        assert_eq!(stored, vec![NOW]);
+        assert_eq!(shown(&presence, alice, expiry + 1), (false, Some(NOW)));
+        assert!(!presence.state().rooms[&room()].online_count.contains(alice));
+
+        let mut effects = Effects::default();
+        presence.session_started(room(), alice, expiry + 2_000, &mut effects);
+        assert!(
+            effects.publish.contains(&room()),
+            "the account turned online"
+        );
+        assert_eq!(shown(&presence, alice, expiry + 2_000), (true, Some(NOW)));
+        let flags = PresenceFlags::OFFLINE | PresenceFlags::HIDDEN;
+        let hidden = state(1, 1, 1, 2, flags, expiry + 3_000);
+        presence.admit(room(), vec![hidden], Vec::new(), expiry + 3_000);
+        assert_eq!(shown(&presence, alice, expiry + 3_000), (false, None));
+
+        let bob = account(2);
+        presence.session_started(room(), bob, expiry + 4_000, &mut Effects::default());
+        assert_eq!(shown(&presence, bob, expiry + 4_000), (false, None));
     }
 
     /// P-PRESENCE-SCALE D1: this device renews its state once a minute up to
@@ -4586,16 +4693,16 @@ mod tests {
         let presence = ScopedSpacePresence::default();
         let mut effects = Effects::default();
         let mut asks = |now_ms: u64| {
-            let started = presence.session_started(room(), now_ms, &mut effects);
+            let started = presence.session_started(room(), account(7), now_ms, &mut effects);
             presence.greeting(room(), started.cold, now_ms).request
         };
         assert_eq!(asks(NOW), Some(true));
         assert_eq!(asks(NOW + 1), None);
-        presence.session_ended(room(), None, NOW + 10);
-        presence.session_ended(room(), None, NOW + 10);
+        presence.session_ended(room(), account(7), None, NOW + 10);
+        presence.session_ended(room(), account(7), None, NOW + 10);
         let warm = NOW + 10 + EXPIRY_MS - 1;
         assert_eq!(asks(warm), None);
-        presence.session_ended(room(), None, warm);
+        presence.session_ended(room(), account(7), None, warm);
         let cold = warm + EXPIRY_MS;
         assert_eq!(asks(cold), Some(false));
     }
@@ -4608,8 +4715,8 @@ mod tests {
     fn a_late_greeting_still_asks_a_book_cold_at_its_start() {
         let presence = ScopedSpacePresence::default();
         let mut effects = Effects::default();
-        let joining = presence.session_started(room(), NOW, &mut effects);
-        let other = presence.session_started(room(), NOW + 1, &mut effects);
+        let joining = presence.session_started(room(), account(7), NOW, &mut effects);
+        let other = presence.session_started(room(), account(7), NOW + 1, &mut effects);
         assert_eq!(presence.greeting(room(), other.cold, NOW + 1).request, None);
         let late = presence.greeting(room(), joining.cold, NOW + 5_000);
         assert_eq!(late.request, Some(true));
@@ -4750,17 +4857,17 @@ mod tests {
         book.rooms.entry(room()).or_default().wake = Some(Arc::clone(&first_wake));
         drop(book);
         let mut effects = Effects::default();
-        let before = presence.session_started(room(), NOW, &mut effects);
+        let before = presence.session_started(room(), account(7), NOW, &mut effects);
         let first_book = before.book.expect("the book's wake");
         assert!(Arc::ptr_eq(&first_book, &first_wake));
 
         presence.network_stopped();
-        let after = presence.session_started(room(), NOW + 1, &mut effects);
+        let after = presence.session_started(room(), account(7), NOW + 1, &mut effects);
         let started = |presence: &ScopedSpacePresence| presence.state().rooms[&room()].started;
         // The earlier book's session ends nothing in this one.
-        presence.session_ended(room(), Some(&first_wake), NOW + 2);
+        presence.session_ended(room(), account(7), Some(&first_wake), NOW + 2);
         assert_eq!(started(&presence), 1);
-        presence.session_ended(room(), after.book.as_ref(), NOW + 3);
+        presence.session_ended(room(), account(7), after.book.as_ref(), NOW + 3);
         assert_eq!(started(&presence), 0);
     }
 
