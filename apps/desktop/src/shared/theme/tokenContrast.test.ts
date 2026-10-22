@@ -25,16 +25,16 @@ const RESULTS = new Map<LookId, PairResult[]>(
 );
 
 describe("contrast pairs (design-system Appendix A)", () => {
-  it("the list has 150 pairs per look, 1,350 checks in all", () => {
+  it("the list has 151 pairs per look, 1,359 checks in all", () => {
     const perLook = CONTRAST_PAIRS.reduce(
       (count, family) =>
         count + family.backgrounds.length * (family.alternatives === true ? 1 : family.foregrounds.length),
       0,
     );
-    expect(perLook).toBe(150);
+    expect(perLook).toBe(151);
     let total = 0;
     for (const results of RESULTS.values()) total += results.length;
-    expect(total).toBe(1_350);
+    expect(total).toBe(1_359);
   });
 
   for (const look of LOOK_IDS) {
@@ -55,7 +55,7 @@ describe("contrast pairs (design-system Appendix A)", () => {
       return `${`${result.fg} on ${result.bg}`.padEnd(64)} ${values.join(" ")}`;
     });
     console.log([`${"pair".padEnd(64)} ${LOOK_IDS.map((look) => look.slice(0, 5).padStart(5)).join(" ")}`, ...rows].join("\n"));
-    expect(rows).toHaveLength(150);
+    expect(rows).toHaveLength(151);
   });
 
   it("measures a palette colour against a look for theme packs", () => {
