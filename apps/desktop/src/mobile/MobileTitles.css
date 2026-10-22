@@ -8,6 +8,8 @@
     font: var(--hub-type-page-title); font-size: 20px; line-height: 24px; font-stretch: var(--hub-type-page-title-stretch);
     letter-spacing: var(--hub-type-page-title-tracking); text-transform: var(--hub-type-page-title-case);
   }
+  /* A top-level tab's own title: the classic left-aligned large title (Telegram, WhatsApp, Signal). */
+  :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] [data-tab-title] .mobile-title-fallback { font-size: 22px; line-height: 28px; }
   :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] :is(.mobile-channel-identity strong, .mobile-message-person-name, .mobile-voice-header strong) {
     font: var(--hub-type-channel-title); font-size: 18px; line-height: 24px; font-stretch: var(--hub-type-channel-title-stretch);
     letter-spacing: var(--hub-type-channel-title-tracking); text-transform: var(--hub-type-channel-title-case);

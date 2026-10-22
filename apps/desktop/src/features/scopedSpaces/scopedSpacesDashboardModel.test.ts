@@ -8,6 +8,7 @@ import type {
 } from "../../bridge/scopedSpacesDashboardBridge";
 import {
   deriveScopedDashboardChannelRows,
+  filterScopedDashboardSpaces,
   joinScopedDashboardSpaces,
   recentScopedDashboardChannels,
   sortScopedDashboardSpaces,
@@ -152,6 +153,23 @@ describe("sortScopedDashboardSpaces", () => {
   it("uses the caller's locale for names", () => {
     const named = [row("i", { name: "İzmir" }), row("dotless", { name: "Isparta" }), row("z", { name: "Zonguldak" })];
     expect(ids(sortScopedDashboardSpaces(named, "name", [], "tr-TR"))).toEqual(["dotless", "i", "z"]);
+  });
+});
+
+describe("filterScopedDashboardSpaces", () => {
+  const input = [row("a", { name: "Tokyo Crew" }), row("b", { name: "İstanbul" }), row("c", { name: "Film Club" })];
+
+  it("keeps every Space, in order, for a blank query", () => {
+    expect(filterScopedDashboardSpaces(input, "  ")).toBe(input);
+  });
+
+  it("matches a name fragment case-insensitively and keeps the caller's order", () => {
+    expect(ids(filterScopedDashboardSpaces([...input].reverse(), " c"))).toEqual(["c", "a"]);
+    expect(filterScopedDashboardSpaces(input, "night")).toEqual([]);
+  });
+
+  it("folds case by the caller's locale", () => {
+    expect(ids(filterScopedDashboardSpaces(input, "istanbul", "tr-TR"))).toEqual(["b"]);
   });
 });
 
