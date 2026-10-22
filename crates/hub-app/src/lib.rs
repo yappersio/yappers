@@ -520,6 +520,7 @@ pub use scoped_room::{
     ScopedMessageReview, ScopedOutgoingTextCheck, ScopedWordFilter, ScopedWordFilterRule,
 };
 pub use scoped_room::{ScopedChannelPermissionOverride, ScopedChannelPermissions};
+pub use scoped_room::ScopedMirrorStatus;
 pub use scoped_room::{
     ScopedJoinLinkKind, ScopedJoinPreview, ScopedJoinPreviewDetails, ScopedJoinPreviewLink,
     ScopedJoinPreviewStatus, ScopedJoinPreviewer,

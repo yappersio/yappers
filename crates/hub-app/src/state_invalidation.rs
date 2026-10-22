@@ -45,6 +45,10 @@ pub enum StateInvalidationScope {
     /// #37: whether this device's clock is off enough to tell its user changed
     /// (`HubApp::message_clock_notice`).
     MessageClock,
+    /// What this device keeps as a Space mirror changed: the bytes it holds for a mirrored
+    /// Space, or whether a nearly full disk paused its fetches
+    /// (`ScopedRoomUseCases::mirror_status`).
+    Mirror,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

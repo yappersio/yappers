@@ -505,11 +505,28 @@ impl AccountNetworkRuntime {
             server.signing_device(),
             crate::dm_history::DmHistorySessionConfig::production(),
         );
+        let scoped_attachment_fetch_guards = Arc::<ScopedAttachmentFetchGuards>::default();
         let cached_mirrors = content.as_ref().and_then(|content| {
+            // The mirror fetches through this runtime's own fetcher, so its fetches share the
+            // per-content guards with, and wait out, every fetch a person asks for.
+            let fetcher = AccountAttachmentFetcher::new(
+                Arc::clone(&app),
+                server.endpoint().clone(),
+                Some(content.blobs.clone()),
+                ScopedRoomSessionClient::clone(&backgrounds.scoped_room_sessions),
+                Arc::clone(&scoped_attachment_fetch_guards),
+                server.signing_device(),
+                server.identity().account_id(),
+            );
             crate::scoped_room::CachedMirrorRuntime::spawn(
                 Arc::clone(&app),
                 server.signing_device(),
                 content.blobs.clone(),
+                Some(crate::scoped_room::MirrorFiles {
+                    source: Arc::new(fetcher),
+                    foreground: Arc::clone(&scoped_attachment_fetch_guards.foreground),
+                    config: crate::scoped_room::MirrorFetchConfig::production(),
+                }),
             )
         });
         Ok(Self {
@@ -543,7 +560,7 @@ impl AccountNetworkRuntime {
             _message_clock: message_clock,
             relay_status: config.relay_status,
             relays: config.relays,
-            scoped_attachment_fetch_guards: Arc::default(),
+            scoped_attachment_fetch_guards,
             scoped_join_previews: Arc::default(),
         })
     }

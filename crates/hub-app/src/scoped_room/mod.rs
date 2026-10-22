@@ -136,8 +136,15 @@ mod governance;
 #[cfg(test)]
 mod governance_tests;
 mod mirror_custody_proof;
+// A Space mirror's fetch of the files it does not hold yet.
+mod mirror_files;
 mod mirror_grants;
 pub(crate) use cached_mirror_runtime::CachedMirrorRuntime;
+pub use mirror_files::ScopedMirrorStatus;
+pub(crate) use mirror_files::{
+    MirrorFetchConfig, MirrorFetchFailure, MirrorFetchFuture, MirrorFileRequest, MirrorFileSource,
+    MirrorFiles,
+};
 #[cfg(test)]
 pub(crate) use mirror_custody_proof::CachedMirrorRepository;
 
