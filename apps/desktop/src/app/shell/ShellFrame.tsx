@@ -32,6 +32,7 @@ import type { AppSnapshot, ProfileSnapshot } from "../../bridge/backend";
 import type { ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
 import { toggleActiveCallFlag } from "../../features/calls/callShortcuts";
 import { DmCallChip } from "../../features/messages/calls/DmCallChip";
+import { MirrorRevokedToast } from "../../features/scopedSpaces/ScopedMirrorControl";
 import { useI18n } from "../../i18n/I18nProvider";
 
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
@@ -869,6 +870,7 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
             <ShortcutsDialog />
             <CommandSurface />
             <RelayStatusToast />
+            <MirrorRevokedToast />
             <HealthNotice />
             <UnusedDevicesStrip accountId={accountId} />
             </ScenePlacementContext.Provider>

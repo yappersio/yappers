@@ -1,5 +1,6 @@
 import { BridgeValidationError } from "./commandErrors";
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { parseNativeSessionBinding, type NativeSessionBinding } from "./sessionBinding";
 import { array, assertBoolean, assertScopedId, exactKeys, record } from "./scopedValidation";
 
@@ -27,4 +28,23 @@ export async function writeMirrorSpace(binding: NativeSessionBinding, spaceId: s
   if (spaceId === "0".repeat(64)) throw new BridgeValidationError("Mirror Space is invalid");
   assertBoolean(enabled, "Mirror enabled");
   return parse(await invoke("scoped_set_mirror_space", { request: { binding, spaceId, enabled } }));
+}
+
+/** The event the backend tells a revoked mirror by: the local member lost the standing to mirror the Space, and its saved consent is gone. Once per Space. */
+export const SCOPED_MIRROR_REVOKED_EVENT = "scoped-mirror-revoked";
+export interface MirrorRevoked { accountId: string; spaceId: string }
+export function parseMirrorRevoked(value: unknown): MirrorRevoked {
+  const data = record(value, "Mirror revoked");
+  exactKeys(data, ["accountId", "spaceId"], "Mirror revoked");
+  assertScopedId(data.accountId, "Mirror revoked account");
+  assertScopedId(data.spaceId, "Mirror revoked Space");
+  return { accountId: data.accountId, spaceId: data.spaceId };
+}
+/** Hands on every well-formed revocation; a malformed payload is dropped. */
+export function listenForMirrorRevoked(onRevoked: (event: MirrorRevoked) => void): Promise<UnlistenFn> {
+  return listen<unknown>(SCOPED_MIRROR_REVOKED_EVENT, (message) => {
+    let event: MirrorRevoked;
+    try { event = parseMirrorRevoked(message.payload); } catch { return; }
+    onRevoked(event);
+  });
 }

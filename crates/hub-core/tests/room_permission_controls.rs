@@ -41,8 +41,8 @@ fn permission_body_codecs_have_exact_golden_bytes() {
     );
     assert_eq!(
         RoomPermissions::ALL_ASSIGNABLE.bits(),
-        0x3ffff,
-        "the current permission registry includes EDIT_INFO"
+        0x7ffff,
+        "the current permission registry includes MIRROR_SPACE"
     );
     let everyone = RoomSpaceEveryonePermissionsSetAction {
         version: WireVersion::new(),
@@ -248,4 +248,28 @@ fn learned_permission_subjects_use_the_opaque_length_prefixed_wire_form() {
         assert_eq!(unknown.unknown_code(), Some(tag));
         assert_eq!(postcard::to_allocvec(&unknown).unwrap(), opaque);
     }
+}
+
+/// MIRROR_SPACE is Space-level: a channel override can neither allow nor
+/// deny it.
+#[test]
+fn mirror_space_is_not_channel_overridable() {
+    let mirror = RoomPermissions::MIRROR_SPACE.bits();
+    assert!(
+        encode_canonical_body(&override_action(
+            RoomPermissionOverrideTarget::Everyone,
+            mirror,
+            0
+        ))
+        .is_err()
+    );
+    assert!(
+        encode_canonical_body(&override_action(
+            RoomPermissionOverrideTarget::Everyone,
+            0,
+            mirror
+        ))
+        .is_err()
+    );
+    assert!(!RoomPermissions::CHANNEL_OVERRIDABLE.contains(RoomPermissions::MIRROR_SPACE));
 }

@@ -340,7 +340,13 @@ export function ScopedRoleFields({
                 checked={chosen.includes(permission)}
                 disabled={!editable}
                 label={text.permissionLabel(permission)}
-                description={notHeld ? text.permissionNotHeldHint : undefined}
+                description={
+                  notHeld
+                    ? text.permissionNotHeldHint
+                    : permission === "mirror_space"
+                      ? text.mirrorSpacePermissionDescription
+                      : undefined
+                }
                 data-permission={permission}
                 onCheckedChange={(checked) => onToggle(permission, checked)}
               />

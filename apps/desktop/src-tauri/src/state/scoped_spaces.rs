@@ -99,6 +99,9 @@ pub(crate) enum ScopedErrorKind {
     /// The message carries a link, attachments or too many mentions while
     /// its author is a newcomer on probation (6e E3).
     NewcomerProbation,
+    /// Mirroring a Space needs its ownership, MANAGE_SPACE or MIRROR_SPACE,
+    /// and the local member holds none of them.
+    MirrorNotPermitted,
     Internal,
 }
 
@@ -136,6 +139,7 @@ impl ScopedErrorKind {
             Self::UpdateRequired => "scoped_update_required",
             Self::SendPaced => "scoped_send_paced",
             Self::NewcomerProbation => "scoped_newcomer_probation",
+            Self::MirrorNotPermitted => "scoped_mirror_not_permitted",
             Self::Internal => "scoped_internal",
         }
     }

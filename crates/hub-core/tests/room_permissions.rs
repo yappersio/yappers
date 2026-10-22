@@ -6,7 +6,7 @@ use hub_core::{
 
 #[test]
 fn permission_registry_matches_fixed_bit_and_byte_vectors() {
-    let vectors: [(RoomPermissions, u64, &[u8]); 21] = [
+    let vectors: [(RoomPermissions, u64, &[u8]); 22] = [
         (RoomPermissions::NONE, 0, &[0]),
         (RoomPermissions::VIEW_CHANNEL, 1, &[1]),
         (RoomPermissions::SEND_MESSAGE, 2, &[2]),
@@ -27,7 +27,8 @@ fn permission_registry_matches_fixed_bit_and_byte_vectors() {
         (RoomPermissions::PIN_MESSAGES, 32768, &[0x80, 0x80, 2]),
         (RoomPermissions::STREAM, 65536, &[0x80, 0x80, 4]),
         (RoomPermissions::EDIT_INFO, 131072, &[0x80, 0x80, 8]),
-        (RoomPermissions::ALL_ASSIGNABLE, 262143, &[0xff, 0xff, 15]),
+        (RoomPermissions::MIRROR_SPACE, 262144, &[0x80, 0x80, 16]),
+        (RoomPermissions::ALL_ASSIGNABLE, 524287, &[0xff, 0xff, 31]),
     ];
     for (permission, bits, encoded) in vectors {
         assert_eq!(permission.bits(), bits);
@@ -50,7 +51,7 @@ fn permission_registry_matches_fixed_bit_and_byte_vectors() {
 /// such a bit grants nothing and asks for nothing.
 #[test]
 fn permission_mask_keeps_unknown_bits_which_grant_nothing() {
-    for bit in [18, 19, 40, 63] {
+    for bit in [19, 20, 40, 63] {
         for known in [0, RoomPermissions::ALL_ASSIGNABLE.bits()] {
             let bits = (1_u64 << bit) | known;
             let mask = RoomPermissions::from_bits(bits);
@@ -137,4 +138,19 @@ fn history_registry_has_exact_tags_and_reports_unknown_values() {
         Err(CanonicalWireError::BodyTooLarge { .. })
     ));
     assert!(decode_canonical_body::<RoomHistoryEntitlement>(&[]).is_err());
+}
+
+/// The Space mirror: MANAGE_SPACE or MIRROR_SPACE lets a mask's holder mirror,
+/// no other bit does, and the full mask (the owner's and an Admin's) does.
+#[test]
+fn mirroring_needs_manage_space_or_mirror_space() {
+    assert!(RoomPermissions::MIRROR_SPACE.grants_mirror());
+    assert!(RoomPermissions::MANAGE_SPACE.grants_mirror());
+    assert!(RoomPermissions::ALL_ASSIGNABLE.grants_mirror());
+    assert!(!RoomPermissions::NONE.grants_mirror());
+    let everything_else = RoomPermissions::ALL_ASSIGNABLE
+        .difference(RoomPermissions::MANAGE_SPACE)
+        .difference(RoomPermissions::MIRROR_SPACE);
+    assert!(!everything_else.grants_mirror());
+    assert!(!RoomPermissions::from_bits(1 << 40).grants_mirror());
 }

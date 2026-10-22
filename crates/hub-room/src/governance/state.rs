@@ -1462,6 +1462,16 @@ impl GovernanceState {
         })
     }
 
+    /// Whether the account may mirror the Space on its devices: the owner, or a
+    /// current member whose mask holds MANAGE_SPACE or MIRROR_SPACE (an Admin
+    /// holds both). Space-level: no channel override reaches it. One member
+    /// lookup, so a reader may ask it of every account it is about to trust.
+    #[must_use]
+    pub fn may_mirror(&self, account_id: AccountId) -> bool {
+        self.permission_of(account_id)
+            .is_some_and(RoomPermissions::grants_mirror)
+    }
+
     /// Current per-channel powers. Access remains an independent decision.
     pub fn channel_permissions(
         &self,

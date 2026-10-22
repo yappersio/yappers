@@ -56,6 +56,7 @@ export type ScopedErrorCode =
   | "scoped_update_required"
   | "scoped_send_paced"
   | "scoped_newcomer_probation"
+  | "scoped_mirror_not_permitted"
   | "scoped_internal";
 
 export function record(value: unknown, context: string): Record<string, unknown> {
@@ -209,6 +210,7 @@ export const SCOPED_PERMISSIONS = [
   "manage_channels",
   "manage_roles",
   "manage_space",
+  "mirror_space",
   "moderate_messages",
   "pin_messages",
   "send_message",

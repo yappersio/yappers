@@ -30,7 +30,7 @@ export interface ScopedPermissionGroup {
   permissions: readonly ScopedPermission[];
 }
 
-/** The role dialog's checkbox groups in display order; together they hold each of the seventeen permissions exactly once. */
+/** The role dialog's checkbox groups in display order; together they hold each of the nineteen permissions exactly once. */
 export const SCOPED_PERMISSION_GROUPS: readonly ScopedPermissionGroup[] = [
   {
     id: "general",
@@ -48,7 +48,10 @@ export const SCOPED_PERMISSION_GROUPS: readonly ScopedPermissionGroup[] = [
       "unban",
     ],
   },
-  { id: "management", permissions: ["invite", "edit_info", "manage_channels", "manage_roles", "manage_space"] },
+  {
+    id: "management",
+    permissions: ["invite", "edit_info", "manage_channels", "manage_roles", "manage_space", "mirror_space"],
+  },
 ];
 
 /** Every permission in display order: the groups' own order, flattened. */

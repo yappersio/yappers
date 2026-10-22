@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
+import { commandErrorCode } from "../../bridge/commandErrors";
 import { readMirrorSpaces, writeMirrorSpace } from "../../bridge/scopedMirrorBridge";
 import { matchesSessionIdentity, nativeSessionKey, type NativeSessionBinding } from "../../bridge/sessionBinding";
 import { currentSessions } from "../../state/session/currentSession";
@@ -10,6 +11,8 @@ export interface MirrorSpacesState {
   binding: NativeSessionBinding | null; spaces: ReadonlySet<string>;
   requested: { spaceId: string; enabled: boolean } | null; failed: boolean;
 }
+/** How a mirror change ended: saved, refused for want of the standing to mirror, or not saved. */
+export type MirrorSetResult = "saved" | "not_permitted" | "failed";
 const empty = (): MirrorSpacesState => ({ binding: null, spaces: new Set(), requested: null, failed: false });
 const store = createStore<MirrorSpacesState>()(empty);
 let generation = 0, ownerKey: string | null = null, holders = 0;
@@ -50,21 +53,34 @@ export const mirrorSpaces = {
   },
   explained(spaceId: string) { return explained.has(spaceId); },
   explain(spaceId: string) { explained.add(spaceId); },
-  async set(spaceId: string, enabled: boolean, accountId?: string): Promise<boolean> {
+  async set(spaceId: string, enabled: boolean, accountId?: string): Promise<MirrorSetResult> {
     const owner = currentOwner(), state = store.getState(), mine = generation;
-    if (owner === null || (accountId !== undefined && owner.session.accountId !== accountId) || state.binding === null || state.requested !== null || !matchesSessionIdentity(state.binding, owner.session)) return false;
+    if (owner === null || (accountId !== undefined && owner.session.accountId !== accountId) || state.binding === null || state.requested !== null || !matchesSessionIdentity(state.binding, owner.session)) return "failed";
     store.setState({ requested: { spaceId, enabled }, failed: false });
     try {
       const response = await writeMirrorSpace(state.binding, spaceId, enabled);
       if (mine !== generation || !owner.session.current() || nativeSessionKey(response.binding) !== nativeSessionKey(state.binding)) {
         if (mine === generation) store.setState({ requested: null, failed: true });
-        return false;
+        return "failed";
       }
       store.setState({ spaces: new Set(response.spaceIds), requested: null, failed: !response.saved });
-      return response.saved;
-    } catch {
+      return response.saved ? "saved" : "failed";
+    } catch (error) {
+      // A refusal for want of the standing saved nothing and changed nothing.
+      if (commandErrorCode(error) === "scoped_mirror_not_permitted") {
+        if (mine === generation) store.setState({ requested: null });
+        return "not_permitted";
+      }
       if (mine === generation) store.setState({ requested: null, failed: true });
-      return false;
+      return "failed";
     }
+  },
+  /** The backend dropped `accountId`'s consent for `spaceId` (`scoped-mirror-revoked`): whether that is the current session's, whose list now leaves the Space out. */
+  revoked(spaceId: string, accountId: string): boolean {
+    const owner = currentOwner();
+    if (owner === null || owner.session.accountId !== accountId) return false;
+    const spaces = store.getState().spaces;
+    if (spaces.has(spaceId)) store.setState({ spaces: new Set([...spaces].filter(id => id !== spaceId)) });
+    return true;
   },
 };

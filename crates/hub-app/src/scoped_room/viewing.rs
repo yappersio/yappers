@@ -42,6 +42,19 @@
 //! notices), and the session runtime dials those it holds no session with
 //! while fewer than [`VIEWER_COVER`] of its sessions view the channel
 //! ([`ScopedViewing::cover_dials`]).
+//!
+//! ## Mirror consent
+//!
+//! The desktop hands over the Spaces this device's user chose to mirror
+//! ([`ScopedRoomUseCases::set_mirrored_spaces`]). A Space is mirrored
+//! ([`ScopedRoomUseCases::is_mirrored`]) only while it is chosen AND the local
+//! account may mirror it under the Space's current governance
+//! (`GovernanceState::may_mirror`). A chosen Space whose governance says the
+//! account may not -- a role change, a kick, a ban, leaving -- is turned off
+//! here at once, through the same path as the user's own OFF, and noted as
+//! revoked for the desktop, which drops its saved consent and tells the user
+//! ([`ScopedRoomUseCases::take_mirror_revocations`]). Regaining the permission
+//! turns nothing back on.
 
 use std::{
     cmp::Reverse,
@@ -64,7 +77,7 @@ use tokio::sync::watch;
 use crate::HubApp;
 
 use super::{
-    ScopedRoomError, ScopedRoomUseCases, authoring, gossip,
+    ScopedRoomError, ScopedRoomUseCases, authoring, gossip, governance,
     sync::{ScopedSyncError, WeakWriterQueue, WriterQueue},
     voice_presence::presence_now_ms,
 };
@@ -98,6 +111,8 @@ pub(super) struct ScopedViewing {
     state: Mutex<ViewingBook>,
     /// Moves at every change of what is on screen.
     on_screen_changes: watch::Sender<u64>,
+    /// Moves whenever a chosen mirror is revoked.
+    mirror_revocations: watch::Sender<u64>,
 }
 
 impl Default for ScopedViewing {
@@ -105,6 +120,7 @@ impl Default for ScopedViewing {
         Self {
             state: Mutex::new(ViewingBook::default()),
             on_screen_changes: watch::channel(0).0,
+            mirror_revocations: watch::channel(0).0,
         }
     }
 }
@@ -115,6 +131,9 @@ struct ViewingBook {
     mirror_settings_initialized: bool,
     mirror_settings_revision: Option<u64>,
     mirror_settings_owner: Option<(AccountId, hub_core::ids::DeviceId, u32)>,
+    /// The chosen mirrors turned off because the local account may not
+    /// mirror them any more, until the desktop takes them.
+    mirror_revoked: BTreeSet<RoomId>,
     /// Whether the desktop ever said what it shows.
     told: bool,
     on_screen: Option<OnScreen>,
@@ -633,14 +652,27 @@ impl SessionViewing {
 }
 
 impl ScopedRoomUseCases {
-    /// Device-local hints only: neither membership, key access nor governance reads this set.
-    /// Native preferences bound this to 256; invalid/extra entries fail closed here too.
+    /// Device-local consent: neither membership, key access nor governance
+    /// reads this set. Native preferences bound it to 256; invalid or extra
+    /// entries fail closed here too. A Space the local account may not mirror
+    /// is left out and noted as revoked (see the module doc's "Mirror
+    /// consent"); one whose standing cannot be read now stays chosen, and
+    /// [`Self::is_mirrored`] reads it off until it can.
     pub fn set_mirrored_spaces(&self, rooms: BTreeSet<RoomId>) {
-        let rooms: BTreeSet<_> = rooms
+        let (rooms, revoked): (BTreeSet<_>, BTreeSet<_>) = rooms
             .into_iter()
             .filter(|room| *room.as_bytes() != [0; 32])
             .take(MAX_MIRRORED_SPACES)
-            .collect();
+            .partition(|room| self.may_mirror(*room).ok() != Some(false));
+        self.update_mirrored_spaces(|_| rooms);
+        self.note_mirror_revocations(revoked);
+    }
+
+    /// Replaces the chosen set with what `next` makes of it, under the book's
+    /// lock, and has every reader follow: the cached mirror runtime, this
+    /// device's presence hint and the session priorities of each Space whose
+    /// choice changed. The user's OFF and a revocation share it.
+    fn update_mirrored_spaces(&self, next: impl FnOnce(&BTreeSet<RoomId>) -> BTreeSet<RoomId>) {
         let settings_owner = self
             .app
             .store()
@@ -656,6 +688,7 @@ impl ScopedRoomUseCases {
             });
         let changed = {
             let mut book = self.app.scoped_room_runtime.viewing().state();
+            let rooms = next(&book.mirrored);
             let changed: Vec<_> = book
                 .mirrored
                 .symmetric_difference(&rooms)
@@ -687,6 +720,60 @@ impl ScopedRoomUseCases {
                 .publish(super::registry::ScopedRuntimeEvent::Priority(room));
         }
     }
+
+    /// Notes `rooms` as revoked mirrors for the desktop and wakes its watch.
+    fn note_mirror_revocations(&self, rooms: BTreeSet<RoomId>) {
+        if rooms.is_empty() {
+            return;
+        }
+        let viewing = self.app.scoped_room_runtime.viewing();
+        {
+            let mut book = viewing.state();
+            book.mirror_revoked.extend(rooms);
+            while book.mirror_revoked.len() > MAX_MIRRORED_SPACES {
+                book.mirror_revoked.pop_first();
+            }
+        }
+        viewing
+            .mirror_revocations
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
+    }
+
+    /// Whether the local account may mirror `room` now: the owner, or a
+    /// current member holding MANAGE_SPACE or MIRROR_SPACE
+    /// (`GovernanceState::may_mirror`). The desktop asks it before it saves a
+    /// Space's mirror consent.
+    pub fn may_mirror(&self, room: RoomId) -> Result<bool, ScopedRoomError> {
+        let account_id = self.local_account_id()?;
+        Ok(governance::state(&self.app, room)?.may_mirror(account_id))
+    }
+
+    /// Follows mirror revocations: the value moves at each, and a receiver
+    /// made after one still sees it as changed. What was revoked is what
+    /// [`Self::take_mirror_revocations`] returns.
+    #[must_use]
+    pub fn subscribe_mirror_revocations(&self) -> watch::Receiver<u64> {
+        self.app
+            .scoped_room_runtime
+            .viewing()
+            .mirror_revocations
+            .subscribe()
+    }
+
+    /// The chosen mirrors turned off since the last call because the local
+    /// account may not mirror them any more (see the module doc's "Mirror
+    /// consent"), each once.
+    pub fn take_mirror_revocations(&self) -> BTreeSet<RoomId> {
+        std::mem::take(
+            &mut self
+                .app
+                .scoped_room_runtime
+                .viewing()
+                .state()
+                .mirror_revoked,
+        )
+    }
+
     pub(super) fn mirror_settings_snapshot(
         &self,
     ) -> Option<(
@@ -719,21 +806,32 @@ impl ScopedRoomUseCases {
             && book.mirror_settings_revision.is_some()
             && book.mirror_settings_owner.is_some()
     }
+    /// THE mirror switch every mirror reader keys on: `room` is chosen and
+    /// the local account may mirror it now (see the module doc's "Mirror
+    /// consent"). Off while that cannot be read.
     pub fn is_mirrored(&self, room: RoomId) -> bool {
-        self.app
+        let chosen = self
+            .app
             .scoped_room_runtime
             .viewing()
             .state()
             .mirrored
-            .contains(&room)
+            .contains(&room);
+        chosen && self.may_mirror(room).unwrap_or(false)
     }
+    /// Every Space [`Self::is_mirrored`] holds for.
     pub fn mirrored_spaces(&self) -> BTreeSet<RoomId> {
-        self.app
+        let chosen = self
+            .app
             .scoped_room_runtime
             .viewing()
             .state()
             .mirrored
-            .clone()
+            .clone();
+        chosen
+            .into_iter()
+            .filter(|room| self.may_mirror(*room).unwrap_or(false))
+            .collect()
     }
     /// P-PRESENCE-SCALE section 5 and D2: what the desktop shows now -- the
     /// Space `room_id` with `channel_id` open, or nothing (see `viewing`'s
@@ -822,4 +920,31 @@ mod bounded_viewer_tests {
         assert_eq!(book.known_recent.len(), 4096);
         assert_eq!(book.known_recent.first().unwrap().1, peer(4999));
     }
+}
+
+/// After a governance change landed in `room_id`: a chosen mirror the local
+/// account may no longer mirror there is turned off through the same path as
+/// the user's own OFF and noted as revoked (see the module doc's "Mirror
+/// consent"). One book lookup for every other Space; never called under the
+/// governance lock.
+pub(super) fn mirror_standing_changed(app: &Arc<HubApp>, room_id: RoomId) {
+    let chosen = app
+        .scoped_room_runtime
+        .viewing()
+        .state()
+        .mirrored
+        .contains(&room_id);
+    if !chosen {
+        return;
+    }
+    let rooms = app.scoped_rooms();
+    if rooms.may_mirror(room_id).ok() != Some(false) {
+        return;
+    }
+    rooms.update_mirrored_spaces(|chosen| {
+        let mut next = chosen.clone();
+        next.remove(&room_id);
+        next
+    });
+    rooms.note_mirror_revocations(BTreeSet::from([room_id]));
 }

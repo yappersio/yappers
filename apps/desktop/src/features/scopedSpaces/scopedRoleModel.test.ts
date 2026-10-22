@@ -64,14 +64,14 @@ const MEMBER: ScopedLocalStanding = { isOwner: false, permissions: ["send_messag
 const FULL_MODERATION = { canKick: true, canBan: true, canPurge: false };
 
 describe("SCOPED_PERMISSION_GROUPS", () => {
-  it("holds each of the eighteen permissions exactly once, in four groups", () => {
+  it("holds each of the nineteen permissions exactly once, in four groups", () => {
     expect(SCOPED_PERMISSION_GROUPS.map((group) => group.id)).toEqual([
       "general",
       "voice",
       "moderation",
       "management",
     ]);
-    expect(SCOPED_PERMISSION_DISPLAY_ORDER).toHaveLength(18);
+    expect(SCOPED_PERMISSION_DISPLAY_ORDER).toHaveLength(19);
     expect([...SCOPED_PERMISSION_DISPLAY_ORDER].sort()).toEqual([...SCOPED_PERMISSIONS]);
   });
 });

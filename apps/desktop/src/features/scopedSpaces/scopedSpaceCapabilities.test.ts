@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
 
-import { scopedSpaceCapabilities } from "./scopedSpaceCapabilities";
+import { scopedMayMirror, scopedSpaceCapabilities } from "./scopedSpaceCapabilities";
 
 const EVERY_PERMISSION: ScopedPermission[] = [
   "add_reactions",
@@ -91,5 +91,20 @@ describe("scopedSpaceCapabilities", () => {
       moderationLog: false,
       deleteSpace: false,
     });
+  });
+});
+
+describe("scopedMayMirror", () => {
+  it("lets the owner, a manage_space holder and a mirror_space holder mirror, and no plain member", () => {
+    expect(scopedMayMirror({ isOwner: true, permissions: DEFAULTS })).toBe(true);
+    expect(scopedMayMirror({ isOwner: false, permissions: [...DEFAULTS, "manage_space"] })).toBe(true);
+    expect(scopedMayMirror({ isOwner: false, permissions: [...DEFAULTS, "mirror_space"] })).toBe(true);
+    expect(scopedMayMirror({ isOwner: false, permissions: DEFAULTS })).toBe(false);
+    expect(scopedMayMirror({ isOwner: false, permissions: [...DEFAULTS, "manage_channels", "manage_roles"] })).toBe(false);
+    expect(scopedMayMirror(null)).toBe(false);
+  });
+
+  it("keeps the standing while the Space needs an update, since mirroring writes no governance", () => {
+    expect(scopedMayMirror({ isOwner: false, permissions: [...DEFAULTS, "mirror_space"], updateRequired: true })).toBe(true);
   });
 });

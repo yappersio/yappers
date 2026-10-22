@@ -15,7 +15,7 @@ const item: SwitcherSpaceItem = {
   kind: "space", id: "space:tokyo", ref: { kind: "space", spaceId: "tokyo" }, pinned: false,
   folderId: null, docked: false, spaceId: "tokyo", name: "Tokyo Crew", place: defaultSpacePlace("tokyo"),
   code: "TCR", avatar: null, channelCount: 4, unread: 3, attention: null, voiceLive: true,
-  refreshing: false, owner: false, syncing: null, canManage: false,
+  refreshing: false, owner: false, syncing: null, canManage: false, canMirror: false,
 };
 
 describe("Night peek copy", () => {

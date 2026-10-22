@@ -31,6 +31,7 @@ export const ALL_PERMISSIONS = [
   "manage_channels",
   "manage_roles",
   "manage_space",
+  "mirror_space",
   "moderate_messages",
   "pin_messages",
   "send_message",

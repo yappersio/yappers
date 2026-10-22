@@ -354,6 +354,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
         return "Rolleri yönet";
       case "manage_space":
         return "Space'i yönet";
+      case "mirror_space":
+        return "Ayna olma";
       case "edit_info":
         return "Space bilgilerini düzenle";
       case "moderate_messages":
@@ -457,6 +459,9 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   mirrorEnable: "Bu cihazı ayna yap",
   mirrorHelp: "Bu Space'in tüm geçmişi ve dosyaları bu cihazda tutulur ve üyelerle paylaşılır. Yappers açık kalmalı; pencereyi kapatsan da arka planda çalışmaya devam eder.",
   mirrorNotSaved: "Ayna ayarı kaydedilmedi; yeniden başlatınca sıfırlanabilir. Tekrar dene.",
+  mirrorSpacePermissionDescription: "Bu Space'in tam kopyasını kendi cihazında tutup üyelerle paylaşabilir.",
+  mirrorNotPermitted: "Rolün bu Space'i aynalamaya izin vermiyor.",
+  mirrorRevoked: "Aynalık durdu: rolün artık buna izin vermiyor.",
   settingsPanelTitle: "Space ayarları",
   updateToManage: "Bu Space'i yönetmek için güncelle",
   joinPolicyHeading: "Kimler katılabilir",

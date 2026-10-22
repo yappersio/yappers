@@ -1,10 +1,18 @@
 //! Optional device-local mirror consent in this account's data directory.
 //! Reading bad preferences never prevents startup. No file fetch or owner conversion runs here.
+//!
+//! Consent is saved only for a Space the local member may mirror (its owner, or
+//! a holder of `manage_space` or `mirror_space`); asking without that is
+//! `scoped_mirror_not_permitted`. When hub-app revokes a mirror because the
+//! member lost that standing, its consent is dropped here durably and
+//! `scoped-mirror-revoked` tells the webview once
+//! ([`spawn_revocation_events`]).
 use super::scoped_spaces::{
-    map_scoped_projection_error, parse_scoped_room_id, scoped_invalid_input, scoped_stale_binding,
+    map_scoped_projection_error, map_scoped_room_error, parse_scoped_room_id, scoped_invalid_input,
+    scoped_stale_binding,
 };
 use super::settings_file::write_settings_file;
-use super::{DesktopState, DesktopStateError, LocalDeviceBinding, encode_id};
+use super::{DesktopState, DesktopStateError, LocalDeviceBinding, ScopedErrorKind, encode_id};
 use crate::commands::CommandError;
 use hub_core::ids::RoomId;
 use serde::{Deserialize, Serialize};
@@ -17,7 +25,10 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-use tauri::State;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+/// The event a revoked mirror is told by, once per Space.
+pub(crate) const SCOPED_MIRROR_REVOKED_EVENT: &str = "scoped-mirror-revoked";
 
 const MAX_MIRROR_SPACES: usize = 256;
 const MAX_FILE_BYTES: u64 = (MAX_MIRROR_SPACES * (64 + 16) * 4) as u64;
@@ -124,6 +135,14 @@ pub struct MirrorSpacesResponse {
     space_ids: Vec<String>,
     saved: bool,
 }
+/// What `scoped-mirror-revoked` carries: the account whose mirror consent for
+/// the Space was dropped.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MirrorRevokedEvent {
+    account_id: String,
+    space_id: String,
+}
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MirrorSpaceInput {
@@ -179,13 +198,24 @@ impl DesktopState {
         {
             return Err(scoped_stale_binding());
         }
-        // A one-member page performs the existing current-member guard, for any role.
-        // Disabling stale consent remains possible after leaving the Space.
+        // A one-member page performs the existing current-member guard; then
+        // the member needs the standing to mirror. Disabling stale consent
+        // remains possible after leaving the Space or losing the standing.
         if input.enabled {
             self.app
                 .scoped_rooms()
                 .space_members_page(room, None, 1)
                 .map_err(map_scoped_projection_error)?;
+            if !self
+                .app
+                .scoped_rooms()
+                .may_mirror(room)
+                .map_err(map_scoped_room_error)?
+            {
+                return Err(DesktopStateError::Scoped(
+                    ScopedErrorKind::MirrorNotPermitted,
+                ));
+            }
         }
         let saved = self.mirror_spaces.save(room, input.enabled)?;
         self.apply_mirror_spaces();
@@ -202,6 +232,58 @@ impl DesktopState {
     }
 }
 
+impl DesktopState {
+    /// Drops the saved consent of every mirror hub-app revoked since the last
+    /// call (the local member may not mirror the Space any more), and returns
+    /// one event for each Space this device still held consent for, so each
+    /// revocation is told once. Turning it on again is the user's choice.
+    pub(crate) async fn take_mirror_revocations(&self) -> Vec<MirrorRevokedEvent> {
+        let revoked = self.app.scoped_rooms().take_mirror_revocations();
+        if revoked.is_empty() {
+            return Vec::new();
+        }
+        let _operation = self.operations.lock().await;
+        let Some(identity) = self.app.store().local_identity().ok().flatten() else {
+            return Vec::new();
+        };
+        let account_id = encode_id(identity.account_id().as_bytes());
+        let held = self.mirror_spaces.current();
+        let mut events = Vec::new();
+        for room in revoked.into_iter().filter(|room| held.contains(room)) {
+            // Disabling never exceeds the bound; a failed write still ends
+            // this run's consent and is reported by `saved`.
+            let _ = self.mirror_spaces.save(room, false);
+            events.push(MirrorRevokedEvent {
+                account_id: account_id.clone(),
+                space_id: encode_id(room.as_bytes()),
+            });
+        }
+        events
+    }
+}
+
+/// Starts the task that turns hub-app's mirror revocations into dropped
+/// consent and the `scoped-mirror-revoked` event (see the module doc); it
+/// ends once hub-app's revocation watch is gone.
+pub(crate) fn spawn_revocation_events(app: AppHandle) {
+    let mut revocations = app
+        .state::<DesktopState>()
+        .app
+        .scoped_rooms()
+        .subscribe_mirror_revocations();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let events = app.state::<DesktopState>().take_mirror_revocations().await;
+            for event in &events {
+                let _ = app.emit(SCOPED_MIRROR_REVOKED_EVENT, event);
+            }
+            if revocations.changed().await.is_err() {
+                return;
+            }
+        }
+    });
+}
+
 #[tauri::command]
 pub async fn scoped_mirror_spaces(
     state: State<'_, DesktopState>,
@@ -214,4 +296,275 @@ pub async fn scoped_set_mirror_space(
     state: State<'_, DesktopState>,
 ) -> Result<MirrorSpacesResponse, CommandError> {
     state.set_mirror_space(request).await.map_err(Into::into)
+}
+
+#[cfg(test)]
+mod tests {
+    use hub_core::{
+        room_scope::{
+            RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind,
+            derive_room_scope_generation_id, derive_room_scope_id,
+        },
+        room_scope_frontier::{build_room_scope_frontier, derive_room_scope_frontier_commitment},
+        room_scoped_operation::SignedRoomScopedOperation,
+        wire::WireVersion,
+    };
+
+    use super::*;
+    use crate::state::{now_ms, scoped_spaces::parse_scoped_account_id};
+
+    /// The harness of `scoped_roles.rs`, copied rather than shared like every
+    /// sibling test module's: a fresh account, no network. The returned
+    /// directory owns the vault/store files and must outlive `state`.
+    async fn ready_state() -> (tempfile::TempDir, DesktopState) {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state.create_account().await.unwrap();
+        (directory, state)
+    }
+
+    fn account_id_of(state: &DesktopState) -> String {
+        let snapshot = serde_json::to_value(state.snapshot().unwrap()).unwrap();
+        snapshot["account"]["accountId"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    fn space_scope_operations(
+        state: &DesktopState,
+        room_id: RoomId,
+    ) -> Vec<SignedRoomScopedOperation> {
+        let scope_id = derive_room_scope_id(&RoomScopeIdBody {
+            version: WireVersion::new(),
+            kind: RoomScopeKind::SPACE_GOVERNANCE,
+            room_id,
+            channel_id: None,
+            subject_account_id: None,
+            authority_grant_id: None,
+        })
+        .unwrap();
+        let (frontier, _pages) = build_room_scope_frontier(scope_id, &[]).unwrap();
+        let generation_id = derive_room_scope_generation_id(&RoomScopeGenerationIdBody {
+            version: WireVersion::new(),
+            scope_id,
+            frontier_commitment: derive_room_scope_frontier_commitment(&frontier).unwrap(),
+        })
+        .unwrap();
+        state
+            .app
+            .store()
+            .room_scoped_admission_operations(scope_id, generation_id, u64::MAX)
+            .unwrap()
+    }
+
+    /// Carries the whole Space scope of `from` to `to`, as a session would.
+    fn import_space_scope(from: &DesktopState, to: &DesktopState, space_id: &str) {
+        let room_id = parse_scoped_room_id(space_id).unwrap();
+        let report = to
+            .app
+            .scoped_rooms()
+            .import_operations(room_id, space_scope_operations(from, room_id), Vec::new())
+            .unwrap();
+        assert!(report.rejected.is_empty(), "{report:?}");
+    }
+
+    /// A Space `owner` made with `member` joined, with no network.
+    async fn space_with_member(owner: &DesktopState, member: &DesktopState) -> String {
+        let created = owner
+            .scoped_create_space("Mirror Space".to_owned())
+            .await
+            .unwrap();
+        let space_id = serde_json::to_value(created).unwrap()["spaceId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let room_id = parse_scoped_room_id(&space_id).unwrap();
+        let owner_rooms = owner.app.scoped_rooms();
+        let member_rooms = member.app.scoped_rooms();
+        let owner_authority = owner_rooms.local_account_authority(room_id).unwrap();
+        let member_authority = member_rooms.local_account_authority(room_id).unwrap();
+        member_rooms.register_account_authority(owner_authority);
+        owner_rooms.register_account_authority(member_authority);
+
+        let member_account_id = parse_scoped_account_id(&account_id_of(member)).unwrap();
+        let owner_device = owner
+            .app
+            .unlock_local_device_platform_user()
+            .await
+            .expect("unlock the owner's device");
+        let invited = owner_rooms.invite(
+            owner_device.signing_device(),
+            room_id,
+            member_account_id,
+            now_ms().unwrap(),
+        );
+        owner_device.lock();
+        let ticket = invited.unwrap();
+        import_space_scope(owner, member, &space_id);
+
+        let device = member
+            .app
+            .unlock_local_device_platform_user()
+            .await
+            .unwrap();
+        let now = now_ms().unwrap();
+        let joined = member_rooms
+            .request_join(device.signing_device(), &ticket, now)
+            .and_then(|request| {
+                member_rooms.accept_join(device.signing_device(), &ticket, request, now)
+            });
+        device.lock();
+        let acceptance = joined.unwrap();
+        let report = owner_rooms
+            .import_operations(room_id, vec![acceptance.clone()], Vec::new())
+            .unwrap();
+        assert!(
+            report.admitted.contains(&acceptance.unsigned.operation_id),
+            "{report:?}"
+        );
+        space_id
+    }
+
+    /// Asks `state` to turn mirroring of `space_id` on or off, bound to its
+    /// current session.
+    async fn set(
+        state: &DesktopState,
+        space_id: &str,
+        enabled: bool,
+    ) -> Result<MirrorSpacesResponse, DesktopStateError> {
+        let binding = state.mirror_spaces_response().await.unwrap().binding;
+        state
+            .set_mirror_space(MirrorSpaceInput {
+                binding,
+                space_id: space_id.to_owned(),
+                enabled,
+            })
+            .await
+    }
+
+    /// A role `owner` defines in `space_id` with `bits` alone, assigned to
+    /// `member`, and carried to the device of `member`. Returns the role id.
+    async fn give_role(
+        owner: &DesktopState,
+        member: &DesktopState,
+        space_id: &str,
+        bits: &[&str],
+    ) -> String {
+        let defined = owner
+            .scoped_define_role(
+                space_id.to_owned(),
+                "Keepers".to_owned(),
+                bits.iter().map(|bit| (*bit).to_owned()).collect(),
+                None,
+                None,
+                false,
+            )
+            .await
+            .unwrap();
+        let role_id = serde_json::to_value(defined).unwrap()["roleId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        owner
+            .scoped_assign_role(space_id.to_owned(), role_id.clone(), account_id_of(member))
+            .await
+            .unwrap();
+        import_space_scope(owner, member, space_id);
+        role_id
+    }
+
+    #[track_caller]
+    fn assert_not_permitted<T: std::fmt::Debug>(result: Result<T, DesktopStateError>) {
+        match result {
+            Err(DesktopStateError::Scoped(ScopedErrorKind::MirrorNotPermitted)) => {}
+            other => panic!("expected scoped_mirror_not_permitted, got {other:?}"),
+        }
+    }
+
+    /// The owner may mirror; a plain member is refused with the stable code
+    /// and saves nothing; MIRROR_SPACE and MANAGE_SPACE each let a member
+    /// mirror.
+    #[tokio::test]
+    async fn only_a_member_who_may_mirror_saves_mirror_consent() {
+        let (_owner_directory, owner) = ready_state().await;
+        let (_member_directory, member) = ready_state().await;
+        let (_manager_directory, manager) = ready_state().await;
+        let space_id = space_with_member(&owner, &member).await;
+        let room = parse_scoped_room_id(&space_id).unwrap();
+
+        let saved = set(&owner, &space_id, true).await.unwrap();
+        assert!(saved.saved);
+        assert_eq!(saved.space_ids, vec![space_id.clone()]);
+        assert!(owner.app.scoped_rooms().is_mirrored(room));
+
+        assert_eq!(
+            ScopedErrorKind::MirrorNotPermitted.code(),
+            "scoped_mirror_not_permitted"
+        );
+        assert_not_permitted(set(&member, &space_id, true).await);
+        assert!(member.mirror_spaces.current().is_empty());
+        assert!(!member.app.scoped_rooms().is_mirrored(room));
+        // Turning it off needs no standing.
+        assert!(set(&member, &space_id, false).await.unwrap().saved);
+
+        give_role(&owner, &member, &space_id, &["mirror_space"]).await;
+        let saved = set(&member, &space_id, true).await.unwrap();
+        assert_eq!(saved.space_ids, vec![space_id.clone()]);
+        assert!(member.app.scoped_rooms().is_mirrored(room));
+
+        let second = space_with_member(&owner, &manager).await;
+        let second_room = parse_scoped_room_id(&second).unwrap();
+        assert_not_permitted(set(&manager, &second, true).await);
+        give_role(&owner, &manager, &second, &["manage_space"]).await;
+        set(&manager, &second, true).await.unwrap();
+        assert!(manager.app.scoped_rooms().is_mirrored(second_room));
+    }
+
+    /// A member whose role stops allowing it loses its mirror at once: the
+    /// switch goes off, the saved consent goes durably, the revocation is
+    /// told once, and getting the role back turns nothing on again.
+    #[tokio::test]
+    async fn losing_the_standing_drops_saved_consent_and_tells_it_once() {
+        let (_owner_directory, owner) = ready_state().await;
+        let (_member_directory, member) = ready_state().await;
+        let space_id = space_with_member(&owner, &member).await;
+        let room = parse_scoped_room_id(&space_id).unwrap();
+        let role_id = give_role(&owner, &member, &space_id, &["mirror_space"]).await;
+        set(&member, &space_id, true).await.unwrap();
+        assert!(member.app.scoped_rooms().is_mirrored(room));
+        assert!(member.take_mirror_revocations().await.is_empty());
+
+        owner
+            .scoped_unassign_role(space_id.clone(), role_id.clone(), account_id_of(&member))
+            .await
+            .unwrap();
+        import_space_scope(&owner, &member, &space_id);
+        assert!(!member.app.scoped_rooms().is_mirrored(room));
+        assert!(member.app.scoped_rooms().mirrored_spaces().is_empty());
+
+        assert_eq!(
+            member.take_mirror_revocations().await,
+            vec![MirrorRevokedEvent {
+                account_id: account_id_of(&member),
+                space_id: space_id.clone(),
+            }]
+        );
+        assert!(member.mirror_spaces.current().is_empty());
+        assert!(
+            DesktopMirrorSpaces::open(member.app.store().data_dir())
+                .current()
+                .is_empty(),
+            "the consent is gone from the saved preferences too"
+        );
+        assert!(member.take_mirror_revocations().await.is_empty());
+
+        owner
+            .scoped_assign_role(space_id.clone(), role_id, account_id_of(&member))
+            .await
+            .unwrap();
+        import_space_scope(&owner, &member, &space_id);
+        assert!(member.mirror_spaces.current().is_empty());
+        assert!(!member.app.scoped_rooms().is_mirrored(room));
+    }
 }
