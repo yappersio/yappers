@@ -32,6 +32,10 @@ export function orderedChats<T extends ChatRow>(rows: readonly T[], prefs: ChatP
     .sort((a,b) => (ranks.get(a.key) ?? Infinity) - (ranks.get(b.key) ?? Infinity)
       || (b.updatedAt ?? -1) - (a.updatedAt ?? -1) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 }
+/** The archived chats that still exist (a deleted or left chat drops out): the archive entry shows only while one does. */
+export function archivedChats<T extends ChatRow>(rows: readonly T[], prefs: ChatPreferences, groupsOnly = false): T[] {
+  return rows.filter(row => prefs.archived.includes(row.key) && (!groupsOnly || row.key.startsWith("group:")));
+}
 export interface ModeCount { count: number; partial: boolean; }
 export function spaceNotificationCount(spaces: readonly ScopedSpaceDashboard[], prefs: NotificationPreferences, levels: Readonly<Record<string,"all"|"mentions">>, complete: boolean): ModeCount {
   const total: ModeCount = { count: 0, partial: !complete };

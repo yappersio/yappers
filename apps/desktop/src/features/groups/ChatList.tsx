@@ -12,7 +12,7 @@ import { HubSearchField } from "../../shared/ui/primitive/HubSearchField";
 import { HubMenu } from "../../shared/ui/primitive/HubMenu";
 import { useGroupSearch } from "./useGroupSearch";
 import { useChatRows } from "./useChatRows";
-import { orderedChats, chatRoute, badgeLabel } from "./chatModel";
+import { orderedChats, chatRoute, badgeLabel, archivedChats } from "./chatModel";
 import { useChatPreferences, toggleChatFlag } from "./chatPreferences";
 import { useGroups } from "./groupData";
 import { useGroupsCopy } from "./groupsCopy";
@@ -31,13 +31,15 @@ export function ChatList({ accountId, contacts, groupsOnly=false }: { accountId:
   const prefs=useChatPreferences(accountId), data=useGroups(accountId), rows=useChatRows(accountId,contacts);
   const [query,setQuery]=useState(""), [archived,setArchived]=useState(false), [create,setCreate]=useState(false);
   const hits=useGroupSearch(accountId,data.groups,query);
+  const archivedRows=archivedChats(rows,prefs,groupsOnly);
+  // Unarchiving or deleting the last archived chat leaves the archive for the main list.
+  if(archived && archivedRows.length===0) setArchived(false);
   const shown=useMemo(()=>{const searchable=rows.map(row=>row.key.startsWith("group:") && hits[row.key.slice(6)] ? {...row,preview:hits[row.key.slice(6)]} : row);return orderedChats(groupsOnly ? searchable.filter(r=>r.key.startsWith("group:")) : searchable,prefs,query,localeTag,archived);},[rows,prefs,query,localeTag,archived,groupsOnly,hits]);
   const root=useRef<HTMLElement>(null), body=useRef<HTMLUListElement>(null), scroll=useRef<HTMLElement|null>(null);
   const [origin,setOrigin]=useState(0), [,rebind]=useState(0);
   const virtual=shown.length>60;
   const list=useVirtualizer({enabled:virtual,count:shown.length,getScrollElement:()=>scroll.current,getItemKey:i=>shown[i].key,estimateSize:()=>100,overscan:6,scrollMargin:origin,initialRect:{width:360,height:640}});
   useEffect(()=>{if(!virtual || !body.current)return;const owner=root.current?.closest<HTMLElement>(".mobile-main-list,.mobile-nav-body,[data-region=nav]");if(!owner)return;scroll.current=owner;rebind(n=>n+1);const measure=()=>setOrigin(body.current!.getBoundingClientRect().top-owner.getBoundingClientRect().top+owner.scrollTop);measure();const observer=new ResizeObserver(measure);observer.observe(owner);return()=>{observer.disconnect();scroll.current=null;};},[virtual]);
-  const archivedRows=rows.filter(r=>prefs.archived.includes(r.key)&&(!groupsOnly||r.key.startsWith("group:")));
   const archivedBadge=badgeLabel({count:archivedRows.reduce((n,r)=>n+(r.unread ?? 0),0),partial:archivedRows.some(r=>r.partial||r.unread===null)},localeTag);
   const newItems=[{id:"direct",label:copy.newChat,onSelect:()=>void navigate("/people",{state:productLocationState(accountId)})},{id:"group",label:copy.create,onSelect:()=>setCreate(true)},
     {id:"person",label:messages.people.addFriend,onSelect:addPerson}];
@@ -46,7 +48,7 @@ export function ChatList({ accountId, contacts, groupsOnly=false }: { accountId:
       action={<HubMenu label={copy.newChat} trigger={{kind:"icon",icon:<Plus size={24}/>}} items={newItems}/>}/>}
     {(!tabBar || archived) && <div className="group-list-toolbar"><strong>{archived ? copy.archived : groupsOnly ? copy.groups : copy.chats}</strong>{!tabBar && <HubMenu label={copy.newChat} trigger={{kind:"icon",icon:<Plus size={20}/>}} items={newItems}/>}</div>}
     {!tabBar && <HubSearchField label={copy.search} placeholder={copy.search} clearLabel={copy.close} value={query} onValueChange={setQuery} />}
-    <HubButton icon={archived ? <ArchiveRestore size={18}/> : <Archive size={18}/>} onClick={()=>setArchived(!archived)}>{archived ? copy.back : copy.archived}{!archived && archivedBadge!==null ? ` · ${archivedBadge}` : ""}</HubButton>
+    {archivedRows.length>0 && <HubButton icon={archived ? <ArchiveRestore size={18}/> : <Archive size={18}/>} onClick={()=>setArchived(!archived)}>{archived ? copy.back : copy.archived}{!archived && archivedBadge!==null ? ` · ${archivedBadge}` : ""}</HubButton>}
     {data.errorCode && <p role="alert">{copy.failed}</p>}
     {data.loading && <p aria-live="polite">{copy.syncing}</p>}
     {!data.loading && shown.length===0 && <p className="group-list-empty">{query ? copy.noMatch : groupsOnly ? copy.noGroups : copy.emptyHint}</p>}

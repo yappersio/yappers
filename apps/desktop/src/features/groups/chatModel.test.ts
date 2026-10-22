@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { badgeLabel, freshChatPreferences, orderedChats, parseChatPreferences, spaceNotificationCount, type ChatRow } from "./chatModel";
+import { archivedChats, badgeLabel, freshChatPreferences, orderedChats, parseChatPreferences, spaceNotificationCount, type ChatRow } from "./chatModel";
 import { DEFAULT_NOTIFICATION_PREFERENCES } from "../../app/notifications/notificationPreferences";
 const id = (n: number) => n.toString(16).padStart(64,"0");
 const row = (n: number, time: number, group = false): ChatRow => ({ key: `${group ? "group" : "dm"}:${id(n)}`, name: `Chat ${n}`, preview: null, updatedAt: time, unread: n, partial: false });
@@ -18,6 +18,14 @@ describe("chat current schema and mixed list", () => {
     const prefs = freshChatPreferences(); prefs.archived=[row(2,2,true).key];
     const rows=[row(1,1),row(2,2,true)]; expect(orderedChats(rows,prefs,"","en",true)).toHaveLength(1);
     expect(orderedChats(rows,prefs,"secret","en",false)).toHaveLength(0);
+  });
+  it("lists only archived chats that still exist, so an empty archive has no entry", () => {
+    const prefs = freshChatPreferences(); const rows=[row(1,1),row(2,2,true)];
+    expect(archivedChats(rows,prefs)).toEqual([]);
+    prefs.archived=[row(2,2,true).key,row(9,9).key];
+    expect(archivedChats(rows,prefs).map(r=>r.key)).toEqual([row(2,2,true).key]);
+    prefs.archived=[row(1,1).key];
+    expect(archivedChats(rows,prefs,true)).toEqual([]);
   });
   it("badge labels cap and stay honest about unknown counts", () => {
     expect(badgeLabel({count:100,partial:false},"tr")).toBe("99+");
