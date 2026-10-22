@@ -5502,13 +5502,7 @@ impl<'a> IndexBatch<'a> {
         }
         if !now {
             let topic = channel_topic(self.room_id, create.chain.lane.channel_id)?;
-            return derived::forget_message(
-                &mut self.rows,
-                topic,
-                target,
-                create.created_at_ms,
-                message.tombstones > 0,
-            );
+            return derived::forget_message(&mut self.rows, topic, target, create.created_at_ms);
         }
         self.derive(message.edit.map_or(target, |(_, edit)| edit))?;
         let topic = channel_topic(self.room_id, create.chain.lane.channel_id)?;
@@ -7205,6 +7199,49 @@ pub(super) fn history_seed(
                 .transpose()
         }
     }
+}
+
+/// C3-02: the positions at or above `from` of the recorded anchors of the
+/// chain (`lane_scope`, `device_id`, `device_generation`) that a device of
+/// another account may hold the chain from -- a ranged-history floor is
+/// always such an anchor, created at or before its window's start, so only
+/// one created at or before `old_by_ms` qualifies -- ascending, reading at
+/// most `limit` anchors. With them the position the read covered up to, or
+/// `None` once it reached the chain's last anchor.
+pub(super) fn floor_anchors_from(
+    store: &Store,
+    lane_scope: RoomScopeId,
+    device_id: DeviceId,
+    device_generation: u32,
+    from: u64,
+    old_by_ms: u64,
+    limit: usize,
+) -> Result<(Vec<u64>, Option<u64>), ScopedRoomError> {
+    let start = chain_positions_key(
+        lane_scope,
+        device_id,
+        device_generation,
+        from,
+        RoomOperationId::from_bytes(ZERO_ID),
+    );
+    let end = chain_positions_key(
+        lane_scope,
+        device_id,
+        device_generation,
+        u64::MAX,
+        RoomOperationId::from_bytes(MAX_ID),
+    );
+    let anchors = store.room_scoped_index_range(Table::LaneAnchors, &start, &end, limit)?;
+    let mut floors = Vec::new();
+    let mut covered = None;
+    for (key, _) in &anchors {
+        let (seq, operation_id) = position_of(key)?;
+        covered = Some(seq);
+        if history_position_time(store, operation_id)?.is_none_or(|created| created <= old_by_ms) {
+            floors.push(seq);
+        }
+    }
+    Ok((floors, covered.filter(|_| anchors.len() >= limit)))
 }
 
 /// Slice D: whether some writer chain of `channel_id` this device stores is
@@ -8923,34 +8960,6 @@ fn late_unread_count(
         }
     }
     Ok(count)
-}
-
-/// Design section 3.7 (M8): clears every late-unread row this device holds for `account_id`'s
-/// `channel_id` -- called once a mark-read advances that channel's read marker, since every late
-/// arrival recorded before now necessarily sorts at or before the new marker.
-pub(super) fn clear_late_unread(
-    store: &Store,
-    account_id: AccountId,
-    room_id: RoomId,
-    channel_id: RoomChannelId,
-    evidence_revision: hub_store::RoomScopedReadHintEvidence,
-) -> Result<bool, ScopedRoomError> {
-    let (start, end) = late_unread_range(account_id, room_id, channel_id);
-    let rows = store.room_scoped_index_range(Table::LateUnread, &start, &end, usize::MAX)?;
-    if rows.is_empty() {
-        return Ok(true);
-    }
-    let mut delta = RoomScopedIndexDelta::for_room(room_id);
-    for (key, _) in rows {
-        delta.delete(Table::LateUnread, &key);
-    }
-    Ok(
-        store.commit_room_scoped_read_hint_delta_if_evidence_current(
-            account_id,
-            evidence_revision,
-            &delta,
-        )?,
-    )
 }
 
 /// Test-only: the rows one admission's commit wrote (PERF1's cost guard):

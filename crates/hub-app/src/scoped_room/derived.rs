@@ -355,16 +355,17 @@ pub(super) fn release(
 
 /// The message `target`, created at `created_at_ms`, no longer shows
 /// undeleted: every row derived from it -- its chips, attachment references
-/// and mention -- leaves, and its reaction states count nothing; once
-/// `deleted`, they leave too.
+/// and mention -- leaves, and its reaction states count nothing. The signed
+/// states stay even for a tombstone: a denial cutoff learned later can take
+/// its effect away, and the states must then count again whichever order
+/// the two arrived in (C3-06). Only a purge drops them.
 pub(super) fn forget_message(
     rows: &mut Rows<'_>,
     topic: RoomScopeId,
     target: RoomOperationId,
     created_at_ms: u64,
-    deleted: bool,
 ) -> Result<(), ScopedRoomError> {
-    reaction_states::forget_target(rows, topic, target, deleted)?;
+    reaction_states::forget_target(rows, topic, target, false)?;
     forget_references(rows, topic, target, created_at_ms)
 }
 

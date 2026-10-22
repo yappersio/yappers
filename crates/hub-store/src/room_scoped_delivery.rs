@@ -2,10 +2,12 @@
 //! slice M07e1, owner decision 57): per chain of one of the local account's
 //! devices in one of its writer lanes -- (room, writer scope, author device,
 //! device generation) -- the highest `author_seq` a device of another
-//! account is known to hold. A chain's operations follow one another by
-//! `author_seq` and admission requires every dependency, so a peer holding
-//! seq N of a chain holds seqs 1 to N of it: one number per chain says which
-//! of the chain's messages were delivered.
+//! account is known to hold together with every seq below it. A chain's
+//! operations follow one another by `author_seq` and admission requires
+//! every dependency, so a peer holding seq N of a chain holds it from its
+//! floor up to N; `hub-app` raises a watermark only as far as no floor of a
+//! partial-history peer can leave a seq below it out. One number per chain
+//! says which of the chain's messages were delivered.
 //!
 //! `hub-app`'s `scoped_room` derives the evidence from its authenticated
 //! sessions and is the only writer here; this table enforces only what it

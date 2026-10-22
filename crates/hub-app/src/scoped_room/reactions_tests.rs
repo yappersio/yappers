@@ -496,8 +496,8 @@ fn a_deleted_message_shows_no_reactions_and_no_pin() {
     assert_eq!(
         derived::message_rows(store, topic, view.create_operation_id)
             .expect("count the message's derived rows"),
-        0,
-        "the deletion drops every row derived from the message"
+        1,
+        "the deletion drops every derived row; the signed state stays, uncounted (C3-06)"
     );
     let view = view_of(&owner, message);
     assert_eq!(view.content, ScopedMessageContent::Deleted);

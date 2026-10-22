@@ -392,6 +392,39 @@ async fn manual_marker_rechecks_once_after_unrelated_evidence_changes() {
     assert_eq!(marker(&b, room, channel).unwrap().operation_id, source);
 }
 
+/// C3-03: the late-unread clear of a manual read rides the marker's own guarded
+/// write. Account evidence that changes before the first write defers both; the
+/// retry moves the marker and clears the channel's late row together, so a read
+/// reported done never leaves that row standing.
+#[tokio::test(start_paused = true)]
+async fn a_manual_read_clears_its_late_unread_row_with_the_marker() {
+    let (_, b, room, channel, source, _) = marker_race_fixture().await;
+    let key = hub_store::late_unread_key(b.account_id(), room, channel, 7);
+    let mut late = hub_store::RoomScopedIndexDelta::for_room(room);
+    late.put(
+        hub_store::RoomScopedIndexTable::LateUnread,
+        &key,
+        source.as_bytes(),
+    );
+    b.app.store().commit_room_scoped_index(&late).unwrap();
+    let late_row = || {
+        b.app
+            .store()
+            .room_scoped_index_get(hub_store::RoomScopedIndexTable::LateUnread, &key)
+            .unwrap()
+    };
+    let selected = b
+        .app
+        .scoped_rooms()
+        .mark_channel_read_with_before_write(room, channel, source, || {
+            rewrite_core_without_publishing(&b);
+        })
+        .unwrap();
+    assert_eq!(selected.operation_id(), source);
+    assert_eq!(marker(&b, room, channel).unwrap().operation_id, source);
+    assert_eq!(late_row(), None, "a read reported done leaves no late row");
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_stale_account_view_folds_the_space_directory_once_per_evidence_revision() {
     let owner = Device::create("directory-cache-owner").await;
