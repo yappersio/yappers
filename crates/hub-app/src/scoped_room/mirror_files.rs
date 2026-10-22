@@ -10,7 +10,13 @@
 //!   mirror's, whose verified ranges stay for its next try. The mirror's fetches together stay
 //!   within [`MIRROR_FETCH_BYTES_PER_SECOND`].
 //! - **Holders offline.** A file no holder served waits in a bounded retry set, each failure
-//!   doubling its wait up to a cap; a full set takes no new file until one leaves it.
+//!   doubling its wait up to a cap. A wait due a whole capped wait ago that no pass came back
+//!   for leaves the set (its reference is gone). A full set still takes a new file in place of
+//!   one of a Space holding more than its share, or of one whose holders stayed away through
+//!   the capped wait ([`RetrySet::admits`]), so failures never shut new files out for good.
+//! - **Who got it.** A fetch that finds the file already held ([`MirrorFetched::AlreadyHeld`]),
+//!   most often by a download a person asked for while the mirror's fetch gave way, leaves that
+//!   download's copy owner in place; only bytes this fetch brought in become the mirror's.
 //! - **Disk floor.** No fetch starts while the data volume has less than
 //!   max([`DISK_FLOOR_BYTES`], [`DISK_FLOOR_PERCENT`] % of it) free, and fetching resumes only
 //!   at [`DISK_RESUME_MARGIN_BYTES`] above that. Each pause counts one notice
@@ -43,7 +49,7 @@ pub(crate) const DISK_RESUME_MARGIN_BYTES: u64 = GIB;
 /// The byte rate all of an account's mirror fetches together keep within.
 pub(crate) const MIRROR_FETCH_BYTES_PER_SECOND: u64 = 4 * 1024 * 1024;
 /// How many files whose holders were offline wait for a retry at once.
-const RETRY_BOUND: usize = 256;
+pub(super) const RETRY_BOUND: usize = 256;
 /// How often a fetch in flight checks that its Space is still mirrored.
 const OFF_CHECK: Duration = Duration::from_secs(1);
 /// At most this often a change of the bytes a mirror holds is told to the desktop.
@@ -71,13 +77,23 @@ pub(crate) enum MirrorFetchFailure {
     Unavailable,
 }
 
+/// How a mirror fetch that ended with the file held got it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MirrorFetched {
+    /// This fetch brought the bytes in: the copy owner it recorded becomes the mirror's.
+    Acquired,
+    /// The file was held already, by whatever fetched it first: its owner stays beside the
+    /// mirror's.
+    AlreadyHeld,
+}
+
 pub(crate) type MirrorFetchFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<(), MirrorFetchFailure>> + Send + 'a>>;
+    Pin<Box<dyn Future<Output = Result<MirrorFetched, MirrorFetchFailure>> + Send + 'a>>;
 
 /// Where a mirror's files come from: the account's scoped attachment fetch.
 pub(crate) trait MirrorFileSource: Send + Sync {
-    /// Fetches `request`'s ciphertext into the account's blob store and records its custody;
-    /// `Ok` also when it is already held.
+    /// Fetches `request`'s ciphertext into the account's blob store and records its custody,
+    /// or finds it already held.
     fn fetch(&self, request: MirrorFileRequest) -> MirrorFetchFuture<'_>;
 }
 
@@ -116,8 +132,9 @@ pub(crate) struct MirrorFiles {
 
 /// How one [`MirrorFetcher::fetch`] ended.
 pub(super) enum Fetched {
-    /// The file is held now.
-    Got,
+    /// The file is held now; `acquired` when this fetch brought it in
+    /// ([`MirrorFetched::Acquired`]).
+    Got { acquired: bool },
     /// Not now: it waits for a retry, the disk is nearly full, or it failed.
     Skipped,
     /// The Space's storage limit leaves no room for it: the pass fetches nothing more.
@@ -144,60 +161,105 @@ pub(crate) fn disk_short(space: Option<VolumeSpace>, paused: bool) -> bool {
 struct Retry {
     failures: u32,
     due: Instant,
+    /// The wait reached the longest: the holders stayed away through every shorter one.
+    capped: bool,
     /// The runtime was already woken for this due time.
     woken: bool,
 }
 
-/// The files whose last fetch failed, by Space and content, at most [`RETRY_BOUND`].
-#[derive(Default)]
-pub(crate) struct RetrySet(BTreeMap<(RoomId, ContentId), Retry>);
+/// The files whose last fetch failed, by Space and content, at most [`RETRY_BOUND`]; with the
+/// first wait and the longest one it doubles up to.
+pub(crate) struct RetrySet {
+    entries: BTreeMap<(RoomId, ContentId), Retry>,
+    first: Duration,
+    longest: Duration,
+}
 
 impl RetrySet {
-    /// Whether `key` may be fetched now: it is due, or new while there is room for it.
-    pub(crate) fn admits(&self, key: (RoomId, ContentId), now: Instant) -> bool {
-        match self.0.get(&key) {
-            Some(retry) => retry.due <= now,
-            None => self.0.len() < RETRY_BOUND,
+    pub(crate) fn new(first: Duration, longest: Duration) -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            first,
+            longest,
         }
     }
 
-    pub(crate) fn failed(
-        &mut self,
-        key: (RoomId, ContentId),
-        now: Instant,
-        first: Duration,
-        longest: Duration,
-    ) {
-        let failures = self.0.get(&key).map_or(0, |retry| retry.failures);
-        if failures == 0 && self.0.len() >= RETRY_BOUND {
-            return;
+    /// Whether `key` may be fetched now: it is due, or new while there is room for it or an
+    /// entry it may take the place of ([`Self::victim`]).
+    pub(crate) fn admits(&mut self, key: (RoomId, ContentId), now: Instant) -> bool {
+        if let Some(retry) = self.entries.get(&key) {
+            return retry.due <= now;
+        }
+        if self.entries.len() < RETRY_BOUND {
+            return true;
+        }
+        self.age_out(now);
+        self.entries.len() < RETRY_BOUND || self.victim(key.0).is_some()
+    }
+
+    pub(crate) fn failed(&mut self, key: (RoomId, ContentId), now: Instant) {
+        let failures = self.entries.get(&key).map_or(0, |retry| retry.failures);
+        if failures == 0 && self.entries.len() >= RETRY_BOUND {
+            self.age_out(now);
+            if self.entries.len() >= RETRY_BOUND {
+                let Some(victim) = self.victim(key.0) else {
+                    return;
+                };
+                self.entries.remove(&victim);
+            }
         }
         let failures = failures.saturating_add(1);
-        let wait = first
-            .saturating_mul(1 << (failures - 1).min(16))
-            .min(longest);
-        self.0.insert(
+        let wait = self.first.saturating_mul(1 << (failures - 1).min(16));
+        self.entries.insert(
             key,
             Retry {
                 failures,
-                due: now + wait,
+                due: now + wait.min(self.longest),
+                capped: wait >= self.longest,
                 woken: false,
             },
         );
     }
 
     pub(crate) fn settled(&mut self, key: (RoomId, ContentId)) {
-        self.0.remove(&key);
+        self.entries.remove(&key);
     }
 
     fn forget(&mut self, room: RoomId) {
-        self.0.retain(|(held, _), _| *held != room);
+        self.entries.retain(|(held, _), _| *held != room);
+    }
+
+    /// Drops each entry due a whole longest wait ago that no pass fetched again: its reference
+    /// is gone (the message deleted or edited) or no pass reached it since. One still
+    /// referenced comes back as new, its backoff from the start.
+    fn age_out(&mut self, now: Instant) {
+        let longest = self.longest;
+        self.entries
+            .retain(|_, retry| now.saturating_duration_since(retry.due) < longest);
+    }
+
+    /// The entry a new file of `room` takes the place of in a full set, if any: one of a Space
+    /// holding more than `room` would once the new file came in, or one whose wait is capped;
+    /// of those, from the Space holding the most, the most failed and latest due. Reads each
+    /// of the at most [`RETRY_BOUND`] entries twice.
+    fn victim(&self, room: RoomId) -> Option<(RoomId, ContentId)> {
+        let mut held: BTreeMap<RoomId, usize> = BTreeMap::new();
+        for (space, _) in self.entries.keys() {
+            *held.entry(*space).or_default() += 1;
+        }
+        let newcomer = held.get(&room).copied().unwrap_or(0);
+        self.entries
+            .iter()
+            .filter(|(key, retry)| retry.capped || held[&key.0] > newcomer + 1)
+            .max_by_key(|(key, retry)| (held[&key.0], retry.failures, retry.due))
+            .map(|(key, _)| *key)
     }
 
     /// The Spaces with a retry due by `now` not woken for yet.
     fn wake(&mut self, now: Instant) -> BTreeSet<RoomId> {
+        self.age_out(now);
         let mut rooms = BTreeSet::new();
-        for ((room, _), retry) in &mut self.0 {
+        for ((room, _), retry) in &mut self.entries {
             if !retry.woken && retry.due <= now {
                 retry.woken = true;
                 rooms.insert(*room);
@@ -207,7 +269,7 @@ impl RetrySet {
     }
 
     fn next_wake(&self) -> Option<Instant> {
-        self.0
+        self.entries
             .values()
             .filter(|retry| !retry.woken)
             .map(|retry| retry.due)
@@ -216,7 +278,7 @@ impl RetrySet {
 
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
-        self.0.len()
+        self.entries.len()
     }
 }
 
@@ -232,9 +294,10 @@ pub(super) struct MirrorFetcher {
 
 impl MirrorFetcher {
     pub(super) fn new(files: MirrorFiles) -> Self {
+        let retries = RetrySet::new(files.config.retry_first, files.config.retry_longest);
         Self {
             files,
-            retries: RetrySet::default(),
+            retries,
             next_start: Instant::now(),
             disk_recheck_at: None,
         }
@@ -295,13 +358,15 @@ impl MirrorFetcher {
             };
             let now = Instant::now();
             return match result {
-                Ok(()) => {
+                Ok(fetched) => {
                     if book.set_at_limit(request.room_id, false) {
                         publish_mirror_change(app);
                     }
                     self.retries.settled(key);
                     self.next_start = now.max(start) + self.pace(request.ciphertext_bytes);
-                    Fetched::Got
+                    Fetched::Got {
+                        acquired: fetched == MirrorFetched::Acquired,
+                    }
                 }
                 Err(failure) => {
                     tracing::debug!(
@@ -310,13 +375,16 @@ impl MirrorFetcher {
                         ?failure,
                         "mirror fetch failed; retried later"
                     );
-                    let config = &self.files.config;
-                    self.retries
-                        .failed(key, now, config.retry_first, config.retry_longest);
+                    self.retries.failed(key, now);
                     Fetched::Skipped
                 }
             };
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn retries_for_test(&mut self) -> &mut RetrySet {
+        &mut self.retries
     }
 
     /// `content` is held in `room` now, however it got here: no retry is left for it.
@@ -472,7 +540,8 @@ impl ScopedRoomUseCases {
     /// Frees what `room`'s mirror holds when it turns off next: the mirror owner of each file
     /// it kept is removed rather than handed to normal eviction, so a file no other owner holds
     /// is collected. A file the user downloaded or sent keeps its own owner and stays. Call it
-    /// before the mirror turns off; turning it on again first cancels it.
+    /// before the mirror turns off, and again at the next start while it may hold files (the
+    /// choice lives in memory only); turning it on again first cancels it.
     pub fn free_mirror_on_off(&self, room: RoomId) {
         self.app.scoped_room_runtime.cached_mirrors().release(room);
     }
@@ -510,16 +579,22 @@ mod tests {
         assert!(!disk_short(None, true));
     }
 
+    fn content(index: usize) -> ContentId {
+        let mut content = [0; 32];
+        content[..8].copy_from_slice(&(index as u64).to_be_bytes());
+        ContentId::from_bytes(content)
+    }
+
     #[test]
     fn the_retry_set_doubles_each_wait_up_to_its_cap_and_stays_bounded() {
-        let mut retries = RetrySet::default();
-        let now = Instant::now();
         let first = Duration::from_secs(1);
         let longest = Duration::from_secs(5);
+        let mut retries = RetrySet::new(first, longest);
+        let now = Instant::now();
         let key = (RoomId::from_bytes([1; 32]), ContentId::from_bytes([1; 32]));
         assert!(retries.admits(key, now));
         for wait in [1, 2, 4, 5, 5] {
-            retries.failed(key, now, first, longest);
+            retries.failed(key, now);
             let due = now + Duration::from_secs(wait);
             assert!(!retries.admits(key, due - Duration::from_millis(1)));
             assert!(retries.admits(key, due));
@@ -531,18 +606,67 @@ mod tests {
         );
         retries.settled(key);
         for index in 0..RETRY_BOUND + 8 {
-            let mut content = [0; 32];
-            content[..8].copy_from_slice(&(index as u64).to_be_bytes());
-            retries.failed((key.0, ContentId::from_bytes(content)), now, first, longest);
+            retries.failed((key.0, content(index)), now);
         }
         assert_eq!(retries.len(), RETRY_BOUND);
         let new = (key.0, ContentId::from_bytes([0xff; 32]));
         assert!(
             !retries.admits(new, now + longest),
-            "a full set takes no new file"
+            "a full set of fresh failures of its own Space waits a new file of it"
         );
         retries.forget(key.0);
         assert_eq!(retries.len(), 0);
         assert!(retries.admits(new, now));
+    }
+
+    /// C1-03: 256 failures, stale or still failing, never shut a new file out: another Space's
+    /// takes the place of one of the Space holding them all at once, its own Space's takes the
+    /// place of one whose wait is capped, and entries no pass came back for age out. The set
+    /// stays bounded throughout.
+    #[test]
+    fn a_full_retry_set_still_takes_new_files_and_ages_out_stale_ones() {
+        let first = Duration::from_secs(1);
+        let longest = Duration::from_secs(4);
+        let mut retries = RetrySet::new(first, longest);
+        let now = Instant::now();
+        let stale = RoomId::from_bytes([1; 32]);
+        let other = RoomId::from_bytes([2; 32]);
+        for index in 0..RETRY_BOUND {
+            retries.failed((stale, content(index)), now);
+        }
+        assert_eq!(retries.len(), RETRY_BOUND);
+
+        // Another Space's new file goes at once, in place of one of the full Space's.
+        let fresh = (other, ContentId::from_bytes([0xee; 32]));
+        assert!(retries.admits(fresh, now));
+        retries.failed(fresh, now);
+        assert_eq!(retries.len(), RETRY_BOUND);
+        assert!(!retries.admits(fresh, now), "it keeps its own backoff");
+        assert!(retries.admits(fresh, now + first));
+
+        // A new file of the full Space waits only until a wait there is capped.
+        let own = (stale, ContentId::from_bytes([0xff; 32]));
+        assert!(!retries.admits(own, now));
+        let capped = (stale, content(0));
+        retries.failed(capped, now);
+        retries.failed(capped, now);
+        assert!(retries.admits(own, now), "in place of the capped one");
+        retries.failed(own, now);
+        assert_eq!(retries.len(), RETRY_BOUND);
+        assert!(
+            !retries.admits(capped, now),
+            "the capped one left the set and waits like any new file"
+        );
+
+        // Entries due a whole capped wait ago with no pass back for them leave on their own.
+        let aging = now + first + longest;
+        assert_eq!(
+            retries.wake(aging - Duration::from_millis(1)),
+            BTreeSet::from([stale, other])
+        );
+        assert_eq!(retries.len(), RETRY_BOUND);
+        assert!(retries.wake(aging).is_empty());
+        assert_eq!(retries.len(), 0, "the stale entries aged out");
+        assert!(retries.admits(capped, aging));
     }
 }

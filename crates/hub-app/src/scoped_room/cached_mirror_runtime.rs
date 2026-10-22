@@ -1047,8 +1047,10 @@ async fn run_pass(
                         ),
                         ciphertext_bytes: binding.exact_bytes,
                     };
-                    match files.fetch(&app, request, &pass.control.stop).await {
-                        Fetched::Got => {}
+                    // Only bytes this fetch brought in hand their copy owner to the mirror; a
+                    // file a download got first keeps the download's.
+                    let acquired = match files.fetch(&app, request, &pass.control.stop).await {
+                        Fetched::Got { acquired } => acquired,
                         Fetched::Skipped => {
                             // Waiting for a retry or for disk: a later pass walks to it again.
                             gap = true;
@@ -1059,8 +1061,8 @@ async fn run_pass(
                             break 'walk;
                         }
                         Fetched::Stop => return Ok(None),
-                    }
-                    match keep_retrying(&inputs, proven, channel, candidate, true).await? {
+                    };
+                    match keep_retrying(&inputs, proven, channel, candidate, acquired).await? {
                         Kept::Held { content, promoted } => {
                             files.settled(room, content);
                             if promoted {

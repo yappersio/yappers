@@ -33,9 +33,9 @@ use crate::scoped_attachment_fetch::{
     fetch_scoped_space_avatar_ciphertext, wake_projection,
 };
 use crate::scoped_room::{
-    MirrorFetchFailure, MirrorFetchFuture, MirrorFileRequest, MirrorFileSource, RetryFetchFuture,
-    RetryOutcome, RetryRequest, RetrySource, ScopedRoomSessionClient, WaitAdmission,
-    waits_for_holder,
+    MirrorFetchFailure, MirrorFetchFuture, MirrorFetched, MirrorFileRequest, MirrorFileSource,
+    RetryFetchFuture, RetryOutcome, RetryRequest, RetrySource, ScopedRoomSessionClient,
+    WaitAdmission, waits_for_holder,
 };
 use crate::{AttachmentFetchIntent, AttachmentFetchMetadata, HubApp};
 
@@ -253,7 +253,10 @@ impl AccountAttachmentFetcher {
     /// scoped attachment fetch, with no person waiting on it, so not a foreground fetch. Its
     /// intent is the reference as this device resolves it now, which must still name the
     /// binding the mirror found.
-    async fn fetch_for_mirror(&self, request: MirrorFileRequest) -> Result<(), MirrorFetchFailure> {
+    async fn fetch_for_mirror(
+        &self,
+        request: MirrorFileRequest,
+    ) -> Result<MirrorFetched, MirrorFetchFailure> {
         let blobs = self.blobs.as_ref().ok_or(MirrorFetchFailure::Unavailable)?;
         let reference = crate::run_store_work(|| {
             current_reference(
@@ -273,24 +276,22 @@ impl AccountAttachmentFetcher {
             return Err(MirrorFetchFailure::Unavailable);
         }
         let intent = AttachmentFetchIntent::manual(AttachmentFetchMetadata::from(&reference));
-        match fetch_scoped_attachment_ciphertext(
-            Arc::clone(&self.app),
-            &self.endpoint,
-            blobs,
-            &self.sessions,
-            &self.guards,
-            &self.device,
-            request.room_id,
-            request.channel_id,
-            request.create_operation_id,
-            request.origin_operation_id,
-            &intent,
+        mirror_fetched(
+            fetch_scoped_attachment_ciphertext(
+                Arc::clone(&self.app),
+                &self.endpoint,
+                blobs,
+                &self.sessions,
+                &self.guards,
+                &self.device,
+                request.room_id,
+                request.channel_id,
+                request.create_operation_id,
+                request.origin_operation_id,
+                &intent,
+            )
+            .await,
         )
-        .await
-        {
-            Ok(_) | Err(ScopedAttachmentFetchError::AlreadyAvailable) => Ok(()),
-            Err(error) => Err(mirror_failure(error)),
-        }
     }
 
     /// A retry of a Space file waiting for a holder: the ordinary scoped attachment fetch under
@@ -341,6 +342,20 @@ impl RetrySource for AccountAttachmentFetcher {
 impl MirrorFileSource for AccountAttachmentFetcher {
     fn fetch(&self, request: MirrorFileRequest) -> MirrorFetchFuture<'_> {
         Box::pin(self.fetch_for_mirror(request))
+    }
+}
+
+/// What a mirror makes of a scoped attachment fetch's end. Only bytes this fetch brought in are
+/// [`MirrorFetched::Acquired`]: `AlreadyAvailable` means another fetch, most often a download a
+/// person asked for while the mirror's gave way, holds them under its own copy owner, which
+/// the mirror must not take over.
+pub(crate) fn mirror_fetched(
+    result: Result<ScopedAttachmentFetchOutcome, ScopedAttachmentFetchError>,
+) -> Result<MirrorFetched, MirrorFetchFailure> {
+    match result {
+        Ok(_) => Ok(MirrorFetched::Acquired),
+        Err(ScopedAttachmentFetchError::AlreadyAvailable) => Ok(MirrorFetched::AlreadyHeld),
+        Err(error) => Err(mirror_failure(error)),
     }
 }
 
