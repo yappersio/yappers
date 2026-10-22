@@ -19,6 +19,11 @@ mod tests;
 pub(crate) use runtime::SiblingWakeRuntime;
 pub const SIBLING_WAKE_DELAY: Duration = Duration::from_secs(10);
 const MAX_PENDING: usize = 4096;
+const RECENT_SIBLING_ACTIVITY: Duration = Duration::from_secs(30);
+/// How soon a due decision is retried when the session query could not answer.
+const SESSION_RETRY: Duration = Duration::from_secs(1);
+/// A wake this late no longer helps; the message still syncs.
+const MAX_CANDIDATE_AGE: Duration = Duration::from_secs(60);
 type Message = (RoomId, RoomChannelId, RoomOperationId);
 type Device = (DeviceId, u32);
 
@@ -26,7 +31,8 @@ type Device = (DeviceId, u32);
 pub(crate) struct WakeState {
     local: Mutex<Option<(AccountId, SiblingWakeState)>>,
     pub(crate) reads_dirty: std::sync::atomic::AtomicBool,
-    admitted: Mutex<BTreeMap<(AccountId, Message), (Instant, u64)>>,
+    /// Per admitted message: when it arrived (monotonic and wall clock) and when it was written.
+    admitted: Mutex<BTreeMap<(AccountId, Message), (Instant, u64, u64)>>,
     pub(crate) changed: Notify,
     pub(crate) catchup: Notify,
 }
@@ -34,9 +40,13 @@ impl WakeState {
     pub(crate) fn admitted(&self, account: AccountId, message: Message, created_at_ms: u64) {
         let mut queued = self.admitted.lock().unwrap_or_else(PoisonError::into_inner);
         if queued.len() < MAX_PENDING {
-            queued
-                .entry((account, message))
-                .or_insert_with(|| (Instant::now(), created_at_ms));
+            queued.entry((account, message)).or_insert_with(|| {
+                (
+                    Instant::now(),
+                    crate::push_registration::transport::wall_ms(),
+                    created_at_ms,
+                )
+            });
         }
         self.changed.notify_one();
     }
@@ -139,17 +149,25 @@ struct Candidate {
     message: Message,
     created_at_ms: u64,
     arrived: Instant,
+    arrived_ms: u64,
     due: Instant,
 }
 #[derive(Default)]
 struct Pending(BTreeMap<(Device, Message), Candidate>);
 impl Pending {
-    fn insert(&mut self, device: Device, message: Message, created_at_ms: u64, arrived: Instant) {
+    fn insert(
+        &mut self,
+        device: Device,
+        message: Message,
+        created_at_ms: u64,
+        (arrived, arrived_ms): (Instant, u64),
+    ) {
         if self.0.len() < MAX_PENDING {
             self.0.entry((device, message)).or_insert(Candidate {
                 message,
                 created_at_ms,
                 arrived,
+                arrived_ms,
                 due: arrived + SIBLING_WAKE_DELAY,
             });
         }
@@ -180,6 +198,32 @@ impl Pending {
     fn woke(&mut self, device: Device, sent: Instant) {
         self.0
             .retain(|(target, _), c| *target != device || c.arrived > sent);
+    }
+}
+/// What a due candidate's target is doing, decided only when the candidate is due.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Liveness {
+    /// Live, or in touch after the message arrived: it holds the message itself.
+    Live,
+    /// Decide again after this long.
+    Retry(Duration),
+    Asleep,
+}
+/// `session`: whether the target holds an active sibling session, `None` when the bounded
+/// session query did not answer. `contact_at`: its last successful contact with this device.
+fn liveness(
+    session: Option<bool>,
+    contact_at: Option<u64>,
+    arrived_ms: u64,
+    now_ms: u64,
+) -> Liveness {
+    let recent = RECENT_SIBLING_ACTIVITY.as_millis() as u64;
+    match session {
+        Some(true) => Liveness::Live,
+        _ if contact_at.is_some_and(|at| at >= arrived_ms) => Liveness::Live,
+        _ if contact_at.is_some_and(|at| now_ms.saturating_sub(at) < recent) => Liveness::Live,
+        None => Liveness::Retry(SESSION_RETRY),
+        Some(false) => Liveness::Asleep,
     }
 }
 fn matches(state: &SiblingWakeState, message: Message, mention: bool) -> bool {

@@ -26,9 +26,9 @@ async fn ten_seconds_and_twenty_messages_form_one_drained_burst() {
     let mut pending = Pending::default();
     let start = Instant::now();
     for n in 3..23 {
-        pending.insert(device(9), message(n), n as u64, start);
+        pending.insert(device(9), message(n), n as u64, (start, 0));
     }
-    pending.insert(device(9), message(3), 3, start);
+    pending.insert(device(9), message(3), 3, (start, 0));
     assert_eq!(pending.0.len(), 20);
     assert_eq!(pending.deadline(), Some(start + SIBLING_WAKE_DELAY));
     tokio::time::advance(Duration::from_secs(9)).await;
@@ -49,19 +49,16 @@ async fn ten_seconds_and_twenty_messages_form_one_drained_burst() {
 async fn only_due_candidates_decide_and_a_sent_wake_covers_earlier_arrivals() {
     let mut pending = Pending::default();
     let start = Instant::now();
-    pending.insert(device(9), message(1), 1, start);
+    pending.insert(device(9), message(1), 1, (start, 0));
     tokio::time::advance(Duration::from_millis(9_500)).await;
-    pending.insert(device(9), message(2), 2, Instant::now());
+    pending.insert(device(9), message(2), 2, (Instant::now(), 0));
     tokio::time::advance(Duration::from_millis(500)).await;
     // t=10: only M1 is due. It was read at t=2, so the runtime drops it and nothing wakes;
     // M2 must not be decided, or drained, with it.
     let due = pending.due(Instant::now());
     let decided: Vec<_> = due[&device(9)].iter().map(|c| c.message).collect();
     assert_eq!(decided, vec![message(1)]);
-    assert_eq!(
-        pending.deadline(),
-        Some(start + Duration::from_millis(19_500))
-    );
+    assert_eq!(pending.deadline(), Some(start + Duration::from_millis(19_500)));
     tokio::time::advance(Duration::from_millis(9_000)).await;
     assert!(pending.due(Instant::now()).is_empty());
     tokio::time::advance(Duration::from_millis(500)).await;
@@ -73,15 +70,45 @@ async fn only_due_candidates_decide_and_a_sent_wake_covers_earlier_arrivals() {
     // A postponed candidate keeps its arrival; a sent wake covers only earlier arrivals.
     let candidate = due[&device(9)][0];
     pending.postpone(device(9), candidate, Instant::now() + Duration::from_secs(1));
-    pending.insert(device(8), message(3), 3, start);
+    pending.insert(device(8), message(3), 3, (start, 0));
     let sent = Instant::now();
     tokio::time::advance(Duration::from_secs(1)).await;
-    pending.insert(device(9), message(4), 4, Instant::now());
+    pending.insert(device(9), message(4), 4, (Instant::now(), 0));
     pending.woke(device(9), sent);
     assert_eq!(
         pending.0.keys().copied().collect::<Vec<_>>(),
         vec![(device(8), message(3)), (device(9), message(4))]
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_timeout_keeps_the_batch_and_a_contact_after_arrival_ends_it() {
+    let arrived_ms = 1_000_000;
+    let now_ms = arrived_ms + 10_000;
+    let mut pending = Pending::default();
+    let start = Instant::now();
+    pending.insert(device(9), message(1), 1, (start, arrived_ms));
+    tokio::time::advance(SIBLING_WAKE_DELAY).await;
+    // The bounded session query did not answer: decide again soon, never "all live".
+    let verdict = liveness(None, None, arrived_ms, now_ms);
+    assert_eq!(verdict, Liveness::Retry(SESSION_RETRY));
+    let Liveness::Retry(after) = verdict else {
+        unreachable!()
+    };
+    for candidate in pending.due(Instant::now()).remove(&device(9)).unwrap() {
+        pending.postpone(device(9), candidate, Instant::now() + after);
+    }
+    assert_eq!(pending.0.len(), 1, "the admitted batch stays pending");
+    assert_eq!(pending.deadline(), Some(Instant::now() + SESSION_RETRY));
+    assert_eq!(liveness(Some(false), None, arrived_ms, now_ms), Liveness::Asleep);
+    assert_eq!(liveness(Some(true), None, arrived_ms, now_ms), Liveness::Live);
+    // Another sibling's wake already reached it: in touch after the message arrived.
+    for session in [None, Some(false)] {
+        assert_eq!(
+            liveness(session, Some(arrived_ms + 1), arrived_ms, now_ms + 60_000),
+            Liveness::Live
+        );
+    }
 }
 
 #[test]
@@ -111,6 +138,7 @@ fn matching_and_any_device_read_suppression() {
         message: msg,
         created_at_ms: 12,
         arrived: Instant::now(),
+        arrived_ms: 0,
         due: Instant::now(),
     };
     let mut other_device = ReadPositions::new();
@@ -197,7 +225,7 @@ fn pending_and_input_queues_never_exceed_the_bound() {
         id[..4].copy_from_slice(&n.to_be_bytes());
         let msg = (message(3).0, message(3).1, RoomOperationId::from_bytes(id));
         state.admitted(AccountId::from_bytes([1; 32]), msg, 1);
-        pending.insert(device(4), msg, 1, Instant::now());
+        pending.insert(device(4), msg, 1, (Instant::now(), 0));
     }
     assert_eq!(state.admitted.lock().unwrap().len(), MAX_PENDING);
     assert_eq!(pending.0.len(), MAX_PENDING);

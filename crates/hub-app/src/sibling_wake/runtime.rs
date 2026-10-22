@@ -62,26 +62,9 @@ fn states(network: &PushNetwork) -> Snapshot {
         reads: observed_reads(&prepared.base.domain().decoded),
     }
 }
-const RECENT_SIBLING_ACTIVITY: Duration = Duration::from_secs(30);
 const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 /// A send's own timeout plus the margin its result needs to come back.
 const SEND_WINDOW: Duration = Duration::from_secs(6);
-fn live(network: &PushNetwork, active: &Option<BTreeSet<DeviceId>>, device: Device) -> bool {
-    let now = crate::push_registration::transport::wall_ms();
-    active
-        .as_ref()
-        .is_none_or(|devices| devices.contains(&device.0))
-        || network
-            .app
-            .last_successful_device_contact_at(
-                network.account_id,
-                network.device.device_id(),
-                network.device.generation(),
-                device.0,
-                device.1,
-            )
-            .is_some_and(|at| now.saturating_sub(at) < RECENT_SIBLING_ACTIVITY.as_millis() as u64)
-}
 async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
     let app = Arc::clone(&network.app);
     let mut pending = Pending::default();
@@ -154,18 +137,6 @@ async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
         }
         let snapshot = crate::run_store_work(|| states(&network));
         let declared = snapshot.interests;
-        // One bounded session query per pass, never one await per member/message.
-        let mut active =
-            tokio::time::timeout(Duration::from_secs(1), sessions.active_sibling_devices())
-                .await
-                .ok()
-                .map(|devices| devices.into_iter().collect::<BTreeSet<_>>());
-        if let Some(active) = &mut active {
-            active.extend(app.scoped_rooms().sibling_wake_active_presence(
-                network.account_id,
-                crate::push_registration::transport::wall_ms(),
-            ));
-        }
         let admitted = std::mem::take(
             &mut *app
                 .sibling_wake
@@ -173,7 +144,7 @@ async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner),
         );
-        for ((account, message), (arrived, created)) in admitted {
+        for ((account, message), (arrived, arrived_ms, created)) in admitted {
             if account != network.account_id {
                 continue;
             }
@@ -185,16 +156,30 @@ async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
             // the due check requires a decrypted, policy-admitted message before any wake.
             let mention = facts.map_or(true, |(_, mention)| mention);
             for (&device, state) in &declared {
-                if device.0 == network.device.device_id()
-                    || !matches(state, message, mention)
-                    || live(&network, &active, device)
-                {
+                if device.0 == network.device.device_id() || !matches(state, message, mention) {
                     continue;
                 }
-                pending.insert(device, message, created, arrived);
+                pending.insert(device, message, created, (arrived, arrived_ms));
             }
         }
+        if pending.deadline().is_none_or(|at| at > Instant::now()) {
+            continue;
+        }
+        // Liveness is decided only for due candidates: one bounded session query per due
+        // pass, never one await per member/message. A timeout keeps them pending.
+        let mut active =
+            tokio::time::timeout(Duration::from_secs(1), sessions.active_sibling_devices())
+                .await
+                .ok()
+                .map(|devices| devices.into_iter().collect::<BTreeSet<_>>());
+        if let Some(active) = &mut active {
+            active.extend(app.scoped_rooms().sibling_wake_active_presence(
+                network.account_id,
+                crate::push_registration::transport::wall_ms(),
+            ));
+        }
         let now = Instant::now();
+        let now_ms = crate::push_registration::transport::wall_ms();
         for (device, candidates) in pending.due(now) {
             // One wake per device at a time; its result decides what it covered.
             if let Some(&started) = in_flight
@@ -206,11 +191,30 @@ async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
                 }
                 continue;
             }
+            let session = active.as_ref().map(|active| active.contains(&device.0));
+            let contact = app.last_successful_device_contact_at(
+                network.account_id,
+                network.device.device_id(),
+                network.device.generation(),
+                device.0,
+                device.1,
+            );
             let mut wake = false;
             for candidate in candidates {
                 if wake {
                     pending.postpone(device, candidate, now + SEND_WINDOW);
                     continue;
+                }
+                if now.saturating_duration_since(candidate.arrived) > MAX_CANDIDATE_AGE {
+                    continue;
+                }
+                match liveness(session, contact, candidate.arrived_ms, now_ms) {
+                    Liveness::Live => continue,
+                    Liveness::Retry(after) => {
+                        pending.postpone(device, candidate, now + after);
+                        continue;
+                    }
+                    Liveness::Asleep => {}
                 }
                 let local_read = crate::run_store_work(|| {
                     app.scoped_rooms()
@@ -226,9 +230,6 @@ async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
                     continue;
                 }
                 if read(&snapshot.reads, &candidate) {
-                    continue;
-                }
-                if live(&network, &active, device) {
                     continue;
                 }
                 let facts = crate::run_store_work(|| {
