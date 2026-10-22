@@ -13,4 +13,10 @@ describe("catalog picker choices", () => {
     expect(backdropChoices("account-1", "lens-light")).toHaveLength(48);
     expect(backdropChoices("account-1", "relay-dark")).toHaveLength(52);
   });
+
+  it("offers the catalog alone without a seed", () => {
+    const options = backdropChoices(null, "horizon-dark");
+    expect(options).toHaveLength(49);
+    expect(options.every(({ place }) => place.kind === "catalog")).toBe(true);
+  });
 });

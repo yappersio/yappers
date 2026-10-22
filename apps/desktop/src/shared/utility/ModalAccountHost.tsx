@@ -314,7 +314,7 @@ function ProfileModal({
     displayName: string,
     about: string,
     status: string,
-    banner: string,
+    banner: string | null,
   ) {
     if (busy) return;
     const operation = beginModalAsyncOperation(sessionId);

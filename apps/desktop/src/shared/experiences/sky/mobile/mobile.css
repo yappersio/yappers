@@ -81,7 +81,6 @@
     .mobile-sky-weather > span { position:absolute; inset:10% -20% 45% 5%; background:var(--sky-world-shadow); }
     .mobile-sky-weather svg { position:absolute; inset-block-start:12%; inset-inline-start:12%; inline-size:64px; block-size:24px; fill:none; stroke:var(--hub-text-secondary); stroke-width:1.5; opacity:.7; }
     &.hub-look-sky-dark .mobile-sky-weather svg { display:none; }
-    .mobile-sky-profile-banner { position:relative; block-size:140px; overflow:hidden; border-radius:var(--hub-radius-fixed-22); }
     &[data-hub-material="solid"] { --mobile-sky-paper:var(--hub-surface-reading-solid); }
   }
   .hub-exp-sky .mobile-sky-switch-cover { position:absolute; inset:0; background:var(--hub-surface-chrome-solid); }

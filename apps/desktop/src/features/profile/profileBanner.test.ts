@@ -1,43 +1,45 @@
 import { describe, expect, it } from "vitest";
 
-import { profileBannerChange, profileBannerPickerValue, profileBannerPlace } from "./profileBanner";
+import { defaultCatalogImage } from "../../shared/ui/art/catalogModel";
+import { profileBannerChange, profileBannerImage, profileBannerPick } from "./profileBanner";
 
 const ACCOUNT = "a".repeat(64);
-const DEFAULT = { kind: "generated", seed: ACCOUNT, variant: 0 } as const;
 
-describe("profileBannerPlace", () => {
-  it("shows the account's scene 0 without a banner or for a key this look cannot draw", () => {
-    for (const banner of [null, undefined, "", "no-such-backdrop", "Abstract-01", "scene-4"]) {
-      expect(profileBannerPlace(ACCOUNT, banner, "sky-light")).toEqual(DEFAULT);
+describe("profileBannerImage", () => {
+  it("shows the account's default catalog image without a banner or for a key this look cannot draw", () => {
+    const fallback = defaultCatalogImage(ACCOUNT, "sky-light").id;
+    for (const banner of [null, undefined, "", "no-such-backdrop", "Abstract-01", "scene-0"]) {
+      expect(profileBannerImage(ACCOUNT, banner, "sky-light")).toBe(fallback);
     }
     // Regions are Horizon's own: another look shows the default.
-    expect(profileBannerPlace(ACCOUNT, "region-anatolia", "sky-light")).toEqual(DEFAULT);
-    expect(profileBannerPlace(ACCOUNT, "region-anatolia", "horizon-dark")).toEqual({
-      kind: "catalog",
-      id: "region-anatolia",
-    });
+    expect(profileBannerImage(ACCOUNT, "region-anatolia", "sky-light")).toBe(fallback);
+    expect(profileBannerImage(ACCOUNT, "region-anatolia", "horizon-dark")).toBe("region-anatolia");
   });
 
-  it("draws a catalog key or one of the account's own scenes", () => {
-    expect(profileBannerPlace(ACCOUNT, "city-istanbul", "pixel-dark")).toEqual({
-      kind: "catalog",
-      id: "city-istanbul",
-    });
-    expect(profileBannerPlace(ACCOUNT, "scene-2", "night-dark")).toEqual({
-      kind: "generated",
-      seed: ACCOUNT,
-      variant: 2,
-    });
+  it("draws a catalog key this look has", () => {
+    expect(profileBannerImage(ACCOUNT, "city-istanbul", "pixel-dark")).toBe("city-istanbul");
   });
 });
 
-describe("profileBannerChange", () => {
-  it("keeps an untouched banner, removes the default and sets a picked key", () => {
-    expect(profileBannerPickerValue(null)).toBe("scene-0");
-    expect(profileBannerChange(null, "scene-0")).toEqual({ kind: "keep" });
+describe("profileBannerPick and profileBannerChange", () => {
+  const fallback = defaultCatalogImage(ACCOUNT, "night-dark").id;
+
+  it("keeps no banner when the default image is picked again", () => {
+    expect(profileBannerPick(null, fallback, ACCOUNT, "night-dark")).toBeNull();
+    expect(profileBannerChange(null, null)).toEqual({ kind: "keep" });
+  });
+
+  it("keeps a saved banner when the image it shows is picked again", () => {
+    expect(profileBannerPick("city-rome", "city-rome", ACCOUNT, "night-dark")).toBe("city-rome");
     expect(profileBannerChange("city-rome", "city-rome")).toEqual({ kind: "keep" });
-    expect(profileBannerChange("city-rome", "scene-0")).toEqual({ kind: "remove" });
+    // A key this look cannot draw shows the default; picking that keeps the saved key.
+    expect(profileBannerPick("region-europe", fallback, ACCOUNT, "night-dark")).toBe("region-europe");
+  });
+
+  it("sets any other picked image, the default one included once a banner is saved", () => {
+    expect(profileBannerPick(null, "abstract-03", ACCOUNT, "night-dark")).toBe("abstract-03");
     expect(profileBannerChange(null, "abstract-03")).toEqual({ kind: "set", key: "abstract-03" });
-    expect(profileBannerChange(null, "Not a key")).toEqual({ kind: "keep" });
+    expect(profileBannerPick("city-rome", fallback, ACCOUNT, "night-dark")).toBe(fallback);
+    expect(profileBannerChange("city-rome", fallback)).toEqual({ kind: "set", key: fallback });
   });
 });

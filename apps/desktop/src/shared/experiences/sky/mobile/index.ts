@@ -1,6 +1,6 @@
 import type { MobileKit } from "../../../theme/mobileKit";
 import { SKY_MOTION } from "../motionProfile";
-import { Backdrop, DockItem, HeaderArt, HomeHero, ProfileBanner, TabMarker, VoiceStage } from "./slots";
+import { Backdrop, DockItem, HeaderArt, HomeHero, TabMarker, VoiceStage } from "./slots";
 import { spaceSwitch } from "./spaceSwitch";
 import "./mobile.css";
 
@@ -8,8 +8,7 @@ import "./mobile.css";
 export const skyMobileKit: MobileKit = {
   backdrop: "stage",
   slots: { MobileHeaderArt: HeaderArt, MobileDockItem: DockItem, MobileBackdrop: Backdrop,
-    MobileHomeHero: HomeHero, MobileTabMarker: TabMarker, MobileVoiceStage: VoiceStage,
-    MobileProfileBanner: ProfileBanner },
+    MobileHomeHero: HomeHero, MobileTabMarker: TabMarker, MobileVoiceStage: VoiceStage },
   fonts: {
     "--hub-font-display": '"Monda", "Inter", system-ui, sans-serif',
     "--hub-font-ui": '"Inter", system-ui, sans-serif',

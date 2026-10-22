@@ -14,7 +14,7 @@ import { HubCombobox } from "../../shared/ui/primitive/HubCombobox";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubTextArea } from "../../shared/ui/primitive/HubTextArea";
 import { useNetworkOffline } from "../../state/canonical/useNetworkOffline";
-import { profileBannerPickerValue } from "./profileBanner";
+import { profileBannerImage, profileBannerPick } from "./profileBanner";
 import type { ProfilePhotoChange } from "./profilePhoto";
 import { ProfilePhotoEditor, type ProfilePhotoOutcome } from "./ProfilePhotoEditor";
 
@@ -39,14 +39,14 @@ export function ProfileDialog({
   error: string | null;
   errorCode: string | null;
   onClose(): void;
-  /** `banner` is the banner picker's value (`profileBanner.ts`). */
-  onSubmit(displayName: string, about: string, status: string, banner: string): Promise<void>;
+  /** `banner` is the draft banner key, `null` for none (`profileBanner.ts`). */
+  onSubmit(displayName: string, about: string, status: string, banner: string | null): Promise<void>;
   onChangePhoto(change: ProfilePhotoChange): Promise<ProfilePhotoOutcome>;
 }) {
   const { messages } = useI18n();
   const offline = useNetworkOffline();
   const look = useStore(appliedAppearanceStore, (state) => state.effective.look);
-  const [banner, setBanner] = useState(profileBannerPickerValue(profile?.banner));
+  const [banner, setBanner] = useState<string | null>(profile?.banner ?? null);
   const [displayName, setDisplayName] = useState(profile?.displayName ?? "");
   const [about, setAbout] = useState(profile?.about ?? "");
   const [status, setStatus] = useState(profile?.status ?? "");
@@ -65,7 +65,11 @@ export function ProfileDialog({
     displayName !== (profile?.displayName ?? "") ||
     about !== (profile?.about ?? "") ||
     status !== (profile?.status ?? "") ||
-    banner !== profileBannerPickerValue(profile?.banner);
+    banner !== (profile?.banner ?? null);
+
+  function pickBanner(picked: string) {
+    setBanner(profileBannerPick(profile?.banner, picked, accountId, look));
+  }
 
   async function submit(): Promise<FormSubmitResult> {
     if (statusSelectionPending) {
@@ -146,9 +150,9 @@ export function ProfileDialog({
           aria-invalid={statusErrorCode !== null}
         />
       </HubField>
-      <BackdropPicker key={`${accountId}:${look}`} seed={accountId} look={look}
-        legend={messages.settings.profileBanner} value={banner}
-        onValueIntent={setBanner} onValueChange={setBanner}
+      <BackdropPicker key={`${accountId}:${look}`} seed={null} look={look}
+        legend={messages.settings.profileBanner} value={profileBannerImage(accountId, banner, look)}
+        onValueIntent={pickBanner} onValueChange={pickBanner}
       />
     </HubFormDialog>
   );
