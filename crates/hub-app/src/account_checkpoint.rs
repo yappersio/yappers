@@ -189,7 +189,8 @@ impl<'app> AccountCheckpointUseCases<'app> {
     }
 
     /// Publish up to 128 changed durable positions; return whether another bounded chunk remains.
-    /// Old positions survive interest updates and account-core rotation.
+    /// Old positions survive interest updates and account-core rotation while the account
+    /// keeps the Space; none is published for a Space it left, deleted or was removed from.
     pub(crate) fn publish_sibling_wake_reads(
         &self,
         device: &DeviceKeyBundle,
@@ -203,15 +204,18 @@ impl<'app> AccountCheckpointUseCases<'app> {
         let mut more = false;
         self.retry(&mut prepared, |prepared| {
             let observed = crate::sibling_wake::observed_reads(&prepared.base.domain().decoded);
+            let directory = prepared.base.space_directory();
             let mut changed: Vec<_> = self
                 .app
                 .store()
                 .room_scoped_read_markers(identity.account_id())?
                 .into_iter()
+                // A departed Space's markers stay local; rotation already dropped its receipts.
                 .filter(|(room, channel, p)| {
-                    observed
-                        .get(&(*room, *channel))
-                        .is_none_or(|seen| *seen < (p.created_at_ms, p.operation_id))
+                    !directory.is_departed(*room)
+                        && observed
+                            .get(&(*room, *channel))
+                            .is_none_or(|seen| *seen < (p.created_at_ms, p.operation_id))
                 })
                 .take(hub_core::sibling_wake::MAX_WAKE_READS + 1)
                 .map(|(room, channel, p)| hub_core::sibling_wake::WakeRead {

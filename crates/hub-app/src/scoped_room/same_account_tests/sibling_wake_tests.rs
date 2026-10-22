@@ -233,6 +233,78 @@ async fn a_single_device_account_does_no_sibling_wake_work_for_messages_and_read
 }
 
 #[tokio::test]
+async fn sibling_wake_reads_of_a_left_space_leave_the_rotated_core_and_are_not_republished() {
+    let owner = Device::create("wake-left-owner").await;
+    let a = Device::create("wake-left-member").await;
+    let base = test_now_ms();
+    let (left_room, left_channel, _) = room_with_members(&owner, &[&a], base);
+    let (kept_room, kept_channel, _) = room_with_members(&owner, &[&a], base + 1_000);
+    record_directory(&a);
+    let position = |n: u8| {
+        hub_store::RoomScopedReadMarkerPosition::new(
+            base + u64::from(n),
+            RoomOperationId::from_bytes([n; 32]),
+        )
+    };
+    let publish = |at: u64| {
+        a.app
+            .account_checkpoints()
+            .publish_sibling_wake_reads(&a.device, at)
+            .unwrap()
+    };
+    // One receipt per Space, in chunks of their own.
+    a.app
+        .store()
+        .advance_room_scoped_read_marker(a.account_id(), left_room, left_channel, position(1))
+        .unwrap();
+    assert!(!publish(base + 2_000));
+    a.app
+        .store()
+        .advance_room_scoped_read_marker(a.account_id(), kept_room, kept_channel, position(2))
+        .unwrap();
+    assert!(!publish(base + 2_001));
+    a.app
+        .scoped_rooms()
+        .leave_space(&a.device, left_room, base + 3_000)
+        .unwrap();
+    let prepared = a.app.prepare_rebuilt_account_view(a.account_id()).unwrap();
+    assert!(prepared.base.space_directory().is_departed(left_room));
+    let current = hub_viewbase::checkpoint::rotating_current_set(&prepared.sources, &[], None);
+    let kept: Vec<_> = prepared
+        .base
+        .domain()
+        .decoded
+        .iter()
+        .filter(|op| current.contains(&op.operation().unsigned.operation_id))
+        .cloned()
+        .collect();
+    assert_eq!(
+        crate::sibling_wake::observed_reads(&kept)
+            .into_keys()
+            .collect::<Vec<_>>(),
+        vec![(kept_room, kept_channel)],
+        "rotation drops the left Space's reads"
+    );
+    // A later local marker move in the left Space signs nothing.
+    a.app
+        .store()
+        .advance_room_scoped_read_marker(a.account_id(), left_room, left_channel, position(3))
+        .unwrap();
+    assert!(!publish(base + 3_100));
+    let prepared = a.app.prepare_rebuilt_account_view(a.account_id()).unwrap();
+    assert_eq!(
+        prepared
+            .base
+            .domain()
+            .decoded
+            .iter()
+            .filter(|op| matches!(op.body(), DecodedDomainBody::SiblingWakeReads(_)))
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
 async fn sibling_wake_interests_and_reads_sync_without_changing_ui_read_marks() {
     let seed = fresh_seed();
     let a = Device::open("wake-a", Some(&seed)).await;

@@ -423,6 +423,18 @@ fn rotating_current_set_from_operations<'a>(
         }
         current.insert(id);
     }
+    // Wake read receipts end with the Space: a room with a LEFT record (a leave, deletion or
+    // removal) and no live incarnation keeps none.
+    let live_rooms: BTreeSet<_> = joined
+        .keys()
+        .filter(|incarnation| !left.contains(incarnation))
+        .map(|(room, _)| *room)
+        .collect();
+    let departed: BTreeSet<_> = left
+        .iter()
+        .map(|(room, _)| *room)
+        .filter(|room| !live_rooms.contains(room))
+        .collect();
     for (incarnation, (first, last)) in joined {
         if !left.contains(&incarnation) {
             current.insert(first.1);
@@ -432,8 +444,9 @@ fn rotating_current_set_from_operations<'a>(
     current.extend(features.into_values().map(|(_, id)| id));
     current.extend(
         wake_reads
-            .into_values()
-            .map(|(_, _, std::cmp::Reverse(id))| id),
+            .into_iter()
+            .filter(|((room, _), _)| !departed.contains(room))
+            .map(|(_, (_, _, std::cmp::Reverse(id)))| id),
     );
     current.extend(previous);
     current
