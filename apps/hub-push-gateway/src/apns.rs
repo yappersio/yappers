@@ -93,16 +93,16 @@ pub fn build_request(
     }
 }
 
-/// What APNs' answer means for the registration.
+/// What APNs' answer means for the registration. Only an answer about the
+/// device token itself is `GONE`; a fault of the gateway's own key, team,
+/// topic or request (`InvalidProviderToken`, `BadTopic`, `TopicDisallowed`,
+/// `DeviceTokenNotForTopic` from a wrong bundle id, ...) is `RETRY`, so one
+/// configuration error never makes mailboxes forget every registration.
 pub fn result_of(status: u16, reason: Option<&str>) -> PushWakeResult {
     match (status, reason) {
         (200, _) => PushWakeResult::SENT,
-        (410, _) => PushWakeResult::GONE,
-        (400, Some("BadDeviceToken" | "DeviceTokenNotForTopic" | "Unregistered")) => {
-            PushWakeResult::GONE
-        }
+        (410, _) | (400, Some("BadDeviceToken" | "Unregistered")) => PushWakeResult::GONE,
         (429, _) => PushWakeResult::RATE_LIMITED,
-        (400..=499, _) => PushWakeResult::REJECTED,
         _ => PushWakeResult::RETRY,
     }
 }
@@ -266,11 +266,32 @@ mod tests {
         assert_eq!(result_of(200, None), PushWakeResult::SENT);
         assert_eq!(result_of(410, Some("Unregistered")), PushWakeResult::GONE);
         assert_eq!(result_of(400, Some("BadDeviceToken")), PushWakeResult::GONE);
-        assert_eq!(
-            result_of(400, Some("PayloadEmpty")),
-            PushWakeResult::REJECTED
-        );
         assert_eq!(result_of(429, None), PushWakeResult::RATE_LIMITED);
         assert_eq!(result_of(503, None), PushWakeResult::RETRY);
+    }
+
+    /// The gateway's own key, team, topic or request faults never answer
+    /// `GONE` or `REJECTED`, which make the mailbox forget the registration.
+    #[test]
+    fn apns_credential_and_config_faults_are_retried() {
+        for (status, reason) in [
+            (403, Some("InvalidProviderToken")),
+            (403, Some("ExpiredProviderToken")),
+            (403, Some("MissingProviderToken")),
+            (400, Some("BadTopic")),
+            (400, Some("TopicDisallowed")),
+            (400, Some("MissingTopic")),
+            (400, Some("DeviceTokenNotForTopic")),
+            (403, Some("BadCertificate")),
+            (400, Some("PayloadEmpty")),
+            (413, Some("PayloadTooLarge")),
+            (405, None),
+        ] {
+            assert_eq!(
+                result_of(status, reason),
+                PushWakeResult::RETRY,
+                "{status} {reason:?}"
+            );
+        }
     }
 }

@@ -49,13 +49,16 @@ pub fn message(registration: &PushRegistrationPlain, class: PushWakeClass) -> se
     })
 }
 
-/// What FCM's answer means for the registration.
+/// What FCM's answer means for the registration. Only an unregistered token
+/// is `GONE`; a fault of the gateway's own service account, project or
+/// request (`PERMISSION_DENIED`, `SENDER_ID_MISMATCH` from a wrong project,
+/// `INVALID_ARGUMENT`, a refused access token) is `RETRY`, so one
+/// configuration error never makes mailboxes forget every registration.
 pub fn result_of(status: u16, error_code: Option<&str>) -> PushWakeResult {
     match (status, error_code) {
         (200, _) => PushWakeResult::SENT,
         (404, _) | (_, Some("UNREGISTERED")) => PushWakeResult::GONE,
         (429, _) => PushWakeResult::RATE_LIMITED,
-        (400 | 403, _) => PushWakeResult::REJECTED,
         _ => PushWakeResult::RETRY,
     }
 }
@@ -219,11 +222,28 @@ mod tests {
         assert_eq!(result_of(200, None), PushWakeResult::SENT);
         assert_eq!(result_of(404, None), PushWakeResult::GONE);
         assert_eq!(result_of(400, Some("UNREGISTERED")), PushWakeResult::GONE);
-        assert_eq!(
-            result_of(400, Some("INVALID_ARGUMENT")),
-            PushWakeResult::REJECTED
-        );
         assert_eq!(result_of(429, None), PushWakeResult::RATE_LIMITED);
         assert_eq!(result_of(500, None), PushWakeResult::RETRY);
+    }
+
+    /// The gateway's own service account, project or request faults never
+    /// answer `GONE` or `REJECTED`, which make the mailbox forget the
+    /// registration.
+    #[test]
+    fn fcm_credential_and_config_faults_are_retried() {
+        for (status, error_code) in [
+            (403, Some("PERMISSION_DENIED")),
+            (403, Some("SENDER_ID_MISMATCH")),
+            (403, None),
+            (401, None),
+            (400, Some("INVALID_ARGUMENT")),
+            (400, None),
+        ] {
+            assert_eq!(
+                result_of(status, error_code),
+                PushWakeResult::RETRY,
+                "{status} {error_code:?}"
+            );
+        }
     }
 }
