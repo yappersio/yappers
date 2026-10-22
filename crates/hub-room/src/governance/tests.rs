@@ -4345,6 +4345,30 @@ fn concurrent_transfers_pick_one_owner_in_every_order() {
     assert_eq!(state.owner_account_id(), Some(expected));
 }
 
+/// Review R2-01: a transfer takes part in the race of its ownership only
+/// while nothing keeps it from effect. The owner's revoked device signs a
+/// transfer concurrent with the one its other device signed, and later, so
+/// the conflict order would rank it first; cut by the device loss, it
+/// neither wins nor voids the other, which would hand the Space back to its
+/// old owner. Every arrival order agrees.
+#[test]
+fn a_revoked_devices_transfer_does_not_void_a_concurrent_one() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 922, member_bits());
+    let (member, third) = join_both(&mut story);
+    let loss = story.revoke_device(0, 1, vec![member, third]);
+    let to_member = story.transfer(0, MEMBER, member, vec![loss]);
+    let to_third = story.transfer(1, THIRD, third, vec![loss]);
+    let evaluator = assert_order_independent(&story, 922);
+    assert_eq!(verdict(&evaluator, loss), GovernanceVerdict::Effective);
+    assert_eq!(verdict(&evaluator, to_member), GovernanceVerdict::Effective);
+    assert_eq!(
+        verdict(&evaluator, to_third),
+        no_effect(ScopedRejectReason::DeviceRevoked)
+    );
+    assert_eq!(evaluator.owner(), Some(MEMBER));
+}
+
 /// Plan slice S38: the new owner appoints an Admin; the old owner cannot,
 /// whether after the transfer or concurrently with it. The fold agrees.
 #[test]
