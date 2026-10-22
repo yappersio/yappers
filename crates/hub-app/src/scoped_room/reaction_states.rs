@@ -32,8 +32,11 @@
 //! # Retention
 //!
 //! An empty set withdraws and stays while the message does, so a stale peer
-//! cannot bring an older set back. A message's states go with its tombstone,
-//! a purge or a prune.
+//! cannot bring an older set back. A tombstone only stops a message's states
+//! counting: a later-learned denial cutoff can take its effect away again, so
+//! keeping the signed states is what lets every arrival order end alike
+//! (C3-06). They go with a purge or a prune, and a departed reactor's with
+//! its incarnation.
 
 use std::collections::BTreeMap;
 

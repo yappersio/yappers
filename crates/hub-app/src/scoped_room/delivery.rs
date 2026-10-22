@@ -43,8 +43,9 @@
 //!
 //! A device's operations in one lane form a chain: `author_seq` counts up per
 //! (lane, author device, device generation), and admission requires every
-//! dependency, so holding seq N of a chain means holding seqs 1 to N of it.
-//! The store keeps one watermark per chain, the highest seq known delivered
+//! dependency, so a device holding seq N of a chain holds it from its floor
+//! up to N. The store keeps one watermark per chain, the highest seq known
+//! delivered together with every seq below it
 //! (`hub_store::Store::raise_room_scoped_delivery_watermarks`, never
 //! lowered). Evidence for an operation raises its chain to its seq and walks
 //! its same-lane causal past, raising the chains of the local account's other
@@ -55,15 +56,30 @@
 //! Every raise that moves a watermark publishes its channel's
 //! [`StateInvalidationScope::SpaceChannel`], once per raise.
 //!
+//! ## Partial history
+//!
+//! C3-02: a device that joined with a history window holds a chain only from
+//! a floor (P-RANGED-HISTORY), always one of the chain's anchors created at
+//! or before the window's start -- at least [`MIN_HISTORY_WINDOW`] before the
+//! device chose it -- so its newest heads say nothing of what lies below. An
+//! anchor that old above a chain's watermark is a floor the peer may hold the
+//! chain from ([`super::index::floor_anchors_from`]): evidence for a seq at
+//! or above it raises nothing, and the walk goes no further down from it, nor
+//! into the causal past it may have been admitted without. The causal past
+//! in another chain counts only while that chain has no such anchor above
+//! its watermark at all. Evidence naming the positions above a watermark one
+//! by one -- an `OpsAdmitted` of what the peer pulled from this device --
+//! raises past such an anchor, lowest first, as the watermark meets it.
+//!
 //! A message read resolves the ticks of a page with
 //! [`ScopedDeliveryWatermarks`]: one store read for the chains of the page's
 //! own messages, never one per message.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque, btree_map};
 
 use hub_core::{
     ids::{AccountId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
-    limits::ROOM_SCOPED_SESSION_ADMITTED_OPERATIONS,
+    limits::{ALLOWED_CLOCK_SKEW_MS, ROOM_SCOPED_SESSION_ADMITTED_OPERATIONS},
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_operation::{RoomScopedOperationIdBody, SignedRoomScopedOperation},
     room_scoped_session::{
@@ -71,7 +87,7 @@ use hub_core::{
     },
     wire::WireVersion,
 };
-use hub_store::{RoomScopedDeliveryChain, Store};
+use hub_store::{RoomScopedDeliveryChain, RoomScopedHistoryChoice, RoomScopedHistoryWindow, Store};
 
 use super::{ScopedMessageDelivery, ScopedRoomError, admission::ScopedNewlyAdmitted, authoring};
 use crate::{HubApp, MAX_STATE_INVALIDATION_SCOPES, StateInvalidationScope};
@@ -83,6 +99,12 @@ const DELIVERY_WALK_LOOKUPS: usize = 64;
 /// of evidence; one past it is dropped, which only leaves a tick of another
 /// of the local account's devices at sent until later evidence names it.
 const DELIVERY_WALK_PENDING: usize = 256;
+/// The shortest history window a device may hold a Space's chains from (see
+/// the module doc's "Partial history").
+const MIN_HISTORY_WINDOW: RoomScopedHistoryChoice = RoomScopedHistoryChoice::Last7Days;
+/// How many anchors of one chain above its watermark one walk reads; a
+/// chain with more raises at most to the last one read.
+const DELIVERY_FLOOR_ANCHORS: usize = 32;
 
 /// The chain `body`'s operation belongs to, in the lane `scope_id` names.
 fn delivery_chain(
@@ -185,11 +207,55 @@ pub(super) struct SessionDelivery {
     /// idle topic's every later round costs nothing.
     matched_digests: BTreeMap<RoomScopeId, RoomScopedHeadsDigest>,
     /// Operations whose causal past is still to be walked, each with its
-    /// lane's id, at most [`DELIVERY_WALK_PENDING`].
-    walk: VecDeque<(RoomScopeId, RoomOperationId)>,
-    /// Each chain's watermark when the walk first reached it: an operation at
-    /// or below it had its past walked already. Cleared once the walk ends.
-    floors: BTreeMap<RoomScopedDeliveryChain, u64>,
+    /// lane's id and how the walk came to it ([`Reach`]), at most
+    /// [`DELIVERY_WALK_PENDING`].
+    walk: VecDeque<(RoomScopeId, RoomOperationId, Reach)>,
+    /// What the walk knows of each chain it reached. Cleared once the walk
+    /// ends.
+    floors: BTreeMap<RoomScopedDeliveryChain, ChainStart>,
+}
+
+/// How the walk came to an operation the peer holds (see the module doc's
+/// "Partial history").
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// Named by the evidence itself, or the previous operation of one the
+    /// peer holds in the same chain: the peer holds the chain from a floor
+    /// at or below it.
+    Chain,
+    /// In the causal past of an operation of another chain: the peer may
+    /// hold this chain from any of its floors.
+    Parent,
+}
+
+/// One chain as the walk first reached it.
+struct ChainStart {
+    /// Its watermark then: an operation at or below it had its past walked
+    /// already.
+    watermark: u64,
+    /// Its anchors from `watermark + 1` on that a peer may hold it from,
+    /// ascending ([`super::index::floor_anchors_from`]).
+    floors: Vec<u64>,
+    /// The position the anchors read cover up to, `None` when they cover the
+    /// whole chain.
+    covered: Option<u64>,
+}
+
+impl ChainStart {
+    /// Whether a peer holding `seq` as `reach` says, and known to hold every
+    /// position up to `watermark`, holds every position up to `seq`: no floor
+    /// it may hold the chain from lies above `watermark + 1` and at or below
+    /// `seq` -- for [`Reach::Parent`], anywhere above `watermark + 1`.
+    fn proves(&self, watermark: u64, seq: u64, reach: Reach) -> bool {
+        let gap = |floor: &u64| *floor > watermark.saturating_add(1);
+        match reach {
+            Reach::Chain => {
+                self.covered.is_none_or(|covered| seq <= covered)
+                    && !self.floors.iter().any(|floor| gap(floor) && *floor <= seq)
+            }
+            Reach::Parent => self.covered.is_none() && !self.floors.iter().any(gap),
+        }
+    }
 }
 
 impl SessionDelivery {
@@ -285,20 +351,37 @@ impl SessionDelivery {
     pub(super) fn held_by_peer(
         &mut self,
         app: &HubApp,
-        held: Vec<SignedRoomScopedOperation>,
+        mut held: Vec<SignedRoomScopedOperation>,
     ) -> Result<(), ScopedRoomError> {
         if !self.counts() {
             return Ok(());
         }
         let store = app.store();
+        // The latest window start any device may have chosen, with its clock
+        // up to the allowed skew ahead of this one's.
+        let old_by_ms = RoomScopedHistoryWindow::at(
+            MIN_HISTORY_WINDOW,
+            hub_core::time::unix_now_ms_saturating().saturating_add(ALLOWED_CLOCK_SKEW_MS),
+        )
+        .since_ms;
+        // Lowest first, so positions named one by one each meet the
+        // watermark the one below them raised.
+        held.sort_by_key(|operation| operation.unsigned.id_body.author_seq);
         let mut raises = BTreeMap::new();
         let mut visited = BTreeSet::new();
         for operation in held {
-            self.visit(store, operation, &mut raises, &mut visited)?;
+            self.visit(
+                store,
+                operation,
+                Reach::Chain,
+                old_by_ms,
+                &mut raises,
+                &mut visited,
+            )?;
         }
         let mut lookups = 0;
         while lookups < DELIVERY_WALK_LOOKUPS {
-            let Some((scope_id, operation_id)) = self.walk.pop_front() else {
+            let Some((scope_id, operation_id, reach)) = self.walk.pop_front() else {
                 break;
             };
             if visited.contains(&operation_id) {
@@ -306,7 +389,14 @@ impl SessionDelivery {
             }
             lookups += 1;
             if let Some(operation) = store.room_scoped_durable_operation(scope_id, operation_id)? {
-                self.visit(store, operation, &mut raises, &mut visited)?;
+                self.visit(
+                    store,
+                    operation,
+                    reach,
+                    old_by_ms,
+                    &mut raises,
+                    &mut visited,
+                )?;
             }
         }
         if self.walk.is_empty() {
@@ -315,12 +405,18 @@ impl SessionDelivery {
         self.raise(app, &raises)
     }
 
-    /// Records `operation`, which the peer holds, in `raises` unless its
-    /// chain's floor covers it, and queues its causal past for the walk.
+    /// Records `operation`, which the peer holds as `reach` says, in
+    /// `raises` unless its chain's watermark covers it or the peer may hold
+    /// the chain from a floor leaving positions below it out, and queues its
+    /// causal past for the walk unless it may be such a floor itself (see the
+    /// module doc's "Partial history"; an anchor created at or before
+    /// `old_by_ms` may).
     fn visit(
         &mut self,
         store: &Store,
         operation: SignedRoomScopedOperation,
+        reach: Reach,
+        old_by_ms: u64,
         raises: &mut BTreeMap<RoomScopedDeliveryChain, (u64, Option<RoomChannelId>)>,
         visited: &mut BTreeSet<RoomOperationId>,
     ) -> Result<(), ScopedRoomError> {
@@ -333,29 +429,53 @@ impl SessionDelivery {
         }
         let scope_id = derive_room_scope_id(&body.scope)?;
         let chain = delivery_chain(scope_id, body);
-        let floor = match self.floors.get(&chain) {
-            Some(floor) => *floor,
-            None => {
-                let floor = store
+        let start = match self.floors.entry(chain) {
+            btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            btree_map::Entry::Vacant(entry) => {
+                let watermark = store
                     .room_scoped_delivery_watermarks(&[chain])?
                     .get(&chain)
                     .copied()
                     .unwrap_or(0);
-                self.floors.insert(chain, floor);
-                floor
+                let (floors, covered) = super::index::floor_anchors_from(
+                    store,
+                    scope_id,
+                    body.author_device_id,
+                    body.author_device_generation,
+                    watermark.saturating_add(1),
+                    old_by_ms,
+                    DELIVERY_FLOOR_ANCHORS,
+                )?;
+                entry.insert(ChainStart {
+                    watermark,
+                    floors,
+                    covered,
+                })
             }
         };
-        if body.author_seq <= floor {
+        let seq = body.author_seq;
+        if seq <= start.watermark {
             return Ok(());
         }
-        let raise = raises.entry(chain).or_insert((0, body.scope.channel_id));
-        raise.0 = raise.0.max(body.author_seq);
-        let mut past: BTreeSet<RoomOperationId> =
-            body.causal_parents.as_slice().iter().copied().collect();
-        past.extend(body.previous_operation_id);
-        for parent in past {
+        let watermark = raises
+            .get(&chain)
+            .map_or(start.watermark, |(raised, _)| start.watermark.max(*raised));
+        if start.proves(watermark, seq, reach) {
+            let raise = raises.entry(chain).or_insert((0, body.scope.channel_id));
+            raise.0 = raise.0.max(seq);
+        }
+        if start.floors.contains(&seq) {
+            return Ok(());
+        }
+        let previous = body.previous_operation_id.map(|previous| (previous, reach));
+        let parents = body
+            .causal_parents
+            .as_slice()
+            .iter()
+            .map(|parent| (*parent, Reach::Parent));
+        for (parent, reach) in previous.into_iter().chain(parents) {
             if self.walk.len() < DELIVERY_WALK_PENDING && !visited.contains(&parent) {
-                self.walk.push_back((scope_id, parent));
+                self.walk.push_back((scope_id, parent, reach));
             }
         }
         Ok(())

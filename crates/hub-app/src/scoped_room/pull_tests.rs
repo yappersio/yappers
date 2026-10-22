@@ -4648,6 +4648,71 @@ async fn a_seven_day_window_holds_each_chain_from_its_anchor_at_the_window_start
     assert_eq!(texts, message_texts(&owner, room_id, channel_id));
 }
 
+/// C3-02: the member of
+/// [`a_seven_day_window_holds_each_chain_from_its_anchor_at_the_window_start`]
+/// holds the owner's chain only from day two's anchor, yet names its newest
+/// operation as a head: that proves nothing of the owner's messages below the
+/// floor, so the owner's watermark stays below the seed instead of marking day
+/// one's messages delivered. The same chain named one position at a time from
+/// its start, as a peer holding all of it acknowledges what it pulled, does
+/// raise the watermark past every anchor to the newest.
+#[tokio::test(start_paused = true)]
+async fn a_partial_history_peers_newest_head_marks_nothing_below_its_floor_delivered() {
+    let owner = TestAccount::create("c302-window-owner").await;
+    let member = TestAccount::create("c302-window-member").await;
+    let (room_id, channel_id) = space_written_over_days(&owner, &[&member]);
+    member
+        .app
+        .scoped_rooms()
+        .set_device_history_window(
+            room_id,
+            hub_store::RoomScopedHistoryChoice::Last7Days,
+            10 * DAY_MS,
+        )
+        .unwrap();
+    let (chain, seed) = owner_chain_and_seed(&owner, room_id, channel_id, 3 * DAY_MS);
+    let lane_id = derive_room_scope_id(&seed.unsigned.id_body.scope).unwrap();
+    let (queue, _requests) = sync::WriterQueue::new_for_test();
+    let mut reader = sync::HistoryReadProbe::new(&member.app, room_id, owner.account_id());
+    let (_, page) = requested_page(&owner, &member, room_id, channel_id, &mut reader);
+    assert!(reader.receive(&member.app, room_id, &queue, page).unwrap());
+    let newest = chain.last().unwrap().clone();
+    assert!(holds(&member, lane_id, newest.unsigned.operation_id));
+    assert!(!holds(&member, lane_id, chain[0].unsigned.operation_id));
+    let body = &newest.unsigned.id_body;
+    let delivery_chain = hub_store::RoomScopedDeliveryChain {
+        room_id,
+        scope_id: lane_id,
+        author_device_id: body.author_device_id,
+        author_device_generation: body.author_device_generation,
+    };
+    let watermark = || {
+        owner
+            .app
+            .store()
+            .room_scoped_delivery_watermarks(&[delivery_chain])
+            .unwrap()
+            .get(&delivery_chain)
+            .copied()
+            .unwrap_or(0)
+    };
+
+    let mut heads =
+        super::delivery::SessionDelivery::new(room_id, owner.account_id(), member.account_id());
+    heads
+        .held_by_peer(&owner.app, vec![newest.clone()])
+        .unwrap();
+    assert!(
+        watermark() < seed.unsigned.id_body.author_seq,
+        "a head above a possible floor proves nothing below it"
+    );
+
+    let mut admitted =
+        super::delivery::SessionDelivery::new(room_id, owner.account_id(), member.account_id());
+    admitted.held_by_peer(&owner.app, chain.clone()).unwrap();
+    assert_eq!(watermark(), body.author_seq);
+}
+
 /// SW-24: the Space of [`space_written_over_days`] with one member, whose
 /// owner then sends a message with an attachment on day 9.75, after the
 /// member's grant; the member chooses a 7-day window on day 10. Returns the

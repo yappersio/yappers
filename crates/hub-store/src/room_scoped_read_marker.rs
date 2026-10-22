@@ -30,7 +30,11 @@
 use hub_core::ids::{AccountId, RoomChannelId, RoomId, RoomOperationId};
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 
-use crate::{Store, StoreError, schema};
+use crate::{
+    RoomScopedAdmissionError, RoomScopedIndexDelta, RoomScopedIndexTable, Store, StoreError,
+    room_scoped_index::{apply_index_delta_in_write, late_unread_range},
+    schema,
+};
 
 const KEY_BYTES: usize = AccountId::BYTE_LEN + RoomId::BYTE_LEN + RoomChannelId::BYTE_LEN;
 const VALUE_VERSION: u16 = 1;
@@ -186,6 +190,7 @@ impl Store {
             channel_id,
             candidate,
             None,
+            false,
         )?
         .ok_or(RoomScopedReadMarkerError::Corrupt)
     }
@@ -207,6 +212,32 @@ impl Store {
             channel_id,
             candidate,
             Some(evidence_revision),
+            false,
+        )
+    }
+
+    /// C3-03: a manual read's [`Self::advance_room_scoped_read_marker_if_evidence_current`],
+    /// which in the same write -- under the same account evidence, and reaching the disk with
+    /// it -- also drops every late-unread row (`room_scoped_late_unread`) of the channel held
+    /// then: each sorts at or before the marker it was recorded under, so at or before the
+    /// new one. A separate commit after the marker's could lose that clear to an evidence
+    /// change in between and leave a read channel's badge standing; a late row recorded after
+    /// this write is a later arrival and stays.
+    pub fn mark_room_scoped_channel_read_if_evidence_current(
+        &self,
+        local_account_id: AccountId,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        candidate: RoomScopedReadMarkerPosition,
+        evidence_revision: RoomScopedReadHintEvidence,
+    ) -> Result<Option<RoomScopedReadMarkerPosition>, RoomScopedReadMarkerError> {
+        self.advance_room_scoped_read_marker_inner(
+            local_account_id,
+            room_id,
+            channel_id,
+            candidate,
+            Some(evidence_revision),
+            true,
         )
     }
 
@@ -217,6 +248,7 @@ impl Store {
         channel_id: RoomChannelId,
         candidate: RoomScopedReadMarkerPosition,
         evidence_revision: Option<RoomScopedReadHintEvidence>,
+        clear_late: bool,
     ) -> Result<Option<RoomScopedReadMarkerPosition>, RoomScopedReadMarkerError> {
         validate_position(candidate)?;
         let key = encode_key(local_account_id, room_id, channel_id);
@@ -242,10 +274,28 @@ impl Store {
             }
             (selected, current != Some(selected))
         };
-        // An unchanged position commits nothing: dropping the write aborts it. A moved one does
-        // not wait for the disk (see the module doc).
-        if changed {
+        let mut late = RoomScopedIndexDelta::for_room(room_id);
+        if clear_late {
+            let (start, end) = late_unread_range(local_account_id, room_id, channel_id);
+            let table = write.open_table(RoomScopedIndexTable::LateUnread.definition())?;
+            for row in table.range::<&[u8]>(start.as_slice()..=end.as_slice())? {
+                let (key, _) = row?;
+                late.delete(RoomScopedIndexTable::LateUnread, key.value());
+            }
+        }
+        if !late.is_empty() {
+            apply_index_delta_in_write(&write, &late).map_err(|error| match error {
+                RoomScopedAdmissionError::Store(error) => RoomScopedReadMarkerError::Store(error),
+                _ => RoomScopedReadMarkerError::Corrupt,
+            })?;
+        }
+        // An unchanged position and no late row commit nothing: dropping the write aborts it.
+        // Anything else does not wait for the disk (see the module doc).
+        if changed || !late.is_empty() {
             self.commit_deferred(write)?;
+        }
+        if !late.is_empty() {
+            self.note_mirror_source_change(Some(room_id));
         }
         Ok(Some(selected))
     }
@@ -479,6 +529,98 @@ mod tests {
             ),
             "restart does not reclaim marker capacity"
         );
+    }
+
+    /// C3-03: a manual read advances the marker and clears the channel's late-unread rows in
+    /// one guarded write: under stale evidence it writes neither, under current evidence
+    /// both, and another channel's late row stays.
+    #[test]
+    fn a_manual_read_clears_its_late_rows_in_the_markers_own_guarded_write() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let (account, room, channel) = scope();
+        let other = RoomChannelId::from_bytes([4; 32]);
+        let late = crate::late_unread_key(account, room, channel, 1);
+        let kept = crate::late_unread_key(account, room, other, 1);
+        let mut rows = RoomScopedIndexDelta::for_room(room);
+        rows.put(RoomScopedIndexTable::LateUnread, &late, &[5; 32]);
+        rows.put(RoomScopedIndexTable::LateUnread, &kept, &[6; 32]);
+        store.commit_room_scoped_index(&rows).unwrap();
+        let late_row = |key: &[u8]| {
+            store
+                .room_scoped_index_get(RoomScopedIndexTable::LateUnread, key)
+                .unwrap()
+        };
+
+        let stale = store.room_scoped_read_hint_evidence(account).unwrap();
+        let write = store.database().begin_write().unwrap();
+        crate::account_evidence::touch_in_write(&write, account).unwrap();
+        write.commit().unwrap();
+        assert_eq!(
+            store
+                .mark_room_scoped_channel_read_if_evidence_current(
+                    account,
+                    room,
+                    channel,
+                    position(1, 1),
+                    stale,
+                )
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            store
+                .room_scoped_read_marker(account, room, channel)
+                .unwrap(),
+            None
+        );
+        assert!(
+            late_row(late.as_slice()).is_some(),
+            "a refused read clears nothing"
+        );
+
+        let current = store.room_scoped_read_hint_evidence(account).unwrap();
+        assert_eq!(
+            store
+                .mark_room_scoped_channel_read_if_evidence_current(
+                    account,
+                    room,
+                    channel,
+                    position(1, 1),
+                    current,
+                )
+                .unwrap(),
+            Some(position(1, 1))
+        );
+        assert_eq!(
+            store
+                .room_scoped_read_marker(account, room, channel)
+                .unwrap(),
+            Some(position(1, 1))
+        );
+        assert_eq!(late_row(late.as_slice()), None);
+        assert!(
+            late_row(kept.as_slice()).is_some(),
+            "another channel's late row stays"
+        );
+
+        // A repeated read leaves the marker where it is and still clears what came since.
+        rows = RoomScopedIndexDelta::for_room(room);
+        rows.put(RoomScopedIndexTable::LateUnread, &late, &[7; 32]);
+        store.commit_room_scoped_index(&rows).unwrap();
+        assert_eq!(
+            store
+                .mark_room_scoped_channel_read_if_evidence_current(
+                    account,
+                    room,
+                    channel,
+                    position(1, 1),
+                    current,
+                )
+                .unwrap(),
+            Some(position(1, 1))
+        );
+        assert_eq!(late_row(late.as_slice()), None);
     }
 
     fn position(created_at_ms: u64, tag: u8) -> RoomScopedReadMarkerPosition {

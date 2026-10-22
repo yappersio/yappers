@@ -148,7 +148,12 @@ impl ScopedRoomUseCases {
             if let Some(before_write) = before_write.take() {
                 before_write();
             }
-            let Some(selected) = store.advance_room_scoped_read_marker_if_evidence_current(
+            // ADR 0055 plan slice S46e (design section 3.7, M8): every late
+            // arrival recorded before now sorts at or before the marker's new
+            // position, so the same guarded write clears all of them (C3-03):
+            // an evidence change defers the read as a whole, never the clear
+            // alone behind a read reported done.
+            let Some(selected) = store.mark_room_scoped_channel_read_if_evidence_current(
                 local_account_id,
                 room_id,
                 channel_id,
@@ -182,25 +187,6 @@ impl ScopedRoomUseCases {
                     channel = %crate::latency_trace::Short(channel_id.as_bytes()),
                     op = %crate::latency_trace::Short(operation_id.as_bytes()),
                     "mark.read"
-                );
-            }
-            // ADR 0055 plan slice S46e (design section 3.7, M8): every late
-            // arrival recorded before now necessarily sorts at or before
-            // `selected`, the marker's new position, so all of them clear here.
-            // Marker progress already committed. A changed account merely defers
-            // this derived clear; it must not report the committed read as failed.
-            if let Err(error) = index::clear_late_unread(
-                store,
-                local_account_id,
-                room_id,
-                channel_id,
-                evidence_revision,
-            ) {
-                tracing::warn!(
-                    ?room_id,
-                    ?channel_id,
-                    ?error,
-                    "committed marker retained; late-read cleanup deferred"
                 );
             }
             return Ok(ScopedMessageCursor::new(

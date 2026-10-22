@@ -1423,7 +1423,8 @@ async fn a_tombstoned_message_drops_its_chips_and_references() {
         .unwrap();
     assert_eq!(
         derived::message_rows(store, topic, sent.operation_id).unwrap(),
-        0
+        1,
+        "only the signed reaction state stays, uncounted (C3-06)"
     );
     assert!(
         derived::referencing_creates(store, topic, origin_operation_id)
