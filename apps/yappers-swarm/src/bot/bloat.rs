@@ -14,9 +14,9 @@
 //!   (`swarm_hooks::catch_up`), the store's writes per site
 //!   (`swarm_hooks::write_churn`), the app's big in-memory tables and the
 //!   database's page cache (`swarm_hooks::memory_components`), the
-//!   harness's own busy time ([`super::busy`]) and, in a `mem-profile`
-//!   build unless `memory` is false, the heap by allocation site
-//!   (`super::mem_profile`);
+//!   harness's own busy time ([`super::busy`]) and, unless `memory` is
+//!   false, the process's memory map on Windows (`super::mem_map`) and in a
+//!   `mem-profile` build the heap by allocation site (`super::mem_profile`);
 //! - `space_digest`: what this device shows of one Space, per text channel
 //!   (counts, the newest message, a digest over every message's id, state,
 //!   text, reactions and files) and its members, so devices compare equal
@@ -320,26 +320,39 @@ pub(super) fn paths_json() -> Value {
     )
 }
 
+/// The heap by allocation site (`super::mem_profile`).
+#[cfg(feature = "mem-profile")]
+fn heap_sites() -> Value {
+    super::mem_profile::report()
+}
+
+/// No heap by allocation site without the profiler.
+#[cfg(not(feature = "mem-profile"))]
+fn heap_sites() -> Value {
+    Value::Null
+}
+
 /// What this process measured since it started (see the module doc); the
-/// heap's allocation sites only with `memory`, since its first report
-/// resolves every live sample's stack.
+/// memory map and the heap's allocation sites only with `memory`: the map
+/// locks every heap for its walk, and the heap's first report resolves
+/// every live sample's stack.
 async fn perf_stats(bot: &Bot, memory: bool) -> Value {
     let catch_up = swarm_hooks::catch_up();
     let (components, cache) = swarm_hooks::memory_components(&bot.state);
     let components: BTreeMap<&str, u64> = components.into_iter().collect();
-    // The first report resolves every live sample's stack: off the workers.
-    #[cfg(feature = "mem-profile")]
-    let heap = if memory {
-        tokio::task::spawn_blocking(super::mem_profile::report)
-            .await
-            .unwrap_or(Value::Null)
+    // Off the workers, as this command's own time; the map first, so the
+    // heap report's own allocations stay out of it.
+    let (heap, map) = if memory {
+        let (reports, spent) = tokio::task::spawn_blocking(super::busy::timing(|| {
+            let map = super::mem_map::report();
+            (heap_sites(), map)
+        }))
+        .await
+        .unwrap_or_default();
+        bot.busy.add(&super::busy::command("perf_stats"), spent);
+        reports
     } else {
-        Value::Null
-    };
-    #[cfg(not(feature = "mem-profile"))]
-    let heap = {
-        let _ = memory;
-        Value::Null
+        (Value::Null, Value::Null)
     };
     json!({
         "startup": bot.startup.get().cloned().unwrap_or(Value::Null),
@@ -368,6 +381,7 @@ async fn perf_stats(bot: &Bot, memory: bool) -> Value {
                 "readMisses": cache.read_misses,
             },
             "heap": heap,
+            "map": map,
         },
     })
 }

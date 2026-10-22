@@ -52,14 +52,17 @@ tracing-subscriber.workspace = true
 [target.'cfg(windows)'.dependencies]
 # The job object that ends every bot with the orchestrator, the per-bot
 # memory and CPU samples, the fault schedule's freeze (thread suspend) and
-# the bloat scenario's free-disk check; the version the workspace already
-# locks.
+# the bloat scenario's free-disk check, and a bot's own memory map (its
+# heaps, threads and address space, `bot::mem_map`); the version the
+# workspace already locks.
 windows-sys = { version = "=0.61.2", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",
+    "Win32_System_Memory",
     "Win32_System_ProcessStatus",
+    "Win32_System_SystemServices",
     "Win32_System_Threading",
 ] }

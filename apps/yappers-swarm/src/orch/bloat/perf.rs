@@ -1,10 +1,10 @@
 //! The bloat report's CPU, write churn, catch-up and memory sections, from
 //! the bots' `perf_stats` answers: what each process measured since it
 //! started (the app's hot paths, the store's writes per site, the history
-//! it received, the harness's own busy time, its big in-memory tables and,
-//! in a `mem-profile` build, its heap by allocation site), with the
-//! process's CPU time and memory the orchestrator read from the OS at the
-//! same moment.
+//! it received, the harness's own busy time, its big in-memory tables, its
+//! memory map on Windows and, in a `mem-profile` build, its heap by
+//! allocation site), with the process's CPU time and memory the
+//! orchestrator read from the OS at the same moment.
 //!
 //! The window's cost is the difference between a device's sample at the
 //! window's start and the one after its drain; a device whose process
@@ -13,7 +13,10 @@
 //! the view polling (`watcher`), the measurement commands and the files it
 //! generates and hashes.
 
-use std::{collections::BTreeMap, fmt::Write as _};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -36,6 +39,8 @@ const FILES_WORK: [&str; 2] = ["harness:generate_files", "harness:hash_files"];
 const CHURN_ROWS: usize = 25;
 /// Allocation sites the memory section lists, merged over the bots.
 const MEMORY_SITES: usize = 30;
+/// Size classes the memory map's table lists, the most committed first.
+const MAP_CLASSES: usize = 12;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -86,9 +91,90 @@ pub struct HeapSite {
     pub samples: u64,
 }
 
+/// One of a process's most committed private allocations (`bot::mem_map`):
+/// a heap's, a thread stack's or other, with the protection of its biggest
+/// committed part.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MapAllocation {
+    pub kind: String,
+    pub committed: u64,
+    pub regions: u64,
+    pub protect: String,
+}
+
+/// A process's memory map as it read it (Windows): its heaps, its threads,
+/// its committed bytes by type, and its most committed private
+/// allocations.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryMap {
+    pub heaps: u64,
+    pub heap_allocated: u64,
+    pub heap_committed: u64,
+    /// The process heap's, the one Rust's allocator and the C runtime use.
+    pub process_heap_allocated: u64,
+    pub process_heap_committed: u64,
+    /// The heap walk reached every heap's end within its budget.
+    pub heap_walk_complete: bool,
+    pub threads: u64,
+    /// The private allocations holding a guard page, and their commit.
+    pub stacks: u64,
+    pub stack_committed: u64,
+    /// Committed bytes by type.
+    pub private_committed: u64,
+    pub mapped: u64,
+    pub image: u64,
+    /// What the reading took.
+    pub ms: u64,
+    pub top: Vec<MapAllocation>,
+}
+
+impl MemoryMap {
+    /// The map of a `perf_stats` answer's `memory.map`; `None` for none.
+    fn from_answer(map: &Value) -> Option<Self> {
+        map.as_object()?;
+        let heaps = &map["heaps"];
+        Some(Self {
+            heaps: number(heaps, "count"),
+            heap_allocated: number(heaps, "allocated"),
+            heap_committed: number(heaps, "committed"),
+            process_heap_allocated: number(&heaps["process"], "allocated"),
+            process_heap_committed: number(&heaps["process"], "committed"),
+            heap_walk_complete: heaps["walk"]["complete"].as_bool().unwrap_or(false),
+            threads: number(map, "threads"),
+            stacks: number(&map["stacks"], "allocations"),
+            stack_committed: number(&map["stacks"], "committed"),
+            private_committed: number(&map["private"], "committed"),
+            mapped: number(map, "mapped"),
+            image: number(map, "image"),
+            ms: number(map, "ms"),
+            top: map["top"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|allocation| MapAllocation {
+                    kind: allocation["kind"].as_str().unwrap_or("other").to_owned(),
+                    committed: number(allocation, "committed"),
+                    regions: number(allocation, "regions"),
+                    protect: allocation["protect"].as_str().unwrap_or("?").to_owned(),
+                })
+                .collect(),
+        })
+    }
+
+    /// Committed private memory outside the heaps and the thread stacks.
+    #[must_use]
+    pub fn other_private(&self) -> u64 {
+        self.private_committed
+            .saturating_sub(self.heap_committed + self.stack_committed)
+    }
+}
+
 /// A process's memory as it measured it: the entries of the app's big
-/// in-memory tables, the database's page cache and, in a `mem-profile`
-/// build, its live heap and the sites holding the most of it.
+/// in-memory tables, the database's page cache, its memory map (Windows)
+/// and, in a `mem-profile` build, its live heap and the sites holding the
+/// most of it.
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryRow {
@@ -100,6 +186,8 @@ pub struct MemoryRow {
     pub heap_live_allocations: u64,
     pub heap_sampled_bytes: u64,
     pub heap_sites: Vec<HeapSite>,
+    /// `None` off Windows and in the readings without `memory`.
+    pub map: Option<MemoryMap>,
 }
 
 /// What one process's start cost, as it read it at its ready event: from
@@ -299,6 +387,7 @@ impl PerfSample {
                         samples: number(site, "samples"),
                     })
                     .collect(),
+                map: MemoryMap::from_answer(&memory["map"]),
             },
         }
     }
@@ -455,12 +544,55 @@ pub struct ComponentLine {
     pub max_device: String,
 }
 
+/// The most committed private allocations of every bot's memory map of
+/// one size class, kind and protection.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MapClass {
+    pub size: String,
+    pub kind: String,
+    pub protect: String,
+    pub allocations: usize,
+    pub bots: usize,
+    /// Over every bot.
+    pub committed: u64,
+}
+
+/// The bots' memory maps: each part's median over the bots that read one
+/// (each part on its own, so they need not add up) and their most
+/// committed private allocations merged by size class.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MapReport {
+    pub bots: usize,
+    /// The bots whose heap walk stopped at its budget: their later heap
+    /// segments count as other allocations.
+    pub walk_short: usize,
+    /// The OS's private commit.
+    pub private_bytes: Option<u64>,
+    pub private_committed: u64,
+    pub heaps: u64,
+    pub heap_committed: u64,
+    pub heap_allocated: u64,
+    pub process_heap_committed: u64,
+    pub process_heap_allocated: u64,
+    pub threads: u64,
+    pub stack_committed: u64,
+    pub other_private: u64,
+    pub mapped: u64,
+    pub image: u64,
+    pub ms: u64,
+    pub classes: Vec<MapClass>,
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryReport {
     pub devices: Vec<DeviceMemory>,
     pub sites: Vec<MergedSite>,
     pub components: Vec<ComponentLine>,
+    /// `None` when no bot read its memory map.
+    pub map: Option<MapReport>,
     /// One line: where the RAM goes.
     pub summary: String,
 }
@@ -688,6 +820,101 @@ fn median(mut values: Vec<u64>) -> Option<u64> {
     values.get(values.len() / 2).copied()
 }
 
+/// The lower bound in MB of `bytes`'s size class: under 1 MB, then doubling
+/// from 1 MB.
+fn size_class(bytes: u64) -> u64 {
+    let mb = bytes / 1_000_000;
+    if mb == 0 { 0 } else { 1 << mb.ilog2() }
+}
+
+fn size_class_name(lower_mb: u64) -> String {
+    if lower_mb == 0 {
+        "under 1 MB".to_owned()
+    } else {
+        format!("{lower_mb}-{} MB", lower_mb * 2)
+    }
+}
+
+/// The most committed private allocations of `maps` merged by size class,
+/// kind and protection, the most committed in all first.
+#[must_use]
+pub fn merge_map_classes<'a>(maps: impl IntoIterator<Item = &'a MemoryMap>) -> Vec<MapClass> {
+    let mut classes: BTreeMap<(u64, String, String), MapClass> = BTreeMap::new();
+    for map in maps {
+        let mut seen = BTreeSet::new();
+        for allocation in &map.top {
+            let lower = size_class(allocation.committed);
+            let key = (lower, allocation.kind.clone(), allocation.protect.clone());
+            let class = classes.entry(key.clone()).or_insert_with(|| MapClass {
+                size: size_class_name(lower),
+                kind: allocation.kind.clone(),
+                protect: allocation.protect.clone(),
+                ..MapClass::default()
+            });
+            class.allocations += 1;
+            class.committed += allocation.committed;
+            if seen.insert(key) {
+                class.bots += 1;
+            }
+        }
+    }
+    let mut classes: Vec<(u64, MapClass)> = classes
+        .into_iter()
+        .map(|((lower, _, _), class)| (lower, class))
+        .collect();
+    classes.sort_by(|(a_lower, a), (b_lower, b)| {
+        b.committed
+            .cmp(&a.committed)
+            .then_with(|| b_lower.cmp(a_lower))
+            .then_with(|| a.kind.cmp(&b.kind))
+    });
+    classes.into_iter().map(|(_, class)| class).collect()
+}
+
+/// `part`'s median over `maps` (not empty).
+fn median_of(maps: &[&MemoryMap], part: impl Fn(&MemoryMap) -> u64) -> u64 {
+    median(maps.iter().map(|map| part(map)).collect()).unwrap_or(0)
+}
+
+/// The memory maps of `samples`; `None` when none read one.
+#[must_use]
+pub fn map_report<'a>(samples: impl IntoIterator<Item = &'a PerfSample>) -> Option<MapReport> {
+    let samples: Vec<&PerfSample> = samples
+        .into_iter()
+        .filter(|sample| sample.memory.map.is_some())
+        .collect();
+    let maps: Vec<&MemoryMap> = samples
+        .iter()
+        .filter_map(|sample| sample.memory.map.as_ref())
+        .collect();
+    if maps.is_empty() {
+        return None;
+    }
+    Some(MapReport {
+        bots: maps.len(),
+        walk_short: maps.iter().filter(|map| !map.heap_walk_complete).count(),
+        private_bytes: median(
+            samples
+                .iter()
+                .filter_map(|sample| sample.private_bytes)
+                .collect(),
+        ),
+        private_committed: median_of(&maps, |map| map.private_committed),
+        heaps: median_of(&maps, |map| map.heaps),
+        heap_committed: median_of(&maps, |map| map.heap_committed),
+        heap_allocated: median_of(&maps, |map| map.heap_allocated),
+        process_heap_committed: median_of(&maps, |map| map.process_heap_committed),
+        process_heap_allocated: median_of(&maps, |map| map.process_heap_allocated),
+        threads: median_of(&maps, |map| map.threads),
+        stack_committed: median_of(&maps, |map| map.stack_committed),
+        other_private: median_of(&maps, MemoryMap::other_private),
+        mapped: median_of(&maps, |map| map.mapped),
+        image: median_of(&maps, |map| map.image),
+        ms: median_of(&maps, |map| map.ms),
+        classes: merge_map_classes(maps.iter().copied()),
+    })
+}
+
 #[allow(clippy::cast_precision_loss)]
 fn memory(end: &BTreeMap<String, PerfSample>) -> MemoryReport {
     let devices: Vec<DeviceMemory> = end
@@ -703,6 +930,7 @@ fn memory(end: &BTreeMap<String, PerfSample>) -> MemoryReport {
         .collect();
     let sites = merge_sites(end.values());
     let components = merge_components(end.values());
+    let map = map_report(end.values());
     let profiled: Vec<&DeviceMemory> = devices
         .iter()
         .filter(|device| device.heap_live_bytes.is_some())
@@ -752,6 +980,16 @@ fn memory(end: &BTreeMap<String, PerfSample>) -> MemoryReport {
         );
     }
     let _ = write!(summary, "; redb page caches {} in all", mb(cache));
+    if let Some(map) = &map {
+        let _ = write!(
+            summary,
+            "; memory map (median): heaps {} committed ({} allocated), thread stacks {}, other private {}",
+            mb(map.heap_committed),
+            mb(map.heap_allocated),
+            mb(map.stack_committed),
+            mb(map.other_private)
+        );
+    }
     let top: Vec<String> = sites
         .iter()
         .take(3)
@@ -770,6 +1008,7 @@ fn memory(end: &BTreeMap<String, PerfSample>) -> MemoryReport {
         devices,
         sites,
         components,
+        map,
         summary,
     }
 }
@@ -981,6 +1220,7 @@ impl PerfReport {
                 mb(device.redb_cache_bytes)
             );
         }
+        map_markdown(md, memory.map.as_ref());
         if !memory.sites.is_empty() {
             let _ = writeln!(
                 md,
@@ -1008,6 +1248,57 @@ impl PerfReport {
                 line.name, line.total, line.max, line.max_device
             );
         }
+    }
+}
+
+/// The memory map part of the memory section: the medians in one line and
+/// the most committed private allocations by size class.
+fn map_markdown(md: &mut String, map: Option<&MapReport>) {
+    let _ = writeln!(md, "\n#### Memory map\n");
+    let Some(map) = map else {
+        let _ = writeln!(md, "No bot read its memory map (Windows only).");
+        return;
+    };
+    let _ = writeln!(
+        md,
+        "Each bot's own map after the window's drain (`HeapSummary` per heap, one `VirtualQuery` walk of its address space; the reading took {} ms), the median over {} bots, each part on its own: private commit {} (the OS's count); committed private memory {} = heaps {} committed, {} allocated ({} heaps; the process heap, which Rust's allocator and the C runtime use, {} committed, {} allocated) + thread stacks {} ({} threads) + other {}; besides, mapped {} and image {} committed.",
+        map.ms,
+        map.bots,
+        map.private_bytes.map_or_else(|| "-".to_owned(), mb),
+        mb(map.private_committed),
+        mb(map.heap_committed),
+        mb(map.heap_allocated),
+        map.heaps,
+        mb(map.process_heap_committed),
+        mb(map.process_heap_allocated),
+        mb(map.stack_committed),
+        map.threads,
+        mb(map.other_private),
+        mb(map.mapped),
+        mb(map.image),
+    );
+    if map.walk_short > 0 {
+        let _ = writeln!(
+            md,
+            "\nThe heap walk stopped at its budget on {} bots: their later heap segments count as other below.",
+            map.walk_short
+        );
+    }
+    let _ = writeln!(
+        md,
+        "\nEach bot's most committed private allocations, merged by size class, kind (heap: holds a heap segment or a block the heap reserved on its own; stack: holds a thread's guard page; other) and the protection of its biggest committed part:\n\n| size | kind | protection | allocations | bots | committed |\n|---|---|---|---|---|---|"
+    );
+    for class in map.classes.iter().take(MAP_CLASSES) {
+        let _ = writeln!(
+            md,
+            "| {} | {} | {} | {} | {} | {} |",
+            class.size,
+            class.kind,
+            class.protect,
+            class.allocations,
+            class.bots,
+            mb(class.committed)
+        );
     }
 }
 
@@ -1204,6 +1495,158 @@ mod tests {
             "{}",
             report.summary
         );
+    }
+
+    fn map_answer(heap_committed: u64, top: &[(u64, &str, &str)]) -> Value {
+        let walked = heap_committed < 300_000_000;
+        json!({ "memory": { "map": {
+            "ms": 12,
+            "heaps": {
+                "count": 3,
+                "allocated": 20_000_000,
+                "committed": heap_committed,
+                "reserved": 400_000_000,
+                "process": {
+                    "handle": "0x1f0000",
+                    "process": true,
+                    "allocated": 18_000_000,
+                    "committed": heap_committed - 1_000_000,
+                    "reserved": 300_000_000,
+                },
+                "top": [],
+                "walk": {
+                    "entries": 1_000, "regions": 4, "bigBlocks": 2, "droppedRanges": 0,
+                    "complete": walked,
+                },
+            },
+            "threads": 40,
+            "regions": 2_000,
+            "complete": true,
+            "private": { "allocations": 300, "committed": 330_000_000, "heap": 290_000_000 },
+            "stacks": { "allocations": 38, "committed": 4_000_000 },
+            "mapped": 5_000_000,
+            "image": 30_000_000,
+            "top": top.iter().map(|(committed, kind, protect)| json!({
+                "base": "0x7ff000000000",
+                "kind": kind,
+                "committed": committed,
+                "reserved": committed,
+                "regions": 2,
+                "protect": protect,
+            })).collect::<Vec<_>>(),
+        }}})
+    }
+
+    #[test]
+    fn the_memory_map_splits_private_memory_and_merges_allocations_by_size_class() {
+        let one = PerfSample::from_answer(
+            &map_answer(
+                300_000_000,
+                &[(150_000_000, "heap", "RW"), (3_000_000, "other", "RW")],
+            ),
+            "d1",
+            0,
+            7,
+            process(0),
+        );
+        let two = PerfSample::from_answer(
+            &map_answer(
+                280_000_000,
+                &[
+                    (140_000_000, "heap", "RW"),
+                    (2_500_000, "other", "RW"),
+                    (500_000, "stack", "RW"),
+                ],
+            ),
+            "d2",
+            0,
+            8,
+            process(0),
+        );
+        let map = one.memory.map.as_ref().expect("the map");
+        assert_eq!(
+            (map.heaps, map.heap_committed, map.heap_allocated),
+            (3, 300_000_000, 20_000_000)
+        );
+        assert_eq!(
+            (map.process_heap_committed, map.process_heap_allocated),
+            (299_000_000, 18_000_000)
+        );
+        assert_eq!(
+            (map.threads, map.stacks, map.stack_committed),
+            (40, 38, 4_000_000)
+        );
+        assert_eq!((map.mapped, map.image, map.ms), (5_000_000, 30_000_000, 12));
+        assert!(!map.heap_walk_complete);
+        assert_eq!(
+            map.top[0],
+            MapAllocation {
+                kind: "heap".to_owned(),
+                committed: 150_000_000,
+                regions: 2,
+                protect: "RW".to_owned(),
+            }
+        );
+        assert_eq!(map.other_private(), 26_000_000);
+        let unmapped = PerfSample::from_answer(&json!({}), "d3", 0, 9, None);
+        assert_eq!(unmapped.memory.map, None);
+        assert_eq!(map_report([&unmapped]), None);
+
+        let report = map_report([&one, &two, &unmapped]).expect("two maps");
+        assert_eq!((report.bots, report.walk_short), (2, 1));
+        assert_eq!(report.private_bytes, Some(200_000_000));
+        // The upper median of two.
+        assert_eq!(report.heap_committed, 300_000_000);
+        assert_eq!(report.other_private, 46_000_000);
+        let class = |size: &str, kind: &str, allocations, bots, committed| MapClass {
+            size: size.to_owned(),
+            kind: kind.to_owned(),
+            protect: "RW".to_owned(),
+            allocations,
+            bots,
+            committed,
+        };
+        assert_eq!(
+            report.classes,
+            vec![
+                class("128-256 MB", "heap", 2, 2, 290_000_000),
+                class("2-4 MB", "other", 2, 2, 5_500_000),
+                class("under 1 MB", "stack", 1, 1, 500_000),
+            ]
+        );
+
+        let memory = memory(&BTreeMap::from([
+            ("d1".to_owned(), one),
+            ("d2".to_owned(), two),
+        ]));
+        assert!(
+            memory
+                .summary
+                .contains("memory map (median): heaps 300.0 MB committed (20.0 MB allocated)"),
+            "{}",
+            memory.summary
+        );
+        let md = PerfReport {
+            memory,
+            ..PerfReport::default()
+        }
+        .markdown();
+        assert!(md.contains("the median over 2 bots"), "{md}");
+        assert!(
+            md.contains("private commit 200.0 MB (the OS's count); committed private memory 330.0 MB = heaps 300.0 MB committed, 20.0 MB allocated (3 heaps; the process heap, which Rust's allocator and the C runtime use, 299.0 MB committed, 18.0 MB allocated) + thread stacks 4.0 MB (40 threads) + other 46.0 MB; besides, mapped 5.0 MB and image 30.0 MB committed."),
+            "{md}"
+        );
+        assert!(md.contains("stopped at its budget on 1 bots"), "{md}");
+        assert!(
+            md.contains("| 128-256 MB | heap | RW | 2 | 2 | 290.0 MB |"),
+            "{md}"
+        );
+        assert!(
+            md.contains("| under 1 MB | stack | RW | 1 | 1 | 0.5 MB |"),
+            "{md}"
+        );
+        let none = PerfReport::default().markdown();
+        assert!(none.contains("No bot read its memory map (Windows only)."));
     }
 
     #[test]

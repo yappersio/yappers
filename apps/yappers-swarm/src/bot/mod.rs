@@ -13,6 +13,7 @@ mod bloat;
 mod busy;
 mod commands;
 mod faults;
+mod mem_map;
 #[cfg(feature = "mem-profile")]
 pub mod mem_profile;
 mod mirror;

@@ -67,7 +67,12 @@ const GUARD_EVERY: Duration = Duration::from_secs(60);
 const MAILBOX_EVERY: Duration = Duration::from_secs(30);
 /// How long the sentinels are watched for a ban to show.
 const BAN_SHOW_S: u64 = 180;
-/// How often a replacement's data directory is measured while it catches up.
+/// How often a replacement is polled while it catches up (its data
+/// directory measured, its Space digested): every [`CATCH_UP_FAST`] for the
+/// first [`CATCH_UP_FAST_FOR`] after its join, when most catch up, so the
+/// time it took reads to the second; then every [`CATCH_UP_SAMPLE`].
+const CATCH_UP_FAST: Duration = Duration::from_secs(1);
+const CATCH_UP_FAST_FOR: Duration = Duration::from_secs(30);
 const CATCH_UP_SAMPLE: Duration = Duration::from_secs(15);
 /// How long the window's last actions may run on after it, at least (a
 /// ban's record waits for its replacement's catch-up too).
@@ -78,6 +83,23 @@ const SPIKE_WATCH: Duration = Duration::from_secs(150);
 const SPIKE_EVERY: Duration = Duration::from_secs(5);
 /// How long after the send burst's start its receivers are read again.
 const BURST_TAIL: Duration = Duration::from_secs(20);
+
+/// When a replacement's next catch-up poll starts, after the one that
+/// started at `polled`, `since_join` after its join, and ended at `ended`:
+/// one interval after that one started, or one after it ended when it took
+/// longer, so polls never run back to back.
+fn next_catch_up_poll(polled: Instant, since_join: Duration, ended: Instant) -> Instant {
+    let every = if since_join < CATCH_UP_FAST_FOR {
+        CATCH_UP_FAST
+    } else {
+        CATCH_UP_SAMPLE
+    };
+    if ended < polled + every {
+        polled + every
+    } else {
+        ended + every
+    }
+}
 
 /// When the bots' own measurements are read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1388,6 +1410,8 @@ impl Bloat {
         let deadline = Instant::now() + Duration::from_secs(self.config.bloat.catch_up_deadline_s);
         let catch_up = async {
             while Instant::now() < deadline {
+                let polled = Instant::now();
+                let since_join = Duration::from_millis(now_ms().saturating_sub(joined_at));
                 record.dir_bytes.push((now_ms(), dir_size(&slot.data_dir)));
                 if !record.reference_counts.is_empty()
                     && let Ok(answer) = self
@@ -1412,7 +1436,8 @@ impl Bloat {
                         break;
                     }
                 }
-                tokio::time::sleep(CATCH_UP_SAMPLE).await;
+                tokio::time::sleep_until(next_catch_up_poll(polled, since_join, Instant::now()))
+                    .await;
             }
         };
         let ((), spike) = tokio::join!(catch_up, spike);
@@ -1989,5 +2014,39 @@ impl Bloat {
         records.final_dirs = final_dirs;
         records.cleanup = notes;
         records.blob_sizes = blob_sizes;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_replacement_is_polled_every_second_at_first_and_never_back_to_back() {
+        let polled = Instant::now();
+        let ms = Duration::from_millis;
+        // The first 30 s after the join: every second, from start to start.
+        assert_eq!(
+            next_catch_up_poll(polled, ms(0), polled + ms(200)),
+            polled + ms(1_000)
+        );
+        assert_eq!(
+            next_catch_up_poll(polled, ms(29_999), polled + ms(999)),
+            polled + ms(1_000)
+        );
+        // A poll that took longer waits a second after it ended.
+        assert_eq!(
+            next_catch_up_poll(polled, ms(5_000), polled + ms(1_500)),
+            polled + ms(2_500)
+        );
+        // Then every 15 s.
+        assert_eq!(
+            next_catch_up_poll(polled, ms(30_000), polled + ms(200)),
+            polled + ms(15_000)
+        );
+        assert_eq!(
+            next_catch_up_poll(polled, ms(400_000), polled + ms(16_000)),
+            polled + ms(31_000)
+        );
     }
 }
