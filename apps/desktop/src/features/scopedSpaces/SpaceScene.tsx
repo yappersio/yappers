@@ -658,7 +658,8 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
     icon: <ImageIcon aria-hidden="true" />,
     onSelect: () => setBackdropOpen(true),
   });
-  if (scopedMayMirror(space)) menuEntries.push(mirrorMenuEntry(mirror, text.mirrorOnDevice));
+  // A phone cannot serve while in the background, so mirroring stays a desktop choice.
+  if (!isMobileRuntime() && scopedMayMirror(space)) menuEntries.push(mirrorMenuEntry(mirror, text.mirrorOnDevice));
   if (space?.isMember && !space.isOwner && !space.archived) {
     menuEntries.push({ kind: "separator", id: "leave-separator" }, leaveSpaceMenuEntry(spaceId, messages, confirm));
   }
