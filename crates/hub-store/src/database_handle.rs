@@ -64,6 +64,18 @@ const FIRST_RETRY: Duration = Duration::from_millis(250);
 /// The longest wait between reopens that keep failing.
 const LAST_RETRY: Duration = Duration::from_secs(15);
 
+/// The main database's page cache on a desktop: redb's read cache and its
+/// write buffer together (the buffer takes at most half). redb's default is
+/// 1 GiB, which a long-running app with a few hundred MB of history fills
+/// with pages it rarely reads again; 64 MiB keeps the hot tables and indexes
+/// cached while the process stays small.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) const MAIN_CACHE_BYTES: usize = 64 * 1024 * 1024;
+/// The main database's page cache on a phone: half the desktop's, as the
+/// system ends a background app that holds much memory sooner.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub(crate) const MAIN_CACHE_BYTES: usize = 32 * 1024 * 1024;
+
 pub(crate) struct DatabaseHandle {
     shared: Arc<Shared>,
     /// The thread opening the database again: while it runs, and once it
@@ -99,6 +111,9 @@ struct Generation {
     repaired: bool,
     database: redb::Database,
     control: Arc<BackendControl>,
+    /// Test-only: the page cache this generation opened with.
+    #[cfg(test)]
+    cache_bytes: usize,
 }
 
 /// One generation of the database, as a caller uses it: derefs to its
@@ -114,6 +129,19 @@ impl DatabaseRef<'_> {
     /// Which generation this is: 0 for the first, one more for each reopen.
     pub(crate) fn generation(&self) -> u64 {
         self.generation.number
+    }
+
+    /// The bot swarm's write churn (`swarm_hooks`): redb's `begin_write`,
+    /// counted at its caller. It stands in for the method this derefs to, so
+    /// every `store.database().begin_write()` is counted without a change at
+    /// its call site; only builds with `swarm-hooks` have it.
+    #[cfg(feature = "swarm-hooks")]
+    #[track_caller]
+    pub(crate) fn begin_write(&self) -> Result<redb::WriteTransaction, redb::TransactionError> {
+        let site = std::panic::Location::caller();
+        let write = self.generation.database.begin_write()?;
+        crate::swarm_hooks::write_began(site);
+        Ok(write)
     }
 }
 
@@ -419,7 +447,9 @@ fn open_generation(
     let database = {
         let repaired = Arc::clone(&repaired);
         let mut builder = redb::Builder::new();
-        builder.set_repair_callback(move |_| repaired.store(true, Ordering::Release));
+        builder
+            .set_cache_size(MAIN_CACHE_BYTES)
+            .set_repair_callback(move |_| repaired.store(true, Ordering::Release));
         builder.create_with_backend(backend).map_err(open_error)?
     };
     schema_init::initialize(&database)?;
@@ -428,6 +458,8 @@ fn open_generation(
         repaired: repaired.load(Ordering::Acquire),
         database,
         control,
+        #[cfg(test)]
+        cache_bytes: MAIN_CACHE_BYTES,
     })
 }
 
@@ -521,7 +553,12 @@ impl WatchedBackend {
 
 impl StorageBackend for WatchedBackend {
     fn len(&self) -> io::Result<u64> {
-        self.with_operation(|| self.control.file.len())
+        self.with_operation(|| {
+            let len = self.control.file.len()?;
+            #[cfg(feature = "swarm-hooks")]
+            crate::swarm_hooks::file_len(len);
+            Ok(len)
+        })
     }
 
     fn read(&self, offset: u64, out: &mut [u8]) -> io::Result<()> {
@@ -530,22 +567,31 @@ impl StorageBackend for WatchedBackend {
 
     fn set_len(&self, len: u64) -> io::Result<()> {
         self.with_operation(|| {
-            self.refuse_write()
-                .and_then(|()| self.control.file.set_len(len))
+            self.refuse_write()?;
+            self.control.file.set_len(len)?;
+            #[cfg(feature = "swarm-hooks")]
+            crate::swarm_hooks::file_len(len);
+            Ok(())
         })
     }
 
     fn sync_data(&self) -> io::Result<()> {
         self.with_operation(|| {
-            self.refuse_write()
-                .and_then(|()| self.control.file.sync_data())
+            self.refuse_write()?;
+            self.control.file.sync_data()?;
+            #[cfg(feature = "swarm-hooks")]
+            crate::swarm_hooks::backend_synced();
+            Ok(())
         })
     }
 
     fn write(&self, offset: u64, data: &[u8]) -> io::Result<()> {
         self.with_operation(|| {
-            self.refuse_write()
-                .and_then(|()| self.control.file.write(offset, data))
+            self.refuse_write()?;
+            self.control.file.write(offset, data)?;
+            #[cfg(feature = "swarm-hooks")]
+            crate::swarm_hooks::backend_wrote(data.len());
+            Ok(())
         })
     }
 
@@ -796,6 +842,28 @@ mod tests {
         }
         assert_eq!(store.database_reopens(), 10);
         assert_eq!(keys(&store), (0..10).collect::<Vec<_>>());
+    }
+
+    /// redb's 1 GiB default cache never applies to the main database: every
+    /// generation, the first and each reopen, opens with the platform's cap.
+    #[test]
+    fn every_generation_opens_with_the_platform_cache_cap() {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        assert_eq!(MAIN_CACHE_BYTES, 64 * 1024 * 1024);
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        assert_eq!(MAIN_CACHE_BYTES, 32 * 1024 * 1024);
+        let directory = tempfile::tempdir().unwrap();
+        let full = Arc::new(AtomicBool::new(false));
+        let store = Store::open_with_write_fault(directory.path(), Arc::clone(&full)).unwrap();
+        let first = store.database_handle().get();
+        assert_eq!(first.generation(), 0);
+        assert_eq!(first.generation.cache_bytes, MAIN_CACHE_BYTES);
+        drop(first);
+        write(&store, 1).unwrap();
+        fail_and_reopen(&store, &full, 2);
+        let reopened = store.database_handle().get();
+        assert!(reopened.generation() >= 1);
+        assert_eq!(reopened.generation.cache_bytes, MAIN_CACHE_BYTES);
     }
 
     /// A store whose disk never fills never opens its database again.
