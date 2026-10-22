@@ -15,7 +15,10 @@
 //!   failed.
 //! - **The GET** is the blob store's verified range fetch. A bare endpoint-id dial works even
 //!   in `LocalOnly` because iroh reuses the live session's known paths for that id across
-//!   ALPNs. A blob already complete locally is installed with no peer.
+//!   ALPNs. Every range a holder serves rides the one connection its first range opened
+//!   ([`HolderSwarm::link`]): a provider sheds new handshakes past a small per-second budget,
+//!   which a dial per range overran within a second of a large file. A blob already complete
+//!   locally is installed with no peer.
 //! - **Custody** ([`install_scoped_attachment_custody`]): pin, then owner row; only a fresh
 //!   pin is unwound if the owner write fails. A held copy is announced to the channel's
 //!   session peers, and [`wake_projection`] re-reads the channel (best effort).
@@ -27,7 +30,7 @@ mod swarm;
 
 use std::{
     collections::{BTreeSet, HashMap},
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use hub_core::ids::{
@@ -1073,6 +1076,7 @@ async fn fetch_from_a_connected_peer(
         room_id,
         origin_operation_id,
         expected: *expected,
+        links: Mutex::default(),
     });
     let announced = app
         .scoped_rooms()
@@ -1272,6 +1276,46 @@ struct HolderSwarm {
     room_id: RoomId,
     origin_operation_id: RoomOperationId,
     expected: ExpectedScopedCiphertext,
+    /// The blob connection to each holder endpoint this swarm dialed, which its later ranges
+    /// reuse while it is open ([`Self::link`]). At most one per holder; closed when the swarm
+    /// ends.
+    links: Mutex<HashMap<IrohEndpointId, iroh::endpoint::Connection>>,
+}
+
+impl HolderSwarm {
+    /// The connection `provider_endpoint_id`'s next range rides: the one this swarm already
+    /// holds to it while that is open, else a fresh dial on [`iroh_blobs::ALPN`], kept for
+    /// the ranges after. A holder runs one range at a time, so no two dials of one holder
+    /// race. See this module's own "The GET" doc for why a bare-id dial resolves here.
+    async fn link(
+        &self,
+        provider_endpoint_id: IrohEndpointId,
+    ) -> Result<iroh::endpoint::Connection, ScopedAttachmentTransferError> {
+        let open = self
+            .links
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&provider_endpoint_id)
+            .filter(|connection| connection.close_reason().is_none())
+            .cloned();
+        if let Some(open) = open {
+            return Ok(open);
+        }
+        let remote = endpoint_addr_from_device_route(provider_endpoint_id, None)?;
+        let connection = hub_net::connect_alpn(&self.endpoint, remote, iroh_blobs::ALPN)
+            .await
+            .map_err(|error| match error {
+                hub_net::AlpnConnectError::PeerLacksProtocol(_) => {
+                    ScopedAttachmentTransferError::PeerLacksProtocol
+                }
+                hub_net::AlpnConnectError::Connect(_) => ScopedAttachmentTransferError::Connect,
+            })?;
+        self.links
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(provider_endpoint_id, connection.clone());
+        Ok(connection)
+    }
 }
 
 impl SwarmSource for HolderSwarm {
@@ -1330,14 +1374,15 @@ impl SwarmSource for HolderSwarm {
                     ScopedAttachmentTransferError::GrantMismatch,
                 ));
             }
-            attempt_scoped_attachment_range(
-                &self.endpoint,
-                &self.blobs,
-                grant.provider_endpoint_id,
-                range,
-            )
-            .await
-            .map_err(HolderFailure::Transfer)
+            let connection = self
+                .link(grant.provider_endpoint_id)
+                .await
+                .map_err(HolderFailure::Transfer)?;
+            // A failed GET closes its connection, so the holder's next range dials afresh.
+            self.blobs
+                .execute_space_blob_range(connection, range)
+                .await
+                .map_err(|error| HolderFailure::Transfer(error.into()))
         })
     }
 }
@@ -1353,28 +1398,6 @@ fn grant_matches_expected(
     grant.grant.content_id == expected.content_id
         && grant.grant.ciphertext_blob_hash == expected.ciphertext_blob_hash
         && grant.grant.ciphertext_bytes == expected.ciphertext_bytes
-}
-
-/// One holder's transfer of one range: dial `provider_endpoint_id` on
-/// [`iroh_blobs::ALPN`] and run exactly the GET `range` -- the one its permit
-/// was requested for, so this GET is what redeems that permit. See this
-/// module's own "The GET itself" doc for why a bare-id dial resolves here.
-async fn attempt_scoped_attachment_range(
-    endpoint: &IrohEndpoint,
-    blobs: &FilesystemBlobStore,
-    provider_endpoint_id: IrohEndpointId,
-    range: PreparedSpaceBlobRange,
-) -> Result<(), ScopedAttachmentTransferError> {
-    let remote = endpoint_addr_from_device_route(provider_endpoint_id, None)?;
-    let connection = hub_net::connect_alpn(endpoint, remote, iroh_blobs::ALPN)
-        .await
-        .map_err(|error| match error {
-            hub_net::AlpnConnectError::PeerLacksProtocol(_) => {
-                ScopedAttachmentTransferError::PeerLacksProtocol
-            }
-            hub_net::AlpnConnectError::Connect(_) => ScopedAttachmentTransferError::Connect,
-        })?;
-    Ok(blobs.execute_space_blob_range(connection, range).await?)
 }
 
 /// The custody a fetched ciphertext is kept under (test round 1, T38): the
