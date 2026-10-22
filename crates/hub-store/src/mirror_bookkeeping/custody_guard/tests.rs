@@ -160,7 +160,8 @@ fn source_capture_is_not_a_grant_and_each_exact_derived_row_is_rechecked() {
                 None,
                 &before,
                 revision(&store),
-                11
+                11,
+                true
             ),
             Err(MirrorBookkeepingError::SourceChanged)
         ));
@@ -195,7 +196,8 @@ fn epoch_change_and_physical_cas_failure_cannot_leak_a_promoted_owner_or_interes
                 None,
                 &source,
                 revision(&store) + 1,
-                11
+                11,
+                true
             )
             .is_err()
     );
@@ -216,7 +218,8 @@ fn epoch_change_and_physical_cas_failure_cannot_leak_a_promoted_owner_or_interes
             None,
             &source,
             revision(&store),
-            11
+            11,
+            true
         ),
         Err(MirrorBookkeepingError::Conflict)
     ));
@@ -274,7 +277,8 @@ fn local_and_declared_peer_authority_input_races_do_not_reuse_proof_capture() {
                 None,
                 &source,
                 revision(&store),
-                11
+                11,
+                true
             ),
             Err(MirrorBookkeepingError::SourceChanged)
         ));
@@ -335,7 +339,8 @@ fn current_room_revision_is_checked_inside_the_final_writer() {
             None,
             &before,
             revision(&store),
-            11
+            11,
+            true
         ),
         Err(MirrorBookkeepingError::SourceChanged),
     ));
@@ -360,6 +365,7 @@ fn cached_promotion_renews_existing_mirror_and_guarded_off_downgrade_rechecks_ep
             &source,
             revision(&store),
             11,
+            true,
         )
         .unwrap();
     let old = store
@@ -379,6 +385,7 @@ fn cached_promotion_renews_existing_mirror_and_guarded_off_downgrade_rechecks_ep
             &snapshot(&store),
             same_revision,
             12,
+            true,
         )
         .unwrap();
     assert_eq!(
@@ -513,7 +520,8 @@ fn own_release_does_not_remove_standing_mirror_interest_retention() {
                 None,
                 &source,
                 own_revision + 1,
-                11
+                11,
+                true
             )
             .is_err()
     );
@@ -536,6 +544,7 @@ fn own_release_does_not_remove_standing_mirror_interest_retention() {
             &source,
             own_revision,
             11,
+            true,
         )
         .unwrap();
     let owners = store.physical_blobs().owners(b.blob, 10).unwrap();
@@ -621,6 +630,7 @@ fn known_foreign_room_writes_do_not_stale_but_same_and_unknown_writes_do() {
             &source,
             revision(&store),
             11,
+            true,
         );
         if stale {
             assert!(matches!(result, Err(MirrorBookkeepingError::SourceChanged)));
@@ -717,6 +727,7 @@ fn bootstrap_requires_exact_progress_and_invalidates_pre_missing_proof() {
             &current,
             revision(&store),
             11,
+            true,
         )
         .unwrap();
 }
@@ -806,6 +817,7 @@ fn cached_cleanup_old_observation_cannot_remove_a_real_renewed_interest() {
             &source,
             revision(&store),
             11,
+            true,
         )
         .unwrap();
     let old = store
@@ -825,6 +837,7 @@ fn cached_cleanup_old_observation_cannot_remove_a_real_renewed_interest() {
             &source,
             revision(&store),
             12,
+            true,
         )
         .unwrap();
     store
@@ -869,6 +882,7 @@ fn cached_cleanup_keeps_last_durable_candidate_until_other_room_completes() {
             &source,
             revision(&store),
             11,
+            true,
         )
         .unwrap();
     let old = store
@@ -1048,6 +1062,7 @@ fn reproved_cleanup_rechecks_actual_peer_frontier_in_the_retirement_writer() {
             &primary,
             revision(&store),
             11,
+            true,
         )
         .unwrap();
     let input = store
@@ -1160,6 +1175,7 @@ fn same_epoch_provenance_renewal_is_not_removed_by_a_partial_old_observation() {
             &source,
             revision(&store),
             11,
+            true,
         )
         .unwrap();
     let input = store
@@ -1295,6 +1311,7 @@ fn only_reference_key_seal_governance_and_unknown_writes_change_the_custody_stam
                     &before,
                     revision(&store),
                     11,
+                    true,
                 ),
                 Err(MirrorBookkeepingError::SourceChanged)
             ),

@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 import { commandErrorCode } from "../../bridge/commandErrors";
-import { readMirrorSpaces, writeMirrorSpace, type MirrorSpaceStatus } from "../../bridge/scopedMirrorBridge";
+import { readMirrorSpaces, writeMirrorLimit, writeMirrorSpace, type MirrorSpaceStatus } from "../../bridge/scopedMirrorBridge";
 import { listenForInvalidations } from "../../bridge/stateEvents";
 import { matchesSessionIdentity, nativeSessionKey, type NativeSessionBinding } from "../../bridge/sessionBinding";
 import { currentSessions } from "../../state/session/currentSession";
@@ -72,12 +72,13 @@ export const mirrorSpaces = {
   },
   explained(spaceId: string) { return explained.has(spaceId); },
   explain(spaceId: string) { explained.add(spaceId); },
-  async set(spaceId: string, enabled: boolean, accountId?: string): Promise<MirrorSetResult> {
+  /** Turns `spaceId`'s mirror on or off; `free` (off only) also frees what it held. */
+  async set(spaceId: string, enabled: boolean, accountId?: string, free = false): Promise<MirrorSetResult> {
     const owner = currentOwner(), state = store.getState(), mine = generation;
     if (owner === null || (accountId !== undefined && owner.session.accountId !== accountId) || state.binding === null || state.requested !== null || !matchesSessionIdentity(state.binding, owner.session)) return "failed";
     store.setState({ requested: { spaceId, enabled }, failed: false });
     try {
-      const response = await writeMirrorSpace(state.binding, spaceId, enabled);
+      const response = await writeMirrorSpace(state.binding, spaceId, enabled, free);
       if (mine !== generation || !owner.session.current() || nativeSessionKey(response.binding) !== nativeSessionKey(state.binding)) {
         if (mine === generation) store.setState({ requested: null, failed: true });
         return "failed";
@@ -92,6 +93,19 @@ export const mirrorSpaces = {
         return "not_permitted";
       }
       if (mine === generation) store.setState({ requested: null, failed: true });
+      return "failed";
+    }
+  },
+  /** Sets a mirrored Space's storage limit (null: unlimited); the toggles stay as they are. */
+  async setLimit(spaceId: string, limitBytes: number | null): Promise<"saved" | "failed"> {
+    const owner = currentOwner(), state = store.getState(), mine = generation;
+    if (owner === null || state.binding === null || !matchesSessionIdentity(state.binding, owner.session)) return "failed";
+    try {
+      const response = await writeMirrorLimit(state.binding, spaceId, limitBytes);
+      if (mine !== generation || !owner.session.current() || nativeSessionKey(response.binding) !== nativeSessionKey(state.binding)) return "failed";
+      store.setState({ failed: !response.saved, status: response.status, diskPauses: response.diskPauses });
+      return response.saved ? "saved" : "failed";
+    } catch {
       return "failed";
     }
   },

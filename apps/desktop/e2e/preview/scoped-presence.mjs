@@ -30,13 +30,25 @@ function mirrorBinding(context) {
     localDeviceGeneration: context.world.snapshot.account.deviceGeneration, sessionId: "1", networkGeneration: "1" };
 }
 
-/** A deterministic 1.2 GiB held for every mirrored Space; the disk fills only on request. */
+/** A deterministic 1.2 GiB held for every mirrored Space unless a capture sets it; the disk fills only on request. */
 const MIRROR_HELD_BYTES = 1_288_490_189;
+const GIB = 1_073_741_824;
+/** A Space newly mirrored gets 25 GB, as the backend does. */
+const MIRROR_DEFAULT_LIMIT_BYTES = 25 * GIB;
 function mirrorSpaces(context) {
-  const spaceIds = [...context.state.mirroredSpaces].sort(), disk = context.state.mirrorDisk;
+  const state = context.state, spaceIds = [...state.mirroredSpaces].sort(), disk = state.mirrorDisk;
   return { binding: mirrorBinding(context), spaceIds, saved: true,
-    status: spaceIds.map(spaceId => ({ spaceId, heldBytes: MIRROR_HELD_BYTES, pausedForDisk: disk.paused })),
+    status: spaceIds.map(spaceId => {
+      const heldBytes = state.mirrorHeld.get(spaceId) ?? MIRROR_HELD_BYTES;
+      const limitBytes = state.mirrorLimits.has(spaceId) ? state.mirrorLimits.get(spaceId) : MIRROR_DEFAULT_LIMIT_BYTES;
+      return { spaceId, heldBytes, pausedForDisk: disk.paused, limitBytes, atLimit: limitBytes !== null && heldBytes >= limitBytes };
+    }),
     diskPauses: disk.pauses };
+}
+function refuseStaleMirrorBinding(request, binding) {
+  if (request === null || typeof request !== "object" ||
+    request.binding === null || typeof request.binding !== "object" || Object.keys(request.binding).length !== 5 ||
+    Object.entries(binding).some(([key, value]) => request.binding[key] !== value)) refuse("scoped_invalid_input");
 }
 
 /**
@@ -108,14 +120,28 @@ export function presenceHandlers(context) {
     },
     scoped_set_mirror_space(args) {
       const request = args.request;
-      const binding = mirrorBinding(context);
-      if (request === null || typeof request !== "object" || typeof request.enabled !== "boolean" ||
-        request.binding === null || typeof request.binding !== "object" || Object.keys(request.binding).length !== 5 ||
-        Object.entries(binding).some(([key, value]) => request.binding[key] !== value)) refuse("scoped_invalid_input");
+      refuseStaleMirrorBinding(request, mirrorBinding(context));
+      if (typeof request.enabled !== "boolean" || typeof request.free !== "boolean" || (request.enabled && request.free)) refuse("scoped_invalid_input");
       if (request.enabled && !mayMirror(context.memberSpace(request.spaceId), context.localAccountId())) refuse("scoped_mirror_not_permitted");
       if (request.enabled && state.mirroredSpaces.size >= 256 && !state.mirroredSpaces.has(request.spaceId)) refuse("scoped_invalid_input");
-      if (request.enabled) state.mirroredSpaces.add(request.spaceId); else state.mirroredSpaces.delete(request.spaceId);
+      if (request.enabled) state.mirroredSpaces.add(request.spaceId);
+      else {
+        // Off forgets the limit; freeing also drops what it held.
+        state.mirroredSpaces.delete(request.spaceId);
+        state.mirrorLimits.delete(request.spaceId);
+        if (request.free) state.mirrorHeld.delete(request.spaceId);
+      }
       context.invalidate(scope.spacePresence(request.spaceId));
+      return mirrorSpaces(context);
+    },
+    scoped_set_mirror_limit(args) {
+      const request = args.request;
+      refuseStaleMirrorBinding(request, mirrorBinding(context));
+      const limit = request.limitBytes;
+      if (!state.mirroredSpaces.has(request.spaceId) ||
+        (limit !== null && (!Number.isSafeInteger(limit) || limit < GIB))) refuse("scoped_invalid_input");
+      state.mirrorLimits.set(request.spaceId, limit);
+      context.invalidate({ kind: "mirror" });
       return mirrorSpaces(context);
     },
     // Exact contactPresenceBridge DTO, with no chosen-status or physical-link fallback.
@@ -149,6 +175,13 @@ export function presenceHandlers(context) {
       const disk = state.mirrorDisk;
       if (args.full && !disk.paused) disk.pauses += 1;
       disk.paused = args.full;
+      context.invalidate({ kind: "mirror" });
+      return null;
+    },
+    // Preview only (the console, a capture): what a mirrored Space holds, to show it at its limit.
+    preview_set_mirror_held(args) {
+      if (typeof args.spaceId !== "string" || !Number.isSafeInteger(args.heldBytes) || args.heldBytes < 0) refuse("scoped_invalid_input");
+      state.mirrorHeld.set(args.spaceId, args.heldBytes);
       context.invalidate({ kind: "mirror" });
       return null;
     },

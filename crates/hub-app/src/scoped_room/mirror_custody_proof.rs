@@ -553,16 +553,19 @@ impl LocalCompleteCachedMirror {
         now_ms: u64,
         cancelled: &AtomicBool,
     ) -> Result<bool, CachedMirrorProofError> {
-        self.promote_inner(app, now_ms, cancelled, None)
+        self.promote_inner(app, now_ms, cancelled, None, true)
     }
     /// Keeps the pin on every outcome, so a refused promotion can try again with it.
+    /// `fetched`: the mirror fetched these bytes itself, so their copy owner becomes the
+    /// mirror's; a copy held before stays beside it.
     pub(super) fn promote_for_runtime(
         &self,
         app: &Arc<crate::HubApp>,
         now_ms: u64,
         control: &super::cached_mirror_runtime::MirrorJobControl,
+        fetched: bool,
     ) -> Result<bool, CachedMirrorProofError> {
-        self.promote_inner(app, now_ms, &control.cancelled, Some(control))
+        self.promote_inner(app, now_ms, &control.cancelled, Some(control), fetched)
     }
     fn promote_inner(
         &self,
@@ -570,6 +573,7 @@ impl LocalCompleteCachedMirror {
         now_ms: u64,
         cancelled: &AtomicBool,
         control: Option<&super::cached_mirror_runtime::MirrorJobControl>,
+        take_copy: bool,
     ) -> Result<bool, CachedMirrorProofError> {
         if cancelled.load(Ordering::Relaxed) {
             return Ok(false);
@@ -616,6 +620,7 @@ impl LocalCompleteCachedMirror {
             source,
             self.readable.physical_revision,
             now_ms,
+            take_copy,
         )?;
         // pin is still owned here, including on every early/error path above.
         let _ = self.pin.stored();

@@ -61,6 +61,10 @@ export function createScopedContext(world, host) {
     // Backlog item 7h: who may send friend requests, both on by default.
     friendRequestSources: { withCode: true, fromSpaces: true },
     mirroredSpaces: new Set(),
+    // Each mirrored Space's storage limit in bytes (null: unlimited), and what it holds when a
+    // capture set it; otherwise the deterministic 1.2 GiB.
+    mirrorLimits: new Map(),
+    mirrorHeld: new Map(),
     // Whether a nearly full disk pauses mirror fetching, and how often it did.
     mirrorDisk: { paused: false, pauses: 0 },
   };

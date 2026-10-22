@@ -45,7 +45,7 @@ import { useDurableSendsOwner } from "../../features/composer/durableSends";
 import { ScopedJoinRequestsSheetHost } from "../../features/scopedSpaces/ScopedJoinRequestsSheet";
 import { useScopedJoinsOwner } from "../../features/scopedSpaces/useScopedJoinsOwner";
 import { MessageClockNotice } from "../../features/messageClock/MessageClockNotice";
-import { MirrorDiskNotice } from "../../features/scopedSpaces/ScopedMirrorControl";
+import { MirrorDiskNotice, MirrorLimitNotice } from "../../features/scopedSpaces/ScopedMirrorControl";
 import { RestoreOwner } from "../../features/restore/RestoreOwner";
 
 type ReadyAccount = Extract<AccountSnapshot, { state: "ready" }>;
@@ -164,6 +164,7 @@ function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProp
       <ScopedJoinRequestsSheetHost accountId={account.accountId} />
       <MessageClockNotice accountId={account.accountId} />
       <MirrorDiskNotice />
+      <MirrorLimitNotice />
       <RestoreOwner accountId={account.accountId} />
       <PortalHost />
       <Frame

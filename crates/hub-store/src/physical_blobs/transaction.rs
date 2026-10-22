@@ -278,6 +278,46 @@ pub(crate) fn swap_scoped_attachment_mirror_in_write(
     Ok(record)
 }
 
+/// Removes one exact mirror owner instead of handing it to a copy (the user freeing what a
+/// mirror kept). Every other owner stays; a blob left with none is due for the ordinary
+/// collection after its grace, like any other release.
+pub(crate) fn release_scoped_attachment_mirror_in_write(
+    write: &redb::WriteTransaction,
+    key: PhysicalBlobKey,
+    exact_bytes: u64,
+    content_id: hub_core::ids::ContentId,
+    expected_revision: u64,
+    now_ms: u64,
+    lease_now_ms: u64,
+) -> Result<PhysicalBlobRecord, PhysicalBlobStoreError> {
+    validate_binding(key, exact_bytes)?;
+    validate_time(now_ms)?;
+    let current = {
+        let table = write.open_table(RECORDS)?;
+        read_record(&table, key)?.ok_or(PhysicalBlobStoreError::RecordMissing)?
+    };
+    require_record_binding(&current, exact_bytes)?;
+    require_monotonic(&current, now_ms)?;
+    if current.revision != expected_revision {
+        return Err(PhysicalBlobStoreError::RevisionConflict {
+            expected: expected_revision,
+            actual: current.revision,
+        });
+    }
+    let mirror = PhysicalBlobOwner {
+        kind: PhysicalBlobOwnerKind::ScopedAttachmentMirror(content_id),
+    };
+    if !has_exact_owner_in_write(write, key, &mirror)? {
+        return Err(PhysicalBlobStoreError::OwnerConflict);
+    }
+    let (record, change) =
+        remove_owner_in_write(write, key, exact_bytes, &mirror, now_ms, lease_now_ms)?;
+    if change == PhysicalBlobApply::Duplicate {
+        return Err(PhysicalBlobStoreError::OwnerConflict);
+    }
+    Ok(record)
+}
+
 #[cfg(test)]
 thread_local! {
     static OWNER_STATE_VISITED_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };

@@ -4,7 +4,8 @@
 //! source "fetches" it from the owner's own store, the holder, the way the account's scoped
 //! attachment fetch would, so a pass's discovery, order, budget, retries, disk floor, priority
 //! and custody are exercised without a network. The real fetch path over real Iroh is
-//! `crate::scoped_attachment_fetch_tests`'s mirror test.
+//! `crate::scoped_attachment_fetch_tests`'s mirror test. The storage limit and freeing a
+//! mirror turned off are proven here too.
 
 use std::{
     collections::BTreeSet,
@@ -16,7 +17,7 @@ use std::{
 };
 
 use hub_core::ids::ContentId;
-use hub_store::{PhysicalBlobKey, PhysicalBlobOwnerKind, VolumeSpace};
+use hub_store::{PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobOwnerKind, VolumeSpace};
 
 use super::*;
 use crate::scoped_attachment_fetch::ForegroundFetches;
@@ -264,12 +265,75 @@ impl MirrorFixture {
     }
 
     fn held_bytes(&self) -> u64 {
+        self.status().held_bytes
+    }
+
+    fn status(&self) -> crate::ScopedMirrorStatus {
         self.owner
             .app
             .scoped_rooms()
             .mirror_status(self.room)
             .unwrap()
-            .held_bytes
+    }
+
+    /// The mirror's storage limit; `None` is unlimited.
+    fn limit(&self, bytes: Option<u64>) {
+        self.owner
+            .app
+            .scoped_rooms()
+            .set_mirror_limits(bytes.map(|bytes| (self.room, bytes)).into_iter().collect());
+    }
+
+    fn owners(&self, reference: &ScopedMessageAttachmentReference) -> Vec<PhysicalBlobOwnerKind> {
+        let blob = PhysicalBlobKey::from_bytes(*reference.ciphertext_blob_hash.as_bytes());
+        self.owner
+            .app
+            .store()
+            .physical_blobs()
+            .owners(blob, 10)
+            .unwrap()
+            .into_iter()
+            .map(|owner| owner.kind)
+            .collect()
+    }
+
+    /// Makes every file someone else's, as a member's device holds them: a copy, not an own
+    /// upload. `downloaded` is also complete in the mirror's store, the way a file the user
+    /// downloaded before mirroring is; the others the mirror fetches itself.
+    async fn as_copies(&self, source: &HolderCopy, downloaded: &ScopedMessageAttachmentReference) {
+        let blobs = self.owner.app.store().physical_blobs();
+        let now = test_now_ms();
+        for reference in &self.references {
+            let blob = PhysicalBlobKey::from_bytes(*reference.ciphertext_blob_hash.as_bytes());
+            let copy = PhysicalBlobOwner {
+                kind: PhysicalBlobOwnerKind::ScopedAttachmentCopy(reference.content_id),
+            };
+            let own = PhysicalBlobOwner {
+                kind: PhysicalBlobOwnerKind::ScopedAttachment(reference.content_id),
+            };
+            blobs
+                .add_owner(blob, reference.ciphertext_bytes, copy, now)
+                .unwrap();
+            blobs
+                .remove_owner(blob, reference.ciphertext_bytes, &own, now)
+                .unwrap();
+        }
+        let path = source.staging.path().join("downloaded.bin");
+        source
+            .holder
+            .export_ciphertext(downloaded.ciphertext_blob_hash, &path)
+            .await
+            .unwrap();
+        source
+            .target
+            .import_pinned_scoped_attachment_ciphertext(
+                &path,
+                downloaded.content_id,
+                downloaded.ciphertext_blob_hash,
+                downloaded.ciphertext_bytes,
+            )
+            .await
+            .unwrap();
     }
 }
 
@@ -486,4 +550,212 @@ async fn a_fetch_a_person_asked_for_goes_before_a_mirror_fetch() {
     wait_until(|| fixture.all_mirror_owned()).await;
     runtime.shutdown().await.unwrap();
     assert_eq!(source.finished(), 2);
+}
+
+/// At its limit a mirror starts no fetch that would cross it; raising the limit fetches the
+/// next file at once, and unlimited the rest.
+#[tokio::test]
+async fn a_mirror_stops_at_its_limit_and_resumes_when_the_limit_is_raised_or_lifted() {
+    let fixture = MirrorFixture::new("mirror-limit-resume", 3).await;
+    let source = HolderCopy::new(&fixture.owner.blobs, &fixture.mirror_blobs);
+    let [oldest, middle, newest] = [0, 1, 2].map(|index| &fixture.references[index]);
+    fixture.limit(Some(newest.ciphertext_bytes));
+    fixture.mirror(true);
+    let runtime = fixture.spawn(&source);
+    wait_until(|| fixture.mirror_owned(newest) && fixture.status().at_limit).await;
+    assert_eq!(source.finished(), 1, "only the newest file fits");
+    assert_eq!(fixture.held_bytes(), newest.ciphertext_bytes);
+    assert_eq!(fixture.status().limit_bytes, Some(newest.ciphertext_bytes));
+    assert!(!fixture.mirror_owned(middle) && !fixture.mirror_owned(oldest));
+
+    fixture.limit(Some(newest.ciphertext_bytes + middle.ciphertext_bytes));
+    wait_until(|| fixture.mirror_owned(middle) && fixture.status().at_limit).await;
+    assert_eq!(source.finished(), 2);
+    assert!(!fixture.mirror_owned(oldest));
+
+    fixture.limit(None);
+    wait_until(|| fixture.all_mirror_owned()).await;
+    runtime.shutdown().await.unwrap();
+    assert_eq!(source.finished(), 3);
+    let status = fixture.status();
+    assert_eq!(status.limit_bytes, None);
+    assert!(!status.at_limit);
+    assert_eq!(
+        status.held_bytes,
+        fixture
+            .references
+            .iter()
+            .map(|reference| reference.ciphertext_bytes)
+            .sum::<u64>()
+    );
+}
+
+/// A limit lowered below what the mirror holds stops the fetch in flight and every new one,
+/// and deletes nothing it holds.
+#[tokio::test]
+async fn lowering_a_limit_below_what_a_mirror_holds_stops_new_fetches_and_deletes_nothing() {
+    let fixture = MirrorFixture::new("mirror-limit-lower", 3).await;
+    let source = HolderCopy::new(&fixture.owner.blobs, &fixture.mirror_blobs);
+    let newest = &fixture.references[2];
+    fixture.limit(Some(newest.ciphertext_bytes));
+    fixture.mirror(true);
+    let runtime = fixture.spawn(&source);
+    wait_until(|| fixture.mirror_owned(newest) && fixture.status().at_limit).await;
+    // Lifted, the next fetch starts and waits in flight.
+    *source.gate.lock().unwrap() = Some(Arc::new(tokio::sync::Notify::new()));
+    fixture.limit(None);
+    wait_until(|| source.started() == 2).await;
+    fixture.limit(Some(1));
+    wait_until(|| source.abandoned.load(Ordering::Acquire) == 1).await;
+    *source.gate.lock().unwrap() = None;
+    for _ in 0..3 {
+        fixture
+            .owner
+            .app
+            .scoped_room_runtime
+            .notify_cached_mirror_changed(fixture.room);
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    wait_until(|| fixture.status().at_limit).await;
+    runtime.shutdown().await.unwrap();
+    assert_eq!(source.started(), 2, "no fetch starts below the limit");
+    assert_eq!(source.finished(), 1);
+    let status = fixture.status();
+    assert_eq!(
+        status.held_bytes, newest.ciphertext_bytes,
+        "nothing held is dropped"
+    );
+    assert!(status.held_bytes > status.limit_bytes.unwrap());
+    assert!(fixture.mirror_owned(newest));
+    assert!(
+        fixture.held_here(newest).await,
+        "its bytes stay on this device"
+    );
+}
+
+/// At its limit a mirror passes again only when something happens in the Space, each pass
+/// reading at most a page or so from where the proven walk stopped: no busy loop, no rewalk.
+#[tokio::test]
+async fn at_its_limit_a_mirror_neither_spins_nor_rewalks_the_space() {
+    let fixture = MirrorFixture::new("mirror-limit-quiet", 3).await;
+    let source = HolderCopy::new(&fixture.owner.blobs, &fixture.mirror_blobs);
+    let book = fixture.owner.app.scoped_room_runtime.cached_mirrors();
+    fixture.limit(Some(fixture.references[2].ciphertext_bytes));
+    fixture.mirror(true);
+    let runtime = fixture.spawn(&source);
+    wait_until(|| fixture.status().at_limit).await;
+    wait_cached_progress(&fixture.owner, fixture.room, |progress| {
+        progress.enabled && progress.complete
+    })
+    .await;
+    // Past any pass already due, nothing happens without activity.
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    let quiet = book.page_reads_for_test();
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    assert_eq!(
+        book.page_reads_for_test(),
+        quiet,
+        "no pass without activity"
+    );
+    let activity = 2;
+    for _ in 0..activity {
+        fixture
+            .owner
+            .app
+            .scoped_room_runtime
+            .notify_cached_mirror_changed(fixture.room);
+        tokio::time::sleep(Duration::from_millis(2_200)).await;
+    }
+    runtime.shutdown().await.unwrap();
+    let reads = book.page_reads_for_test() - quiet;
+    assert!(
+        (1..=2 * activity).contains(&reads),
+        "{reads} page reads for {activity} wakes"
+    );
+    assert_eq!(source.started(), 1, "nothing more is fetched at the limit");
+}
+
+/// Freeing a mirror turned off removes only what it alone held: a file it fetched goes to
+/// the collector, a file the user downloaded keeps its own copy owner, and nothing is held.
+#[tokio::test]
+async fn freeing_a_mirror_turned_off_removes_only_what_it_alone_held() {
+    let fixture = MirrorFixture::new("mirror-free", 2).await;
+    let source = HolderCopy::new(&fixture.owner.blobs, &fixture.mirror_blobs);
+    let [downloaded, fetched] = [0, 1].map(|index| &fixture.references[index]);
+    fixture.as_copies(&source, downloaded).await;
+    fixture.mirror(true);
+    let runtime = fixture.spawn(&source);
+    wait_until(|| fixture.all_mirror_owned()).await;
+    assert_eq!(source.finished(), 1, "the downloaded file needs no fetch");
+    assert!(
+        fixture
+            .owners(downloaded)
+            .contains(&PhysicalBlobOwnerKind::ScopedAttachmentCopy(
+                downloaded.content_id
+            )),
+        "the download keeps its own owner beside the mirror's"
+    );
+    assert_eq!(
+        fixture.owners(fetched),
+        vec![PhysicalBlobOwnerKind::ScopedAttachmentMirror(
+            fetched.content_id
+        )]
+    );
+
+    fixture
+        .owner
+        .app
+        .scoped_rooms()
+        .free_mirror_on_off(fixture.room);
+    fixture.mirror(false);
+    wait_until(|| fixture.held_bytes() == 0 && fixture.owners(fetched).is_empty()).await;
+    runtime.shutdown().await.unwrap();
+    assert_eq!(
+        fixture.owners(downloaded),
+        vec![PhysicalBlobOwnerKind::ScopedAttachmentCopy(
+            downloaded.content_id
+        )]
+    );
+    assert!(fixture.held_here(downloaded).await, "the download stays");
+    let blob = PhysicalBlobKey::from_bytes(*fetched.ciphertext_blob_hash.as_bytes());
+    assert!(
+        fixture
+            .owner
+            .app
+            .store()
+            .physical_blobs()
+            .get(blob)
+            .unwrap()
+            .is_none_or(|record| record.eligible_after_ms.is_some()),
+        "the fetched file is due for collection"
+    );
+}
+
+/// Turned off without freeing, a mirror's files stay under normal eviction as copies.
+#[tokio::test]
+async fn a_mirror_turned_off_without_freeing_keeps_its_files_as_evictable_copies() {
+    let fixture = MirrorFixture::new("mirror-off-keep", 2).await;
+    let source = HolderCopy::new(&fixture.owner.blobs, &fixture.mirror_blobs);
+    let [downloaded, fetched] = [0, 1].map(|index| &fixture.references[index]);
+    fixture.as_copies(&source, downloaded).await;
+    fixture.mirror(true);
+    let runtime = fixture.spawn(&source);
+    wait_until(|| fixture.all_mirror_owned()).await;
+    fixture.mirror(false);
+    wait_until(|| {
+        fixture.held_bytes() == 0
+            && !fixture.mirror_owned(downloaded)
+            && !fixture.mirror_owned(fetched)
+    })
+    .await;
+    runtime.shutdown().await.unwrap();
+    for reference in [downloaded, fetched] {
+        assert_eq!(
+            fixture.owners(reference),
+            vec![PhysicalBlobOwnerKind::ScopedAttachmentCopy(
+                reference.content_id
+            )]
+        );
+        assert!(fixture.held_here(reference).await);
+    }
 }

@@ -385,6 +385,11 @@ impl Store {
 
     /// App has validated ACL, reference/origin binding and complete local bytes
     /// against source; this is only final epoch/source/physical CAS.
+    ///
+    /// `take_copy` is for bytes the mirror fetched itself: their copy owner becomes the mirror
+    /// owner. A copy the device held before (a download) stays beside the new mirror owner, so
+    /// freeing the mirror later leaves it.
+    #[allow(clippy::too_many_arguments)]
     pub fn promote_cached_mirror_interest_guarded(
         &self,
         room: RoomId,
@@ -393,6 +398,7 @@ impl Store {
         source: &MirrorCustodySourceSnapshot,
         physical_revision: u64,
         now_ms: u64,
+        take_copy: bool,
     ) -> Result<(), MirrorBookkeepingError> {
         if room != source.target.room_id || !source.has_reference() {
             return Err(MirrorBookkeepingError::SourceChanged);
@@ -428,11 +434,12 @@ impl Store {
             let copy = PhysicalBlobOwner {
                 kind: PhysicalBlobOwnerKind::ScopedAttachmentCopy(binding.content_id),
             };
-            if crate::physical_blobs::transaction::has_exact_owner_in_write(
+            let held_copy = crate::physical_blobs::transaction::has_exact_owner_in_write(
                 &write,
                 binding.blob,
                 &copy,
-            )? {
+            )?;
+            if held_copy && take_copy {
                 // Transfer only Copy; an overlapping Own owner is preserved.
                 crate::physical_blobs::transaction::swap_scoped_attachment_mirror_in_write(
                     &write,
@@ -444,13 +451,15 @@ impl Store {
                     now_ms,
                     self.content_lease_now_ms(),
                 )?;
-            } else if crate::physical_blobs::transaction::has_exact_owner_in_write(
-                &write,
-                binding.blob,
-                &own,
-            )? {
-                // Own is independently releasable. The standing mirror interest
-                // needs its own retention owner even while Own currently protects it.
+            } else if held_copy
+                || crate::physical_blobs::transaction::has_exact_owner_in_write(
+                    &write,
+                    binding.blob,
+                    &own,
+                )?
+            {
+                // Own, or a copy the device held before, is independently releasable. The
+                // standing mirror interest needs its own retention owner beside it.
                 crate::physical_blobs::transaction::add_owner_in_write(
                     &write,
                     binding.blob,
