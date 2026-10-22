@@ -45,6 +45,45 @@ async fn ten_seconds_and_twenty_messages_form_one_drained_burst() {
     assert_eq!(pending.deadline(), None);
 }
 
+#[tokio::test(start_paused = true)]
+async fn only_due_candidates_decide_and_a_sent_wake_covers_earlier_arrivals() {
+    let mut pending = Pending::default();
+    let start = Instant::now();
+    pending.insert(device(9), message(1), 1, start);
+    tokio::time::advance(Duration::from_millis(9_500)).await;
+    pending.insert(device(9), message(2), 2, Instant::now());
+    tokio::time::advance(Duration::from_millis(500)).await;
+    // t=10: only M1 is due. It was read at t=2, so the runtime drops it and nothing wakes;
+    // M2 must not be decided, or drained, with it.
+    let due = pending.due(Instant::now());
+    let decided: Vec<_> = due[&device(9)].iter().map(|c| c.message).collect();
+    assert_eq!(decided, vec![message(1)]);
+    assert_eq!(
+        pending.deadline(),
+        Some(start + Duration::from_millis(19_500))
+    );
+    tokio::time::advance(Duration::from_millis(9_000)).await;
+    assert!(pending.due(Instant::now()).is_empty());
+    tokio::time::advance(Duration::from_millis(500)).await;
+    let due = pending.due(Instant::now());
+    let decided: Vec<_> = due[&device(9)].iter().map(|c| c.message).collect();
+    assert_eq!(decided, vec![message(2)], "M2 decides at t=19.5 on its own read state");
+    assert_eq!(pending.deadline(), None);
+
+    // A postponed candidate keeps its arrival; a sent wake covers only earlier arrivals.
+    let candidate = due[&device(9)][0];
+    pending.postpone(device(9), candidate, Instant::now() + Duration::from_secs(1));
+    pending.insert(device(8), message(3), 3, start);
+    let sent = Instant::now();
+    tokio::time::advance(Duration::from_secs(1)).await;
+    pending.insert(device(9), message(4), 4, Instant::now());
+    pending.woke(device(9), sent);
+    assert_eq!(
+        pending.0.keys().copied().collect::<Vec<_>>(),
+        vec![(device(8), message(3)), (device(9), message(4))]
+    );
+}
+
 #[test]
 fn matching_and_any_device_read_suppression() {
     let mut interests = state();
@@ -71,6 +110,7 @@ fn matching_and_any_device_read_suppression() {
     let candidate = Candidate {
         message: msg,
         created_at_ms: 12,
+        arrived: Instant::now(),
         due: Instant::now(),
     };
     let mut other_device = ReadPositions::new();

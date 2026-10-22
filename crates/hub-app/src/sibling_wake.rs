@@ -5,7 +5,7 @@ use hub_core::{
     sibling_wake::{SiblingWakeState, WakeChannel},
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     sync::{Mutex, PoisonError},
     time::Duration,
 };
@@ -138,6 +138,7 @@ impl HubApp {
 struct Candidate {
     message: Message,
     created_at_ms: u64,
+    arrived: Instant,
     due: Instant,
 }
 #[derive(Default)]
@@ -148,6 +149,7 @@ impl Pending {
             self.0.entry((device, message)).or_insert(Candidate {
                 message,
                 created_at_ms,
+                arrived,
                 due: arrived + SIBLING_WAKE_DELAY,
             });
         }
@@ -155,17 +157,11 @@ impl Pending {
     fn deadline(&self) -> Option<Instant> {
         self.0.values().map(|c| c.due).min()
     }
-    /// Drain the whole burst for each due device, even its later messages. One wake syncs all.
+    /// Take only the candidates whose own deadline passed; later arrivals stay pending.
     fn due(&mut self, now: Instant) -> BTreeMap<Device, Vec<Candidate>> {
-        let devices: BTreeSet<_> = self
-            .0
-            .iter()
-            .filter(|(_, c)| c.due <= now)
-            .map(|((d, _), _)| *d)
-            .collect();
         let mut due = BTreeMap::<_, Vec<_>>::new();
         self.0.retain(|(device, _), c| {
-            if devices.contains(device) {
+            if c.due <= now {
                 due.entry(*device).or_default().push(*c);
                 false
             } else {
@@ -173,6 +169,17 @@ impl Pending {
             }
         });
         due
+    }
+    /// Keep a taken candidate for a later decision.
+    fn postpone(&mut self, device: Device, candidate: Candidate, due: Instant) {
+        self.0
+            .entry((device, candidate.message))
+            .or_insert(Candidate { due, ..candidate });
+    }
+    /// A sent wake makes the device sync everything that arrived before it.
+    fn woke(&mut self, device: Device, sent: Instant) {
+        self.0
+            .retain(|(target, _), c| *target != device || c.arrived > sent);
     }
 }
 fn matches(state: &SiblingWakeState, message: Message, mention: bool) -> bool {

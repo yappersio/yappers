@@ -1,7 +1,7 @@
 use super::*;
 use crate::{push_registration::PushNetwork, scoped_room::ScopedRoomSessionClient};
 use hub_viewbase::domain::DecodedDomainBody;
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 pub(crate) struct SiblingWakeRuntime(tokio::task::JoinHandle<()>);
 impl Drop for SiblingWakeRuntime {
@@ -63,6 +63,9 @@ fn states(network: &PushNetwork) -> Snapshot {
     }
 }
 const RECENT_SIBLING_ACTIVITY: Duration = Duration::from_secs(30);
+const SEND_TIMEOUT: Duration = Duration::from_secs(5);
+/// A send's own timeout plus the margin its result needs to come back.
+const SEND_WINDOW: Duration = Duration::from_secs(6);
 fn live(network: &PushNetwork, active: &Option<BTreeSet<DeviceId>>, device: Device) -> bool {
     let now = crate::push_registration::transport::wall_ms();
     active
@@ -83,6 +86,7 @@ async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
     let app = Arc::clone(&network.app);
     let mut pending = Pending::default();
     let mut sends = tokio::task::JoinSet::new();
+    let mut in_flight = BTreeMap::<Device, Instant>::new();
     if let Some(own) = states(&network)
         .interests
         .get(&(network.device.device_id(), network.device.generation()))
@@ -101,7 +105,15 @@ async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
     loop {
         let deadline = pending.deadline();
         tokio::select! {
-            _ = sends.join_next(), if !sends.is_empty() => continue,
+            joined = sends.join_next(), if !sends.is_empty() => {
+                if let Some(Ok((device, started, sent))) = joined {
+                    in_flight.remove(&device);
+                    if sent {
+                        pending.woke(device, started);
+                    }
+                }
+                continue;
+            }
             _ = app.sibling_wake.changed.notified() => {},
             _ = async { match deadline { Some(at) => tokio::time::sleep_until(at).await, None => std::future::pending().await } } => {},
         }
@@ -182,9 +194,24 @@ async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
                 pending.insert(device, message, created, arrived);
             }
         }
-        for (device, candidates) in pending.due(Instant::now()) {
+        let now = Instant::now();
+        for (device, candidates) in pending.due(now) {
+            // One wake per device at a time; its result decides what it covered.
+            if let Some(&started) = in_flight
+                .get(&device)
+                .filter(|started| now < **started + SEND_WINDOW)
+            {
+                for candidate in candidates {
+                    pending.postpone(device, candidate, started + SEND_WINDOW);
+                }
+                continue;
+            }
             let mut wake = false;
             for candidate in candidates {
+                if wake {
+                    pending.postpone(device, candidate, now + SEND_WINDOW);
+                    continue;
+                }
                 let local_read = crate::run_store_work(|| {
                     app.scoped_rooms()
                         .channel_read_marker(candidate.message.0, candidate.message.1)
@@ -208,23 +235,23 @@ async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
                     app.scoped_rooms()
                         .sibling_wake_message(&network.device, candidate.message)
                 });
-                if facts.is_some_and(|(_, mention)| {
+                wake = facts.is_some_and(|(_, mention)| {
                     declared
                         .get(&device)
                         .is_some_and(|state| matches(state, candidate.message, mention))
-                }) {
-                    wake = true;
-                    break;
-                }
+                });
             }
             if wake && sends.len() < hub_core::limits::ACTIVE_DEVICES {
                 // A lost push is harmless. Do not retry a message's wake indefinitely.
                 // Bounded I/O cannot block the one deadline or a new read/admission event.
+                in_flight.insert(device, now);
                 let network = network.clone();
                 sends.spawn(async move {
-                    let _ =
-                        tokio::time::timeout(Duration::from_secs(5), network.wake_sibling(device))
-                            .await;
+                    let sent = matches!(
+                        tokio::time::timeout(SEND_TIMEOUT, network.wake_sibling(device)).await,
+                        Ok(Ok(()))
+                    );
+                    (device, now, sent)
                 });
             }
         }
