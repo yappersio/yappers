@@ -3458,7 +3458,7 @@ impl<'a> IndexBatch<'a> {
         if !row.listed() || self.history_required.contains(&operation_id) {
             return Ok(());
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "swarm-hooks"))]
         let _timer = super::metrics::Timer::start(super::metrics::Phase::LateUnread);
         let Ok(local_account_id) = self
             .app
@@ -5420,7 +5420,7 @@ impl<'a> IndexBatch<'a> {
     /// S46 design's O3), whose content this device never derives, or it is
     /// a revision too short to reference an attachment.
     fn derive(&mut self, operation_id: RoomOperationId) -> Result<(), ScopedRoomError> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "swarm-hooks"))]
         let _timer = super::metrics::Timer::start(super::metrics::Phase::DeriveQueue);
         let Some(row) = self.content(operation_id)? else {
             return Ok(());

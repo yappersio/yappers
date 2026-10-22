@@ -96,6 +96,13 @@ impl Default for AuthorityCache {
 }
 
 impl AuthorityCache {
+    /// The bot swarm's memory breakdown (`crate::swarm_hooks`): the
+    /// accounts whose authority is cached.
+    #[cfg(feature = "swarm-hooks")]
+    pub(super) fn swarm_entries(&self) -> usize {
+        self.lock().entries.len()
+    }
+
     pub(super) fn with_capacity(capacity: usize) -> Self {
         Self {
             authorities: Mutex::new(CachedAuthorities::default()),

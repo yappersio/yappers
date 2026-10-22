@@ -389,6 +389,8 @@ impl ScopedRoomUseCases {
         local_device: &DeviceKeyBundle,
         now_ms: u64,
     ) -> Result<RoomScopedAttachmentPermitResult, ScopedRoomError> {
+        #[cfg(any(test, feature = "swarm-hooks"))]
+        let _timer = super::metrics::Timer::start(super::metrics::Phase::AttachmentServe);
         // Membership is not enough: a device revoked after session authentication must
         // neither reserve nor consume a fresh attachment permit under its old endpoint.
         if !self.scoped_attachment_requester_endpoint_is_active(
@@ -494,6 +496,8 @@ impl ScopedRoomUseCases {
         &self,
         authority: &ScopedAttachmentPermitAuthority,
     ) -> Result<bool, ScopedRoomError> {
+        #[cfg(any(test, feature = "swarm-hooks"))]
+        let _timer = super::metrics::Timer::start(super::metrics::Phase::AttachmentServe);
         if !self.scoped_attachment_requester_endpoint_is_active(
             authority.room_id,
             authority.requester_account_id,

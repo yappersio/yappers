@@ -5198,6 +5198,8 @@ fn serve_topic_pull(
     peer: &mut PeerKnowledge,
     pull: RoomScopedTopicPull,
 ) -> Result<(), ScopedSyncError> {
+    #[cfg(any(test, feature = "swarm-hooks"))]
+    let _timer = super::metrics::Timer::start(super::metrics::Phase::PullServe);
     let topic = pull.topic;
     if pull.continuation {
         match peer.served.get(&topic) {
@@ -5917,6 +5919,8 @@ async fn serve_want_ops(
     peer: &mut PeerKnowledge,
     operation_ids: &[RoomOperationId],
 ) -> Result<(), ScopedSyncError> {
+    #[cfg(any(test, feature = "swarm-hooks"))]
+    let _timer = super::metrics::Timer::start(super::metrics::Phase::PullServe);
     let store = app.store();
     // P2.1: the governance scopes the peer may see, from the Space's state,
     // and of the lanes only those the asked operations lie in.
@@ -7037,6 +7041,14 @@ async fn handle_ops_push(
 ) -> Result<(), ScopedSyncError> {
     #[cfg(feature = "scale-lab")]
     repair.lab_received(&ops);
+    #[cfg(feature = "swarm-hooks")]
+    crate::swarm_hooks::note_pull_answer(
+        ops.len(),
+        ops.iter()
+            .map(|operation| operation.unsigned.id_body.operation_body.len())
+            .chain(objects.iter().map(|object| object.ciphertext.len()))
+            .sum::<usize>() as u64,
+    );
     peer.note_held(ops.iter().map(|operation| operation.unsigned.operation_id));
     for operation in &ops {
         if operation.unsigned.id_body.scope.kind == RoomScopeKind::WRITER_LANE {
@@ -8971,6 +8983,8 @@ fn serve_history_pull(
     peer: &mut PeerKnowledge,
     pull: hub_core::room_scoped_session::RoomScopedHistoryPull,
 ) -> Result<(), ScopedSyncError> {
+    #[cfg(any(test, feature = "swarm-hooks"))]
+    let _timer = super::metrics::Timer::start(super::metrics::Phase::HistoryServe);
     // Resolve this topic by one durable point read; never enumerate every
     // channel/member lane in the room.
     let channel_scope = app
@@ -9699,6 +9713,8 @@ fn drive_ranged_history_store(
     #[cfg(feature = "swarm-hooks")]
     book.trace_state(app, room, None, "history_drive");
     if let Some((request, page)) = book.take_ready(room, id, now) {
+        #[cfg(any(test, feature = "swarm-hooks"))]
+        let _timer = super::metrics::Timer::start(super::metrics::Phase::HistoryReceive);
         let admissible = match super::history_backfill::validate_page(app, room, &request, &page) {
             Ok(admissible) => admissible,
             Err(_error @ ScopedSyncError::App(ScopedRoomError::Pending { .. })) => {

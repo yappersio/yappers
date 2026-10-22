@@ -608,6 +608,10 @@ fn resolve_not_downloaded_reference(
     origin_operation_id: RoomOperationId,
     intent: &AttachmentFetchIntent,
 ) -> Result<ScopedMessageAttachmentReference, ScopedAttachmentFetchError> {
+    #[cfg(any(test, feature = "swarm-hooks"))]
+    let _timer = crate::scoped_room::metrics::Timer::start(
+        crate::scoped_room::metrics::Phase::AttachmentFetch,
+    );
     let reference = resolve_reviewed_reference(
         app,
         device,

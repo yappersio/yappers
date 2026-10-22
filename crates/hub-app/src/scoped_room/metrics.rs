@@ -1,25 +1,35 @@
-// Outside tests only the scale lab builds this module, for its session event
-// counters; the phase timers stay the tests' own.
+// Outside tests the scale lab builds this module for its session event
+// counters, and the bot swarm's build (`swarm-hooks`) for the phase timers.
 #![cfg_attr(not(test), allow(dead_code))]
 
-//! Test-only phase timers for ADR 0055 plan slice B1a (baseline measurement
-//! and profile): a process-wide registry of per-phase call counts, total
-//! elapsed nanoseconds and the slowest single call's elapsed nanoseconds,
-//! used by [`super::b1_measurement_tests`] to show where `admit_batch`
+//! Phase timers for ADR 0055 plan slice B1a (baseline measurement and
+//! profile) and the bot swarm's CPU-by-path report: a process-wide registry
+//! of per-phase call counts, total elapsed nanoseconds and the slowest
+//! single call's elapsed nanoseconds, used by
+//! [`super::b1_measurement_tests`] to show where `admit_batch`
 //! (`super::admission`) and the reads (`super::authoring`) actually spend
-//! their time, ahead of S28's "stop refolding" redesign.
+//! their time, ahead of S28's "stop refolding" redesign, and read by the
+//! bot swarm's bloat report (`crate::swarm_hooks::cpu_paths`) for the hot
+//! paths of a running device: admission, decryption, gossip, pull and
+//! history serving and receiving, attachment serving and fetching,
+//! presence and the account sync loop.
 //!
-//! This whole module is compiled only under `#[cfg(test)]` -- and for the
-//! scale lab's build, whose runs read its session event counters (see
-//! `scoped_room/mod.rs`'s own `mod metrics;`) -- and every call
-//! site in `admission.rs`/`authoring.rs`, and since PERF1
-//! `index.rs`/`gossip.rs`/`derived.rs`, that records into it is itself
-//! wrapped in `#[cfg(test)]` (two lines: a
+//! This whole module is compiled only under `#[cfg(test)]`, for the scale
+//! lab's build, whose runs read its session event counters, and for the
+//! `swarm-hooks` build (see `scoped_room/mod.rs`'s own `mod metrics;`) --
+//! and every call site that records a phase into it is itself wrapped in
+//! `#[cfg(any(test, feature = "swarm-hooks"))]` (two lines: a
 //! `Timer::start` binding, dropped at the end of its own tight scope), so a
-//! non-test build carries zero cost -- no atomics, no [`Instant::now`], not
+//! shipped build carries zero cost -- no atomics, no [`Instant::now`], not
 //! even this module's own code exists in that build -- and no unused-import
-//! warning either, since the call sites' own `use`s of this module are
-//! themselves `#[cfg(test)]`.
+//! warning either, since the call sites name this module by path.
+//!
+//! A phase measures elapsed time, which is time on a CPU for the
+//! synchronous sections most sites bracket. A few sites span an `.await`
+//! (`GossipForward`, `AccountSyncPass`), and their doc says so. Phases may
+//! nest (`AdmitBatch` holds most admission phases, `HistoryReceive` the
+//! admission of its page), so their totals overlap and never add up to the
+//! process's CPU time.
 //!
 //! # Every B1 test must run alone
 //!
@@ -81,7 +91,7 @@ use std::{
 /// doc and the instrumentation call sites in `admission.rs`/`authoring.rs`
 /// for exactly what each one brackets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Phase {
+pub(crate) enum Phase {
     /// The store read plus decode in `authoring::fetch_scope_operations`:
     /// every authoring or read call that reads a scope's whole history.
     FetchScopeOperations,
@@ -139,17 +149,52 @@ pub(super) enum Phase {
     GovernanceRows,
     /// The room's gossip driver taking one admission off the live broadcast
     /// and handing its forwards to the sessions' writer queues
-    /// (`super::gossip`).
+    /// (`super::gossip`): elapsed time across the driver's own `.await`s
+    /// (its peer refresh), which seldom wait.
     GossipForward,
     /// One transaction of the decrypt worker (`super::derived`), under the
     /// room lock, its commit included.
     DecryptChunk,
+    /// A session taking one gossip push into its room's duplicate table
+    /// (`super::gossip::SessionGossip::triage`), or the room's gossip driver
+    /// handling one control event a session sent (`super::gossip`'s
+    /// `handle`); the admission of what the push brought is `AdmitBatch`.
+    GossipReceive,
+    /// A session serving one topic pull window or one `WantOps` answer
+    /// (`super::sync`'s `serve_topic_pull` and `serve_want_ops`).
+    PullServe,
+    /// A session sorting one pull answer before its admission
+    /// (`super::gossip::SessionGossip::unknown_operations`).
+    PullReceive,
+    /// A session serving one ranged history page (`super::sync`'s
+    /// `serve_history_pull`).
+    HistoryServe,
+    /// A session validating and admitting one ranged history page it
+    /// received (`super::sync`'s `drive_ranged_history_store`), the page's
+    /// admission included.
+    HistoryReceive,
+    /// Granting one attachment permit (`super::attachment_permit`) and the
+    /// store work of admitting one attachment GET (`crate::content_serve`).
+    AttachmentServe,
+    /// Resolving one attachment fetch's reference, before and after its
+    /// guard (`crate::scoped_attachment_fetch`).
+    AttachmentFetch,
+    /// Taking one presence answer or push from a session, and one presence
+    /// tick of a room (`super::space_presence`).
+    Presence,
+    /// An account sync pass's local catalog work: its background plan and
+    /// a deferred pass's catalog adoption (`crate::account_sync`).
+    AccountSync,
+    /// One whole account sync pass with a sibling device
+    /// (`crate::account_sync`), its network round trips included: elapsed
+    /// time across `.await`s, not time on a CPU.
+    AccountSyncPass,
 }
 
 /// Kept in sync with [`Phase`]'s own variant count; a mismatch here is a
 /// compile error at [`COUNTERS`]'s definition (array length vs
 /// [`Phase::ALL`]'s length), never a silent truncation.
-const PHASE_COUNT: usize = 19;
+const PHASE_COUNT: usize = 29;
 
 impl Phase {
     /// Every phase, in the fixed order [`snapshot`] reports them.
@@ -173,6 +218,16 @@ impl Phase {
         Phase::GovernanceRows,
         Phase::GossipForward,
         Phase::DecryptChunk,
+        Phase::GossipReceive,
+        Phase::PullServe,
+        Phase::PullReceive,
+        Phase::HistoryServe,
+        Phase::HistoryReceive,
+        Phase::AttachmentServe,
+        Phase::AttachmentFetch,
+        Phase::Presence,
+        Phase::AccountSync,
+        Phase::AccountSyncPass,
     ];
 
     const fn index(self) -> usize {
@@ -196,6 +251,16 @@ impl Phase {
             Phase::GovernanceRows => 16,
             Phase::GossipForward => 17,
             Phase::DecryptChunk => 18,
+            Phase::GossipReceive => 19,
+            Phase::PullServe => 20,
+            Phase::PullReceive => 21,
+            Phase::HistoryServe => 22,
+            Phase::HistoryReceive => 23,
+            Phase::AttachmentServe => 24,
+            Phase::AttachmentFetch => 25,
+            Phase::Presence => 26,
+            Phase::AccountSync => 27,
+            Phase::AccountSyncPass => 28,
         }
     }
 
@@ -203,7 +268,7 @@ impl Phase {
     /// JSON key and the human summary label in `b1_measurement_tests`, never
     /// [`std::fmt::Debug`]'s own derived spelling, so a report's shape does
     /// not shift if this enum's variant names ever change.
-    pub(super) const fn name(self) -> &'static str {
+    pub(crate) const fn name(self) -> &'static str {
         match self {
             Phase::FetchScopeOperations => "fetch_scope_operations",
             Phase::VerifySignature => "verify_signature",
@@ -224,6 +289,16 @@ impl Phase {
             Phase::GovernanceRows => "governance_rows",
             Phase::GossipForward => "gossip_forward",
             Phase::DecryptChunk => "decrypt_chunk",
+            Phase::GossipReceive => "gossip_receive",
+            Phase::PullServe => "pull_serve",
+            Phase::PullReceive => "pull_receive",
+            Phase::HistoryServe => "history_serve",
+            Phase::HistoryReceive => "history_receive",
+            Phase::AttachmentServe => "attachment_serve",
+            Phase::AttachmentFetch => "attachment_fetch",
+            Phase::Presence => "presence",
+            Phase::AccountSync => "account_sync",
+            Phase::AccountSyncPass => "account_sync_pass",
         }
     }
 }
@@ -266,10 +341,10 @@ impl Counter {
 /// [`Counter`]'s own state, read out as plain numbers for a report. Each
 /// field mirrors that struct's own doc.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct PhaseSnapshot {
-    pub(super) calls: u64,
-    pub(super) total_nanos: u64,
-    pub(super) max_nanos: u64,
+pub(crate) struct PhaseSnapshot {
+    pub(crate) calls: u64,
+    pub(crate) total_nanos: u64,
+    pub(crate) max_nanos: u64,
 }
 
 impl PhaseSnapshot {
@@ -309,13 +384,13 @@ static COUNTERS: [Counter; PHASE_COUNT] = [const {
 /// being held until its own scope ends, so it never triggers the lint.
 #[must_use = "Timer only records on Drop: bind it with a name (`let _timer = ...`), \
               never `let _ = ...` or a bare statement, or it records ~0ns"]
-pub(super) struct Timer {
+pub(crate) struct Timer {
     phase: Phase,
     started_at: Instant,
 }
 
 impl Timer {
-    pub(super) fn start(phase: Phase) -> Timer {
+    pub(crate) fn start(phase: Phase) -> Timer {
         Timer {
             phase,
             started_at: Instant::now(),
@@ -334,7 +409,7 @@ impl Drop for Timer {
 /// [`Phase::ALL`]'s fixed order. Call after a round (optionally right after
 /// [`reset`], to see exactly that round's cost) or at the end of a whole run
 /// (to see the run's cumulative cost).
-pub(super) fn snapshot() -> [(&'static str, PhaseSnapshot); PHASE_COUNT] {
+pub(crate) fn snapshot() -> [(&'static str, PhaseSnapshot); PHASE_COUNT] {
     let mut out = [("", PhaseSnapshot::default()); PHASE_COUNT];
     for phase in Phase::ALL {
         out[phase.index()] = (phase.name(), COUNTERS[phase.index()].snapshot());

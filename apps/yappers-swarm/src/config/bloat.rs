@@ -10,12 +10,16 @@
 
 use serde::{Deserialize, Serialize};
 
+/// The quiet profile's members besides the owner.
+const QUIET_MEMBERS: u32 = 8;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BloatConfig {
     pub enabled: bool,
-    /// `heavy` (5 msg/s), `light` (1 msg/s) or `quick` (the smoke check);
-    /// a name for the report, the fields below are what counts.
+    /// `heavy` (5 msg/s), `light` (1 msg/s), `quiet` (light's load per
+    /// member on 8 members) or `quick` (the smoke check); a name for the
+    /// report, the fields below are what counts.
     pub profile: String,
     /// Channel messages per second over the whole Space, on hourly average
     /// (bursts go well above it).
@@ -260,6 +264,30 @@ impl BloatConfig {
             rate_per_s: 1.0,
             dm_rate_per_s: 0.125,
             ..Self::default()
+        }
+    }
+
+    /// Light's load per member on a population one PC runs without
+    /// starving it of CPU, so the CPU per message reads true: 8 members (2
+    /// with several devices, as light's 8 of 40), 3 channels, 20 minutes;
+    /// the channel and DM rates, the bans and the long offline periods
+    /// scaled by the members (light: 40), samples every 2 minutes.
+    #[must_use]
+    pub fn quiet() -> Self {
+        let light = Self::light();
+        let scale = f64::from(QUIET_MEMBERS) / f64::from(light.members);
+        Self {
+            profile: "quiet".to_owned(),
+            members: QUIET_MEMBERS,
+            multi_device: 2,
+            channels: 3,
+            duration_s: 1_200,
+            rate_per_s: light.rate_per_s * scale,
+            dm_rate_per_s: light.dm_rate_per_s * scale,
+            ban_every_s: 300,
+            long_offline: 0,
+            sample_interval_s: 120,
+            ..light
         }
     }
 

@@ -14,10 +14,15 @@
 //!   run's own mailbox queue and the disk; the disk guard stops attachments,
 //!   then traffic, when the budget or the volume runs short. After the
 //!   window every live device must show the owner's Space (`space_digest`).
+//!   It reads every live device's own measurements (`perf_stats`) at the
+//!   window's start and after its drain, and each replacement's once it
+//!   caught up.
 //! - [`analysis`]: the report's "Bloat" section from these records and the
-//!   devices' first-seen events.
+//!   devices' first-seen events; [`perf`] its CPU, write churn, catch-up
+//!   and memory parts.
 
 pub mod analysis;
+pub mod perf;
 pub mod plan;
 pub mod sample;
 
@@ -36,6 +41,7 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use self::{
+    perf::{CatchUpRow, PerfSample},
     plan::{
         BloatBan, BloatDm, BloatDownload, BloatFlaky, BloatFollowup, BloatMessage, BloatOffline,
         BloatPlan,
@@ -45,7 +51,7 @@ use self::{
 use super::{
     exec::{Act, Exec, Retry},
     ledger::{self, ChurnRecord, EventLog, SharedLedger},
-    procs::Fleet,
+    procs::{Fleet, sample_process},
     resources::dir_size,
 };
 use crate::{config::Config, now_ms, prng::fnv1a};
@@ -179,6 +185,9 @@ pub struct JoinRecord {
     pub caught_up_at: Option<u64>,
     /// `(at, messages it showed over all channels)` while it catches up.
     pub shown_messages: Vec<(u64, u64)>,
+    /// The history its process received, read once it caught up (or its
+    /// deadline passed).
+    pub received: Option<CatchUpRow>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -240,6 +249,10 @@ pub struct Records {
     /// The blob store's data file sizes per device (files of 16 KiB and
     /// more; smaller ones live in its database), read before the cleanup.
     pub blob_sizes: BTreeMap<String, Vec<u64>>,
+    /// Every live device's own measurements at the window's start and
+    /// after its drain (`perf_stats`).
+    pub perf_start: BTreeMap<String, PerfSample>,
+    pub perf_end: BTreeMap<String, PerfSample>,
 }
 
 pub struct Bloat {
@@ -428,6 +441,7 @@ impl Bloat {
         let _ = self.t0.set(Instant::now());
         self.records().window_started_at = Some(now_ms());
         self.sample_all("live").await;
+        self.perf_all(true).await;
         let mut tasks = tokio::task::JoinSet::new();
         let background = self.spawn_background();
         self.dispatch(exec, &mut tasks).await;
@@ -448,6 +462,7 @@ impl Bloat {
         for handle in background {
             handle.abort();
         }
+        self.perf_all(false).await;
         phase("quiesce");
         self.bring_live_up().await;
         tokio::time::sleep(Duration::from_secs(self.config.convergence.settle_s)).await;
@@ -1340,6 +1355,10 @@ impl Bloat {
             tokio::time::sleep(CATCH_UP_SAMPLE).await;
         }
         record.dir_bytes.push((now_ms(), dir_size(&slot.data_dir)));
+        record.received = self
+            .perf_device(&device)
+            .await
+            .map(|sample| sample.catch_up);
         record
     }
 
@@ -1407,6 +1426,55 @@ impl Bloat {
         );
         self.growth_csv.write(&sample::growth_line(&sample));
         Some(sample)
+    }
+
+    /// `device`'s own measurements with its process's CPU time and memory
+    /// as the OS reports them right after.
+    async fn perf_device(&self, device: &str) -> Option<PerfSample> {
+        let slot = self.fleet.slot(device)?;
+        if !slot.is_online() {
+            return None;
+        }
+        let answer = self
+            .fleet
+            .call(&slot, "perf_stats", json!({}), Duration::from_secs(60))
+            .await
+            .ok()?;
+        let pid = slot.pid();
+        let process = sample_process(pid);
+        Some(PerfSample::from_answer(
+            &answer.result,
+            device,
+            answer.finished_ms,
+            pid,
+            process,
+        ))
+    }
+
+    /// Every live device's own measurements, at the window's start or after
+    /// its drain, `SAMPLE_PARALLEL` at once.
+    async fn perf_all(self: &Arc<Self>, start: bool) {
+        let slots = Arc::new(tokio::sync::Semaphore::new(SAMPLE_PARALLEL));
+        let mut tasks = tokio::task::JoinSet::new();
+        for device in self.live_devices() {
+            let me = Arc::clone(self);
+            let slots = Arc::clone(&slots);
+            tasks.spawn(async move {
+                let _slot = slots.acquire_owned().await;
+                me.perf_device(&device).await
+            });
+        }
+        while let Some(joined) = tasks.join_next().await {
+            if let Ok(Some(sample)) = joined {
+                let mut records = self.records();
+                let samples = if start {
+                    &mut records.perf_start
+                } else {
+                    &mut records.perf_end
+                };
+                samples.insert(sample.device.clone(), sample);
+            }
+        }
     }
 
     /// Every live device's store, `SAMPLE_PARALLEL` at once.

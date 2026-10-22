@@ -5,7 +5,8 @@
 //! members per channel and after a return, the run's own mailbox queue, the
 //! downloads, and the two open questions the design asked this run to
 //! answer: whether a person's other devices fetch the files that person
-//! sent, and how long a ban takes to land under load.
+//! sent, and how long a ban takes to land under load; then CPU by path,
+//! write churn and memory ([`super::perf`]).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -15,7 +16,12 @@ use std::{
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::{Bloat, Records, plan::BloatPlan, sample::StoreSample};
+use super::{
+    Bloat, Records,
+    perf::{self, CatchUpBreakdown, PerfReport},
+    plan::BloatPlan,
+    sample::StoreSample,
+};
 use crate::orch::{ledger::Ledger, verify::Finding};
 
 /// The rows a ban may add to a member's own key tables per rotated channel
@@ -156,6 +162,8 @@ pub struct ReplacementRow {
     pub catch_up_ms: Option<u64>,
     pub first_new_ms: Option<u64>,
     pub bytes_at_catch_up: Option<u64>,
+    /// What its process received of the history, once it caught up.
+    pub received: Option<CatchUpBreakdown>,
     pub final_dir: u64,
     pub error: Option<String>,
 }
@@ -187,7 +195,9 @@ pub struct BloatReport {
     pub replacements: Vec<ReplacementRow>,
     pub latency_by_channel: BTreeMap<String, Percentiles>,
     pub latency_by_path: BTreeMap<String, Percentiles>,
-    pub dm_latency: Percentiles,
+    /// DM latency by recipient device path: `online` ran from the send to
+    /// the read, `offline` was away for some of it.
+    pub dm_latency_by_path: BTreeMap<String, Percentiles>,
     pub catch_up: BTreeMap<String, Percentiles>,
     pub catch_up_missing: BTreeMap<String, usize>,
     pub mailbox_peak_count: u64,
@@ -204,6 +214,7 @@ pub struct BloatReport {
     pub guard: Vec<String>,
     pub read_markers: u64,
     pub typing: u64,
+    pub perf: PerfReport,
     pub findings: Vec<Finding>,
 }
 
@@ -714,8 +725,7 @@ pub fn analyze(bloat: &Bloat, ledger: &Ledger) -> BloatReport {
         .into_iter()
         .map(|(path, (values, never))| (path, Percentiles::of(values, never)))
         .collect();
-    let mut dm_values = Vec::new();
-    let mut dm_never = 0;
+    let mut dm_by_path: BTreeMap<String, (Vec<u64>, usize)> = BTreeMap::new();
     for dm in records.dms.values().filter(|dm| dm.ok) {
         let (Some(sent), Some(plan_dm)) = (
             dm.sent_at,
@@ -724,14 +734,32 @@ pub fn analyze(bloat: &Bloat, ledger: &Ledger) -> BloatReport {
             continue;
         };
         for device in devices_of(ledger, &plan_dm.to) {
-            match ledger.seen.get(&(device.clone(), dm.nonce.clone())) {
-                Some(seen) => dm_values.push(seen.saturating_sub(sent)),
-                None if sent + 60_000 < end && ledger.online_at(&device, end) => dm_never += 1,
+            let seen = ledger
+                .seen
+                .get(&(device.clone(), dm.nonce.clone()))
+                .copied();
+            let path = if ledger.online_throughout(&device, sent, seen) {
+                "online"
+            } else {
+                "offline"
+            };
+            match seen {
+                Some(seen) => dm_by_path
+                    .entry(path.to_owned())
+                    .or_default()
+                    .0
+                    .push(seen.saturating_sub(sent)),
+                None if sent + 60_000 < end && ledger.online_at(&device, end) => {
+                    dm_by_path.entry(path.to_owned()).or_default().1 += 1;
+                }
                 None => {}
             }
         }
     }
-    report.dm_latency = Percentiles::of(dm_values, dm_never);
+    report.dm_latency_by_path = dm_by_path
+        .into_iter()
+        .map(|(path, (values, never))| (path, Percentiles::of(values, never)))
+        .collect();
 
     // Catch-up after a return: from the device's ready (or its healed link)
     // to its first read of the last channel message sent while it was away.
@@ -832,6 +860,10 @@ pub fn analyze(bloat: &Bloat, ledger: &Ledger) -> BloatReport {
                         .copied()
                 })
                 .collect();
+            row.received = join
+                .received
+                .as_ref()
+                .map(|received| perf::catch_up_breakdown(joined, received));
             row.history_expected = if history { before.len() } else { 0 };
             row.history_seen = seen.len();
             // Caught up: the first digest showing at least the owner's count
@@ -1035,6 +1067,20 @@ pub fn analyze(bloat: &Bloat, ledger: &Ledger) -> BloatReport {
             detail: records.guard.join("; "),
         });
     }
+    // CPU, write churn and memory over the window: per message, the
+    // channel messages and DMs sent in it.
+    let messages = records
+        .sends
+        .values()
+        .chain(records.dms.values())
+        .filter(|send| send.ok)
+        .count() as u64;
+    report.perf = perf::analyze(
+        &records.perf_start,
+        &records.perf_end,
+        messages,
+        &records.finals,
+    );
     report.pass = report.findings.iter().all(|finding| !finding.hard);
     report
 }
@@ -1268,12 +1314,13 @@ impl BloatReport {
 
         let _ = writeln!(
             md,
-            "\n### Replacements\n\nCaught up: the first time the replacement showed at least the owner's message count in every channel as of the join (`all_retained` with `all` history; nothing expected under `from_grant`). Earlier messages read: the watcher's first reads of messages sent before the join and not deleted (it pages back only while a page is all new, so this is a lower bound).\n\n| account | via | join | earlier messages read | caught up after | first new message after join | data dir at catch-up | at end | error |\n|---|---|---|---|---|---|---|---|---|"
+            "\n### Replacements\n\nCaught up: the first time the replacement showed at least the owner's message count in every channel as of the join (`all_retained` with `all` history; nothing expected under `from_grant`). Earlier messages read: the watcher's first reads of messages sent before the join and not deleted (it pages back only while a page is all new, so this is a lower bound). Received: what its process took of the history until then, ranged history pages and pull answers: the first after the join, the time between pages and their bytes.\n\n| account | via | join | earlier messages read | caught up after | first new message after join | first page after join | pages (history + pull) | per page | received | data dir at catch-up | at end | error |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|"
         );
         for row in &self.replacements {
+            let received = row.received.unwrap_or_default();
             let _ = writeln!(
                 md,
-                "| {} | {} | {} | {}/{} | {} | {} | {} | {} | {} |",
+                "| {} | {} | {} | {}/{} | {} | {} | {} | {} ({} + {}) | {} | {} | {} | {} | {} |",
                 row.account,
                 row.via,
                 seconds(row.join_ms),
@@ -1281,6 +1328,14 @@ impl BloatReport {
                 row.history_expected,
                 seconds(row.catch_up_ms),
                 seconds(row.first_new_ms),
+                seconds(received.first_page_ms),
+                received.pages,
+                received.history_pages,
+                received.pull_answers,
+                received
+                    .ms_per_page
+                    .map_or_else(|| "-".to_owned(), |ms| format!("{ms:.0} ms")),
+                gb(received.bytes),
                 row.bytes_at_catch_up.map_or_else(|| "-".to_owned(), gb),
                 gb(row.final_dir),
                 row.error.clone().unwrap_or_default()
@@ -1297,7 +1352,9 @@ impl BloatReport {
         for (path, row) in &self.latency_by_path {
             let _ = writeln!(md, "| all, {path} | {} |", percentile_cells(row));
         }
-        let _ = writeln!(md, "| DMs | {} |", percentile_cells(&self.dm_latency));
+        for (path, row) in &self.dm_latency_by_path {
+            let _ = writeln!(md, "| DMs, {path} | {} |", percentile_cells(row));
+        }
         let _ = writeln!(
             md,
             "\nCatch-up after a return (from ready, or the healed link, to the last missed channel message read; `never` counts returns that never showed everything):\n\n| class | n | p50 | p95 | p99 | max | never |\n|---|---|---|---|---|---|---|"
@@ -1389,6 +1446,7 @@ impl BloatReport {
         if records.cleanup.len() > 10 {
             let _ = writeln!(md, "- cleanup: {} more", records.cleanup.len() - 10);
         }
+        md.push_str(&self.perf.markdown());
         md
     }
 }

@@ -8,12 +8,18 @@
 //! swarm says otherwise.
 //!
 //! [`table_sizes`] lists every table of the open database with its entries
-//! and bytes, for the bloat scenario's disk breakdown.
+//! and bytes, for the bloat scenario's disk breakdown, [`write_churn`]
+//! what each write site wrote since the process started
+//! ([`record_write`]), for its write churn, and [`cache_stats`] the main
+//! database's page cache, for its memory breakdown.
 
 use std::{
     io,
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
+
+mod write_churn;
+pub use write_churn::{WriteSite, record_write, write_churn};
 
 static STORAGE_FULL: AtomicBool = AtomicBool::new(false);
 static REFUSED_WRITES: AtomicU64 = AtomicU64::new(0);
@@ -39,6 +45,29 @@ pub(crate) fn refuse_write() -> io::Result<()> {
         ));
     }
     Ok(())
+}
+
+/// The main database's page cache as redb counts it (its `cache_metrics`
+/// feature, which this feature turns on).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CacheStats {
+    pub used_bytes: u64,
+    pub evictions: u64,
+    pub read_hits: u64,
+    pub read_misses: u64,
+}
+
+/// The main database's page cache now.
+pub fn cache_stats(store: &crate::Store) -> CacheStats {
+    use redb::ReadableDatabase;
+
+    let stats = store.database().cache_stats();
+    CacheStats {
+        used_bytes: u64::try_from(stats.used_bytes()).unwrap_or(u64::MAX),
+        evictions: stats.evictions(),
+        read_hits: stats.read_hits(),
+        read_misses: stats.read_misses(),
+    }
 }
 
 /// One redb table's size as the bot swarm's bloat scenario records it

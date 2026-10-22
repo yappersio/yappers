@@ -200,10 +200,11 @@ mod member_profiles_tests;
 // of a message naming them, and the fetch they start.
 mod mention_notice;
 mod sibling_wake;
-// ADR 0055 plan slice B1a: test-only phase timers the measurement reads; its
-// session event counters serve the scale lab too.
-#[cfg(any(test, feature = "scale-lab"))]
-mod metrics;
+// ADR 0055 plan slice B1a: phase timers the measurement reads, and the bot
+// swarm's CPU by path (`crate::swarm_hooks::cpu_paths`); its session event
+// counters serve the scale lab too.
+#[cfg(any(test, feature = "scale-lab", feature = "swarm-hooks"))]
+pub(crate) mod metrics;
 // ADR 0055 plan slice S36a: the local account's standing to kick, ban, unban
 // and leave, for the desktop's member list.
 mod moderation;

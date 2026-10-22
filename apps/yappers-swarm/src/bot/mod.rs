@@ -6,11 +6,15 @@
 //! serves the JSON-lines protocol of [`crate::protocol`]: each request line
 //! on stdin runs as its own task and is answered on stdout; the
 //! [`watcher`] reports every item marker the device reads for the first
-//! time. Everything else goes to the bot's own log file.
+//! time. Everything else goes to the bot's own log file. What the watcher
+//! and the commands cost the process is kept apart ([`busy`]).
 
 mod bloat;
+mod busy;
 mod commands;
 mod faults;
+#[cfg(feature = "mem-profile")]
+pub mod mem_profile;
 mod mirror;
 mod moderation;
 mod spam;
@@ -89,8 +93,14 @@ pub fn main_entry() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    #[cfg(feature = "mem-profile")]
+    let profile = args.work_dir.join("mem-profile.json");
+    #[cfg(feature = "mem-profile")]
+    mem_profile::start(profile.clone());
     let code = runtime.block_on(run(args));
     runtime.shutdown_timeout(Duration::from_secs(5));
+    #[cfg(feature = "mem-profile")]
+    mem_profile::write(&profile);
     code
 }
 
@@ -116,9 +126,16 @@ fn init_logging(args: &BotArgs) -> std::io::Result<()> {
 
 fn install_panic_hook(name: String) {
     std::panic::set_hook(Box::new(move |info| {
-        let backtrace = std::backtrace::Backtrace::force_capture();
-        tracing::error!(target: "swarm", bot = %name, "PANIC: {info}\n{backtrace}");
-        eprintln!("PANIC in bot {name}: {info}\n{backtrace}");
+        let report = || {
+            let backtrace = std::backtrace::Backtrace::force_capture();
+            tracing::error!(target: "swarm", bot = %name, "PANIC: {info}\n{backtrace}");
+            eprintln!("PANIC in bot {name}: {info}\n{backtrace}");
+        };
+        // The heap profiler's sampling takes std's backtrace lock too.
+        #[cfg(feature = "mem-profile")]
+        mem_profile::without_sampling(report);
+        #[cfg(not(feature = "mem-profile"))]
+        report();
     }));
 }
 
@@ -170,6 +187,8 @@ pub struct Bot {
     pub voice: swarm_hooks::SyntheticVoice,
     /// The mirror revocations the app told (the mirror step reads them).
     pub mirror_revocations: mirror::Revocations,
+    /// What the harness's own work costs this process.
+    pub busy: busy::Busy,
 }
 
 /// A refused or failed command (see [`protocol::ErrorBody`]).
@@ -245,6 +264,7 @@ async fn run(args: BotArgs) -> ExitCode {
         stopping: tokio::sync::watch::Sender::new(false),
         voice,
         mirror_revocations: mirror::Revocations::default(),
+        busy: busy::Busy::default(),
     });
     watcher::spawn(Arc::clone(&bot), invalidations);
     mirror::spawn_revocations(&bot);
@@ -319,7 +339,11 @@ fn spawn_request(bot: Arc<Bot>, line: String) {
         let cmd = request.cmd.clone();
         let task = tokio::spawn({
             let bot = Arc::clone(&bot);
-            async move { commands::dispatch(&bot, &request.cmd, request.args).await }
+            async move {
+                let name = busy::command(&request.cmd);
+                let dispatched = commands::dispatch(&bot, &request.cmd, request.args);
+                bot.busy.timed(&name, dispatched).await
+            }
         });
         let result = match task.await {
             Ok(result) => result,

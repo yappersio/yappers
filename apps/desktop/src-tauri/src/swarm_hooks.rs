@@ -35,6 +35,11 @@
 //!   (P-SPAM-DEFENSE-2), all off until a bot turns them on.
 //! - [`table_sizes`] lists the database's tables with their entries and
 //!   bytes, for the bloat scenario's disk breakdown.
+//! - [`cpu_paths`], [`catch_up`] and [`write_churn`] read out what this
+//!   process measured, for the bloat report: hub-app's hot-path timers and
+//!   the history it received, and hub-store's writes per site;
+//!   [`memory_components`] the entries of the app's big in-memory tables
+//!   and the main database's page cache.
 //! - [`mirror_spaces`] and [`set_mirror_space`] are the mirror settings'
 //!   `scoped_mirror_spaces` and `scoped_set_mirror_space`, bound to the
 //!   device's current session as the settings switch binds them;
@@ -271,7 +276,14 @@ pub async fn export_dm_attachment(
         .await
 }
 
-pub use hub_store::swarm_hooks::TableSize;
+pub use hub_app::swarm_hooks::{CatchUp, PathTotals, catch_up, cpu_paths};
+pub use hub_store::swarm_hooks::{CacheStats, TableSize, WriteSite, write_churn};
+
+/// The entries of the app's big in-memory tables by name, and the main
+/// database's page cache, for the bloat scenario's memory breakdown.
+pub fn memory_components(state: &DesktopState) -> (Vec<(&'static str, u64)>, CacheStats) {
+    state.swarm_memory_components()
+}
 
 /// Every table of the device's database with its entries and bytes, for the
 /// bloat scenario's disk breakdown.

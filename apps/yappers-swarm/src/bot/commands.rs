@@ -476,7 +476,7 @@ pub(super) async fn write_files(
         now_ms(),
         crate::prng::fnv1a(args.to_string().as_bytes())
     ));
-    let written = tokio::task::spawn_blocking({
+    let (written, spent) = tokio::task::spawn_blocking(super::busy::timing({
         let folder = folder.clone();
         move || -> Result<(Vec<PathBuf>, Vec<Value>), CmdError> {
             std::fs::create_dir_all(&folder)
@@ -498,9 +498,11 @@ pub(super) async fn write_files(
             }
             Ok((paths, summaries))
         }
-    })
+    }))
     .await
-    .map_err(|error| CmdError::new("work_dir", error.to_string()))??;
+    .map_err(|error| CmdError::new("work_dir", error.to_string()))?;
+    bot.busy.add(super::busy::GENERATE_FILES, spent);
+    let written = written?;
     Ok((folder, written.0, written.1))
 }
 
@@ -1199,9 +1201,11 @@ async fn verify_inner(
     };
     set_stage("hash");
     let path = PathBuf::from(destination);
-    let (sha256, size) = tokio::task::spawn_blocking(move || files::sha256_file(&path))
-        .await
-        .map_err(|error| CmdError::new("hash", error.to_string()))?
-        .map_err(|error| CmdError::new("hash", error.to_string()))?;
+    let (hashed, spent) =
+        tokio::task::spawn_blocking(super::busy::timing(move || files::sha256_file(&path)))
+            .await
+            .map_err(|error| CmdError::new("hash", error.to_string()))?;
+    bot.busy.add(super::busy::HASH_FILES, spent);
+    let (sha256, size) = hashed.map_err(|error| CmdError::new("hash", error.to_string()))?;
     Ok((sha256, size, attempts))
 }
