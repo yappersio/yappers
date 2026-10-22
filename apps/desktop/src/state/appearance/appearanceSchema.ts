@@ -43,7 +43,7 @@ export interface PickerChoice {
 
 export const DEFAULT_APPEARANCE: AppearanceDocument = {
   version: 1,
-  selection: { kind: "auto", day: "sky-light", night: "night-dark" },
+  selection: { kind: "auto", day: "sky-light", night: "sky-dark" },
   schemePreference: "system",
   material: "glass",
   motion: "system",

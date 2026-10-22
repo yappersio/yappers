@@ -292,10 +292,10 @@ describe("ExperiencePickerView", () => {
 });
 
 describe("ExperiencePicker", () => {
-  it("connects to the device document: a first run shows the D5 default", () => {
+  it("connects to the device document: a first run shows Open Sky in Match Windows", () => {
     const html = render(<ExperiencePicker variant="onboarding" labelledBy="picker-title" />);
-    expect(isChecked(html, `Open Sky ${TWO} Light mode`)).toBe(true);
-    expect(html).toContain("Open Sky in light mode, Night Transit in dark mode");
+    expect(isChecked(html, `Open Sky ${TWO}`)).toBe(true);
+    expect(html).not.toContain("in dark mode");
   });
 });
 

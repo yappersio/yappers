@@ -20,8 +20,8 @@ describe("parseAppearance", () => {
     expect(parseAppearance(changed)).toEqual(changed);
   });
 
-  it("the D5 default is Open Sky by day and Night Transit at night, following Windows", () => {
-    expect(DEFAULT_APPEARANCE.selection).toEqual({ kind: "auto", day: "sky-light", night: "night-dark" });
+  it("the first-run default is Open Sky following the system's light and dark mode", () => {
+    expect(DEFAULT_APPEARANCE.selection).toEqual({ kind: "auto", day: "sky-light", night: "sky-dark" });
     expect(DEFAULT_APPEARANCE.schemePreference).toBe("system");
     expect(DEFAULT_APPEARANCE.pickedAt).toBeNull();
   });
