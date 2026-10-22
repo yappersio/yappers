@@ -37,6 +37,7 @@ pub(super) fn durable_writes_for_test() -> u64 {
     DURABLE_WRITES.get()
 }
 
+#[cfg_attr(feature = "swarm-hooks", track_caller)]
 pub(super) fn durable_write(
     database: &redb::Database,
 ) -> Result<redb::WriteTransaction, InboxStoreError> {

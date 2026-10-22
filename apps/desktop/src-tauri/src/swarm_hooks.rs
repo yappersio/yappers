@@ -34,7 +34,10 @@
 //!   refusals a spammer bot skips to stand for a modified client
 //!   (P-SPAM-DEFENSE-2), all off until a bot turns them on.
 //! - [`table_sizes`] lists the database's tables with their entries and
-//!   bytes, for the bloat scenario's disk breakdown.
+//!   bytes, for the bloat scenario's disk breakdown; [`write_churn`] is what
+//!   the process wrote to its database by call site, with the file's length
+//!   over time, and [`database_space`] measures the file against the pages
+//!   redb holds (hub-store's `swarm_hooks`).
 //! - [`mirror_spaces`] and [`set_mirror_space`] are the mirror settings'
 //!   `scoped_mirror_spaces` and `scoped_set_mirror_space`, bound to the
 //!   device's current session as the settings switch binds them;
@@ -271,12 +274,22 @@ pub async fn export_dm_attachment(
         .await
 }
 
-pub use hub_store::swarm_hooks::TableSize;
+pub use hub_store::swarm_hooks::{
+    DatabaseSpace, FILE_SAMPLE_INTERVAL_MS, FileSample, TableSize, WriteChurn, WriteCounters,
+    WriteSite, write_churn,
+};
 
 /// Every table of the device's database with its entries and bytes, for the
 /// bloat scenario's disk breakdown.
 pub fn table_sizes(state: &DesktopState) -> Result<Vec<TableSize>, String> {
     state.swarm_table_sizes()
+}
+
+/// The device's database file against the pages redb holds in it, kept for
+/// [`write_churn`]'s `space_samples`. It walks every table while holding the
+/// writer, so a caller runs it on the blocking pool at an interval of its own.
+pub fn database_space(state: &DesktopState) -> Result<DatabaseSpace, String> {
+    state.swarm_database_space()
 }
 
 /// Saves a downloaded Space file into `destination_parent`, as

@@ -9,10 +9,27 @@
 //!
 //! [`table_sizes`] lists every table of the open database with its entries
 //! and bytes, for the bloat scenario's disk breakdown.
+//!
+//! [`write_churn`] is what this process wrote to its database, by the call
+//! site that began each write transaction (`Store::database().begin_write()`
+//! and `durable_write`, through `#[track_caller]`): its transactions and the
+//! backend writes, bytes and syncs made on that thread until its next one,
+//! with the file's length every [`FILE_SAMPLE_INTERVAL_MS`] and each
+//! [`database_space`] measure taken. Bytes are what reaches the file: a
+//! commit that is not durable (`Durability::None`) writes nothing then, and
+//! its pages count for the durable write that flushes them. redb offers no
+//! hook per row, so rows are not counted; [`table_sizes`] has each table's
+//! entries.
 
 use std::{
+    cell::Cell,
+    collections::{BTreeMap, VecDeque},
     io,
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    panic::Location,
+    sync::{
+        Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
 };
 
 static STORAGE_FULL: AtomicBool = AtomicBool::new(false);
@@ -108,3 +125,239 @@ pub fn table_sizes(store: &crate::Store) -> Result<Vec<TableSize>, String> {
     }
     Ok(sizes)
 }
+
+/// The most write call sites counted apart; transactions begun at a site
+/// first seen after these count as unattributed.
+const MAX_WRITE_SITES: usize = 1_024;
+/// The least time between two samples of the file's length.
+pub const FILE_SAMPLE_INTERVAL_MS: u64 = 30_000;
+/// The most samples kept of each kind; the oldest go first.
+const MAX_SAMPLES: usize = 512;
+
+/// What was written to the database at one call site, or unattributed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WriteCounters {
+    /// Write transactions begun.
+    pub transactions: u64,
+    /// The backend's `write` calls (one per page run redb flushes).
+    pub backend_writes: u64,
+    /// Bytes those calls wrote to the file.
+    pub bytes_written: u64,
+    /// The backend's `sync_data` calls (fsyncs of durable commits).
+    pub syncs: u64,
+}
+
+impl WriteCounters {
+    const ZERO: Self = Self {
+        transactions: 0,
+        backend_writes: 0,
+        bytes_written: 0,
+        syncs: 0,
+    };
+}
+
+/// One call site that began write transactions, as `#[track_caller]` names
+/// it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WriteSite {
+    pub file: &'static str,
+    pub line: u32,
+    pub column: u32,
+    pub counters: WriteCounters,
+}
+
+/// The database file's length at one time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileSample {
+    pub at_ms: u64,
+    pub file_bytes: u64,
+}
+
+/// The database file against what redb holds in it, as [`database_space`]
+/// measured it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DatabaseSpace {
+    pub at_ms: u64,
+    pub file_bytes: u64,
+    /// The pages redb has allocated, in bytes.
+    pub allocated_bytes: u64,
+    /// The file's bytes no allocated page holds: what startup compaction can
+    /// give back.
+    pub free_bytes: u64,
+    /// Keys and values of every table.
+    pub stored_bytes: u64,
+    /// Branch pages and other metadata.
+    pub metadata_bytes: u64,
+    /// redb's fragmented bytes: unused space inside pages and free pages.
+    pub fragmented_bytes: u64,
+}
+
+/// What [`write_churn`] answers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WriteChurn {
+    /// Every call site counted apart, most bytes written first.
+    pub sites: Vec<WriteSite>,
+    /// Backend I/O on a thread before its first counted write transaction
+    /// (the open, the schema check, startup compaction, audits that begin
+    /// their own), and transactions begun at a site first seen after 1,024.
+    pub unattributed: WriteCounters,
+    /// The file's length, at most every [`FILE_SAMPLE_INTERVAL_MS`] as write
+    /// transactions begin, oldest first.
+    pub file_samples: Vec<FileSample>,
+    /// Every [`database_space`] measure taken, oldest first.
+    pub space_samples: Vec<DatabaseSpace>,
+}
+
+struct Churn {
+    sites: Vec<WriteSite>,
+    index: BTreeMap<(&'static str, u32, u32), usize>,
+    unattributed: WriteCounters,
+    /// The file's length the backend last reported or set.
+    file_bytes: u64,
+    file_samples: VecDeque<FileSample>,
+    space_samples: VecDeque<DatabaseSpace>,
+}
+
+impl Churn {
+    fn counters(&mut self, site: Option<usize>) -> &mut WriteCounters {
+        match site.and_then(|index| self.sites.get_mut(index)) {
+            Some(site) => &mut site.counters,
+            None => &mut self.unattributed,
+        }
+    }
+}
+
+static CHURN: Mutex<Churn> = Mutex::new(Churn {
+    sites: Vec::new(),
+    index: BTreeMap::new(),
+    unattributed: WriteCounters::ZERO,
+    file_bytes: 0,
+    file_samples: VecDeque::new(),
+    space_samples: VecDeque::new(),
+});
+
+thread_local! {
+    /// The site of the write transaction this thread began last: redb writes
+    /// a transaction's pages on the thread that commits it.
+    static CURRENT_SITE: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+fn churn() -> MutexGuard<'static, Churn> {
+    CHURN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn push_sample<T>(samples: &mut VecDeque<T>, sample: T) {
+    if samples.len() == MAX_SAMPLES {
+        samples.pop_front();
+    }
+    samples.push_back(sample);
+}
+
+/// A write transaction began at `site` on this thread: the backend I/O on it
+/// counts for `site` until the next one.
+pub(crate) fn write_began(site: &'static Location<'static>) {
+    let key = (site.file(), site.line(), site.column());
+    let mut churn = churn();
+    let known = churn.index.get(&key).copied();
+    let index = match known {
+        Some(index) => Some(index),
+        None if churn.sites.len() < MAX_WRITE_SITES => {
+            let index = churn.sites.len();
+            churn.sites.push(WriteSite {
+                file: key.0,
+                line: key.1,
+                column: key.2,
+                counters: WriteCounters::ZERO,
+            });
+            churn.index.insert(key, index);
+            Some(index)
+        }
+        None => None,
+    };
+    CURRENT_SITE.set(index);
+    churn.counters(index).transactions += 1;
+    let now = hub_core::time::unix_now_ms_saturating();
+    let due = churn
+        .file_samples
+        .back()
+        .is_none_or(|last| now.saturating_sub(last.at_ms) >= FILE_SAMPLE_INTERVAL_MS);
+    if due {
+        let file_bytes = churn.file_bytes;
+        push_sample(
+            &mut churn.file_samples,
+            FileSample {
+                at_ms: now,
+                file_bytes,
+            },
+        );
+    }
+}
+
+/// The backend wrote `bytes` to the file on this thread.
+pub(crate) fn backend_wrote(bytes: usize) {
+    let site = CURRENT_SITE.get();
+    let mut churn = churn();
+    let counters = churn.counters(site);
+    counters.backend_writes += 1;
+    counters.bytes_written += u64::try_from(bytes).unwrap_or(u64::MAX);
+}
+
+/// The backend synced the file on this thread.
+pub(crate) fn backend_synced() {
+    let site = CURRENT_SITE.get();
+    churn().counters(site).syncs += 1;
+}
+
+/// The backend reported or set the file's length.
+pub(crate) fn file_len(bytes: u64) {
+    churn().file_bytes = bytes;
+}
+
+/// What this process wrote to its database so far (see the module doc).
+#[must_use]
+pub fn write_churn() -> WriteChurn {
+    let churn = churn();
+    let mut sites = churn.sites.clone();
+    sites.sort_by(|a, b| {
+        b.counters
+            .bytes_written
+            .cmp(&a.counters.bytes_written)
+            .then(b.counters.transactions.cmp(&a.counters.transactions))
+    });
+    WriteChurn {
+        sites,
+        unattributed: churn.unattributed,
+        file_samples: churn.file_samples.iter().copied().collect(),
+        space_samples: churn.space_samples.iter().copied().collect(),
+    }
+}
+
+/// Measures `store`'s database file against what redb holds in it and keeps
+/// the measure for [`write_churn`]. It walks every table in a write
+/// transaction it aborts, so other writes wait for it: the swarm calls it at
+/// an interval of its own.
+pub fn database_space(store: &crate::Store) -> Result<DatabaseSpace, String> {
+    let database = store.database();
+    // Not the counted `begin_write`: the measure is none of the store's writes.
+    let write = redb::Database::begin_write(&database).map_err(|error| error.to_string())?;
+    let stats = write.stats().map_err(|error| error.to_string())?;
+    write.abort().map_err(|error| error.to_string())?;
+    let file_bytes = std::fs::metadata(store.database_path())
+        .map_err(|error| error.to_string())?
+        .len();
+    let page = u64::try_from(stats.page_size()).unwrap_or(u64::MAX);
+    let space = DatabaseSpace {
+        at_ms: hub_core::time::unix_now_ms_saturating(),
+        file_bytes,
+        allocated_bytes: stats.allocated_pages().saturating_mul(page),
+        free_bytes: crate::startup_compaction::free_bytes(file_bytes, &stats),
+        stored_bytes: stats.stored_bytes(),
+        metadata_bytes: stats.metadata_bytes(),
+        fragmented_bytes: stats.fragmented_bytes(),
+    };
+    push_sample(&mut churn().space_samples, space);
+    Ok(space)
+}
+
+#[cfg(test)]
+mod tests;

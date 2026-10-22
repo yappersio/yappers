@@ -540,6 +540,7 @@ pub(crate) fn commit_deferred_write(
 impl Store {
     /// A write transaction on disk before its commit returns, with every commit before it
     /// (two-phase, quick repair).
+    #[cfg_attr(feature = "swarm-hooks", track_caller)]
     pub(crate) fn begin_durable_write(&self) -> Result<redb::WriteTransaction, StoreError> {
         crate::durable_write(&self.database())
     }

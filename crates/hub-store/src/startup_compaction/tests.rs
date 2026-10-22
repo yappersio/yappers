@@ -11,16 +11,26 @@ use redb::{ReadableDatabase, ReadableTable};
 use super::*;
 
 const ROWS: redb::TableDefinition<u64, &[u8]> = redb::TableDefinition::new("compaction_fixture");
-const NOW: u64 = 20 * WEEK;
+const NOW: u64 = 20 * AFTER_FAILURE;
+/// The unused space the small fixture's policy tests ask for: its file is far below
+/// [`MIN_FREE_BYTES`].
+const TEST_MIN_FREE: u64 = 1024 * 1024;
+/// Rows of the large fixture: 64 MiB of 8 KiB values, so removing 31 rows in 32 leaves
+/// more than [`MIN_FREE_BYTES`] unused.
+const LARGE_ROWS: u64 = 8_192;
 
 fn fixture() -> (tempfile::TempDir, redb::Database) {
+    fixture_with(512)
+}
+
+fn fixture_with(count: u64) -> (tempfile::TempDir, redb::Database) {
     let directory = tempfile::tempdir().unwrap();
     drop(crate::Store::open(Some(directory.path())).unwrap());
     let database = redb::Database::create(directory.path().join("hub.redb")).unwrap();
     let write = database.begin_write().unwrap();
     {
         let mut rows = write.open_table(ROWS).unwrap();
-        for key in 0..512 {
+        for key in 0..count {
             rows.insert(key, vec![key as u8; 8192].as_slice()).unwrap();
         }
     }
@@ -29,7 +39,7 @@ fn fixture() -> (tempfile::TempDir, redb::Database) {
     {
         let mut rows = write.open_table(ROWS).unwrap();
         // Keep scattered live pages, including the tail, so relocation is needed.
-        for key in 0..512 {
+        for key in 0..count {
             if key % 32 != 31 {
                 rows.remove(key).unwrap();
             }
@@ -78,6 +88,79 @@ fn size(directory: &tempfile::TempDir) -> u64 {
         .len()
 }
 
+/// What the policy measures of `database`, `bytes` long: its unused bytes.
+fn free(database: &redb::Database, bytes: u64) -> u64 {
+    free_bytes(bytes, &database.begin_write().unwrap().stats().unwrap())
+}
+
+/// The large fixture, closed, with more unused space than the startup threshold asks.
+fn large_fixture() -> (tempfile::TempDir, Vec<(u64, Vec<u8>)>) {
+    let (directory, database) = fixture_with(LARGE_ROWS);
+    let bytes = size(&directory);
+    let unused = free(&database, bytes);
+    assert!(
+        worth_compacting(bytes, unused, MIN_FREE_BYTES),
+        "the large fixture must pass the startup threshold: {unused} of {bytes} unused"
+    );
+    let before = rows(&database);
+    drop(database);
+    (directory, before)
+}
+
+#[test]
+fn the_threshold_is_forty_percent_and_fifty_mib_of_unused_space() {
+    const MIB: u64 = 1024 * 1024;
+    assert_eq!(MIN_FREE_BYTES, 50 * MIB);
+    assert_eq!(MIN_FREE_PERCENT, 40);
+    // At both bounds.
+    assert!(worth_compacting(125 * MIB, 50 * MIB, MIN_FREE_BYTES));
+    assert!(worth_compacting(1_000 * MIB, 400 * MIB, MIN_FREE_BYTES));
+    // Under the share, however many bytes.
+    assert!(!worth_compacting(
+        1_000 * MIB,
+        400 * MIB - 1,
+        MIN_FREE_BYTES
+    ));
+    assert!(!worth_compacting(126 * MIB, 50 * MIB, MIN_FREE_BYTES));
+    // Under the bytes, however large the share.
+    assert!(!worth_compacting(60 * MIB, 50 * MIB - 1, MIN_FREE_BYTES));
+    assert!(!worth_compacting(0, 0, MIN_FREE_BYTES));
+    // No overflow at the largest sizes.
+    assert!(worth_compacting(u64::MAX, u64::MAX, MIN_FREE_BYTES));
+}
+
+#[test]
+fn a_store_over_the_threshold_compacts_at_startup() {
+    let (directory, before) = large_fixture();
+    let bytes = size(&directory);
+    let phases = RefCell::new(Vec::new());
+    let store = crate::Store::open_with_compaction(
+        Some(directory.path()),
+        Some(&|phase| phases.borrow_mut().push(phase)),
+    )
+    .unwrap();
+    assert_eq!(*phases.borrow(), [true, false]);
+    assert_eq!(rows(&store.database()), before);
+    assert_eq!(get(&store.database(), OUTCOME), Some(1));
+    assert!(get(&store.database(), SUCCESS).is_some());
+    assert!(size(&directory) < bytes);
+}
+
+#[test]
+fn a_store_under_the_threshold_does_not_compact() {
+    // Nearly every page is unused, but far fewer bytes than the threshold asks.
+    let (directory, database) = fixture();
+    let bytes = size(&directory);
+    assert!(free(&database, bytes) < MIN_FREE_BYTES);
+    drop(database);
+    let store = crate::Store::open_with_compaction(
+        Some(directory.path()),
+        Some(&|_| panic!("no compaction under the threshold")),
+    )
+    .unwrap();
+    assert_eq!(get(&store.database(), ATTEMPT), None);
+}
+
 #[test]
 fn compaction_metadata_does_not_allow_unknown_keys_or_a_missing_schema() {
     let (_directory, database) = fixture();
@@ -109,18 +192,12 @@ fn allocator_free_pages_shrink_without_changing_rows_and_reopen_normally() {
     let (directory, mut database) = fixture();
     let before = rows(&database);
     let bytes = size(&directory);
-    let fragmented = database
-        .begin_write()
-        .unwrap()
-        .stats()
-        .unwrap()
-        .fragmented_bytes();
     assert!(
-        fragmented > bytes / 4,
-        "fixture must exercise the database-wide gate"
+        worth_compacting(bytes, free(&database, bytes), TEST_MIN_FREE),
+        "fixture must exercise the unused-space gate"
     );
     let phases = RefCell::new(Vec::new());
-    attempt(&mut database, NOW, bytes, &|phase| {
+    attempt(&mut database, NOW, bytes, TEST_MIN_FREE, &|phase| {
         phases.borrow_mut().push(phase)
     })
     .unwrap();
@@ -139,47 +216,74 @@ fn allocator_free_pages_shrink_without_changing_rows_and_reopen_normally() {
 }
 
 #[test]
-fn success_three_days_ago_and_clock_rollback_do_not_compact() {
+fn a_compaction_within_a_day_and_clock_rollback_do_not_compact() {
     let (directory, mut database) = fixture();
-    for success in [NOW - 3 * 24 * 60 * 60, NOW + WEEK] {
+    for success in [NOW - AFTER_SUCCESS + 1, NOW + AFTER_FAILURE] {
+        put(&database, ATTEMPT, success);
         put(&database, SUCCESS, success);
-        attempt(&mut database, NOW, size(&directory), &|_| {
+        attempt(&mut database, NOW, size(&directory), TEST_MIN_FREE, &|_| {
             panic!("no compaction")
         })
         .unwrap();
         assert_eq!(get(&database, SUCCESS), Some(success));
-        assert_eq!(get(&database, ATTEMPT), None);
+        assert_eq!(get(&database, ATTEMPT), Some(success));
     }
+}
+
+#[test]
+fn a_day_after_a_compaction_the_threshold_alone_decides() {
+    let (directory, mut database) = fixture();
+    let success = NOW - AFTER_SUCCESS;
+    put(&database, ATTEMPT, success);
+    put(&database, SUCCESS, success);
+    let phases = RefCell::new(Vec::new());
+    attempt(
+        &mut database,
+        NOW,
+        size(&directory),
+        TEST_MIN_FREE,
+        &|phase| phases.borrow_mut().push(phase),
+    )
+    .unwrap();
+    assert_eq!(*phases.borrow(), [true, false]);
+    assert_eq!(get(&database, ATTEMPT), Some(NOW));
+    assert_eq!(get(&database, SUCCESS), Some(NOW));
 }
 
 #[test]
 fn over_two_gb_is_recorded_as_skipped_and_deferred_for_a_week() {
     let (_directory, mut database) = fixture();
     // Supply the measured size to the policy; no multi-GB allocation is needed.
-    attempt(&mut database, NOW, MAX_BYTES + 1, &|_| {
+    attempt(&mut database, NOW, MAX_BYTES + 1, TEST_MIN_FREE, &|_| {
         panic!("no compaction")
     })
     .unwrap();
     assert_eq!(get(&database, OUTCOME), Some(2));
     assert_eq!(get(&database, ATTEMPT), Some(NOW));
     assert_eq!(get(&database, SUCCESS), None);
-    attempt(&mut database, NOW + WEEK - 1, MAX_BYTES + 1, &|_| {
-        panic!("no compaction")
-    })
+    attempt(
+        &mut database,
+        NOW + AFTER_FAILURE - 1,
+        MAX_BYTES + 1,
+        TEST_MIN_FREE,
+        &|_| panic!("no compaction"),
+    )
     .unwrap();
     assert_eq!(get(&database, ATTEMPT), Some(NOW));
-    attempt(&mut database, NOW + WEEK, MAX_BYTES + 1, &|_| {
-        panic!("no compaction")
-    })
+    attempt(
+        &mut database,
+        NOW + AFTER_FAILURE,
+        MAX_BYTES + 1,
+        TEST_MIN_FREE,
+        &|_| panic!("no compaction"),
+    )
     .unwrap();
-    assert_eq!(get(&database, ATTEMPT), Some(NOW + WEEK));
+    assert_eq!(get(&database, ATTEMPT), Some(NOW + AFTER_FAILURE));
 }
 
 #[test]
 fn compaction_write_failure_still_opens_store_with_rows_and_cooldown() {
-    let (directory, database) = fixture();
-    let before = rows(&database);
-    drop(database);
+    let (directory, before) = large_fixture();
     let fault = Arc::new(AtomicBool::new(false));
     let phases = RefCell::new(Vec::new());
     let progress = |active| {

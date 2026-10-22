@@ -177,4 +177,12 @@ impl DesktopState {
     ) -> Result<Vec<hub_store::swarm_hooks::TableSize>, String> {
         hub_store::swarm_hooks::table_sizes(self.app.store())
     }
+
+    /// Test-only (the bot swarm's bloat scenario, `swarm_hooks`): this
+    /// device's database file against the pages redb holds in it.
+    pub(crate) fn swarm_database_space(
+        &self,
+    ) -> Result<hub_store::swarm_hooks::DatabaseSpace, String> {
+        hub_store::swarm_hooks::database_space(self.app.store())
+    }
 }

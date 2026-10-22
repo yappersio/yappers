@@ -493,9 +493,15 @@ impl Store {
 }
 
 /// A write transaction on disk before its commit returns, with every commit before it
-/// (two-phase, quick repair): the one setup every durable store write uses.
+/// (two-phase, quick repair): the one setup every durable store write uses. The bot swarm's
+/// write churn (`swarm_hooks`) counts it at its caller.
+#[cfg_attr(feature = "swarm-hooks", track_caller)]
 pub(crate) fn durable_write(database: &redb::Database) -> StoreResult<redb::WriteTransaction> {
+    #[cfg(feature = "swarm-hooks")]
+    let site = std::panic::Location::caller();
     let mut write = database.begin_write()?;
+    #[cfg(feature = "swarm-hooks")]
+    crate::swarm_hooks::write_began(site);
     write.set_durability(redb::Durability::Immediate)?;
     write.set_two_phase_commit(true);
     write.set_quick_repair(true);
