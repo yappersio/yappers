@@ -24,6 +24,15 @@ function mirrorBinding(context) {
     localDeviceGeneration: context.world.snapshot.account.deviceGeneration, sessionId: "1", networkGeneration: "1" };
 }
 
+/** A deterministic 1.2 GiB held for every mirrored Space; the disk fills only on request. */
+const MIRROR_HELD_BYTES = 1_288_490_189;
+function mirrorSpaces(context) {
+  const spaceIds = [...context.state.mirroredSpaces].sort(), disk = context.state.mirrorDisk;
+  return { binding: mirrorBinding(context), spaceIds, saved: true,
+    status: spaceIds.map(spaceId => ({ spaceId, heldBytes: MIRROR_HELD_BYTES, pausedForDisk: disk.paused })),
+    diskPauses: disk.pauses };
+}
+
 /**
  * Every mockup world with its own scripted typist, by `context.world.scenario`
  * (batch A round item 4: night's already shipped, lens/horizon/relay added
@@ -89,7 +98,7 @@ export function presenceHandlers(context) {
 
   return {
     scoped_mirror_spaces() {
-      return { binding: mirrorBinding(context), spaceIds: [...state.mirroredSpaces].sort(), saved: true };
+      return mirrorSpaces(context);
     },
     scoped_set_mirror_space(args) {
       const request = args.request;
@@ -101,7 +110,7 @@ export function presenceHandlers(context) {
       if (request.enabled && state.mirroredSpaces.size >= 256 && !state.mirroredSpaces.has(request.spaceId)) refuse("scoped_invalid_input");
       if (request.enabled) state.mirroredSpaces.add(request.spaceId); else state.mirroredSpaces.delete(request.spaceId);
       context.invalidate(scope.spacePresence(request.spaceId));
-      return { binding: mirrorBinding(context), spaceIds: [...state.mirroredSpaces].sort(), saved: true };
+      return mirrorSpaces(context);
     },
     // Exact contactPresenceBridge DTO, with no chosen-status or physical-link fallback.
     contact_presence() {
@@ -126,6 +135,16 @@ export function presenceHandlers(context) {
             hidden, lastSeenMs: !online && !hidden && known && seen.length > 0 ? Math.max(...seen) : null };
         }),
       };
+    },
+    // Preview only (the console, a capture): the data volume fills or frees, pausing or resuming
+    // mirror fetching, and the app is told with the `mirror` invalidation, as the runtime does.
+    preview_set_mirror_disk_full(args) {
+      if (typeof args.full !== "boolean") refuse("scoped_invalid_input");
+      const disk = state.mirrorDisk;
+      if (args.full && !disk.paused) disk.pauses += 1;
+      disk.paused = args.full;
+      context.invalidate({ kind: "mirror" });
+      return null;
     },
     // Explicit QA-only privacy control. Rendering this is not a signature/receipt proof.
     preview_set_contact_hidden(args) {

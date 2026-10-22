@@ -61,6 +61,8 @@ export function createScopedContext(world, host) {
     // Backlog item 7h: who may send friend requests, both on by default.
     friendRequestSources: { withCode: true, fromSpaces: true },
     mirroredSpaces: new Set(),
+    // Whether a nearly full disk pauses mirror fetching, and how often it did.
+    mirrorDisk: { paused: false, pauses: 0 },
   };
 
   const context = {

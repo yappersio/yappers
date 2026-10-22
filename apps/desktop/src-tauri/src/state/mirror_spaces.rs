@@ -1,5 +1,6 @@
 //! Optional device-local mirror consent in this account's data directory.
-//! Reading bad preferences never prevents startup. No file fetch or owner conversion runs here.
+//! Reading bad preferences never prevents startup. No file fetch or owner conversion runs here;
+//! the response reports what the account's mirror runtime holds for each mirrored Space.
 use super::scoped_spaces::{
     map_scoped_projection_error, parse_scoped_room_id, scoped_invalid_input, scoped_stale_binding,
 };
@@ -123,6 +124,18 @@ pub struct MirrorSpacesResponse {
     binding: LocalDeviceBinding,
     space_ids: Vec<String>,
     saved: bool,
+    /// One entry per mirrored Space whose status could be read.
+    status: Vec<MirrorSpaceStatus>,
+    /// How many times a nearly full disk paused mirror fetching since the app started: the
+    /// desktop tells each new one once.
+    disk_pauses: u64,
+}
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MirrorSpaceStatus {
+    space_id: String,
+    held_bytes: u64,
+    paused_for_disk: bool,
 }
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -136,6 +149,22 @@ impl DesktopState {
         self.app
             .scoped_rooms()
             .set_mirrored_spaces(self.mirror_spaces.current());
+    }
+    /// At most `MAX_MIRROR_SPACES` counter reads, never a walk of what they hold.
+    fn mirror_status(&self) -> Vec<MirrorSpaceStatus> {
+        let rooms = self.app.scoped_rooms();
+        self.mirror_spaces
+            .current()
+            .into_iter()
+            .filter_map(|room| {
+                let status = rooms.mirror_status(room).ok()?;
+                Some(MirrorSpaceStatus {
+                    space_id: encode_id(room.as_bytes()),
+                    held_bytes: status.held_bytes,
+                    paused_for_disk: status.paused_for_disk,
+                })
+            })
+            .collect()
     }
     async fn mirror_spaces_response(&self) -> Result<MirrorSpacesResponse, DesktopStateError> {
         let context = self
@@ -154,6 +183,8 @@ impl DesktopState {
                 .map(|room| encode_id(room.as_bytes()))
                 .collect(),
             saved: self.mirror_spaces.saved.load(Ordering::Acquire),
+            status: self.mirror_status(),
+            disk_pauses: self.app.scoped_rooms().mirror_disk_pauses(),
         })
     }
     async fn set_mirror_space(
@@ -198,6 +229,8 @@ impl DesktopState {
                 .map(|room| encode_id(room.as_bytes()))
                 .collect(),
             saved,
+            status: self.mirror_status(),
+            disk_pauses: self.app.scoped_rooms().mirror_disk_pauses(),
         })
     }
 }

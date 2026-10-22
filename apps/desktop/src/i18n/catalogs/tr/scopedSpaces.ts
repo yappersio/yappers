@@ -457,6 +457,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   mirrorEnable: "Bu cihazı ayna yap",
   mirrorHelp: "Bu Space'in tüm geçmişi ve dosyaları bu cihazda tutulur ve üyelerle paylaşılır. Yappers açık kalmalı; pencereyi kapatsan da arka planda çalışmaya devam eder.",
   mirrorNotSaved: "Ayna ayarı kaydedilmedi; yeniden başlatınca sıfırlanabilir. Tekrar dene.",
+  mirrorHolding: (size: string): string => `Bu cihazda ${size} tutuluyor`,
+  mirrorPausedDiskFull: "Aynalık duraklatıldı: disk neredeyse dolu.",
   settingsPanelTitle: "Space ayarları",
   updateToManage: "Bu Space'i yönetmek için güncelle",
   joinPolicyHeading: "Kimler katılabilir",
