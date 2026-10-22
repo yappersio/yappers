@@ -144,8 +144,12 @@ impl Store {
             .and_then(|row| RoomScopedHistoryWindow::decode(row.value()))
             .unwrap_or_default())
     }
-    /// Explicit local selection. Clear stale cursors in the same write;
-    /// existing operations/floors/authority are untouched.
+    /// Explicit local selection. Restart stale cursors in the same write
+    /// ([`restarted`]), never dropping the mark that a channel was passed
+    /// under a window: ordinary sync never asks below a floor, so a later
+    /// widening to `All` fills what a window left below its floors by
+    /// history pages from exactly those channels. Existing
+    /// operations/floors/authority are untouched.
     pub fn put_room_scoped_history_window(
         &self,
         room: RoomId,
@@ -164,25 +168,62 @@ impl Store {
                 let mut cursors = write.open_table(schema::ROOM_SCOPED_BACKFILL_CURSORS)?;
                 let start = cursor_key(room, RoomChannelId::from_bytes([0; 32]));
                 let end = cursor_key(room, RoomChannelId::from_bytes([255; 32]));
+                // One room prefix, at most256 owned rows at a time, each
+                // rewritten in place. The write transaction keeps window and
+                // cursor reset atomic.
+                let mut from = start.to_vec();
                 loop {
-                    // One room prefix, at most256 owned keys at a time. The
-                    // write transaction keeps window+cursor reset atomic.
-                    let keys = cursors
-                        .range(start.as_slice()..=end.as_slice())?
+                    let rows = cursors
+                        .range(from.as_slice()..=end.as_slice())?
                         .take(256)
-                        .map(|row| row.map(|(key, _)| key.value().to_vec()))
+                        .map(|row| {
+                            row.map(|(key, value)| {
+                                (
+                                    key.value().to_vec(),
+                                    RoomScopedBackfillCursor::decode(value.value()),
+                                )
+                            })
+                        })
                         .collect::<Result<Vec<_>, _>>()?;
-                    if keys.is_empty() {
+                    let Some((last, _)) = rows.last() else {
                         break;
+                    };
+                    // The least key after the last one read.
+                    from.clone_from(last);
+                    from.push(0);
+                    let more = rows.len() == 256;
+                    for (key, cursor) in rows {
+                        match restarted(cursor, canonical) {
+                            Some(next) => {
+                                if let Some(value) = next.encode() {
+                                    cursors.insert(key.as_slice(), value.as_slice())?;
+                                }
+                            }
+                            None => {
+                                cursors.remove(key.as_slice())?;
+                            }
+                        }
                     }
-                    for key in keys {
-                        cursors.remove(key.as_slice())?;
+                    if !more {
+                        break;
                     }
                 }
             }
         }
         self.commit_durable(write)?;
         Ok(())
+    }
+    /// Whether this device keeps any backfill cursor of `room`: one range
+    /// read, so a Space never held from a window costs nothing more.
+    pub fn room_scoped_backfill_cursors_held(&self, room: RoomId) -> StoreResult<bool> {
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::ROOM_SCOPED_BACKFILL_CURSORS)?;
+        let start = cursor_key(room, RoomChannelId::from_bytes([0; 32]));
+        let end = cursor_key(room, RoomChannelId::from_bytes([255; 32]));
+        Ok(table
+            .range(start.as_slice()..=end.as_slice())?
+            .next()
+            .is_some())
     }
     pub fn room_scoped_backfill_cursor(
         &self,
@@ -292,11 +333,14 @@ mod tests {
         );
         let wide = RoomScopedHistoryWindow::at(RoomScopedHistoryChoice::Last30Days, 4_000_000_001);
         store.put_room_scoped_history_window(room, wide).unwrap();
-        assert!(
-            store
-                .room_scoped_backfill_cursor(room, channel)
-                .unwrap()
-                .is_none()
+        assert_eq!(
+            store.room_scoped_backfill_cursor(room, channel).unwrap(),
+            Some(RoomScopedBackfillCursor {
+                before: None,
+                done: false,
+                full: false,
+            }),
+            "the widened window's pass starts over, its channel still marked"
         );
         assert!(
             !store
@@ -312,8 +356,105 @@ mod tests {
         assert_eq!(store.room_scoped_history_window(room).unwrap(), wide);
     }
 
+    /// Slice D: widening a window to `All` restarts each channel's window
+    /// cursor as a pass to the start, past one bounded batch, keeps a
+    /// mirror's own cursor, and leaves another Space alone; a Space never
+    /// held from a window keeps no cursor.
     #[test]
-    fn window_reset_clears_multiple_bounded_batches_only_in_the_selected_room() {
+    fn widening_to_all_restarts_window_cursors_as_passes_to_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let room = RoomId::from_bytes([0x61; 32]);
+        let other = RoomId::from_bytes([0x62; 32]);
+        assert!(!store.room_scoped_backfill_cursors_held(room).unwrap());
+        let window =
+            RoomScopedHistoryWindow::at(RoomScopedHistoryChoice::Last7Days, 40 * 86_400_000);
+        store.put_room_scoped_history_window(room, window).unwrap();
+        store.put_room_scoped_history_window(other, window).unwrap();
+        let done = RoomScopedBackfillCursor {
+            before: None,
+            done: true,
+            full: false,
+        };
+        let mirror = RoomScopedBackfillCursor {
+            before: Some((9, RoomOperationId::from_bytes([0x63; 32]))),
+            done: false,
+            full: true,
+        };
+        let mut channels = Vec::new();
+        for index in 1..=300u16 {
+            let mut bytes = [0x64; 32];
+            bytes[..2].copy_from_slice(&index.to_be_bytes());
+            let channel = RoomChannelId::from_bytes(bytes);
+            channels.push(channel);
+            let cursor = if index == 7 { mirror } else { done };
+            assert!(
+                store
+                    .compare_and_put_room_scoped_backfill_cursor(
+                        room, channel, window, None, cursor
+                    )
+                    .unwrap()
+            );
+        }
+        assert!(
+            store
+                .compare_and_put_room_scoped_backfill_cursor(other, channels[0], window, None, done)
+                .unwrap()
+        );
+        assert!(store.room_scoped_backfill_cursors_held(room).unwrap());
+        store
+            .put_room_scoped_history_window(
+                room,
+                RoomScopedHistoryWindow::at(RoomScopedHistoryChoice::All, window.chosen_at_ms),
+            )
+            .unwrap();
+        let restart = RoomScopedBackfillCursor {
+            before: None,
+            done: false,
+            full: true,
+        };
+        for (index, channel) in (1..).zip(&channels) {
+            assert_eq!(
+                store.room_scoped_backfill_cursor(room, *channel).unwrap(),
+                Some(if index == 7 { mirror } else { restart })
+            );
+        }
+        assert_eq!(
+            store
+                .room_scoped_backfill_cursor(other, channels[0])
+                .unwrap(),
+            Some(done)
+        );
+        // Under `All`, a finished pass to the start leaves no row, so a
+        // Space whose passes all finished costs ordinary sync nothing.
+        let all = RoomScopedHistoryWindow::at(RoomScopedHistoryChoice::All, window.chosen_at_ms);
+        for channel in &channels {
+            let current = store.room_scoped_backfill_cursor(room, *channel).unwrap();
+            assert!(
+                store
+                    .compare_and_put_room_scoped_backfill_cursor(
+                        room,
+                        *channel,
+                        all,
+                        current,
+                        RoomScopedBackfillCursor {
+                            before: None,
+                            done: true,
+                            full: true,
+                        },
+                    )
+                    .unwrap()
+            );
+        }
+        assert!(!store.room_scoped_backfill_cursors_held(room).unwrap());
+        assert!(store.room_scoped_backfill_cursors_held(other).unwrap());
+    }
+
+    /// A window change restarts every cursor of the Space as the new
+    /// window's pass, past one bounded batch, rather than deleting it, and
+    /// leaves another Space alone.
+    #[test]
+    fn window_reset_restarts_multiple_bounded_batches_only_in_the_selected_room() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(Some(dir.path())).unwrap();
         let room = RoomId::from_bytes([0x51; 32]);
@@ -350,15 +491,20 @@ mod tests {
         store
             .put_room_scoped_history_window(
                 room,
-                RoomScopedHistoryWindow::at(RoomScopedHistoryChoice::All, window.chosen_at_ms),
+                RoomScopedHistoryWindow::at(
+                    RoomScopedHistoryChoice::Last30Days,
+                    window.chosen_at_ms,
+                ),
             )
             .unwrap();
         for channel in channels {
-            assert!(
-                store
-                    .room_scoped_backfill_cursor(room, channel)
-                    .unwrap()
-                    .is_none()
+            assert_eq!(
+                store.room_scoped_backfill_cursor(room, channel).unwrap(),
+                Some(RoomScopedBackfillCursor {
+                    before: None,
+                    done: false,
+                    full: false,
+                })
             );
         }
         assert_eq!(
@@ -369,6 +515,34 @@ mod tests {
     }
 }
 
+/// A channel's cursor once the window becomes `window`: under `All` a
+/// window's cursor becomes an unstarted pass to the start (`full`), a
+/// mirror's pass going on keeps its place and a finished one goes, since
+/// under `All` no cursor means nothing is left below a floor; under a window
+/// every cursor restarts as that window's pass.
+fn restarted(
+    cursor: Option<RoomScopedBackfillCursor>,
+    window: RoomScopedHistoryWindow,
+) -> Option<RoomScopedBackfillCursor> {
+    if window.windowed() {
+        return Some(RoomScopedBackfillCursor {
+            before: None,
+            done: false,
+            full: false,
+        });
+    }
+    match cursor {
+        Some(cursor) if cursor.full && cursor.done => None,
+        Some(cursor) if cursor.full => Some(cursor),
+        _ => Some(RoomScopedBackfillCursor {
+            before: None,
+            done: false,
+            full: true,
+        }),
+    }
+}
+
+/// The cursor CAS; under `All` a finished pass to the start leaves no row.
 pub(crate) fn compare_cursor_in_write(
     write: &redb::WriteTransaction,
     room: RoomId,
@@ -397,7 +571,11 @@ pub(crate) fn compare_cursor_in_write(
         if current != expected_cursor {
             return Ok(false);
         }
-        cursors.insert(key.as_slice(), value.as_slice())?;
+        if next.done && next.full && !expected_window.windowed() {
+            cursors.remove(key.as_slice())?;
+        } else {
+            cursors.insert(key.as_slice(), value.as_slice())?;
+        }
     }
     Ok(true)
 }

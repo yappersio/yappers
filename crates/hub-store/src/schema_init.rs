@@ -8,7 +8,7 @@ use crate::{StoreError, StoreResult, repository_usage, schema};
 /// only when a row format breaks. A table missing from an existing store is created empty, and a
 /// table this build does not know is left alone: a dropped table never refuses a store, and an
 /// older build never wipes a newer build's table.
-pub const CURRENT_SCHEMA_VERSION: u64 = 129;
+pub const CURRENT_SCHEMA_VERSION: u64 = 130;
 
 pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
     let fresh = is_empty(database)?;

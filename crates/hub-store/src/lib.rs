@@ -173,7 +173,7 @@ pub use room_scoped_history_window::{
     RoomScopedBackfillCursor, RoomScopedHistoryChoice, RoomScopedHistoryWindow,
 };
 mod room_scoped_lane_floor;
-pub use room_scoped_lane_floor::RoomScopedLaneFloor;
+pub use room_scoped_lane_floor::{RoomScopedLaneFloor, RoomScopedLowerSegment};
 mod room_scoped_room_origin;
 pub use room_scoped_room_origin::{
     MAX_ROOM_SCOPED_ROOM_ORIGINS, RoomScopedRoomOrigin, RoomScopedRoomOriginError,

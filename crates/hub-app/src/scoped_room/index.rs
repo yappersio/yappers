@@ -1977,6 +1977,11 @@ pub(super) struct IndexBatch<'a> {
     /// seed, by chain key, read before the store's own floors for this batch
     /// alone; `None` holds the chain from its start.
     history_floors: BTreeMap<[u8; LANE_CHAIN_KEY_BYTES], Option<hub_store::RoomScopedLaneFloor>>,
+    /// Slice D: the operations a matched history page's validated runs
+    /// require, the only ones a chain's lower segment admits
+    /// ([`Self::rests_below_floor`]) and history this batch fills in rather
+    /// than late arrivals.
+    history_required: BTreeSet<RoomOperationId>,
     /// OR-3: the latest signed time content of another account takes effect
     /// at -- this device's clock plus `ALLOWED_CLOCK_SKEW_MS` -- read once per
     /// batch.
@@ -2108,6 +2113,7 @@ impl<'a> IndexBatch<'a> {
             own_read_candidates: BTreeSet::new(),
             counters: BTreeMap::new(),
             history_floors: BTreeMap::new(),
+            history_required: BTreeSet::new(),
             due_bound: None,
         }
     }
@@ -2116,12 +2122,16 @@ impl<'a> IndexBatch<'a> {
     /// floors its seeds make (`floors`, by chain key): a chain held nothing
     /// of from its seed, and a chain held from a higher floor from the
     /// lowest operation of the page's run below it. The page's commit sets
-    /// the same floors in the store.
+    /// the same floors in the store. `required` is what the page's
+    /// validated runs require: below a floor, only those fill a lower
+    /// segment.
     pub(super) fn seed_history_floors(
         &mut self,
         floors: BTreeMap<[u8; LANE_CHAIN_KEY_BYTES], Option<hub_store::RoomScopedLaneFloor>>,
+        required: BTreeSet<RoomOperationId>,
     ) {
         self.history_floors = floors;
+        self.history_required = required;
     }
 
     /// RH: whether this batch recorded `seed`, a matched history page's
@@ -2808,8 +2818,10 @@ impl<'a> IndexBatch<'a> {
     /// floored, a causal parent of another chain, whose position no
     /// operation names. Below its own chain's floor an operation is taken
     /// only as the one the floor's operation names as previous, which
-    /// extends the floor down when stored; any other waits for that one.
-    /// Floors are never read by a verdict: they only say what is held.
+    /// extends the floor down when stored, or as part of the chain's lower
+    /// segment ([`Self::rests_below_floor`]); any other waits for the
+    /// floor's previous. Floors are never read by a verdict: they only say
+    /// what is held.
     fn dependencies(
         &self,
         operation: &SignedRoomScopedOperation,
@@ -2834,6 +2846,7 @@ impl<'a> IndexBatch<'a> {
             && body.author_seq < floor.seq
             && (body.author_seq.saturating_add(1) != floor.seq
                 || floor.previous != operation.unsigned.operation_id)
+            && !self.rests_below_floor(lane_scope, operation)?
         {
             return Ok(Err(ContentJudgment::Pending(vec![(
                 body.scope,
@@ -2900,6 +2913,39 @@ impl<'a> IndexBatch<'a> {
         } else {
             Ok(Err(ContentJudgment::Pending(missing)))
         }
+    }
+
+    /// Slice D: whether `operation`, below its chain's floor, fills the
+    /// chain's lower segment, held upward from a seed a matched history page
+    /// named: it is one of the operations this batch's page requires, whose
+    /// runs the page's validation linked to the segment, and its own
+    /// chain's previous position is stored -- in the store or by this batch.
+    /// Nothing that arrives otherwise (gossip, a push, the pending buffer)
+    /// is admitted below a floor, so the segment moves only by validated
+    /// pages; every anchor at or below the operation is held, as on a device
+    /// holding the whole chain.
+    fn rests_below_floor(
+        &self,
+        lane_scope: RoomScopeId,
+        operation: &SignedRoomScopedOperation,
+    ) -> Result<bool, ScopedRoomError> {
+        let body = &operation.unsigned.id_body;
+        if !self
+            .history_required
+            .contains(&operation.unsigned.operation_id)
+        {
+            return Ok(false);
+        }
+        let Some(previous) = body.previous_operation_id else {
+            return Ok(false);
+        };
+        Ok(self.operation(lane_scope, previous)?.is_some_and(|parent| {
+            let parent_body = &parent.unsigned.id_body;
+            parent_body.author_account_id == body.author_account_id
+                && parent_body.author_device_id == body.author_device_id
+                && parent_body.author_device_generation == body.author_device_generation
+                && parent_body.author_seq.checked_add(1) == Some(body.author_seq)
+        }))
     }
 
     /// The store floor refusing `operation_id` at position `seq` of `chain`
@@ -3407,7 +3453,9 @@ impl<'a> IndexBatch<'a> {
             // nothing in this replay re-populates or consumes them.
             return Ok(());
         }
-        if !row.listed() {
+        // Slice D: what a matched history page fills in is old history
+        // reaching this device, never a late arrival to count as unread.
+        if !row.listed() || self.history_required.contains(&operation_id) {
             return Ok(());
         }
         #[cfg(test)]
@@ -7104,14 +7152,22 @@ pub(super) fn history_next_chain(
 /// position carries the governance every later one is judged under until
 /// the next anchor, so a device holding the chain from there judges each of
 /// those positions as a device holding the whole chain does. `None` for a
-/// chain held from an unanchored floor, which seeds no other device.
+/// chain held from an unanchored floor, which seeds no other device. A
+/// chain's lower segment below its floor is never served: its anchors are
+/// passed over, and the floor's own position is the lowest one served.
 pub(super) fn history_seed(
     store: &Store,
     chain: &HistoryChain,
     since_ms: u64,
     work: &mut usize,
 ) -> Result<Option<(u64, RoomOperationId)>, ScopedRoomError> {
-    let start = chain.position_key(0, RoomOperationId::from_bytes(ZERO_ID));
+    spend(work)?;
+    let floor =
+        store.room_scoped_lane_floor(chain.lane_scope, chain.device_id, chain.device_generation)?;
+    let start = chain.position_key(
+        floor.map_or(0, |floor| floor.seq),
+        RoomOperationId::from_bytes(ZERO_ID),
+    );
     let mut ceiling = chain
         .position_key(u64::MAX, RoomOperationId::from_bytes(MAX_ID))
         .to_vec();
@@ -7130,12 +7186,7 @@ pub(super) fn history_seed(
         }
         ceiling = before(&key);
     }
-    spend(work)?;
-    match store.room_scoped_lane_floor(
-        chain.lane_scope,
-        chain.device_id,
-        chain.device_generation,
-    )? {
+    match floor {
         Some(floor) => {
             let anchored = store
                 .room_scoped_index_get(
@@ -7153,6 +7204,37 @@ pub(super) fn history_seed(
                 .map(|(key, _)| position_of(key))
                 .transpose()
         }
+    }
+}
+
+/// Slice D: whether some writer chain of `channel_id` this device stores is
+/// held from a floor, reading at most `work` index and floor rows: once
+/// when a pass to the start finishes the channel. `None` when the bound
+/// ends the walk first.
+pub(super) fn channel_floored(
+    store: &Store,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    mut work: usize,
+) -> Result<Option<bool>, ScopedRoomError> {
+    let mut after = None;
+    loop {
+        let chain = match history_next_chain(store, room_id, channel_id, after, &mut work) {
+            Ok(Some(chain)) => chain,
+            Ok(None) => return Ok(Some(false)),
+            Err(ScopedRoomError::ActionAdmissionUnavailable) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if spend(&mut work).is_err() {
+            return Ok(None);
+        }
+        if store
+            .room_scoped_lane_floor(chain.lane_scope, chain.device_id, chain.device_generation)?
+            .is_some()
+        {
+            return Ok(Some(true));
+        }
+        after = Some(chain);
     }
 }
 

@@ -186,8 +186,8 @@ pub(crate) const ACCOUNT_BLOCKS: TableDefinition<&[u8], &[u8]> =
 /// (`crate::account_blocks`'s "Block intervals").
 pub(crate) const ACCOUNT_BLOCK_INTERVALS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("account_block_intervals");
-/// P-RANGED-HISTORY part 1: the floor each writer-lane chain is held from
-/// (`crate::room_scoped_lane_floor`).
+/// P-RANGED-HISTORY part 1: the floor each writer-lane chain is held from,
+/// and the lower segment held below it (`crate::room_scoped_lane_floor`).
 pub(crate) const ROOM_SCOPED_LANE_FLOORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_lane_floors");
 
