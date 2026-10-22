@@ -126,6 +126,13 @@ struct Book {
     urgent: BTreeSet<RoomId>,
     controls: BTreeMap<RoomId, Weak<MirrorJobControl>>,
     audit: bool,
+    /// Each limited Space's storage limit in bytes (`mirror_files`); one absent is unlimited.
+    limits: BTreeMap<RoomId, u64>,
+    /// The mirrored Spaces whose fetching stopped at their limit.
+    at_limit: BTreeSet<RoomId>,
+    /// The Spaces whose mirror the user freed: turning off removes their mirror custody
+    /// rather than keeping it under normal eviction, until none is left.
+    release: BTreeSet<RoomId>,
     #[cfg(test)]
     pause: Option<Arc<MirrorRuntimePause>>,
 }
@@ -181,6 +188,10 @@ impl CachedMirrorBook {
                 book.audit = true;
             }
             book.ready = true;
+            // A mirror turned on again keeps what it holds; one turned off is no longer at
+            // its limit.
+            book.release.retain(|room| !rooms.contains(room));
+            book.at_limit.retain(|room| rooms.contains(room));
             let changed: Vec<_> = if owner_changed {
                 book.configured.union(&rooms).copied().collect()
             } else {
@@ -318,6 +329,65 @@ impl CachedMirrorBook {
             self.disk_pauses.fetch_add(1, Ordering::AcqRel);
         }
         changed
+    }
+    fn state(&self) -> std::sync::MutexGuard<'_, Book> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    /// Replaces every Space's storage limit. A Space whose limit changed is no longer at it
+    /// and is passed again at once, as a settings change is.
+    pub(super) fn set_limits(&self, limits: BTreeMap<RoomId, u64>) {
+        let changed = {
+            let mut book = self.state();
+            let changed: Vec<RoomId> = book
+                .limits
+                .keys()
+                .chain(limits.keys())
+                .copied()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .filter(|room| book.limits.get(room) != limits.get(room))
+                .collect();
+            book.limits = limits;
+            for room in &changed {
+                book.at_limit.remove(room);
+            }
+            changed
+        };
+        for room in changed {
+            if self.state().configured.contains(&room) {
+                self.enqueue(Some(room), true);
+            }
+        }
+    }
+    pub(super) fn limit(&self, room: RoomId) -> Option<u64> {
+        self.state().limits.get(&room).copied()
+    }
+    pub(super) fn at_limit(&self, room: RoomId) -> bool {
+        self.state().at_limit.contains(&room)
+    }
+    /// Records whether `room`'s fetching stopped at its limit; `true` when that changed.
+    pub(super) fn set_at_limit(&self, room: RoomId, at_limit: bool) -> bool {
+        let mut book = self.state();
+        if at_limit {
+            book.configured.contains(&room) && book.at_limit.insert(room)
+        } else {
+            book.at_limit.remove(&room)
+        }
+    }
+    /// Notes that turning `room`'s mirror off frees what it holds (see [`Book::release`]).
+    pub(super) fn release(&self, room: RoomId) {
+        let mut book = self.state();
+        if book.release.len() < DIRTY_BOUND || book.release.contains(&room) {
+            book.release.insert(room);
+        }
+    }
+    fn releases(&self, room: RoomId) -> bool {
+        self.state().release.contains(&room)
+    }
+    fn released(&self, room: RoomId) {
+        self.state().release.remove(&room);
     }
     #[cfg(test)]
     pub(super) fn stream_decrypts_for_test(&self) -> usize {
@@ -896,7 +966,10 @@ async fn run_pass(
     // So does every skip while governance waits for its clock: a verdict may change with the
     // clock alone, no store write moving the custody stamp.
     let mut gap = future_dated;
-    for (topic, channel) in topics {
+    // At its storage limit the walk stops where it is and the pass finishes guarded, like any
+    // gap: the next pass resumes at the proven prefix, at most a page before the file that did
+    // not fit, rather than walking the whole Space again.
+    'walk: for (topic, channel) in topics {
         let mut after = match cursor {
             Some(at) if at.topic() > topic => continue,
             Some(at) if at.topic() == topic => Some(at),
@@ -937,7 +1010,7 @@ async fn run_pass(
                         tokio::time::sleep(delay).await;
                     }
                 }
-                match keep_retrying(&inputs, proven, channel, *candidate).await? {
+                match keep_retrying(&inputs, proven, channel, *candidate, false).await? {
                     Kept::Skip => {}
                     Kept::Held { content, promoted } => {
                         if let Some(files) = files.as_deref_mut() {
@@ -981,9 +1054,13 @@ async fn run_pass(
                             gap = true;
                             continue;
                         }
+                        Fetched::AtLimit => {
+                            gap = true;
+                            break 'walk;
+                        }
                         Fetched::Stop => return Ok(None),
                     }
-                    match keep_retrying(&inputs, proven, channel, candidate).await? {
+                    match keep_retrying(&inputs, proven, channel, candidate, true).await? {
                         Kept::Held { content, promoted } => {
                             files.settled(room, content);
                             if promoted {
@@ -1117,12 +1194,14 @@ async fn keep_retrying(
     proven: &mut Proven,
     channel: RoomChannelId,
     candidate: ScopedAttachmentReferenceCandidate,
+    fetched: bool,
 ) -> Result<Kept, PassError> {
     let pass = inputs.pass;
     let mut pinned = None;
     let mut attempt = 1;
     loop {
-        let outcome = keep_candidate(inputs, proven, channel, candidate, &mut pinned).await;
+        let outcome =
+            keep_candidate(inputs, proven, channel, candidate, &mut pinned, fetched).await;
         let raced = matches!(
             outcome,
             Ok(Kept::Stop)
@@ -1146,12 +1225,14 @@ async fn keep_retrying(
 }
 
 /// One attempt at `candidate`. `pinned` carries a raced attempt's verified stream to the next.
+/// `fetched`: this pass fetched its bytes, so their copy owner becomes the mirror's.
 async fn keep_candidate(
     inputs: &PassInputs<'_>,
     proven: &mut Proven,
     channel: RoomChannelId,
     candidate: ScopedAttachmentReferenceCandidate,
     pinned: &mut Option<LocalCompleteCachedMirror>,
+    fetched: bool,
 ) -> Result<Kept, PassError> {
     let PassInputs {
         app,
@@ -1401,7 +1482,8 @@ async fn keep_candidate(
     let app_promote = Arc::clone(app);
     let ctl = Arc::clone(&pass.control);
     let (local, promoted) = blocking(move || {
-        let promoted = now_ms().and_then(|now| local.promote_for_runtime(&app_promote, now, &ctl));
+        let promoted =
+            now_ms().and_then(|now| local.promote_for_runtime(&app_promote, now, &ctl, fetched));
         Ok((local, promoted))
     })
     .await?;
@@ -1430,6 +1512,9 @@ async fn cleanup_pass(app: &Arc<HubApp>, pass: &CompletedPass) {
     if pass.state.is_some() {
         return;
     }
+    // Freed by the user: each last interest's mirror owner goes, rather than to a copy.
+    let book = app.scoped_room_runtime.cached_mirrors();
+    let release = book.releases(pass.room);
     let mut after = None;
     loop {
         if pass.control.cancelled.load(Ordering::Acquire) {
@@ -1480,14 +1565,26 @@ async fn cleanup_pass(app: &Arc<HubApp>, pass: &CompletedPass) {
                         return Ok(());
                     }
                 }
-                app.store().retire_old_cached_mirror_interest_guarded(
-                    room,
-                    epoch,
-                    observed,
-                    &source,
-                    record.revision,
-                    now_ms()?,
-                )?;
+                let store = app.store();
+                if release {
+                    store.release_old_cached_mirror_interest_guarded(
+                        room,
+                        epoch,
+                        observed,
+                        &source,
+                        record.revision,
+                        now_ms()?,
+                    )?;
+                } else {
+                    store.retire_old_cached_mirror_interest_guarded(
+                        room,
+                        epoch,
+                        observed,
+                        &source,
+                        record.revision,
+                        now_ms()?,
+                    )?;
+                }
                 Ok(())
             })
             .await;
@@ -1496,6 +1593,16 @@ async fn cleanup_pass(app: &Arc<HubApp>, pass: &CompletedPass) {
             break;
         }
         after = page.after;
+    }
+    // Nothing is held any more: the free is done. Anything left waits for the next cleanup.
+    if release
+        && app
+            .store()
+            .mirror_room_held_bytes(pass.room)
+            .is_ok_and(|held| held == 0)
+    {
+        book.released(pass.room);
+        super::mirror_files::publish_mirror_change(app);
     }
 }
 async fn audit_disabled(

@@ -114,6 +114,31 @@ impl Store {
             now_ms,
             None,
             &[],
+            false,
+        )
+    }
+    /// [`Self::retire_old_cached_mirror_interest_guarded`] for a Space whose mirror the user
+    /// freed: a last interest's mirror owner is removed rather than handed to a copy, so a blob
+    /// no other owner holds (a download, an own upload) is collected.
+    pub fn release_old_cached_mirror_interest_guarded(
+        &self,
+        room: RoomId,
+        epoch: u64,
+        expected: MirrorInterestObservation,
+        source: &MirrorCustodySourceSnapshot,
+        physical_revision: u64,
+        now_ms: u64,
+    ) -> Result<(), MirrorBookkeepingError> {
+        self.retire_cached_interest_in_write_checked(
+            room,
+            epoch,
+            expected,
+            source,
+            physical_revision,
+            now_ms,
+            None,
+            &[],
+            true,
         )
     }
     /// The App's exact negative sources are compared in the SAME deletion writer.
@@ -145,6 +170,7 @@ impl Store {
             now_ms,
             Some(input),
             sources,
+            false,
         )
     }
     fn retire_cached_interest_in_write_checked(
@@ -157,6 +183,7 @@ impl Store {
         now_ms: u64,
         reproof: Option<&MirrorInterestReproofInput>,
         sources: &[MirrorCustodySourceSnapshot],
+        release: bool,
     ) -> Result<(), MirrorBookkeepingError> {
         if source.target().room_id != room
             || source.binding() != expected.binding
@@ -265,7 +292,17 @@ impl Store {
             0,
             expected.binding.exact_bytes,
         )?;
-        if !other {
+        if !other && release {
+            crate::physical_blobs::transaction::release_scoped_attachment_mirror_in_write(
+                &write,
+                expected.binding.blob,
+                expected.binding.exact_bytes,
+                expected.binding.content_id,
+                physical_revision,
+                now_ms,
+                self.content_lease_now_ms(),
+            )?;
+        } else if !other {
             crate::physical_blobs::transaction::swap_scoped_attachment_mirror_in_write(
                 &write,
                 expected.binding.blob,

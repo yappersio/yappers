@@ -8,6 +8,11 @@
 //! member lost that standing, its consent is dropped here durably and
 //! `scoped-mirror-revoked` tells the webview once
 //! ([`spawn_revocation_events`]).
+//!
+//! Each mirrored Space keeps a storage limit beside its consent (`limitBytes`, `null` for
+//! unlimited); a Space newly mirrored, or one saved without the field, gets
+//! [`DEFAULT_MIRROR_LIMIT_BYTES`]. Turning a mirror off may also free what it held
+//! (`free`, see `ScopedRoomUseCases::free_mirror_on_off`).
 use super::scoped_spaces::{
     map_scoped_projection_error, map_scoped_room_error, parse_scoped_room_id, scoped_invalid_input,
     scoped_stale_binding,
@@ -33,6 +38,33 @@ pub(crate) const SCOPED_MIRROR_REVOKED_EVENT: &str = "scoped-mirror-revoked";
 
 const MAX_MIRROR_SPACES: usize = 256;
 const MAX_FILE_BYTES: u64 = (MAX_MIRROR_SPACES * (64 + 16) * 4) as u64;
+const GIB: u64 = 1024 * 1024 * 1024;
+/// The storage limit a Space newly mirrored gets: 25 GB, as the byte formatter counts them.
+const DEFAULT_MIRROR_LIMIT_BYTES: u64 = 25 * GIB;
+/// The least limit a user may set: 1 GB.
+const MIN_MIRROR_LIMIT_BYTES: u64 = GIB;
+
+/// One mirrored Space's saved preferences; `limit_bytes` is `None` for unlimited.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MirrorPreference {
+    #[serde(default = "default_limit")]
+    limit_bytes: Option<u64>,
+}
+fn default_limit() -> Option<u64> {
+    Some(DEFAULT_MIRROR_LIMIT_BYTES)
+}
+impl Default for MirrorPreference {
+    fn default() -> Self {
+        Self {
+            limit_bytes: default_limit(),
+        }
+    }
+}
+/// A limit a user may set: unlimited, or at least [`MIN_MIRROR_LIMIT_BYTES`].
+fn valid_limit(limit: Option<u64>) -> bool {
+    limit.is_none_or(|limit| limit >= MIN_MIRROR_LIMIT_BYTES)
+}
 fn read_mirrors(path: &Path) -> Result<Option<BTreeMap<String, serde_json::Value>>, String> {
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
@@ -52,7 +84,7 @@ fn read_mirrors(path: &Path) -> Result<Option<BTreeMap<String, serde_json::Value
 }
 pub(super) struct DesktopMirrorSpaces {
     path: PathBuf,
-    rooms: Mutex<BTreeSet<RoomId>>,
+    rooms: Mutex<BTreeMap<RoomId, MirrorPreference>>,
     saved: AtomicBool,
 }
 impl DesktopMirrorSpaces {
@@ -65,18 +97,21 @@ impl DesktopMirrorSpaces {
                 .unwrap_or_default()
                 .into_iter()
                 .filter_map(|(key, value)| {
-                    if !value.is_null() {
-                        return None;
-                    }
+                    // A Space saved with no fields reads as the defaults.
+                    let preference = serde_json::from_value::<Option<MirrorPreference>>(value)
+                        .ok()?
+                        .unwrap_or_default();
                     let room = parse_scoped_room_id(&key).ok()?;
-                    (*room.as_bytes() != [0; 32] && key == encode_id(room.as_bytes()))
-                        .then_some(room)
+                    (*room.as_bytes() != [0; 32]
+                        && key == encode_id(room.as_bytes())
+                        && valid_limit(preference.limit_bytes))
+                    .then_some((room, preference))
                 })
                 .take(MAX_MIRROR_SPACES)
                 .collect(),
             Err(error) => {
                 eprintln!("Desktop mirror preferences unreadable; mirrors off: {error}");
-                BTreeSet::new()
+                BTreeMap::new()
             }
         };
         Self {
@@ -89,31 +124,40 @@ impl DesktopMirrorSpaces {
         self.rooms
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+            .keys()
+            .copied()
+            .collect()
+    }
+    /// The storage limit of each mirrored Space that has one.
+    fn limits(&self) -> BTreeMap<RoomId, u64> {
+        self.rooms
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter_map(|(room, preference)| preference.limit_bytes.map(|limit| (*room, limit)))
+            .collect()
     }
     pub(super) fn export_rooms(&self) -> Result<BTreeSet<RoomId>, ()> {
         let rooms = self.rooms.lock().map_err(|_| ())?;
         if !self.saved.load(Ordering::Acquire) {
             return Err(());
         }
-        Ok(rooms.clone())
+        Ok(rooms.keys().copied().collect())
     }
+    /// Turns `room`'s mirror on (a Space already on keeps its limit; a new one gets the
+    /// default) or off.
     fn save(&self, room: RoomId, enabled: bool) -> Result<bool, DesktopStateError> {
         let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
         let mut next = rooms.clone();
         if enabled {
-            next.insert(room);
+            next.entry(room).or_default();
         } else {
             next.remove(&room);
         }
         if next.len() > MAX_MIRROR_SPACES {
             return Err(scoped_invalid_input());
         }
-        let stored: BTreeMap<String, ()> = next
-            .iter()
-            .map(|room| (encode_id(room.as_bytes()), ()))
-            .collect();
-        if let Err(error) = write_settings_file(&self.path, &stored) {
+        if let Err(error) = write_settings_file(&self.path, &stored(&next)) {
             eprintln!("Desktop mirror preference was not saved: {error}");
             // Failed enable never opts in. Failed disable stops this run's consent,
             // and the response explicitly says it was not saved for a restart.
@@ -127,6 +171,33 @@ impl DesktopMirrorSpaces {
         self.saved.store(true, Ordering::Release);
         Ok(true)
     }
+    /// Sets the storage limit of `room`, which must be mirrored. A limit not saved still holds
+    /// for this run, and the response says it was not saved for a restart.
+    fn save_limit(
+        &self,
+        room: RoomId,
+        limit_bytes: Option<u64>,
+    ) -> Result<bool, DesktopStateError> {
+        let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(preference) = rooms.get_mut(&room) else {
+            return Err(scoped_invalid_input());
+        };
+        preference.limit_bytes = limit_bytes;
+        if let Err(error) = write_settings_file(&self.path, &stored(&rooms)) {
+            eprintln!("Desktop mirror limit was not saved: {error}");
+            self.saved.store(false, Ordering::Release);
+            return Ok(false);
+        }
+        self.saved.store(true, Ordering::Release);
+        Ok(true)
+    }
+}
+/// The file form of `rooms`: each Space's id to its preferences.
+fn stored(rooms: &BTreeMap<RoomId, MirrorPreference>) -> BTreeMap<String, MirrorPreference> {
+    rooms
+        .iter()
+        .map(|(room, preference)| (encode_id(room.as_bytes()), *preference))
+        .collect()
 }
 
 #[derive(Debug, Serialize)]
@@ -147,6 +218,10 @@ pub struct MirrorSpaceStatus {
     space_id: String,
     held_bytes: u64,
     paused_for_disk: bool,
+    /// `None` is unlimited.
+    limit_bytes: Option<u64>,
+    /// No new file is fetched for the Space: its limit is reached.
+    at_limit: bool,
 }
 /// What `scoped-mirror-revoked` carries: the account whose mirror consent for
 /// the Space was dropped.
@@ -162,12 +237,24 @@ pub struct MirrorSpaceInput {
     binding: LocalDeviceBinding,
     space_id: String,
     enabled: bool,
+    /// Turning off: also free what the mirror held (see the module doc).
+    #[serde(default)]
+    free: bool,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MirrorLimitInput {
+    binding: LocalDeviceBinding,
+    space_id: String,
+    /// `None` is unlimited; otherwise at least 1 GB.
+    limit_bytes: Option<u64>,
 }
 impl DesktopState {
+    /// The limits first, so a Space's first pass already keeps within its own.
     pub(super) fn apply_mirror_spaces(&self) {
-        self.app
-            .scoped_rooms()
-            .set_mirrored_spaces(self.mirror_spaces.current());
+        let rooms = self.app.scoped_rooms();
+        rooms.set_mirror_limits(self.mirror_spaces.limits());
+        rooms.set_mirrored_spaces(self.mirror_spaces.current());
     }
     /// At most `MAX_MIRROR_SPACES` counter reads, never a walk of what they hold.
     fn mirror_status(&self) -> Vec<MirrorSpaceStatus> {
@@ -181,6 +268,8 @@ impl DesktopState {
                     space_id: encode_id(room.as_bytes()),
                     held_bytes: status.held_bytes,
                     paused_for_disk: status.paused_for_disk,
+                    limit_bytes: status.limit_bytes,
+                    at_limit: status.at_limit,
                 })
             })
             .collect()
@@ -211,24 +300,14 @@ impl DesktopState {
         input: MirrorSpaceInput,
     ) -> Result<MirrorSpacesResponse, DesktopStateError> {
         let room = parse_scoped_room_id(&input.space_id)?;
-        if *room.as_bytes() == [0; 32] {
+        if *room.as_bytes() == [0; 32] || input.enabled && input.free {
             return Err(scoped_invalid_input());
         }
         let context = self
             .capture_network_operation_context(scoped_stale_binding())
             .await?;
         let _operation = self.operations.lock().await;
-        if !self.network_operation_is_current(context)
-            || input.binding != LocalDeviceBinding::from_context(context)
-            || self
-                .app
-                .store()
-                .local_identity()
-                .map_err(|_| DesktopStateError::StateUnavailable)?
-                != Some(context.identity)
-        {
-            return Err(scoped_stale_binding());
-        }
+        self.require_current_binding(context, &input.binding)?;
         // A one-member page performs the existing current-member guard; then
         // the member needs the standing to mirror. Disabling stale consent
         // remains possible after leaving the Space or losing the standing.
@@ -248,9 +327,60 @@ impl DesktopState {
                 ));
             }
         }
+        // Noted before the mirror turns off, so its first OFF cleanup already frees.
+        if input.free && self.mirror_spaces.current().contains(&room) {
+            self.app.scoped_rooms().free_mirror_on_off(room);
+        }
         let saved = self.mirror_spaces.save(room, input.enabled)?;
         self.apply_mirror_spaces();
-        Ok(MirrorSpacesResponse {
+        Ok(self.mirror_spaces_saved(context, saved))
+    }
+    /// Sets a mirrored Space's storage limit; raising it resumes fetching at once.
+    async fn set_mirror_limit(
+        &self,
+        input: MirrorLimitInput,
+    ) -> Result<MirrorSpacesResponse, DesktopStateError> {
+        let room = parse_scoped_room_id(&input.space_id)?;
+        if *room.as_bytes() == [0; 32] || !valid_limit(input.limit_bytes) {
+            return Err(scoped_invalid_input());
+        }
+        let context = self
+            .capture_network_operation_context(scoped_stale_binding())
+            .await?;
+        let _operation = self.operations.lock().await;
+        self.require_current_binding(context, &input.binding)?;
+        let saved = self.mirror_spaces.save_limit(room, input.limit_bytes)?;
+        self.app
+            .scoped_rooms()
+            .set_mirror_limits(self.mirror_spaces.limits());
+        Ok(self.mirror_spaces_saved(context, saved))
+    }
+    /// A change's caller is still the session it was bound to.
+    fn require_current_binding(
+        &self,
+        context: super::NetworkOperationContext,
+        binding: &LocalDeviceBinding,
+    ) -> Result<(), DesktopStateError> {
+        if !self.network_operation_is_current(context)
+            || *binding != LocalDeviceBinding::from_context(context)
+            || self
+                .app
+                .store()
+                .local_identity()
+                .map_err(|_| DesktopStateError::StateUnavailable)?
+                != Some(context.identity)
+        {
+            return Err(scoped_stale_binding());
+        }
+        Ok(())
+    }
+    /// The response to a change that was `saved` or not.
+    fn mirror_spaces_saved(
+        &self,
+        context: super::NetworkOperationContext,
+        saved: bool,
+    ) -> MirrorSpacesResponse {
+        MirrorSpacesResponse {
             binding: LocalDeviceBinding::from_context(context),
             space_ids: self
                 .mirror_spaces
@@ -261,7 +391,7 @@ impl DesktopState {
             saved,
             status: self.mirror_status(),
             disk_pauses: self.app.scoped_rooms().mirror_disk_pauses(),
-        })
+        }
     }
 }
 
@@ -368,6 +498,13 @@ pub async fn scoped_set_mirror_space(
     state: State<'_, DesktopState>,
 ) -> Result<MirrorSpacesResponse, CommandError> {
     state.set_mirror_space(request).await.map_err(Into::into)
+}
+#[tauri::command]
+pub async fn scoped_set_mirror_limit(
+    request: MirrorLimitInput,
+    state: State<'_, DesktopState>,
+) -> Result<MirrorSpacesResponse, CommandError> {
+    state.set_mirror_limit(request).await.map_err(Into::into)
 }
 
 #[cfg(test)]
@@ -511,8 +648,31 @@ mod tests {
                 binding,
                 space_id: space_id.to_owned(),
                 enabled,
+                free: false,
             })
             .await
+    }
+
+    /// Asks `state` to set the storage limit of the mirror of `space_id`.
+    async fn set_limit(
+        state: &DesktopState,
+        space_id: &str,
+        limit_bytes: Option<u64>,
+    ) -> Result<MirrorSpacesResponse, DesktopStateError> {
+        let binding = state.mirror_spaces_response().await.unwrap().binding;
+        state
+            .set_mirror_limit(MirrorLimitInput {
+                binding,
+                space_id: space_id.to_owned(),
+                limit_bytes,
+            })
+            .await
+    }
+
+    /// What the mirror preferences file of `state` holds, read as at a restart.
+    fn reopened_limits(state: &DesktopState) -> (BTreeSet<RoomId>, BTreeMap<RoomId, u64>) {
+        let reopened = DesktopMirrorSpaces::open(state.app.store().data_dir());
+        (reopened.current(), reopened.limits())
     }
 
     /// A role `owner` defines in `space_id` with `bits` alone, assigned to
@@ -591,6 +751,121 @@ mod tests {
         give_role(&owner, &manager, &second, &["manage_space"]).await;
         set(&manager, &second, true).await.unwrap();
         assert!(manager.app.scoped_rooms().is_mirrored(second_room));
+    }
+
+    /// A Space newly mirrored gets the 25 GB default, here and in hub-app, and keeps it, a
+    /// custom limit or unlimited across a restart; a limit below 1 GB or for a Space not
+    /// mirrored is refused, and an entry saved without the field reads as the default.
+    #[tokio::test]
+    async fn a_new_mirror_gets_the_default_limit_and_its_limit_survives_a_restart() {
+        let (_owner_directory, owner) = ready_state().await;
+        let (_member_directory, member) = ready_state().await;
+        let space_id = space_with_member(&owner, &member).await;
+        let room = parse_scoped_room_id(&space_id).unwrap();
+        assert!(matches!(
+            set_limit(&owner, &space_id, Some(10 * GIB)).await,
+            Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
+        ));
+
+        let saved = set(&owner, &space_id, true).await.unwrap();
+        assert_eq!(saved.status.len(), 1);
+        assert_eq!(
+            saved.status[0].limit_bytes,
+            Some(DEFAULT_MIRROR_LIMIT_BYTES)
+        );
+        assert!(!saved.status[0].at_limit);
+        assert_eq!(
+            owner
+                .app
+                .scoped_rooms()
+                .mirror_status(room)
+                .unwrap()
+                .limit_bytes,
+            Some(DEFAULT_MIRROR_LIMIT_BYTES)
+        );
+        assert_eq!(
+            reopened_limits(&owner),
+            (
+                BTreeSet::from([room]),
+                BTreeMap::from([(room, DEFAULT_MIRROR_LIMIT_BYTES)])
+            )
+        );
+
+        let custom = set_limit(&owner, &space_id, Some(7 * GIB)).await.unwrap();
+        assert!(custom.saved);
+        assert_eq!(custom.status[0].limit_bytes, Some(7 * GIB));
+        assert_eq!(reopened_limits(&owner).1, BTreeMap::from([(room, 7 * GIB)]));
+        // Turning it on again keeps the limit it has.
+        set(&owner, &space_id, true).await.unwrap();
+        assert_eq!(reopened_limits(&owner).1, BTreeMap::from([(room, 7 * GIB)]));
+
+        let unlimited = set_limit(&owner, &space_id, None).await.unwrap();
+        assert_eq!(unlimited.status[0].limit_bytes, None);
+        assert_eq!(
+            owner
+                .app
+                .scoped_rooms()
+                .mirror_status(room)
+                .unwrap()
+                .limit_bytes,
+            None
+        );
+        assert_eq!(
+            reopened_limits(&owner),
+            (BTreeSet::from([room]), BTreeMap::new())
+        );
+        for refused in [Some(0), Some(GIB - 1)] {
+            assert!(matches!(
+                set_limit(&owner, &space_id, refused).await,
+                Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
+            ));
+        }
+
+        // Off forgets the limit; on again starts from the default.
+        set(&owner, &space_id, false).await.unwrap();
+        assert_eq!(reopened_limits(&owner), (BTreeSet::new(), BTreeMap::new()));
+        set(&owner, &space_id, true).await.unwrap();
+        assert_eq!(
+            reopened_limits(&owner).1,
+            BTreeMap::from([(room, DEFAULT_MIRROR_LIMIT_BYTES)])
+        );
+
+        // Saved with no fields, a Space reads as the default.
+        let path = owner.app.store().data_dir().join("mirror-spaces.json");
+        std::fs::write(&path, format!("{{\"{space_id}\":null}}")).unwrap();
+        assert_eq!(
+            reopened_limits(&owner),
+            (
+                BTreeSet::from([room]),
+                BTreeMap::from([(room, DEFAULT_MIRROR_LIMIT_BYTES)])
+            )
+        );
+        std::fs::write(&path, format!("{{\"{space_id}\":{{}}}}")).unwrap();
+        assert_eq!(
+            reopened_limits(&owner).1,
+            BTreeMap::from([(room, DEFAULT_MIRROR_LIMIT_BYTES)])
+        );
+    }
+
+    /// Freeing is only for turning a mirror off.
+    #[tokio::test]
+    async fn freeing_while_turning_a_mirror_on_is_refused() {
+        let (_owner_directory, owner) = ready_state().await;
+        let (_member_directory, member) = ready_state().await;
+        let space_id = space_with_member(&owner, &member).await;
+        let binding = owner.mirror_spaces_response().await.unwrap().binding;
+        assert!(matches!(
+            owner
+                .set_mirror_space(MirrorSpaceInput {
+                    binding,
+                    space_id: space_id.clone(),
+                    enabled: true,
+                    free: true,
+                })
+                .await,
+            Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
+        ));
+        assert!(owner.mirror_spaces.current().is_empty());
     }
 
     /// A member whose role stops allowing it loses its mirror at once: the

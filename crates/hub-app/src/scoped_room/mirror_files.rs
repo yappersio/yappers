@@ -15,6 +15,9 @@
 //!   max([`DISK_FLOOR_BYTES`], [`DISK_FLOOR_PERCENT`] % of it) free, and fetching resumes only
 //!   at [`DISK_RESUME_MARGIN_BYTES`] above that. Each pause counts one notice
 //!   ([`ScopedRoomUseCases::mirror_disk_pauses`]).
+//! - **Storage limit.** A Space may have a limit ([`ScopedRoomUseCases::set_mirror_limits`]):
+//!   no fetch starts that would take the bytes it holds, the maintained counter, past it.
+//!   Nothing held is deleted; the pass stops there and passes again once the limit changes.
 //! - **Off.** The job's stop token, a mirror that is no longer [`ScopedRoomUseCases::is_mirrored`]
 //!   and the runtime's shutdown each end a fetch in flight.
 use super::{ScopedRoomError, ScopedRoomUseCases};
@@ -117,6 +120,8 @@ pub(super) enum Fetched {
     Got,
     /// Not now: it waits for a retry, the disk is nearly full, or it failed.
     Skipped,
+    /// The Space's storage limit leaves no room for it: the pass fetches nothing more.
+    AtLimit,
     /// The job is cancelled or the Space is no longer mirrored.
     Stop,
 }
@@ -244,6 +249,19 @@ impl MirrorFetcher {
         stop: &CancellationToken,
     ) -> Fetched {
         let key = (request.room_id, request.content_id);
+        let book = app.scoped_room_runtime.cached_mirrors();
+        if let Some(limit) = book.limit(request.room_id) {
+            // One maintained counter row, never a walk of what the Space holds.
+            let Ok(held) = app.store().mirror_room_held_bytes(request.room_id) else {
+                return Fetched::Skipped;
+            };
+            if held.saturating_add(request.ciphertext_bytes) > limit {
+                if book.set_at_limit(request.room_id, true) {
+                    publish_mirror_change(app);
+                }
+                return Fetched::AtLimit;
+            }
+        }
         let now = Instant::now();
         // Paused for the disk, only the next recheck (`Self::wake`) reads the free space.
         if !self.retries.admits(key, now) || self.disk_recheck_at.is_some_and(|at| at > now) {
@@ -278,6 +296,9 @@ impl MirrorFetcher {
             let now = Instant::now();
             return match result {
                 Ok(()) => {
+                    if book.set_at_limit(request.room_id, false) {
+                        publish_mirror_change(app);
+                    }
                     self.retries.settled(key);
                     self.next_start = now.max(start) + self.pace(request.ciphertext_bytes);
                     Fetched::Got
@@ -406,6 +427,10 @@ pub struct ScopedMirrorStatus {
     pub held_bytes: u64,
     /// Fetching is paused because the data volume is nearly full.
     pub paused_for_disk: bool,
+    /// The Space's storage limit; `None` is unlimited.
+    pub limit_bytes: Option<u64>,
+    /// No new file is fetched: what it holds reached the limit, or the next file would cross it.
+    pub at_limit: bool,
 }
 
 impl ScopedRoomUseCases {
@@ -421,10 +446,35 @@ impl ScopedRoomUseCases {
                     "mirror held bytes are unreadable",
                 )),
             })?;
+        let book = self.app.scoped_room_runtime.cached_mirrors();
+        let limit_bytes = book.limit(room_id);
         Ok(ScopedMirrorStatus {
             held_bytes,
-            paused_for_disk: self.app.scoped_room_runtime.cached_mirrors().disk_paused(),
+            paused_for_disk: book.disk_paused(),
+            limit_bytes,
+            at_limit: book.at_limit(room_id)
+                || limit_bytes.is_some_and(|limit| held_bytes >= limit),
         })
+    }
+
+    /// Device-local storage limits of mirrored Spaces, in bytes; a Space left out is unlimited
+    /// (the disk floor still applies). Replaces every earlier limit. A Space whose limit
+    /// changed is passed again at once: raising it resumes fetching, lowering it below what is
+    /// held only stops new fetches.
+    pub fn set_mirror_limits(&self, limits: BTreeMap<RoomId, u64>) {
+        self.app
+            .scoped_room_runtime
+            .cached_mirrors()
+            .set_limits(limits);
+        publish_mirror_change(&self.app);
+    }
+
+    /// Frees what `room`'s mirror holds when it turns off next: the mirror owner of each file
+    /// it kept is removed rather than handed to normal eviction, so a file no other owner holds
+    /// is collected. A file the user downloaded or sent keeps its own owner and stays. Call it
+    /// before the mirror turns off; turning it on again first cancels it.
+    pub fn free_mirror_on_off(&self, room: RoomId) {
+        self.app.scoped_room_runtime.cached_mirrors().release(room);
     }
 
     /// How many times a nearly full disk paused this device's mirror fetching since the app

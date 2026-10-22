@@ -163,9 +163,58 @@
   white-space: pre-wrap;
 }
 
-/* Space mirror: what this device holds, a quiet second line of the toggle's description. */
-.hub-scope-mirror-control.hub-part-holding {
-  display: block;
-  margin-block-start: var(--hub-space-0-5);
+/* Space mirror: the storage limit row under the switch. The label and what the mirror holds of
+   the limit sit left; the slider (its own label kept for assistive technology only) and, with
+   Custom, the whole-GB field sit right, and wrap below the text when the panel is narrow. */
+.hub-scope-mirror-control.hub-part-limit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hub-space-2) var(--hub-space-3);
+}
+
+.hub-scope-mirror-control.hub-part-limit-text {
+  display: flex;
+  flex: 1 1 10rem;
+  flex-direction: column;
+  gap: var(--hub-space-0-5);
+  min-inline-size: 0;
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-caption);
   overflow-wrap: anywhere;
+}
+
+.hub-scope-mirror-control.hub-part-limit-text b {
+  color: var(--hub-text-primary);
+  font: var(--hub-type-body);
+  font-weight: 600;
+}
+
+.hub-scope-mirror-control.hub-part-limit[data-at-limit] .hub-part-usage {
+  color: var(--hub-warning-ink);
+}
+
+.hub-scope-mirror-control.hub-part-limit-controls {
+  display: flex;
+  flex: 0 1 15rem;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--hub-space-2);
+  min-inline-size: min(100%, 12rem);
+  margin-inline-start: auto;
+  /* Room for the thumb at either end of the track. */
+  padding-inline: var(--hub-space-2);
+}
+
+.hub-scope-mirror-control.hub-part-limit-controls .hub-scope-slider.hub-part-label {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.hub-scope-mirror-control.hub-part-limit-controls .hub-scope-slider.hub-part-value {
+  grid-column: 1 / -1;
 }

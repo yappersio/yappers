@@ -343,6 +343,7 @@ pub fn run() {
             commands::get_app_snapshot,
             state::mirror_spaces::scoped_mirror_spaces,
             state::mirror_spaces::scoped_set_mirror_space,
+            state::mirror_spaces::scoped_set_mirror_limit,
             commands::get_account_sync_diagnostic,
             commands::get_dm_history_sync_status,
             commands::get_network_diagnostic,
