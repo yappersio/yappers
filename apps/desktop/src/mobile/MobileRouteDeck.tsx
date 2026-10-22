@@ -3,7 +3,9 @@ import { UNSAFE_LocationContext, useLocation, useOutlet } from "react-router";
 import { RegionHostsContext, ScenePlacementContext, type RegionHosts } from "../app/shell/RegionSlots";
 import { activeMobileMotion } from "../shared/theme/mobileKit";
 
-const tabPaths = new Set(["/home", "/messages", "/messages/classic", "/spaces", "/activity"]);
+// The four bottom-navigation roots, as MobileShell's `tabRoot` names them; Home and Activity are
+// pushed pages.
+const tabPaths = new Set(["/people", "/messages", "/messages/classic", "/spaces", "/settings"]);
 type Entry = { key: string; outlet: ReactNode; location: React.ContextType<typeof UNSAFE_LocationContext>; hosts: RegionHosts };
 function hostsFor(parent: RegionHosts): RegionHosts {
   return Object.fromEntries(Object.entries(parent).map(([name]) => {
@@ -44,17 +46,21 @@ export function MobileRouteDeck({ accountId }: { accountId: string }) {
   useLayoutEffect(() => {
     if (!parent) return;
     for (const [name, host] of Object.entries(current.hosts)) parent[name as keyof RegionHosts]?.replaceChildren(host);
+    // The stage's ref attaches after this child's first layout effect: the first route is still
+    // recorded, so the next one enters with its motion. This is the only route entrance.
     const stage = placement?.stage.current;
-    if (stage && previous.current !== path) {
-      stage.scrollTop = scrolls.current.get(scrollKey) ?? 0;
-      const reduced = document.documentElement.dataset.hubMotion === "reduced" || matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (previous.current !== path) {
       animation.current?.cancel();
-      if (previous.current && !reduced) {
-        // The applied look's mobile motion: a tab settles in place, a page pushes or pops.
-        const motion = activeMobileMotion();
-        const tab = tabPaths.has(path);
-        animation.current = stage.animate(tab ? motion.tab : pop.current ? motion.pop : motion.push,
-          { duration: tab ? motion.durations.tab : motion.durations.route, easing: motion.easing });
+      if (stage) {
+        stage.scrollTop = scrolls.current.get(scrollKey) ?? 0;
+        const reduced = document.documentElement.dataset.hubMotion === "reduced" || matchMedia("(prefers-reduced-motion: reduce)").matches;
+        if (previous.current && !reduced) {
+          // The applied look's mobile motion: a tab settles in place, a page pushes or pops.
+          const motion = activeMobileMotion();
+          const tab = tabPaths.has(path);
+          animation.current = stage.animate(tab ? motion.tab : pop.current ? motion.pop : motion.push,
+            { duration: tab ? motion.durations.tab : motion.durations.route, easing: motion.easing });
+        }
       }
       previous.current = path; pop.current = false;
       window.dispatchEvent(new CustomEvent("hub:mobile-route", { detail: path }));

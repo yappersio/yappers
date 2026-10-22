@@ -122,8 +122,7 @@
   .mobile-nav-fallback { display: grid; padding: var(--hub-space-2); }
   .mobile-nav-fallback button { display: flex; align-items: center; gap: var(--hub-space-3); min-block-size: 48px; border: 0; text-align: start; background: transparent; color: inherit; font: inherit; }
   .mobile-shell :is(button,a):focus-visible { outline: var(--hub-focus-width) solid var(--hub-focus-ring); outline-offset: calc(-1 * var(--hub-focus-width)); }
-  .mobile-shell[data-page="open"] .mobile-stage-content { animation: hub-mobile-page-in var(--hub-motion-utility) var(--hub-ease-standard); }
-  @media (prefers-reduced-motion: reduce) { .mobile-drawer, .mobile-drawer-scrim { transition: none; } .mobile-shell[data-page="open"] .mobile-stage-content { animation: none; } }
+  /* A pushed page enters once, through MobileRouteDeck's motion: no CSS entrance on the stage. */
+  @media (prefers-reduced-motion: reduce) { .mobile-drawer, .mobile-drawer-scrim { transition: none; } }
   :root[data-hub-motion="reduced"] .mobile-drawer, :root[data-hub-motion="reduced"] .mobile-drawer-scrim { transition: none; }
-  :root[data-hub-motion="reduced"] .mobile-shell[data-page="open"] .mobile-stage-content { animation: none; }
 }

@@ -248,8 +248,7 @@ export function HubComposer({
       const line = Number.parseFloat(style.lineHeight) || 24;
       const padding = (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.paddingBottom) || 0);
       const border = (Number.parseFloat(style.borderTopWidth) || 0) + (Number.parseFloat(style.borderBottomWidth) || 0);
-      const visible = Number.parseFloat(document.documentElement.style.getPropertyValue("--hub-mobile-viewport-height"));
-      const viewport = Math.min(window.visualViewport?.height ?? window.innerHeight, Number.isFinite(visible) && visible > 0 ? visible : Number.POSITIVE_INFINITY);
+      const viewport = mobileViewportHeight();
       const minimum = Math.max(48, line + padding + border);
       const maximum = Math.max(minimum, Math.min(5 * line + padding + border, viewport * .28));
       // Measure from zero, including padding once. Never let the textarea's previous
@@ -271,17 +270,25 @@ export function HubComposer({
   useLayoutEffect(() => resizeInput(), [value, resizeInput]);
   useLayoutEffect(() => {
     if (!isMobileRuntime()) return;
-    let frame = 0, width = -1;
+    // The phone's font scale changes the field's line height, so it counts as a viewport change.
+    const viewportKey = () => `${mobileViewportHeight()}:${document.documentElement.style.getPropertyValue("--hub-mobile-font-scale")}`;
+    let frame = 0, width = -1, viewport = viewportKey();
     const schedule = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; resizeInput(); }); };
     const observer = new ResizeObserver(([entry]) => {
       if (entry && entry.contentRect.width !== width) { width = entry.contentRect.width; schedule(); }
     });
+    // A viewport event (the keyboard, a focus scroll) measures the field again only when what its
+    // cap reads changed: every measure lays the page out.
+    const viewportChanged = () => {
+      const next = viewportKey();
+      if (next !== viewport) { viewport = next; schedule(); }
+    };
     const element = input.current;
     if (element?.parentElement) observer.observe(element.parentElement);
-    window.visualViewport?.addEventListener("resize", schedule);
-    window.addEventListener("hub:mobile-viewport", schedule);
+    window.visualViewport?.addEventListener("resize", viewportChanged);
+    window.addEventListener("hub:mobile-viewport", viewportChanged);
     return () => { observer.disconnect(); if (frame) cancelAnimationFrame(frame);
-      window.visualViewport?.removeEventListener("resize", schedule); window.removeEventListener("hub:mobile-viewport", schedule); };
+      window.visualViewport?.removeEventListener("resize", viewportChanged); window.removeEventListener("hub:mobile-viewport", viewportChanged); };
   }, [resizeInput]);
 
   // Opening an edit loads the message text with the caret at its end (8.2 C).
@@ -560,4 +567,10 @@ const numbers = new Intl.NumberFormat();
 
 function defaultCounter(value: number, max: number): string {
   return `${numbers.format(value)} / ${numbers.format(max)}`;
+}
+
+/** The visible height a phone field's cap reads: the visual viewport, or less where the native window reports less. */
+function mobileViewportHeight(): number {
+  const visible = Number.parseFloat(document.documentElement.style.getPropertyValue("--hub-mobile-viewport-height"));
+  return Math.min(window.visualViewport?.height ?? window.innerHeight, Number.isFinite(visible) && visible > 0 ? visible : Number.POSITIVE_INFINITY);
 }
