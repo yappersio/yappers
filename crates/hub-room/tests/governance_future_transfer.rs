@@ -434,7 +434,10 @@ fn a_transfer_waiting_for_a_parent_does_not_race() {
         GovernanceVerdict::Pending(GovernanceWait::FutureDated)
     );
     let legitimate = space.transfer(membership, vec![membership], 400);
-    let resting = space.transfer(membership, vec![membership, waiting_id], 401);
+    // Causal parents are a strictly ascending id set.
+    let mut parents = vec![membership, waiting_id];
+    parents.sort_unstable();
+    let resting = space.transfer(membership, parents, 401);
     let legitimate_id = legitimate.unsigned.operation_id;
     let resting_id = resting.unsigned.operation_id;
     space.history.extend([legitimate, resting]);
