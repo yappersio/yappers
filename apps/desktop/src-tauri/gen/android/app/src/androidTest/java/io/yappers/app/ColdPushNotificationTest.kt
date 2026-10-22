@@ -31,7 +31,12 @@ class ColdPushNotificationTest {
     private fun coreFiles() = context.filesDir.walkTopDown().map { it.relativeTo(context.filesDir).path }.filterNot(::sdkFile).toSet()
     private fun nativeLoaded() = File("/proc/self/maps").readText().contains("libhub_desktop_lib.so")
     private fun token() = JSONObject(storage.getString("coldCallReceipt", "{}")!!).getString("token")
-    private fun notice(tag: String) = manager.activeNotifications.single { it.tag == tag }.notification
+    private fun notice(tag: String): Notification {
+        // NotificationManager queues posts/replacements in the system process. Let that
+        // delivery settle before asserting the exact notification, including a locale change.
+        SystemClock.sleep(150)
+        return manager.activeNotifications.single { it.tag == tag }.notification
+    }
 
     @Before fun coldProcess() {
         assertFalse("The test must start without Tauri/Rust", nativeLoaded())

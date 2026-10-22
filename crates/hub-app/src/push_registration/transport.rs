@@ -43,6 +43,59 @@ pub(crate) fn wall_ms() -> u64 {
 }
 
 impl PushNetwork {
+    pub(crate) async fn wake_sibling(
+        &self,
+        target: (hub_core::ids::DeviceId, u32),
+    ) -> Result<(), PushAttemptError> {
+        let request = crate::run_store_work(|| {
+            let authority = self
+                .app
+                .current_manifest_authority(self.account_id)
+                .map_err(|_| PushAttemptError::Retry)?;
+            let inbox = MailboxInbox::new_with_authority(
+                Arc::clone(&self.app),
+                Arc::clone(&self.device),
+                authority,
+            )
+            .map_err(|_| PushAttemptError::Retry)?;
+            inbox
+                .validate_current(&self.endpoint)
+                .map_err(|_| PushAttemptError::Retry)?;
+            let mut id = [0; 16];
+            OsEntropy
+                .fill(&mut id)
+                .map_err(|_| PushAttemptError::Retry)?;
+            inbox
+                .authorized_request(
+                    MailboxOperation::WAKE_SIBLING,
+                    MailboxRequestId::from_bytes(id),
+                    wall_ms(),
+                    &hub_core::push::MailboxWakeSiblingIntent {
+                        version: WireVersion::new(),
+                        device_id: target.0,
+                        device_generation: target.1,
+                        ext: Default::default(),
+                    },
+                )
+                .map_err(|_| PushAttemptError::Retry)
+        })?;
+        let destination = crate::run_store_work(|| {
+            let fallback = crate::DefaultMailboxRoute::from_endpoint_addr(self.destination.clone())
+                .map_err(|_| PushAttemptError::Retry)?;
+            self.app
+                .preferred_local_mailbox_route(&fallback)
+                .map(|route| route.destination())
+                .map_err(|_| PushAttemptError::Retry)
+        })?;
+        match MailboxClient::new()
+            .wake_sibling(&self.endpoint, destination, &request)
+            .await
+        {
+            Ok(response) if response.outcome == MailboxOutcome::ACCEPTED => Ok(()),
+            _ => Err(PushAttemptError::Retry),
+        }
+    }
+
     pub fn mailbox_endpoint_id(&self) -> IrohEndpointId {
         IrohEndpointId::from_bytes(*self.destination.id.as_bytes())
     }
@@ -162,10 +215,35 @@ impl PushNetwork {
         class: PushWakeClass,
         budget: Duration,
     ) -> PushWakeOutcome {
-        let Some(poll) = &self.poll else {
-            return PushWakeOutcome::default();
+        let deadline = tokio::time::Instant::now() + budget;
+        let space_window = class == PushWakeClass::MESSAGE;
+        // Ask live authenticated Space sessions for their current digests immediately;
+        // the existing bounded session scheduler also reconsiders disconnected Spaces.
+        // No mailbox metadata identifies a Space, and no second sync loop is created.
+        if space_window && !budget.is_zero() {
+            // The hint proves no account state. Reuse the existing once-per-minute weak
+            // hint path so a device can learn a Space it has not synced yet.
+            self.app
+                .wake_account_sync_for_unverified_copy(self.account_id);
+            self.app.sibling_wake.catchup.notify_waiters();
+            self.app.scoped_room_runtime.request_push_catchup();
+        }
+        let (fetched_items, timed_out) = match &self.poll {
+            Some(poll) => {
+                bounded_fetch(
+                    poll.poll_now(),
+                    deadline.saturating_duration_since(tokio::time::Instant::now()),
+                )
+                .await
+            }
+            None => (0, false),
         };
-        let (fetched_items, timed_out) = bounded_fetch(poll.poll_now(), budget).await;
+        if space_window {
+            // A content-free hint cannot identify which Space must catch up. Keep the native
+            // wake invocation alive for its existing bounded window while normal peer sync
+            // and local notification observers run. No polling or second fetch loop.
+            tokio::time::sleep_until(deadline).await;
+        }
         let incoming_call = (class == PushWakeClass::CALL)
             .then(|| self.app.dm_calls().current())
             .flatten()

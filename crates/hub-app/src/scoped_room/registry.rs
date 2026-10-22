@@ -368,6 +368,7 @@ impl ScopedMembershipChanges {
 /// Local scheduling hints, not protocol state. Lag is recovered by bounded audit.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum ScopedRuntimeEvent {
+    PushWake,
     Room(RoomId),
     Priority(RoomId),
     Activity(RoomId),
@@ -1960,6 +1961,9 @@ impl ScopedRoomRuntime {
         &self,
     ) -> &crate::scoped_session_priorities::ScopedSessionPriorityStore {
         &self.session_priorities
+    }
+    pub(crate) fn request_push_catchup(&self) {
+        self.runtime_events.publish(ScopedRuntimeEvent::PushWake);
     }
     pub(crate) fn notify_session_priority_changed(&self, room: RoomId) {
         self.runtime_events

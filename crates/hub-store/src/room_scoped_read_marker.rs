@@ -6,16 +6,9 @@
 //! position are literally the same coordinate, never two independent
 //! notions of "where am I".
 //!
-//! Unlike the removed legacy room path's read markers, this table is neither
-//! encrypted nor sealed to a device key. The owner decided (ADR
-//! 0055 plan doc, "S7 decisions") that a *scoped* read marker is local to
-//! this device and never travels anywhere -- syncing one to an account's
-//! other devices would need a whole new signed operation kind, and
-//! same-account device sync of rooms is already deferred past the MVP --
-//! so there is no cross-device confidentiality boundary for this table to
-//! enforce: the store itself is already this one device's own local
-//! database, and a row here is never transmitted or read by any other
-//! process.
+//! The table remains device-local and never overwrites a sibling's UI markers.
+//! Batch 15 derives signed account-private read receipts from these positions to suppress
+//! sibling wakes. Those receipts use existing own-account sync, never Space dissemination.
 //!
 //! `hub-app`'s `scoped_room::read_marker` module is the use-case layer on
 //! top of this table: it resolves a caller's target message to a position
@@ -111,6 +104,38 @@ impl Store {
     /// `local_account_id`'s current read-marker position for `room_id`'s
     /// `channel_id`, or `None` if this device has never marked anything
     /// read there.
+    /// Bounded restart replay for account-private wake suppression. A corrupt row is skipped.
+    pub fn room_scoped_read_markers(
+        &self,
+        account: AccountId,
+    ) -> Result<Vec<(RoomId, RoomChannelId, RoomScopedReadMarkerPosition)>, RoomScopedReadMarkerError>
+    {
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::ROOM_SCOPED_READ_MARKERS)?;
+        let mut result = Vec::new();
+        for row in table
+            .range::<&[u8]>(account.as_bytes().as_slice()..)?
+            .take(MAX_ROOM_SCOPED_READ_MARKERS)
+        {
+            let Ok((key, value)) = row else { continue };
+            let key = key.value();
+            if !key.starts_with(account.as_bytes()) {
+                break;
+            }
+            if key.len() != KEY_BYTES {
+                continue;
+            }
+            let Ok(position) = decode_value(value.value()) else {
+                continue;
+            };
+            let room = RoomId::from_bytes(key[32..64].try_into().expect("checked key length"));
+            let channel =
+                RoomChannelId::from_bytes(key[64..].try_into().expect("checked key length"));
+            result.push((room, channel, position));
+        }
+        Ok(result)
+    }
+
     pub fn room_scoped_read_marker(
         &self,
         local_account_id: AccountId,
@@ -356,6 +381,46 @@ store_error_from_redb!(RoomScopedReadMarkerError);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wake_read_replay_skips_a_corrupt_row_and_never_crosses_accounts() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let (account, room, channel) = scope();
+        let last = RoomChannelId::from_bytes([255; 32]);
+        store
+            .advance_room_scoped_read_marker(account, room, channel, position(1, 1))
+            .unwrap();
+        store
+            .advance_room_scoped_read_marker(account, room, last, position(2, 2))
+            .unwrap();
+        store
+            .advance_room_scoped_read_marker(
+                AccountId::from_bytes([250; 32]),
+                room,
+                channel,
+                position(3, 3),
+            )
+            .unwrap();
+        let write = store.database().begin_write().unwrap();
+        {
+            let mut table = write.open_table(schema::ROOM_SCOPED_READ_MARKERS).unwrap();
+            table
+                .insert(
+                    encode_key(account, room, RoomChannelId::from_bytes([127; 32])).as_slice(),
+                    &[9u8][..],
+                )
+                .unwrap();
+        }
+        write.commit().unwrap();
+        assert_eq!(
+            store.room_scoped_read_markers(account).unwrap(),
+            vec![
+                (room, channel, position(1, 1)),
+                (room, last, position(2, 2))
+            ]
+        );
+    }
 
     #[test]
     fn full_marker_table_refuses_new_channels_but_existing_markers_advance() {

@@ -199,6 +199,31 @@ impl MailboxPushRegisterIntent {
     }
 }
 
+extensions! {
+    pub struct MailboxWakeSiblingIntentExt {}
+}
+
+/// Inbox-owner-only, content-free wake of another registered device.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MailboxWakeSiblingIntent {
+    pub version: WireVersion,
+    pub device_id: crate::ids::DeviceId,
+    pub device_generation: u32,
+    pub ext: MailboxWakeSiblingIntentExt,
+}
+
+impl MailboxWakeSiblingIntent {
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        if self.device_generation == 0
+            || self.device_id.as_bytes() == &[0; 32]
+            || !small_region(&self.ext)
+        {
+            return Err(CanonicalShapeError::new("invalid mailbox-wake-sibling-v1"));
+        }
+        Ok(())
+    }
+}
+
 /// One wake a mailbox asks of its gateway.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PushWake {
@@ -293,6 +318,12 @@ macro_rules! canonical_push {
     };
 }
 
+canonical_push!(
+    MailboxWakeSiblingIntent,
+    "mailbox-wake-sibling-v1",
+    1_024,
+    MailboxWakeSiblingIntent::validate_shape
+);
 canonical_push!(
     SealedPushRegistration,
     "sealed-push-registration-v1",

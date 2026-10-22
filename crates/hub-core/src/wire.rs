@@ -914,6 +914,8 @@ open_u16_registry!(
         SPACE_DIRECTORY_LEFT = 16,
         ACCOUNT_CHECKPOINT = 17,
         DEVICE_FEATURES = 18,
+        SIBLING_WAKE_STATE = 19,
+        SIBLING_WAKE_READS = 20,
     }
     reserved [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
 );
@@ -1211,6 +1213,7 @@ closed_u16_registry!(
         TIME = 16,
         // 17: R5, a device leaves its sealed push registration, or takes it away.
         PUSH_REGISTER = 17,
+        WAKE_SIBLING = 18,
         // 10 to 14 named the Space mailbox operations, gone with P2.3 (ADR 0057 D1); never reuse
         // them.
     }

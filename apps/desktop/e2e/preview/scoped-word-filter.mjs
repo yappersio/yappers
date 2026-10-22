@@ -279,7 +279,7 @@ export function wordFilterHandlers(context, messages) {
         reactions: [],
         pinned: false,
         blockedAuthor: false,
-        newcomer: false,
+        newcomer: false, roleMention: false,
         replyTo: null,
         review: null,
       };

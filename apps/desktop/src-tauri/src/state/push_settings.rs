@@ -68,6 +68,68 @@ impl DesktopPushSettings {
         }
     }
 }
+impl DesktopState {
+    pub(crate) fn sibling_wake_interests(
+        &self,
+        account: &str,
+        enabled: bool,
+        all_spaces: Vec<String>,
+        channels: Vec<(String, String, bool)>,
+        muted: Vec<String>,
+    ) -> Result<(), String> {
+        let account =
+            super::parse_account_id(account).map_err(|_| "invalid_wake_selector".to_owned())?;
+        if self
+            .app
+            .store()
+            .local_identity()
+            .map_err(|e| e.to_string())?
+            .is_none_or(|id| id.account_id() != account)
+        {
+            return Err("account_mismatch".into());
+        }
+        let channels = channels
+            .into_iter()
+            .map(|(room, channel, all)| {
+                Ok(hub_core::sibling_wake::WakeChannel {
+                    room: super::attachment_selections::parse_room_id(&room)
+                        .map_err(|_| "invalid_wake_selector".to_owned())?,
+                    channel: super::attachment_selections::parse_channel_id(&channel)
+                        .map_err(|_| "invalid_wake_selector".to_owned())?,
+                    all,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let muted = muted
+            .into_iter()
+            .map(|room| {
+                super::attachment_selections::parse_room_id(&room)
+                    .map_err(|_| "invalid_wake_selector".to_owned())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let all_spaces = all_spaces
+            .into_iter()
+            .map(|room| {
+                super::attachment_selections::parse_room_id(&room)
+                    .map_err(|_| "invalid_wake_selector".to_owned())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if let Err(error) = self
+            .app
+            .set_sibling_wake_space_interests(account, enabled, all_spaces, channels, muted)
+        {
+            self.app
+                .set_sibling_wake_interests(account, false, vec![], vec![])
+                .map_err(str::to_owned)?;
+            tracing::warn!(
+                error,
+                "sibling wake interests exceed their bound; wakes disabled for this device"
+            );
+        }
+        Ok(())
+    }
+}
+
 impl Drop for DesktopPushSettings {
     fn drop(&mut self) {
         self.stop();

@@ -21,7 +21,7 @@ function baseMessage(content: unknown, delivery: unknown = null) {
     reactions: [],
     pinned: false,
     blockedAuthor: false,
-    newcomer: false,
+    newcomer: false, roleMention: false,
     replyTo: null,
     review: null,
   };
@@ -44,7 +44,7 @@ describe("parseScopedMessage: available content", () => {
       reactions: [],
       pinned: false,
       blockedAuthor: false,
-      newcomer: false,
+      newcomer: false, roleMention: false,
       replyTo: null,
       review: null,
     });

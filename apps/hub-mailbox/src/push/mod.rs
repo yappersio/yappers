@@ -147,6 +147,41 @@ impl MailboxPush {
         })
     }
 
+    /// Uses the already validated inbox-owner command. Target lookup cannot cross inboxes.
+    pub(crate) fn wake_sibling(
+        &self,
+        command: &hub_core::mailbox::MailboxDeviceCommandUnsigned,
+        intent: &DecodedMailboxIntent,
+        now_ms: u64,
+    ) -> MailboxOutcome {
+        let DecodedMailboxIntent::WakeSibling(intent) = intent else {
+            return MailboxOutcome::REJECTED;
+        };
+        if intent.device_id == command.device_id {
+            return MailboxOutcome::REJECTED;
+        }
+        let key = DeviceKey {
+            inbox: command.mailbox_inbox_id,
+            device: intent.device_id,
+            generation: intent.device_generation,
+        };
+        match self.store.sealed_for([key], now_ms) {
+            Ok(devices) if devices.is_empty() => MailboxOutcome::ACCEPTED,
+            Ok(devices) => {
+                if self.waker.wake(WakeRequest {
+                    devices,
+                    class: PushWakeClass::MESSAGE,
+                    sibling: true,
+                }) {
+                    MailboxOutcome::ACCEPTED
+                } else {
+                    MailboxOutcome::RETRY_LATER
+                }
+            }
+            _ => MailboxOutcome::RETRY_LATER,
+        }
+    }
+
     /// A packet for `inbox`, sealed to `slots`, was stored: wakes those of
     /// its devices that registered. A stranger's call wakes as a message, so
     /// a stranger never rings a phone.
@@ -176,7 +211,11 @@ impl MailboxPush {
                 return;
             }
         };
-        if !self.waker.wake(WakeRequest { devices, class }) {
+        if !self.waker.wake(WakeRequest {
+            devices,
+            class,
+            sibling: false,
+        }) {
             eprintln!("mailbox push dropped a wake: its queue is full");
         }
     }

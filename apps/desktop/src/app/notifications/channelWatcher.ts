@@ -108,7 +108,7 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
     // Discord reply pings the author it answers. A newcomer on probation mentions nobody (6e E3).
     const mentions = (message: ScopedMessage) =>
       message.newcomer !== true &&
-      (message.replyTo?.mentionsReader === true ||
+      (message.roleMention === true || message.replyTo?.mentionsReader === true ||
         (message.content.kind === "available" && mentionsAny(message.content.text ?? "", names)));
     // The notice tells of the message that mentions the reader, else of the newest one.
     const subject = result.fresh.find(mentions) ?? result.fresh[0];

@@ -11,7 +11,7 @@ use tokio::{sync::watch, time::Instant};
 
 mod state;
 pub use state::*;
-mod transport;
+pub(crate) mod transport;
 pub use transport::{PushNetwork, PushWakeOutcome};
 
 pub const PUSH_REFRESH: Duration = Duration::from_secs(7 * 24 * 60 * 60);

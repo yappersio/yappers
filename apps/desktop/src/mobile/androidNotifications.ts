@@ -99,7 +99,8 @@ export function syncAndroidNotifications() {
   session.ready = requestAndroidNative("notifications.context", { accountId: session.accountId, sessionId: session.id,
     enabled: prefs.desktop, sounds: soundsAudible(prefs), showContent: prefs.showContent,
     doNotDisturb: prefs.doNotDisturb, locked: session.locked(), ...copy }).then(acceptStatus).catch(() => undefined);
-  if (isAndroidRuntime()) pushBackgroundPolicy(session.accountId, background);
+  // Both mobile platforms publish account-private wake interests through Rust.
+  pushBackgroundPolicy(session.accountId, background);
   void drain(session);
 }
 export function startAndroidNotifications(accountId: string, locked: () => boolean, copy: () => NativeCopy, open: (target: NoticeTarget) => NoticeTargetOutcome): () => void {
@@ -112,7 +113,16 @@ export function startAndroidNotifications(accountId: string, locked: () => boole
   const unsubscribe = notificationPreferencesStore.subscribe(changed);
   const stopLevels = notificationLevelsStore.subscribe(changed);
   if (isAndroidRuntime()) void requestAndroidNative("background.session", { active: true }).catch(() => undefined);
-  const readinessChanged = () => { if (session.pending.some(target => targetReady(session, target))) void drain(session); };
+  let policyQueued = false;
+  const readinessChanged = () => {
+    if (session.pending.some(target => targetReady(session, target))) void drain(session);
+    if (policyQueued) return;
+    policyQueued = true;
+    queueMicrotask(() => {
+      policyQueued = false;
+      if (active(session)) pushBackgroundPolicy(session.accountId, session.copy().background);
+    });
+  };
   const stopCanonical = canonicalStore.subscribe(readinessChanged);
   const stopQueries = scopedSpaceQueryStore.subscribe(readinessChanged);
   const stopGroups = subscribeGroupData(readinessChanged);
@@ -134,8 +144,8 @@ export function startAndroidNotifications(accountId: string, locked: () => boole
       // known reset/departure; unknown bootstrap state keeps the private held tap.
       void requestAndroidNative("notifications.context", { accountId: null, sessionId: "", enabled: false, locked: true, resetQueued }).catch(() => undefined);
       // A locked or remounted owner keeps the background connection; a departed account ends it.
-      if (resetQueued && isAndroidRuntime()) {
-        void requestAndroidNative("background.session", { active: false }).catch(() => undefined);
+      if (resetQueued) {
+        if (isAndroidRuntime()) void requestAndroidNative("background.session", { active: false }).catch(() => undefined);
         pushBackgroundPolicy(null, session.copy().background);
       }
     }

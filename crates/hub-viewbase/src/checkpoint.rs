@@ -323,7 +323,15 @@ fn rotating_current_set_from_operations<'a>(
     let mut current: BTreeSet<_> = profile_heads.iter().copied().collect();
     let mut joined = BTreeMap::<_, ((u64, OperationId), (u64, OperationId))>::new();
     let mut left = BTreeSet::new();
-    let mut features = BTreeMap::<SourceSelectorKey, (u64, OperationId)>::new();
+    let mut features = BTreeMap::<(hub_core::ids::DeviceId, u32, u16), (u64, OperationId)>::new();
+    let mut wake_reads = BTreeMap::<
+        _,
+        (
+            u64,
+            hub_core::ids::RoomOperationId,
+            std::cmp::Reverse<OperationId>,
+        ),
+    >::new();
     for op in operations {
         let unsigned = &op.unsigned;
         let body = &unsigned.id_body;
@@ -340,6 +348,20 @@ fn rotating_current_set_from_operations<'a>(
             continue;
         };
         let kind = payload.operation_kind;
+        if kind == AccountOperationKind::SIBLING_WAKE_READS {
+            if let Ok(update) = decode_canonical_body::<hub_core::sibling_wake::SiblingWakeReads>(
+                payload.operation_body.as_slice(),
+            ) {
+                for read in update.reads.as_slice() {
+                    let rank = (read.created_at_ms, read.operation, std::cmp::Reverse(id));
+                    wake_reads
+                        .entry((read.room, read.channel))
+                        .and_modify(|old| *old = (*old).max(rank))
+                        .or_insert(rank);
+                }
+                continue;
+            }
+        }
         if kind == AccountOperationKind::PROFILE_SET
             || kind == AccountOperationKind::ACCOUNT_CHECKPOINT
         {
@@ -373,15 +395,27 @@ fn rotating_current_set_from_operations<'a>(
                 current.insert(id);
                 continue;
             }
-        } else if kind == AccountOperationKind::DEVICE_FEATURES {
-            if decode_canonical_body::<hub_core::domain::DeviceFeatures>(
-                payload.operation_body.as_slice(),
-            )
-            .is_ok()
+        } else if kind == AccountOperationKind::DEVICE_FEATURES
+            || kind == AccountOperationKind::SIBLING_WAKE_STATE
+        {
+            if (kind == AccountOperationKind::DEVICE_FEATURES
+                && decode_canonical_body::<hub_core::domain::DeviceFeatures>(
+                    payload.operation_body.as_slice(),
+                )
+                .is_ok())
+                || (kind == AccountOperationKind::SIBLING_WAKE_STATE
+                    && decode_canonical_body::<hub_core::sibling_wake::SiblingWakeState>(
+                        payload.operation_body.as_slice(),
+                    )
+                    .is_ok())
             {
                 let rank = (body.source_seq, id);
                 features
-                    .entry((body.author_device_id, body.author_device_generation))
+                    .entry((
+                        body.author_device_id,
+                        body.author_device_generation,
+                        kind.code(),
+                    ))
                     .and_modify(|previous| *previous = (*previous).max(rank))
                     .or_insert(rank);
                 continue;
@@ -396,6 +430,11 @@ fn rotating_current_set_from_operations<'a>(
         }
     }
     current.extend(features.into_values().map(|(_, id)| id));
+    current.extend(
+        wake_reads
+            .into_values()
+            .map(|(_, _, std::cmp::Reverse(id))| id),
+    );
     current.extend(previous);
     current
 }
