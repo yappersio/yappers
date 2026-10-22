@@ -33,6 +33,7 @@ import { PeopleNav } from "./PeopleNav";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { MobileFriendsToolbar } from "../../mobile/MobileFriendsToolbar";
 import { PersonCard } from "./PersonCard";
+import { useAddPerson } from "./useAddPerson";
 import {
   peopleSessionStore,
   usePeopleSessionStore,
@@ -79,6 +80,7 @@ export function PeopleLibrary({
   const openModal = useUtilityStore((state) => state.openModal);
   const confirm = useConfirm();
   const memberNames = useKnownMemberNames();
+  const addPerson = useAddPerson(accountId);
   const library = useMemo(() => buildPeopleLibrary(contacts, query), [contacts, query]);
   const network = useNetworkPhase();
   // The long invite prepares itself once the network runs; a failure leaves Retry to the reader.
@@ -205,7 +207,7 @@ export function PeopleLibrary({
 
   function openAddFriend() {
     setErrorCode(null);
-    void openModal({ kind: "friend-request", target: { accountId }, origin: "add-person-trigger" });
+    addPerson();
   }
 
   function addUsingInvite() {
@@ -240,7 +242,7 @@ export function PeopleLibrary({
         preparingInvite={preparingInvite || (friendInvite === null && !inviteAttempted)}
       />
       {isMobileRuntime() && <MobileFriendsToolbar key={accountId} active={collection} count={countIncomingFriendRequests(contacts)}
-        disabled={profile === null} query={query} onQueryChange={setQuery} onSelect={setCollection} onAdd={openAddFriend} />}
+        query={query} onQueryChange={setQuery} onSelect={setCollection} onAdd={openAddFriend} />}
       <PeopleList
         accountId={accountId}
         collection={collection}

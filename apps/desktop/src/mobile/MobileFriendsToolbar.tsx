@@ -7,8 +7,8 @@ import { HubSearchField } from "../shared/ui/primitive/HubSearchField";
 import "./MobileLanding.css";
 import "./MobileFriends.css";
 
-export function MobileFriendsToolbar({ active, count, disabled, query, onQueryChange, onSelect, onAdd }: {
-  active: PeopleCollection; count: number; disabled: boolean; query: string;
+export function MobileFriendsToolbar({ active, count, query, onQueryChange, onSelect, onAdd }: {
+  active: PeopleCollection; count: number; query: string;
   onQueryChange(value: string): void; onSelect(value: PeopleCollection): void; onAdd(): void;
 }) {
   const { messages } = useI18n();
@@ -18,7 +18,7 @@ export function MobileFriendsToolbar({ active, count, disabled, query, onQueryCh
   return <section className="mobile-friends-toolbar" aria-label={text.title}>
     {/* #24: Add person is the app bar's icon (Telegram, WhatsApp); the search takes the full width. */}
     <MobileHeaderTool>
-      <HubIconButton label={text.addFriend} icon={<UserPlus size={24} />} disabled={disabled} data-focus-origin="add-person-trigger" onClick={onAdd} />
+      <HubIconButton label={text.addFriend} icon={<UserPlus size={24} />} data-focus-origin="add-person-trigger" onClick={onAdd} />
     </MobileHeaderTool>
     <div className="mobile-friends-actions">
       <HubSearchField value={query} onValueChange={onQueryChange} label={text.search} placeholder={text.search} clearLabel={messages.ui.searchField.clear} />
