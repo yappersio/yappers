@@ -185,4 +185,16 @@ impl DesktopState {
     ) -> Result<hub_store::swarm_hooks::DatabaseSpace, String> {
         hub_store::swarm_hooks::database_space(self.app.store())
     }
+
+    /// Test-only (the bot swarm's bloat scenario, `swarm_hooks`): the
+    /// entries of the app's big in-memory tables and the main database's
+    /// page cache.
+    pub(crate) fn swarm_memory_components(
+        &self,
+    ) -> (Vec<(&'static str, u64)>, hub_store::swarm_hooks::CacheStats) {
+        (
+            hub_app::swarm_hooks::memory_components(&self.app),
+            hub_store::swarm_hooks::cache_stats(self.app.store()),
+        )
+    }
 }

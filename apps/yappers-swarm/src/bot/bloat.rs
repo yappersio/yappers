@@ -7,6 +7,16 @@
 //!   marker the UI sets;
 //! - `store_stats`: every table of the database with its entries and bytes
 //!   (`swarm_hooks::table_sizes`) and the data directory's files by part;
+//! - `perf_stats`: what this process measured since it started -- what its
+//!   start cost up to the ready event, the app's hot paths
+//!   (`swarm_hooks::cpu_paths`), the most members a presence tick walked,
+//!   the history it received
+//!   (`swarm_hooks::catch_up`), the store's writes per site
+//!   (`swarm_hooks::write_churn`), the app's big in-memory tables and the
+//!   database's page cache (`swarm_hooks::memory_components`), the
+//!   harness's own busy time ([`super::busy`]) and, in a `mem-profile`
+//!   build unless `memory` is false, the heap by allocation site
+//!   (`super::mem_profile`);
 //! - `space_digest`: what this device shows of one Space, per text channel
 //!   (counts, the newest message, a digest over every message's id, state,
 //!   text, reactions and files) and its members, so devices compare equal
@@ -39,6 +49,11 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: &Value) -> Option<CmdResu
         "bloat_typing" => typing(bot, args),
         "bloat_mark_read" => mark_read(bot, args).await,
         "store_stats" => store_stats(bot).await,
+        "perf_stats" => Ok(perf_stats(
+            bot,
+            args.get("memory").and_then(Value::as_bool).unwrap_or(true),
+        )
+        .await),
         "space_digest" => space_digest(bot, args).await,
         _ => return None,
     })
@@ -230,40 +245,44 @@ fn blob_parts(root: &Path, parts: &mut BTreeMap<String, u64>, files: &mut u64) {
 async fn store_stats(bot: &Arc<Bot>) -> CmdResult {
     let started = crate::now_ms();
     let bot_for_tables = Arc::clone(bot);
-    let tables =
-        tokio::task::spawn_blocking(move || swarm_hooks::table_sizes(&bot_for_tables.state))
-            .await
-            .map_err(|error| CmdError::new("store_stats", error.to_string()))?
-            .map_err(|error| CmdError::new("store_stats", error))?;
-    let table_ms = crate::now_ms().saturating_sub(started);
-    let data_dir = bot.data_dir.clone();
-    let (parts, blob_files) = tokio::task::spawn_blocking(move || {
-        let mut parts: BTreeMap<String, u64> = BTreeMap::new();
-        let mut blob_files = 0_u64;
-        if let Ok(entries) = std::fs::read_dir(&data_dir) {
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                let path = entry.path();
-                if name == "content-blobs" {
-                    blob_parts(&path, &mut parts, &mut blob_files);
-                } else if name.starts_with("hub.redb") {
-                    *parts.entry("hubRedb".to_owned()).or_default() += tree_bytes(&path);
-                } else {
-                    let part = match name.as_str() {
-                        "embedded-mailbox" => "embeddedMailbox",
-                        "scoped-content-staging" => "contentStaging",
-                        "vault" => "vault",
-                        "profile-photos" => "profilePhotos",
-                        _ => "other",
-                    };
-                    *parts.entry(part.to_owned()).or_default() += tree_bytes(&path);
-                }
-            }
-        }
-        (parts, blob_files)
-    })
+    let (tables, spent) = tokio::task::spawn_blocking(super::busy::timing(move || {
+        swarm_hooks::table_sizes(&bot_for_tables.state)
+    }))
     .await
     .map_err(|error| CmdError::new("store_stats", error.to_string()))?;
+    bot.busy.add(&super::busy::command("store_stats"), spent);
+    let tables = tables.map_err(|error| CmdError::new("store_stats", error))?;
+    let table_ms = crate::now_ms().saturating_sub(started);
+    let data_dir = bot.data_dir.clone();
+    let ((parts, blob_files), spent) =
+        tokio::task::spawn_blocking(super::busy::timing(move || {
+            let mut parts: BTreeMap<String, u64> = BTreeMap::new();
+            let mut blob_files = 0_u64;
+            if let Ok(entries) = std::fs::read_dir(&data_dir) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    let path = entry.path();
+                    if name == "content-blobs" {
+                        blob_parts(&path, &mut parts, &mut blob_files);
+                    } else if name.starts_with("hub.redb") {
+                        *parts.entry("hubRedb".to_owned()).or_default() += tree_bytes(&path);
+                    } else {
+                        let part = match name.as_str() {
+                            "embedded-mailbox" => "embeddedMailbox",
+                            "scoped-content-staging" => "contentStaging",
+                            "vault" => "vault",
+                            "profile-photos" => "profilePhotos",
+                            _ => "other",
+                        };
+                        *parts.entry(part.to_owned()).or_default() += tree_bytes(&path);
+                    }
+                }
+            }
+            (parts, blob_files)
+        }))
+        .await
+        .map_err(|error| CmdError::new("store_stats", error.to_string()))?;
+    bot.busy.add(&super::busy::command("store_stats"), spent);
     let total: u64 = parts.values().sum();
     Ok(json!({
         "tableMs": table_ms,
@@ -281,6 +300,75 @@ async fn store_stats(bot: &Arc<Bot>) -> CmdResult {
         "blobFiles": blob_files,
         "total": total,
     }))
+}
+
+/// The app's hot paths since the process started, as `perf_stats` lists
+/// them.
+pub(super) fn paths_json() -> Value {
+    Value::Array(
+        swarm_hooks::cpu_paths()
+            .iter()
+            .map(|path| {
+                json!({
+                    "name": path.name,
+                    "calls": path.calls,
+                    "totalNs": path.total_nanos,
+                    "maxNs": path.max_nanos,
+                })
+            })
+            .collect(),
+    )
+}
+
+/// What this process measured since it started (see the module doc); the
+/// heap's allocation sites only with `memory`, since its first report
+/// resolves every live sample's stack.
+async fn perf_stats(bot: &Bot, memory: bool) -> Value {
+    let catch_up = swarm_hooks::catch_up();
+    let (components, cache) = swarm_hooks::memory_components(&bot.state);
+    let components: BTreeMap<&str, u64> = components.into_iter().collect();
+    // The first report resolves every live sample's stack: off the workers.
+    #[cfg(feature = "mem-profile")]
+    let heap = if memory {
+        tokio::task::spawn_blocking(super::mem_profile::report)
+            .await
+            .unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
+    #[cfg(not(feature = "mem-profile"))]
+    let heap = {
+        let _ = memory;
+        Value::Null
+    };
+    json!({
+        "startup": bot.startup.get().cloned().unwrap_or(Value::Null),
+        "paths": paths_json(),
+        "presenceMembers": swarm_hooks::presence_members(),
+        "writeChurn": write_churn_json(),
+        "catchUp": {
+            "historyPages": catch_up.history_pages,
+            "historyPageBytes": catch_up.history_page_bytes,
+            "firstHistoryPageMs": catch_up.first_history_page_ms,
+            "lastHistoryPageMs": catch_up.last_history_page_ms,
+            "pullAnswers": catch_up.pull_answers,
+            "pullOperations": catch_up.pull_operations,
+            "pullBytes": catch_up.pull_bytes,
+            "firstPullAnswerMs": catch_up.first_pull_answer_ms,
+            "lastPullAnswerMs": catch_up.last_pull_answer_ms,
+        },
+        "busy": bot.busy.snapshot(),
+        "memory": {
+            "components": components,
+            "redbCache": {
+                "usedBytes": cache.used_bytes,
+                "evictions": cache.evictions,
+                "readHits": cache.read_hits,
+                "readMisses": cache.read_misses,
+            },
+            "heap": heap,
+        },
+    })
 }
 
 fn sha_hex(bytes: &[u8]) -> String {
@@ -436,4 +524,25 @@ async fn space_digest(bot: &Bot, args: &Value) -> CmdResult {
         "governanceDigest": sha_hex(governance.as_bytes()),
         "ms": crate::now_ms().saturating_sub(started),
     }))
+}
+
+/// What this process wrote to its database by call site (`file:line`), plus
+/// the writes no counted site began, for the bloat report's write churn.
+fn write_churn_json() -> Vec<Value> {
+    let churn = swarm_hooks::write_churn();
+    let row = |site: String, counters: &swarm_hooks::WriteCounters| {
+        json!({
+            "site": site,
+            "transactions": counters.transactions,
+            "writes": counters.backend_writes,
+            "bytes": counters.bytes_written,
+        })
+    };
+    let mut rows: Vec<Value> = churn
+        .sites
+        .iter()
+        .map(|site| row(format!("{}:{}", site.file, site.line), &site.counters))
+        .collect();
+    rows.push(row("unattributed".to_owned(), &churn.unattributed));
+    rows
 }

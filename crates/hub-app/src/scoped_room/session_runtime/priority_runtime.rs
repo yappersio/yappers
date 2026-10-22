@@ -325,6 +325,10 @@ impl PriorityRuntime {
         sessions: &BTreeMap<SessionSlot, SessionEntry>,
         now: Instant,
     ) -> Vec<RoomId> {
+        #[cfg(any(test, feature = "swarm-hooks"))]
+        let _timer = crate::scoped_room::metrics::Timer::start(
+            crate::scoped_room::metrics::Phase::SessionReconcile,
+        );
         if self.requested.as_ref().is_none_or(|plan| plan.headless) {
             return Vec::new();
         }

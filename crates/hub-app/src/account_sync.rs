@@ -266,6 +266,10 @@ impl AccountSyncUseCases {
         entropy: &mut E,
         coordinate_background: bool,
     ) -> Result<AccountSyncReport, AccountSyncError> {
+        #[cfg(any(test, feature = "swarm-hooks"))]
+        let _timer = crate::scoped_room::metrics::Timer::start(
+            crate::scoped_room::metrics::Phase::AccountSyncPass,
+        );
         let identity = node.identity();
         if self.app.store().local_identity()? != Some(identity) {
             return Err(AccountSyncError::LocalIdentityMismatch);
@@ -812,6 +816,10 @@ impl AccountSyncUseCases {
         &self,
         fetched: &FetchedDeviceCatalog,
     ) -> Result<BackgroundSyncPlan, AccountSyncError> {
+        #[cfg(any(test, feature = "swarm-hooks"))]
+        let _timer = crate::scoped_room::metrics::Timer::start(
+            crate::scoped_room::metrics::Phase::AccountSync,
+        );
         let Some(checkpoint) = self
             .app
             .store()
@@ -852,6 +860,10 @@ impl AccountSyncUseCases {
         peer_device_generation: u32,
         fetched: &FetchedDeviceCatalog,
     ) -> Result<CatalogAdoptionOutcome, AccountSyncError> {
+        #[cfg(any(test, feature = "swarm-hooks"))]
+        let _timer = crate::scoped_room::metrics::Timer::start(
+            crate::scoped_room::metrics::Phase::AccountSync,
+        );
         let key = (local_account, peer_device_id, peer_device_generation);
         let revision = self
             .app

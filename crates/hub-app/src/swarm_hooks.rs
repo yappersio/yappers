@@ -6,6 +6,12 @@
 //! the modified-client switches below and the corrupted backup offer
 //! ([`set_corrupt_backup_offers`]).
 //!
+//! For the bloat report it also reads out what this process measured:
+//! [`cpu_paths`], the hot paths' phase timers (`scoped_room::metrics`),
+//! [`catch_up`], the history pages and pull answers this device received,
+//! which a newcomer's catch-up consists of, and [`presence_members`], the
+//! most members a presence tick walked.
+//!
 //! A spammer bot stands for a modified client: it skips refusals an honest
 //! client makes before it signs anything, so the swarm can check that every
 //! honest receiver enforces the rule on its own. Each switch below names one
@@ -136,4 +142,134 @@ pub(crate) fn backup_offer(file: &[u8]) -> Cow<'_, [u8]> {
     let last = corrupted.len() - 1;
     corrupted[last] ^= 0x5a;
     Cow::Owned(corrupted)
+}
+
+/// One measured path's totals since this process started: the calls, their
+/// elapsed nanoseconds in all and the slowest one's (see
+/// `scoped_room::metrics` for what each path brackets and which nest).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PathTotals {
+    pub name: &'static str,
+    pub calls: u64,
+    pub total_nanos: u64,
+    pub max_nanos: u64,
+}
+
+/// Every measured path's totals, in the phase timers' fixed order.
+#[must_use]
+pub fn cpu_paths() -> Vec<PathTotals> {
+    crate::scoped_room::metrics::snapshot()
+        .into_iter()
+        .map(|(name, phase)| PathTotals {
+            name,
+            calls: phase.calls,
+            total_nanos: phase.total_nanos,
+            max_nanos: phase.max_nanos,
+        })
+        .collect()
+}
+
+/// The entries of the app's big in-memory tables by name (the Space
+/// runtime's: authorities, pending buffers, keys, gossip and presence
+/// state), for the memory breakdown.
+#[must_use]
+pub fn memory_components(app: &crate::HubApp) -> Vec<(&'static str, u64)> {
+    app.scoped_room_runtime
+        .swarm_memory_components()
+        .into_iter()
+        .map(|(name, entries)| (name, u64::try_from(entries).unwrap_or(u64::MAX)))
+        .collect()
+}
+
+static PRESENCE_MEMBERS: AtomicU64 = AtomicU64::new(0);
+
+/// The most members a presence tick walked so far (the
+/// `presence_member_walk` path's size).
+#[must_use]
+pub fn presence_members() -> u64 {
+    PRESENCE_MEMBERS.load(Ordering::Relaxed)
+}
+
+/// Notes the members one presence tick walked.
+pub(crate) fn note_presence_members(members: usize) {
+    PRESENCE_MEMBERS.fetch_max(
+        u64::try_from(members).unwrap_or(u64::MAX),
+        Ordering::Relaxed,
+    );
+}
+
+static HISTORY_PAGES: AtomicU64 = AtomicU64::new(0);
+static HISTORY_PAGE_BYTES: AtomicU64 = AtomicU64::new(0);
+static FIRST_HISTORY_PAGE_MS: AtomicU64 = AtomicU64::new(0);
+static LAST_HISTORY_PAGE_MS: AtomicU64 = AtomicU64::new(0);
+static PULL_ANSWERS: AtomicU64 = AtomicU64::new(0);
+static PULL_OPERATIONS: AtomicU64 = AtomicU64::new(0);
+static PULL_BYTES: AtomicU64 = AtomicU64::new(0);
+static FIRST_PULL_ANSWER_MS: AtomicU64 = AtomicU64::new(0);
+static LAST_PULL_ANSWER_MS: AtomicU64 = AtomicU64::new(0);
+
+/// What this process received of Space history: the ranged history pages
+/// its backfill took (`scoped_room::history_backfill`) and the pull answers
+/// (`OpsPush`) its sessions received, with their bytes and when the first
+/// and the last came (ms since the epoch, 0 for none).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CatchUp {
+    pub history_pages: u64,
+    pub history_page_bytes: u64,
+    pub first_history_page_ms: u64,
+    pub last_history_page_ms: u64,
+    pub pull_answers: u64,
+    pub pull_operations: u64,
+    pub pull_bytes: u64,
+    pub first_pull_answer_ms: u64,
+    pub last_pull_answer_ms: u64,
+}
+
+/// What this process received of Space history so far.
+#[must_use]
+pub fn catch_up() -> CatchUp {
+    CatchUp {
+        history_pages: HISTORY_PAGES.load(Ordering::Relaxed),
+        history_page_bytes: HISTORY_PAGE_BYTES.load(Ordering::Relaxed),
+        first_history_page_ms: FIRST_HISTORY_PAGE_MS.load(Ordering::Relaxed),
+        last_history_page_ms: LAST_HISTORY_PAGE_MS.load(Ordering::Relaxed),
+        pull_answers: PULL_ANSWERS.load(Ordering::Relaxed),
+        pull_operations: PULL_OPERATIONS.load(Ordering::Relaxed),
+        pull_bytes: PULL_BYTES.load(Ordering::Relaxed),
+        first_pull_answer_ms: FIRST_PULL_ANSWER_MS.load(Ordering::Relaxed),
+        last_pull_answer_ms: LAST_PULL_ANSWER_MS.load(Ordering::Relaxed),
+    }
+}
+
+fn epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
+fn note_arrival(first: &AtomicU64, last: &AtomicU64) {
+    let now = epoch_ms();
+    let _ = first.compare_exchange(0, now, Ordering::Relaxed, Ordering::Relaxed);
+    last.store(now, Ordering::Relaxed);
+}
+
+/// Counts one ranged history page the backfill took, of `bytes` encoded.
+pub(crate) fn note_history_page(bytes: u64) {
+    HISTORY_PAGES.fetch_add(1, Ordering::Relaxed);
+    HISTORY_PAGE_BYTES.fetch_add(bytes, Ordering::Relaxed);
+    note_arrival(&FIRST_HISTORY_PAGE_MS, &LAST_HISTORY_PAGE_MS);
+}
+
+/// Counts one pull answer a session received: `operations` operations and
+/// `bytes` of operation bodies and channel objects.
+pub(crate) fn note_pull_answer(operations: usize, bytes: u64) {
+    PULL_ANSWERS.fetch_add(1, Ordering::Relaxed);
+    PULL_OPERATIONS.fetch_add(
+        u64::try_from(operations).unwrap_or(u64::MAX),
+        Ordering::Relaxed,
+    );
+    PULL_BYTES.fetch_add(bytes, Ordering::Relaxed);
+    note_arrival(&FIRST_PULL_ANSWER_MS, &LAST_PULL_ANSWER_MS);
 }

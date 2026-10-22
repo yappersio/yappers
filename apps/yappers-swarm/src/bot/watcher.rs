@@ -241,7 +241,7 @@ pub fn spawn(bot: Arc<Bot>, mut events: mpsc::UnboundedReceiver<Value>) {
                 _ = stopping.wait_for(|stopping| *stopping) => return,
                 () = tokio::time::sleep(DEBOUNCE) => {}
             }
-            scan_round(&bot).await;
+            bot.busy.timed(super::busy::WATCHER, scan_round(&bot)).await;
         }
     });
 }
@@ -499,6 +499,8 @@ mod tests {
             stopping: tokio::sync::watch::Sender::new(false),
             voice,
             mirror_revocations: super::super::mirror::Revocations::default(),
+            busy: super::super::busy::Busy::default(),
+            startup: std::sync::OnceLock::new(),
         };
 
         // Accumulate more than one page while the observer is offline.

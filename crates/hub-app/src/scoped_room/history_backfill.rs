@@ -813,6 +813,8 @@ impl Book {
         room.held = Some(page);
         room.waiting_source = None;
         drop(rooms);
+        #[cfg(feature = "swarm-hooks")]
+        crate::swarm_hooks::note_history_page(bytes);
         self.wake(room_id).notify_waiters();
         Ok(true)
     }

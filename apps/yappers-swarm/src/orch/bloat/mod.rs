@@ -14,10 +14,19 @@
 //!   run's own mailbox queue and the disk; the disk guard stops attachments,
 //!   then traffic, when the budget or the volume runs short. After the
 //!   window every live device must show the owner's Space (`space_digest`).
+//!   It reads every live device's own measurements (`perf_stats`) at the
+//!   window's start and after its drain, around the send burst, at the
+//!   start and end of the idle window that follows the drain, every few
+//!   seconds after a device returns or a replacement joins, and each
+//!   replacement's once it caught up; each process's first reading also
+//!   brings what its start cost.
 //! - [`analysis`]: the report's "Bloat" section from these records and the
-//!   devices' first-seen events.
+//!   devices' first-seen events; [`perf`] its CPU, write churn, catch-up
+//!   and memory parts, [`angles`] its CPU from every angle.
 
 pub mod analysis;
+pub mod angles;
+pub mod perf;
 pub mod plan;
 pub mod sample;
 
@@ -36,6 +45,7 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use self::{
+    perf::{CatchUpRow, PerfSample, SpikeRecord, StartupRecord},
     plan::{
         BloatBan, BloatDm, BloatDownload, BloatFlaky, BloatFollowup, BloatMessage, BloatOffline,
         BloatPlan,
@@ -45,7 +55,7 @@ use self::{
 use super::{
     exec::{Act, Exec, Retry},
     ledger::{self, ChurnRecord, EventLog, SharedLedger},
-    procs::Fleet,
+    procs::{Fleet, sample_process},
     resources::dir_size,
 };
 use crate::{config::Config, now_ms, prng::fnv1a};
@@ -62,6 +72,23 @@ const CATCH_UP_SAMPLE: Duration = Duration::from_secs(15);
 /// How long the window's last actions may run on after it, at least (a
 /// ban's record waits for its replacement's catch-up too).
 const DRAIN: Duration = Duration::from_secs(300);
+/// How long a returning device or a replacement is read after its return,
+/// and how often.
+const SPIKE_WATCH: Duration = Duration::from_secs(150);
+const SPIKE_EVERY: Duration = Duration::from_secs(5);
+/// How long after the send burst's start its receivers are read again.
+const BURST_TAIL: Duration = Duration::from_secs(20);
+
+/// When the bots' own measurements are read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PerfPoint {
+    WindowStart,
+    WindowEnd,
+    BurstStart,
+    BurstEnd,
+    IdleStart,
+    IdleEnd,
+}
 
 /// What one planned action did.
 #[derive(Clone, Debug, Default, Serialize)]
@@ -179,6 +206,9 @@ pub struct JoinRecord {
     pub caught_up_at: Option<u64>,
     /// `(at, messages it showed over all channels)` while it catches up.
     pub shown_messages: Vec<(u64, u64)>,
+    /// The history its process received, read once it caught up (or its
+    /// deadline passed).
+    pub received: Option<CatchUpRow>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -240,6 +270,20 @@ pub struct Records {
     /// The blob store's data file sizes per device (files of 16 KiB and
     /// more; smaller ones live in its database), read before the cleanup.
     pub blob_sizes: BTreeMap<String, Vec<u64>>,
+    /// Every live device's own measurements at the window's start and
+    /// after its drain (`perf_stats`).
+    pub perf_start: BTreeMap<String, PerfSample>,
+    pub perf_end: BTreeMap<String, PerfSample>,
+    /// Around the send burst, and around the idle window.
+    pub burst_start: BTreeMap<String, PerfSample>,
+    pub burst_end: BTreeMap<String, PerfSample>,
+    pub idle_start: BTreeMap<String, PerfSample>,
+    pub idle_end: BTreeMap<String, PerfSample>,
+    pub burst_started_at: Option<u64>,
+    /// What each process's start cost, by `device#pid`.
+    pub startups: BTreeMap<String, StartupRecord>,
+    /// The readings after each return and each replacement's join.
+    pub spikes: Vec<SpikeRecord>,
 }
 
 pub struct Bloat {
@@ -428,8 +472,9 @@ impl Bloat {
         let _ = self.t0.set(Instant::now());
         self.records().window_started_at = Some(now_ms());
         self.sample_all("live").await;
+        self.perf_all(PerfPoint::WindowStart).await;
         let mut tasks = tokio::task::JoinSet::new();
-        let background = self.spawn_background();
+        let background = self.spawn_background(exec);
         self.dispatch(exec, &mut tasks).await;
         self.window_over.store(true, Ordering::Release);
         self.records().window_ended_at = Some(now_ms());
@@ -448,9 +493,20 @@ impl Bloat {
         for handle in background {
             handle.abort();
         }
+        self.perf_all(PerfPoint::WindowEnd).await;
         phase("quiesce");
         self.bring_live_up().await;
         tokio::time::sleep(Duration::from_secs(self.config.convergence.settle_s)).await;
+        if self.config.bloat.idle_s > 0 {
+            phase("idle");
+            self.progress(&format!(
+                "idle for {} s, no traffic",
+                self.config.bloat.idle_s
+            ));
+            self.perf_all(PerfPoint::IdleStart).await;
+            tokio::time::sleep(Duration::from_secs(self.config.bloat.idle_s)).await;
+            self.perf_all(PerfPoint::IdleEnd).await;
+        }
         phase("convergence");
         self.converge().await;
         phase("measure");
@@ -575,9 +631,14 @@ impl Bloat {
         }
     }
 
-    /// The samplers, the read markers and the disk guard.
-    fn spawn_background(self: &Arc<Self>) -> Vec<tokio::task::JoinHandle<()>> {
+    /// The samplers, the read markers, the disk guard and the send burst.
+    fn spawn_background(self: &Arc<Self>, exec: &Arc<Exec>) -> Vec<tokio::task::JoinHandle<()>> {
         let mut handles = Vec::new();
+        if self.config.bloat.burst_messages > 0 {
+            let me = Arc::clone(self);
+            let exec = Arc::clone(exec);
+            handles.push(tokio::spawn(async move { me.burst(&exec).await }));
+        }
         let me = Arc::clone(self);
         handles.push(tokio::spawn(async move {
             let every = Duration::from_secs(me.config.bloat.sample_interval_s.max(10));
@@ -975,7 +1036,19 @@ impl Bloat {
                 exec.bring_up(&mut record.churn).await;
             }
         }
+        let ready_at = record.churn.ready_at;
         self.records().offline.push(record);
+        if let Some(ready_at) = ready_at {
+            let spike = self
+                .watch_spike(
+                    &period.device,
+                    format!("return after {}", period.class),
+                    ready_at,
+                    period.down_ms,
+                )
+                .await;
+            self.records().spikes.push(spike);
+        }
     }
 
     async fn learn_endpoint(&self, device: &str) {
@@ -1310,36 +1383,45 @@ impl Bloat {
         {
             record.reference_counts = counts(&answer.result);
         }
+        let joined_at = joined.unwrap_or_else(now_ms);
+        let spike = self.watch_spike(&device, "replacement".to_owned(), joined_at, 0);
         let deadline = Instant::now() + Duration::from_secs(self.config.bloat.catch_up_deadline_s);
-        while Instant::now() < deadline {
-            record.dir_bytes.push((now_ms(), dir_size(&slot.data_dir)));
-            if !record.reference_counts.is_empty()
-                && let Ok(answer) = self
-                    .fleet
-                    .call(
-                        &slot,
-                        "space_digest",
-                        json!({ "spaceId": space_id }),
-                        timeout,
-                    )
-                    .await
-            {
-                let shown = counts(&answer.result);
-                record
-                    .shown_messages
-                    .push((answer.finished_ms, shown.values().sum()));
-                let caught_up = record
-                    .reference_counts
-                    .iter()
-                    .all(|(channel, count)| shown.get(channel).is_some_and(|shown| shown >= count));
-                if caught_up {
-                    record.caught_up_at = Some(answer.finished_ms);
-                    break;
+        let catch_up = async {
+            while Instant::now() < deadline {
+                record.dir_bytes.push((now_ms(), dir_size(&slot.data_dir)));
+                if !record.reference_counts.is_empty()
+                    && let Ok(answer) = self
+                        .fleet
+                        .call(
+                            &slot,
+                            "space_digest",
+                            json!({ "spaceId": space_id }),
+                            timeout,
+                        )
+                        .await
+                {
+                    let shown = counts(&answer.result);
+                    record
+                        .shown_messages
+                        .push((answer.finished_ms, shown.values().sum()));
+                    let caught_up = record.reference_counts.iter().all(|(channel, count)| {
+                        shown.get(channel).is_some_and(|shown| shown >= count)
+                    });
+                    if caught_up {
+                        record.caught_up_at = Some(answer.finished_ms);
+                        break;
+                    }
                 }
+                tokio::time::sleep(CATCH_UP_SAMPLE).await;
             }
-            tokio::time::sleep(CATCH_UP_SAMPLE).await;
-        }
+        };
+        let ((), spike) = tokio::join!(catch_up, spike);
+        self.records().spikes.push(spike);
         record.dir_bytes.push((now_ms(), dir_size(&slot.data_dir)));
+        record.received = self
+            .perf_device(&device, false)
+            .await
+            .map(|sample| sample.catch_up);
         record
     }
 
@@ -1407,6 +1489,159 @@ impl Bloat {
         );
         self.growth_csv.write(&sample::growth_line(&sample));
         Some(sample)
+    }
+
+    /// `device`'s own measurements (its heap by allocation site only with
+    /// `memory`) with its process's CPU time and memory as the OS reports
+    /// them right after; the first reading of a process keeps what its
+    /// start cost.
+    async fn perf_device(&self, device: &str, memory: bool) -> Option<PerfSample> {
+        let slot = self.fleet.slot(device)?;
+        if !slot.is_online() {
+            return None;
+        }
+        let answer = self
+            .fleet
+            .call(
+                &slot,
+                "perf_stats",
+                json!({ "memory": memory }),
+                Duration::from_secs(60),
+            )
+            .await
+            .ok()?;
+        let pid = slot.pid();
+        let process = sample_process(pid);
+        let sample =
+            PerfSample::from_answer(&answer.result, device, answer.finished_ms, pid, process);
+        if let Some(startup) = &sample.startup {
+            self.records()
+                .startups
+                .entry(format!("{device}#{pid}"))
+                .or_insert_with(|| StartupRecord {
+                    device: device.to_owned(),
+                    pid,
+                    row: startup.clone(),
+                });
+        }
+        Some(sample)
+    }
+
+    /// `device` read every [`SPIKE_EVERY`] for [`SPIKE_WATCH`] from its
+    /// return (or join) at `from`, after `away_ms` away; ends early when it
+    /// goes down again.
+    async fn watch_spike(
+        &self,
+        device: &str,
+        kind: String,
+        from: u64,
+        away_ms: u64,
+    ) -> SpikeRecord {
+        let mut record = SpikeRecord {
+            kind,
+            device: device.to_owned(),
+            from,
+            away_ms,
+            samples: Vec::new(),
+        };
+        let until = Instant::now() + SPIKE_WATCH;
+        while Instant::now() < until {
+            let Some(sample) = self.perf_device(device, false).await else {
+                break;
+            };
+            record.samples.push(sample);
+            tokio::time::sleep(SPIKE_EVERY).await;
+        }
+        record
+    }
+
+    /// The send burst: `burst_messages` channel messages in the first
+    /// channel within `burst_s`, from the members whose device is up in
+    /// turn, with every live device read before it and after its tail.
+    async fn burst(self: &Arc<Self>, exec: &Arc<Exec>) {
+        let bloat = &self.config.bloat;
+        let at_s = if bloat.burst_at_s == 0 {
+            bloat.duration_s / 2
+        } else {
+            bloat.burst_at_s
+        };
+        let at_ms = at_s * 1_000;
+        self.at(at_ms).await;
+        if self.stop_traffic.load(Ordering::Acquire) || self.window_over.load(Ordering::Acquire) {
+            return;
+        }
+        self.perf_all(PerfPoint::BurstStart).await;
+        let authors: Vec<(String, String)> = self
+            .live_devices()
+            .into_iter()
+            .filter(|device| self.online(device))
+            .map(|device| (BloatPlan::account_of(&device).to_owned(), device))
+            .collect();
+        if authors.is_empty() {
+            return;
+        }
+        self.records().burst_started_at = Some(now_ms());
+        let started = Instant::now();
+        let spacing =
+            Duration::from_millis(bloat.burst_s * 1_000 / u64::from(bloat.burst_messages.max(1)));
+        let mut sends = tokio::task::JoinSet::new();
+        for index in 0..bloat.burst_messages {
+            let (author, device) = authors[index as usize % authors.len()].clone();
+            let key = format!("burst/{index}");
+            let nonce = crate::nonce::item_nonce(self.config.seed, &key);
+            let message = BloatMessage {
+                text: format!(
+                    "{} burst message {index}",
+                    crate::nonce::item_marker(&nonce)
+                ),
+                key,
+                nonce,
+                at_ms: at_ms + u64::try_from((spacing * index).as_millis()).unwrap_or(0),
+                channel: 0,
+                author,
+                device,
+                reply_to: None,
+                mentions: Vec::new(),
+                file: None,
+                burst: 0,
+            };
+            tokio::time::sleep_until(started + spacing * index).await;
+            let me = Arc::clone(self);
+            let exec = Arc::clone(exec);
+            sends.spawn(async move { me.send_message(&exec, &message).await });
+        }
+        tokio::time::sleep_until(started + Duration::from_secs(bloat.burst_s) + BURST_TAIL).await;
+        self.perf_all(PerfPoint::BurstEnd).await;
+        while sends.join_next().await.is_some() {}
+    }
+
+    /// Every live device's own measurements at `point`, `SAMPLE_PARALLEL` at
+    /// once; the heap's allocation sites only after the window's drain.
+    async fn perf_all(self: &Arc<Self>, point: PerfPoint) {
+        let slots = Arc::new(tokio::sync::Semaphore::new(SAMPLE_PARALLEL));
+        let mut tasks = tokio::task::JoinSet::new();
+        for device in self.live_devices() {
+            let me = Arc::clone(self);
+            let slots = Arc::clone(&slots);
+            tasks.spawn(async move {
+                let _slot = slots.acquire_owned().await;
+                me.perf_device(&device, point == PerfPoint::WindowEnd).await
+            });
+        }
+        while let Some(joined) = tasks.join_next().await {
+            if let Ok(Some(sample)) = joined {
+                let mut records = self.records();
+                let samples = match point {
+                    PerfPoint::WindowStart => &mut records.perf_start,
+                    PerfPoint::WindowEnd => &mut records.perf_end,
+                    PerfPoint::BurstStart => &mut records.burst_start,
+                    PerfPoint::BurstEnd => &mut records.burst_end,
+                    PerfPoint::IdleStart => &mut records.idle_start,
+                    PerfPoint::IdleEnd => &mut records.idle_end,
+                };
+                samples.insert(sample.device.clone(), sample);
+            }
+        }
     }
 
     /// Every live device's store, `SAMPLE_PARALLEL` at once.

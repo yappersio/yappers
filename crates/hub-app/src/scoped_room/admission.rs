@@ -1212,7 +1212,7 @@ impl ScopedRoomUseCases {
         mode: AdmitMode,
         history: Option<hub_store::RoomScopedHistoryAdmissionContext>,
     ) -> Result<GroupAdmission, ScopedRoomError> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "swarm-hooks"))]
         let _admit_batch_timer = super::metrics::Timer::start(super::metrics::Phase::AdmitBatch);
         #[cfg(test)]
         for submission in &submissions {
@@ -1294,7 +1294,7 @@ impl ScopedRoomUseCases {
                 }
             }
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "swarm-hooks"))]
         let _gather_timer = super::metrics::Timer::start(super::metrics::Phase::GatherCandidates);
 
         // PB-A: which submission carried each operation -- the first that
@@ -1407,7 +1407,7 @@ impl ScopedRoomUseCases {
                 candidates.push(operation);
             }
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "swarm-hooks"))]
         drop(_gather_timer);
 
         let mut report = ScopedAdmissionReport::default();
@@ -1432,7 +1432,7 @@ impl ScopedRoomUseCases {
         // Steps 1-2: integrity and historical signature, independent of
         // every other candidate and of batch order.
         for operation in candidates {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "swarm-hooks"))]
             let _checks_timer =
                 super::metrics::Timer::start(super::metrics::Phase::CandidateChecks);
             let operation_id = operation.unsigned.operation_id;
@@ -1476,13 +1476,13 @@ impl ScopedRoomUseCases {
                 });
                 continue;
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "swarm-hooks"))]
             drop(_checks_timer);
 
             if let std::collections::btree_map::Entry::Vacant(entry) =
                 resolved_authorities.entry(author_account_id)
             {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "swarm-hooks"))]
                 let _authority_timer =
                     super::metrics::Timer::start(super::metrics::Phase::ResolveAuthority);
                 match self.resolve_authority(room_id, author_account_id) {
@@ -1512,7 +1512,7 @@ impl ScopedRoomUseCases {
                     scope,
                     operation_id,
                 };
-                #[cfg(test)]
+                #[cfg(any(test, feature = "swarm-hooks"))]
                 let _verify_signature_timer =
                     super::metrics::Timer::start(super::metrics::Phase::VerifySignature);
                 let verified =
@@ -1802,7 +1802,7 @@ impl ScopedRoomUseCases {
         index_batch
             .seed_history_floors(history_floors, history_positions.keys().copied().collect());
         index_batch.plan_governance(&changed_epochs, &stored_governance)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "swarm-hooks"))]
         let _index_timer = super::metrics::Timer::start(super::metrics::Phase::IndexContent);
         waiting.sort_by_cached_key(content_order);
         let mut missing_of: BTreeMap<RoomOperationId, Vec<(RoomScopeIdBody, RoomOperationId)>> =
@@ -1913,7 +1913,7 @@ impl ScopedRoomUseCases {
         waiting = parked;
         #[cfg(test)]
         runtime.note_content_passes(passes);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "swarm-hooks"))]
         drop(_index_timer);
         // SR-A1: an operation a peer brought, its signature verified, lying
         // more than the live window past its chain's tip -- what this call
@@ -1974,7 +1974,7 @@ impl ScopedRoomUseCases {
         // those whose commitment is named by an admitted `MESSAGE`
         // operation's publication, whether newly admitted above or already
         // durable.
-        #[cfg(test)]
+        #[cfg(any(test, feature = "swarm-hooks"))]
         let _select_timer = super::metrics::Timer::start(super::metrics::Phase::SelectObjects);
         let mut publication_digests: BTreeMap<RoomOperationId, ChannelObjectCommitmentDigest> =
             BTreeMap::new();
@@ -2032,7 +2032,7 @@ impl ScopedRoomUseCases {
                 committed_digests.insert(*digest);
             }
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "swarm-hooks"))]
         drop(_select_timer);
 
         // Step 5b: exactly one atomic commit for everything this call
@@ -2047,7 +2047,7 @@ impl ScopedRoomUseCases {
         // PERF1: a batch that newly stores every publication it admits, each
         // with the object it carries, lists and unlists nothing and brings no
         // object late, so its objectless bookkeeping is skipped.
-        #[cfg(test)]
+        #[cfg(any(test, feature = "swarm-hooks"))]
         let _objectless_timer = super::metrics::Timer::start(super::metrics::Phase::Objectless);
         let every_object_carried = admitted_ops.len() == newly_admitted.len()
             && publication_digests
@@ -2076,7 +2076,7 @@ impl ScopedRoomUseCases {
                 &moderated_digests,
             )?);
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "swarm-hooks"))]
         drop(_objectless_timer);
         // RH: a seed whose anchor this batch did not record leaves the
         // positions above it judged under no anchor, unlike on a device that
@@ -2089,21 +2089,21 @@ impl ScopedRoomUseCases {
                 }
             }
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "swarm-hooks"))]
         let _fallout_timer = super::metrics::Timer::start(super::metrics::Phase::IndexFallout);
         let index::IndexFinish {
             rows: mut index_rows,
             fallout_left,
             own_read_candidates,
         } = index_batch.finish()?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "swarm-hooks"))]
         drop(_fallout_timer);
         index_rows.extend(objectless.unwrap_or_default());
         // ADR 0055 plan slice S46m: the governance tables' rows of what this
         // batch stores and of every stored record whose standing it moved,
         // at the revision this commit reaches, in the same transaction.
         if !stored_governance.is_empty() || !governance_changed.is_empty() {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "swarm-hooks"))]
             let _rows_timer = super::metrics::Timer::start(super::metrics::Phase::GovernanceRows);
             let order = governance::stored_order(&stored_governance);
             let revision = store.room_scoped_revision(room_id)?.saturating_add(1);
@@ -2318,7 +2318,7 @@ impl ScopedRoomUseCases {
         // PERF1: the drain reads the fallout queue only when the commit left
         // any there.
         if fallout_left {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "swarm-hooks"))]
             let _drain_timer = super::metrics::Timer::start(super::metrics::Phase::IndexFallout);
             index::drain(&self.app, room_id)?;
         }
@@ -2345,7 +2345,7 @@ impl ScopedRoomUseCases {
                     author_account_id: operation.unsigned.id_body.author_account_id,
                 })
                 .collect();
-            #[cfg(test)]
+            #[cfg(any(test, feature = "swarm-hooks"))]
             let _publish_timer =
                 super::metrics::Timer::start(super::metrics::Phase::PublishAdmission);
             // ADR 0055 plan slice S11b1: publish exactly the operations this
@@ -2428,7 +2428,7 @@ impl ScopedRoomUseCases {
                 .collect();
         }
 
-        #[cfg(test)]
+        #[cfg(any(test, feature = "swarm-hooks"))]
         let _settle_pending_timer =
             super::metrics::Timer::start(super::metrics::Phase::SettlePending);
         // Bundle each still-pending operation with its own companion
@@ -2814,12 +2814,12 @@ impl ScopedRoomUseCases {
                 Err(error) => return Err(error.into()),
             }
         } else if immediate {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "swarm-hooks"))]
             let _timer =
                 super::metrics::Timer::start(super::metrics::Phase::AdmissionCommitDurable);
             store.commit_room_scoped_admission(&batch, limit)?
         } else {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "swarm-hooks"))]
             let _timer =
                 super::metrics::Timer::start(super::metrics::Phase::AdmissionCommitDeferred);
             store.commit_room_scoped_relayed_admission(&batch, limit)?

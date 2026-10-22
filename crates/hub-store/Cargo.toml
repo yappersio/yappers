@@ -11,8 +11,9 @@ rust-version.workspace = true
 # enables it.
 test-support = []
 # Test-only: the bot swarm's full disk (`src/swarm_hooks.rs`), every database
-# write refused while the swarm says so. No shipped crate enables it.
-swarm-hooks = []
+# write refused while the swarm says so, and its measurements (redb's own
+# cache counters among them). No shipped crate enables it.
+swarm-hooks = ["redb/cache_metrics"]
 
 [dependencies]
 blake3.workspace = true

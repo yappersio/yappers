@@ -795,6 +795,8 @@ fn stored_stubs_checked(
 /// the stubs of the records pruned (slice SC4b). A stored record that no
 /// longer reads is left out, logged.
 fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError> {
+    #[cfg(any(test, feature = "swarm-hooks"))]
+    let _timer = super::metrics::Timer::start(super::metrics::Phase::SpaceLoad);
     #[cfg(test)]
     app.scoped_room_runtime
         .governances()

@@ -1174,7 +1174,7 @@ impl ScopedRoomUseCases {
         device: &DeviceKeyBundle,
         room_id: RoomId,
     ) -> Result<DecryptChunk, ScopedRoomError> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "swarm-hooks"))]
         let _timer = super::metrics::Timer::start(super::metrics::Phase::DecryptChunk);
         if !index::reconcile_index_upgrade_chunk(&self.app, room_id)? {
             return Ok(DecryptChunk {

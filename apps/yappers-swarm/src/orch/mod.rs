@@ -11,7 +11,7 @@ mod ledger;
 mod mirror;
 mod moderation;
 mod plan;
-mod procs;
+pub(crate) mod procs;
 mod report;
 mod resources;
 mod spam;
@@ -88,8 +88,10 @@ pub struct SwarmArgs {
     /// four bans, one of each fault; well under a gigabyte.
     #[arg(long, conflicts_with_all = ["spam_smoke", "faults"])]
     pub bloat_quick: bool,
-    /// The bloat profile: `heavy` (5 msg/s, the default) or `light` (1 msg/s).
-    #[arg(long, value_parser = ["heavy", "light"])]
+    /// The bloat profile: `heavy` (5 msg/s, the default), `light` (1 msg/s)
+    /// or `quiet` (light's load per member on 8 members, 3 channels, 20
+    /// minutes: one PC runs it without starving the bots of CPU).
+    #[arg(long, value_parser = ["heavy", "light", "quiet"])]
     pub profile: Option<String>,
     /// Bloat: channel messages per second over the Space.
     #[arg(long)]
@@ -147,6 +149,11 @@ pub struct SwarmArgs {
     /// Writes the configuration and the plan, then stops.
     #[arg(long)]
     pub plan_only: bool,
+    /// Prints how the product's CPU per message and per receiving device
+    /// changed per member between two bloat runs' `report.json` (the one
+    /// with fewer members first), then stops.
+    #[arg(long, num_args = 2, value_names = ["BEFORE", "AFTER"])]
+    pub compare_scaling: Vec<PathBuf>,
     /// The infra-off gate (Wave R4, a v1 release gate): our relay, pkarr server and
     /// mailbox go away, and a DM, a Space message, a friend by short code, a join by link
     /// and a pairing must still work. Runs on its own, without the seeded scenario.
@@ -266,6 +273,9 @@ struct Outcome {
 }
 
 async fn run(args: SwarmArgs) -> ExitCode {
+    if let [before, after] = args.compare_scaling.as_slice() {
+        return compare_scaling(before, after);
+    }
     let overrides = match &args.config {
         Some(path) => match std::fs::read_to_string(path)
             .map_err(|error| error.to_string())
@@ -282,14 +292,7 @@ async fn run(args: SwarmArgs) -> ExitCode {
     };
     let bloat_preset = args.bloat || args.bloat_quick;
     let loaded = if bloat_preset {
-        let bloat = if args.bloat_quick {
-            crate::config::BloatConfig::quick()
-        } else if args.profile.as_deref() == Some("light") {
-            crate::config::BloatConfig::light()
-        } else {
-            crate::config::BloatConfig::heavy()
-        };
-        Config::merged(Config::bloat(bloat), overrides)
+        Config::merged(Config::bloat(bloat_preset_config(&args)), overrides)
     } else if args.spam_smoke {
         Config::merged(Config::spam_smoke(), overrides)
     } else if args.faults {
@@ -1358,6 +1361,39 @@ fn log_warnings(run: &Run) -> Vec<report::WarningPattern> {
     patterns
 }
 
+/// Prints the scaling line of two bloat runs' reports.
+fn compare_scaling(before: &Path, after: &Path) -> ExitCode {
+    let read = |path: &Path| -> Result<bloat::angles::Scaling, String> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        let report: Value =
+            serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+        bloat::angles::Scaling::from_report(&report)
+            .ok_or_else(|| format!("{}: no bloat.angles.scaling", path.display()))
+    };
+    match (read(before), read(after)) {
+        (Ok(before), Ok(after)) => {
+            println!("{}", bloat::angles::scaling_slope(&before, &after));
+            ExitCode::SUCCESS
+        }
+        (Err(error), _) | (_, Err(error)) => {
+            eprintln!("yappers-swarm: {error}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// The bloat preset the flags name: `--bloat-quick`, or `--bloat` with its
+/// `--profile`.
+fn bloat_preset_config(args: &SwarmArgs) -> crate::config::BloatConfig {
+    match (args.bloat_quick, args.profile.as_deref()) {
+        (true, _) => crate::config::BloatConfig::quick(),
+        (false, Some("light")) => crate::config::BloatConfig::light(),
+        (false, Some("quiet")) => crate::config::BloatConfig::quiet(),
+        (false, _) => crate::config::BloatConfig::heavy(),
+    }
+}
+
 /// The bloat flags over the loaded configuration, then what follows from
 /// them: the window, the convergence rounds and, on the operator's pkarr
 /// relay, paced bot starts.
@@ -1644,7 +1680,7 @@ fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
 mod tests {
     use clap::Parser;
 
-    use super::SwarmArgs;
+    use super::{SwarmArgs, bloat_preset_config};
 
     fn parse(flags: &[&str]) -> Result<SwarmArgs, clap::Error> {
         SwarmArgs::try_parse_from(std::iter::once("yappers-swarm").chain(flags.iter().copied()))
@@ -1661,6 +1697,46 @@ mod tests {
         }
         let error = parse(&["--pkarr", "n0"]).expect_err("refused");
         assert_eq!(error.kind(), clap::error::ErrorKind::InvalidValue);
+    }
+
+    #[test]
+    fn the_quiet_profile_keeps_lights_load_per_member_on_fewer_bots() {
+        let error = parse(&["--bloat", "--profile", "loud"]).expect_err("refused");
+        assert_eq!(error.kind(), clap::error::ErrorKind::InvalidValue);
+        let light = bloat_preset_config(&parse(&["--bloat", "--profile", "light"]).unwrap());
+        let quiet = bloat_preset_config(&parse(&["--bloat", "--profile", "quiet"]).unwrap());
+        assert_eq!(quiet.profile, "quiet");
+        assert!(quiet.enabled);
+        assert_eq!(
+            (quiet.members, quiet.channels, quiet.duration_s),
+            (8, 3, 1_200)
+        );
+        let per_member = |rate: f64, members: u32| rate / f64::from(members);
+        assert!(
+            (per_member(quiet.rate_per_s, quiet.members)
+                - per_member(light.rate_per_s, light.members))
+            .abs()
+                < 1e-12
+        );
+        assert!(
+            (per_member(quiet.dm_rate_per_s, quiet.members)
+                - per_member(light.dm_rate_per_s, light.members))
+            .abs()
+                < 1e-12
+        );
+        assert_eq!(
+            quiet.ban_every_s * u64::from(quiet.members),
+            light.ban_every_s * u64::from(light.members)
+        );
+        assert!((quiet.attach_share - light.attach_share).abs() < f64::EPSILON);
+        assert_eq!(
+            bloat_preset_config(&parse(&["--bloat"]).unwrap()).profile,
+            "heavy"
+        );
+        assert_eq!(
+            bloat_preset_config(&parse(&["--bloat-quick"]).unwrap()).profile,
+            "quick"
+        );
     }
 
     #[test]
@@ -1703,6 +1779,8 @@ mod tests {
             &["--mirror-smoke"],
             &["--mirror-smoke", "--seed", "7"],
             &["--bloat", "--profile", "light", "--rate", "1"],
+            &["--bloat", "--profile", "quiet"],
+            &["--compare-scaling", "a.json", "b.json"],
             &[
                 "--bloat",
                 "--bloat-set",

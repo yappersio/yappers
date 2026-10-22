@@ -686,6 +686,95 @@ pub(crate) struct ScopedRoomRuntime {
 }
 
 impl ScopedRoomRuntime {
+    /// The bot swarm's memory breakdown (`crate::swarm_hooks`): the entries
+    /// of the in-memory tables this runtime keeps across every Space, by
+    /// name. Each lock is taken alone, so the counts are of slightly
+    /// different moments.
+    #[cfg(feature = "swarm-hooks")]
+    pub(crate) fn swarm_memory_components(&self) -> Vec<(&'static str, usize)> {
+        fn len<T>(table: &Mutex<T>, count: impl FnOnce(&T) -> usize) -> usize {
+            count(&*table.lock().unwrap_or_else(PoisonError::into_inner))
+        }
+        // The rooms' own tables are read after the registry's lock is let go.
+        let rooms: Vec<gossip::ScopedGossipRoom> = self
+            .gossip_rooms
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect();
+        let (mut seen, mut digests, mut recent) = (0, 0, 0);
+        for room in &rooms {
+            let (room_seen, room_digests, room_recent) = room.swarm_entries();
+            seen += room_seen;
+            digests += room_digests;
+            recent += room_recent;
+        }
+        let gossip_rooms = rooms.len();
+        let (presence_rooms, presence_held, presence_last_seen, presence_shown) =
+            self.space_presence.swarm_entries();
+        vec![
+            ("authorities", len(&self.authorities, |map| map.len())),
+            (
+                "unadmitted_authorities",
+                len(&self.unadmitted, |queue| queue.len()),
+            ),
+            (
+                "authority_cache_accounts",
+                self.authority_cache.swarm_entries(),
+            ),
+            (
+                "own_read_ready",
+                len(&self.own_read_ready, |queue| queue.len()),
+            ),
+            ("pending_rooms", len(&self.pending, |map| map.len())),
+            ("live_broadcast_rooms", len(&self.live, |map| map.len())),
+            (
+                "channel_epoch_keys",
+                len(&self.channel_epoch_keys, |map| map.len()),
+            ),
+            ("audience_roots", len(&self.audience_roots, |map| map.len())),
+            (
+                "caught_up_topics",
+                len(&self.caught_up_topics, |set| set.len()),
+            ),
+            (
+                "caught_up_digest_topics",
+                len(&self.caught_up, |map| {
+                    map.values().map(|set| set.len()).sum()
+                }),
+            ),
+            ("keys_wanted", len(&self.keys_wanted, |set| set.len())),
+            (
+                "stale_expired_operations",
+                len(&self.stale_expired, |map| {
+                    map.values().map(|queue| queue.len()).sum()
+                }),
+            ),
+            (
+                "permission_receipts",
+                len(&self.permission_receipts, |queue| queue.len()),
+            ),
+            (
+                "equal_exchanges",
+                len(&self.equal_exchanges, |map| map.len()),
+            ),
+            (
+                "complete_channels",
+                len(&self.complete_channels, |map| map.len()),
+            ),
+            ("bootstraps", len(&self.bootstraps, |map| map.len())),
+            ("gossip_rooms", gossip_rooms),
+            ("gossip_seen_operations", seen),
+            ("gossip_cached_digests", digests),
+            ("gossip_recent_operations", recent),
+            ("presence_rooms", presence_rooms),
+            ("presence_device_states", presence_held),
+            ("presence_last_seen", presence_last_seen),
+            ("presence_shown", presence_shown),
+        ]
+    }
+
     pub(super) fn group_calls(&self) -> &super::group_calls::GroupCalls {
         &self.group_calls
     }

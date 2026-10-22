@@ -23,6 +23,11 @@ path = "src/bin/yappers-bot.rs"
 name = "yappers-swarm"
 path = "src/bin/yappers-swarm.rs"
 
+[features]
+# The bot binary's sampling heap profiler (`bot::mem_profile`): a memory run
+# builds with it; every other run leaves the system allocator alone.
+mem-profile = []
+
 [dependencies]
 clap.workspace = true
 hub-desktop = { path = "../desktop/src-tauri", features = ["swarm-hooks"] }

@@ -849,6 +849,20 @@ pub(super) struct ScopedGossipRoom {
 }
 
 impl ScopedGossipRoom {
+    /// The bot swarm's memory breakdown (`crate::swarm_hooks`): the entries
+    /// of the duplicate table, the digest cache and the announcement and
+    /// nudge-pull tables this room keeps.
+    #[cfg(feature = "swarm-hooks")]
+    pub(super) fn swarm_entries(&self) -> (usize, usize, usize) {
+        let recent =
+            self.shared.announced().entries.len() + self.shared.nudge_pulls().entries.len();
+        (
+            self.shared.seen().entries.len(),
+            self.shared.digests().digests.len(),
+            recent,
+        )
+    }
+
     /// Starts `room_id`'s driver: subscribes it to the room's admission
     /// broadcast and spawns its task, which holds `app` only weakly and ends
     /// once every handle on it is gone.
@@ -1158,6 +1172,8 @@ impl SessionGossip {
         store: &Store,
         entries: Vec<RoomScopedGossipPushEntry>,
     ) -> Result<PushTriage, ScopedSyncError> {
+        #[cfg(any(test, feature = "swarm-hooks"))]
+        let _timer = super::metrics::Timer::start(super::metrics::Phase::GossipReceive);
         let mut unique = BTreeSet::new();
         let mut candidates = Vec::with_capacity(entries.len());
         let mut held = BTreeSet::new();
@@ -1224,6 +1240,8 @@ impl SessionGossip {
         store: &Store,
         operations: Vec<SignedRoomScopedOperation>,
     ) -> Result<Vec<SignedRoomScopedOperation>, ScopedSyncError> {
+        #[cfg(any(test, feature = "swarm-hooks"))]
+        let _timer = super::metrics::Timer::start(super::metrics::Phase::PullReceive);
         let mut unique = BTreeSet::new();
         let mut unknown = Vec::with_capacity(operations.len());
         for operation in operations {
@@ -2020,7 +2038,7 @@ impl GossipDriver {
     }
 
     async fn admitted(&mut self, admission: ScopedLiveAdmission) {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "swarm-hooks"))]
         let _timer = super::metrics::Timer::start(super::metrics::Phase::GossipForward);
         let topics = admission.operations.iter().filter_map(|live| {
             derive_room_scoped_gossip_topic(&live.operation.unsigned.id_body.scope)
@@ -2276,6 +2294,8 @@ impl GossipDriver {
     /// it is congested (see the module doc's "Congested peers and lagging
     /// devices").
     fn handle(&mut self, event: GossipEvent) {
+        #[cfg(any(test, feature = "swarm-hooks"))]
+        let _timer = super::metrics::Timer::start(super::metrics::Phase::GossipReceive);
         let (sender, sender_topic) = event.sender();
         if !self.is_neighbour(sender, sender_topic) {
             #[cfg(feature = "scale-lab")]
@@ -2611,6 +2631,8 @@ impl GossipDriver {
     /// Hands the core every timer whose instant has passed, then sends the
     /// deferred grafts and the nudge that are due.
     fn fire_timers(&mut self) {
+        #[cfg(any(test, feature = "swarm-hooks"))]
+        let _timer = super::metrics::Timer::start(super::metrics::Phase::GossipTimers);
         let now = tokio::time::Instant::now();
         let mut actions = Vec::new();
         while let Some(Reverse((at, timer))) = self.timers.peek().copied()

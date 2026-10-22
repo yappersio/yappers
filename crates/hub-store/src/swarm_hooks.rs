@@ -19,7 +19,8 @@
 //! commit that is not durable (`Durability::None`) writes nothing then, and
 //! its pages count for the durable write that flushes them. redb offers no
 //! hook per row, so rows are not counted; [`table_sizes`] has each table's
-//! entries.
+//! entries. [`cache_stats`] is the main database's page cache, for its memory
+//! breakdown.
 
 use std::{
     cell::Cell,
@@ -56,6 +57,29 @@ pub(crate) fn refuse_write() -> io::Result<()> {
         ));
     }
     Ok(())
+}
+
+/// The main database's page cache as redb counts it (its `cache_metrics`
+/// feature, which this feature turns on).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CacheStats {
+    pub used_bytes: u64,
+    pub evictions: u64,
+    pub read_hits: u64,
+    pub read_misses: u64,
+}
+
+/// The main database's page cache now.
+pub fn cache_stats(store: &crate::Store) -> CacheStats {
+    use redb::ReadableDatabase;
+
+    let stats = store.database().cache_stats();
+    CacheStats {
+        used_bytes: u64::try_from(stats.used_bytes()).unwrap_or(u64::MAX),
+        evictions: stats.evictions(),
+        read_hits: stats.read_hits(),
+        read_misses: stats.read_misses(),
+    }
 }
 
 /// One redb table's size as the bot swarm's bloat scenario records it

@@ -210,7 +210,7 @@ pub(super) fn fetch_scope_operations(
     store: &Store,
     scope: RoomScopeIdBody,
 ) -> Result<Vec<SignedRoomScopedOperation>, ScopedRoomError> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "swarm-hooks"))]
     let _timer = super::metrics::Timer::start(super::metrics::Phase::FetchScopeOperations);
     let scope_id = derive_room_scope_id(&scope)?;
     let generation_id = genesis_generation_id(scope_id)?;

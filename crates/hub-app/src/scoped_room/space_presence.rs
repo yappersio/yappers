@@ -255,6 +255,23 @@ pub(super) struct ScopedSpacePresence {
     state: Mutex<PresenceBook>,
 }
 
+impl ScopedSpacePresence {
+    /// The bot swarm's memory breakdown (`crate::swarm_hooks`): the Spaces
+    /// the book keeps, and summed over them the device states it holds, the
+    /// last-seen evidence and what it shows.
+    #[cfg(feature = "swarm-hooks")]
+    pub(super) fn swarm_entries(&self) -> (usize, usize, usize, usize) {
+        let book = self.state();
+        let (mut held, mut last_seen, mut shown) = (0, 0, 0);
+        for room in book.rooms.values() {
+            held += room.held.len() + room.floors.len();
+            last_seen += room.last_seen.len();
+            shown += room.shown.len() + room.ids.len();
+        }
+        (book.rooms.len(), held, last_seen, shown)
+    }
+}
+
 impl Default for ScopedSpacePresence {
     fn default() -> Self {
         Self {
@@ -2798,6 +2815,8 @@ impl SessionPresence {
     /// evidence or tombstones (see the module doc's "Sessions"). Nothing
     /// when `topic` is not the Space's or the peer may not read it.
     pub(super) fn received(&self, topic: RoomScopeId, states: Vec<SignedPresenceState>) {
+        #[cfg(any(test, feature = "swarm-hooks"))]
+        let _timer = super::metrics::Timer::start(super::metrics::Phase::Presence);
         if topic != self.topic || !self.readers.reads(self.peer, &topic) {
             return;
         }
@@ -2838,6 +2857,8 @@ impl SessionPresence {
     /// the peer. Nothing when `topic` is not the Space's or the peer may not
     /// read it.
     pub(super) fn pushed(&self, topic: RoomScopeId, entries: Vec<RoomScopedPresencePushEntry>) {
+        #[cfg(any(test, feature = "swarm-hooks"))]
+        let _timer = super::metrics::Timer::start(super::metrics::Phase::Presence);
         if topic != self.topic || !self.readers.reads(self.peer, &topic) {
             return;
         }
@@ -3468,9 +3489,17 @@ pub(super) fn mirror_changed(app: &Arc<HubApp>, room_id: RoomId, mirror: bool) {
 }
 
 fn tick(app: &Arc<HubApp>, room_id: RoomId, now_ms: u64) {
+    #[cfg(any(test, feature = "swarm-hooks"))]
+    let _timer = super::metrics::Timer::start(super::metrics::Phase::Presence);
     let runtime = &app.scoped_room_runtime;
     if let Ok(state) = governance::state(app, room_id) {
+        #[cfg(any(test, feature = "swarm-hooks"))]
+        let _walk_timer = super::metrics::Timer::start(super::metrics::Phase::PresenceMemberWalk);
         let members = state.members().count();
+        #[cfg(any(test, feature = "swarm-hooks"))]
+        drop(_walk_timer);
+        #[cfg(feature = "swarm-hooks")]
+        crate::swarm_hooks::note_presence_members(members);
         runtime.space_presence().note_members(room_id, members);
         runtime.authority_cache().note_members(room_id, members);
     }

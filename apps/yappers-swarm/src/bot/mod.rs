@@ -6,11 +6,15 @@
 //! serves the JSON-lines protocol of [`crate::protocol`]: each request line
 //! on stdin runs as its own task and is answered on stdout; the
 //! [`watcher`] reports every item marker the device reads for the first
-//! time. Everything else goes to the bot's own log file.
+//! time. Everything else goes to the bot's own log file. What the watcher
+//! and the commands cost the process is kept apart ([`busy`]).
 
 mod bloat;
+mod busy;
 mod commands;
 mod faults;
+#[cfg(feature = "mem-profile")]
+pub mod mem_profile;
 mod mirror;
 mod moderation;
 mod spam;
@@ -71,6 +75,7 @@ pub struct BotArgs {
 /// The bot binary's entry point.
 #[must_use]
 pub fn main_entry() -> ExitCode {
+    let started = std::time::Instant::now();
     let args = BotArgs::parse();
     if let Err(error) = init_logging(&args) {
         eprintln!("yappers-bot: log file: {error}");
@@ -89,8 +94,14 @@ pub fn main_entry() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let code = runtime.block_on(run(args));
+    #[cfg(feature = "mem-profile")]
+    let profile = args.work_dir.join("mem-profile.json");
+    #[cfg(feature = "mem-profile")]
+    mem_profile::start(profile.clone());
+    let code = runtime.block_on(run(args, started));
     runtime.shutdown_timeout(Duration::from_secs(5));
+    #[cfg(feature = "mem-profile")]
+    mem_profile::write(&profile);
     code
 }
 
@@ -116,9 +127,16 @@ fn init_logging(args: &BotArgs) -> std::io::Result<()> {
 
 fn install_panic_hook(name: String) {
     std::panic::set_hook(Box::new(move |info| {
-        let backtrace = std::backtrace::Backtrace::force_capture();
-        tracing::error!(target: "swarm", bot = %name, "PANIC: {info}\n{backtrace}");
-        eprintln!("PANIC in bot {name}: {info}\n{backtrace}");
+        let report = || {
+            let backtrace = std::backtrace::Backtrace::force_capture();
+            tracing::error!(target: "swarm", bot = %name, "PANIC: {info}\n{backtrace}");
+            eprintln!("PANIC in bot {name}: {info}\n{backtrace}");
+        };
+        // The heap profiler's sampling takes std's backtrace lock too.
+        #[cfg(feature = "mem-profile")]
+        mem_profile::without_sampling(report);
+        #[cfg(not(feature = "mem-profile"))]
+        report();
     }));
 }
 
@@ -170,6 +188,11 @@ pub struct Bot {
     pub voice: swarm_hooks::SyntheticVoice,
     /// The mirror revocations the app told (the mirror step reads them).
     pub mirror_revocations: mirror::Revocations,
+    /// What the harness's own work costs this process.
+    pub busy: busy::Busy,
+    /// What the start cost, read once at the ready event (`perf_stats`
+    /// answers it).
+    pub startup: std::sync::OnceLock<Value>,
 }
 
 /// A refused or failed command (see [`protocol::ErrorBody`]).
@@ -209,7 +232,7 @@ impl From<DesktopStateError> for CmdError {
 
 pub type CmdResult = Result<Value, CmdError>;
 
-async fn run(args: BotArgs) -> ExitCode {
+async fn run(args: BotArgs, started: std::time::Instant) -> ExitCode {
     let out = Output::new();
     tracing::info!(target: "swarm", bot = %args.name, pid = std::process::id(), "bot starting");
     if let Err(error) = std::fs::create_dir_all(&args.work_dir) {
@@ -218,6 +241,9 @@ async fn run(args: BotArgs) -> ExitCode {
         );
         return ExitCode::from(3);
     }
+    // A first start opens a data directory without a database: a fresh
+    // account or a replacement; a restart reopens one.
+    let first_start = !args.data_dir.join("hub.redb").exists();
     let opened_at = now_ms();
     let opened = if args.relay_only {
         swarm_hooks::open_relay_only(args.data_dir.clone(), args.resource_dir.clone()).await
@@ -232,6 +258,7 @@ async fn run(args: BotArgs) -> ExitCode {
             return ExitCode::from(3);
         }
     };
+    let store_open_ms = now_ms().saturating_sub(opened_at);
     let voice = swarm_hooks::SyntheticVoice::install(&state, args.work_dir.join("voice.jsonl"));
     let invalidations = swarm_hooks::start_services(&state);
     let bot = Arc::new(Bot {
@@ -245,6 +272,8 @@ async fn run(args: BotArgs) -> ExitCode {
         stopping: tokio::sync::watch::Sender::new(false),
         voice,
         mirror_revocations: mirror::Revocations::default(),
+        busy: busy::Busy::default(),
+        startup: std::sync::OnceLock::new(),
     });
     watcher::spawn(Arc::clone(&bot), invalidations);
     mirror::spawn_revocations(&bot);
@@ -255,6 +284,14 @@ async fn run(args: BotArgs) -> ExitCode {
         info["endpointMode"] = json!("relay_only");
     }
     tracing::info!(target: "swarm", open_ms = now_ms().saturating_sub(opened_at), "bot ready");
+    let _ = bot.startup.set(json!({
+        "firstStart": first_start,
+        "wallMs": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        "storeOpenMs": store_open_ms,
+        "cpuMs": crate::orch::procs::sample_process(std::process::id())
+            .map(|process| process.cpu_ms),
+        "paths": bloat::paths_json(),
+    }));
     out.event(&json!({
         "event": protocol::EVENT_READY,
         "pid": std::process::id(),
@@ -319,7 +356,11 @@ fn spawn_request(bot: Arc<Bot>, line: String) {
         let cmd = request.cmd.clone();
         let task = tokio::spawn({
             let bot = Arc::clone(&bot);
-            async move { commands::dispatch(&bot, &request.cmd, request.args).await }
+            async move {
+                let name = busy::command(&request.cmd);
+                let dispatched = commands::dispatch(&bot, &request.cmd, request.args);
+                bot.busy.timed(&name, dispatched).await
+            }
         });
         let result = match task.await {
             Ok(result) => result,
