@@ -10,10 +10,16 @@
 //! live pushes pass over at most [`MAX_PASSED_OVER`] times -- admits it as
 //! one group -- one pass and one commit, in [`AdmitMode::Woken`]
 //! (`super::ScopedRoomUseCases::admit_group`) -- hands each submitter the
-//! group's outcome, and goes on with what queued meanwhile. A group grows
-//! only while admission is behind, and adds no delay. A room's queue holds
-//! at most [`MAX_QUEUED_SUBMISSIONS`] submissions, waiting or admitted, and
-//! one more waits for room; a room with nothing queued keeps no queue.
+//! group's outcome, and goes on with what queued meanwhile. A group of live
+//! pushes waits until [`GROUP_COMMIT_WINDOW`] after its oldest push came, or
+//! until it is full, so a burst -- one message relayed by many peers, a
+//! busy channel -- is one commit, not one per push: every relayed commit
+//! writes its pages to the file. A group of what was pulled waits for
+//! nothing; a pull's page is one submission already. Authored operations and
+//! a join's acceptance never come here: they commit at once, waiting for the
+//! disk. A room's queue holds at most [`MAX_QUEUED_SUBMISSIONS`] submissions,
+//! waiting or admitted, and one more waits for room; a room with nothing
+//! queued keeps no queue.
 //!
 //! The drainer is an async task. Each group's admission runs on tokio's
 //! blocking pool as a blocking task of its own, which the drainer awaits:
@@ -48,13 +54,17 @@
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
 };
 
 use hub_core::{
     ids::{RoomId, RoomOperationId},
     room_scope::RoomScopeIdBody,
 };
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
+use tokio::{
+    sync::{Notify, OwnedSemaphorePermit, Semaphore, oneshot},
+    time::Instant,
+};
 
 use super::{
     AdmissionSubmission, AdmitMode, GroupAdmission, ScopedAdmissionPendingReason, ScopedArrival,
@@ -87,6 +97,11 @@ const OPERATION_BYTES: usize = 2 * 1024;
 /// it, oldest first, whatever else waits.
 const MAX_PASSED_OVER: u8 = 2;
 
+/// How long a group of live pushes waits for more after its oldest push
+/// came (see the module doc): a few relay hops' spread, short against the
+/// relayed flusher's second.
+pub(super) const GROUP_COMMIT_WINDOW: Duration = Duration::from_millis(50);
+
 /// PB-A (review m3): the most references one sweep no session consumed
 /// hands the room's repairs to want by id.
 const MAX_UNCLAIMED_REFERENCES: usize = registry::MAX_PENDING_IMPORT_OPERATIONS;
@@ -112,6 +127,8 @@ struct Queued {
     permit: OwnedSemaphorePermit,
     /// PB-A (review m7): how many groups of live pushes passed it over.
     passed_over: u8,
+    /// When it was queued.
+    queued_at: Instant,
 }
 
 impl Queued {
@@ -132,6 +149,9 @@ struct QueueState {
 struct RoomQueue {
     state: Mutex<QueueState>,
     permits: Arc<Semaphore>,
+    /// Woken as a submission is queued, for a drainer waiting out a group's
+    /// window ([`window_end`]).
+    arrived: Notify,
 }
 
 impl RoomQueue {
@@ -139,6 +159,7 @@ impl RoomQueue {
         Self {
             state: Mutex::new(QueueState::default()),
             permits: Arc::new(Semaphore::new(MAX_QUEUED_SUBMISSIONS)),
+            arrived: Notify::new(),
         }
     }
 
@@ -216,11 +237,13 @@ pub(crate) async fn admit_queued(
             reply,
             permit,
             passed_over: 0,
+            queued_at: Instant::now(),
         });
         let start = !state.draining;
         state.draining = true;
         start
     };
+    queue.arrived.notify_one();
     if start {
         tokio::spawn(drain(Arc::clone(app), room_id, queue));
     }
@@ -244,6 +267,16 @@ async fn drain(app: Arc<HubApp>, room_id: RoomId, queue: Arc<RoomQueue>) {
     loop {
         #[cfg(test)]
         queues.knobs.pass_hold().await;
+        // A group of live pushes waits out its window, unless it fills first.
+        loop {
+            let Some(end) = window_end(&queue.state().waiting) else {
+                break;
+            };
+            tokio::select! {
+                () = tokio::time::sleep_until(end) => break,
+                () = queue.arrived.notified() => {}
+            }
+        }
         let group = {
             let mut state = queue.state();
             let group = take_group(&mut state.waiting);
@@ -300,6 +333,34 @@ fn take_group(waiting: &mut VecDeque<Queued>) -> Vec<Queued> {
     }
     *waiting = left;
     group
+}
+
+/// Until when the next group waits for more submissions (see the module
+/// doc): [`GROUP_COMMIT_WINDOW`] after the oldest live push waiting came,
+/// while that is still ahead; `None` -- take it now -- when no live push
+/// waits, when the oldest submission waited past [`MAX_PASSED_OVER`] groups,
+/// or when the queue or the pushes waiting would fill a group.
+fn window_end(waiting: &VecDeque<Queued>) -> Option<Instant> {
+    if waiting.len() >= MAX_QUEUED_SUBMISSIONS
+        || waiting
+            .front()
+            .is_some_and(|oldest| oldest.passed_over >= MAX_PASSED_OVER)
+    {
+        return None;
+    }
+    let mut oldest = None;
+    let mut operations = 0;
+    let mut bytes = 0;
+    for queued in waiting.iter().filter(|queued| queued.pushed()) {
+        oldest.get_or_insert(queued.queued_at);
+        operations += queued.submission.operations.len();
+        bytes += submission_bytes(&queued.submission);
+    }
+    if operations >= MAX_GROUP_OPERATIONS || bytes >= MAX_GROUP_BYTES {
+        return None;
+    }
+    let end = oldest? + GROUP_COMMIT_WINDOW;
+    (end > Instant::now()).then_some(end)
 }
 
 /// What `submission` counts toward [`MAX_GROUP_BYTES`].
