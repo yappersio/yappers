@@ -149,7 +149,14 @@ export function createEncodeRuntime(scope: EncodeScope): EncodeRuntime {
       if (context === null) return frame;
       scaler = { canvas, context };
     }
-    scaler.context.drawImage(frame, 0, 0, size.width, size.height);
+    // Capture orientation/source changes can differ from the negotiated rectangle.
+    // Preserve the picture's aspect ratio inside it instead of stretching its pixels.
+    const scale = Math.min(size.width / frame.displayWidth, size.height / frame.displayHeight);
+    const width = frame.displayWidth * scale;
+    const height = frame.displayHeight * scale;
+    scaler.context.fillStyle = "#000";
+    scaler.context.fillRect(0, 0, size.width, size.height);
+    scaler.context.drawImage(frame, (size.width - width) / 2, (size.height - height) / 2, width, height);
     return new scope.VideoFrame(scaler.canvas, { timestamp: frame.timestamp });
   };
 

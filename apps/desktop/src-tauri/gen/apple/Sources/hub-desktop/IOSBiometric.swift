@@ -25,6 +25,7 @@ public func iosBiometric(_ operation: Int32, _ aliasRaw: UnsafePointer<CChar>,
   guard operation == 1 || operation == 2 else { return 1 }
   var availableError: NSError?
   guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &availableError) else {
+    NSLog("Yappers biometric policy status=%ld", availableError?.code ?? 0)
     if operation == 2 && (availableError?.code == LAError.biometryNotEnrolled.rawValue ||
       availableError?.code == LAError.passcodeNotSet.rawValue) { return 3 }
     return availableError?.code == LAError.biometryLockout.rawValue ? 5 : 1
@@ -42,7 +43,11 @@ public func iosBiometric(_ operation: Int32, _ aliasRaw: UnsafePointer<CChar>,
     var add = base
     add[kSecAttrAccessControl as String] = access
     add[kSecValueData as String] = random
-    guard SecItemAdd(add as CFDictionary, nil) == errSecSuccess else { return 1 }
+    let added = SecItemAdd(add as CFDictionary, nil)
+    guard added == errSecSuccess else {
+      NSLog("Yappers biometric add status=%d", added)
+      return 1
+    }
   }
   var query = base
   query[kSecReturnData as String] = true
@@ -50,6 +55,7 @@ public func iosBiometric(_ operation: Int32, _ aliasRaw: UnsafePointer<CChar>,
   query[kSecUseAuthenticationContext as String] = context
   var found: CFTypeRef?
   let status = SecItemCopyMatching(query as CFDictionary, &found)
+  NSLog("Yappers biometric read operation=%d status=%d", operation, status)
   guard status == errSecSuccess, var key = found as? Data, key.count == 32 else {
     if status == errSecItemNotFound { return 3 }
     if status == errSecUserCanceled { return 2 }

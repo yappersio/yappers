@@ -33,6 +33,8 @@
   :root[data-mobile-runtime] [data-mobile-viewer] button { min-inline-size: 44px; min-block-size: 44px; }
   :root[data-mobile-runtime] [data-mobile-viewer] .hub-scope-viewer-image.hub-part-root { grid-template-rows: minmax(0, 1fr) auto; border-radius: 0; }
   :root[data-mobile-runtime] [data-mobile-viewer] .hub-scope-viewer-image.hub-part-toolbar { position: static; inline-size: 100%; justify-content: center; flex-wrap: wrap; }
+  /* Direct manipulation must not inherit MobileSurfaces' transform tween. */
+  :root[data-mobile-runtime] [data-mobile-viewer] .hub-scope-viewer-image.hub-part-image { transition-property: opacity; }
   /* One control line: play, time, seek, length, mute, full screen; the seek bar takes what is left. */
   :root[data-mobile-runtime] [data-mobile-viewer] .hub-scope-viewer-player.hub-part-controls { position: static; display: flex; flex-wrap: nowrap; align-items: center; gap: var(--hub-space-1); padding: var(--hub-space-1) var(--hub-space-2); opacity: 1; pointer-events: auto; inline-size: 100%; box-sizing: border-box; }
   :root[data-mobile-runtime] [data-mobile-viewer] .hub-scope-viewer-player.hub-part-controls > * { flex: none; }

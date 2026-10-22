@@ -15,6 +15,30 @@ fn sidecar(boot: &str, failures: u8) -> Sidecar {
 }
 
 #[test]
+fn ios_boot_time_changes_and_invalid_values_require_the_password() {
+    let boot = ios_boot_stamp(1_800_000_000, 123_456).unwrap();
+    let on = sidecar(&boot, 0);
+    assert_eq!(
+        offer(Some(&on), &[1; 32], &[2; 32], Some(&boot), true),
+        BiometricOffer::Offered
+    );
+    // Even a subsecond change is not rounded away: reboot or clock adjustment fails closed.
+    for current in [
+        ios_boot_stamp(1_800_000_001, 123_456),
+        ios_boot_stamp(1_800_000_000, 123_457),
+        ios_boot_stamp(0, 0),
+        ios_boot_stamp(-1, 0),
+        ios_boot_stamp(1, -1),
+        ios_boot_stamp(1, 1_000_000),
+    ] {
+        assert_eq!(
+            offer(Some(&on), &[1; 32], &[2; 32], current.as_deref(), true),
+            BiometricOffer::PasswordRequired
+        );
+    }
+}
+
+#[test]
 fn the_unlock_is_offered_only_this_boot_below_the_failure_limit_and_on_the_same_vault() {
     let on = sidecar("boot-a", 0);
     let offered = |sidecar: Option<&Sidecar>, boot: Option<&str>, password_set: bool| {
