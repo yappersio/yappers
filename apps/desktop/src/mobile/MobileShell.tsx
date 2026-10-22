@@ -228,6 +228,8 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
             <div ref={mountHost(hosts.mobileSearch ?? null)} className="mobile-header-search" hidden={headerSearch === null} />
             {!headerSearch?.open && <div ref={mountHost(hosts.mobileTools ?? null)} className="mobile-header-tools" />}
             {!headerSearch?.open && (spacesList ? <HubIconButton label={copy.spaceActions} icon={<Plus size={24} />} data-mobile-action="space-actions" onClick={() => { setSpaceActionChosen(false); setSpaceActionsOpen(true); }} />
+              : tabRoot ? null
+              // A tab root has no details drawer of its own (People: a tap on a person opens their sheet).
               : !page && contextLabel !== null && !suspended ? <HubIconButton label={path.startsWith(`${productRoutePaths.spaces}/`) ? copy.members : dmOpen ? copy.more : contextLabel}
               icon={path.startsWith(`${productRoutePaths.spaces}/`) ? <Users size={24} /> : <MoreHorizontal size={24} />}
               data-mobile-action="right" onClick={() => drawer.setSide("right")} />
