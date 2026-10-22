@@ -68,6 +68,7 @@ use super::{
 };
 
 mod commit_point_tests;
+mod mirror_busy_tests;
 mod mirror_fetch_tests;
 
 struct TestAccount {

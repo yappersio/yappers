@@ -784,6 +784,13 @@ impl GovernanceEvaluator {
         self.graph.nodes.is_empty()
     }
 
+    /// Whether a stored record waits for the clock ([`GovernanceWait::FutureDated`]): the
+    /// state may still change once the clock moves ([`Self::set_now`]), with no new record.
+    #[must_use]
+    pub fn has_future_dated(&self) -> bool {
+        !self.future_dated.is_empty()
+    }
+
     /// A stored record's verdict.
     #[must_use]
     pub fn verdict(&self, operation_id: RoomOperationId) -> Option<&GovernanceVerdict> {

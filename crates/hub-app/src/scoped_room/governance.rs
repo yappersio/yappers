@@ -390,10 +390,16 @@ impl RoomOwner {
 pub(super) struct MirrorActorRead {
     state: Arc<GovernanceState>,
     source: hub_store::MirrorCustodySourceSnapshot,
+    future_dated: bool,
 }
 impl MirrorActorRead {
     pub(super) fn state(&self) -> &Arc<GovernanceState> {
         &self.state
+    }
+    /// Whether the evaluator holds a record waiting for its clock: the state may then change
+    /// with the clock alone, no store write marking it.
+    pub(super) fn holds_future_dated(&self) -> bool {
+        self.future_dated
     }
     pub(super) fn source(&self) -> &hub_store::MirrorCustodySourceSnapshot {
         &self.source
@@ -490,6 +496,7 @@ pub(super) fn mirror_actor_read_held(
     Ok(Some(MirrorActorRead {
         state: actor.state(),
         source,
+        future_dated: actor.evaluator.has_future_dated(),
     }))
 }
 

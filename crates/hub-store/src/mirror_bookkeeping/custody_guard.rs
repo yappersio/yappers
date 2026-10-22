@@ -28,6 +28,9 @@ pub(super) const INDEX_FENCE: &[u8] = b"scoped-index-fence";
 const POISON: &[u8] = b"invalid-mirror-fence";
 const ROOM_FORMAT: &[u8] = b"room-fence-format";
 const ROOM_PREFIX: &[u8] = b"room-index/";
+/// Prefix of a room's custody fence: bumped by the room's index writes that touch a table a
+/// custody proof or skip rests on beyond governance (see [`touches_custody`]).
+const CUSTODY_PREFIX: &[u8] = b"room-custody/";
 const INPUT_BYTES: usize = MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,9 +81,25 @@ pub struct MirrorCustodySourceSnapshot {
     room_revision: u64,
     index_fence: u64,
     room_index_fence: u64,
+    custody_fence: u64,
     governance_stamp: MirrorGovernanceStamp,
     rows: Vec<InputRow>,
 }
+
+/// What a cached pass's progress is proven under: the room's governance counters, the unknown
+/// index fence, the room's custody fence and the local account's frontier row. The admission
+/// revision and the room index fence are left out, so a plain message or reaction leaves it
+/// unchanged; a write that adds or removes a reference, or changes a key, a seal, governance
+/// or the local account's authority, changes it. Change parity only, never ACL.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct CustodyStamp {
+    governance_room: u64,
+    governance_unknown: u64,
+    index_fence: u64,
+    custody_fence: u64,
+    local_frontier: Option<[u8; 32]>,
+}
+
 impl MirrorCustodySourceSnapshot {
     pub fn governance_stamp(&self) -> MirrorGovernanceStamp {
         self.governance_stamp
@@ -93,6 +112,7 @@ impl MirrorCustodySourceSnapshot {
             && self.room_revision == other.room_revision
             && self.index_fence == other.index_fence
             && self.room_index_fence == other.room_index_fence
+            && self.custody_fence == other.custody_fence
             && self.governance_stamp == other.governance_stamp
             && self
                 .rows
@@ -102,6 +122,30 @@ impl MirrorCustodySourceSnapshot {
                     .rows
                     .iter()
                     .filter(|row| row.table == InputTable::LocalFrontier))
+    }
+    /// Classified change parity for a cached pass: equal while nothing between the two
+    /// captures changed a reference, key, seal, governance or the local account's authority.
+    /// Plain admissions do not count. Not ACL, and never a promotion check: every promotion
+    /// still checks its own exact snapshot in its writer.
+    pub fn same_custody(&self, other: &Self) -> bool {
+        self.target.room_id == other.target.room_id
+            && self.target.local_account_id == other.target.local_account_id
+            && self.custody_stamp() == other.custody_stamp()
+    }
+    pub(super) fn custody_stamp(&self) -> CustodyStamp {
+        let (governance_room, governance_unknown) = self.governance_stamp.counters();
+        CustodyStamp {
+            governance_room,
+            governance_unknown,
+            index_fence: self.index_fence,
+            custody_fence: self.custody_fence,
+            local_frontier: self
+                .rows
+                .iter()
+                .find(|row| row.table == InputTable::LocalFrontier)
+                .and_then(|row| row.value.as_deref())
+                .map(|value| *blake3::hash(value).as_bytes()),
+        }
     }
     pub fn target(&self) -> MirrorSourceTarget {
         self.target
@@ -126,6 +170,7 @@ impl MirrorCustodySourceSnapshot {
         let state = write.open_table(schema::MIRROR_ROOM_PROGRESS)?;
         if read_fence(&state)? != self.index_fence
             || read_room_fence(&state, self.target.room_id)? != self.room_index_fence
+            || read_custody_fence(&state, self.target.room_id)? != self.custody_fence
         {
             return Err(MirrorBookkeepingError::SourceChanged);
         }
@@ -153,6 +198,7 @@ impl MirrorCustodySourceSnapshot {
             && self.room_revision == other.room_revision
             && self.index_fence == other.index_fence
             && self.room_index_fence == other.room_index_fence
+            && self.custody_fence == other.custody_fence
             && self.governance_stamp == other.governance_stamp
             && self
                 .rows
@@ -180,6 +226,7 @@ impl MirrorCustodySourceSnapshot {
         if revision != self.room_revision
             || read_fence(&states)? != self.index_fence
             || read_room_fence(&states, self.target.room_id)? != self.room_index_fence
+            || read_custody_fence(&states, self.target.room_id)? != self.custody_fence
             || governance_fence::capture_in_read(read, self.target.room_id)?
                 != self.governance_stamp
         {
@@ -259,6 +306,7 @@ impl Store {
         let states = read.open_table(schema::MIRROR_ROOM_PROGRESS)?;
         let index_fence = read_fence(&states)?;
         let room_index_fence = read_room_fence(&states, target.room_id)?;
+        let custody_fence = read_custody_fence(&states, target.room_id)?;
         let governance_stamp = governance_fence::capture_in_read(&read, target.room_id)?;
         let mut rows = Vec::new();
         let mut bytes = 0usize;
@@ -329,6 +377,7 @@ impl Store {
             room_revision: revision,
             index_fence,
             room_index_fence,
+            custody_fence,
             governance_stamp,
             rows,
         })
@@ -426,12 +475,37 @@ impl Store {
         expected: Option<ScopedAttachmentReferenceCursor>,
         source: &MirrorCustodySourceSnapshot,
     ) -> Result<(), MirrorBookkeepingError> {
+        self.finish_cached_reconcile(room, epoch, expected, source, false)
+    }
+
+    /// [`Self::finish_mirror_reconcile_guarded`] for a pass that left no readable file unheld:
+    /// the source's custody stamp is kept with the finished cursor, so a later epoch begun
+    /// under the same stamp begins finished ([`Self::resume_mirror_epoch`]).
+    pub fn finish_mirror_reconcile_proven(
+        &self,
+        room: RoomId,
+        epoch: u64,
+        expected: Option<ScopedAttachmentReferenceCursor>,
+        source: &MirrorCustodySourceSnapshot,
+    ) -> Result<(), MirrorBookkeepingError> {
+        self.finish_cached_reconcile(room, epoch, expected, source, true)
+    }
+
+    fn finish_cached_reconcile(
+        &self,
+        room: RoomId,
+        epoch: u64,
+        expected: Option<ScopedAttachmentReferenceCursor>,
+        source: &MirrorCustodySourceSnapshot,
+        proven: bool,
+    ) -> Result<(), MirrorBookkeepingError> {
         if room != source.target.room_id {
             return Err(MirrorBookkeepingError::SourceChanged);
         }
         let write = crate::durable_write(&self.database())?;
         source.check_in_write(&write)?;
-        self.finish_mirror_reconcile_in_write(&write, room, epoch, expected)?;
+        let proof = proven.then(|| source.custody_stamp());
+        self.finish_mirror_reconcile_in_write(&write, room, epoch, expected, proof)?;
         write.commit()?;
         Ok(())
     }
@@ -582,9 +656,24 @@ pub(crate) fn initialize_room_fence_format_in_write(
     Ok(())
 }
 
+fn custody_fence_key(room: RoomId) -> Vec<u8> {
+    let mut key = CUSTODY_PREFIX.to_vec();
+    key.extend_from_slice(room.as_bytes());
+    key
+}
+fn read_custody_fence(
+    table: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    room: RoomId,
+) -> Result<u64, MirrorBookkeepingError> {
+    if get::<u64>(table, ROOM_FORMAT)? != Some(1) {
+        return Err(MirrorBookkeepingError::SourceChanged);
+    }
+    get::<u64>(table, &custody_fence_key(room))?.ok_or(MirrorBookkeepingError::SourceChanged)
+}
+
 /// Called only for a new room epoch or explicit exact-progress bootstrap.
-/// Missing is initialized with a simultaneous unknown-fence invalidation.
-/// Existing malformed bytes are sticky: ordinary writes never seed a counter.
+/// A missing room or custody fence is initialized with a simultaneous unknown-fence
+/// invalidation. Existing malformed bytes are sticky: ordinary writes never seed a counter.
 pub(super) fn bootstrap_room_fence(
     table: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
     room: RoomId,
@@ -592,31 +681,81 @@ pub(super) fn bootstrap_room_fence(
     if get::<u64>(table, ROOM_FORMAT)? != Some(1) {
         return Err(MirrorBookkeepingError::SourceChanged);
     }
-    let key = room_fence_key(room);
-    match get::<u64>(table, &key)? {
-        Some(_) => Ok(false),
-        None => {
-            bump_fence(table, INDEX_FENCE)?;
+    let mut initialized = false;
+    for key in [room_fence_key(room), custody_fence_key(room)] {
+        if get::<u64>(table, &key)?.is_none() {
+            if !initialized {
+                bump_fence(table, INDEX_FENCE)?;
+            }
             let bytes = encode(&key, &0u64)?;
             table.insert(key.as_slice(), bytes.as_slice())?;
-            Ok(true)
+            initialized = true;
         }
+    }
+    Ok(initialized)
+}
+
+/// Whether `delta` writes a table a cached custody proof or skip rests on beyond governance:
+/// a reference row, a message's reference set, or a key grant, history grant or seal.
+fn touches_custody(delta: &crate::RoomScopedIndexDelta) -> bool {
+    use crate::RoomScopedIndexTable as T;
+    delta.writes().any(|(table, _, _)| {
+        matches!(
+            table,
+            T::AttachmentRefs
+                | T::MessagePayloadRefs
+                | T::KeyGrants
+                | T::KeyHistoryGrants
+                | T::SealRecipients
+                | T::SealHolders
+        )
+    })
+}
+
+/// Whether the counter at `key` is valid (`Some(true)`), absent under a valid format marker
+/// (`Some(false)`), or malformed, as is a missing or malformed marker (`None`).
+fn counter_state(
+    table: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    key: &[u8],
+) -> Option<bool> {
+    if !matches!(get::<u64>(table, ROOM_FORMAT), Ok(Some(1))) {
+        return None;
+    }
+    match get::<u64>(table, key) {
+        Ok(Some(_)) => Some(true),
+        Ok(None) => Some(false),
+        Err(_) => None,
     }
 }
 
-/// O(1) update in every existing index writer. Unknown, mixed, absent and
-/// malformed room context falls back to the global unknown fence. Ordinary
-/// admission never fails because auxiliary Mirror metadata is corrupt.
+/// O(1) update in every existing index writer, after one pass over `delta`'s tables. A known
+/// room's write bumps its room fence, and its custody fence too when it [`touches_custody`].
+/// A known room without such a fence was never mirrored: no capture of it can exist, and the
+/// bootstrap that first creates the fence bumps the unknown fence itself, so nothing moves and
+/// a busy Space never disturbs a mirrored one. Unknown or mixed context, and malformed
+/// metadata, fall back to the global unknown fence. Ordinary admission never fails because
+/// auxiliary Mirror metadata is corrupt.
 pub(crate) fn note_index_write_in_write(
     write: &redb::WriteTransaction,
-    room: Option<RoomId>,
+    delta: &crate::RoomScopedIndexDelta,
 ) -> Result<(), StoreError> {
     let mut table = write.open_table(schema::MIRROR_ROOM_PROGRESS)?;
-    let key = room
-        .filter(|room| read_room_fence(&table, *room).is_ok())
-        .map(room_fence_key)
-        .unwrap_or_else(|| INDEX_FENCE.to_vec());
-    bump_fence(&mut table, &key)
+    let Some(room) = delta.room_context() else {
+        return bump_fence(&mut table, INDEX_FENCE);
+    };
+    match counter_state(&table, &room_fence_key(room)) {
+        Some(true) => bump_fence(&mut table, &room_fence_key(room))?,
+        Some(false) => return Ok(()),
+        None => return bump_fence(&mut table, INDEX_FENCE),
+    }
+    if !touches_custody(delta) {
+        return Ok(());
+    }
+    match counter_state(&table, &custody_fence_key(room)) {
+        Some(true) => bump_fence(&mut table, &custody_fence_key(room)),
+        Some(false) => Ok(()),
+        None => bump_fence(&mut table, INDEX_FENCE),
+    }
 }
 
 #[cfg(test)]

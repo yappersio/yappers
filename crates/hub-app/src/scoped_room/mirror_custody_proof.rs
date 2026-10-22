@@ -521,6 +521,30 @@ impl ReadableCachedMirror {
     }
 }
 impl LocalCompleteCachedMirror {
+    /// This pin's stream, already fully verified, under `readable`: a fresh proof of the same
+    /// file, which a refused promotion needs. It is `Ok` only when the binding, the origin
+    /// commitment and key, the plaintext size and the device all equal the ones the stream was
+    /// verified against, so no second decrypt is needed; `Err` hands `readable` back.
+    pub(super) fn reproven(
+        self,
+        readable: ReadableCachedMirror,
+    ) -> Result<Self, ReadableCachedMirror> {
+        let verified = &self.readable;
+        if verified.prepared.source().binding() == readable.prepared.source().binding()
+            && verified.origin == readable.origin
+            && verified.origin_key == readable.origin_key
+            && verified.plaintext_bytes == readable.plaintext_bytes
+            && verified.local_device == readable.local_device
+            && verified.local_generation == readable.local_generation
+        {
+            Ok(Self {
+                readable,
+                pin: self.pin,
+            })
+        } else {
+            Err(readable)
+        }
+    }
     /// Owns actual LocalComplete TempTag until the final same-writer outcome.
     #[allow(dead_code)] // Inactive mirror promotion foundation; runtime uses the policy-bound path.
     pub(super) fn promote(
@@ -531,8 +555,9 @@ impl LocalCompleteCachedMirror {
     ) -> Result<bool, CachedMirrorProofError> {
         self.promote_inner(app, now_ms, cancelled, None)
     }
+    /// Keeps the pin on every outcome, so a refused promotion can try again with it.
     pub(super) fn promote_for_runtime(
-        self,
+        &self,
         app: &Arc<crate::HubApp>,
         now_ms: u64,
         control: &super::cached_mirror_runtime::MirrorJobControl,
@@ -540,7 +565,7 @@ impl LocalCompleteCachedMirror {
         self.promote_inner(app, now_ms, &control.cancelled, Some(control))
     }
     fn promote_inner(
-        self,
+        &self,
         app: &Arc<crate::HubApp>,
         now_ms: u64,
         cancelled: &AtomicBool,
