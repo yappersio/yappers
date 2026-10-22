@@ -128,35 +128,54 @@ impl WakeState {
 }
 impl HubApp {
     /// Expand All-message Spaces from native metadata, independent of WebView query caches.
+    /// `channels` holds only explicit choices; a muted Space needs none. Past a bound, the
+    /// most specific entries stay: channel mutes, then explicit All channels, then the
+    /// expanded All Spaces. A drop is logged once and never disables the device's wakes.
     pub fn set_sibling_wake_space_interests(
         self: &std::sync::Arc<Self>,
         account: AccountId,
         enabled: bool,
         all_spaces: Vec<RoomId>,
-        channels: Vec<WakeChannel>,
-        muted: Vec<RoomId>,
+        mut channels: Vec<WakeChannel>,
+        mut muted: Vec<RoomId>,
     ) -> Result<(), &'static str> {
+        use hub_core::sibling_wake::{MAX_WAKE_CHANNELS, MAX_WAKE_MUTED_SPACES};
+        muted.sort();
+        muted.dedup();
+        let mut dropped = muted.len().saturating_sub(MAX_WAKE_MUTED_SPACES);
+        let muted_all = muted.clone();
+        muted.truncate(MAX_WAKE_MUTED_SPACES);
+        channels.sort_by_key(|channel| channel.all);
         let mut selected = BTreeMap::new();
-        for room in all_spaces {
-            if muted.contains(&room) {
-                continue;
+        let mut select = |channel: WakeChannel| {
+            let key = (channel.room, channel.channel);
+            if muted_all.binary_search(&channel.room).is_ok() || selected.contains_key(&key) {
+                return;
             }
+            if selected.len() < MAX_WAKE_CHANNELS {
+                selected.insert(key, channel);
+            } else {
+                dropped += 1;
+            }
+        };
+        for channel in channels {
+            select(channel);
+        }
+        for room in all_spaces {
             for channel in self.scoped_rooms().channels(room).unwrap_or_default() {
-                selected.insert(
-                    (room, channel.channel_id),
-                    WakeChannel {
-                        room,
-                        channel: channel.channel_id,
-                        all: true,
-                    },
-                );
-                if selected.len() > hub_core::sibling_wake::MAX_WAKE_CHANNELS {
-                    return Err("wake_interest_capacity");
-                }
+                select(WakeChannel {
+                    room,
+                    channel: channel.channel_id,
+                    all: true,
+                });
             }
         }
-        for channel in channels {
-            selected.insert((channel.room, channel.channel), channel);
+        static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if dropped > 0 && !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            tracing::warn!(
+                dropped,
+                "sibling wake interests exceed their bound; the most specific are kept"
+            );
         }
         self.set_sibling_wake_interests(account, enabled, selected.into_values().collect(), muted)
     }

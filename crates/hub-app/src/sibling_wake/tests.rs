@@ -292,6 +292,47 @@ fn channel_cap_and_account_mismatch_reject_atomically() {
 }
 
 #[test]
+fn interest_overflow_keeps_the_most_specific_entries_and_never_disables_wakes() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = std::sync::Arc::new(HubApp::open(Some(dir.path())).unwrap());
+    let account = app
+        .create_account(crate::InitialVaultProtector::Password(
+            &hub_crypto::VaultPassword::new("wake overflow"),
+        ))
+        .unwrap()
+        .account()
+        .identity()
+        .account_id();
+    let id = |n: u32, tail: u8| {
+        let mut id = [tail; 32];
+        id[..4].copy_from_slice(&n.to_be_bytes());
+        id
+    };
+    let channels: Vec<_> = (0..600u32)
+        .map(|n| WakeChannel {
+            room: message(3).0,
+            channel: RoomChannelId::from_bytes(id(n, 2)),
+            all: n % 2 == 0,
+        })
+        .collect();
+    let muted: Vec<_> = (0..130u32).map(|n| RoomId::from_bytes(id(n, 9))).collect();
+    app.set_sibling_wake_space_interests(account, true, vec![], channels, muted)
+        .unwrap();
+    let state = app.sibling_wake.local(account).unwrap();
+    assert!(state.enabled, "an overflow never turns every wake off");
+    assert_eq!(state.channels.len(), hub_core::sibling_wake::MAX_WAKE_CHANNELS);
+    assert_eq!(
+        state.channels.as_slice().iter().filter(|c| !c.all).count(),
+        300,
+        "every channel mute is kept before any All channel"
+    );
+    assert_eq!(
+        state.muted_spaces.len(),
+        hub_core::sibling_wake::MAX_WAKE_MUTED_SPACES
+    );
+}
+
+#[test]
 fn account_switch_cannot_publish_another_accounts_private_interests_or_admissions() {
     let a = AccountId::from_bytes([1; 32]);
     let b = AccountId::from_bytes([2; 32]);

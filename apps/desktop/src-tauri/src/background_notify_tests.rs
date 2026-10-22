@@ -212,3 +212,37 @@ fn the_channel_notice_subject_is_the_mention_else_the_newest_fresh_message() {
     assert_eq!((newest, subject.text, mention), (700, "later", false));
     assert!(channel_subject(&plain, "me", 800, &names).is_none());
 }
+
+#[test]
+fn wake_interests_hold_only_explicit_channel_choices_beside_muted_spaces() {
+    let mut rules = policy();
+    let space = |name: &str, group: bool, channel: &str| SpaceFacts {
+        name: name.into(),
+        group,
+        channels: HashMap::from([(channel.to_owned(), "chat".to_owned())]),
+    };
+    rules.spaces.insert("s2".into(), space("Muted", false, "c2"));
+    rules.spaces.insert("s3".into(), space("Quiet", false, "c3"));
+    rules.spaces.insert("g1".into(), space("Family", true, "t1"));
+    rules.spaces.insert("g2".into(), space("Friends", true, "t2"));
+    rules.muted_spaces = vec!["s2".into()];
+    rules.levels.insert("s3".into(), Level::Nothing);
+    rules.muted_chats = vec!["group:g1".into()];
+    rules.muted_channels = vec!["s1/c1".into(), "s2/c2".into()];
+    // A muted Space, a "Nothing" Space and a muted group add no per-channel entries.
+    assert_eq!(
+        wake_interests(&rules),
+        WakeInterests {
+            account_id: "me".into(),
+            enabled: true,
+            all_spaces: vec!["s1".into()],
+            channels: vec![
+                ("g2".into(), "t2".into(), true),
+                ("s1".into(), "c1".into(), false),
+            ],
+            muted: vec!["g1".into(), "s2".into(), "s3".into()],
+        }
+    );
+    rules.do_not_disturb = true;
+    assert!(!wake_interests(&rules).enabled);
+}
