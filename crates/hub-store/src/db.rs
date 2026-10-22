@@ -54,6 +54,12 @@ pub struct Store {
     /// the disk yet, and who flushes them (see
     /// [`Self::flush_relayed_admissions`]).
     pub(crate) relayed_durability: RelayedDurability,
+    /// The delivery watermark raises held until the relayed flusher writes
+    /// them (see `room_scoped_delivery`).
+    pub(crate) room_scoped_delivery_buffer: crate::room_scoped_delivery::DeliveryBuffer,
+    /// The local diagnostics held until they are written (see
+    /// `local_diagnostics`).
+    pub(crate) local_diagnostic_buffer: crate::local_diagnostics::DiagnosticBuffer,
     /// What the checks after open found, and the storage budget's test
     /// override (see [`crate::store_health`]).
     pub(crate) store_health: crate::store_health::StoreHealth,
@@ -139,6 +145,8 @@ impl Store {
             #[cfg(test)]
             room_scoped_closure_rows_decoded: std::sync::atomic::AtomicU64::new(0),
             relayed_durability: RelayedDurability::default(),
+            room_scoped_delivery_buffer: Default::default(),
+            local_diagnostic_buffer: Default::default(),
             store_health: crate::store_health::StoreHealth::default(),
             #[cfg(test)]
             account_evidence_oracle: Mutex::new(std::collections::BTreeMap::new()),
@@ -489,6 +497,23 @@ impl Store {
 
     pub(crate) fn content_lease_now_ms(&self) -> u64 {
         u64::try_from(self.content_lease_clock.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+}
+
+/// A clean close writes what the store holds in memory for the disk: the local diagnostics and
+/// the delivery watermarks held, and every commit that did not wait for the disk (redb's own close
+/// commits those with quick repair too). A failure is logged; what it kept is what a crash loses.
+impl Drop for Store {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            return;
+        }
+        if let Err(error) = self.flush_local_diagnostics() {
+            tracing::warn!(%error, "store close: writing the local diagnostics held failed");
+        }
+        if let Err(error) = self.flush_relayed_admissions() {
+            tracing::warn!(%error, "store close: writing what waits for the disk failed");
+        }
     }
 }
 

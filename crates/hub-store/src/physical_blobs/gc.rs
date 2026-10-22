@@ -540,7 +540,7 @@ pub(crate) fn recover_process_leases(
     database: &redb::Database,
     now: u64,
 ) -> Result<usize, PhysicalBlobStoreError> {
-    let write = database.begin_write()?;
+    let write = crate::durable_write(database)?;
     let undecodable = recover_process_leases_in_write(&write, now)?;
     write.commit()?;
     Ok(undecodable)

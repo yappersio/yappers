@@ -450,6 +450,22 @@ struct RelayedState {
     durable: u64,
     /// When the oldest relayed commit not on disk yet was made.
     dirty_since: Option<Instant>,
+    /// Every local commit that did not wait for the disk ([`Store::commit_deferred`]) this
+    /// store made since it opened: counted apart from the relayed ones, so no delivery
+    /// evidence waits for them (SP-4), and put on disk by the same flusher.
+    local_committed: u64,
+    /// How many of those an immediately durable commit put on disk.
+    local_durable: u64,
+    /// When the oldest local commit not on disk yet was made.
+    local_dirty_since: Option<Instant>,
+}
+
+/// The commits that did not wait for the disk made before an immediately
+/// durable one began: it puts them all on disk.
+#[derive(Clone, Copy)]
+struct Covered {
+    relayed: u64,
+    local: u64,
 }
 
 /// SP-4: a store's relayed commits, as [`Store::relayed_commit_counts`]
@@ -474,10 +490,23 @@ impl RelayedDurability {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// How many relayed commits were made so far: read while a write
-    /// transaction is open, every one of them is in it (redb has one writer).
-    fn committed(&self) -> u64 {
-        self.state().committed
+    /// How many relayed and local deferred commits were made so far: read
+    /// while a write transaction is open, every one of them is in it (redb
+    /// has one writer).
+    fn committed(&self) -> Covered {
+        let state = self.state();
+        Covered {
+            relayed: state.committed,
+            local: state.local_committed,
+        }
+    }
+
+    /// One local commit that did not wait for the disk landed: the store
+    /// holds local rows off the disk since then, if it did not already.
+    fn note_local(&self) {
+        let mut state = self.state();
+        state.local_committed += 1;
+        state.local_dirty_since.get_or_insert_with(Instant::now);
     }
 
     /// One relayed commit landed: the store is dirty since then, if it was
@@ -515,14 +544,28 @@ impl RelayedDurability {
             .clone()
     }
 
-    /// An immediately durable commit landed, carrying the first `covered`
-    /// relayed commits to disk with it.
-    fn note_durable(&self, covered: u64) {
+    /// An immediately durable commit landed, carrying the `covered` relayed
+    /// and local commits to disk with it.
+    fn note_durable(&self, covered: Covered) {
         let mut state = self.state();
-        state.durable = state.durable.max(covered);
+        state.durable = state.durable.max(covered.relayed);
         if state.durable == state.committed {
             state.dirty_since = None;
         }
+        state.local_durable = state.local_durable.max(covered.local);
+        if state.local_durable == state.local_committed {
+            state.local_dirty_since = None;
+        }
+    }
+}
+
+#[cfg(test)]
+impl Store {
+    /// Test-only: how many local commits that did not wait for the disk
+    /// ([`Self::commit_deferred`]) no durable commit carried yet.
+    pub(crate) fn local_deferred_off_disk_for_test(&self) -> u64 {
+        let state = self.relayed_durability.state();
+        state.local_committed - state.local_durable
     }
 }
 
@@ -551,6 +594,22 @@ impl Store {
         let covered = self.relayed_durability.committed();
         write.commit()?;
         self.relayed_durability.note_durable(covered);
+        Ok(())
+    }
+
+    /// Commits `write` without waiting for the disk (redb's `Durability::None`), as a local
+    /// deferred commit: every later read sees it at once, and the relayed flusher puts it on
+    /// disk within its interval ([`Self::flush_relayed_admissions`]), so a crash loses at most
+    /// that much of it. For small local rows that move often and may lose their last second,
+    /// which an fsync each would cost more than they are worth. It is no relayed commit: no
+    /// delivery evidence waits for it (SP-4).
+    pub(crate) fn commit_deferred(
+        &self,
+        mut write: redb::WriteTransaction,
+    ) -> Result<(), StoreError> {
+        write.set_durability(redb::Durability::None)?;
+        write.commit()?;
+        self.relayed_durability.note_local();
         Ok(())
     }
 }
@@ -1232,6 +1291,19 @@ impl Store {
         self.relayed_durability.state().dirty_since
     }
 
+    /// Whether anything waits for the relayed flusher
+    /// ([`Self::flush_relayed_admissions`]): a relayed commit not on disk
+    /// ([`Self::relayed_dirty_since`]), a local commit that did not wait for
+    /// the disk ([`Self::commit_deferred`]), or delivery watermarks held in
+    /// memory (`crate::room_scoped_delivery`).
+    pub fn relayed_flush_pending(&self) -> bool {
+        let local = {
+            let state = self.relayed_durability.state();
+            state.dirty_since.is_some() || state.local_dirty_since.is_some()
+        };
+        local || self.room_scoped_delivery_buffer.may_hold_raises()
+    }
+
     /// How many relayed admission commits wait for the disk (ADR 0055 plan
     /// slice PB-B).
     pub fn relayed_unflushed_commits(&self) -> u64 {
@@ -1291,21 +1363,29 @@ impl Store {
         }
     }
 
-    /// Puts every relayed admission committed so far on disk (ADR 0055 plan
-    /// slice PB-B): an empty write transaction committed immediately durable,
-    /// two-phase and with quick repair, as every durable scoped write is.
-    /// redb 4.1 begins every write transaction from the latest root,
-    /// non-durable commits included, and its durable commit fsyncs the pages
-    /// those commits wrote before it writes a header naming that root, so an
-    /// empty durable commit persists them all. Returns whether the store was
-    /// dirty; a clean store writes nothing.
+    /// Puts every relayed admission and local deferred commit made so far on
+    /// disk (ADR 0055 plan slice PB-B), with the delivery watermarks held in
+    /// memory: one write transaction committed immediately durable, two-phase
+    /// and with quick repair, as every durable scoped write is, holding only
+    /// those watermarks. redb 4.1 begins every write transaction from the
+    /// latest root, non-durable commits included, and its durable commit
+    /// fsyncs the pages those commits wrote before it writes a header naming
+    /// that root, so this commit persists them all. Returns whether anything
+    /// waited ([`Self::relayed_flush_pending`]); otherwise it writes nothing.
     pub fn flush_relayed_admissions(&self) -> Result<bool, RoomScopedAdmissionError> {
-        if self.relayed_dirty_since().is_none() {
+        let mut delivery = self.room_scoped_delivery_buffer.lock();
+        let deferred = {
+            let state = self.relayed_durability.state();
+            state.dirty_since.is_some() || state.local_dirty_since.is_some()
+        };
+        if !deferred && delivery.since().is_none() {
             return Ok(false);
         }
         let mut write = self.database().begin_write()?;
         configure_durable_write(&mut write)?;
+        delivery.write_in(&write)?;
         commit_durable_write(self, write)?;
+        delivery.clear();
         Ok(true)
     }
 

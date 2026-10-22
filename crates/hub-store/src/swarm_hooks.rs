@@ -16,8 +16,9 @@
 //! backend writes, bytes and syncs made on that thread until its next one,
 //! with the file's length every [`FILE_SAMPLE_INTERVAL_MS`] and each
 //! [`database_space`] measure taken. Bytes are what reaches the file: a
-//! commit that is not durable (`Durability::None`) writes nothing then, and
-//! its pages count for the durable write that flushes them. redb offers no
+//! commit that is not durable (`Durability::None`) writes its dirty pages to
+//! the file as it commits, only without an fsync, so they count for it; the
+//! durable write after it syncs them and writes a header. redb offers no
 //! hook per row, so rows are not counted; [`table_sizes`] has each table's
 //! entries. [`cache_stats`] is the main database's page cache, for its memory
 //! breakdown.

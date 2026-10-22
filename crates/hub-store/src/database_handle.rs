@@ -128,16 +128,23 @@ impl DatabaseRef<'_> {
         self.generation.number
     }
 
-    /// The bot swarm's write churn (`swarm_hooks`): redb's `begin_write`,
-    /// counted at its caller. It stands in for the method this derefs to, so
-    /// every `store.database().begin_write()` is counted without a change at
-    /// its call site; only builds with `swarm-hooks` have it.
-    #[cfg(feature = "swarm-hooks")]
-    #[track_caller]
+    /// redb's `begin_write` with quick repair on. redb drops its saved
+    /// allocator state at every durable commit and saves it again only with
+    /// quick repair, so a crash right after one durable commit without it
+    /// leaves the next open to a full repair of the file, which takes long on
+    /// a big one; a commit that does not wait for the disk ignores it. It
+    /// stands in for the method this derefs to, so every
+    /// `store.database().begin_write()` has it without a change at its call
+    /// site, and with `swarm-hooks` the bot swarm's write churn
+    /// (`swarm_hooks`) counts it at its caller.
+    #[cfg_attr(feature = "swarm-hooks", track_caller)]
     pub(crate) fn begin_write(&self) -> Result<redb::WriteTransaction, redb::TransactionError> {
+        #[cfg(feature = "swarm-hooks")]
         let site = std::panic::Location::caller();
-        let write = self.generation.database.begin_write()?;
+        let mut write = self.generation.database.begin_write()?;
+        #[cfg(feature = "swarm-hooks")]
         crate::swarm_hooks::write_began(site);
+        write.set_quick_repair(true);
         Ok(write)
     }
 }
@@ -605,15 +612,14 @@ mod tests {
         time::{Duration, Instant},
     };
 
-    use hub_core::ids::AccountId;
+    use redb::{ReadableDatabase, ReadableTable};
 
     use super::*;
-    use crate::{
-        LocalDiagnosticDirection, LocalDiagnosticObservation, LocalDiagnosticOutcome,
-        LocalDiagnosticProtocol, LocalDiagnosticStoreError, Store,
-    };
+    use crate::Store;
 
-    const ACCOUNT: AccountId = AccountId::from_bytes([7; 32]);
+    /// The rows [`write`] commits, one per key.
+    const WRITE_TABLE: redb::TableDefinition<u64, u64> =
+        redb::TableDefinition::new("database_handle_write_fixture");
 
     /// A reopen may not unlock the old file while an operation that passed
     /// its live check can still write it, including the gap before the new
@@ -704,33 +710,23 @@ mod tests {
         replacement.close().unwrap();
     }
 
-    /// One small committed write: a local diagnostic record stamped `key`.
+    /// One small durable write: the fixture row `key`.
     fn write(store: &Store, key: u64) -> Result<(), StoreError> {
-        let observation = LocalDiagnosticObservation {
-            direction: LocalDiagnosticDirection::Outbound,
-            protocol: LocalDiagnosticProtocol::Mailbox,
-            outcome: LocalDiagnosticOutcome::Completed,
-            room_sync_failure: None,
-            byte_count: key,
-            provider_detail: None,
-            stream_detail: None,
-        };
-        match store.local_diagnostics().append(ACCOUNT, key, observation) {
-            Ok(_) => Ok(()),
-            Err(LocalDiagnosticStoreError::Store(error)) => Err(error),
-            Err(other) => panic!("not a store error: {other:?}"),
-        }
+        let write = crate::durable_write(&store.database())?;
+        write.open_table(WRITE_TABLE)?.insert(key, key)?;
+        write.commit()?;
+        Ok(())
     }
 
+    /// Every fixture row's key, ascending.
     fn keys(store: &Store) -> Vec<u64> {
-        let mut keys: Vec<u64> = store
-            .local_diagnostics()
-            .recent(ACCOUNT, 50)
-            .unwrap()
-            .into_iter()
-            .map(|record| record.occurred_at_ms)
-            .collect();
-        keys.sort_unstable();
+        let database = store.database();
+        let read = database.begin_read().unwrap();
+        let table = read.open_table(WRITE_TABLE).unwrap();
+        let mut keys = Vec::new();
+        for row in table.iter().unwrap() {
+            keys.push(row.unwrap().0.value());
+        }
         keys
     }
 
@@ -859,8 +855,6 @@ mod tests {
     /// generation; the page cache as redb counts it then.
     #[cfg(feature = "swarm-hooks")]
     fn read_all(store: &Store, rows: u64) -> CacheRead {
-        use redb::{ReadableDatabase, ReadableTable};
-
         let before = crate::swarm_hooks::cache_stats(store).evictions;
         let database = store.database();
         let read = database.begin_read().unwrap();

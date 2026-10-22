@@ -75,6 +75,19 @@ fn lease_expiry(lease_now_ms: u64, lease_ttl_ms: u64) -> Result<u64, ContentPinS
         .ok_or(ContentPinStoreError::TimeOverflow)
 }
 
+/// Sets `write`, which only moves serve leases of content already recorded and their use times,
+/// to commit without waiting for the disk (redb's `Durability::None`): a serve lease guards
+/// content from collection while this process serves it, never data, so a GET costs no fsync.
+/// The write rides the next durable commit; until then every later transaction sees it, the
+/// collector's included. A crash may lose it, and the open after it drops every lease the
+/// previous process held all the same and arms what nothing holds for collection
+/// (`persistence::recover_process_leases`), so a lost lease row neither blocks a serve nor stays
+/// behind.
+fn serve_only(write: &mut redb::WriteTransaction) -> Result<(), ContentPinStoreError> {
+    write.set_durability(redb::Durability::None)?;
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContentPinReason {
     OutgoingTransfer,
@@ -302,7 +315,9 @@ impl<'store> ContentPinRepository<'store> {
         Ok(record)
     }
 
-    /// Caller must hold shared admission access from the process content-operation barrier.
+    /// Caller must hold shared admission access from the process content-operation barrier. A
+    /// serve lease of content this device holds a record of is committed without waiting for the
+    /// disk ([`serve_only`]); one that creates the record waits for it.
     #[allow(clippy::too_many_arguments)]
     pub fn acquire_lease(
         &self,
@@ -318,7 +333,7 @@ impl<'store> ContentPinRepository<'store> {
         let lease_now_ms = self.store.content_lease_now_ms();
         let expires_at_ms = lease_expiry(lease_now_ms, lease_ttl_ms)?;
         validate_new_lease(token, lease_now_ms, expires_at_ms)?;
-        let write = self.store.database().begin_write()?;
+        let mut write = self.store.database().begin_write()?;
         let pruned = prune_expired_leases_in_write(&write, lease_now_ms)?;
         rearm_pruned_content_in_write(&write, &pruned, Some(content_id), now_ms, lease_now_ms)?;
         if physical_claim_exists_in_write(&write, hash)? {
@@ -341,6 +356,9 @@ impl<'store> ContentPinRepository<'store> {
                 let now_ms = lease_use_time(&record, now_ms);
                 require_binding(&record, hash, ciphertext_bytes)?;
                 ensure_physical_content_owner(&write, content_id, hash, ciphertext_bytes, now_ms)?;
+                if existing.kind == ContentLeaseKind::Serve {
+                    serve_only(&mut write)?;
+                }
                 write.commit()?;
                 return Ok(existing);
             }
@@ -356,6 +374,7 @@ impl<'store> ContentPinRepository<'store> {
         if let Some(record) = current.as_ref() {
             require_binding(record, hash, ciphertext_bytes)?;
         }
+        let held = current.is_some();
         let now_ms = current
             .as_ref()
             .map_or(now_ms, |record| lease_use_time(record, now_ms));
@@ -401,11 +420,15 @@ impl<'store> ContentPinRepository<'store> {
             Some(physical_key(hash)),
             false,
         )?;
+        if held && kind == ContentLeaseKind::Serve {
+            serve_only(&mut write)?;
+        }
         write.commit()?;
         Ok(lease)
     }
 
-    /// Caller must hold shared admission access from the process content-operation barrier.
+    /// Caller must hold shared admission access from the process content-operation barrier. A
+    /// serve lease's renewal is committed without waiting for the disk ([`serve_only`]).
     pub fn renew_lease(
         &self,
         content_id: ContentId,
@@ -416,11 +439,14 @@ impl<'store> ContentPinRepository<'store> {
         let lease_now_ms = self.store.content_lease_now_ms();
         let expires_at_ms = lease_expiry(lease_now_ms, lease_ttl_ms)?;
         validate_new_lease(token, lease_now_ms, expires_at_ms)?;
-        let write = self.store.database().begin_write()?;
+        let mut write = self.store.database().begin_write()?;
         let mut lease =
             read_lease_in_write(&write, token)?.ok_or(ContentPinStoreError::LeaseMismatch)?;
         if lease.content_id != content_id || lease.expires_at_ms <= lease_now_ms {
             return Err(ContentPinStoreError::LeaseMismatch);
+        }
+        if lease.kind == ContentLeaseKind::Serve {
+            serve_only(&mut write)?;
         }
         let mut record =
             read_pin_in_write(&write, content_id)?.ok_or(ContentPinStoreError::InvalidRecord)?;
@@ -450,19 +476,23 @@ impl<'store> ContentPinRepository<'store> {
         Ok(lease)
     }
 
-    /// Caller must hold shared admission access from the process content-operation barrier.
+    /// Caller must hold shared admission access from the process content-operation barrier. A
+    /// serve lease's release is committed without waiting for the disk ([`serve_only`]).
     pub fn release_lease(
         &self,
         content_id: ContentId,
         token: ContentLeaseToken,
         now_ms: u64,
     ) -> Result<(), ContentPinStoreError> {
-        let write = self.store.database().begin_write()?;
+        let mut write = self.store.database().begin_write()?;
         let lease_now_ms = self.store.content_lease_now_ms();
         let lease =
             read_lease_in_write(&write, token)?.ok_or(ContentPinStoreError::LeaseMismatch)?;
         if lease.content_id != content_id {
             return Err(ContentPinStoreError::LeaseMismatch);
+        }
+        if lease.kind == ContentLeaseKind::Serve {
+            serve_only(&mut write)?;
         }
         remove_lease(&write, token)?;
         let mut record =

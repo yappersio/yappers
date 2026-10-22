@@ -296,7 +296,7 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), PacketActivityStore
 /// The repair after a failed [`audit`]: drops the rows that do not decode and writes every
 /// account's count from the rows left.
 pub(crate) fn rebuild_counts(database: &redb::Database) -> Result<(), StoreError> {
-    let write = database.begin_write()?;
+    let write = crate::durable_write(database)?;
     {
         let mut table = write.open_table(schema::LOCAL_PACKET_ACTIVITY)?;
         let mut dropped = Vec::new();

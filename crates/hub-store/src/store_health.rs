@@ -192,14 +192,18 @@ const DEFERRED_AUDITS: &[StoreCheck] = &[
     StoreCheck {
         table: "local_diagnostics",
         check: |store| crate::local_diagnostics::audit(&store.database()).map_err(reason),
+        // The records held in memory go with the rows: their sequences follow the rows'.
         repair: Some(|store| {
+            let mut pending = store.local_diagnostic_buffer.lock();
             clear_tables(store, |write| {
                 write.delete_table(schema::LOCAL_DIAGNOSTICS)?;
                 write.delete_table(schema::LOCAL_DIAGNOSTIC_ALLOCATORS)?;
                 write.open_table(schema::LOCAL_DIAGNOSTICS)?;
                 write.open_table(schema::LOCAL_DIAGNOSTIC_ALLOCATORS)?;
                 Ok(())
-            })
+            })?;
+            pending.clear();
+            Ok(())
         }),
     },
     StoreCheck {

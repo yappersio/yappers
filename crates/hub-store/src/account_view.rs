@@ -669,7 +669,7 @@ fn valid_checkpoint_row(key: &[u8], value: &[u8]) -> bool {
 pub(crate) fn drop_invalid_checkpoints(database: &redb::Database) -> Result<(), StoreError> {
     // Picked and deleted in one write transaction, so a checkpoint published meanwhile is
     // judged as it is when deleted (R-STORE-9).
-    let write = database.begin_write()?;
+    let write = crate::durable_write(database)?;
     let mut stale_checkpoints = Vec::new();
     for entry in write.open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)?.iter()? {
         let (key, value) = entry?;

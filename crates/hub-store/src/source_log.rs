@@ -1003,8 +1003,7 @@ pub(crate) fn audit_local_usage(database: &redb::Database) -> Result<(), SourceS
 /// Rewrites the local source usage rows from the log and heads; a chain that does not check
 /// out fails the rebuild and leaves the rows as they were.
 pub(crate) fn rebuild_local_usage(database: &redb::Database) -> Result<(), SourceStoreError> {
-    let mut write = database.begin_write()?;
-    write.set_durability(redb::Durability::Immediate)?;
+    let write = crate::durable_write(database)?;
     let derived = {
         let heads = write.open_table(schema::LOCAL_SOURCE_HEADS)?;
         let log = write.open_table(schema::LOCAL_SOURCE_LOG)?;

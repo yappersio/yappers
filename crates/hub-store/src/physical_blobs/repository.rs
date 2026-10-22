@@ -220,15 +220,23 @@ impl<'store> PhysicalBlobRepository<'store> {
         write.commit()?;
         Ok(result)
     }
+    /// A serve lease of a blob this device holds a record of is committed without waiting for
+    /// the disk ([`serve_only`]); one that creates the record, as a download or an import
+    /// does, waits for it.
     pub fn acquire_lease(
         &self,
         input: PhysicalBlobLeaseInput,
     ) -> Result<(PhysicalBlobLease, PhysicalBlobApply), PhysicalBlobStoreError> {
-        let write = self.store.database().begin_write()?;
+        let mut write = self.store.database().begin_write()?;
         let now_ms = input.now_ms;
         // Downloading another account's Space attachment is how a copy reaches the disk.
         let cache = input.kind == PhysicalBlobLeaseKind::Download
             && matches!(input.scope, PhysicalBlobLeaseScope::ScopedAttachment(_));
+        let held = {
+            let records = write.open_table(super::RECORDS)?;
+            transaction::read_record(&records, input.key)?.is_some()
+        };
+        let kind = input.kind;
         let result =
             transaction::acquire_lease_in_write(&write, input, self.store.content_lease_now_ms())?;
         if result.1 == PhysicalBlobApply::Inserted {
@@ -240,31 +248,39 @@ impl<'store> PhysicalBlobRepository<'store> {
                 cache,
             )?;
         }
+        if held && kind == PhysicalBlobLeaseKind::Serve {
+            serve_only(&mut write)?;
+        }
         write.commit()?;
         Ok(result)
     }
+    /// A serve lease's release is committed without waiting for the disk ([`serve_only`]).
     pub fn release_lease(
         &self,
         token: PhysicalBlobLeaseToken,
         now: u64,
     ) -> Result<(PhysicalBlobLease, PhysicalBlobApply), PhysicalBlobStoreError> {
-        let write = self.store.database().begin_write()?;
+        let mut write = self.store.database().begin_write()?;
         let result = transaction::release_lease_in_write(
             &write,
             token,
             now,
             self.store.content_lease_now_ms(),
         )?;
+        if result.0.kind == PhysicalBlobLeaseKind::Serve {
+            serve_only(&mut write)?;
+        }
         write.commit()?;
         Ok(result)
     }
+    /// A serve lease's renewal is committed without waiting for the disk ([`serve_only`]).
     pub fn renew_lease(
         &self,
         token: PhysicalBlobLeaseToken,
         now: u64,
         ttl: u64,
     ) -> Result<(PhysicalBlobLease, PhysicalBlobApply), PhysicalBlobStoreError> {
-        let write = self.store.database().begin_write()?;
+        let mut write = self.store.database().begin_write()?;
         let result = transaction::renew_lease_in_write(
             &write,
             token,
@@ -272,6 +288,9 @@ impl<'store> PhysicalBlobRepository<'store> {
             self.store.content_lease_now_ms(),
             ttl,
         )?;
+        if result.0.kind == PhysicalBlobLeaseKind::Serve {
+            serve_only(&mut write)?;
+        }
         write.commit()?;
         Ok(result)
     }
@@ -310,4 +329,16 @@ impl<'store> PhysicalBlobRepository<'store> {
         write.commit()?;
         Ok(result)
     }
+}
+
+/// Sets `write`, which only moves serve leases of blobs already recorded and their use times, to
+/// commit without waiting for the disk (redb's `Durability::None`): a serve lease guards a blob
+/// from collection while this process serves it, never data, so a blob GET costs no fsync. The
+/// write rides the next durable commit; until then every later transaction sees it, the
+/// collector's included. A crash may lose it, and the open after it drops every lease the
+/// previous process held all the same and arms what no owner holds for collection
+/// (`gc::recover_process_leases`), so a lost lease row neither blocks a serve nor stays behind.
+fn serve_only(write: &mut redb::WriteTransaction) -> Result<(), PhysicalBlobStoreError> {
+    write.set_durability(redb::Durability::None)?;
+    Ok(())
 }

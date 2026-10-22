@@ -13,14 +13,21 @@
 //! [`Store::raise_room_scoped_delivery_watermarks`]). Like the read markers
 //! beside it, a row is local to this device and never travels anywhere.
 //!
-//! A raise is committed without waiting for the disk (redb's
-//! `Durability::None`), riding the next immediately durable commit to this
-//! store the way a relayed admission does: a crash that loses one only shows
-//! the messages it covered as sent again until the next session with a peer
-//! of another account names them once more, while an fsync per evidence
-//! batch would cost every session round a disk flush.
+//! A raise is held in memory ([`DeliveryBuffer`]) and every read of the table
+//! sees it at once; the relayed flusher writes what was raised meanwhile, each
+//! chain's highest sequence once, in its durable commit about once a second
+//! (`Store::flush_relayed_admissions`), as the store closing cleanly does.
+//! Evidence batches come with every session round, so they cost no
+//! transaction of their own, where one each would copy the table's pages to
+//! the file every round. A crash that loses the last second of raises only
+//! shows the messages they covered as sent again until the next session with
+//! a peer of another account names them once more.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::{Mutex, MutexGuard, PoisonError},
+    time::Instant,
+};
 
 use hub_core::ids::{DeviceId, RoomId, RoomScopeId};
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
@@ -41,6 +48,96 @@ pub const MAX_ROOM_SCOPED_DELIVERY_WATERMARKS: usize = 65_536;
 
 /// Bound on the distinct chains one read or raise names.
 pub const MAX_ROOM_SCOPED_DELIVERY_CHAINS_PER_CALL: usize = 1_024;
+
+/// The most chains a [`DeliveryBuffer`] holds: a raise that would hold more
+/// writes what is held first, in a commit that does not wait for the disk.
+const MAX_PENDING_DELIVERY_CHAINS: usize = 4 * MAX_ROOM_SCOPED_DELIVERY_CHAINS_PER_CALL;
+
+/// The watermark raises a store holds in memory until the relayed flusher
+/// writes them (see the module doc). Its lock is taken before a write
+/// transaction of the table begins and held until that write ended, never
+/// while another write is open, so the rows and what is held agree for every
+/// reader.
+#[derive(Default)]
+pub(crate) struct DeliveryBuffer {
+    pending: Mutex<PendingRaises>,
+}
+
+impl DeliveryBuffer {
+    pub(crate) fn lock(&self) -> MutexGuard<'_, PendingRaises> {
+        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether raises may be held, never waiting: a buffer another thread
+    /// holds -- raising, or writing what it holds -- may.
+    pub(crate) fn may_hold_raises(&self) -> bool {
+        match self.pending.try_lock() {
+            Ok(pending) => pending.since.is_some(),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                poisoned.into_inner().since.is_some()
+            }
+            Err(std::sync::TryLockError::WouldBlock) => true,
+        }
+    }
+}
+
+/// What a [`DeliveryBuffer`] holds.
+#[derive(Default)]
+pub(crate) struct PendingRaises {
+    /// Each chain's highest sequence raised and not written yet.
+    raises: BTreeMap<RoomScopedDeliveryChain, PendingRaise>,
+    /// How many of `raises` name a chain the table held no row of, which
+    /// count toward [`MAX_ROOM_SCOPED_DELIVERY_WATERMARKS`].
+    new_rows: u64,
+    /// When the oldest raise held came.
+    since: Option<Instant>,
+}
+
+struct PendingRaise {
+    seq: u64,
+    /// The table held no row of the chain when the raise came.
+    new_row: bool,
+}
+
+impl PendingRaises {
+    /// When the oldest raise held came, `None` while none is held.
+    pub(crate) fn since(&self) -> Option<Instant> {
+        self.since
+    }
+
+    /// Writes every raise held into `write`, a watermark never going down
+    /// against a row written meanwhile; [`Self::clear`] follows once `write`
+    /// committed. A new row past the table's cap is dropped, as a lossy hint
+    /// may be.
+    pub(crate) fn write_in(&self, write: &redb::WriteTransaction) -> Result<(), StoreError> {
+        if self.raises.is_empty() {
+            return Ok(());
+        }
+        let maximum = u64::try_from(MAX_ROOM_SCOPED_DELIVERY_WATERMARKS)
+            .expect("room-scoped delivery watermark bound fits u64");
+        let mut table = write.open_table(schema::ROOM_SCOPED_DELIVERY_WATERMARKS)?;
+        for (chain, raise) in &self.raises {
+            let key = encode_key(chain);
+            let current = table
+                .get(key.as_slice())?
+                .map(|value| decode_value(value.value()))
+                .transpose()
+                .map_err(|_| StoreError::Corrupt("delivery watermark row is invalid"))?;
+            match current {
+                Some(current) if current >= raise.seq => continue,
+                None if table.len()? >= maximum => continue,
+                _ => {}
+            }
+            table.insert(key.as_slice(), encode_value(raise.seq).as_slice())?;
+        }
+        Ok(())
+    }
+
+    /// Forgets every raise held, once a commit holds them.
+    pub(crate) fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
 
 /// One chain of operations: `author_device_id` at `author_device_generation`
 /// writing in the writer lane `scope_id` of `room_id`.
@@ -72,11 +169,14 @@ impl Store {
         if rooms.is_empty() {
             return Ok(true);
         }
-        let mut write = self.database().begin_write()?;
-        write.set_durability(redb::Durability::Immediate)?;
+        let mut pending = self.room_scoped_delivery_buffer.lock();
+        let write = self.begin_durable_write()?;
         if crate::account_evidence::revision_in_write(&write, account)? != evidence_revision {
             return Ok(false);
         }
+        // What is held goes in first, so the rows reclaimed below are all there are.
+        let flushing = pending.since().is_some();
+        pending.write_in(&write)?;
         let mut removed =
             crate::room_scoped_read_marker::reclaim_departed_in_write(&write, account, rooms)?;
         {
@@ -126,8 +226,9 @@ impl Store {
                 }
             }
         }
-        if !(removed == 0) {
-            write.commit()?;
+        if removed != 0 || flushing {
+            self.commit_durable(write)?;
+            pending.clear();
         }
         Ok(true)
     }
@@ -139,7 +240,9 @@ impl Store {
         scope: RoomScopeId,
         device: DeviceId,
     ) -> Result<(), StoreError> {
+        let mut pending = self.room_scoped_delivery_buffer.lock();
         let write = self.database().begin_write()?;
+        pending.write_in(&write)?;
         {
             let mut table = write.open_table(schema::ROOM_SCOPED_DELIVERY_WATERMARKS)?;
             let held = table.len()? as usize;
@@ -154,23 +257,27 @@ impl Store {
             }
         }
         write.commit()?;
+        pending.clear();
         Ok(())
     }
     /// Deterministic fault fixture: discard this store's lossy delivery hints after
     /// their commit. Models permitted `Durability::None` loss, not OS power-loss timing.
     #[cfg(any(test, feature = "test-support"))]
     pub fn lose_room_scoped_delivery_watermarks_for_test(&self) -> Result<(), StoreError> {
+        let mut pending = self.room_scoped_delivery_buffer.lock();
         let write = self.database().begin_write()?;
         {
             let mut table = write.open_table(schema::ROOM_SCOPED_DELIVERY_WATERMARKS)?;
             table.retain(|_, _| false)?;
         }
         write.commit()?;
+        pending.clear();
         Ok(())
     }
     /// The delivery watermark of every chain in `chains` that has one, read
-    /// in one transaction. A chain without a watermark is absent from the
-    /// result: nothing of it is known delivered.
+    /// in one transaction together with the raises held in memory. A chain
+    /// without a watermark is absent from the result: nothing of it is known
+    /// delivered.
     pub fn room_scoped_delivery_watermarks(
         &self,
         chains: &[RoomScopedDeliveryChain],
@@ -182,24 +289,29 @@ impl Store {
         if chains.len() > MAX_ROOM_SCOPED_DELIVERY_CHAINS_PER_CALL {
             return Err(RoomScopedDeliveryError::TooManyChains);
         }
+        let pending = self.room_scoped_delivery_buffer.lock();
         let read = self.database().begin_read()?;
         let table = read.open_table(schema::ROOM_SCOPED_DELIVERY_WATERMARKS)?;
         for chain in chains {
-            let key = encode_key(chain);
-            if let Some(value) = table.get(key.as_slice())? {
-                watermarks.insert(*chain, decode_value(value.value())?);
+            let stored = table
+                .get(encode_key(chain).as_slice())?
+                .map(|value| decode_value(value.value()))
+                .transpose()?;
+            let held = pending.raises.get(chain).map(|raise| raise.seq);
+            if let Some(seq) = stored.max(held) {
+                watermarks.insert(*chain, seq);
             }
         }
         Ok(watermarks)
     }
 
-    /// Raises each chain's watermark in `raises` to its sequence, in one
-    /// write transaction, and returns the chains whose watermark actually
-    /// rose, ascending and each once. A chain named more than once is raised
-    /// to its highest sequence; a sequence at or below the chain's current
-    /// watermark leaves it unchanged, so a watermark never goes down and
-    /// repeating evidence is idempotent. Commits nothing when nothing rose,
-    /// and without waiting for the disk otherwise (see the module doc).
+    /// Raises each chain's watermark in `raises` to its sequence, all or none,
+    /// and returns the chains whose watermark actually rose, ascending and
+    /// each once. A chain named more than once is raised to its highest
+    /// sequence; a sequence at or below the chain's current watermark leaves
+    /// it unchanged, so a watermark never goes down and repeating evidence is
+    /// idempotent. What rose is held in memory, which every read sees at
+    /// once, until the relayed flusher writes it (see the module doc).
     pub fn raise_room_scoped_delivery_watermarks(
         &self,
         raises: &[(RoomScopedDeliveryChain, u64)],
@@ -216,33 +328,48 @@ impl Store {
         if highest.len() > MAX_ROOM_SCOPED_DELIVERY_CHAINS_PER_CALL {
             return Err(RoomScopedDeliveryError::TooManyChains);
         }
-        let mut write = self.database().begin_write()?;
-        write.set_durability(redb::Durability::None)?;
+        let mut pending = self.room_scoped_delivery_buffer.lock();
+        if pending.raises.len() + highest.len() > MAX_PENDING_DELIVERY_CHAINS {
+            let write = self.database().begin_write()?;
+            pending.write_in(&write)?;
+            self.commit_deferred(write)?;
+            pending.clear();
+        }
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::ROOM_SCOPED_DELIVERY_WATERMARKS)?;
+        let mut count = table.len()? + pending.new_rows;
         let mut rose = Vec::new();
-        {
-            let mut table = write.open_table(schema::ROOM_SCOPED_DELIVERY_WATERMARKS)?;
-            let mut count = table.len()?;
-            for (chain, seq) in highest {
-                let key = encode_key(&chain);
-                let current = table
-                    .get(key.as_slice())?
-                    .map(|value| decode_value(value.value()))
-                    .transpose()?;
-                if current.is_some_and(|current| current >= seq) {
-                    continue;
-                }
-                if current.is_none() {
-                    ensure_capacity(count)?;
-                    count += 1;
-                }
-                table.insert(key.as_slice(), encode_value(seq).as_slice())?;
-                rose.push(chain);
+        for (chain, seq) in highest {
+            let stored = table
+                .get(encode_key(&chain).as_slice())?
+                .map(|value| decode_value(value.value()))
+                .transpose()?;
+            let held = pending.raises.get(&chain).map(|raise| raise.seq);
+            if stored.max(held).is_some_and(|current| current >= seq) {
+                continue;
             }
+            if stored.is_none() && held.is_none() {
+                ensure_capacity(count)?;
+                count += 1;
+            }
+            rose.push((chain, seq, stored.is_none()));
         }
-        if !(rose.is_empty()) {
-            write.commit()?;
+        if rose.is_empty() {
+            return Ok(Vec::new());
         }
-        Ok(rose)
+        let held = &mut *pending;
+        held.since.get_or_insert_with(Instant::now);
+        let mut chains = Vec::with_capacity(rose.len());
+        for (chain, seq, new_row) in rose {
+            if let Some(raise) = held.raises.get_mut(&chain) {
+                raise.seq = seq;
+            } else {
+                held.raises.insert(chain, PendingRaise { seq, new_row });
+                held.new_rows += u64::from(new_row);
+            }
+            chains.push(chain);
+        }
+        Ok(chains)
     }
 }
 
@@ -471,5 +598,88 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// The watermark rows on disk, read past the raises held in memory.
+    fn stored(store: &Store) -> BTreeMap<RoomScopedDeliveryChain, u64> {
+        let database = store.database();
+        let read = database.begin_read().unwrap();
+        let table = read
+            .open_table(schema::ROOM_SCOPED_DELIVERY_WATERMARKS)
+            .unwrap();
+        let mut rows = BTreeMap::new();
+        for chain in [chain(1, 2, 3), chain(1, 2, 4), chain(1, 2, 5)] {
+            if let Some(value) = table.get(encode_key(&chain).as_slice()).unwrap() {
+                rows.insert(chain, decode_value(value.value()).unwrap());
+            }
+        }
+        rows
+    }
+
+    /// Raises are held in memory, each chain at its highest sequence, and
+    /// every read sees them at once; the relayed flush writes each chain once,
+    /// and its rows survive a reopen. Nothing is written before then.
+    #[test]
+    fn raises_are_held_at_each_chains_highest_until_the_relayed_flush() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let first = chain(1, 2, 3);
+        let second = chain(1, 2, 4);
+        assert_eq!(
+            store
+                .raise_room_scoped_delivery_watermarks(&[(first, 3), (second, 1)])
+                .unwrap(),
+            vec![first, second]
+        );
+        assert_eq!(
+            store
+                .raise_room_scoped_delivery_watermarks(&[(first, 5)])
+                .unwrap(),
+            vec![first]
+        );
+        assert!(
+            store
+                .raise_room_scoped_delivery_watermarks(&[(first, 4), (second, 1)])
+                .unwrap()
+                .is_empty(),
+            "a lower or equal raise of a held chain changes nothing"
+        );
+        assert!(stored(&store).is_empty(), "nothing is written yet");
+        assert_eq!(
+            store
+                .room_scoped_delivery_watermarks(&[first, second])
+                .unwrap(),
+            BTreeMap::from([(first, 5), (second, 1)])
+        );
+        assert!(store.relayed_flush_pending());
+        assert_eq!(store.relayed_dirty_since(), None);
+
+        assert!(store.flush_relayed_admissions().unwrap());
+        assert_eq!(stored(&store), BTreeMap::from([(first, 5), (second, 1)]));
+        assert!(!store.relayed_flush_pending());
+
+        // A held raise above a written row is written over it; a reopen keeps it.
+        store
+            .raise_room_scoped_delivery_watermarks(&[(second, 7)])
+            .unwrap();
+        assert!(store.flush_relayed_admissions().unwrap());
+        drop(store);
+        let store = Store::open(Some(directory.path())).unwrap();
+        assert_eq!(stored(&store), BTreeMap::from([(first, 5), (second, 7)]));
+    }
+
+    /// The store's clean close writes what is held.
+    #[test]
+    fn the_close_writes_the_raises_held() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let held = chain(1, 2, 5);
+        store
+            .raise_room_scoped_delivery_watermarks(&[(held, 9)])
+            .unwrap();
+        assert!(stored(&store).is_empty());
+        drop(store);
+        let store = Store::open(Some(directory.path())).unwrap();
+        assert_eq!(stored(&store), BTreeMap::from([(held, 9)]));
     }
 }
