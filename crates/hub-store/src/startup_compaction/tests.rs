@@ -108,20 +108,26 @@ fn large_fixture() -> (tempfile::TempDir, Vec<(u64, Vec<u8>)>) {
 }
 
 #[test]
-fn the_threshold_is_forty_percent_and_fifty_mib_of_unused_space() {
+fn the_threshold_is_sixty_percent_and_fifty_mib_of_unused_space() {
     const MIB: u64 = 1024 * 1024;
+    const MB: u64 = 1_000_000;
     assert_eq!(MIN_FREE_BYTES, 50 * MIB);
-    assert_eq!(MIN_FREE_PERCENT, 40);
+    assert_eq!(MIN_FREE_PERCENT, 60);
     // At both bounds.
-    assert!(worth_compacting(125 * MIB, 50 * MIB, MIN_FREE_BYTES));
-    assert!(worth_compacting(1_000 * MIB, 400 * MIB, MIN_FREE_BYTES));
+    assert!(worth_compacting(80 * MIB, 50 * MIB, MIN_FREE_BYTES));
+    assert!(worth_compacting(1_000 * MIB, 600 * MIB, MIN_FREE_BYTES));
     // Under the share, however many bytes.
     assert!(!worth_compacting(
         1_000 * MIB,
-        400 * MIB - 1,
+        600 * MIB - 1,
         MIN_FREE_BYTES
     ));
-    assert!(!worth_compacting(126 * MIB, 50 * MIB, MIN_FREE_BYTES));
+    assert!(!worth_compacting(84 * MIB, 50 * MIB, MIN_FREE_BYTES));
+    // redb's doubling slack alone: a compacted file that grew once is half unused.
+    assert!(!worth_compacting(200 * MIB, 100 * MIB, MIN_FREE_BYTES));
+    assert!(!worth_compacting(2_000 * MIB, 1_000 * MIB, MIN_FREE_BYTES));
+    // The measured store: a 176 MB file holding 44 MB.
+    assert!(worth_compacting(176 * MB, 132 * MB, MIN_FREE_BYTES));
     // Under the bytes, however large the share.
     assert!(!worth_compacting(60 * MIB, 50 * MIB - 1, MIN_FREE_BYTES));
     assert!(!worth_compacting(0, 0, MIN_FREE_BYTES));
@@ -218,7 +224,7 @@ fn allocator_free_pages_shrink_without_changing_rows_and_reopen_normally() {
 #[test]
 fn a_compaction_within_a_day_and_clock_rollback_do_not_compact() {
     let (directory, mut database) = fixture();
-    for success in [NOW - AFTER_SUCCESS + 1, NOW + AFTER_FAILURE] {
+    for success in [NOW - AFTER_SUCCESS + 1, NOW + DAY] {
         put(&database, ATTEMPT, success);
         put(&database, SUCCESS, success);
         attempt(&mut database, NOW, size(&directory), TEST_MIN_FREE, &|_| {
@@ -227,6 +233,39 @@ fn a_compaction_within_a_day_and_clock_rollback_do_not_compact() {
         .unwrap();
         assert_eq!(get(&database, SUCCESS), Some(success));
         assert_eq!(get(&database, ATTEMPT), Some(success));
+    }
+}
+
+/// A clock that was set ahead stamped an attempt or a success more than a day past now:
+/// that time is stale, and the threshold alone decides.
+#[test]
+fn a_time_more_than_a_day_ahead_does_not_switch_compaction_off() {
+    for (attempted, succeeded) in [
+        (NOW + DAY + 1, NOW + DAY + 1),
+        (NOW + AFTER_FAILURE, 0),
+        (NOW + AFTER_FAILURE, NOW - AFTER_SUCCESS),
+    ] {
+        let (directory, mut database) = fixture();
+        put(&database, ATTEMPT, attempted);
+        if succeeded > 0 {
+            put(&database, SUCCESS, succeeded);
+        }
+        let phases = RefCell::new(Vec::new());
+        attempt(
+            &mut database,
+            NOW,
+            size(&directory),
+            TEST_MIN_FREE,
+            &|phase| phases.borrow_mut().push(phase),
+        )
+        .unwrap();
+        assert_eq!(
+            *phases.borrow(),
+            [true, false],
+            "attempted {attempted}, succeeded {succeeded}"
+        );
+        assert_eq!(get(&database, ATTEMPT), Some(NOW));
+        assert_eq!(get(&database, SUCCESS), Some(NOW));
     }
 }
 

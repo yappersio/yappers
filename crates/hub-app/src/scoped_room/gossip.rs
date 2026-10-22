@@ -989,6 +989,14 @@ pub(super) struct GossipReaders {
 }
 
 impl GossipReaders {
+    /// Test support: a room's neighbours in which `peer` alone reads `topic`.
+    #[cfg(test)]
+    pub(super) fn reading(peer: AccountId, topic: RoomScopeId) -> Self {
+        let shared = Arc::new(GossipShared::new());
+        shared.peer_topics().insert(peer, BTreeSet::from([topic]));
+        Self { shared }
+    }
+
     #[cfg(all(test, feature = "scale-lab"))]
     pub(super) fn lab_test_context(
         device: AccountId,
@@ -996,10 +1004,9 @@ impl GossipReaders {
         peer: AccountId,
         topic: RoomScopeId,
     ) -> Self {
-        let shared = Arc::new(GossipShared::new());
-        *shared.lab_context.lock().unwrap() = Some((device, room));
-        shared.peer_topics().insert(peer, BTreeSet::from([topic]));
-        Self { shared }
+        let readers = Self::reading(peer, topic);
+        *readers.shared.lab_context.lock().unwrap() = Some((device, room));
+        readers
     }
 
     #[cfg(feature = "scale-lab")]

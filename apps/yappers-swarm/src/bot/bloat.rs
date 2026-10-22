@@ -545,6 +545,7 @@ fn attachments_json(bot: &Bot) -> Value {
             "waiting": retry.waiting,
             "queued": retry.queued,
             "refusedFull": retry.refused_full,
+            "displaced": retry.displaced,
             "attempts": retry.attempts,
             "recovered": retry.recovered,
             "gaveUp": retry.gave_up,

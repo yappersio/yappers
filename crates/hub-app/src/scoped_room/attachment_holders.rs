@@ -260,6 +260,24 @@ impl SessionHolders {
         }
     }
 
+    /// Test support: a session with `peer` in `room_id`, whose topic
+    /// neighbours are `readers`, that the holder book never sends to.
+    #[cfg(test)]
+    pub(super) fn for_test(
+        app: &Arc<HubApp>,
+        room_id: RoomId,
+        peer: AccountId,
+        readers: gossip::GossipReaders,
+    ) -> Self {
+        Self {
+            app: Arc::clone(app),
+            room_id,
+            peer,
+            readers,
+            number: NEXT_HOLDER_SESSION.fetch_add(1, Ordering::Relaxed),
+        }
+    }
+
     /// Takes the peer's `ObjectHave` naming `objects` on `topic` (see the
     /// module doc): kept when the peer reads `topic` and it is one of the
     /// Space's channels, and a download of one of them waiting for a holder

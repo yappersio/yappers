@@ -580,18 +580,17 @@ async fn a_file_waiting_for_a_holder_reads_waiting_until_its_wait_is_cancelled()
     assert_eq!(state(), ScopedAttachmentState::NotDownloaded);
 
     let origin = reference.origin_operation_id;
-    assert!(owner.app.scoped_room_runtime.attachment_retries().wait(
-        super::RetryRequest {
-            room_id: room,
-            channel_id: channel,
-            create_operation_id: sent.operation_id,
-            origin_operation_id: origin,
-            content_id: reference.content_id,
-            uploader_account_id: reference.origin_account_id,
-            intent: AttachmentFetchIntent::manual(AttachmentFetchMetadata::from(&reference)),
-        },
-        tokio::time::Instant::now(),
-    ));
+    let request = super::RetryRequest {
+        room_id: room,
+        channel_id: channel,
+        create_operation_id: sent.operation_id,
+        origin_operation_id: origin,
+        content_id: reference.content_id,
+        uploader_account_id: reference.origin_account_id,
+        intent: AttachmentFetchIntent::manual(AttachmentFetchMetadata::from(&reference)),
+    };
+    let book = owner.app.scoped_room_runtime.attachment_retries();
+    assert!(book.wait(request, tokio::time::Instant::now()).waits());
     assert_eq!(state(), ScopedAttachmentState::Waiting);
     // A waiting file is still one a person may fetch.
     assert!(
@@ -615,6 +614,117 @@ async fn a_file_waiting_for_a_holder_reads_waiting_until_its_wait_is_cancelled()
     assert!(!scoped.cancel_attachment_wait(room, channel, origin));
     let stats = scoped.attachment_retry_stats();
     assert_eq!((stats.queued, stats.cancelled, stats.waiting), (1, 1, 0));
+}
+
+/// A file of `room`'s `channel` that `uploader` sent, waiting for a holder in `owner`'s book.
+fn waiting_file(
+    owner: &TestAccount,
+    room: RoomId,
+    channel: RoomChannelId,
+    uploader: hub_core::ids::AccountId,
+) -> super::RetryRequest {
+    let request = super::RetryRequest {
+        room_id: room,
+        channel_id: channel,
+        create_operation_id: RoomOperationId::from_bytes([0x31; 32]),
+        origin_operation_id: RoomOperationId::from_bytes([0x32; 32]),
+        content_id: ContentId::from_bytes([0x33; 32]),
+        uploader_account_id: Some(uploader),
+        intent: AttachmentFetchIntent::manual(AttachmentFetchMetadata {
+            file_name: "itinerary.pdf".into(),
+            media_type: "application/pdf".into(),
+            plaintext_bytes: 1_024,
+        }),
+    };
+    let book = owner.app.scoped_room_runtime.attachment_retries();
+    let now = tokio::time::Instant::now();
+    assert!(book.wait(request.clone(), now).waits());
+    request
+}
+
+/// A session peer's `ObjectHave` wakes a waiting download of the same file, as the session
+/// hands it to the holder book: only from a peer that reads the channel, and only for the file
+/// it names.
+#[tokio::test]
+async fn a_session_peer_announcing_a_waiting_file_wakes_its_wait() {
+    use hub_core::{ids::AccountId, room_scope::derive_room_scope_id};
+
+    use super::{attachment_holders::SessionHolders, gossip::GossipReaders};
+
+    let owner = TestAccount::create("perf-review-object-have").await;
+    let (room, channel) = setup_owned_channel(&owner, 1_000);
+    let request = waiting_file(&owner, room, channel, AccountId::from_bytes([0x41; 32]));
+    let woken = || {
+        owner
+            .app
+            .scoped_rooms()
+            .attachment_retry_stats()
+            .woken_early
+    };
+    let topic = derive_room_scope_id(&authoring::channel_scope(room, channel)).unwrap();
+    let peer = AccountId::from_bytes([0x42; 32]);
+
+    let stranger = SessionHolders::for_test(
+        &owner.app,
+        room,
+        peer,
+        GossipReaders::reading(AccountId::from_bytes([0x43; 32]), topic),
+    );
+    stranger.received(topic, vec![request.content_id]);
+    assert_eq!(woken(), 0, "a peer that does not read the channel");
+
+    let session =
+        SessionHolders::for_test(&owner.app, room, peer, GossipReaders::reading(peer, topic));
+    session.received(topic, vec![ContentId::from_bytes([0x44; 32])]);
+    assert_eq!(woken(), 0, "a notice of another file");
+    session.received(topic, vec![request.content_id]);
+    assert_eq!(woken(), 1);
+    assert!(
+        owner
+            .app
+            .scoped_room_runtime
+            .attachment_retries()
+            .is_waiting(request.origin_operation_id)
+    );
+    assert_eq!(
+        owner
+            .app
+            .scoped_rooms()
+            .announced_attachment_holders(room, request.content_id),
+        std::collections::BTreeSet::from([peer])
+    );
+}
+
+/// The presence book's `came_online` wakes a waiting download when its uploader comes online,
+/// and leaves it waiting for anyone else.
+#[tokio::test]
+async fn the_uploader_coming_online_wakes_its_waiting_file() {
+    use std::collections::BTreeSet;
+
+    use hub_core::ids::AccountId;
+
+    let owner = TestAccount::create("perf-review-came-online").await;
+    let (room, channel) = setup_owned_channel(&owner, 1_000);
+    let uploader = AccountId::from_bytes([0x51; 32]);
+    waiting_file(&owner, room, channel, uploader);
+    let woken = || {
+        owner
+            .app
+            .scoped_rooms()
+            .attachment_retry_stats()
+            .woken_early
+    };
+
+    super::attachment_retries::holders_came_online(&owner.app, &BTreeSet::new());
+    super::attachment_retries::holders_came_online(
+        &owner.app,
+        &BTreeSet::from([AccountId::from_bytes([0x52; 32])]),
+    );
+    assert_eq!(woken(), 0, "nobody who holds it came online");
+    super::attachment_retries::holders_came_online(&owner.app, &BTreeSet::from([uploader]));
+    assert_eq!(woken(), 1);
+    super::attachment_retries::holders_came_online(&owner.app, &BTreeSet::from([uploader]));
+    assert_eq!(woken(), 1, "a wait due already is not woken again");
 }
 
 #[tokio::test]

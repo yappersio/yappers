@@ -111,9 +111,6 @@ struct Generation {
     repaired: bool,
     database: redb::Database,
     control: Arc<BackendControl>,
-    /// Test-only: the page cache this generation opened with.
-    #[cfg(test)]
-    cache_bytes: usize,
 }
 
 /// One generation of the database, as a caller uses it: derefs to its
@@ -458,8 +455,6 @@ fn open_generation(
         repaired: repaired.load(Ordering::Acquire),
         database,
         control,
-        #[cfg(test)]
-        cache_bytes: MAIN_CACHE_BYTES,
     })
 }
 
@@ -844,26 +839,86 @@ mod tests {
         assert_eq!(keys(&store), (0..10).collect::<Vec<_>>());
     }
 
-    /// redb's 1 GiB default cache never applies to the main database: every
-    /// generation, the first and each reopen, opens with the platform's cap.
+    /// The cache-cap fixture: `rows` values of [`CACHE_VALUE_BYTES`].
+    #[cfg(feature = "swarm-hooks")]
+    const CACHE_TABLE: redb::TableDefinition<u64, &[u8]> =
+        redb::TableDefinition::new("cache_cap_fixture");
+    /// Just under 64 KiB, so each leaf with its key fits one 64 KiB page.
+    #[cfg(feature = "swarm-hooks")]
+    const CACHE_VALUE_BYTES: usize = 60 * 1024;
+
+    /// What one read of every fixture row left in the page cache.
+    #[cfg(feature = "swarm-hooks")]
+    struct CacheRead {
+        used_bytes: u64,
+        /// Pages the read evicted.
+        evictions: u64,
+    }
+
+    /// Reads every one of the fixture's `rows` through the store's current
+    /// generation; the page cache as redb counts it then.
+    #[cfg(feature = "swarm-hooks")]
+    fn read_all(store: &Store, rows: u64) -> CacheRead {
+        use redb::{ReadableDatabase, ReadableTable};
+
+        let before = crate::swarm_hooks::cache_stats(store).evictions;
+        let database = store.database();
+        let read = database.begin_read().unwrap();
+        let mut seen = 0;
+        for row in read.open_table(CACHE_TABLE).unwrap().iter().unwrap() {
+            let (_, value) = row.unwrap();
+            assert_eq!(value.value().len(), CACHE_VALUE_BYTES);
+            seen += 1;
+        }
+        assert_eq!(seen, rows);
+        let after = crate::swarm_hooks::cache_stats(store);
+        CacheRead {
+            used_bytes: after.used_bytes,
+            evictions: after.evictions - before,
+        }
+    }
+
+    /// redb's 1 GiB default cache never applies to the main database: reading
+    /// twice the platform's cap through the store, the first generation and a
+    /// reopened one, keeps redb's own count of the cache at or under the cap
+    /// and evicts pages to stay there.
+    #[cfg(feature = "swarm-hooks")]
     #[test]
-    fn every_generation_opens_with_the_platform_cache_cap() {
+    fn every_generation_keeps_its_cache_under_the_platform_cap() {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         assert_eq!(MAIN_CACHE_BYTES, 64 * 1024 * 1024);
         #[cfg(any(target_os = "android", target_os = "ios"))]
         assert_eq!(MAIN_CACHE_BYTES, 32 * 1024 * 1024);
+        let cap = u64::try_from(MAIN_CACHE_BYTES).unwrap();
+        let rows = 2 * cap / u64::try_from(CACHE_VALUE_BYTES).unwrap();
         let directory = tempfile::tempdir().unwrap();
         let full = Arc::new(AtomicBool::new(false));
         let store = Store::open_with_write_fault(directory.path(), Arc::clone(&full)).unwrap();
-        let first = store.database_handle().get();
-        assert_eq!(first.generation(), 0);
-        assert_eq!(first.generation.cache_bytes, MAIN_CACHE_BYTES);
-        drop(first);
-        write(&store, 1).unwrap();
+        let write = store.database().begin_write().unwrap();
+        {
+            let mut table = write.open_table(CACHE_TABLE).unwrap();
+            for key in 0..rows {
+                let value = vec![key as u8; CACHE_VALUE_BYTES];
+                table.insert(key, value.as_slice()).unwrap();
+            }
+        }
+        write.commit().unwrap();
+        let first = read_all(&store, rows);
+        assert!(
+            first.used_bytes <= cap,
+            "the first generation's cache holds {} bytes",
+            first.used_bytes
+        );
+        assert!(first.evictions > 0, "reading twice the cap evicts pages");
         fail_and_reopen(&store, &full, 2);
-        let reopened = store.database_handle().get();
-        assert!(reopened.generation() >= 1);
-        assert_eq!(reopened.generation.cache_bytes, MAIN_CACHE_BYTES);
+        assert!(store.database_handle().get().generation() >= 1);
+        let reopened = read_all(&store, rows);
+        assert!(
+            reopened.used_bytes <= cap,
+            "a reopened generation's cache holds {} bytes",
+            reopened.used_bytes
+        );
+        assert!(reopened.evictions > 0, "reading twice the cap evicts pages");
     }
 
     /// A store whose disk never fills never opens its database again.

@@ -947,7 +947,7 @@ impl PerfReport {
         );
         let _ = writeln!(
             md,
-            "Downloads waiting for a holder: {} began to wait, {} recovered by a retry, {} still waiting at the end, {} gave up after 24 h, {} failed for good, {} cancelled, {} refused because 64 were waiting; {} retries, {} woken early by an announce or a holder coming online.",
+            "Downloads waiting for a holder: {} began to wait, {} recovered by a retry, {} still waiting at the end, {} gave up after 24 h, {} failed for good, {} cancelled, {} refused because 64 were waiting, {} automatic ones given up for one a person asked for; {} retries, {} woken early by an announce or a holder coming online.",
             count("retry.queued"),
             count("retry.recovered"),
             count("retry.waiting"),
@@ -955,6 +955,7 @@ impl PerfReport {
             count("retry.failed"),
             count("retry.cancelled"),
             count("retry.refusedFull"),
+            count("retry.displaced"),
             count("retry.attempts"),
             count("retry.wokenEarly"),
         );

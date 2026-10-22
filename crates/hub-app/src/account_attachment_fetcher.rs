@@ -34,7 +34,8 @@ use crate::scoped_attachment_fetch::{
 };
 use crate::scoped_room::{
     MirrorFetchFailure, MirrorFetchFuture, MirrorFileRequest, MirrorFileSource, RetryFetchFuture,
-    RetryOutcome, RetryRequest, RetrySource, ScopedRoomSessionClient, waits_for_holder,
+    RetryOutcome, RetryRequest, RetrySource, ScopedRoomSessionClient, WaitAdmission,
+    waits_for_holder,
 };
 use crate::{AttachmentFetchIntent, AttachmentFetchMetadata, HubApp};
 
@@ -114,7 +115,7 @@ impl AccountAttachmentFetcher {
 
     /// After `error` ended a [`Self::fetch_scoped_attachment`] of this attachment under
     /// `intent`, makes it wait for a holder when a holder coming online may cure `error` and
-    /// fewer than the bound wait already (see `crate::scoped_room`'s attachment retries):
+    /// the bound leaves it a place (see `crate::scoped_room`'s attachment retries):
     /// it is then fetched again, under the same intent, without anyone asking, and its
     /// projection reads [`crate::ScopedAttachmentState::Waiting`] until it settles. Whether it
     /// waits now -- also when it waited already; otherwise `error` stands.
@@ -142,7 +143,7 @@ impl AccountAttachmentFetcher {
         }) else {
             return false;
         };
-        let waits = self.app.scoped_room_runtime.attachment_retries().wait(
+        let admission = self.app.scoped_room_runtime.attachment_retries().wait(
             RetryRequest {
                 room_id,
                 channel_id,
@@ -154,6 +155,10 @@ impl AccountAttachmentFetcher {
             },
             tokio::time::Instant::now(),
         );
+        if let WaitAdmission::Displaced(displaced) = &admission {
+            wake_projection(&self.app, displaced.room_id, displaced.channel_id);
+        }
+        let waits = admission.waits();
         if waits {
             wake_projection(&self.app, room_id, channel_id);
         }

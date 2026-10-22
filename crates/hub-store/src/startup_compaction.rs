@@ -7,14 +7,14 @@ use std::{path::Path, time::Instant};
 use crate::{StoreResult, schema::META};
 
 const DAY: u64 = 24 * 60 * 60;
-/// The wait after a compaction. redb grows a file by doubling it, so a file that grew at
-/// all since its last compaction can be half unused at once; without this wait each start
-/// would compact it again.
+/// The wait after a compaction: at most one a day, however the file grows meanwhile.
 const AFTER_SUCCESS: u64 = DAY;
 /// The wait after an attempt that failed, was interrupted or was skipped as too large.
 const AFTER_FAILURE: u64 = 7 * DAY;
-/// Compaction runs only when unused pages are at least this share of the file...
-const MIN_FREE_PERCENT: u64 = 40;
+/// Compaction runs only when unused pages are at least this share of the file... Below
+/// 4 GiB redb grows a file by doubling it, so the first growth after a compaction leaves it
+/// about half unused; the share is above that, so the doubling slack alone never compacts.
+const MIN_FREE_PERCENT: u64 = 60;
 /// ...and at least this many bytes: below it the disk it frees is not worth the wait.
 const MIN_FREE_BYTES: u64 = 50 * 1024 * 1024;
 const ATTEMPT: &str = "compaction_attempt_s";
@@ -62,8 +62,17 @@ fn attempt(
     let write = database.begin_write()?;
     {
         let meta = write.open_table(META)?;
-        let attempted = meta.get(ATTEMPT)?.map(|v| v.value()).unwrap_or(0);
-        let succeeded = meta.get(SUCCESS)?.map(|v| v.value()).unwrap_or(0);
+        // A time more than a day ahead is stale: a clock that was set ahead must not switch
+        // compaction off until that date.
+        let stored = |time: u64| {
+            if time > now.saturating_add(DAY) {
+                0
+            } else {
+                time
+            }
+        };
+        let attempted = stored(meta.get(ATTEMPT)?.map(|v| v.value()).unwrap_or(0));
+        let succeeded = stored(meta.get(SUCCESS)?.map(|v| v.value()).unwrap_or(0));
         let wait = if attempted > succeeded {
             AFTER_FAILURE
         } else {
@@ -73,6 +82,8 @@ fn attempt(
             return Ok(());
         }
     }
+    // The stats walk every table's tree. A file not worth compacting records nothing, so each
+    // start past the wait walks them again until it is.
     let free = free_bytes(bytes, &write.stats()?);
     if !worth_compacting(bytes, free, min_free) {
         return Ok(());

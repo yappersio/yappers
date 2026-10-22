@@ -301,7 +301,7 @@ async fn run_inner(run_dir: &Path, bot_exe: PathBuf, seed: u64) -> Result<bool, 
         pkarr.url()
     );
 
-    let env = vec![
+    let mut env = vec![
         (
             "HUB_OPERATOR_MAILBOX".to_owned(),
             route_file.display().to_string(),
@@ -324,6 +324,7 @@ async fn run_inner(run_dir: &Path, bot_exe: PathBuf, seed: u64) -> Result<bool, 
             dht.bootstrap.join(","),
         ),
     ];
+    env.extend(super::profiled_bot_env());
     let devices = ["alice", "bob", "carol", "dave", "erin", "alice2"]
         .into_iter()
         .map(|device| (device.to_owned(), run_dir.join("bots").join(device)))

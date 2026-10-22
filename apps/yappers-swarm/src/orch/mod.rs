@@ -221,6 +221,15 @@ fn stamp(ms: u64) -> String {
     )
 }
 
+/// What a bot built with `mem-profile` (the same build as this binary) needs
+/// in its environment: no error backtraces (`RUST_LIB_BACKTRACE=0`), whose
+/// capture holds std's backtrace lock while it allocates and so could hang
+/// on the heap profiler's own capture. Panics still print theirs
+/// (`RUST_BACKTRACE`).
+fn profiled_bot_env() -> Option<(String, String)> {
+    cfg!(feature = "mem-profile").then(|| ("RUST_LIB_BACKTRACE".to_owned(), "0".to_owned()))
+}
+
 fn exe_dir() -> PathBuf {
     std::env::current_exe()
         .ok()
@@ -601,6 +610,7 @@ async fn run(args: SwarmArgs) -> ExitCode {
         ),
         ("RUST_BACKTRACE".to_owned(), "1".to_owned()),
     ];
+    env.extend(profiled_bot_env());
     if config.local_only() {
         env.push(("HUB_NETWORK_LOCAL_ONLY".to_owned(), "1".to_owned()));
     }

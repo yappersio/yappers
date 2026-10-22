@@ -20,13 +20,20 @@
 //!   [`TOP_SITES`]); the bot answers it in `perf_stats` and writes it to
 //!   `mem-profile.json` in its work directory every minute and at the end.
 //!
+//! - A sample's capture takes std's backtrace lock, which an error capturing
+//!   its own backtrace (anyhow, `std::backtrace::Backtrace::capture`) holds
+//!   while it allocates: the orchestrator turns those off in a profiled
+//!   bot's environment (`RUST_LIB_BACKTRACE=0`; panics still print theirs).
+//!
 //! Cost: two relaxed atomic adds per allocation and free, a countdown in a
 //! thread-local, and a probe of the pointer table per free while any sample
-//! is live (one or two loads at its low load). A sample costs one stack
+//! is live (one or two loads at its low load; each report empties the slots
+//! of removed samples, so probes stay short). A sample costs one stack
 //! capture (tens of microseconds, under std's backtrace lock); a report
 //! resolves each live sample's stack once (about a millisecond each, a few
-//! hundred live samples on a 300 MB heap at 512 KiB). The tables take about
-//! 1.6 MB of static memory and at most [`MAX_CAPTURES`] unresolved stacks.
+//! hundred live samples on a 300 MB heap at 512 KiB), outside the capture
+//! table, so samples go on meanwhile. The tables take about 1.6 MB of static
+//! memory and at most [`MAX_CAPTURES`] unresolved stacks.
 
 use std::{
     alloc::{GlobalAlloc, Layout, System},
@@ -359,12 +366,66 @@ fn intern(frames: Vec<String>) -> u32 {
     id
 }
 
+/// Turns every tombstone that ends its probe run back into an empty slot, so
+/// frees stop probing past samples removed long ago. Only while no sample
+/// inserts (under [`CAPTURES`]): an insert takes the first free slot of its
+/// probe, so no live sample lies past an empty slot from its home, and a
+/// tombstone just before an empty slot is on no live sample's probe. Walking
+/// the ring backwards twice clears whole runs, wrapped ones included.
+fn clear_tombstones() {
+    for step in 0..2 * SLOTS {
+        let index = SLOTS - 1 - (step & (SLOTS - 1));
+        if TABLE[(index + 1) & (SLOTS - 1)].ptr.load(Ordering::Acquire) == EMPTY {
+            let _ = TABLE[index].ptr.compare_exchange(
+                TOMBSTONE,
+                EMPTY,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+        }
+    }
+}
+
 /// Resolves every live sample's stack still unresolved, frees the captures
-/// no live sample holds, and answers the live samples' weight and count by
-/// stack id.
+/// no live sample holds, clears the table's tombstones, and answers the live
+/// samples' weight and count by stack id. The captures to resolve are taken
+/// out of [`CAPTURES`] first, so samples go on while they resolve.
 fn live_by_stack() -> BTreeMap<u32, (u64, u64)> {
-    let mut captures = lock(&CAPTURES);
-    let mut held = vec![false; captures.stacks.len()];
+    let pending: Vec<(u32, Backtrace)> = {
+        let mut captures = lock(&CAPTURES);
+        // No sample inserts while this holds the captures.
+        clear_tombstones();
+        let mut pending = Vec::new();
+        for slot in &TABLE {
+            let ptr = slot.ptr.load(Ordering::Acquire);
+            let stack = slot.stack.load(Ordering::Acquire);
+            if ptr == EMPTY || ptr == TOMBSTONE || stack & CAPTURE == 0 {
+                continue;
+            }
+            let index = stack & !CAPTURE;
+            if let Some(capture) = captures
+                .stacks
+                .get_mut(index as usize)
+                .and_then(Option::take)
+            {
+                pending.push((index, capture));
+            }
+        }
+        // A capture no live sample names (its allocation freed while a
+        // report held the table) is free. The pending ones are not, until
+        // they are resolved: no sample takes their index meanwhile.
+        let captures = &mut *captures;
+        for (index, stack) in captures.stacks.iter_mut().enumerate() {
+            if stack.take().is_some() {
+                captures.free.push(u32::try_from(index).unwrap_or(u32::MAX));
+            }
+        }
+        pending
+    };
+    let resolved: BTreeMap<u32, u32> = pending
+        .into_iter()
+        .map(|(index, capture)| (index, intern(signature(&capture.to_string(), DEPTH))))
+        .collect();
     let mut live: BTreeMap<u32, (u64, u64)> = BTreeMap::new();
     for slot in &TABLE {
         let ptr = slot.ptr.load(Ordering::Acquire);
@@ -373,23 +434,19 @@ fn live_by_stack() -> BTreeMap<u32, (u64, u64)> {
         }
         let mut stack = slot.stack.load(Ordering::Acquire);
         if stack & CAPTURE != 0 {
-            let index = (stack & !CAPTURE) as usize;
-            let resolved = captures
-                .stacks
-                .get(index)
-                .and_then(Option::as_ref)
-                .map(|capture| intern(signature(&capture.to_string(), DEPTH)));
-            let Some(resolved) = resolved else { continue };
+            // A sample taken since the captures were read waits for the next
+            // report.
+            let Some(&id) = resolved.get(&(stack & !CAPTURE)) else {
+                continue;
+            };
             if slot
                 .stack
-                .compare_exchange(stack, resolved, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
+                .compare_exchange(stack, id, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
             {
-                stack = resolved;
-            } else {
-                held[index] = true;
                 continue;
             }
+            stack = id;
         }
         let weight = slot.weight.load(Ordering::Acquire);
         if slot.ptr.load(Ordering::Acquire) == ptr && weight > 0 {
@@ -398,16 +455,7 @@ fn live_by_stack() -> BTreeMap<u32, (u64, u64)> {
             entry.1 += 1;
         }
     }
-    // No sample takes a capture while this holds the table, so a capture
-    // no live slot still names (resolved above, or its allocation freed
-    // meanwhile) is free.
-    let captures = &mut *captures;
-    for (index, stack) in captures.stacks.iter_mut().enumerate() {
-        if stack.is_some() && !held[index] {
-            *stack = None;
-            captures.free.push(u32::try_from(index).unwrap_or(u32::MAX));
-        }
-    }
+    lock(&CAPTURES).free.extend(resolved.keys().copied());
     live
 }
 
@@ -556,8 +604,44 @@ mod tests {
         assert_eq!(top[1]["signature"], "d");
     }
 
+    /// The tests that use the shared pointer table, one at a time.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    /// A report's sweep empties the slots of removed samples once no live
+    /// sample lies past them, and leaves one that a live sample's probe
+    /// passes.
+    #[test]
+    fn removed_samples_slots_are_emptied_once_no_probe_passes_them() {
+        let _serial = lock(&SERIAL);
+        // Two fake addresses with the same home: the second lies one past it.
+        let first = 0x1000_0010_usize;
+        let second = first + (1 << 20);
+        let start = home(first);
+        assert_eq!(home(second), start);
+        let slot = |offset: usize| {
+            TABLE[(start + offset) & (SLOTS - 1)]
+                .ptr
+                .load(Ordering::Acquire)
+        };
+        // No sample inserts meanwhile, as in a report.
+        let _captures = lock(&CAPTURES);
+        assert!(insert(first, 1, OTHER_STACKS) && insert(second, 1, OTHER_STACKS));
+        assert_eq!((slot(0), slot(1)), (first, second));
+        remove(first);
+        clear_tombstones();
+        assert_eq!(
+            slot(0),
+            TOMBSTONE,
+            "the live second sample's probe passes it"
+        );
+        remove(second);
+        clear_tombstones();
+        assert_eq!((slot(0), slot(1)), (EMPTY, EMPTY));
+    }
+
     #[test]
     fn the_allocator_counts_and_tracks_a_sample_until_its_free() {
+        let _serial = lock(&SERIAL);
         let layout = Layout::from_size_align(4 * 1_024 * 1_024, 16).unwrap();
         SAMPLE_BYTES.store(1_024, Ordering::Relaxed);
         let before = LIVE_BYTES.load(Ordering::Relaxed);

@@ -54,7 +54,7 @@ mod attachment_retries;
 pub use attachment_retries::ScopedAttachmentRetryStats;
 pub(crate) use attachment_retries::{
     AttachmentRetryRuntime, RetryFetchFuture, RetryOutcome, RetryRequest, RetrySource,
-    waits_for_holder,
+    WaitAdmission, waits_for_holder,
 };
 #[cfg(test)]
 mod attachment_tests;
