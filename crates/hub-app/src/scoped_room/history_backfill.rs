@@ -46,6 +46,25 @@
 //! with a floor left goes round again, a bounded number of laps
 //! ([`Book::finished_pass`]).
 //!
+//! ## Sources run out
+//!
+//! A pass whose laps ran out with a floor still left found no source holding
+//! more: its cursor stays done, so ordinary sync serves the channel as usual,
+//! but the channel is not complete. A session of a peer that served none of
+//! those laps opens one more round for it alone, a bounded number of rounds
+//! ([`Book::register`], [`Book::rearm`]); the peers that did serve one are
+//! not asked again. A walk from the start ([`Book::mirror_walk`]) finds such
+//! channels again from their floors, so a restart or a mirroring change
+//! forgets none of them.
+//!
+//! ## Live traffic first, within a bound
+//!
+//! Each live admission holds history back for a second
+//! ([`Book::live`]), but a steady stream holds it back for at most
+//! [`LIVE_DEFER_MAX`] at a time: then history gets at least a second of its
+//! own before live traffic holds it back again, so a busy Space's backfill
+//! always goes on.
+//!
 //! ## Lanes and ordinary sync
 //!
 //! While a windowed Space's channel backfills, ordinary pulls ask its topic
@@ -143,6 +162,17 @@ const MAX_LAPS: u8 = 3;
 const LAP_DEBT: u64 = RATE * 30;
 /// The index and floor rows the check after a pass reads at most.
 const LAP_CHECK_WORK: usize = 16_384;
+/// How many more rounds a channel whose laps ran out with a floor left gets,
+/// each for one peer that served none of them, until the window or mirroring
+/// changes.
+const MAX_ROUNDS: u8 = 2;
+/// How many channels whose pass is done one step of a walk from the start
+/// checks for a floor left ([`index::channel_floored`]).
+const RECHECK_CHANNELS: usize = 8;
+/// How long one live admission holds history back, and the most a steady
+/// stream of them does before history gets a turn.
+const LIVE_QUIET: Duration = Duration::from_secs(1);
+const LIVE_DEFER_MAX: Duration = Duration::from_secs(3);
 /// How long a page that cannot land yet waits for its sources before it is
 /// tried again, and how long it may keep failing before its session is
 /// given up for ranged history and another one, or the full-history
@@ -187,6 +217,21 @@ struct Topic {
     channel: RoomChannelId,
     priority: u8,
     serial: u64,
+    /// The one session a round for a new source asks it of ([`Book::rearm`]);
+    /// `None` for any.
+    session: Option<u64>,
+}
+impl Topic {
+    fn serves(&self, id: u64) -> bool {
+        self.session.is_none_or(|session| session == id)
+    }
+}
+/// The peers that served a channel's pass to the start that finished with a
+/// floor left, and the rounds it went for new sources.
+#[derive(Default)]
+struct Sources {
+    tried: BTreeSet<AccountId>,
+    rounds: u8,
 }
 struct Room {
     sessions: BTreeMap<u64, (AccountId, Capability)>,
@@ -196,6 +241,8 @@ struct Room {
     debt: u64,
     debt_at: Instant,
     live_until: Option<Instant>,
+    /// When the stream of live admissions holding history back now began.
+    live_since: Option<Instant>,
     serial: u64,
     fallback: BTreeSet<RoomScopeId>,
     /// Topics handed to ordinary full-history pulls once no session could
@@ -215,6 +262,16 @@ struct Room {
     /// The laps each channel's pass to the start went round again since
     /// the last [`Book::cancel`] ([`Book::finished_pass`]).
     laps: BTreeMap<RoomChannelId, u8>,
+    /// Since the last [`Book::cancel`], each channel whose pass finished
+    /// with a floor left: who served it, and its rounds for new sources.
+    sources: BTreeMap<RoomChannelId, Sources>,
+    /// The channels whose laps ran out with a floor left, each with the
+    /// session of a new source a round waits to be opened for
+    /// ([`Book::rearm`]).
+    rearm: BTreeMap<RoomChannelId, u64>,
+    /// The walk from the start checks the channels whose pass is done for a
+    /// floor left: the first walk, and the first after each [`Book::cancel`].
+    recheck: bool,
 }
 impl Room {
     fn new(now: Instant) -> Self {
@@ -226,6 +283,7 @@ impl Room {
             debt: 0,
             debt_at: now,
             live_until: None,
+            live_since: None,
             serial: 0,
             fallback: BTreeSet::new(),
             fell_back: BTreeSet::new(),
@@ -236,6 +294,28 @@ impl Room {
             walk_due: Some(now),
             generation: 0,
             laps: BTreeMap::new(),
+            sources: BTreeMap::new(),
+            rearm: BTreeMap::new(),
+            recheck: true,
+        }
+    }
+    /// Notes that `channel`'s laps ran out with a floor left, and asks a
+    /// round of the first session whose peer served none of them, while
+    /// rounds are left.
+    fn ran_out(&mut self, channel: RoomChannelId) {
+        let sources = self.sources.entry(channel).or_default();
+        if sources.rounds >= MAX_ROUNDS || self.rearm.contains_key(&channel) {
+            return;
+        }
+        if let Some(id) = self
+            .sessions
+            .iter()
+            .find(|(_, (peer, capability))| {
+                *capability != Capability::Unavailable && !sources.tried.contains(peer)
+            })
+            .map(|(id, _)| *id)
+        {
+            self.rearm.insert(channel, id);
         }
     }
     fn replenish(&mut self, now: Instant) {
@@ -354,19 +434,34 @@ impl Book {
             .or_insert_with(|| Arc::new(tokio::sync::Notify::new()))
             .clone()
     }
+    /// A new session of `peer` in `room`. A peer that served none of the
+    /// laps of a channel whose laps ran out with a floor left gets a round
+    /// of it ([`Self::rearm`]), while rounds are left.
     pub(super) fn register(&self, room: RoomId, peer: AccountId, now: Instant) -> u64 {
         let id = self
             .serial
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             .checked_add(1)
             .expect("history session id exhausted");
-        self.rooms
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .entry(room)
-            .or_insert_with(|| Room::new(now))
-            .sessions
-            .insert(id, (peer, Capability::Unknown));
+        {
+            let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
+            let room = rooms.entry(room).or_insert_with(|| Room::new(now));
+            room.sessions.insert(id, (peer, Capability::Unknown));
+            let ran_out: Vec<_> = room
+                .sources
+                .iter()
+                .filter(|(channel, sources)| {
+                    room.laps.get(*channel).is_some_and(|lap| *lap >= MAX_LAPS)
+                        && sources.rounds < MAX_ROUNDS
+                        && !sources.tried.contains(&peer)
+                        && !room.rearm.contains_key(*channel)
+                })
+                .map(|(channel, _)| *channel)
+                .collect();
+            for channel in ran_out {
+                room.rearm.insert(channel, id);
+            }
+        }
         self.wake(room).notify_waiters();
         id
     }
@@ -376,6 +471,13 @@ impl Book {
             room.sessions.remove(&id);
             room.blocked.remove(&id);
             room.index_wait.remove(&id);
+            // A round left by its session goes on with any.
+            room.rearm.retain(|_, session| *session != id);
+            for topic in room.topics.values_mut() {
+                if topic.session == Some(id) {
+                    topic.session = None;
+                }
+            }
             if room
                 .selected
                 .as_ref()
@@ -413,12 +515,15 @@ impl Book {
             .serial
             .checked_add(1)
             .expect("history topic serial exhausted");
+        // A round for one session stays that session's.
+        let session = room.topics.get(&topic).and_then(|topic| topic.session);
         room.topics.insert(
             topic,
             Topic {
                 channel,
                 priority,
                 serial: room.serial,
+                session,
             },
         );
         drop(rooms);
@@ -552,14 +657,28 @@ impl Book {
             room.walk_due = Some(Instant::now());
             room.generation = room.generation.wrapping_add(1);
             room.laps.clear();
+            room.sources.clear();
+            room.rearm.clear();
+            room.recheck = true;
         }
         drop(rooms);
         self.wake(room).notify_waiters();
     }
+    /// A live admission in `room`: history waits [`LIVE_QUIET`] behind it,
+    /// but a stream of them that began [`LIVE_DEFER_MAX`] ago holds history
+    /// back no further. Once history had a quiet second, whether it took it
+    /// or had nothing to do, the next admission begins a new stream.
     pub(super) fn live(&self, room: RoomId, now: Instant) {
         let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(room) = rooms.get_mut(&room) {
-            room.live_until = Some(now + Duration::from_secs(1));
+            if room
+                .live_until
+                .is_none_or(|until| now.saturating_duration_since(until) >= LIVE_QUIET)
+            {
+                room.live_since = Some(now);
+            }
+            let since = *room.live_since.get_or_insert(now);
+            room.live_until = Some((now + LIVE_QUIET).min(since + LIVE_DEFER_MAX));
         }
         drop(rooms);
         self.wake(room).notify_waiters();
@@ -570,6 +689,10 @@ impl Book {
         room.replenish(now);
         if room.blocked.contains(&id) || room.index_wait.contains_key(&id) {
             return None;
+        }
+        // A round for this session waits to be opened.
+        if room.rearm.values().any(|session| *session == id) {
+            return Some(now);
         }
         if room.held.is_some()
             && room
@@ -594,6 +717,10 @@ impl Book {
         if room.topics.is_empty() {
             // A mirror's walk going on, or a first look whether one is due.
             return room.walk_due;
+        }
+        // Every channel selected waits for another session's round.
+        if !room.topics.values().any(|topic| topic.serves(id)) {
+            return None;
         }
         Some(room.due(now))
     }
@@ -693,6 +820,7 @@ impl Book {
         let Some((topic, job)) = room
             .topics
             .iter()
+            .filter(|(_, job)| job.serves(id))
             .min_by_key(|(_, job)| (job.priority, job.serial))
         else {
             return Ok(false);
@@ -856,19 +984,22 @@ impl Book {
         drop(rooms);
         self.wake(room_id).notify_waiters();
     }
-    /// Slice D: a pass to the start finished `channel`. When one of the
-    /// channel's chains is still held from a floor -- a segment the pass
-    /// merged at a seed above the chain's start, a chain no peer served --
-    /// the pass goes round again from the channel's start, at most
-    /// [`MAX_LAPS`] times until the window or mirroring changes, each lap
-    /// behind twice the byte debt of the one before. Reads at most
-    /// [`LAP_CHECK_WORK`] rows; a channel too large to check is taken as
-    /// floored.
+    /// Slice D: a pass to the start, whose last page session `id` served,
+    /// finished `channel`. When one of the channel's chains is still held
+    /// from a floor -- a segment the pass merged at a seed above the
+    /// chain's start, a chain no peer served -- the pass goes round again
+    /// from the channel's start, at most [`MAX_LAPS`] times until the window
+    /// or mirroring changes, each lap behind twice the byte debt of the one
+    /// before; a lap of a round for one session is that session's. Once the
+    /// laps ran out, a session of a peer that served none of them gets a
+    /// round ([`Self::rearm`]). Reads at most [`LAP_CHECK_WORK`] rows; a
+    /// channel too large to check is taken as floored.
     pub(super) fn finished_pass(
         &self,
         app: &Arc<HubApp>,
         room_id: RoomId,
         channel: RoomChannelId,
+        id: u64,
     ) -> Result<(), ScopedSyncError> {
         let store = app.store();
         let window = store
@@ -885,19 +1016,29 @@ impl Book {
             Some(cursor) => cursor.full && cursor.done,
             None => !window.windowed(),
         };
-        let lap = self
-            .rooms
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&room_id)
-            .and_then(|room| room.laps.get(&channel).copied())
-            .unwrap_or(0);
         if !finished
-            || lap >= MAX_LAPS
             || index::channel_floored(store, room_id, channel, LAP_CHECK_WORK)? == Some(false)
         {
             return Ok(());
         }
+        let (lap, pinned) = {
+            let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
+            let room = rooms
+                .entry(room_id)
+                .or_insert_with(|| Room::new(Instant::now()));
+            let peer = room.sessions.get(&id).map(|(peer, _)| *peer);
+            let sources = room.sources.entry(channel).or_default();
+            sources.tried.extend(peer);
+            let pinned = (sources.rounds > 0).then_some(id);
+            let lap = room.laps.get(&channel).copied().unwrap_or(0);
+            if lap >= MAX_LAPS {
+                room.ran_out(channel);
+                drop(rooms);
+                self.wake(room_id).notify_waiters();
+                return Ok(());
+            }
+            (lap, pinned)
+        };
         let restart = RoomScopedBackfillCursor {
             before: None,
             done: false,
@@ -926,8 +1067,100 @@ impl Book {
                 channel,
                 priority: 2,
                 serial: room.serial,
+                session: pinned.filter(|id| room.sessions.contains_key(id)),
             },
         );
+        drop(rooms);
+        self.wake(room_id).notify_waiters();
+        Ok(())
+    }
+    /// Opens each round waiting in `room_id` ([`Room::rearm`]): a channel
+    /// whose pass is still done goes again from its start for that session
+    /// alone, behind a lap's byte debt doubling with each round, with one
+    /// more lap after it. A session gone by then leaves the round to any.
+    pub(super) fn rearm(&self, app: &Arc<HubApp>, room_id: RoomId) -> Result<(), ScopedSyncError> {
+        let (pending, generation) = {
+            let rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(room) = rooms.get(&room_id) else {
+                return Ok(());
+            };
+            if room.rearm.is_empty() {
+                return Ok(());
+            }
+            let pending: Vec<_> = room
+                .rearm
+                .iter()
+                .map(|(channel, id)| (*channel, *id))
+                .collect();
+            (pending, room.generation)
+        };
+        let store = app.store();
+        let window = store
+            .room_scoped_history_window(room_id)
+            .map_err(ScopedRoomError::from)?;
+        let full = to_start(app, room_id, window);
+        let restart = RoomScopedBackfillCursor {
+            before: None,
+            done: false,
+            full: true,
+        };
+        let mut opened = Vec::new();
+        for (channel, id) in pending {
+            let cursor = store
+                .room_scoped_backfill_cursor(room_id, channel)
+                .map_err(ScopedRoomError::from)?;
+            let finished = match cursor {
+                Some(cursor) => cursor.full && cursor.done,
+                None => !window.windowed(),
+            };
+            let reopened = full
+                && finished
+                && store
+                    .compare_and_put_room_scoped_backfill_cursor(
+                        room_id, channel, window, cursor, restart,
+                    )
+                    .map_err(ScopedRoomError::from)?;
+            let topic = derive_room_scope_id(&authoring::channel_scope(room_id, channel))?;
+            opened.push((channel, id, topic, reopened));
+        }
+        let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(room) = rooms.get_mut(&room_id) else {
+            return Ok(());
+        };
+        if room.generation != generation {
+            return Ok(());
+        }
+        for (channel, id, topic, reopened) in opened {
+            if room.rearm.get(&channel) != Some(&id) {
+                continue;
+            }
+            room.rearm.remove(&channel);
+            if !reopened {
+                continue;
+            }
+            let sources = room.sources.entry(channel).or_default();
+            sources.rounds = sources.rounds.saturating_add(1);
+            let rounds = sources.rounds;
+            let session = room.sessions.get(&id).map(|(peer, _)| (id, *peer));
+            if let Some((_, peer)) = session {
+                sources.tried.insert(peer);
+            }
+            room.laps.insert(channel, MAX_LAPS - 1);
+            room.debt = room.debt.saturating_add(LAP_DEBT << rounds);
+            room.serial = room
+                .serial
+                .checked_add(1)
+                .expect("history topic serial exhausted");
+            room.topics.insert(
+                topic,
+                Topic {
+                    channel,
+                    priority: 2,
+                    serial: room.serial,
+                    session: session.map(|(id, _)| id),
+                },
+            );
+        }
         drop(rooms);
         self.wake(room_id).notify_waiters();
         Ok(())
@@ -1078,7 +1311,10 @@ impl Book {
             .unwrap_or_else(PoisonError::into_inner)
             .get(&room_id)
             .is_none_or(|room| {
-                room.topics.is_empty() && room.selected.is_none() && room.fallback.is_empty()
+                room.topics.is_empty()
+                    && room.selected.is_none()
+                    && room.fallback.is_empty()
+                    && room.rearm.is_empty()
             })
     }
     /// Whether session `id`'s request waits for room in its writer queue.
@@ -1145,10 +1381,14 @@ impl Book {
     /// done, at most [`MAX_TOPICS`], are selected behind every channel asked
     /// about. The walk goes on as they complete and ends past the last
     /// channel; [`Self::cancel`] starts it again. A Space with neither ends
-    /// it at once. One cursor read per channel passed, once per walk.
+    /// it at once. One cursor read per channel passed, once per walk. The
+    /// first walk, and the first after each cancel, also finds the mirrored
+    /// channels whose pass is done with a floor left, at most
+    /// [`RECHECK_CHANNELS`] a step, and has a round asked for each
+    /// ([`Room::ran_out`]).
     pub(super) fn mirror_walk(&self, app: &Arc<HubApp>, room_id: RoomId) {
         let now = Instant::now();
-        let (after, generation) = {
+        let (after, generation, recheck) = {
             let rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(room) = rooms.get(&room_id) else {
                 return;
@@ -1160,9 +1400,9 @@ impl Book {
             {
                 return;
             }
-            (room.walk_after, room.generation)
+            (room.walk_after, room.generation, room.recheck)
         };
-        let walked = mirror_channels_after(app, room_id, after);
+        let walked = mirror_channels_after(app, room_id, after, recheck);
         let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(room) = rooms.get_mut(&room_id) else {
             return;
@@ -1171,15 +1411,21 @@ impl Book {
             return;
         }
         let channels = match walked {
-            Ok(Some((last, channels))) => {
-                room.walk_after = last;
-                if channels.is_empty() {
+            Ok(Some(step)) => {
+                room.walk_after = step.last;
+                if step.channels.is_empty() && !step.more {
                     room.walk_due = None;
+                    room.recheck = false;
                 }
-                channels
+                for channel in step.floored {
+                    room.laps.insert(channel, MAX_LAPS);
+                    room.ran_out(channel);
+                }
+                step.channels
             }
             Ok(None) => {
                 room.walk_due = None;
+                room.recheck = false;
                 return;
             }
             Err(error) => {
@@ -1202,6 +1448,7 @@ impl Book {
                     channel,
                     priority: 2,
                     serial: room.serial,
+                    session: None,
                 },
             );
         }
@@ -1210,19 +1457,31 @@ impl Book {
     }
 }
 
-/// One step of a mirror's walk: the last channel it inspected, and the
-/// channels, with their topics, it selects.
-type MirrorWalkStep = (Option<RoomChannelId>, Vec<(RoomScopeId, RoomChannelId)>);
+/// One step of a mirror's walk.
+struct MirrorWalkStep {
+    /// The last channel it inspected.
+    last: Option<RoomChannelId>,
+    /// The channels, with their topics, it selects.
+    channels: Vec<(RoomScopeId, RoomChannelId)>,
+    /// The channels whose pass is done with a floor left.
+    floored: Vec<RoomChannelId>,
+    /// It stopped before the last channel.
+    more: bool,
+}
 
 /// The next readable channels of `room_id` after `after` whose pass to the
 /// start is not done, at most [`MAX_TOPICS`]: of a mirrored, windowed Space
 /// every such channel, and of an `All` Space those a window's pass left a
-/// cursor on. `None` when this device neither mirrors the windowed Space
-/// nor keeps a cursor of the `All` one, which ordinary sync holds whole.
+/// cursor on. With `recheck`, a mirrored windowed Space's channels whose
+/// pass is done are checked for a floor left too, at most
+/// [`RECHECK_CHANNELS`]. `None` when this device neither mirrors the
+/// windowed Space nor keeps a cursor of the `All` one, which ordinary sync
+/// holds whole.
 fn mirror_channels_after(
     app: &Arc<HubApp>,
     room_id: RoomId,
     after: Option<RoomChannelId>,
+    recheck: bool,
 ) -> Result<Option<MirrorWalkStep>, ScopedSyncError> {
     let store = app.store();
     let windowed = store
@@ -1241,13 +1500,19 @@ fn mirror_channels_after(
     }
     let local = app.scoped_room_runtime.local_account_id(store)?;
     let state = governance::state(app, room_id)?;
-    let mut last = after;
-    let mut channels = Vec::new();
+    let mut step = MirrorWalkStep {
+        last: after,
+        channels: Vec::new(),
+        floored: Vec::new(),
+        more: false,
+    };
+    let mut checked = 0;
     for (channel, _) in state.channels_after(after) {
-        if channels.len() == MAX_TOPICS {
+        if step.channels.len() == MAX_TOPICS || checked == RECHECK_CHANNELS {
+            step.more = true;
             break;
         }
-        last = Some(channel);
+        step.last = Some(channel);
         if !history_readable(&state, local, channel) {
             continue;
         }
@@ -1260,12 +1525,18 @@ fn mirror_channels_after(
             None => !windowed,
         };
         if done {
+            if recheck && windowed {
+                checked += 1;
+                if index::channel_floored(store, room_id, channel, LAP_CHECK_WORK)? == Some(true) {
+                    step.floored.push(channel);
+                }
+            }
             continue;
         }
         let topic = derive_room_scope_id(&authoring::channel_scope(room_id, channel))?;
-        channels.push((topic, channel));
+        step.channels.push((topic, channel));
     }
-    Ok(Some((last, channels)))
+    Ok(Some(step))
 }
 
 /// A matched page as this device admits it: the runs it can link, and the
@@ -1673,4 +1944,55 @@ pub(super) fn validate_page(
         context,
         stalled,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// C1-02: live admissions go first, but a steady stream of them -- one every 200 ms, as
+    /// a busy Space's chat brings -- holds a selected channel's history back for at most
+    /// [`LIVE_DEFER_MAX`] at a time: it is due again within every
+    /// `LIVE_DEFER_MAX + LIVE_QUIET` (a held page waits behind the same `live_until`).
+    #[test]
+    fn a_steady_stream_of_live_admissions_leaves_history_a_turn() {
+        let book = Book::default();
+        let room = RoomId::from_bytes([1; 32]);
+        let start = Instant::now();
+        let id = book.register(room, AccountId::from_bytes([2; 32]), start);
+        assert!(
+            book.select(room, RoomChannelId::from_bytes([3; 32]), 1)
+                .unwrap()
+        );
+        let step = Duration::from_millis(200);
+        let mut turns = Vec::new();
+        for index in 0..100u32 {
+            let now = start + step * index;
+            book.live(room, now);
+            let due = book
+                .next_due(room, id, now)
+                .expect("the channel is selected");
+            if index == 0 {
+                assert!(due > now, "a live admission goes first");
+            }
+            if due <= now {
+                turns.push(now);
+            }
+        }
+        assert!(!turns.is_empty(), "twenty seconds of chat starve history");
+        let window = LIVE_DEFER_MAX + LIVE_QUIET;
+        let mut last = start;
+        for turn in &turns {
+            assert!(
+                turn.saturating_duration_since(last) <= window,
+                "history waited {:?}",
+                turn.saturating_duration_since(last)
+            );
+            last = *turn;
+        }
+        assert!(
+            (start + step * 99).saturating_duration_since(last) <= window,
+            "history is never held back longer than {window:?}"
+        );
+    }
 }

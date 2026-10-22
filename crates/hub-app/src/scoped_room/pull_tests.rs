@@ -6366,6 +6366,72 @@ async fn a_segment_on_a_fork_switches_to_another_peers_branch_and_ends_whole() {
     assert!(holds(&member, lane, fork_id), "the fork stays as evidence");
 }
 
+/// C1-05: a peer holding only the last seven days, as the mirroring device
+/// itself does, serves the mirror's pass to the start and every one of its
+/// laps without reaching below the floor, so the laps run out with the floor
+/// left: the cursor stays done for ordinary sync, and that peer is asked
+/// nothing more. The owner, holding the whole chain, connects later: its
+/// session gets a round of its own from the chain's start, and the gap below
+/// the floor fills until the chain is held whole.
+#[tokio::test(start_paused = true)]
+async fn laps_run_out_on_a_partial_peer_and_a_full_peer_later_fills_the_floor() {
+    let owner = TestAccount::create("rounds-owner").await;
+    let member = TestAccount::create("rounds-member").await;
+    let partial = TestAccount::create("rounds-partial").await;
+    let (room_id, channel_id, chain, _) =
+        seven_day_holder_above_a_long_gap(&owner, &member, &[&partial]);
+    seven_day_holder(&owner, &partial, room_id, channel_id);
+    mirror_space(
+        &owner,
+        &member,
+        &[&partial],
+        room_id,
+        channel_id,
+        9 * DAY_MS + DAY_MS * 5 / 6,
+    );
+    let floor = lane_floor(&member, &chain).expect("held from day two's anchor");
+    let mut reader = sync::HistoryReadProbe::new(&member.app, room_id, partial.account_id());
+    let (queue, mut requests) = sync::WriterQueue::new_for_test();
+    reader
+        .select(&member.app, room_id, channel_id, &queue)
+        .unwrap();
+    let pages = land_every_page(
+        &partial,
+        &member,
+        room_id,
+        &mut reader,
+        &queue,
+        &mut requests,
+    )
+    .await;
+    assert!(pages >= 4, "the pass and its laps took {pages} pages");
+    assert_eq!(lane_floor(&member, &chain), Some(floor), "nothing below it");
+    assert_eq!(lower_segment(&member, &chain), None);
+    assert_eq!(
+        member
+            .app
+            .store()
+            .room_scoped_backfill_cursor(room_id, channel_id)
+            .unwrap(),
+        Some(hub_store::RoomScopedBackfillCursor {
+            before: None,
+            done: true,
+            full: true,
+        })
+    );
+    drop(reader);
+
+    let mut reader = sync::HistoryReadProbe::new(&member.app, room_id, owner.account_id());
+    let (queue, mut requests) = sync::WriterQueue::new_for_test();
+    let pages = land_every_page(&owner, &member, room_id, &mut reader, &queue, &mut requests).await;
+    assert!(pages >= 4, "a gap of {LONG_GAP} fills in {pages} pages");
+    holds_whole_chain(&member, &chain);
+    assert_eq!(
+        all_message_texts(&member, room_id, channel_id),
+        all_message_texts(&owner, room_id, channel_id)
+    );
+}
+
 /// Slice D (review finding 4): an interrupted widening leaves a lower
 /// segment starting at the 30-day seed; the mirror's pass then fills from
 /// it up to the floor, merging there, and finishes with the chain held from
