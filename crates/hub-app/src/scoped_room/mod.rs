@@ -137,6 +137,10 @@ mod governance;
 mod governance_tests;
 mod mirror_custody_proof;
 mod mirror_grants;
+// The Space mirror's gate: who may mirror, the local switch keyed on it, a
+// revoked mirror, and the presence hint counted only from permitted members.
+#[cfg(test)]
+mod mirror_gate_tests;
 pub(crate) use cached_mirror_runtime::CachedMirrorRuntime;
 #[cfg(test)]
 pub(crate) use mirror_custody_proof::CachedMirrorRepository;
@@ -4760,6 +4764,9 @@ impl ScopedRoomUseCases {
         drop(occupancy);
         let commit_us = crate::latency_trace::micros_since(committing);
         governance::committed(&self.app, room_id, &authored_governance);
+        if !authored_governance.is_empty() {
+            viewing::mirror_standing_changed(&self.app, room_id);
+        }
         // SP-5: the commit above is this write's commit point. Each step
         // below finishes derived state something later finishes too -- the
         // fallout a drain left queued is drained before the room's next

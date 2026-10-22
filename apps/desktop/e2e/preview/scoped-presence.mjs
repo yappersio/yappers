@@ -15,9 +15,15 @@
 
 import { accountId, channelId, spaceId } from "./ids.mjs";
 import { refuse, scope } from "./scoped-context.mjs";
-import { channelModeFor, spacePresenceMember } from "./scoped-state.mjs";
+import { channelModeFor, permissionsOf, spacePresenceMember } from "./scoped-state.mjs";
 
 export const TYPING_CHANGED_EVENT = "scoped-typing-changed";
+
+/** The backend's `may_mirror`: the owner, or a holder of `manage_space` or `mirror_space` (an Admin holds both). */
+function mayMirror(space, account) {
+  const held = permissionsOf(space, account);
+  return space.ownerAccountId === account || held.includes("manage_space") || held.includes("mirror_space");
+}
 
 function mirrorBinding(context) {
   return { accountId: context.localAccountId(), localDeviceId: context.localDeviceId(),
@@ -97,7 +103,7 @@ export function presenceHandlers(context) {
       if (request === null || typeof request !== "object" || typeof request.enabled !== "boolean" ||
         request.binding === null || typeof request.binding !== "object" || Object.keys(request.binding).length !== 5 ||
         Object.entries(binding).some(([key, value]) => request.binding[key] !== value)) refuse("scoped_invalid_input");
-      if (request.enabled) context.memberSpace(request.spaceId);
+      if (request.enabled && !mayMirror(context.memberSpace(request.spaceId), context.localAccountId())) refuse("scoped_mirror_not_permitted");
       if (request.enabled && state.mirroredSpaces.size >= 256 && !state.mirroredSpaces.has(request.spaceId)) refuse("scoped_invalid_input");
       if (request.enabled) state.mirroredSpaces.add(request.spaceId); else state.mirroredSpaces.delete(request.spaceId);
       context.invalidate(scope.spacePresence(request.spaceId));
@@ -150,7 +156,8 @@ export function presenceHandlers(context) {
           const row=spacePresenceMember(space,member,local,state.voice);
           const scripted=space.presence?.people?.[member.accountId];
           const peerMirror=scripted === undefined ? member.mirror===true : scripted.mirror===true;
-          const mirror=row.online&&(member.accountId===local ? state.presence.shareStatus&&state.mirroredSpaces.has(space.spaceId) : peerMirror);
+          // The hint counts only from a member who may mirror the Space now.
+          const mirror=row.online&&mayMirror(space,member.accountId)&&(member.accountId===local ? state.presence.shareStatus&&state.mirroredSpaces.has(space.spaceId) : peerMirror);
           return mirror ? {...row,mirror:true} : row;
         }),
         sharing: state.presence.shareStatus,

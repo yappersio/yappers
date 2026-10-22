@@ -1698,6 +1698,18 @@ impl ScopedSpacePresence {
         result.extend(own_mirror(&book, room, now_ms).filter(|own| accounts.contains(own)));
         result
     }
+
+    /// Test-only: takes `states` in `room_id` at `now_ms`, as a session hands
+    /// over states that passed validation.
+    #[cfg(test)]
+    pub(super) fn admit_validated(
+        &self,
+        room_id: RoomId,
+        states: Vec<SignedPresenceState>,
+        now_ms: u64,
+    ) {
+        let _ = self.admit(room_id, states, Vec::new(), now_ms);
+    }
     fn state(&self) -> MutexGuard<'_, PresenceBook> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -3130,8 +3142,8 @@ fn own_mirror(book: &PresenceBook, room: &RoomBook, now_ms: u64) -> Option<Accou
 
 impl ScopedRoomUseCases {
     /// [`Self::mirrored_peers`] among `accounts` alone, with the same
-    /// membership and block filters: what a session reconcile asks of its
-    /// candidates and covered peers.
+    /// membership, standing and block filters: what a session reconcile asks
+    /// of its candidates and covered peers.
     pub(super) fn mirrored_among(
         &self,
         room_id: RoomId,
@@ -3152,12 +3164,15 @@ impl ScopedRoomUseCases {
             .space_presence()
             .mirrored_among(room_id, accounts, now_ms)
             .into_iter()
-            .filter(|account| state.is_member(*account) && !blocked.contains(account))
+            .filter(|account| state.may_mirror(*account) && !blocked.contains(account))
             .collect()
     }
 
-    /// Fresh verified presence is a routing hint only. Membership and block filters
-    /// remain mandatory, and every consumer still verifies the data it fetches.
+    /// Fresh verified presence is a routing hint only. Membership, block and
+    /// standing filters remain mandatory -- the hint counts only from an
+    /// account that may mirror the Space under its current governance
+    /// (`GovernanceState::may_mirror`, one member lookup each) -- and every
+    /// consumer still verifies the data it fetches.
     pub fn mirrored_peers(&self, room_id: RoomId) -> BTreeSet<AccountId> {
         let Some(now_ms) = presence_now_ms() else {
             return BTreeSet::new();
@@ -3171,7 +3186,7 @@ impl ScopedRoomUseCases {
             .space_presence()
             .mirrored_accounts(room_id, now_ms)
             .into_iter()
-            .filter(|account| state.is_member(*account) && !blocked.contains(account))
+            .filter(|account| state.may_mirror(*account) && !blocked.contains(account))
             .collect()
     }
     /// Online accounts without constructing the member projection. None while a changed
@@ -3255,9 +3270,11 @@ impl ScopedRoomUseCases {
                 };
                 ScopedMemberPresence {
                     account_id,
+                    // The badge only for a mirror the Space's governance allows now.
                     mirror: online
                         && !blocked.contains(&account_id)
-                        && mirrors.contains(&account_id),
+                        && mirrors.contains(&account_id)
+                        && state.may_mirror(account_id),
                     online,
                     last_seen_ms,
                     link,

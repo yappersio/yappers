@@ -2223,6 +2223,7 @@ impl ScopedRoomUseCases {
         };
         if governance_admitted {
             governance::landed(&self.app, room_id);
+            super::viewing::mirror_standing_changed(&self.app, room_id);
         }
         if committed.is_some() {
             super::purge::continue_moderation_deletion(&self.app, room_id);
