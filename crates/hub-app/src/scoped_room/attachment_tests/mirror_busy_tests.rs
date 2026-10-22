@@ -581,23 +581,35 @@ async fn an_unreadable_reference_is_a_gap_and_later_files_are_still_mirrored() {
     assert_eq!(interest_count(&owner, room), sent.len());
 }
 
-/// Every governance record of the Space waits for a clock set far behind, so the first walk
-/// finds nothing readable. The clock then catches up with no store write at all, which no
-/// custody stamp sees: a walk that skipped while governance waited proved nothing, so the next
-/// pass walks the references again and holds every file.
+/// The Space and its first channel stay valid under a clock set behind, so its owner may mirror
+/// it, but a second channel, and the files sent in it, are dated past that clock's future-dated
+/// bound: governance waits for the clock, and the first walk finds none of those files. The
+/// clock then catches up with no store write at all, which no custody stamp sees: a walk made
+/// while governance waited proved nothing, so the next pass walks again and holds every file.
 #[tokio::test]
 async fn a_walk_while_governance_waits_for_the_clock_is_not_carried() {
     const BASE_MS: u64 = 100_000_000;
+    const LATER_MS: u64 = BASE_MS + 4 * hub_room::FUTURE_DATED_MS;
     let owner = TestAccount::create("mirror-busy-future-dated").await;
-    let (room, channel) = setup_owned_channel(&owner, BASE_MS);
-    let sent = send_files(&owner, room, channel, 3, BASE_MS + 100).await;
-    governance::set_admission_clock(&owner.app, BASE_MS - hub_room::FUTURE_DATED_MS - 60_000);
+    let (room, _) = setup_owned_channel(&owner, BASE_MS);
+    let rooms = owner.app.scoped_rooms();
+    let later = rooms
+        .create_channel(owner.device(), room, "later", LATER_MS)
+        .unwrap();
+    rooms
+        .ensure_writer_lane(owner.device(), room, later, LATER_MS + 10)
+        .unwrap();
+    let sent = send_files(&owner, room, later, 3, LATER_MS + 100).await;
+    // The Space's genesis and the owner's standing are within the bound; the second channel is
+    // not.
+    governance::set_admission_clock(&owner.app, BASE_MS + 60_000);
     governance::reload(&owner.app, room);
+    assert!(
+        rooms.may_mirror(room).unwrap(),
+        "the owner may mirror while the second channel waits"
+    );
     let runtime = spawn_cached_runtime(&owner);
-    owner
-        .app
-        .scoped_rooms()
-        .set_mirrored_spaces(BTreeSet::from([room]));
+    rooms.set_mirrored_spaces(BTreeSet::from([room]));
     let guard = Duration::from_secs(60);
     wait_for(guard, || {
         let progress = progress(&owner, room);
@@ -607,9 +619,9 @@ async fn a_walk_while_governance_waits_for_the_clock_is_not_carried() {
     assert_eq!(
         interest_count(&owner, room),
         0,
-        "nothing is readable while governance waits"
+        "nothing in the waiting channel is readable yet"
     );
-    governance::set_admission_clock(&owner.app, BASE_MS + 10_000_000);
+    governance::set_admission_clock(&owner.app, LATER_MS + 10_000_000);
     governance::reload(&owner.app, room);
     owner
         .app
