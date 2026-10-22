@@ -5,21 +5,39 @@ afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 function setup(play = Promise.resolve()) {
   let callback: VideoFrameRequestCallback | undefined;
   const video = {
+    videoWidth: 720, videoHeight: 1280,
     style: { cssText: "" }, srcObject: null,
     setAttribute: vi.fn(), play: vi.fn(() => play), pause: vi.fn(), remove: vi.fn(),
     requestVideoFrameCallback: vi.fn((next: VideoFrameRequestCallback) => { callback = next; return 1; }),
     cancelVideoFrameCallback: vi.fn(() => { callback = undefined; }),
   };
-  vi.stubGlobal("document", { createElement: () => video, body: { append: vi.fn() } });
+  const context = { drawImage: vi.fn() };
+  const canvas = { width: 0, height: 0, getContext: vi.fn(() => context) };
+  vi.stubGlobal("document", { createElement: (tag: string) => tag === "canvas" ? canvas : video, body: { append: vi.fn() } });
   vi.stubGlobal("MediaStream", class { constructor(readonly tracks: unknown[]) {} });
   const frames: { timestamp: number }[] = [];
-  vi.stubGlobal("VideoFrame", class { constructor(_source: unknown, init: { timestamp: number }) { frames.push(init); } });
+  const sources: unknown[] = [];
+  vi.stubGlobal("VideoFrame", class { constructor(source: unknown, init: { timestamp: number }) { sources.push(source); frames.push(init); } });
   const track = Object.assign(new EventTarget(), { readyState: "live", stop: vi.fn() });
   const reader = cameraFrames(track as unknown as MediaStreamTrack).getReader();
   const frame = (now: number, mediaTime = now / 1_000) => { const current = callback; callback = undefined; current?.(now, { mediaTime } as VideoFrameCallbackMetadata); };
-  return { video, track, frames, reader, frame };
+  return { video, canvas, context, sources, track, frames, reader, frame };
 }
 describe("WebKit camera frames", () => {
+  it("rasterizes presented portrait pixels and follows video orientation changes", async () => {
+    const { reader, video, canvas, context, sources, frame } = setup();
+    const portrait = reader.read(); await Promise.resolve(); frame(100); await portrait;
+    expect(context.drawImage).toHaveBeenLastCalledWith(video, 0, 0, 720, 1280);
+    expect([canvas.width, canvas.height]).toEqual([720, 1280]);
+    expect(sources).toEqual([canvas]);
+    video.videoWidth = 1280; video.videoHeight = 720;
+    const landscape = reader.read(); await Promise.resolve(); frame(180); await landscape;
+    expect(context.drawImage).toHaveBeenLastCalledWith(video, 0, 0, 1280, 720);
+    expect([canvas.width, canvas.height]).toEqual([1280, 720]);
+    expect(sources).toEqual([canvas, canvas]);
+    await reader.cancel();
+    expect([canvas.width, canvas.height]).toEqual([0, 0]);
+  });
   it("fails a stalled source instead of leaving a pending read forever", async () => {
     vi.useFakeTimers();
     const { reader, video } = setup();

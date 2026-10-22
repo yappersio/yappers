@@ -62,16 +62,21 @@ class FakeEncoder {
 }
 
 class FakeCanvas {
-  drawn: Array<{ frame: FakeFrame; width: number; height: number }> = [];
+  drawn: Array<{ frame: FakeFrame; x: number; y: number; width: number; height: number }> = [];
+  fills: Array<{ color: string; x: number; y: number; width: number; height: number }> = [];
   constructor(
     public width: number,
     public height: number,
   ) {}
   getContext() {
-    return {
-      drawImage: (frame: FakeFrame, _x: number, _y: number, width: number, height: number) =>
-        this.drawn.push({ frame, width, height }),
+    const context = {
+      fillStyle: "",
+      fillRect: (x: number, y: number, width: number, height: number) =>
+        this.fills.push({ color: context.fillStyle, x, y, width, height }),
+      drawImage: (frame: FakeFrame, x: number, y: number, width: number, height: number) =>
+        this.drawn.push({ frame, x, y, width, height }),
     };
+    return context;
   }
 }
 
@@ -462,6 +467,19 @@ describe("the targets", () => {
 });
 
 describe("a frame of another size", () => {
+  it.each([
+    { source: [720, 1280], target: [640, 360], expected: [218.75, 0, 202.5, 360] },
+    { source: [1280, 720], target: [360, 640], expected: [0, 218.75, 360, 202.5] },
+    { source: [1920, 1080], target: [640, 360], expected: [0, 0, 640, 360] },
+  ])("fits $source into $target without stretching or cropping", async ({ source, target, expected }) => {
+    const h = harness();
+    const capture = h.start({ size: { width: target[0]!, height: target[1]! } });
+    const frame = new FakeFrame(0, source[0]!, source[1]!);
+    await capture.feed(frame);
+    const canvas = (h.encoder().encoded[0]!.frame as FakeScaledFrame).canvas;
+    expect(canvas.drawn).toEqual([{ frame, x: expected[0], y: expected[1], width: expected[2], height: expected[3] }]);
+    expect(canvas.fills).toEqual([{ color: "#000", x: 0, y: 0, width: target[0], height: target[1] }]);
+  });
   it("is scaled to the configured size before it is encoded, and both are closed", async () => {
     const h = harness();
     const capture = h.start({ size: { width: 1_280, height: 720 } });

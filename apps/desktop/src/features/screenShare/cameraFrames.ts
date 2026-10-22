@@ -14,6 +14,8 @@ export function cameraFrames(track: MediaStreamTrack): ReadableStream<VideoFrame
   // WebKit needs a connected video, but this media source is not a second preview.
   video.style.cssText = "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;";
   video.srcObject = new MediaStream([track]);
+  const canvas = document.createElement("canvas");
+  const context = canvas.getContext("2d", { alpha: false });
   let callback: number | null = null;
   let stopped = false;
   let last = -Infinity;
@@ -26,6 +28,7 @@ export function cameraFrames(track: MediaStreamTrack): ReadableStream<VideoFrame
     clearTimeout(deadline);
     track.removeEventListener("ended", ended);
     video.pause(); video.srcObject = null; video.remove();
+    canvas.width = 0; canvas.height = 0;
   };
   return new ReadableStream<VideoFrame>({
     start(controller) {
@@ -45,9 +48,15 @@ export function cameraFrames(track: MediaStreamTrack): ReadableStream<VideoFrame
         if (now - last < 1_000 / 15) { callback = video.requestVideoFrameCallback(frame); return; }
         clearTimeout(deadline);
         try {
+          if (context === null) throw new Error("Camera pixel surface unavailable");
+          // Bake the video's presented orientation into pixels. Raw camera frames can
+          // carry rotation separately, which the encoded-frame transport does not carry.
+          if (canvas.width !== video.videoWidth) canvas.width = video.videoWidth;
+          if (canvas.height !== video.videoHeight) canvas.height = video.videoHeight;
+          context.drawImage(video, 0, 0, canvas.width, canvas.height);
           // WebKit can report mediaTime=0 for every live camera frame. Use the
           // callback's monotonic clock so the encoder does not drop them as duplicates.
-          controller.enqueue(new VideoFrame(video, { timestamp: Math.round(now * 1_000) }));
+          controller.enqueue(new VideoFrame(canvas, { timestamp: Math.round(now * 1_000) }));
           last = now;
         } catch (error) { controller.error(error); cleanup(); }
       };
