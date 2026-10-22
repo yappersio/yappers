@@ -6,16 +6,6 @@ use hub_core::ids::{RoomChannelId, RoomId, RoomOperationId};
 use hub_crypto::DeviceKeyBundle;
 
 impl ScopedRoomUseCases {
-    pub(crate) fn sibling_wake_active_presence(
-        &self,
-        account: hub_core::ids::AccountId,
-        now: u64,
-    ) -> std::collections::BTreeSet<hub_core::ids::DeviceId> {
-        self.app
-            .scoped_room_runtime
-            .space_presence()
-            .active_devices(account, now)
-    }
     pub(crate) fn sibling_wake_message(
         &self,
         device: &DeviceKeyBundle,

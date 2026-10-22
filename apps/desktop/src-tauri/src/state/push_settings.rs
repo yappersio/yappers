@@ -71,14 +71,16 @@ impl DesktopPushSettings {
 impl DesktopState {
     pub(crate) fn sibling_wake_interests(
         &self,
-        account: &str,
-        enabled: bool,
-        all_spaces: Vec<String>,
-        channels: Vec<(String, String, bool)>,
-        muted: Vec<String>,
+        crate::background_notify::WakeInterests {
+            account_id,
+            enabled,
+            all_spaces,
+            channels,
+            muted,
+        }: crate::background_notify::WakeInterests,
     ) -> Result<(), String> {
         let account =
-            super::parse_account_id(account).map_err(|_| "invalid_wake_selector".to_owned())?;
+            super::parse_account_id(&account_id).map_err(|_| "invalid_wake_selector".to_owned())?;
         if self
             .app
             .store()
@@ -114,19 +116,9 @@ impl DesktopState {
                     .map_err(|_| "invalid_wake_selector".to_owned())
             })
             .collect::<Result<Vec<_>, _>>()?;
-        if let Err(error) = self
-            .app
+        self.app
             .set_sibling_wake_space_interests(account, enabled, all_spaces, channels, muted)
-        {
-            self.app
-                .set_sibling_wake_interests(account, false, vec![], vec![])
-                .map_err(str::to_owned)?;
-            tracing::warn!(
-                error,
-                "sibling wake interests exceed their bound; wakes disabled for this device"
-            );
-        }
-        Ok(())
+            .map_err(str::to_owned)
     }
 }
 

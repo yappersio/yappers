@@ -129,7 +129,7 @@ use std::{
 use hub_core::{
     bounded::BoundedVec,
     channel_object::derive_channel_object_commitment_digest,
-    channel_publication::decode_scoped_channel_publication,
+    channel_publication::{ChannelPublicationKind, decode_scoped_channel_publication},
     ids::{
         AccountId, ChannelObjectCommitmentDigest, DeviceId, RoomChannelId, RoomId, RoomOperationId,
     },
@@ -2827,14 +2827,30 @@ impl ScopedRoomUseCases {
         let mut space_summary_changed = false;
         // MC3 F1-d: whether anything outside a writer lane landed.
         let mut space_changed = false;
+        // Batch 15: another account's channel message, a push catch-up's progress.
+        let mut foreign_message = false;
         for operation in newly_admitted {
             let scope = &operation.unsigned.id_body.scope;
+            foreign_message |= scope.channel_id.is_some()
+                && operation.unsigned.id_body.operation_kind == RoomOperationKind::MESSAGE
+                && operation.unsigned.id_body.author_account_id != local_account_id;
+            // Sibling wake hints only while another device of the account wants them.
             if let Some(channel) = scope.channel_id
+                && self.app.sibling_wake.sibling_interests()
                 && operation.unsigned.id_body.author_account_id != local_account_id
-                && !super::blocks::is_blocked(&self.app,operation.unsigned.id_body.author_account_id)
-                && hub_core::channel_publication::decode_scoped_channel_publication(operation)
-                    .is_ok_and(|p| p.kind == hub_core::channel_publication::ChannelPublicationKind::MESSAGE_CREATED) {
-                self.app.sibling_wake.admitted(local_account_id,(room_id,channel,operation.unsigned.operation_id),operation.unsigned.id_body.created_at_ms);
+                && operation.unsigned.id_body.operation_kind == RoomOperationKind::MESSAGE
+                && !super::blocks::is_blocked(
+                    &self.app,
+                    operation.unsigned.id_body.author_account_id,
+                )
+                && decode_scoped_channel_publication(operation)
+                    .is_ok_and(|p| p.kind == ChannelPublicationKind::MESSAGE_CREATED)
+            {
+                self.app.sibling_wake.admitted(
+                    local_account_id,
+                    (room_id, channel, operation.unsigned.operation_id),
+                    operation.unsigned.id_body.created_at_ms,
+                );
             }
             if let Some(channel_id) = scope.channel_id {
                 channel_ids.insert(channel_id);
@@ -2936,6 +2952,10 @@ impl ScopedRoomUseCases {
             let _ = self
                 .app
                 .publish_state_invalidation(local_account_id, scopes);
+        }
+        // After the invalidations: the local notice observers have already heard them.
+        if foreign_message {
+            self.app.sibling_wake.space_progressed();
         }
     }
 }

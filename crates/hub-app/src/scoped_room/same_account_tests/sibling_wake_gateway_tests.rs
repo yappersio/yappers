@@ -473,8 +473,8 @@ async fn sibling_wake_real_deadline_gateway_read_and_live_cancellation() {
         Some(PushWakeClass::MESSAGE),
         "use the phone's policy"
     );
-    // The same contact observation the authenticated catalog ingress publishes:
-    // it arrives inside the delay, and also suppresses the next candidate at admission.
+    // The same contact observation the authenticated catalog ingress publishes: it arrives
+    // inside the delay, and holds the next candidate back while it is under 30 s old.
     send(
         &sender,
         room,
@@ -503,11 +503,16 @@ async fn sibling_wake_real_deadline_gateway_read_and_live_cancellation() {
             .is_err()
     );
     let mut account_sync = pc.app.subscribe_account_sync_wakes();
+    let wake_started = tokio::time::Instant::now();
     pc_net
         .push_network()
         .unwrap()
-        .handle_push_wake(PushWakeClass::CALL, Duration::ZERO)
+        .handle_push_wake(PushWakeClass::CALL, Duration::from_secs(20))
         .await;
+    assert!(
+        wake_started.elapsed() < Duration::from_secs(3),
+        "a call returns after its fetch, never waiting for a Space window"
+    );
     assert!(
         !account_sync.has_changed().unwrap(),
         "calls keep their existing mailbox-only wake path"
@@ -516,15 +521,16 @@ async fn sibling_wake_real_deadline_gateway_read_and_live_cancellation() {
     pc_net
         .push_network()
         .unwrap()
-        .handle_push_wake(PushWakeClass::MESSAGE, Duration::from_millis(50))
+        .handle_push_wake(PushWakeClass::MESSAGE, Duration::from_secs(20))
         .await;
     assert!(
         wake_started.elapsed() >= Duration::from_millis(50),
-        "Space sync retains the native wake window"
+        "Space sync retains a native wake window"
     );
     assert!(
-        wake_started.elapsed() < Duration::from_secs(2),
-        "the wake budget is finite"
+        wake_started.elapsed()
+            < crate::push_registration::transport::MESSAGE_WAKE_CAP + Duration::from_secs(2),
+        "a message wake never holds the native thread past its cap"
     );
     assert!(
         account_sync.has_changed().unwrap(),

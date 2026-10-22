@@ -5,7 +5,7 @@ use hub_core::{
     sibling_wake::{SiblingWakeState, WakeChannel},
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     sync::{Mutex, PoisonError},
     time::Duration,
 };
@@ -19,6 +19,15 @@ mod tests;
 pub(crate) use runtime::SiblingWakeRuntime;
 pub const SIBLING_WAKE_DELAY: Duration = Duration::from_secs(10);
 const MAX_PENDING: usize = 4096;
+const RECENT_SIBLING_ACTIVITY: Duration = Duration::from_secs(30);
+/// How soon a due decision is retried when the session query could not answer.
+const SESSION_RETRY: Duration = Duration::from_secs(1);
+/// A wake this late no longer helps; the message still syncs.
+const MAX_CANDIDATE_AGE: Duration = Duration::from_secs(60);
+/// At most one signed read chunk per device this often; moves in between merge into the next.
+const READ_SPACING: Duration = Duration::from_secs(2);
+/// Quiet after the last Space message a push catch-up admitted: its local notice is out.
+const CATCHUP_SETTLE: Duration = Duration::from_secs(1);
 type Message = (RoomId, RoomChannelId, RoomOperationId);
 type Device = (DeviceId, u32);
 
@@ -26,24 +35,87 @@ type Device = (DeviceId, u32);
 pub(crate) struct WakeState {
     local: Mutex<Option<(AccountId, SiblingWakeState)>>,
     pub(crate) reads_dirty: std::sync::atomic::AtomicBool,
-    admitted: Mutex<BTreeMap<(AccountId, Message), (Instant, u64)>>,
+    /// Whether another active device of this account declared enabled interests. Without
+    /// one, admission and read hooks do no wake work at all.
+    sibling_interests: std::sync::atomic::AtomicBool,
+    /// Per admitted message: when it arrived (monotonic and wall clock) and when it was written.
+    admitted: Mutex<BTreeMap<(AccountId, Message), (Instant, u64, u64)>>,
     pub(crate) changed: Notify,
     pub(crate) catchup: Notify,
+    /// Bumped per admitted batch holding another account's channel message, after its
+    /// invalidations went out; a woken device's catch-up progress.
+    space_progress: std::sync::atomic::AtomicU64,
+    progressed: Notify,
 }
 impl WakeState {
     pub(crate) fn admitted(&self, account: AccountId, message: Message, created_at_ms: u64) {
         let mut queued = self.admitted.lock().unwrap_or_else(PoisonError::into_inner);
         if queued.len() < MAX_PENDING {
-            queued
-                .entry((account, message))
-                .or_insert_with(|| (Instant::now(), created_at_ms));
+            queued.entry((account, message)).or_insert_with(|| {
+                (
+                    Instant::now(),
+                    crate::push_registration::transport::wall_ms(),
+                    created_at_ms,
+                )
+            });
         }
         self.changed.notify_one();
     }
     pub(crate) fn read_changed(&self) {
         self.reads_dirty
             .store(true, std::sync::atomic::Ordering::Release);
-        self.changed.notify_one();
+        if self.sibling_interests() {
+            self.changed.notify_one();
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn queued_hints(&self) -> usize {
+        self.admitted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+    /// Cheap gate for per-message hooks; the runtime keeps it current.
+    pub(crate) fn sibling_interests(&self) -> bool {
+        self.sibling_interests
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+    fn set_sibling_interests(&self, declared: bool) {
+        self.sibling_interests
+            .store(declared, std::sync::atomic::Ordering::Release);
+    }
+    pub(crate) fn space_progressed(&self) {
+        self.space_progress
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        self.progressed.notify_waiters();
+    }
+    pub(crate) fn space_progress(&self) -> u64 {
+        self.space_progress
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+    /// Waits for a push wake's Space catch-up, from progress count `since`: until no Space
+    /// message has landed for [`CATCHUP_SETTLE`] after the last one (or after a mailbox fetch
+    /// that brought items), and never past `deadline`. With no progress at all it waits for
+    /// `deadline`: nothing tells that peers had nothing new.
+    pub(crate) async fn settle_catchup(&self, since: u64, fetched: bool, deadline: Instant) {
+        let mut seen = since;
+        let mut quiet_from = fetched.then(Instant::now);
+        loop {
+            let progressed = self.progressed.notified();
+            tokio::pin!(progressed);
+            progressed.as_mut().enable();
+            let count = self.space_progress();
+            if count != seen {
+                seen = count;
+                quiet_from = Some(Instant::now());
+            }
+            let until = quiet_from.map_or(deadline, |at| (at + CATCHUP_SETTLE).min(deadline));
+            tokio::select! {
+                biased;
+                () = tokio::time::sleep_until(until) => return,
+                () = &mut progressed => {}
+            }
+        }
     }
     pub(crate) fn local(&self, account: AccountId) -> Option<SiblingWakeState> {
         self.local
@@ -56,35 +128,54 @@ impl WakeState {
 }
 impl HubApp {
     /// Expand All-message Spaces from native metadata, independent of WebView query caches.
+    /// `channels` holds only explicit choices; a muted Space needs none. Past a bound, the
+    /// most specific entries stay: channel mutes, then explicit All channels, then the
+    /// expanded All Spaces. A drop is logged once and never disables the device's wakes.
     pub fn set_sibling_wake_space_interests(
         self: &std::sync::Arc<Self>,
         account: AccountId,
         enabled: bool,
         all_spaces: Vec<RoomId>,
-        channels: Vec<WakeChannel>,
-        muted: Vec<RoomId>,
+        mut channels: Vec<WakeChannel>,
+        mut muted: Vec<RoomId>,
     ) -> Result<(), &'static str> {
+        use hub_core::sibling_wake::{MAX_WAKE_CHANNELS, MAX_WAKE_MUTED_SPACES};
+        muted.sort();
+        muted.dedup();
+        let mut dropped = muted.len().saturating_sub(MAX_WAKE_MUTED_SPACES);
+        let muted_all = muted.clone();
+        muted.truncate(MAX_WAKE_MUTED_SPACES);
+        channels.sort_by_key(|channel| channel.all);
         let mut selected = BTreeMap::new();
-        for room in all_spaces {
-            if muted.contains(&room) {
-                continue;
+        let mut select = |channel: WakeChannel| {
+            let key = (channel.room, channel.channel);
+            if muted_all.binary_search(&channel.room).is_ok() || selected.contains_key(&key) {
+                return;
             }
+            if selected.len() < MAX_WAKE_CHANNELS {
+                selected.insert(key, channel);
+            } else {
+                dropped += 1;
+            }
+        };
+        for channel in channels {
+            select(channel);
+        }
+        for room in all_spaces {
             for channel in self.scoped_rooms().channels(room).unwrap_or_default() {
-                selected.insert(
-                    (room, channel.channel_id),
-                    WakeChannel {
-                        room,
-                        channel: channel.channel_id,
-                        all: true,
-                    },
-                );
-                if selected.len() > hub_core::sibling_wake::MAX_WAKE_CHANNELS {
-                    return Err("wake_interest_capacity");
-                }
+                select(WakeChannel {
+                    room,
+                    channel: channel.channel_id,
+                    all: true,
+                });
             }
         }
-        for channel in channels {
-            selected.insert((channel.room, channel.channel), channel);
+        static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if dropped > 0 && !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            tracing::warn!(
+                dropped,
+                "sibling wake interests exceed their bound; the most specific are kept"
+            );
         }
         self.set_sibling_wake_interests(account, enabled, selected.into_values().collect(), muted)
     }
@@ -138,16 +229,26 @@ impl HubApp {
 struct Candidate {
     message: Message,
     created_at_ms: u64,
+    arrived: Instant,
+    arrived_ms: u64,
     due: Instant,
 }
 #[derive(Default)]
 struct Pending(BTreeMap<(Device, Message), Candidate>);
 impl Pending {
-    fn insert(&mut self, device: Device, message: Message, created_at_ms: u64, arrived: Instant) {
+    fn insert(
+        &mut self,
+        device: Device,
+        message: Message,
+        created_at_ms: u64,
+        (arrived, arrived_ms): (Instant, u64),
+    ) {
         if self.0.len() < MAX_PENDING {
             self.0.entry((device, message)).or_insert(Candidate {
                 message,
                 created_at_ms,
+                arrived,
+                arrived_ms,
                 due: arrived + SIBLING_WAKE_DELAY,
             });
         }
@@ -155,17 +256,11 @@ impl Pending {
     fn deadline(&self) -> Option<Instant> {
         self.0.values().map(|c| c.due).min()
     }
-    /// Drain the whole burst for each due device, even its later messages. One wake syncs all.
+    /// Take only the candidates whose own deadline passed; later arrivals stay pending.
     fn due(&mut self, now: Instant) -> BTreeMap<Device, Vec<Candidate>> {
-        let devices: BTreeSet<_> = self
-            .0
-            .iter()
-            .filter(|(_, c)| c.due <= now)
-            .map(|((d, _), _)| *d)
-            .collect();
         let mut due = BTreeMap::<_, Vec<_>>::new();
         self.0.retain(|(device, _), c| {
-            if devices.contains(device) {
+            if c.due <= now {
                 due.entry(*device).or_default().push(*c);
                 false
             } else {
@@ -174,19 +269,89 @@ impl Pending {
         });
         due
     }
+    /// Keep a taken candidate for a later decision.
+    fn postpone(&mut self, device: Device, candidate: Candidate, due: Instant) {
+        self.0
+            .entry((device, candidate.message))
+            .or_insert(Candidate { due, ..candidate });
+    }
+    /// A sent wake makes the device sync everything that arrived before it.
+    fn woke(&mut self, device: Device, sent: Instant) {
+        self.0
+            .retain(|(target, _), c| *target != device || c.arrived > sent);
+    }
+}
+/// What a due candidate's target is doing, decided only when the candidate is due.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Liveness {
+    /// Live, or in touch after the message arrived: it holds the message itself.
+    Live,
+    /// Decide again after this long.
+    Retry(Duration),
+    Asleep,
+}
+/// Liveness is an active sibling session or a successful contact within
+/// [`RECENT_SIBLING_ACTIVITY`], never Space presence. `session` is `None` when the bounded
+/// session query did not answer; `contact_at` is the target's last successful contact with
+/// this device. A contact from before the message holds the wake back for at most that window.
+fn liveness(
+    session: Option<bool>,
+    contact_at: Option<u64>,
+    arrived_ms: u64,
+    now_ms: u64,
+) -> Liveness {
+    let recent = RECENT_SIBLING_ACTIVITY.as_millis() as u64;
+    match (session, contact_at) {
+        (Some(true), _) => Liveness::Live,
+        (_, Some(at)) if at >= arrived_ms => Liveness::Live,
+        (_, Some(at)) if now_ms.saturating_sub(at) < recent => {
+            Liveness::Retry(Duration::from_millis(recent - now_ms.saturating_sub(at)))
+        }
+        (None, _) => Liveness::Retry(SESSION_RETRY),
+        (Some(false), _) => Liveness::Asleep,
+    }
+}
+/// Coalesces read publication: one signed chunk per [`READ_SPACING`]. Every chunk reads the
+/// newest durable position per channel, so moves in between merge and the newest wins.
+#[derive(Default)]
+struct ReadPublication {
+    next: Option<Instant>,
+}
+impl ReadPublication {
+    /// `Ok` with the next chunk's earliest time when one may be signed now, else `Err` with
+    /// the time it may.
+    fn take(&mut self, now: Instant) -> Result<Instant, Instant> {
+        match self.next {
+            Some(at) if now < at => Err(at),
+            _ => {
+                let next = now + READ_SPACING;
+                self.next = Some(next);
+                Ok(next)
+            }
+        }
+    }
+}
+/// Signed selectors are sorted and unique (`validate_shape`), so lookups are binary searches.
+fn channel_choice(state: &SiblingWakeState, message: Message) -> Option<&WakeChannel> {
+    let channels = state.channels.as_slice();
+    channels
+        .binary_search_by_key(&(message.0, message.1), |c| (c.room, c.channel))
+        .ok()
+        .map(|at| &channels[at])
+}
+/// The checks that need no decrypt: whether `state` could want `message` at all.
+fn could_match(state: &SiblingWakeState, message: Message) -> bool {
+    state.enabled
+        && state
+            .muted_spaces
+            .as_slice()
+            .binary_search(&message.0)
+            .is_err()
+        && channel_choice(state, message).is_none_or(|channel| channel.all)
 }
 fn matches(state: &SiblingWakeState, message: Message, mention: bool) -> bool {
-    state.enabled
-        && !state.muted_spaces.as_slice().contains(&message.0)
-        && match state
-            .channels
-            .as_slice()
-            .iter()
-            .find(|c| (c.room, c.channel) == (message.0, message.1))
-        {
-            Some(channel) => channel.all,
-            None => mention,
-        }
+    could_match(state, message)
+        && channel_choice(state, message).map_or(mention, |channel| channel.all)
 }
 pub(crate) type ReadPositions = BTreeMap<(RoomId, RoomChannelId), (u64, RoomOperationId)>;
 pub(crate) fn observed_reads(

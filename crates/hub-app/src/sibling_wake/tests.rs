@@ -26,9 +26,9 @@ async fn ten_seconds_and_twenty_messages_form_one_drained_burst() {
     let mut pending = Pending::default();
     let start = Instant::now();
     for n in 3..23 {
-        pending.insert(device(9), message(n), n as u64, start);
+        pending.insert(device(9), message(n), n as u64, (start, 0));
     }
-    pending.insert(device(9), message(3), 3, start);
+    pending.insert(device(9), message(3), 3, (start, 0));
     assert_eq!(pending.0.len(), 20);
     assert_eq!(pending.deadline(), Some(start + SIBLING_WAKE_DELAY));
     tokio::time::advance(Duration::from_secs(9)).await;
@@ -45,12 +45,126 @@ async fn ten_seconds_and_twenty_messages_form_one_drained_burst() {
     assert_eq!(pending.deadline(), None);
 }
 
+#[tokio::test(start_paused = true)]
+async fn only_due_candidates_decide_and_a_sent_wake_covers_earlier_arrivals() {
+    let mut pending = Pending::default();
+    let start = Instant::now();
+    pending.insert(device(9), message(1), 1, (start, 0));
+    tokio::time::advance(Duration::from_millis(9_500)).await;
+    pending.insert(device(9), message(2), 2, (Instant::now(), 0));
+    tokio::time::advance(Duration::from_millis(500)).await;
+    // t=10: only M1 is due. It was read at t=2, so the runtime drops it and nothing wakes;
+    // M2 must not be decided, or drained, with it.
+    let due = pending.due(Instant::now());
+    let decided: Vec<_> = due[&device(9)].iter().map(|c| c.message).collect();
+    assert_eq!(decided, vec![message(1)]);
+    assert_eq!(
+        pending.deadline(),
+        Some(start + Duration::from_millis(19_500))
+    );
+    tokio::time::advance(Duration::from_millis(9_000)).await;
+    assert!(pending.due(Instant::now()).is_empty());
+    tokio::time::advance(Duration::from_millis(500)).await;
+    let due = pending.due(Instant::now());
+    let decided: Vec<_> = due[&device(9)].iter().map(|c| c.message).collect();
+    assert_eq!(
+        decided,
+        vec![message(2)],
+        "M2 decides at t=19.5 on its own read state"
+    );
+    assert_eq!(pending.deadline(), None);
+
+    // A postponed candidate keeps its arrival; a sent wake covers only earlier arrivals.
+    let candidate = due[&device(9)][0];
+    pending.postpone(
+        device(9),
+        candidate,
+        Instant::now() + Duration::from_secs(1),
+    );
+    pending.insert(device(8), message(3), 3, (start, 0));
+    let sent = Instant::now();
+    tokio::time::advance(Duration::from_secs(1)).await;
+    pending.insert(device(9), message(4), 4, (Instant::now(), 0));
+    pending.woke(device(9), sent);
+    assert_eq!(
+        pending.0.keys().copied().collect::<Vec<_>>(),
+        vec![(device(8), message(3)), (device(9), message(4))]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_timeout_keeps_the_batch_and_a_contact_after_arrival_ends_it() {
+    let arrived_ms = 1_000_000;
+    let now_ms = arrived_ms + 10_000;
+    let mut pending = Pending::default();
+    let start = Instant::now();
+    pending.insert(device(9), message(1), 1, (start, arrived_ms));
+    tokio::time::advance(SIBLING_WAKE_DELAY).await;
+    // The bounded session query did not answer: decide again soon, never "all live".
+    let verdict = liveness(None, None, arrived_ms, now_ms);
+    assert_eq!(verdict, Liveness::Retry(SESSION_RETRY));
+    let Liveness::Retry(after) = verdict else {
+        unreachable!()
+    };
+    for candidate in pending.due(Instant::now()).remove(&device(9)).unwrap() {
+        pending.postpone(device(9), candidate, Instant::now() + after);
+    }
+    assert_eq!(pending.0.len(), 1, "the admitted batch stays pending");
+    assert_eq!(pending.deadline(), Some(Instant::now() + SESSION_RETRY));
+    assert_eq!(
+        liveness(Some(false), None, arrived_ms, now_ms),
+        Liveness::Asleep
+    );
+    assert_eq!(
+        liveness(Some(true), None, arrived_ms, now_ms),
+        Liveness::Live
+    );
+    // Another sibling's wake already reached it: in touch after the message arrived.
+    for session in [None, Some(false)] {
+        assert_eq!(
+            liveness(session, Some(arrived_ms + 1), arrived_ms, now_ms + 60_000),
+            Liveness::Live
+        );
+    }
+}
+
+#[test]
+fn presence_is_not_liveness_and_an_old_contact_holds_a_wake_back_for_at_most_thirty_seconds() {
+    let arrived_ms = 2_000_000;
+    let due_ms = arrived_ms + SIBLING_WAKE_DELAY.as_millis() as u64;
+    // A suspended phone: its Space presence may still read online for up to 25 min, but it
+    // has had no session and no contact for 30 s: it is woken once the deadline passes.
+    assert_eq!(
+        liveness(Some(false), Some(due_ms - 30_000), arrived_ms, due_ms),
+        Liveness::Asleep
+    );
+    assert_eq!(
+        liveness(Some(false), None, arrived_ms, due_ms),
+        Liveness::Asleep
+    );
+    // A woken phone reconnected 5 s before the next message, then slept again: its contact
+    // holds the next wake back only until that contact is 30 s old.
+    let contact = arrived_ms - 5_000;
+    assert_eq!(
+        liveness(Some(false), Some(contact), arrived_ms, due_ms),
+        Liveness::Retry(Duration::from_secs(15))
+    );
+    assert_eq!(
+        liveness(Some(false), Some(contact), arrived_ms, contact + 30_000),
+        Liveness::Asleep
+    );
+}
+
 #[test]
 fn matching_and_any_device_read_suppression() {
     let mut interests = state();
     let msg = message(3);
     assert!(matches(&interests, msg, true)); // Mention and reply use the same authenticated fact.
     assert!(!matches(&interests, msg, false));
+    assert!(
+        could_match(&interests, msg),
+        "only a decrypt can tell a mention"
+    );
     interests.channels = BoundedVec::new(vec![WakeChannel {
         room: msg.0,
         channel: msg.1,
@@ -65,12 +179,22 @@ fn matching_and_any_device_read_suppression() {
     }])
     .unwrap();
     assert!(!matches(&interests, msg, true));
+    assert!(
+        !could_match(&interests, msg),
+        "an off channel is never decrypted"
+    );
     interests.channels = BoundedVec::new(vec![]).unwrap();
     interests.muted_spaces = BoundedVec::new(vec![msg.0]).unwrap();
     assert!(!matches(&interests, msg, true));
+    assert!(
+        !could_match(&interests, msg),
+        "a muted Space is never decrypted"
+    );
     let candidate = Candidate {
         message: msg,
         created_at_ms: 12,
+        arrived: Instant::now(),
+        arrived_ms: 0,
         due: Instant::now(),
     };
     let mut other_device = ReadPositions::new();
@@ -84,6 +208,78 @@ fn matching_and_any_device_read_suppression() {
             ..candidate
         }
     ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_burst_of_read_moves_within_the_spacing_signs_one_chunk() {
+    use std::sync::atomic::Ordering;
+    let book = WakeState::default();
+    let mut gate = ReadPublication::default();
+    let start = Instant::now();
+    let mut chunks = 0;
+    for _ in 0..20 {
+        book.read_changed();
+        if book.reads_dirty.load(Ordering::Acquire) && gate.take(Instant::now()).is_ok() {
+            book.reads_dirty.store(false, Ordering::Release);
+            chunks += 1;
+        }
+        tokio::time::advance(Duration::from_millis(50)).await;
+    }
+    assert_eq!(chunks, 1);
+    assert!(
+        book.reads_dirty.load(Ordering::Acquire),
+        "later moves merge into the next chunk"
+    );
+    assert_eq!(gate.take(Instant::now()), Err(start + READ_SPACING));
+    tokio::time::advance(READ_SPACING).await;
+    assert!(gate.take(Instant::now()).is_ok());
+    assert!(
+        !book.sibling_interests(),
+        "a lone device never wakes its runtime for reads"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_message_wake_ends_once_its_catch_up_settles_and_never_after_its_deadline() {
+    let book = std::sync::Arc::new(WakeState::default());
+    let cap = Duration::from_secs(8);
+    // Nothing landed and nothing was fetched: only the deadline ends the window.
+    let start = Instant::now();
+    book.settle_catchup(book.space_progress(), false, start + cap)
+        .await;
+    assert_eq!(Instant::now(), start + cap);
+    // A fetch that brought items starts the quiet window at once.
+    let start = Instant::now();
+    book.settle_catchup(book.space_progress(), true, start + cap)
+        .await;
+    assert_eq!(Instant::now(), start + CATCHUP_SETTLE);
+    // A catch-up message lands at 1 s; quiet follows it.
+    let start = Instant::now();
+    let since = book.space_progress();
+    let writer = std::sync::Arc::clone(&book);
+    let landed = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        writer.space_progressed();
+    });
+    book.settle_catchup(since, false, start + cap).await;
+    assert_eq!(
+        Instant::now(),
+        start + Duration::from_secs(1) + CATCHUP_SETTLE
+    );
+    landed.await.unwrap();
+    // A catch-up that never goes quiet still ends at the deadline.
+    let start = Instant::now();
+    let since = book.space_progress();
+    let writer = std::sync::Arc::clone(&book);
+    let busy = tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(CATCHUP_SETTLE / 2).await;
+            writer.space_progressed();
+        }
+    });
+    book.settle_catchup(since, false, start + cap).await;
+    assert_eq!(Instant::now(), start + cap);
+    busy.abort();
 }
 
 #[test]
@@ -131,6 +327,50 @@ fn channel_cap_and_account_mismatch_reject_atomically() {
 }
 
 #[test]
+fn interest_overflow_keeps_the_most_specific_entries_and_never_disables_wakes() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = std::sync::Arc::new(HubApp::open(Some(dir.path())).unwrap());
+    let account = app
+        .create_account(crate::InitialVaultProtector::Password(
+            &hub_crypto::VaultPassword::new("wake overflow"),
+        ))
+        .unwrap()
+        .account()
+        .identity()
+        .account_id();
+    let id = |n: u32, tail: u8| {
+        let mut id = [tail; 32];
+        id[..4].copy_from_slice(&n.to_be_bytes());
+        id
+    };
+    let channels: Vec<_> = (0..600u32)
+        .map(|n| WakeChannel {
+            room: message(3).0,
+            channel: RoomChannelId::from_bytes(id(n, 2)),
+            all: n % 2 == 0,
+        })
+        .collect();
+    let muted: Vec<_> = (0..130u32).map(|n| RoomId::from_bytes(id(n, 9))).collect();
+    app.set_sibling_wake_space_interests(account, true, vec![], channels, muted)
+        .unwrap();
+    let state = app.sibling_wake.local(account).unwrap();
+    assert!(state.enabled, "an overflow never turns every wake off");
+    assert_eq!(
+        state.channels.len(),
+        hub_core::sibling_wake::MAX_WAKE_CHANNELS
+    );
+    assert_eq!(
+        state.channels.as_slice().iter().filter(|c| !c.all).count(),
+        300,
+        "every channel mute is kept before any All channel"
+    );
+    assert_eq!(
+        state.muted_spaces.len(),
+        hub_core::sibling_wake::MAX_WAKE_MUTED_SPACES
+    );
+}
+
+#[test]
 fn account_switch_cannot_publish_another_accounts_private_interests_or_admissions() {
     let a = AccountId::from_bytes([1; 32]);
     let b = AccountId::from_bytes([2; 32]);
@@ -157,7 +397,7 @@ fn pending_and_input_queues_never_exceed_the_bound() {
         id[..4].copy_from_slice(&n.to_be_bytes());
         let msg = (message(3).0, message(3).1, RoomOperationId::from_bytes(id));
         state.admitted(AccountId::from_bytes([1; 32]), msg, 1);
-        pending.insert(device(4), msg, 1, Instant::now());
+        pending.insert(device(4), msg, 1, (Instant::now(), 0));
     }
     assert_eq!(state.admitted.lock().unwrap().len(), MAX_PENDING);
     assert_eq!(pending.0.len(), MAX_PENDING);

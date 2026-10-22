@@ -148,7 +148,8 @@ static BACKGROUND_SINCE_MS: AtomicU64 = AtomicU64::new(0);
 static TOLD: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
 
 /// The webview's snapshot of the rules (see the module doc); `null` forgets it, and nothing
-/// notifies from here until the next one.
+/// notifies from here until the next one. The policy is kept first: a wake-interest failure
+/// is only logged and never leaves the device without one.
 #[tauri::command]
 pub fn set_background_notify_policy(
     state: tauri::State<'_, crate::state::DesktopState>,
@@ -158,58 +159,87 @@ pub fn set_background_notify_policy(
         Some(policy) if !policy.bounded() => return Err("background_policy_too_large".to_owned()),
         other => other.map(Arc::new),
     };
-    if let Some(policy) = &policy {
-        let mut channels = std::collections::BTreeMap::new();
-        let mut muted = policy.muted_spaces.clone();
-        muted.extend(
+    let interests = policy.as_deref().map(wake_interests);
+    *POLICY.lock().unwrap_or_else(PoisonError::into_inner) = policy;
+    if let Some(interests) = interests
+        && let Err(error) = state.sibling_wake_interests(interests)
+    {
+        tracing::warn!(%error, "sibling wake interests were not updated");
+    }
+    Ok(())
+}
+
+/// What this device's sibling-woken notifications follow, mirrored into its account core.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct WakeInterests {
+    pub account_id: String,
+    pub enabled: bool,
+    /// All-messages Spaces; Rust expands their channels from native metadata.
+    pub all_spaces: Vec<String>,
+    /// Only explicit choices: muted channels, and All channels outside `all_spaces`.
+    pub channels: Vec<(String, String, bool)>,
+    /// Muted and "Nothing" Spaces and muted groups; they need no channel entries.
+    pub muted: Vec<String>,
+}
+
+pub(crate) fn wake_interests(policy: &Policy) -> WakeInterests {
+    use std::collections::{BTreeMap, BTreeSet};
+    let muted: BTreeSet<String> = policy
+        .muted_spaces
+        .iter()
+        .cloned()
+        .chain(
             policy
                 .levels
                 .iter()
                 .filter(|(_, level)| **level == Level::Nothing)
                 .map(|(room, _)| room.clone()),
-        );
-        muted.extend(
+        )
+        .chain(
             policy
                 .muted_chats
                 .iter()
                 .filter_map(|key| key.strip_prefix("group:").map(str::to_owned)),
-        );
-        for (room, space) in &policy.spaces {
-            for channel in space.channels.keys() {
-                match channel_level(policy, room, channel) {
-                    Some(Level::All) => {
-                        channels.insert((room.clone(), channel.clone()), true);
-                    }
-                    None | Some(Level::Nothing) => {
-                        channels.insert((room.clone(), channel.clone()), false);
-                    }
-                    _ => {}
-                }
-            }
+        )
+        .collect();
+    let all_spaces: BTreeSet<String> = policy
+        .levels
+        .iter()
+        .filter(|(room, level)| **level == Level::All && !muted.contains(*room))
+        .map(|(room, _)| room.clone())
+        .collect();
+    let mut channels = BTreeMap::new();
+    for key in &policy.muted_channels {
+        if let Some((room, channel)) = key.split_once('/')
+            && !muted.contains(room)
+        {
+            channels.insert((room.to_owned(), channel.to_owned()), false);
         }
-        for key in &policy.muted_channels {
-            if let Some((room, channel)) = key.split_once('/') {
-                channels.insert((room.to_owned(), channel.to_owned()), false);
-            }
-        }
-        state.sibling_wake_interests(
-            &policy.account_id,
-            policy.open(),
-            policy
-                .levels
-                .iter()
-                .filter(|(_, level)| **level == Level::All)
-                .map(|(room, _)| room.clone())
-                .collect(),
-            channels
-                .into_iter()
-                .map(|((r, c), all)| (r, c, all))
-                .collect(),
-            muted,
-        )?;
     }
-    *POLICY.lock().unwrap_or_else(PoisonError::into_inner) = policy;
-    Ok(())
+    // A group with no level of its own notifies of everything; Spaces of level All are
+    // already in `all_spaces`.
+    for (room, space) in &policy.spaces {
+        if muted.contains(room) || all_spaces.contains(room) {
+            continue;
+        }
+        for channel in space.channels.keys() {
+            if channel_level(policy, room, channel) == Some(Level::All) {
+                channels
+                    .entry((room.clone(), channel.clone()))
+                    .or_insert(true);
+            }
+        }
+    }
+    WakeInterests {
+        account_id: policy.account_id.clone(),
+        enabled: policy.open(),
+        all_spaces: all_spaces.into_iter().collect(),
+        channels: channels
+            .into_iter()
+            .map(|((room, channel), all)| (room, channel, all))
+            .collect(),
+        muted: muted.into_iter().collect(),
+    }
 }
 
 fn policy() -> Option<Arc<Policy>> {
@@ -219,12 +249,23 @@ fn policy() -> Option<Arc<Policy>> {
         .clone()
 }
 
+/// The caller's name a call notice or call screen may show: only while the user's setting
+/// shows content and the app is unlocked. A cold process has no policy until the webview
+/// pushes one, so its call screens stay generic.
+pub(crate) fn shown_caller<'p>(
+    policy: Option<&'p Policy>,
+    peer: &str,
+    locked: bool,
+) -> Option<&'p String> {
+    policy
+        .filter(|policy| policy.show_content && !locked)
+        .and_then(|policy| policy.contacts.get(peer))
+}
+
 /// CallKit follows the same locked/content-hidden caller policy as native Android calls.
 #[cfg(target_os = "ios")]
 pub(crate) fn ios_caller(peer: &str, locked: bool) -> Option<String> {
-    policy()
-        .filter(|policy| policy.show_content && !locked)
-        .and_then(|policy| policy.contacts.get(peer).cloned())
+    shown_caller(policy().as_deref(), peer, locked).cloned()
 }
 
 /// The window went to the background (`now_ms`) or came back (`None`).
@@ -437,10 +478,7 @@ pub(crate) fn channel_notice(
 
 pub(crate) fn call_notice(policy: &Policy, peer: &str, locked: bool) -> Notice {
     let copy = &policy.copy;
-    let name = policy
-        .contacts
-        .get(peer)
-        .filter(|_| policy.show_content && !locked);
+    let name = shown_caller(Some(policy), peer, locked);
     Notice {
         title: name.map_or_else(
             || copy.call_title_hidden.clone(),
@@ -524,7 +562,7 @@ mod watcher {
 
     use super::{
         ChannelMessage, PAGE_MESSAGES, call_notice, channel_level, channel_notice, channel_subject,
-        direct_notice, direct_open, first_tell, level_admits, policy,
+        direct_notice, direct_open, first_tell, level_admits, policy, shown_caller,
     };
     use crate::{
         android_background,
@@ -684,11 +722,7 @@ mod watcher {
         let locked = locked(app);
         let notice = call_notice(&policy, peer, locked);
         // The same rule as the title: a name only while content shows and the app is unlocked.
-        let caller = policy
-            .contacts
-            .get(peer)
-            .filter(|_| policy.show_content && !locked)
-            .map(String::as_str);
+        let caller = shown_caller(Some(&*policy), peer, locked).map(String::as_str);
         android_background::ring(&policy.account_id, call, &notice, caller);
         true
     }

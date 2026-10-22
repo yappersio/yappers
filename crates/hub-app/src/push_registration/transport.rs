@@ -36,6 +36,9 @@ pub struct PushWakeOutcome {
     pub timed_out: bool,
 }
 
+/// The longest a MESSAGE wake keeps its native caller's push thread.
+pub(crate) const MESSAGE_WAKE_CAP: Duration = Duration::from_secs(8);
+
 pub(crate) fn wall_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -209,14 +212,22 @@ impl PushNetwork {
         }
     }
 
-    /// One request to the existing fetch/ingress owner; no second fetch loop.
+    /// One request to the existing fetch/ingress owner; no second fetch loop. A CALL returns
+    /// once its fetch ends. A MESSAGE also waits for the Space catch-up it starts to settle,
+    /// never longer than [`MESSAGE_WAKE_CAP`]: its caller holds the native push thread.
     pub async fn handle_push_wake(
         &self,
         class: PushWakeClass,
         budget: Duration,
     ) -> PushWakeOutcome {
-        let deadline = tokio::time::Instant::now() + budget;
         let space_window = class == PushWakeClass::MESSAGE;
+        let budget = if space_window {
+            budget.min(MESSAGE_WAKE_CAP)
+        } else {
+            budget
+        };
+        let deadline = tokio::time::Instant::now() + budget;
+        let progress = self.app.sibling_wake.space_progress();
         // Ask live authenticated Space sessions for their current digests immediately;
         // the existing bounded session scheduler also reconsiders disconnected Spaces.
         // No mailbox metadata identifies a Space, and no second sync loop is created.
@@ -239,10 +250,12 @@ impl PushNetwork {
             None => (0, false),
         };
         if space_window {
-            // A content-free hint cannot identify which Space must catch up. Keep the native
-            // wake invocation alive for its existing bounded window while normal peer sync
-            // and local notification observers run. No polling or second fetch loop.
-            tokio::time::sleep_until(deadline).await;
+            // A content-free hint cannot identify which Space must catch up: wait for the
+            // catch-up's admitted messages to settle, with no polling or second fetch loop.
+            self.app
+                .sibling_wake
+                .settle_catchup(progress, fetched_items > 0, deadline)
+                .await;
         }
         let incoming_call = (class == PushWakeClass::CALL)
             .then(|| self.app.dm_calls().current())
