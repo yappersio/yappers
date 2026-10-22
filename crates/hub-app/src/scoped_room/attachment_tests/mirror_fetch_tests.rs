@@ -294,7 +294,10 @@ async fn a_mirror_fetches_every_readable_file_it_lacks_newest_first_into_mirror_
         .collect();
     assert_eq!(*source.order.lock().unwrap(), newest_first);
     for reference in &fixture.references {
-        assert!(fixture.held_here(reference).await, "the bytes are on this device");
+        assert!(
+            fixture.held_here(reference).await,
+            "the bytes are on this device"
+        );
     }
     assert_eq!(
         fixture.held_bytes(),
@@ -326,7 +329,11 @@ async fn turning_the_mirror_off_cancels_its_fetch_in_flight() {
     })
     .await;
     runtime.shutdown().await.unwrap();
-    assert_eq!(source.abandoned.load(Ordering::Acquire), 1, "the fetch was dropped");
+    assert_eq!(
+        source.abandoned.load(Ordering::Acquire),
+        1,
+        "the fetch was dropped"
+    );
     assert_eq!(source.finished(), 0);
     assert!(!fixture.mirror_owned(&fixture.references[0]));
     assert!(!fixture.held_here(&fixture.references[0]).await);
@@ -470,7 +477,11 @@ async fn a_fetch_a_person_asked_for_goes_before_a_mirror_fetch() {
     wait_until(|| source.abandoned.load(Ordering::Acquire) == 1).await;
     *source.gate.lock().unwrap() = None;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(source.started(), 1, "no mirror fetch while the download runs");
+    assert_eq!(
+        source.started(),
+        1,
+        "no mirror fetch while the download runs"
+    );
     drop(download);
     wait_until(|| fixture.all_mirror_owned()).await;
     runtime.shutdown().await.unwrap();

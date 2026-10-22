@@ -450,7 +450,10 @@ fn held_bytes_follow_every_interest_write_of_their_room() {
     assert_eq!(store.mirror_room_held_bytes(room(2)).unwrap(), 100);
     assert_eq!(store.mirror_room_held_bytes(room(9)).unwrap(), 0);
     // A renewed interest replaces its own bytes, never adds them twice.
-    let renewed = store.begin_mirror_epoch(room(1), epoch, true).unwrap().epoch;
+    let renewed = store
+        .begin_mirror_epoch(room(1), epoch, true)
+        .unwrap()
+        .epoch;
     store
         .put_mirror_interest(
             room(1),

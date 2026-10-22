@@ -390,7 +390,8 @@ pub(crate) struct ForegroundFetches {
 impl ForegroundFetches {
     /// Marks one foreground fetch running until the returned guard drops.
     pub(crate) fn begin(&self) -> ForegroundFetch<'_> {
-        self.active.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        self.active
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         self.changed.notify_waiters();
         ForegroundFetch(self)
     }
@@ -418,7 +419,9 @@ pub(crate) struct ForegroundFetch<'a>(&'a ForegroundFetches);
 
 impl Drop for ForegroundFetch<'_> {
     fn drop(&mut self) {
-        self.0.active.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        self.0
+            .active
+            .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
         self.0.changed.notify_waiters();
     }
 }

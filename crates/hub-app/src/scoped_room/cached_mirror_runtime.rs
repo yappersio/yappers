@@ -1006,9 +1006,10 @@ async fn keep_candidate(
         {
             return Ok(Candidate::Skip);
         }
-        let source = app_proof
-            .store()
-            .capture_mirror_custody_source(target, dummy_binding(), &[])?;
+        let source =
+            app_proof
+                .store()
+                .capture_mirror_custody_source(target, dummy_binding(), &[])?;
         if !baseline.same_room_context(&source) {
             return Err(MirrorBookkeepingError::SourceChanged.into());
         }
@@ -1042,13 +1043,14 @@ async fn keep_candidate(
         let remaining = hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES
             .checked_sub(used.get())
             .ok_or(MirrorBookkeepingError::EvidenceLimit)?;
-        let Some((original, original_bytes)) = app_proof.store().mirror_key_grant_source_operation(
-            &source,
-            epoch,
-            scope,
-            target.origin_operation_id,
-            remaining,
-        )?
+        let Some((original, original_bytes)) =
+            app_proof.store().mirror_key_grant_source_operation(
+                &source,
+                epoch,
+                scope,
+                target.origin_operation_id,
+                remaining,
+            )?
         else {
             return Err(PassError::Unavailable);
         };

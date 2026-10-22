@@ -168,7 +168,9 @@ impl RetrySet {
             return;
         }
         let failures = failures.saturating_add(1);
-        let wait = first.saturating_mul(1 << (failures - 1).min(16)).min(longest);
+        let wait = first
+            .saturating_mul(1 << (failures - 1).min(16))
+            .min(longest);
         self.0.insert(
             key,
             Retry {
@@ -288,7 +290,8 @@ impl MirrorFetcher {
                         "mirror fetch failed; retried later"
                     );
                     let config = &self.files.config;
-                    self.retries.failed(key, now, config.retry_first, config.retry_longest);
+                    self.retries
+                        .failed(key, now, config.retry_first, config.retry_longest);
                     Fetched::Skipped
                 }
             };
@@ -360,10 +363,8 @@ async fn mirror_off(app: &Arc<HubApp>, room: RoomId) {
 /// Tells the desktop the mirror status changed ([`StateInvalidationScope::Mirror`]).
 pub(super) fn publish_mirror_change(app: &HubApp) {
     if let Ok(Some(identity)) = app.store().local_identity() {
-        let _ = app.publish_state_invalidation(
-            identity.account_id(),
-            [StateInvalidationScope::Mirror],
-        );
+        let _ =
+            app.publish_state_invalidation(identity.account_id(), [StateInvalidationScope::Mirror]);
     }
 }
 
@@ -474,7 +475,10 @@ mod tests {
             assert!(retries.admits(key, due));
         }
         assert_eq!(retries.wake(now + longest), BTreeSet::from([key.0]));
-        assert!(retries.wake(now + longest).is_empty(), "woken once per due time");
+        assert!(
+            retries.wake(now + longest).is_empty(),
+            "woken once per due time"
+        );
         retries.settled(key);
         for index in 0..RETRY_BOUND + 8 {
             let mut content = [0; 32];
@@ -483,7 +487,10 @@ mod tests {
         }
         assert_eq!(retries.len(), RETRY_BOUND);
         let new = (key.0, ContentId::from_bytes([0xff; 32]));
-        assert!(!retries.admits(new, now + longest), "a full set takes no new file");
+        assert!(
+            !retries.admits(new, now + longest),
+            "a full set takes no new file"
+        );
         retries.forget(key.0);
         assert_eq!(retries.len(), 0);
         assert!(retries.admits(new, now));
