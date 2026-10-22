@@ -212,6 +212,11 @@ async fn wait_for_connected_peer(
     }
 }
 
+/// How many connections `endpoint` has opened, either way, since it was bound.
+fn connections_opened(endpoint: &IrohEndpoint) -> u64 {
+    endpoint.metrics().socket.num_conns_opened.get()
+}
+
 /// Binds a throwaway `LocalOnly` endpoint purely to derive a
 /// [`DefaultMailboxRoute`] from its own address -- neither test in this file
 /// actually exercises mailbox delivery, matching
@@ -1365,6 +1370,9 @@ async fn member_fetches_a_large_attachment_in_ranges_from_two_holders() {
             })
     }))
     .await;
+    // Every range a holder serves rides one connection: a dial per range costs the
+    // holder a handshake each, which its router sheds past a per-second budget.
+    let relay_opened = connections_opened(relay.server.endpoint());
     let relay_guards = ScopedAttachmentFetchGuards::default();
     let downloaded = with_timeout(fetch_scoped_attachment_ciphertext(
         Arc::clone(&relay.app),
@@ -1382,6 +1390,11 @@ async fn member_fetches_a_large_attachment_in_ranges_from_two_holders() {
     .await
     .expect("B fetches the author's ciphertext in ranges");
     assert_eq!(downloaded.provider_account_id, Some(author.account_id));
+    assert_eq!(
+        connections_opened(relay.server.endpoint()) - relay_opened,
+        1,
+        "B fetches all five ranges over one connection to the author"
+    );
     let owners = relay
         .app
         .store()
@@ -1430,6 +1443,7 @@ async fn member_fetches_a_large_attachment_in_ranges_from_two_holders() {
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    let fetcher_opened = connections_opened(&fetcher.endpoint);
     let fetched = with_timeout(fetch_scoped_attachment_ciphertext(
         Arc::clone(&fetcher.app),
         &fetcher.endpoint,
@@ -1445,6 +1459,10 @@ async fn member_fetches_a_large_attachment_in_ranges_from_two_holders() {
     ))
     .await
     .expect("C fetches the ciphertext from A and B");
+    assert!(
+        connections_opened(&fetcher.endpoint) - fetcher_opened <= 2,
+        "C opens at most one connection to each of its two holders"
+    );
     // Both serve at once: either may deliver the first range.
     assert!(
         [Some(author.account_id), Some(relay.account_id)].contains(&fetched.provider_account_id)

@@ -306,8 +306,13 @@ async fn ordinary_member_card_without_current_durable_authority_does_not_dial() 
     assert!(attempts.lock().unwrap().is_empty());
 }
 
+/// A contact's stored route expires unless the contact sends a fresh one, and a
+/// Space member stays dialable all the while: past its route's expiry, the
+/// member's still-active endpoint is dialed by its id alone, as one without a
+/// card is (bloat run 2026-10-22: a friend's expired route kept every session,
+/// and so every file fetch, from reaching an uploader online the whole run).
 #[tokio::test(start_paused = true)]
-async fn ordinary_member_expired_signed_route_does_not_fall_back_to_endpoint_only() {
+async fn ordinary_member_expired_signed_route_dials_the_endpoint_alone() {
     let owner = TestAccount::create("a6-expired-route-owner").await;
     let member = TestAccount::create("a6-expired-route-member").await;
     let now_ms = test_now_ms();
@@ -357,7 +362,10 @@ async fn ordinary_member_expired_signed_route_does_not_fall_back_to_endpoint_onl
             .await
             .is_none()
     );
-    assert!(attempts.lock().unwrap().is_empty());
+    assert_eq!(
+        *attempts.lock().unwrap(),
+        vec![endpoint_addr_from_id(member.endpoint_id()).unwrap()]
+    );
 }
 
 #[tokio::test(start_paused = true)]

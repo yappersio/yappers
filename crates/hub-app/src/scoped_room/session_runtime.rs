@@ -6346,7 +6346,11 @@ enum OrdinaryMemberDestinationError {
 
 /// Recover fresh signed hints independently of Iroh's transient address cache.
 /// A Space member without a current card keeps endpoint-only discovery; once a
-/// matching card exists, any authority or route rejection prevents that dial.
+/// matching card exists, any authority rejection, or conflicting signed routes,
+/// prevent that dial. A route that merely expired -- routes reach contacts only
+/// on demand, so a contact's stored one is often stale -- leaves the endpoint
+/// the Space's governance still names active, dialed by its id alone, as a
+/// member without a card is (the DM delivery path's rule, P1.7).
 fn ordinary_member_destination(
     app: &Arc<HubApp>,
     local_account_id: AccountId,
@@ -6381,10 +6385,16 @@ fn ordinary_member_destination(
     if prepared.stable_endpoint() != endpoint_id {
         return Err(OrdinaryMemberDestinationError::EndpointNotActive);
     }
-    let selected = app.store().device_routes().resolve_peer_failover_for_dial(
+    let selected = match app.store().device_routes().resolve_peer_failover_for_dial(
         &prepared,
         current_time_ms().ok_or(OrdinaryMemberDestinationError::ClockUnavailable)?,
-    )?;
+    ) {
+        Ok(selected) => selected,
+        Err(hub_store::PeerDestinationStoreError::DeviceRoute(
+            hub_store::DeviceRouteStoreError::RouteExpired { .. },
+        )) => return Ok(endpoint_addr_from_device_route(endpoint_id, None)?),
+        Err(error) => return Err(error.into()),
+    };
     // Authority may have changed while the current card and route were read.
     // Check the resolver's actual endpoint before handing any hints to Iroh.
     if !app
