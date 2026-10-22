@@ -498,6 +498,7 @@ mod tests {
             quit: Notify::new(),
             stopping: tokio::sync::watch::Sender::new(false),
             voice,
+            mirror_revocations: super::super::mirror::Revocations::default(),
         };
 
         // Accumulate more than one page while the observer is offline.

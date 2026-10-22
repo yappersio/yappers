@@ -11,6 +11,7 @@
 mod bloat;
 mod commands;
 mod faults;
+mod mirror;
 mod moderation;
 mod spam;
 mod view;
@@ -167,6 +168,8 @@ pub struct Bot {
     pub stopping: tokio::sync::watch::Sender<bool>,
     /// The synthetic audio device voice media opens on.
     pub voice: swarm_hooks::SyntheticVoice,
+    /// The mirror revocations the app told (the mirror step reads them).
+    pub mirror_revocations: mirror::Revocations,
 }
 
 /// A refused or failed command (see [`protocol::ErrorBody`]).
@@ -241,8 +244,10 @@ async fn run(args: BotArgs) -> ExitCode {
         quit: Notify::new(),
         stopping: tokio::sync::watch::Sender::new(false),
         voice,
+        mirror_revocations: mirror::Revocations::default(),
     });
     watcher::spawn(Arc::clone(&bot), invalidations);
+    mirror::spawn_revocations(&bot);
     let mut info = commands::info(&bot)
         .await
         .unwrap_or_else(|error| json!({ "error": error.code }));

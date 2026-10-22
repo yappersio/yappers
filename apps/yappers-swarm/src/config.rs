@@ -9,11 +9,13 @@ use serde_json::Value;
 pub mod bloat;
 pub mod chaos;
 pub mod faults;
+pub mod mirror;
 pub mod moderation;
 pub mod spam;
 pub use bloat::BloatConfig;
 pub use chaos::ChaosConfig;
 pub use faults::FaultsConfig;
+pub use mirror::MirrorConfig;
 pub use moderation::ModerationConfig;
 pub use spam::SpamConfig;
 
@@ -50,6 +52,9 @@ pub struct Config {
     /// A Space's word filter and its review queue (`config::moderation`),
     /// on except in `--faults`.
     pub moderation: ModerationConfig,
+    /// A Space mirror on dedicated bots (`config::mirror`), on in the full
+    /// preset, `--chaos` and `--mirror-smoke`.
+    pub mirror: MirrorConfig,
     /// The bloat scenario (`config::bloat`), off unless `--bloat` or
     /// `--bloat-quick` turns it on.
     pub bloat: BloatConfig,
@@ -355,6 +360,7 @@ impl Default for Config {
             faults: FaultsConfig::default(),
             chaos: ChaosConfig::default(),
             moderation: ModerationConfig::default(),
+            mirror: MirrorConfig::default(),
             bloat: BloatConfig::default(),
         }
     }
@@ -554,6 +560,45 @@ impl Config {
         config.voice.quick_share = 0.0;
         config.voice.switch_share = 0.0;
         config.voice.mute_share = 0.5;
+        // The mirror step has its own small preset (`--mirror-smoke`); the
+        // smoke stays a few minutes.
+        config.mirror.enabled = false;
+        config
+    }
+
+    /// The mirror step alone (`--mirror-smoke`): its six dedicated bots
+    /// beside a main plan of two people on two devices with one Space and a
+    /// little traffic; churn, voice and moderation off. About 10 to 15
+    /// minutes.
+    #[must_use]
+    pub fn mirror_smoke() -> Self {
+        let mut config = Self::smoke();
+        config.people = PeopleConfig {
+            multi_device: 0,
+            devices_per_multi: 2,
+            two_accounts: 0,
+            single: 2,
+        };
+        config.friends.per_account = 1.0;
+        config.friends.declines = 0;
+        config.friends.late_share = 0.0;
+        config.friends.block_unblock = false;
+        config.dms.messages = 10;
+        config.dms.attachment_prob = 0.1;
+        config.spaces.count = 1;
+        config.spaces.member_share = 1.0;
+        config.spaces.late_join_share = 0.0;
+        config.spaces.messages = 10;
+        config.spaces.pins_per_space = 0;
+        config.spaces.role_changes = 0;
+        config.spaces.kicks = 0;
+        config.spaces.leaves = 0;
+        config.activity.duration_s = 120;
+        config.churn.enabled = false;
+        config.voice.enabled = false;
+        config.moderation.enabled = false;
+        config.mirror.enabled = true;
+        config.convergence.timeout_s = 180;
         config
     }
 
@@ -576,6 +621,7 @@ impl Config {
         // The fault schedule moves the main plan's actions out of its
         // faults' way; the moderation step's are not moved, so it stays off.
         config.moderation.enabled = false;
+        config.mirror.enabled = false;
         config.churn.enabled = false;
         config.voice.enabled = false;
         config.activity.duration_s = 480;
@@ -660,6 +706,7 @@ impl Config {
         config.churn.enabled = false;
         config.voice.enabled = false;
         config.moderation.enabled = false;
+        config.mirror.enabled = false;
         config.network.mailbox = "local".to_owned();
         config.verify.fail_on_action_errors = false;
         config.convergence.timeout_s = bloat.digest_timeout_s;
@@ -795,6 +842,38 @@ mod tests {
         .unwrap();
         assert_eq!(merged.spam.raid.ban_after, 5);
         assert!(merged.spam.enabled);
+    }
+
+    #[test]
+    fn the_mirror_step_is_on_in_the_full_chaos_and_mirror_presets_only() {
+        assert!(Config::default().mirror.enabled);
+        assert!(Config::chaos().mirror.enabled);
+        assert!(!Config::smoke().mirror.enabled);
+        assert!(!Config::spam_smoke().mirror.enabled);
+        assert!(!Config::faults().mirror.enabled);
+        assert!(!Config::bloat(BloatConfig::quick()).mirror.enabled);
+        let mirror = Config::mirror_smoke();
+        assert!(mirror.mirror.enabled);
+        assert!(!mirror.moderation.enabled);
+        assert!(!mirror.churn.enabled);
+        let people = &mirror.people;
+        assert_eq!(
+            people.multi_device * people.devices_per_multi
+                + people.two_accounts * 2
+                + people.single,
+            2
+        );
+        let merged = Config::merged(
+            Config::mirror_smoke(),
+            Some(serde_json::json!({ "mirror": { "files": 2 } })),
+        )
+        .unwrap();
+        assert_eq!(merged.mirror.files, 2);
+        assert_eq!(
+            merged.mirror.offline_files,
+            MirrorConfig::default().offline_files
+        );
+        assert!(Config::load(false, Some(serde_json::json!({ "mirror": { "nope": 1 } }))).is_err());
     }
 
     #[test]

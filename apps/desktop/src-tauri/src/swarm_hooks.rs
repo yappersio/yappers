@@ -35,6 +35,12 @@
 //!   (P-SPAM-DEFENSE-2), all off until a bot turns them on.
 //! - [`table_sizes`] lists the database's tables with their entries and
 //!   bytes, for the bloat scenario's disk breakdown.
+//! - [`mirror_spaces`] and [`set_mirror_space`] are the mirror settings'
+//!   `scoped_mirror_spaces` and `scoped_set_mirror_space`, bound to the
+//!   device's current session as the settings switch binds them;
+//!   [`is_mirrored`] reads hub-app's mirror switch, and
+//!   [`spawn_mirror_revocations`] is `spawn_revocation_events` without a
+//!   window, for the mirror scenario.
 
 use std::{
     path::{Path, PathBuf},
@@ -65,7 +71,7 @@ use crate::invalidation::{
 };
 use crate::state::{
     DesktopStartupFailure, JoinerPairingAction, JoinerPairingAttemptError, NetworkRefreshBinding,
-    StartedJoinerPairing, encode_id,
+    StartedJoinerPairing, encode_id, mirror_spaces::MirrorSpacesResponse,
 };
 
 /// Opens the desktop state over `data_dir` as the app's startup does; the
@@ -293,6 +299,51 @@ pub async fn export_scoped_attachment(
             None,
         )
         .await
+}
+
+/// What `scoped_mirror_spaces` answers: the Spaces this device mirrors, with
+/// what each holds.
+pub async fn mirror_spaces(
+    state: &DesktopState,
+) -> Result<MirrorSpacesResponse, DesktopStateError> {
+    state.swarm_mirror_spaces().await
+}
+
+/// `scoped_set_mirror_space` for `space_id`, as the settings switch sends it.
+pub async fn set_mirror_space(
+    state: &DesktopState,
+    space_id: String,
+    enabled: bool,
+) -> Result<MirrorSpacesResponse, DesktopStateError> {
+    state.swarm_set_mirror_space(space_id, enabled).await
+}
+
+/// Whether hub-app mirrors `space_id` now: chosen, and the account may
+/// mirror it.
+pub fn is_mirrored(state: &DesktopState, space_id: &str) -> Result<bool, DesktopStateError> {
+    state.swarm_is_mirrored(space_id)
+}
+
+/// `mirror_spaces::spawn_revocation_events`, without a window: drops the
+/// saved consent of each mirror hub-app revokes and sends its Space's id to
+/// `revoked`, once, instead of the event.
+pub fn spawn_mirror_revocations(state: Arc<DesktopState>, revoked: mpsc::UnboundedSender<String>) {
+    let mut revocations = state.swarm_subscribe_mirror_revocations();
+    tokio::spawn(async move {
+        loop {
+            for event in state.take_mirror_revocations().await {
+                if let Some(space_id) = serde_json::to_value(&event)
+                    .ok()
+                    .and_then(|event| event["spaceId"].as_str().map(str::to_owned))
+                {
+                    let _ = revoked.send(space_id);
+                }
+            }
+            if revocations.changed().await.is_err() {
+                return;
+            }
+        }
+    });
 }
 
 /// `invalidation::spawn`'s loop, with the event sent to `sink`.

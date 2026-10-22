@@ -188,7 +188,10 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                     Some(result) => result,
                     None => match super::bloat::dispatch(bot, other, &args).await {
                         Some(result) => result,
-                        None => Err(CmdError::new("unknown_command", cmd)),
+                        None => match super::mirror::dispatch(bot, other, &args).await {
+                            Some(result) => result,
+                            None => Err(CmdError::new("unknown_command", cmd)),
+                        },
                     },
                 },
             },

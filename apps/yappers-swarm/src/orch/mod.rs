@@ -8,6 +8,7 @@ mod exec;
 mod faults;
 mod infra_off;
 mod ledger;
+mod mirror;
 mod moderation;
 mod plan;
 mod procs;
@@ -47,8 +48,16 @@ pub struct SwarmArgs {
     /// The small preset: about 5 people on 8 processes, a few minutes.
     /// `--spam-smoke` and `--faults` start from it anyway; `--chaos` is a
     /// preset of its own, so the two exclude each other.
-    #[arg(long, conflicts_with_all = ["chaos", "bloat", "bloat_quick"])]
+    #[arg(long, conflicts_with_all = ["chaos", "bloat", "bloat_quick", "mirror_smoke"])]
     pub smoke: bool,
+    /// The mirror step alone: its six dedicated bots (a Space's owner, two
+    /// uploaders, the mirror, a plain member, a newcomer) beside two people
+    /// on two devices; about 10 to 15 minutes. A preset of its own.
+    #[arg(
+        long,
+        conflicts_with_all = ["spam_smoke", "faults", "chaos", "bloat", "bloat_quick"]
+    )]
+    pub mirror_smoke: bool,
     /// The small preset with the spammer bots on (P-SPAM-DEFENSE-2): the
     /// smoke scenario, then the spam vectors in their own phase. One preset
     /// at a time: beside `--faults` or `--chaos` one of the two would be
@@ -141,7 +150,10 @@ pub struct SwarmArgs {
     /// The infra-off gate (Wave R4, a v1 release gate): our relay, pkarr server and
     /// mailbox go away, and a DM, a Space message, a friend by short code, a join by link
     /// and a pairing must still work. Runs on its own, without the seeded scenario.
-    #[arg(long, conflicts_with_all = ["smoke", "spam_smoke", "faults", "chaos", "plan_only"])]
+    #[arg(
+        long,
+        conflicts_with_all = ["smoke", "spam_smoke", "faults", "chaos", "mirror_smoke", "plan_only"]
+    )]
     pub infra_off: bool,
 }
 
@@ -241,6 +253,8 @@ struct Run {
     moderation: Option<Arc<moderation::Moderation>>,
     /// The bloat scenario, when `bloat.enabled`.
     bloat: Option<Arc<bloat::Bloat>>,
+    /// The mirror step, when `mirror.enabled`.
+    mirror: Option<Arc<mirror::Mirror>>,
 }
 
 #[derive(Default)]
@@ -282,6 +296,8 @@ async fn run(args: SwarmArgs) -> ExitCode {
         Config::merged(Config::faults(), overrides)
     } else if args.chaos {
         Config::merged(Config::chaos(), overrides)
+    } else if args.mirror_smoke {
+        Config::merged(Config::mirror_smoke(), overrides)
     } else {
         Config::load(args.smoke, overrides)
     };
@@ -335,6 +351,10 @@ async fn run(args: SwarmArgs) -> ExitCode {
         .spam
         .enabled
         .then(|| spam::SpamPlan::generate(&config));
+    let mirror_plan = config
+        .mirror
+        .enabled
+        .then(|| mirror::plan::generate(&config));
     let started = now_ms();
     let run_id = format!(
         "{}-{}-s{}",
@@ -349,6 +369,8 @@ async fn run(args: SwarmArgs) -> ExitCode {
             "faults"
         } else if args.chaos {
             "chaos"
+        } else if args.mirror_smoke {
+            "mirror-smoke"
         } else if args.smoke {
             "smoke"
         } else if args.infra_off {
@@ -442,6 +464,18 @@ async fn run(args: SwarmArgs) -> ExitCode {
         for note in &bloat_plan.notes {
             println!("bloat: {note}");
         }
+    }
+    if let Some(mirror_plan) = &mirror_plan {
+        write_json(&run_dir.join("mirror-plan.json"), mirror_plan);
+        let bytes: u64 = mirror_plan.files.iter().map(|file| file.file.size).sum();
+        println!(
+            "mirror: {} dedicated bots, {} files ({} while the mirror is offline, {} KiB), {} history messages",
+            mirror_plan.accounts.len(),
+            mirror_plan.files.len(),
+            mirror_plan.files.iter().filter(|file| file.offline).count(),
+            bytes / 1024,
+            mirror_plan.history.len()
+        );
     }
     if let Some(spam_plan) = &spam_plan {
         write_json(&run_dir.join("spam-plan.json"), spam_plan);
@@ -605,6 +639,11 @@ async fn run(args: SwarmArgs) -> ExitCode {
                 .iter()
                 .flat_map(|(fault_plan, _)| fault_plan.devices()),
         )
+        .chain(
+            mirror_plan
+                .iter()
+                .flat_map(mirror::plan::MirrorPlan::devices),
+        )
         .map(|device| {
             let root = run_dir.join("bots").join(&device);
             (device, root)
@@ -673,6 +712,9 @@ async fn run(args: SwarmArgs) -> ExitCode {
     let chaos = chaos_plan.map(|chaos_plan| chaos::Chaos::new(config.clone(), chaos_plan));
     let moderation = (!plan.moderation.is_empty())
         .then(|| moderation::Moderation::new(config.clone(), plan.moderation.clone()));
+    let mirror = mirror_plan.map(|mirror_plan| {
+        mirror::Mirror::new(config.clone(), mirror_plan, Arc::clone(&fleet), log.clone())
+    });
     let bloat = bloat_plan.map(|bloat_plan| {
         bloat::Bloat::new(
             config.clone(),
@@ -704,6 +746,7 @@ async fn run(args: SwarmArgs) -> ExitCode {
         chaos,
         moderation,
         bloat,
+        mirror,
     });
     let exec = Exec::new(config, plan, Arc::clone(&fleet), Arc::clone(&ledger), log);
     let interrupted = tokio::select! {
@@ -779,6 +822,11 @@ async fn flow(run: &Arc<Run>, exec: &Arc<Exec>) {
         .faults
         .as_ref()
         .map(|faults| tokio::spawn(Arc::clone(faults).setup()));
+    // And the mirror step's.
+    let mirror_setup = run
+        .mirror
+        .as_ref()
+        .map(|mirror| tokio::spawn(Arc::clone(mirror).setup()));
     exec.start_all().await;
     if run.fleet.slots().all(|slot| !slot.is_online()) {
         println!("[{}] no bot came online; stopping", clock());
@@ -823,6 +871,17 @@ async fn flow(run: &Arc<Run>, exec: &Arc<Exec>) {
         .moderation
         .as_ref()
         .map(|moderation| tokio::spawn(Arc::clone(moderation).run(Arc::clone(exec))));
+    // And the mirror step, on its own bots, once they are set up.
+    let mirror_run = match (&run.mirror, mirror_setup) {
+        (Some(mirror), Some(setup)) => {
+            let mirror = Arc::clone(mirror);
+            Some(tokio::spawn(async move {
+                let _ = setup.await;
+                mirror.run().await;
+            }))
+        }
+        _ => None,
+    };
     exec.activity().await;
     if let Some(faults_run) = faults_run {
         phase("faults");
@@ -835,6 +894,10 @@ async fn flow(run: &Arc<Run>, exec: &Arc<Exec>) {
     if let Some(moderation_run) = moderation_run {
         phase("moderation");
         let _ = moderation_run.await;
+    }
+    if let Some(mirror_run) = mirror_run {
+        phase("mirror");
+        let _ = mirror_run.await;
     }
     if let (Some(spam), Some(setup)) = (&run.spam, spam_setup) {
         let _ = setup.await;
@@ -1423,6 +1486,14 @@ fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
     if let Some(moderation_report) = &moderation_report {
         extra.extend(moderation_report.findings.iter().cloned());
     }
+    // So are the mirror step's.
+    let mirror_report = run
+        .mirror
+        .as_ref()
+        .map(|step| mirror::analysis::analyze(step));
+    if let Some(mirror_report) = &mirror_report {
+        extra.extend(mirror_report.findings.iter().cloned());
+    }
     let (mut pass, mut json_report, mut markdown) = report::build(&report::ReportInput {
         config: &run.config,
         plan: &run.plan,
@@ -1483,6 +1554,21 @@ fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
             moderation_report.false_positives,
             moderation_report.false_negatives,
             moderation_report.findings.len()
+        );
+    }
+    if let (Some(step), Some(mirror_report)) = (&run.mirror, &mirror_report) {
+        mirror::analysis::attach(mirror_report, &mut pass, &mut json_report, &mut markdown);
+        write_json(&run.run_dir.join("mirror-ledger.json"), &step.record());
+        println!(
+            "[{}] mirror: {} ({} findings, {} hard)",
+            clock(),
+            if mirror_report.pass { "PASS" } else { "FAIL" },
+            mirror_report.findings.len(),
+            mirror_report
+                .findings
+                .iter()
+                .filter(|finding| finding.hard)
+                .count()
         );
     }
     if let Some(bloat) = &run.bloat {
@@ -1590,6 +1676,13 @@ mod tests {
             &["--bloat", "--smoke"],
             &["--bloat", "--bloat-quick"],
             &["--bloat-quick", "--spam-smoke"],
+            &["--mirror-smoke", "--smoke"],
+            &["--mirror-smoke", "--chaos"],
+            &["--mirror-smoke", "--faults"],
+            &["--mirror-smoke", "--spam-smoke"],
+            &["--mirror-smoke", "--bloat"],
+            &["--mirror-smoke", "--bloat-quick"],
+            &["--infra-off", "--mirror-smoke"],
         ] {
             let error = parse(flags).expect_err("refused");
             assert_eq!(
@@ -1607,6 +1700,8 @@ mod tests {
             &["--smoke", "--spam-smoke"],
             &["--bloat"],
             &["--bloat-quick"],
+            &["--mirror-smoke"],
+            &["--mirror-smoke", "--seed", "7"],
             &["--bloat", "--profile", "light", "--rate", "1"],
             &[
                 "--bloat",
