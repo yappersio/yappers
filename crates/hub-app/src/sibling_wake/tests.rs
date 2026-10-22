@@ -141,6 +141,7 @@ fn matching_and_any_device_read_suppression() {
     let msg = message(3);
     assert!(matches(&interests, msg, true)); // Mention and reply use the same authenticated fact.
     assert!(!matches(&interests, msg, false));
+    assert!(could_match(&interests, msg), "only a decrypt can tell a mention");
     interests.channels = BoundedVec::new(vec![WakeChannel {
         room: msg.0,
         channel: msg.1,
@@ -155,9 +156,11 @@ fn matching_and_any_device_read_suppression() {
     }])
     .unwrap();
     assert!(!matches(&interests, msg, true));
+    assert!(!could_match(&interests, msg), "an off channel is never decrypted");
     interests.channels = BoundedVec::new(vec![]).unwrap();
     interests.muted_spaces = BoundedVec::new(vec![msg.0]).unwrap();
     assert!(!matches(&interests, msg, true));
+    assert!(!could_match(&interests, msg), "a muted Space is never decrypted");
     let candidate = Candidate {
         message: msg,
         created_at_ms: 12,
@@ -176,6 +179,32 @@ fn matching_and_any_device_read_suppression() {
             ..candidate
         }
     ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_burst_of_read_moves_within_the_spacing_signs_one_chunk() {
+    use std::sync::atomic::Ordering;
+    let book = WakeState::default();
+    let mut gate = ReadPublication::default();
+    let start = Instant::now();
+    let mut chunks = 0;
+    for _ in 0..20 {
+        book.read_changed();
+        if book.reads_dirty.load(Ordering::Acquire) && gate.take(Instant::now()).is_ok() {
+            book.reads_dirty.store(false, Ordering::Release);
+            chunks += 1;
+        }
+        tokio::time::advance(Duration::from_millis(50)).await;
+    }
+    assert_eq!(chunks, 1);
+    assert!(
+        book.reads_dirty.load(Ordering::Acquire),
+        "later moves merge into the next chunk"
+    );
+    assert_eq!(gate.take(Instant::now()), Err(start + READ_SPACING));
+    tokio::time::advance(READ_SPACING).await;
+    assert!(gate.take(Instant::now()).is_ok());
+    assert!(!book.sibling_interests(), "a lone device never wakes its runtime for reads");
 }
 
 #[test]

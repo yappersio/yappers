@@ -62,31 +62,67 @@ fn states(network: &PushNetwork) -> Snapshot {
         reads: observed_reads(&prepared.base.domain().decoded),
     }
 }
+/// The account-core fold, reused while the account view's evidence revision stays the same.
+#[derive(Default)]
+struct SnapshotCache {
+    revision: Option<u64>,
+    snapshot: Snapshot,
+}
+impl SnapshotCache {
+    fn refresh(&mut self, network: &PushNetwork) {
+        let revision = network
+            .app
+            .store()
+            .account_views()
+            .evidence_revision(network.account_id)
+            .ok();
+        if revision.is_none() || revision != self.revision {
+            self.snapshot = states(network);
+            self.revision = revision;
+        }
+    }
+}
+/// Only another active device's enabled interests make any per-event work worthwhile.
+fn sibling_interests(snapshot: &Snapshot, own: DeviceId) -> BTreeMap<Device, &SiblingWakeState> {
+    snapshot
+        .interests
+        .iter()
+        .filter(|(device, state)| device.0 != own && state.enabled)
+        .map(|(device, state)| (*device, state))
+        .collect()
+}
 const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 /// A send's own timeout plus the margin its result needs to come back.
 const SEND_WINDOW: Duration = Duration::from_secs(6);
 async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
     let app = Arc::clone(&network.app);
+    let own = (network.device.device_id(), network.device.generation());
     let mut pending = Pending::default();
     let mut sends = tokio::task::JoinSet::new();
     let mut in_flight = BTreeMap::<Device, Instant>::new();
-    if let Some(own) = states(&network)
-        .interests
-        .get(&(network.device.device_id(), network.device.generation()))
-    {
+    let mut cache = SnapshotCache::default();
+    let mut read_gate = ReadPublication::default();
+    let mut read_wait = None;
+    crate::run_store_work(|| cache.refresh(&network));
+    app.sibling_wake
+        .set_sibling_interests(!sibling_interests(&cache.snapshot, own.0).is_empty());
+    // The last own interests this device signed, compared in memory instead of refolding.
+    let mut published = cache.snapshot.interests.get(&own).cloned();
+    if let Some(state) = &published {
         app.sibling_wake
             .local
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get_or_insert_with(|| (network.account_id, own.clone()));
+            .get_or_insert_with(|| (network.account_id, state.clone()));
     }
-    // Replay unsynced durable markers after a restart; this hint contains no private IDs.
+    // Replay unsynced durable markers after a restart, once a sibling wants them; this hint
+    // contains no private IDs.
     app.sibling_wake
         .reads_dirty
         .store(true, std::sync::atomic::Ordering::Release);
     app.sibling_wake.changed.notify_one();
     loop {
-        let deadline = pending.deadline();
+        let deadline = pending.deadline().into_iter().chain(read_wait).min();
         tokio::select! {
             joined = sends.join_next(), if !sends.is_empty() => {
                 if let Some(Ok((device, started, sent))) = joined {
@@ -100,43 +136,61 @@ async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
             _ = app.sibling_wake.changed.notified() => {},
             _ = async { match deadline { Some(at) => tokio::time::sleep_until(at).await, None => std::future::pending().await } } => {},
         }
-        if let Some(local) = app.sibling_wake.local(network.account_id) {
-            if let Err(error) = crate::run_store_work(|| {
+        if let Some(local) = app
+            .sibling_wake
+            .local(network.account_id)
+            .filter(|local| published.as_ref() != Some(local))
+        {
+            match crate::run_store_work(|| {
                 app.account_checkpoints().publish_sibling_wake_state(
                     &network.device,
                     &local,
                     crate::push_registration::transport::wall_ms(),
                 )
             }) {
-                tracing::debug!(
+                Ok(_) => published = Some(local),
+                Err(error) => tracing::debug!(
                     ?error,
                     "sibling wake state publication deferred until next event"
-                );
+                ),
             }
         }
-        if app
-            .sibling_wake
-            .reads_dirty
-            .swap(false, std::sync::atomic::Ordering::AcqRel)
+        crate::run_store_work(|| cache.refresh(&network));
+        let siblings = sibling_interests(&cache.snapshot, own.0);
+        app.sibling_wake
+            .set_sibling_interests(!siblings.is_empty());
+        read_wait = None;
+        if !siblings.is_empty()
+            && app
+                .sibling_wake
+                .reads_dirty
+                .load(std::sync::atomic::Ordering::Acquire)
         {
-            match crate::run_store_work(|| {
-                app.account_checkpoints().publish_sibling_wake_reads(
-                    &network.device,
-                    crate::push_registration::transport::wall_ms(),
-                )
-            }) {
-                Ok(true) => app.sibling_wake.read_changed(), // Known remaining work, not a poll.
-                Ok(false) => {}
-                Err(error) => {
+            match read_gate.take(Instant::now()) {
+                Err(at) => read_wait = Some(at),
+                Ok(next) => {
                     app.sibling_wake
                         .reads_dirty
-                        .store(true, std::sync::atomic::Ordering::Release);
-                    tracing::debug!(?error, "wake read publication deferred until another event");
+                        .store(false, std::sync::atomic::Ordering::Release);
+                    let published_reads = crate::run_store_work(|| {
+                        app.account_checkpoints().publish_sibling_wake_reads(
+                            &network.device,
+                            crate::push_registration::transport::wall_ms(),
+                        )
+                    });
+                    // Remaining work or a failure waits for the next chunk's turn, not a poll.
+                    if !matches!(published_reads, Ok(false)) {
+                        if let Err(error) = published_reads {
+                            tracing::debug!(?error, "wake read publication deferred");
+                        }
+                        app.sibling_wake
+                            .reads_dirty
+                            .store(true, std::sync::atomic::Ordering::Release);
+                        read_wait = Some(next);
+                    }
                 }
             }
         }
-        let snapshot = crate::run_store_work(|| states(&network));
-        let declared = snapshot.interests;
         let admitted = std::mem::take(
             &mut *app
                 .sibling_wake
@@ -148,18 +202,11 @@ async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
             if account != network.account_id {
                 continue;
             }
-            let facts = crate::run_store_work(|| {
-                app.scoped_rooms()
-                    .sibling_wake_message(&network.device, message)
-            });
-            // A create may precede its detached key/ciphertext. Keep only its bounded hint;
-            // the due check requires a decrypted, policy-admitted message before any wake.
-            let mention = facts.map_or(true, |(_, mention)| mention);
-            for (&device, state) in &declared {
-                if device.0 == network.device.device_id() || !matches(state, message, mention) {
-                    continue;
+            // Cheap selector checks only; a message is decrypted at most once, when due.
+            for (&device, state) in &siblings {
+                if could_match(state, message) {
+                    pending.insert(device, message, created, (arrived, arrived_ms));
                 }
-                pending.insert(device, message, created, (arrived, arrived_ms));
             }
         }
         if pending.deadline().is_none_or(|at| at > Instant::now()) {
@@ -173,8 +220,10 @@ async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
                 .await
                 .ok()
                 .map(|devices| devices.into_iter().collect::<BTreeSet<_>>());
+        let reads = &cache.snapshot.reads;
         let now = Instant::now();
         let now_ms = crate::push_registration::transport::wall_ms();
+        let mut facts = BTreeMap::new();
         for (device, candidates) in pending.due(now) {
             // One wake per device at a time; its result decides what it covered.
             if let Some(&started) = in_flight
@@ -186,11 +235,14 @@ async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
                 }
                 continue;
             }
+            let Some(state) = siblings.get(&device) else {
+                continue;
+            };
             let session = active.as_ref().map(|active| active.contains(&device.0));
             let contact = app.last_successful_device_contact_at(
                 network.account_id,
-                network.device.device_id(),
-                network.device.generation(),
+                own.0,
+                own.1,
                 device.0,
                 device.1,
             );
@@ -200,7 +252,9 @@ async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
                     pending.postpone(device, candidate, now + SEND_WINDOW);
                     continue;
                 }
-                if now.saturating_duration_since(candidate.arrived) > MAX_CANDIDATE_AGE {
+                if now.saturating_duration_since(candidate.arrived) > MAX_CANDIDATE_AGE
+                    || !could_match(state, candidate.message)
+                {
                     continue;
                 }
                 match liveness(session, contact, candidate.arrived_ms, now_ms) {
@@ -210,6 +264,9 @@ async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
                         continue;
                     }
                     Liveness::Asleep => {}
+                }
+                if read(reads, &candidate) {
+                    continue;
                 }
                 let local_read = crate::run_store_work(|| {
                     app.scoped_rooms()
@@ -224,18 +281,14 @@ async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
                 if local_read {
                     continue;
                 }
-                if read(&snapshot.reads, &candidate) {
-                    continue;
-                }
-                let facts = crate::run_store_work(|| {
-                    app.scoped_rooms()
-                        .sibling_wake_message(&network.device, candidate.message)
+                let mention = *facts.entry(candidate.message).or_insert_with(|| {
+                    crate::run_store_work(|| {
+                        app.scoped_rooms()
+                            .sibling_wake_message(&network.device, candidate.message)
+                    })
+                    .map(|(_, mention)| mention)
                 });
-                wake = facts.is_some_and(|(_, mention)| {
-                    declared
-                        .get(&device)
-                        .is_some_and(|state| matches(state, candidate.message, mention))
-                });
+                wake = mention.is_some_and(|mention| matches(state, candidate.message, mention));
             }
             if wake && sends.len() < hub_core::limits::ACTIVE_DEVICES {
                 // A lost push is harmless. Do not retry a message's wake indefinitely.

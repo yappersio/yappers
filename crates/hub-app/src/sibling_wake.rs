@@ -24,6 +24,8 @@ const RECENT_SIBLING_ACTIVITY: Duration = Duration::from_secs(30);
 const SESSION_RETRY: Duration = Duration::from_secs(1);
 /// A wake this late no longer helps; the message still syncs.
 const MAX_CANDIDATE_AGE: Duration = Duration::from_secs(60);
+/// At most one signed read chunk per device this often; moves in between merge into the next.
+const READ_SPACING: Duration = Duration::from_secs(2);
 type Message = (RoomId, RoomChannelId, RoomOperationId);
 type Device = (DeviceId, u32);
 
@@ -31,6 +33,9 @@ type Device = (DeviceId, u32);
 pub(crate) struct WakeState {
     local: Mutex<Option<(AccountId, SiblingWakeState)>>,
     pub(crate) reads_dirty: std::sync::atomic::AtomicBool,
+    /// Whether another active device of this account declared enabled interests. Without
+    /// one, admission and read hooks do no wake work at all.
+    sibling_interests: std::sync::atomic::AtomicBool,
     /// Per admitted message: when it arrived (monotonic and wall clock) and when it was written.
     admitted: Mutex<BTreeMap<(AccountId, Message), (Instant, u64, u64)>>,
     pub(crate) changed: Notify,
@@ -53,7 +58,25 @@ impl WakeState {
     pub(crate) fn read_changed(&self) {
         self.reads_dirty
             .store(true, std::sync::atomic::Ordering::Release);
-        self.changed.notify_one();
+        if self.sibling_interests() {
+            self.changed.notify_one();
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn queued_hints(&self) -> usize {
+        self.admitted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+    /// Cheap gate for per-message hooks; the runtime keeps it current.
+    pub(crate) fn sibling_interests(&self) -> bool {
+        self.sibling_interests
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+    fn set_sibling_interests(&self, declared: bool) {
+        self.sibling_interests
+            .store(declared, std::sync::atomic::Ordering::Release);
     }
     pub(crate) fn local(&self, account: AccountId) -> Option<SiblingWakeState> {
         self.local
@@ -230,18 +253,43 @@ fn liveness(
         (Some(false), _) => Liveness::Asleep,
     }
 }
-fn matches(state: &SiblingWakeState, message: Message, mention: bool) -> bool {
-    state.enabled
-        && !state.muted_spaces.as_slice().contains(&message.0)
-        && match state
-            .channels
-            .as_slice()
-            .iter()
-            .find(|c| (c.room, c.channel) == (message.0, message.1))
-        {
-            Some(channel) => channel.all,
-            None => mention,
+/// Coalesces read publication: one signed chunk per [`READ_SPACING`]. Every chunk reads the
+/// newest durable position per channel, so moves in between merge and the newest wins.
+#[derive(Default)]
+struct ReadPublication {
+    next: Option<Instant>,
+}
+impl ReadPublication {
+    /// `Ok` with the next chunk's earliest time when one may be signed now, else `Err` with
+    /// the time it may.
+    fn take(&mut self, now: Instant) -> Result<Instant, Instant> {
+        match self.next {
+            Some(at) if now < at => Err(at),
+            _ => {
+                let next = now + READ_SPACING;
+                self.next = Some(next);
+                Ok(next)
+            }
         }
+    }
+}
+/// Signed selectors are sorted and unique (`validate_shape`), so lookups are binary searches.
+fn channel_choice(state: &SiblingWakeState, message: Message) -> Option<&WakeChannel> {
+    let channels = state.channels.as_slice();
+    channels
+        .binary_search_by_key(&(message.0, message.1), |c| (c.room, c.channel))
+        .ok()
+        .map(|at| &channels[at])
+}
+/// The checks that need no decrypt: whether `state` could want `message` at all.
+fn could_match(state: &SiblingWakeState, message: Message) -> bool {
+    state.enabled
+        && state.muted_spaces.as_slice().binary_search(&message.0).is_err()
+        && channel_choice(state, message).is_none_or(|channel| channel.all)
+}
+fn matches(state: &SiblingWakeState, message: Message, mention: bool) -> bool {
+    could_match(state, message)
+        && channel_choice(state, message).map_or(mention, |channel| channel.all)
 }
 pub(crate) type ReadPositions = BTreeMap<(RoomId, RoomChannelId), (u64, RoomOperationId)>;
 pub(crate) fn observed_reads(

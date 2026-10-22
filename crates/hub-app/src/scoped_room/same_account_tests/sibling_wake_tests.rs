@@ -104,6 +104,135 @@ async fn sibling_wake_reads_beyond_a_batch_survive_preferences_and_checkpoint_se
 }
 
 #[tokio::test]
+async fn sibling_wake_read_moves_publish_one_chunk_with_the_newest_position_per_channel() {
+    let a = Device::create("wake-read-burst").await;
+    let room = RoomId::from_bytes([3; 32]);
+    let first = RoomChannelId::from_bytes([1; 32]);
+    let second = RoomChannelId::from_bytes([2; 32]);
+    let position = |n: u8| {
+        hub_store::RoomScopedReadMarkerPosition::new(
+            u64::from(n),
+            RoomOperationId::from_bytes([n; 32]),
+        )
+    };
+    for n in 1..=5 {
+        a.app
+            .store()
+            .advance_room_scoped_read_marker(a.account_id(), room, first, position(n))
+            .unwrap();
+        a.app.sibling_wake.read_changed();
+    }
+    a.app
+        .store()
+        .advance_room_scoped_read_marker(a.account_id(), room, second, position(7))
+        .unwrap();
+    a.app.sibling_wake.read_changed();
+    assert!(
+        !a.app
+            .account_checkpoints()
+            .publish_sibling_wake_reads(&a.device, test_now_ms())
+            .unwrap()
+    );
+    let prepared = a.app.prepare_rebuilt_account_view(a.account_id()).unwrap();
+    let decoded = &prepared.base.domain().decoded;
+    assert_eq!(
+        decoded
+            .iter()
+            .filter(|op| matches!(op.body(), DecodedDomainBody::SiblingWakeReads(_)))
+            .count(),
+        1,
+        "six moves, one signed chunk"
+    );
+    let reads = crate::sibling_wake::observed_reads(decoded);
+    assert_eq!(reads.len(), 2);
+    assert_eq!(reads[&(room, first)], (5, RoomOperationId::from_bytes([5; 32])));
+    assert_eq!(reads[&(room, second)], (7, RoomOperationId::from_bytes([7; 32])));
+}
+
+/// An account whose other devices declared no enabled interests records no wake hints, so
+/// no message is decrypted or projected for a wake, and signs no read receipts.
+#[tokio::test]
+async fn a_single_device_account_does_no_sibling_wake_work_for_messages_and_reads() {
+    let a = Device::create("wake-solo").await;
+    let writer = Device::create("wake-solo-writer").await;
+    let (room, channel, _) = room_with_members(&a, &[&writer], test_now_ms());
+    a.app
+        .set_sibling_wake_interests(
+            a.account_id(),
+            true,
+            vec![WakeChannel {
+                room,
+                channel,
+                all: true,
+            }],
+            vec![],
+        )
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mailbox = hub_mailbox::MailboxService::start(
+        hub_mailbox::MailboxServiceConfig::load_or_create(
+            Some(dir.path()),
+            EndpointMode::LocalOnly,
+        )
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    let route = crate::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
+    a.app
+        .unlock_app_password(VaultPassword::new(&a.password), test_now_ms())
+        .await
+        .unwrap();
+    let network =
+        crate::AccountNetworkSupervisor::start(a.app.clone(), EndpointMode::LocalOnly, route)
+            .await
+            .unwrap();
+    send(&writer, room, channel, "a message for the only device", test_now_ms());
+    import_room(&writer, &a, room, channel);
+    assert!(
+        a.app.sibling_wake.queued_hints() == 0,
+        "no wake hint is recorded, so no wake facts are read"
+    );
+    let message = a
+        .app
+        .scoped_rooms()
+        .messages(
+            &a.device,
+            room,
+            channel,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 10,
+            },
+        )
+        .unwrap()
+        .messages[0]
+        .create_operation_id;
+    a.app
+        .scoped_rooms()
+        .mark_channel_read(room, channel, message)
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let prepared = a.app.prepare_rebuilt_account_view(a.account_id()).unwrap();
+    let decoded = &prepared.base.domain().decoded;
+    assert!(
+        decoded
+            .iter()
+            .any(|op| matches!(op.body(), DecodedDomainBody::SiblingWakeState(_))),
+        "its own interests are still signed for a later sibling"
+    );
+    assert!(
+        !decoded
+            .iter()
+            .any(|op| matches!(op.body(), DecodedDomainBody::SiblingWakeReads(_))),
+        "no read receipts without a sibling to read them"
+    );
+    assert!(!a.app.sibling_wake.sibling_interests());
+    network.shutdown().await.unwrap();
+    mailbox.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn sibling_wake_interests_and_reads_sync_without_changing_ui_read_marks() {
     let seed = fresh_seed();
     let a = Device::open("wake-a", Some(&seed)).await;

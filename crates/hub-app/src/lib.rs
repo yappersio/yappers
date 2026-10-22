@@ -957,6 +957,8 @@ impl HubApp {
         }
         if scopes.contains(&StateInvalidationScope::AccountProjection) {
             self.scoped_room_runtime.blocks().invalidate();
+            // A sibling's interests may have changed; the wake runtime refolds only then.
+            self.sibling_wake.changed.notify_one();
         }
         if generic_routes {
             self.network_route_changes.unknown(account_id);
