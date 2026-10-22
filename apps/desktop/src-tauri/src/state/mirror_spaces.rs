@@ -447,6 +447,7 @@ impl DesktopState {
             binding,
             space_id,
             enabled,
+            free: false,
         })
         .await
     }
