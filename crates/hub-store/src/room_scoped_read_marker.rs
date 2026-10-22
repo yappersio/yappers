@@ -18,6 +18,14 @@
 //! is asked to accept blindly. This table itself only ever enforces the one
 //! invariant it *can* verify on its own -- the position only ever moves
 //! forward (see that method's own doc).
+//!
+//! A move is committed without waiting for the disk
+//! ([`Store::commit_deferred`]), so it costs no fsync: every later read, the
+//! unread counts' included, sees it at once, and the relayed flusher puts it
+//! on disk within about a second, as the store closing cleanly or any durable
+//! commit after it does. A crash loses at most that last second of read
+//! progress, which the next read marks again; nothing durable is derived from
+//! a marker but through a durable commit after it, which carries it.
 
 use hub_core::ids::{AccountId, RoomChannelId, RoomId, RoomOperationId};
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
@@ -212,7 +220,7 @@ impl Store {
     ) -> Result<Option<RoomScopedReadMarkerPosition>, RoomScopedReadMarkerError> {
         validate_position(candidate)?;
         let key = encode_key(local_account_id, room_id, channel_id);
-        let write = self.begin_durable_write()?;
+        let write = self.database().begin_write()?;
         if let Some(expected) = evidence_revision
             && !read_hint_evidence_matches_in_write(&write, local_account_id, expected)?
         {
@@ -234,9 +242,10 @@ impl Store {
             }
             (selected, current != Some(selected))
         };
-        // An unchanged position commits nothing: dropping the write aborts it, with no fsync.
+        // An unchanged position commits nothing: dropping the write aborts it. A moved one does
+        // not wait for the disk (see the module doc).
         if changed {
-            self.commit_durable(write)?;
+            self.commit_deferred(write)?;
         }
         Ok(Some(selected))
     }
@@ -574,5 +583,74 @@ mod tests {
                 .unwrap(),
             None
         );
+    }
+
+    fn deferred_off_disk(store: &Store) -> u64 {
+        store.local_deferred_off_disk_for_test()
+    }
+
+    /// A move is seen at once and costs no durable commit of its own: each is
+    /// a local deferred commit, which no delivery evidence waits for (SP-4),
+    /// until the relayed flusher's one durable flush puts them all on disk,
+    /// where they survive a reopen.
+    #[test]
+    fn moves_are_seen_at_once_and_reach_the_disk_with_the_relayed_flush() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let (account_id, room_id, channel_id) = scope();
+        let relayed = store.relayed_commit_counts();
+        assert!(!store.relayed_flush_pending());
+
+        for (index, created_at_ms) in [1_000, 2_000, 3_000].into_iter().enumerate() {
+            let moved = position(created_at_ms, u8::try_from(index + 1).unwrap());
+            store
+                .advance_room_scoped_read_marker(account_id, room_id, channel_id, moved)
+                .unwrap();
+            assert_eq!(
+                store
+                    .room_scoped_read_marker(account_id, room_id, channel_id)
+                    .unwrap(),
+                Some(moved)
+            );
+        }
+        // An unchanged position commits nothing at all.
+        store
+            .advance_room_scoped_read_marker(account_id, room_id, channel_id, position(500, 9))
+            .unwrap();
+        assert_eq!(deferred_off_disk(&store), 3, "one deferred commit per move");
+        assert!(store.relayed_flush_pending());
+        assert_eq!(store.relayed_dirty_since(), None);
+        assert_eq!(store.relayed_commit_counts(), relayed);
+
+        assert!(store.flush_relayed_admissions().unwrap());
+        assert_eq!(deferred_off_disk(&store), 0);
+        assert!(!store.relayed_flush_pending());
+        drop(store);
+
+        let reopened = Store::open(Some(directory.path())).unwrap();
+        assert_eq!(
+            reopened
+                .room_scoped_read_marker(account_id, room_id, channel_id)
+                .unwrap(),
+            Some(position(3_000, 3))
+        );
+    }
+
+    /// Any durable commit after a move carries it to disk too, so the flusher
+    /// has nothing left to write.
+    #[test]
+    fn a_durable_commit_after_a_move_carries_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let (account_id, room_id, channel_id) = scope();
+        store
+            .advance_room_scoped_read_marker(account_id, room_id, channel_id, position(1, 1))
+            .unwrap();
+        assert_eq!(deferred_off_disk(&store), 1);
+        let write = store.begin_durable_write().unwrap();
+        store.commit_durable(write).unwrap();
+        assert_eq!(deferred_off_disk(&store), 0);
+        assert!(!store.relayed_flush_pending());
+        assert!(!store.flush_relayed_admissions().unwrap());
     }
 }

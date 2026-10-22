@@ -4,9 +4,9 @@
 //! them on disk about once every [`RELAYED_FLUSH_INTERVAL`], and at once
 //! when the store wakes it after
 //! [`hub_store::ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS`] of them, with one
-//! empty durable commit on a blocking thread
+//! durable commit on a blocking thread
 //! (`hub_store::Store::flush_relayed_admissions`). A tick on a clean store
-//! costs one lock and no thread.
+//! costs a few locks and no thread.
 //!
 //! One runs beside each `super::session_runtime::ScopedRoomSessionRuntime`,
 //! whose sessions admit every relayed operation in production, and stops
@@ -29,6 +29,9 @@
 //! of what it kept of the lost commits ([`publish_durable`]), so the next
 //! sessions sync them back.
 //! The decrypt worker's deferred index commits count as relayed commits too.
+//! The store's local deferred commits -- read markers -- and the delivery
+//! watermarks it holds in memory reach the disk with the same flush, though
+//! no evidence waits for them, and so do its local diagnostics once due.
 
 use std::{
     sync::{Arc, Weak},
@@ -82,24 +85,39 @@ async fn run(
     flush(&app).await;
 }
 
-/// Puts `app`'s relayed admissions on disk if any wait, then publishes how
-/// many are on disk (SP-4) -- also when another durable commit put them
-/// there. A failure is logged and left for the next tick; the relayed
-/// operations stay admitted either way.
+/// Puts what waits for `app`'s disk there if anything does -- its relayed
+/// admissions, the local commits that did not wait for the disk, the delivery
+/// watermarks the store holds, and the local diagnostics it holds once they
+/// are due -- then publishes how many relayed commits are on disk (SP-4),
+/// also when another durable commit put them there. A failure is logged and
+/// left for the next tick; the relayed operations stay admitted either way.
 async fn flush(app: &Arc<HubApp>) {
-    if app.store().relayed_dirty_since().is_some() {
+    let store = app.store();
+    let relayed = store.relayed_flush_pending();
+    let diagnostics = store.local_diagnostics_due();
+    if relayed || diagnostics {
         let flushing = Arc::clone(app);
-        let task = tokio::task::spawn_blocking(move || flushing.store().flush_relayed_admissions());
-        match task.await {
-            Ok(Ok(_)) => {}
-            Ok(Err(error)) => tracing::warn!(
-                ?error,
-                "relayed flush: putting relayed admissions on disk failed; trying again later"
-            ),
-            Err(error) => tracing::warn!(
+        let task = tokio::task::spawn_blocking(move || {
+            let store = flushing.store();
+            // First: a durable commit of its own, it takes the relayed ones with it.
+            if diagnostics && let Err(error) = store.flush_local_diagnostics_if_due() {
+                tracing::warn!(
+                    ?error,
+                    "relayed flush: writing the local diagnostics held failed; trying again later"
+                );
+            }
+            if relayed && let Err(error) = store.flush_relayed_admissions() {
+                tracing::warn!(
+                    ?error,
+                    "relayed flush: putting relayed admissions on disk failed; trying again later"
+                );
+            }
+        });
+        if let Err(error) = task.await {
+            tracing::warn!(
                 ?error,
                 "relayed flush: the flush task ended early; trying again later"
-            ),
+            );
         }
     }
     publish_durable(app);

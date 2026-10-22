@@ -827,7 +827,7 @@ pub(crate) fn recover_process_leases(
     database: &redb::Database,
     now_ms: u64,
 ) -> Result<usize, ContentPinStoreError> {
-    let write = database.begin_write()?;
+    let write = crate::durable_write(database)?;
     let table = write.open_table(schema::CONTENT_LEASES)?;
     let mut rows = Vec::new();
     let mut affected = BTreeSet::new();

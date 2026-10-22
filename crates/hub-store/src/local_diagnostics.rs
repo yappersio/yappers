@@ -1,6 +1,21 @@
 //! Bounded, redacted device-local transport diagnostics.
+//!
+//! A record is held in memory when it comes ([`DiagnosticBuffer`]) and
+//! written with the others held, in one durable commit, once
+//! [`LOCAL_DIAGNOSTIC_FLUSH_RECORDS`] are held or the oldest waited
+//! [`LOCAL_DIAGNOSTIC_FLUSH_INTERVAL`] (at its next record or the relayed
+//! flusher's next tick, `Store::flush_local_diagnostics_if_due`), before
+//! every read of the records, and as the store closes. A blob GET served
+//! records one, so one commit each would cost every serve two fsyncs; a crash
+//! loses at most the records of the last interval, and nothing else rests on
+//! them. The rows, their sequences and their retention are as if each record
+//! were written alone.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::{Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
+};
 
 use hub_core::{
     ids::{AccountId, StreamSessionId},
@@ -30,6 +45,15 @@ const KNOWN_DETAIL_FLAGS: u8 = PROVIDER_DETAIL_PRESENT
     | STREAM_DETAIL_PRESENT;
 pub const MAX_LOCAL_DIAGNOSTIC_RECORDS_PER_ACCOUNT: usize = 1_000;
 pub const MAX_RECENT_LOCAL_DIAGNOSTICS: usize = 50;
+/// How many records a store holds in memory before it writes them (see the
+/// module doc).
+pub(crate) const LOCAL_DIAGNOSTIC_FLUSH_RECORDS: usize = 50;
+/// The longest a record is held in memory before it is written (see the
+/// module doc).
+pub(crate) const LOCAL_DIAGNOSTIC_FLUSH_INTERVAL: Duration = Duration::from_secs(30);
+/// The most records a store holds: while their write fails, one more is
+/// refused rather than held, so a sequence is never skipped.
+const MAX_PENDING_LOCAL_DIAGNOSTICS: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LocalDiagnosticDirection {
@@ -486,6 +510,159 @@ pub struct LocalDiagnosticRecord {
     pub friend_packet_failure: Option<LocalDiagnosticFriendPacketFailure>,
 }
 
+/// The records a store holds in memory until it writes them (see the module
+/// doc). Its lock is taken before their write transaction begins and held
+/// until it ended, so records are written in their sequence order, one write
+/// at a time.
+#[derive(Default)]
+pub(crate) struct DiagnosticBuffer {
+    pending: Mutex<PendingDiagnostics>,
+}
+
+impl DiagnosticBuffer {
+    pub(crate) fn lock(&self) -> MutexGuard<'_, PendingDiagnostics> {
+        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// What a [`DiagnosticBuffer`] holds: records in the order they came, each
+/// with its account.
+#[derive(Default)]
+pub(crate) struct PendingDiagnostics {
+    records: Vec<(AccountId, LocalDiagnosticRecord)>,
+    /// When the oldest record held came.
+    since: Option<Instant>,
+}
+
+impl PendingDiagnostics {
+    /// Whether the records held are due to be written (see the module doc).
+    fn due(&self) -> bool {
+        self.records.len() >= LOCAL_DIAGNOSTIC_FLUSH_RECORDS
+            || self
+                .since
+                .is_some_and(|since| since.elapsed() >= LOCAL_DIAGNOSTIC_FLUSH_INTERVAL)
+    }
+
+    /// Forgets every record held, as the table's repair empties it.
+    pub(crate) fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
+impl Store {
+    /// Writes the local diagnostics held in memory if they are due (see the
+    /// `local_diagnostics` module doc): the relayed flusher asks at every
+    /// tick, so none waits much past the interval. Cheap while none is due.
+    pub fn flush_local_diagnostics_if_due(&self) -> Result<(), LocalDiagnosticStoreError> {
+        let mut pending = self.local_diagnostic_buffer.lock();
+        if pending.due() {
+            write_pending(self, &mut pending)?;
+        }
+        Ok(())
+    }
+
+    /// Whether local diagnostics held in memory are due to be written
+    /// ([`Self::flush_local_diagnostics_if_due`]).
+    pub fn local_diagnostics_due(&self) -> bool {
+        self.local_diagnostic_buffer.lock().due()
+    }
+
+    /// Writes every local diagnostic held in memory, in one durable commit.
+    pub fn flush_local_diagnostics(&self) -> Result<(), LocalDiagnosticStoreError> {
+        write_pending(self, &mut self.local_diagnostic_buffer.lock())
+    }
+}
+
+/// Writes every record `pending` holds in one durable commit, as each one's
+/// own append would have, then forgets them. A store failure keeps them for
+/// the next try; a table that disagrees with them -- its repair emptied it
+/// meanwhile -- drops them, diagnostics only.
+fn write_pending(
+    store: &Store,
+    pending: &mut PendingDiagnostics,
+) -> Result<(), LocalDiagnosticStoreError> {
+    if pending.records.is_empty() {
+        return Ok(());
+    }
+    match write_records(store, &pending.records) {
+        Ok(()) => {
+            pending.clear();
+            Ok(())
+        }
+        Err(error @ LocalDiagnosticStoreError::Corrupt(_)) => {
+            pending.clear();
+            Err(error)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn write_records(
+    store: &Store,
+    records: &[(AccountId, LocalDiagnosticRecord)],
+) -> Result<(), LocalDiagnosticStoreError> {
+    let write = store.begin_durable_write()?;
+    {
+        let mut allocators = write.open_table(schema::LOCAL_DIAGNOSTIC_ALLOCATORS)?;
+        let mut diagnostics = write.open_table(schema::LOCAL_DIAGNOSTICS)?;
+        let mut allocated = BTreeMap::<AccountId, u64>::new();
+        for (account_id, record) in records {
+            let previous_sequence = record.sequence - 1;
+            if !allocated.contains_key(account_id) {
+                let stored = allocators
+                    .get(account_id.as_bytes().as_slice())?
+                    .map(|value| decode_allocator(value.value()))
+                    .transpose()?
+                    .unwrap_or(0);
+                if stored != previous_sequence {
+                    return Err(LocalDiagnosticStoreError::Corrupt(
+                        "diagnostic allocator does not precede the records held",
+                    ));
+                }
+                if previous_sequence > 0 {
+                    let latest_key = diagnostic_key(*account_id, previous_sequence);
+                    let newest = diagnostics
+                        .get(latest_key.as_slice())?
+                        .map(|value| value.value().to_vec())
+                        .ok_or(LocalDiagnosticStoreError::Corrupt(
+                            "diagnostic allocator has no latest record",
+                        ))?;
+                    decode_record(*account_id, latest_key.as_slice(), &newest)?;
+                }
+            }
+            allocated.insert(*account_id, record.sequence);
+            if previous_sequence >= MAX_LOCAL_DIAGNOSTIC_RECORDS_PER_ACCOUNT as u64 {
+                let oldest_sequence =
+                    previous_sequence - MAX_LOCAL_DIAGNOSTIC_RECORDS_PER_ACCOUNT as u64 + 1;
+                let oldest_key = diagnostic_key(*account_id, oldest_sequence);
+                if diagnostics.remove(oldest_key.as_slice())?.is_none() {
+                    return Err(LocalDiagnosticStoreError::Corrupt(
+                        "diagnostic retained suffix is incomplete",
+                    ));
+                }
+            }
+            let key = diagnostic_key(*account_id, record.sequence);
+            if diagnostics.get(key.as_slice())?.is_some() {
+                return Err(LocalDiagnosticStoreError::Corrupt(
+                    "diagnostic allocator reused a sequence",
+                ));
+            }
+            let encoded = encode_record(
+                record.occurred_at_ms,
+                record.observation,
+                record.friend_packet_failure,
+            );
+            diagnostics.insert(key.as_slice(), encoded.as_slice())?;
+        }
+        for (account_id, sequence) in allocated {
+            let encoded = encode_allocator(sequence);
+            allocators.insert(account_id.as_bytes().as_slice(), encoded.as_slice())?;
+        }
+    }
+    store.commit_durable(write)?;
+    Ok(())
+}
+
 pub struct LocalDiagnosticRepository<'store> {
     store: &'store Store,
 }
@@ -522,61 +699,46 @@ impl<'store> LocalDiagnosticRepository<'store> {
         friend_packet_failure: Option<LocalDiagnosticFriendPacketFailure>,
     ) -> Result<LocalDiagnosticRecord, LocalDiagnosticStoreError> {
         validate_record(observation, friend_packet_failure)?;
-        let write = crate::durable_write(&self.store.database())?;
-
-        let previous_sequence;
-        let sequence;
-        {
-            let mut allocators = write.open_table(schema::LOCAL_DIAGNOSTIC_ALLOCATORS)?;
-            previous_sequence = allocators
-                .get(account_id.as_bytes().as_slice())?
-                .map(|value| decode_allocator(value.value()))
-                .transpose()?
-                .unwrap_or(0);
-            sequence = previous_sequence
-                .checked_add(1)
-                .ok_or(LocalDiagnosticStoreError::SequenceExhausted)?;
-            let encoded = encode_allocator(sequence);
-            allocators.insert(account_id.as_bytes().as_slice(), encoded.as_slice())?;
+        let mut pending = self.store.local_diagnostic_buffer.lock();
+        if pending.records.len() >= MAX_PENDING_LOCAL_DIAGNOSTICS {
+            write_pending(self.store, &mut pending)?;
         }
-        {
-            let mut diagnostics = write.open_table(schema::LOCAL_DIAGNOSTICS)?;
-            if previous_sequence > 0 {
-                let latest_key = diagnostic_key(account_id, previous_sequence);
-                let latest = diagnostics
-                    .get(latest_key.as_slice())?
-                    .map(|value| value.value().to_vec())
-                    .ok_or(LocalDiagnosticStoreError::Corrupt(
-                        "diagnostic allocator has no latest record",
-                    ))?;
-                decode_record(account_id, latest_key.as_slice(), &latest)?;
+        let held = pending
+            .records
+            .iter()
+            .rev()
+            .find(|(held, _)| *held == account_id)
+            .map(|(_, record)| record.sequence);
+        let previous_sequence = match held {
+            Some(sequence) => sequence,
+            None => {
+                let read = self.store.database().begin_read()?;
+                let allocators = read.open_table(schema::LOCAL_DIAGNOSTIC_ALLOCATORS)?;
+                let stored = allocators
+                    .get(account_id.as_bytes().as_slice())?
+                    .map(|value| decode_allocator(value.value()))
+                    .transpose()?;
+                stored.unwrap_or(0)
             }
-            if previous_sequence >= MAX_LOCAL_DIAGNOSTIC_RECORDS_PER_ACCOUNT as u64 {
-                let oldest_sequence =
-                    previous_sequence - MAX_LOCAL_DIAGNOSTIC_RECORDS_PER_ACCOUNT as u64 + 1;
-                let oldest_key = diagnostic_key(account_id, oldest_sequence);
-                if diagnostics.remove(oldest_key.as_slice())?.is_none() {
-                    return Err(LocalDiagnosticStoreError::Corrupt(
-                        "diagnostic retained suffix is incomplete",
-                    ));
-                }
-            }
-            let key = diagnostic_key(account_id, sequence);
-            if diagnostics.get(key.as_slice())?.is_some() {
-                return Err(LocalDiagnosticStoreError::Corrupt(
-                    "diagnostic allocator reused a sequence",
-                ));
-            }
-            let encoded = encode_record(occurred_at_ms, observation, friend_packet_failure);
-            diagnostics.insert(key.as_slice(), encoded.as_slice())?;
-        }
-        write.commit()?;
-        Ok(LocalDiagnosticRecord {
+        };
+        let sequence = previous_sequence
+            .checked_add(1)
+            .ok_or(LocalDiagnosticStoreError::SequenceExhausted)?;
+        let record = LocalDiagnosticRecord {
             sequence,
             occurred_at_ms,
             observation,
             friend_packet_failure,
-        })
+        };
+        pending.records.push((account_id, record));
+        pending.since.get_or_insert_with(Instant::now);
+        if pending.due()
+            && let Err(error) = write_pending(self.store, &mut pending)
+        {
+            // Held for the next write; the record itself is taken.
+            tracing::warn!(%error, "local diagnostics: writing the records held failed");
+        }
+        Ok(record)
     }
 
     pub fn recent(
@@ -590,6 +752,7 @@ impl<'store> LocalDiagnosticRepository<'store> {
         if limit == 0 {
             return Ok(Vec::new());
         }
+        self.store.flush_local_diagnostics()?;
         let read = self.store.database().begin_read()?;
         let diagnostics = read.open_table(schema::LOCAL_DIAGNOSTICS)?;
         let (start, end) = account_range(account_id);
@@ -620,6 +783,7 @@ impl<'store> LocalDiagnosticRepository<'store> {
         if limit == 0 {
             return Ok(Vec::new());
         }
+        self.store.flush_local_diagnostics()?;
         let read = self.store.database().begin_read()?;
         let diagnostics = read.open_table(schema::LOCAL_DIAGNOSTICS)?;
         let (start, end) = account_range(account_id);
@@ -658,6 +822,7 @@ impl<'store> LocalDiagnosticRepository<'store> {
         if limit == 0 {
             return Ok(Vec::new());
         }
+        self.store.flush_local_diagnostics()?;
         let read = self.store.database().begin_read()?;
         let diagnostics = read.open_table(schema::LOCAL_DIAGNOSTICS)?;
         let (start, end) = account_range(account_id);
@@ -693,6 +858,7 @@ impl<'store> LocalDiagnosticRepository<'store> {
         &self,
         account_id: AccountId,
     ) -> Result<usize, LocalDiagnosticStoreError> {
+        self.store.flush_local_diagnostics()?;
         let read = self.store.database().begin_read()?;
         let diagnostics = read.open_table(schema::LOCAL_DIAGNOSTICS)?;
         let (start, end) = account_range(account_id);
@@ -1572,5 +1738,200 @@ mod tests {
     fn refresh_checksum(encoded: &mut [u8; RECORD_BYTES]) {
         let checksum = blake3::derive_key(CHECKSUM_CONTEXT, &encoded[..RECORD_BODY_BYTES]);
         encoded[RECORD_BODY_BYTES..].copy_from_slice(&checksum);
+    }
+
+    const ACCOUNT: AccountId = AccountId::from_bytes([21; 32]);
+
+    fn served(byte_count: u64) -> LocalDiagnosticObservation {
+        LocalDiagnosticObservation {
+            direction: LocalDiagnosticDirection::Outbound,
+            protocol: LocalDiagnosticProtocol::Mailbox,
+            outcome: LocalDiagnosticOutcome::Completed,
+            room_sync_failure: None,
+            byte_count,
+            provider_detail: None,
+            stream_detail: None,
+        }
+    }
+
+    /// The sequences of `account`'s rows on disk, read past the records held
+    /// in memory.
+    fn stored_sequences(store: &Store, account: AccountId) -> Vec<u64> {
+        let database = store.database();
+        let read = database.begin_read().unwrap();
+        let diagnostics = read.open_table(schema::LOCAL_DIAGNOSTICS).unwrap();
+        let (start, end) = account_range(account);
+        diagnostics
+            .range(start.as_slice()..=end.as_slice())
+            .unwrap()
+            .map(|entry| decode_key(entry.unwrap().0.value()).unwrap().1)
+            .collect()
+    }
+
+    /// Records are held in memory and reach the store together, in one
+    /// commit, once [`LOCAL_DIAGNOSTIC_FLUSH_RECORDS`] are held, with their
+    /// sequences as if each were written alone.
+    #[test]
+    fn held_records_reach_the_store_together_at_the_count() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let count = LOCAL_DIAGNOSTIC_FLUSH_RECORDS as u64;
+        for marker in 1..count {
+            let record = store
+                .local_diagnostics()
+                .append(ACCOUNT, marker, served(marker))
+                .unwrap();
+            assert_eq!(record.sequence, marker);
+        }
+        assert!(stored_sequences(&store, ACCOUNT).is_empty());
+        assert!(!store.local_diagnostics_due());
+
+        store
+            .local_diagnostics()
+            .append(ACCOUNT, count, served(count))
+            .unwrap();
+        assert_eq!(
+            stored_sequences(&store, ACCOUNT),
+            (1..=count).collect::<Vec<_>>()
+        );
+        audit(&store.database()).unwrap();
+    }
+
+    /// A record held [`LOCAL_DIAGNOSTIC_FLUSH_INTERVAL`] is due: the relayed
+    /// flusher's tick writes it, and nothing before then.
+    #[test]
+    fn held_records_are_written_once_the_interval_passed() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        store
+            .local_diagnostics()
+            .append(ACCOUNT, 1, served(1))
+            .unwrap();
+        store.flush_local_diagnostics_if_due().unwrap();
+        assert!(stored_sequences(&store, ACCOUNT).is_empty());
+
+        store.local_diagnostic_buffer.lock().since =
+            Instant::now().checked_sub(LOCAL_DIAGNOSTIC_FLUSH_INTERVAL);
+        assert!(store.local_diagnostics_due());
+        store.flush_local_diagnostics_if_due().unwrap();
+        assert_eq!(stored_sequences(&store, ACCOUNT), vec![1]);
+        assert!(!store.local_diagnostics_due());
+
+        // The next record after the interval writes itself.
+        store
+            .local_diagnostics()
+            .append(ACCOUNT, 2, served(2))
+            .unwrap();
+        store.local_diagnostic_buffer.lock().since =
+            Instant::now().checked_sub(LOCAL_DIAGNOSTIC_FLUSH_INTERVAL);
+        store
+            .local_diagnostics()
+            .append(ACCOUNT, 3, served(3))
+            .unwrap();
+        assert_eq!(stored_sequences(&store, ACCOUNT), vec![1, 2, 3]);
+    }
+
+    /// Every read writes the records held first, so it sees them; the
+    /// store's clean close writes what is held then.
+    #[test]
+    fn a_reader_sees_the_records_held_and_the_close_writes_them() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        for marker in 1..=3 {
+            store
+                .local_diagnostics()
+                .append(ACCOUNT, marker, served(marker))
+                .unwrap();
+        }
+        assert!(stored_sequences(&store, ACCOUNT).is_empty());
+        let recent = store.local_diagnostics().recent(ACCOUNT, 3).unwrap();
+        assert_eq!(
+            recent
+                .iter()
+                .map(|record| record.sequence)
+                .collect::<Vec<_>>(),
+            vec![3, 2, 1]
+        );
+        for marker in 4..=5 {
+            store
+                .local_diagnostics()
+                .append(ACCOUNT, marker, served(marker))
+                .unwrap();
+        }
+        assert_eq!(
+            store.local_diagnostics().retained_count(ACCOUNT).unwrap(),
+            5
+        );
+        store
+            .local_diagnostics()
+            .append(ACCOUNT, 6, served(6))
+            .unwrap();
+        drop(store);
+
+        let store = Store::open(Some(temp.path())).unwrap();
+        assert_eq!(
+            stored_sequences(&store, ACCOUNT),
+            (1..=6).collect::<Vec<_>>()
+        );
+        audit(&store.database()).unwrap();
+    }
+
+    /// While the records held cannot be written, records are held up to the
+    /// bound and one more is refused, so no sequence is ever skipped; once
+    /// the disk has room again, every one taken reaches the store in order.
+    #[test]
+    fn a_failing_write_holds_records_up_to_the_bound_and_skips_no_sequence() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let temp = tempfile::tempdir().unwrap();
+        let full = Arc::new(AtomicBool::new(false));
+        let store = Store::open_with_write_fault(temp.path(), Arc::clone(&full)).unwrap();
+        full.store(true, Ordering::Release);
+        let bound = MAX_PENDING_LOCAL_DIAGNOSTICS as u64;
+        for marker in 1..=bound {
+            let record = store
+                .local_diagnostics()
+                .append(ACCOUNT, marker, served(marker))
+                .unwrap();
+            assert_eq!(record.sequence, marker);
+        }
+        assert!(
+            store
+                .local_diagnostics()
+                .append(ACCOUNT, bound + 1, served(bound + 1))
+                .is_err()
+        );
+
+        full.store(false, Ordering::Release);
+        // A reopen that failed waits its backoff (250 ms at first): bounded.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let record = loop {
+            match store
+                .local_diagnostics()
+                .append(ACCOUNT, bound + 1, served(bound + 1))
+            {
+                Ok(record) => break record,
+                Err(error) => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "writes never worked again: {error:?}"
+                    );
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+        };
+        assert_eq!(record.sequence, bound + 1);
+        assert_eq!(
+            store.local_diagnostics().retained_count(ACCOUNT).unwrap(),
+            usize::try_from(bound + 1).unwrap()
+        );
+        assert_eq!(
+            stored_sequences(&store, ACCOUNT),
+            (1..=bound + 1).collect::<Vec<_>>()
+        );
+        audit(&store.database()).unwrap();
     }
 }

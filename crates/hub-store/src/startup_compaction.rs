@@ -59,7 +59,7 @@ fn attempt(
     if bytes < min_free {
         return Ok(());
     }
-    let write = database.begin_write()?;
+    let write = crate::durable_write(database)?;
     {
         let meta = write.open_table(META)?;
         // A time more than a day ahead is stale: a clock that was set ahead must not switch
@@ -116,7 +116,7 @@ fn attempt(
             "optional startup compaction failed",
         ));
     }
-    let write = database.begin_write()?;
+    let write = crate::durable_write(database)?;
     {
         let mut meta = write.open_table(META)?;
         meta.insert(SUCCESS, now)?;

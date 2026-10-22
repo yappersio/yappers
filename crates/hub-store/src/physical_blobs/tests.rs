@@ -1499,3 +1499,57 @@ fn touch_moves_a_held_blob_forward_only() {
     assert_eq!(record.last_used_at_ms, 60);
     assert!(record.eligible_after_ms.is_some());
 }
+
+/// The lease rows a store holds.
+fn lease_rows(store: &crate::Store) -> u64 {
+    let database = store.database();
+    let read = database.begin_read().unwrap();
+    read.open_table(LEASES).unwrap().len().unwrap()
+}
+
+/// A serve lease of a recorded blob commits without waiting for the disk; one
+/// its process never released -- it ended mid-serve -- is gone at the next
+/// open: no lease row stays behind, and serving the blob again, under a new
+/// token or the old one, is admitted as a fresh lease.
+#[test]
+fn a_serve_lease_left_behind_neither_blocks_serving_after_reopen_nor_stays() {
+    let directory = tempfile::tempdir().unwrap();
+    let serve = |token: u8| super::PhysicalBlobLeaseInput {
+        key: key(1),
+        exact_bytes: 100,
+        token: PhysicalBlobLeaseToken::from_bytes([token; 16]),
+        scope: scoped_scope(43),
+        kind: PhysicalBlobLeaseKind::Serve,
+        now_ms: 2,
+        ttl_ms: 60_000,
+    };
+    let store = crate::Store::open(Some(directory.path())).unwrap();
+    store
+        .physical_blobs()
+        .add_owner(key(1), 100, scoped(43), 1)
+        .unwrap();
+    let (_, applied) = store.physical_blobs().acquire_lease(serve(7)).unwrap();
+    assert_eq!(applied, PhysicalBlobApply::Inserted);
+    assert_eq!(lease_rows(&store), 1);
+    drop(store);
+
+    let store = crate::Store::open(Some(directory.path())).unwrap();
+    assert_eq!(
+        lease_rows(&store),
+        0,
+        "the open dropped the lease left behind"
+    );
+    for token in [8, 7] {
+        let (lease, applied) = store.physical_blobs().acquire_lease(serve(token)).unwrap();
+        assert_eq!(applied, PhysicalBlobApply::Inserted);
+        assert_eq!(lease.kind, PhysicalBlobLeaseKind::Serve);
+    }
+    for token in [8, 7] {
+        store
+            .physical_blobs()
+            .release_lease(PhysicalBlobLeaseToken::from_bytes([token; 16]), 3)
+            .unwrap();
+    }
+    assert_eq!(lease_rows(&store), 0);
+    assert!(store.physical_blobs().is_held(key(1)).unwrap());
+}

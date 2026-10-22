@@ -17,7 +17,7 @@ use hub_core::{
 use super::{
     AdmissionSubmission, GroupAdmission, QueuedAdmissionError, ScopedArrival, admit_queued,
     pending_tests::{TestAccount, id, lane_scope, pulled, rename, send, space_with_channels},
-    queue::MAX_QUEUED_SUBMISSIONS,
+    queue::{GROUP_COMMIT_WINDOW, MAX_QUEUED_SUBMISSIONS},
 };
 use crate::{
     HubApp,
@@ -416,4 +416,149 @@ async fn live_pushes_are_admitted_before_pulled_submissions() {
     assert!(Arc::ptr_eq(&first_pull, &second_pull));
     assert!(first_pull.report.admitted.contains(&id(&early)));
     assert!(first_pull.report.admitted.contains(&id(&late)));
+}
+
+/// Lets every task the test spawned run until it waits, under a paused clock
+/// without advancing it.
+async fn settle() {
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// Group commit: once another source pushed to the room within
+/// [`GROUP_COMMIT_WINDOW`], a source's push waits for more, and the pushes
+/// of both sources that come within the window of it are admitted as one
+/// group, one commit.
+#[tokio::test(start_paused = true)]
+async fn two_sources_pushing_within_the_window_share_one_group() {
+    let owner = TestAccount::create("gc-window-owner");
+    let importer = TestAccount::create("gc-window-importer");
+    let (room_id, channels) = space_with_channels(&owner, &importer, &["general"]);
+    let messages: Vec<SignedRoomScopedOperation> = (0..3)
+        .map(|index| send(&owner, room_id, channels[0], 2_000 + 10 * index))
+        .collect();
+    let first_pusher = AccountId::from_bytes([7; 32]);
+    let second_pusher = AccountId::from_bytes([8; 32]);
+    let app = &importer.app;
+    let queues = app.scoped_room_runtime.admission_queues();
+
+    let before = tokio::time::Instant::now();
+    let alone = submit(app, room_id, live_push(&messages[0], first_pusher, 1));
+    let alone = alone.await.expect("ran").expect("admitted");
+    assert_eq!(tokio::time::Instant::now(), before, "a lone push waits not");
+    assert!(alone.report.admitted.contains(&id(&messages[0])));
+
+    let first = submit(app, room_id, live_push(&messages[1], second_pusher, 1));
+    queues.wait_queued(1).await;
+    settle().await;
+    assert_eq!(queues.queued(), 1, "the push waits for the other source");
+    tokio::time::sleep(GROUP_COMMIT_WINDOW / 5).await;
+    let second = submit(app, room_id, live_push(&messages[2], first_pusher, 2));
+    let group = first.await.expect("ran").expect("admitted");
+    let outcome = second.await.expect("ran").expect("admitted");
+    assert!(Arc::ptr_eq(&outcome, &group));
+
+    assert_eq!(queues.groups(), vec![1, 2]);
+    for message in &messages[1..] {
+        assert!(
+            group.report.admitted.contains(&id(message)),
+            "{:?}",
+            group.report
+        );
+    }
+}
+
+/// Group commit never slows a lone source: a session streaming pushes, each
+/// awaited before the next as a session does, has every push admitted at
+/// once, alone, without the clock moving.
+#[tokio::test(start_paused = true)]
+async fn a_lone_source_streaming_pushes_never_waits() {
+    let owner = TestAccount::create("gc-lone-owner");
+    let importer = TestAccount::create("gc-lone-importer");
+    let (room_id, channels) = space_with_channels(&owner, &importer, &["general"]);
+    let messages: Vec<SignedRoomScopedOperation> = (0..30)
+        .map(|index| send(&owner, room_id, channels[0], 2_000 + 10 * index))
+        .collect();
+    let pusher = AccountId::from_bytes([7; 32]);
+    let app = &importer.app;
+    let queues = app.scoped_room_runtime.admission_queues();
+
+    let before = tokio::time::Instant::now();
+    for (message, round) in messages.iter().zip(1_u16..) {
+        let push = submit(app, room_id, live_push(message, pusher, round));
+        let group = push.await.expect("ran").expect("admitted");
+        assert!(
+            group.report.admitted.contains(&id(message)),
+            "{:?}",
+            group.report
+        );
+        assert_eq!(tokio::time::Instant::now(), before, "push {round} waited");
+    }
+    assert_eq!(queues.groups(), vec![1; messages.len()]);
+}
+
+/// Group commit never holds what commits at once: while a live push waits
+/// out its window, as another source pushed just before, a join's
+/// acceptance and an authored operation commit without the clock moving,
+/// neither joins the push's group, and the push is admitted alone once its
+/// window ends.
+#[tokio::test(start_paused = true)]
+async fn a_waiting_group_never_holds_a_join_acceptance_or_an_authored_operation() {
+    let owner = TestAccount::create("gc-alone-owner");
+    let importer = TestAccount::create("gc-alone-importer");
+    let (room_id, channels) = space_with_channels(&owner, &importer, &["general", "other"]);
+    let earlier = send(&owner, room_id, channels[0], 1_990);
+    let pushed = send(&owner, room_id, channels[0], 2_000);
+    let accepted = send(&owner, room_id, channels[1], 2_010);
+    let other_pusher = AccountId::from_bytes([8; 32]);
+    let pusher = AccountId::from_bytes([7; 32]);
+    let app = &importer.app;
+    let queues = app.scoped_room_runtime.admission_queues();
+
+    submit(app, room_id, live_push(&earlier, other_pusher, 1))
+        .await
+        .expect("ran")
+        .expect("admitted");
+    let push = submit(app, room_id, live_push(&pushed, pusher, 1));
+    queues.wait_queued(1).await;
+    settle().await;
+    assert_eq!(queues.queued(), 1, "the push waits out its window");
+    let before = tokio::time::Instant::now();
+
+    let report = app
+        .scoped_rooms()
+        .admit_batch_with_arrival(
+            room_id,
+            vec![accepted.clone()],
+            Vec::new(),
+            ScopedArrival::JoinAcceptance {
+                origin: owner.account_id(),
+            },
+        )
+        .expect("the acceptance is admitted");
+    assert!(report.admitted.contains(&id(&accepted)), "{report:?}");
+    let own = app
+        .scoped_rooms()
+        .create_space(importer.device(), "Own", 3_000)
+        .expect("the authored Space is committed");
+    let own_scope = authoring::space_scope(own.room_id);
+    assert!(
+        !authoring::fetch_scope_operations(app.store(), own_scope)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(tokio::time::Instant::now(), before, "nothing waited");
+    assert_eq!(queues.queued(), 1, "the push still waits");
+    let lane = lane_scope(&owner, room_id, channels[0]);
+    assert!(
+        authoring::find_scope_operation(app.store(), lane, id(&pushed))
+            .unwrap()
+            .is_none()
+    );
+
+    let group = push.await.expect("ran").expect("admitted");
+    assert_eq!(queues.groups(), vec![1, 1], "the push alone");
+    assert!(group.report.admitted.contains(&id(&pushed)));
+    assert!(!group.report.admitted.contains(&id(&accepted)));
 }
