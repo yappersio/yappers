@@ -19,7 +19,7 @@
   .mobile-header-primary-slot { display: contents; }
   .mobile-header-tools { display: flex; flex: none; align-items: center; }
   .mobile-header-tools:empty { display: none; }
-  .mobile-header-tools > * { display: contents; }
+  .mobile-header-tools > *, .mobile-header-tools > [data-mobile-host] > * { display: contents; }
   .mobile-header-primary, .mobile-header-primary > [data-mobile-host] { display: flex; align-items: center; inline-size: 100%; min-inline-size: 0; block-size: 48px; overflow: hidden; }
   .mobile-shell[data-platform="mobile"] .mobile-route-header[hidden] { display: none; }
   .mobile-shell[data-platform="mobile"] .mobile-header-search[hidden] { display: none; }
@@ -27,6 +27,11 @@
   .mobile-shell[data-platform="mobile"] .mobile-header[data-search="open"] .mobile-header-title { display: none; }
   .mobile-shell[data-platform="mobile"] .mobile-header[data-search="open"] .mobile-header-search { flex: 1; }
   .mobile-shell[data-platform="mobile"] .mobile-header-search [data-mobile-host="mobileSearch"] { inline-size: 100%; block-size: 48px; min-inline-size: 0; }
+  /* A tab's search opens from its icon into the bar (MobileTabHeader): in from the icon's side, transform and opacity only. */
+  .mobile-shell[data-platform="mobile"] .mobile-tab-search { display: flex; align-items: center; inline-size: 100%; min-inline-size: 0; block-size: 100%; transform-origin: 100% 50%; animation: mobile-tab-search-in 180ms cubic-bezier(.2, .8, .2, 1) both; }
+  @keyframes mobile-tab-search-in { from { opacity: 0; transform: translateX(24px) scaleX(.92); } }
+  @media (prefers-reduced-motion: reduce) { .mobile-shell[data-platform="mobile"] .mobile-tab-search { animation: none; } }
+  :root[data-hub-motion="reduced"] .mobile-shell[data-platform="mobile"] .mobile-tab-search { animation: none; }
   .mobile-shell[data-platform="mobile"] .mobile-header-search .hub-scope-space-search-field.hub-part-root { position: static; display: flex; inline-size: 100%; min-inline-size: 0; block-size: 48px; min-block-size: 48px; max-block-size: 48px; margin: 0; padding: 0; }
   .mobile-shell[data-platform="mobile"] .mobile-header-search .hub-scope-space-search-field.hub-part-trigger { display: grid; place-items: center; inline-size: 48px; min-inline-size: 48px; block-size: 48px; padding: 0; border: 0; background: transparent; box-shadow: none; color: var(--mobile-header-ink, var(--hub-text-body)); }
   .mobile-shell[data-platform="mobile"] .mobile-header-search .hub-scope-space-search-field.hub-part-icon { inline-size: 24px; block-size: 24px; }

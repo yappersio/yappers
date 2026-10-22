@@ -105,6 +105,17 @@ export function sortScopedDashboardSpaces(
   });
 }
 
+/** The Spaces whose name holds the query, in the caller's locale and order; a blank query keeps all. */
+export function filterScopedDashboardSpaces(
+  spaces: readonly ScopedDashboardSpace[],
+  query: string,
+  localeTag = "en-US",
+): readonly ScopedDashboardSpace[] {
+  const needle = query.trim().toLocaleLowerCase(localeTag);
+  if (needle === "") return spaces;
+  return spaces.filter((space) => space.name.toLocaleLowerCase(localeTag).includes(needle));
+}
+
 /** At most ten text links, newest first; channels without activity fill remaining places. */
 export function recentScopedDashboardChannels(
   channels: readonly ScopedDashboardChannel[] | null,
