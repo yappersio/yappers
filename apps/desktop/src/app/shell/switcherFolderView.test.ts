@@ -7,7 +7,7 @@ function space(id: string, folderId: string | null = null): SwitcherSpaceItem {
   return { kind: "space", id: `space:${id}`, spaceId: id, ref: { kind: "space", spaceId: id }, name: id,
     pinned: false, docked: true, folderId, place: { kind: "generated", seed: id, variant: 0 }, code: id,
     avatar: null, channelCount: 0, unread: null, attention: null, voiceLive: null, refreshing: false,
-    syncing: null, owner: false, canManage: false };
+    syncing: null, owner: false, canManage: false, canMirror: false };
 }
 const a = space("a", "f1");
 const b = space("b", "f1");

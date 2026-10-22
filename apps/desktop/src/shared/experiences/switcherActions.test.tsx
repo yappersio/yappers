@@ -78,6 +78,7 @@ const TOKYO: SwitcherSpaceItem = {
   owner: false,
   syncing: null,
   canManage: false,
+  canMirror: false,
 };
 
 const ITEMS: SwitcherItem[] = [TOKYO, { kind: "create", id: "create" }, { kind: "join", id: "join" }];

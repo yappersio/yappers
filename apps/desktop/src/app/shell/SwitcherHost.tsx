@@ -399,7 +399,7 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
         onSelect: () => openBuildingPicker(item.spaceId) });
     }
     entries.push(spaceNotificationsMenuEntry(item.spaceId, messages.notifications));
-    entries.push(mirrorMenuEntry(mirrors(item.spaceId), messages.scopedSpaces.mirrorOnDevice));
+    if (item.canMirror) entries.push(mirrorMenuEntry(mirrors(item.spaceId), messages.scopedSpaces.mirrorOnDevice));
     if (!item.owner) {
       entries.push(
         { kind: "separator", id: "separator" },

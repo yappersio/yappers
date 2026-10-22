@@ -7,7 +7,7 @@ function space(id: string, overrides: Partial<SwitcherSpaceItem> = {}): Switcher
   return {
     kind: "space", id: `space:${id}`, ref: { kind: "space", spaceId: id }, pinned: false, folderId: null, docked: true,
     spaceId: id, name: id, place: { kind: "default" } as never, code: id, avatar: null, channelCount: 1, unread: null,
-    attention: null, voiceLive: null, refreshing: false, syncing: null, owner: false, canManage: false, ...overrides,
+    attention: null, voiceLive: null, refreshing: false, syncing: null, owner: false, canManage: false, canMirror: false, ...overrides,
   };
 }
 const group: SwitcherGroupItem = { kind: "group", id: "group:f", folderId: "f", label: "F", children: [], unread: null, refreshing: false };

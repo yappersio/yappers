@@ -88,7 +88,7 @@ import { scopedChannelCapabilities } from "./scopedChannelPermissionsModel";
 import { jumpToScopedMessage, type ScopedJumpOutcome, type ScopedJumpTarget } from "./scopedSearchJump";
 import { clearScopedSearch, scopedSearchStore } from "./scopedSearchQuery";
 import { leaveOnScreen, showOnScreen } from "./scopedOnScreen";
-import { scopedSpaceCapabilities, usableScopedPermissions } from "./scopedSpaceCapabilities";
+import { scopedMayMirror, scopedSpaceCapabilities, usableScopedPermissions } from "./scopedSpaceCapabilities";
 import {
   fetchScopedChannelAccess,
   fetchScopedJoinRequests,
@@ -658,7 +658,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
     icon: <ImageIcon aria-hidden="true" />,
     onSelect: () => setBackdropOpen(true),
   });
-  menuEntries.push(mirrorMenuEntry(mirror, text.mirrorOnDevice));
+  if (scopedMayMirror(space)) menuEntries.push(mirrorMenuEntry(mirror, text.mirrorOnDevice));
   if (space?.isMember && !space.isOwner && !space.archived) {
     menuEntries.push({ kind: "separator", id: "leave-separator" }, leaveSpaceMenuEntry(spaceId, messages, confirm));
   }

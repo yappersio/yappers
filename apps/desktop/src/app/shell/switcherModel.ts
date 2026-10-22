@@ -23,6 +23,7 @@ import type {
   ScopedSyncingState,
 } from "../../bridge/scopedSpacesBridge";
 import { deriveDockEntityTargets } from "../../features/dock/dockRegistry";
+import { scopedMayMirror } from "../../features/scopedSpaces/scopedSpaceCapabilities";
 import { entityRefKey, type PersistedEntityRef } from "../../shared/entities/EntityRef";
 import type { PlaceRef } from "../../state/appearance/spaceArtStore";
 import type { DockLayout } from "../../state/layout/schema";
@@ -66,6 +67,8 @@ export interface SwitcherSpaceItem extends ItemBase, EntityPlacement {
   syncing: ScopedSyncingState | null;
   owner: boolean;
   canManage: boolean;
+  /** The local account may mirror the Space (`scopedMayMirror`), so its menu offers the mirror switch. */
+  canMirror: boolean;
 }
 
 export interface SwitcherGroupItem extends ItemBase {
@@ -134,6 +137,7 @@ function spaceItem(summary: ScopedSpaceSummary, placement: EntityPlacement, inpu
     owner: summary.isOwner,
     canManage: !summary.updateRequired &&
       (summary.isOwner || summary.isAdmin || summary.permissions.includes("manage_space")),
+    canMirror: scopedMayMirror(summary),
   };
 }
 
@@ -159,6 +163,7 @@ function syncingItem(entry: ScopedSyncingSpace, input: SwitcherInput): SwitcherS
     syncing: entry.state,
     owner: false,
     canManage: false,
+    canMirror: false,
   };
 }
 

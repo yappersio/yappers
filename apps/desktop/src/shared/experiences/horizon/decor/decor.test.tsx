@@ -60,6 +60,7 @@ function space(
     owner: false,
     syncing: null,
     canManage: false,
+    canMirror: false,
     ...extra,
   };
 }

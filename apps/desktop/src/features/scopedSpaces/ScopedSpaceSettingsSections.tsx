@@ -45,7 +45,7 @@ import { ScopedSpaceAvatarEditor } from "./ScopedSpaceAvatarEditor";
 import { ScopedSpaceDeleteZone } from "./ScopedSpaceDeleteZone";
 import { ScopedSpaceNameField } from "./ScopedSpaceNameField";
 import { SpaceBackdropDialog } from "./SpaceBackdropDialog";
-import { scopedSpaceCapabilities } from "./scopedSpaceCapabilities";
+import { scopedMayMirror, scopedSpaceCapabilities } from "./scopedSpaceCapabilities";
 import type { ScopedQueryEntry } from "./scopedSpaceQueryStore";
 
 /** A page of the phone's Space settings: a section, or the Space name's own edit page. */
@@ -171,7 +171,7 @@ export function ScopedSpaceSettingsSections({
       >
         {can.manageSpace && <ScopedSpaceNameField spaceId={spaceId} spaceName={spaceName} />}
         {can.manageSpace && <ScopedSpaceAvatarEditor spaceId={spaceId} spaceName={spaceName} avatar={avatar} />}
-        <ScopedMirrorControl spaceId={spaceId} />
+        {scopedMayMirror({ isOwner, permissions }) && <ScopedMirrorControl spaceId={spaceId} />}
         <ScopedSpaceRelayControls spaceId={spaceId} spaceName={spaceName} canEdit={can.manageSpace} />
         <div data-scope="space-settings" data-part="setting"
           className="hub-has-scope hub-scope-space-settings hub-has-part hub-part-setting"

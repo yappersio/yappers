@@ -70,6 +70,7 @@ function space(spaceId: string, name: string, extra: Partial<SwitcherSpaceItem> 
     owner: false,
     syncing: null,
     canManage: false,
+    canMirror: false,
     ...extra,
   };
 }

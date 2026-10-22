@@ -79,3 +79,14 @@ export function scopedSpaceCapabilities(space: CapabilitySource | null): ScopedS
     deleteSpace: space.isOwner && space.updateRequired !== true,
   };
 }
+
+/**
+ * Whether the local account may mirror `space` on this device: its owner, or a holder of
+ * `manage_space` or `mirror_space` (an Admin holds both). Mirroring writes no governance, so a
+ * Space that needs an update keeps it. The mirror switch shows only then; the backend refuses
+ * anyone else (`scoped_mirror_not_permitted`).
+ */
+export function scopedMayMirror(space: CapabilitySource | null): boolean {
+  if (space === null) return false;
+  return space.isOwner || space.permissions.includes("manage_space") || space.permissions.includes("mirror_space");
+}

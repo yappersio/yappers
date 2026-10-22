@@ -103,7 +103,7 @@ describe("Missing-local photo surfaces", () => {
   const item: SwitcherSpaceItem = { kind: "space", id: `space:${SPACE}`, ref: { kind: "space", spaceId: SPACE },
     pinned: false, folderId: null, docked: false, spaceId: SPACE, name: "Family", place: defaultSpacePlace(SPACE),
     code: "FA", avatar, channelCount: 1, unread: null, attention: null, voiceLive: null,
-    refreshing: false, owner: false, syncing: null, canManage: false };
+    refreshing: false, owner: false, syncing: null, canManage: false, canMirror: false };
   const noop = () => {};
   const props: SwitcherProps = { accountId: "account", items: [item], currentId: item.id, orientation: "horizontal",
     label: "Spaces", status: "ready", onRetry: noop, onActivate: noop, onPrepare: noop, onContextMenu: noop,
