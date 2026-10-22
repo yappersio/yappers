@@ -145,8 +145,14 @@ async fn sibling_wake_read_moves_publish_one_chunk_with_the_newest_position_per_
     );
     let reads = crate::sibling_wake::observed_reads(decoded);
     assert_eq!(reads.len(), 2);
-    assert_eq!(reads[&(room, first)], (5, RoomOperationId::from_bytes([5; 32])));
-    assert_eq!(reads[&(room, second)], (7, RoomOperationId::from_bytes([7; 32])));
+    assert_eq!(
+        reads[&(room, first)],
+        (5, RoomOperationId::from_bytes([5; 32]))
+    );
+    assert_eq!(
+        reads[&(room, second)],
+        (7, RoomOperationId::from_bytes([7; 32]))
+    );
 }
 
 /// An account whose other devices declared no enabled interests records no wake hints, so
@@ -187,7 +193,13 @@ async fn a_single_device_account_does_no_sibling_wake_work_for_messages_and_read
         crate::AccountNetworkSupervisor::start(a.app.clone(), EndpointMode::LocalOnly, route)
             .await
             .unwrap();
-    send(&writer, room, channel, "a message for the only device", test_now_ms());
+    send(
+        &writer,
+        room,
+        channel,
+        "a message for the only device",
+        test_now_ms(),
+    );
     import_room(&writer, &a, room, channel);
     assert!(
         a.app.sibling_wake.queued_hints() == 0,

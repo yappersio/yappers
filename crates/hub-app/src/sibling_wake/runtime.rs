@@ -157,8 +157,7 @@ async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
         }
         crate::run_store_work(|| cache.refresh(&network));
         let siblings = sibling_interests(&cache.snapshot, own.0);
-        app.sibling_wake
-            .set_sibling_interests(!siblings.is_empty());
+        app.sibling_wake.set_sibling_interests(!siblings.is_empty());
         read_wait = None;
         if !siblings.is_empty()
             && app

@@ -58,18 +58,29 @@ async fn only_due_candidates_decide_and_a_sent_wake_covers_earlier_arrivals() {
     let due = pending.due(Instant::now());
     let decided: Vec<_> = due[&device(9)].iter().map(|c| c.message).collect();
     assert_eq!(decided, vec![message(1)]);
-    assert_eq!(pending.deadline(), Some(start + Duration::from_millis(19_500)));
+    assert_eq!(
+        pending.deadline(),
+        Some(start + Duration::from_millis(19_500))
+    );
     tokio::time::advance(Duration::from_millis(9_000)).await;
     assert!(pending.due(Instant::now()).is_empty());
     tokio::time::advance(Duration::from_millis(500)).await;
     let due = pending.due(Instant::now());
     let decided: Vec<_> = due[&device(9)].iter().map(|c| c.message).collect();
-    assert_eq!(decided, vec![message(2)], "M2 decides at t=19.5 on its own read state");
+    assert_eq!(
+        decided,
+        vec![message(2)],
+        "M2 decides at t=19.5 on its own read state"
+    );
     assert_eq!(pending.deadline(), None);
 
     // A postponed candidate keeps its arrival; a sent wake covers only earlier arrivals.
     let candidate = due[&device(9)][0];
-    pending.postpone(device(9), candidate, Instant::now() + Duration::from_secs(1));
+    pending.postpone(
+        device(9),
+        candidate,
+        Instant::now() + Duration::from_secs(1),
+    );
     pending.insert(device(8), message(3), 3, (start, 0));
     let sent = Instant::now();
     tokio::time::advance(Duration::from_secs(1)).await;
@@ -100,8 +111,14 @@ async fn a_session_timeout_keeps_the_batch_and_a_contact_after_arrival_ends_it()
     }
     assert_eq!(pending.0.len(), 1, "the admitted batch stays pending");
     assert_eq!(pending.deadline(), Some(Instant::now() + SESSION_RETRY));
-    assert_eq!(liveness(Some(false), None, arrived_ms, now_ms), Liveness::Asleep);
-    assert_eq!(liveness(Some(true), None, arrived_ms, now_ms), Liveness::Live);
+    assert_eq!(
+        liveness(Some(false), None, arrived_ms, now_ms),
+        Liveness::Asleep
+    );
+    assert_eq!(
+        liveness(Some(true), None, arrived_ms, now_ms),
+        Liveness::Live
+    );
     // Another sibling's wake already reached it: in touch after the message arrived.
     for session in [None, Some(false)] {
         assert_eq!(
@@ -121,7 +138,10 @@ fn presence_is_not_liveness_and_an_old_contact_holds_a_wake_back_for_at_most_thi
         liveness(Some(false), Some(due_ms - 30_000), arrived_ms, due_ms),
         Liveness::Asleep
     );
-    assert_eq!(liveness(Some(false), None, arrived_ms, due_ms), Liveness::Asleep);
+    assert_eq!(
+        liveness(Some(false), None, arrived_ms, due_ms),
+        Liveness::Asleep
+    );
     // A woken phone reconnected 5 s before the next message, then slept again: its contact
     // holds the next wake back only until that contact is 30 s old.
     let contact = arrived_ms - 5_000;
@@ -141,7 +161,10 @@ fn matching_and_any_device_read_suppression() {
     let msg = message(3);
     assert!(matches(&interests, msg, true)); // Mention and reply use the same authenticated fact.
     assert!(!matches(&interests, msg, false));
-    assert!(could_match(&interests, msg), "only a decrypt can tell a mention");
+    assert!(
+        could_match(&interests, msg),
+        "only a decrypt can tell a mention"
+    );
     interests.channels = BoundedVec::new(vec![WakeChannel {
         room: msg.0,
         channel: msg.1,
@@ -156,11 +179,17 @@ fn matching_and_any_device_read_suppression() {
     }])
     .unwrap();
     assert!(!matches(&interests, msg, true));
-    assert!(!could_match(&interests, msg), "an off channel is never decrypted");
+    assert!(
+        !could_match(&interests, msg),
+        "an off channel is never decrypted"
+    );
     interests.channels = BoundedVec::new(vec![]).unwrap();
     interests.muted_spaces = BoundedVec::new(vec![msg.0]).unwrap();
     assert!(!matches(&interests, msg, true));
-    assert!(!could_match(&interests, msg), "a muted Space is never decrypted");
+    assert!(
+        !could_match(&interests, msg),
+        "a muted Space is never decrypted"
+    );
     let candidate = Candidate {
         message: msg,
         created_at_ms: 12,
@@ -204,7 +233,10 @@ async fn a_burst_of_read_moves_within_the_spacing_signs_one_chunk() {
     assert_eq!(gate.take(Instant::now()), Err(start + READ_SPACING));
     tokio::time::advance(READ_SPACING).await;
     assert!(gate.take(Instant::now()).is_ok());
-    assert!(!book.sibling_interests(), "a lone device never wakes its runtime for reads");
+    assert!(
+        !book.sibling_interests(),
+        "a lone device never wakes its runtime for reads"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -230,7 +262,10 @@ async fn a_message_wake_ends_once_its_catch_up_settles_and_never_after_its_deadl
         writer.space_progressed();
     });
     book.settle_catchup(since, false, start + cap).await;
-    assert_eq!(Instant::now(), start + Duration::from_secs(1) + CATCHUP_SETTLE);
+    assert_eq!(
+        Instant::now(),
+        start + Duration::from_secs(1) + CATCHUP_SETTLE
+    );
     landed.await.unwrap();
     // A catch-up that never goes quiet still ends at the deadline.
     let start = Instant::now();
@@ -320,7 +355,10 @@ fn interest_overflow_keeps_the_most_specific_entries_and_never_disables_wakes() 
         .unwrap();
     let state = app.sibling_wake.local(account).unwrap();
     assert!(state.enabled, "an overflow never turns every wake off");
-    assert_eq!(state.channels.len(), hub_core::sibling_wake::MAX_WAKE_CHANNELS);
+    assert_eq!(
+        state.channels.len(),
+        hub_core::sibling_wake::MAX_WAKE_CHANNELS
+    );
     assert_eq!(
         state.channels.as_slice().iter().filter(|c| !c.all).count(),
         300,

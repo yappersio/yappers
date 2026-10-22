@@ -342,7 +342,11 @@ fn channel_choice(state: &SiblingWakeState, message: Message) -> Option<&WakeCha
 /// The checks that need no decrypt: whether `state` could want `message` at all.
 fn could_match(state: &SiblingWakeState, message: Message) -> bool {
     state.enabled
-        && state.muted_spaces.as_slice().binary_search(&message.0).is_err()
+        && state
+            .muted_spaces
+            .as_slice()
+            .binary_search(&message.0)
+            .is_err()
         && channel_choice(state, message).is_none_or(|channel| channel.all)
 }
 fn matches(state: &SiblingWakeState, message: Message, mention: bool) -> bool {
