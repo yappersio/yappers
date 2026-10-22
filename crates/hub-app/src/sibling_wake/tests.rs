@@ -207,6 +207,46 @@ async fn a_burst_of_read_moves_within_the_spacing_signs_one_chunk() {
     assert!(!book.sibling_interests(), "a lone device never wakes its runtime for reads");
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_message_wake_ends_once_its_catch_up_settles_and_never_after_its_deadline() {
+    let book = std::sync::Arc::new(WakeState::default());
+    let cap = Duration::from_secs(8);
+    // Nothing landed and nothing was fetched: only the deadline ends the window.
+    let start = Instant::now();
+    book.settle_catchup(book.space_progress(), false, start + cap)
+        .await;
+    assert_eq!(Instant::now(), start + cap);
+    // A fetch that brought items starts the quiet window at once.
+    let start = Instant::now();
+    book.settle_catchup(book.space_progress(), true, start + cap)
+        .await;
+    assert_eq!(Instant::now(), start + CATCHUP_SETTLE);
+    // A catch-up message lands at 1 s; quiet follows it.
+    let start = Instant::now();
+    let since = book.space_progress();
+    let writer = std::sync::Arc::clone(&book);
+    let landed = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        writer.space_progressed();
+    });
+    book.settle_catchup(since, false, start + cap).await;
+    assert_eq!(Instant::now(), start + Duration::from_secs(1) + CATCHUP_SETTLE);
+    landed.await.unwrap();
+    // A catch-up that never goes quiet still ends at the deadline.
+    let start = Instant::now();
+    let since = book.space_progress();
+    let writer = std::sync::Arc::clone(&book);
+    let busy = tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(CATCHUP_SETTLE / 2).await;
+            writer.space_progressed();
+        }
+    });
+    book.settle_catchup(since, false, start + cap).await;
+    assert_eq!(Instant::now(), start + cap);
+    busy.abort();
+}
+
 #[test]
 fn channel_cap_and_account_mismatch_reject_atomically() {
     let dir = tempfile::tempdir().unwrap();

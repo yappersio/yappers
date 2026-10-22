@@ -26,6 +26,8 @@ const SESSION_RETRY: Duration = Duration::from_secs(1);
 const MAX_CANDIDATE_AGE: Duration = Duration::from_secs(60);
 /// At most one signed read chunk per device this often; moves in between merge into the next.
 const READ_SPACING: Duration = Duration::from_secs(2);
+/// Quiet after the last Space message a push catch-up admitted: its local notice is out.
+const CATCHUP_SETTLE: Duration = Duration::from_secs(1);
 type Message = (RoomId, RoomChannelId, RoomOperationId);
 type Device = (DeviceId, u32);
 
@@ -40,6 +42,10 @@ pub(crate) struct WakeState {
     admitted: Mutex<BTreeMap<(AccountId, Message), (Instant, u64, u64)>>,
     pub(crate) changed: Notify,
     pub(crate) catchup: Notify,
+    /// Bumped per admitted batch holding another account's channel message, after its
+    /// invalidations went out; a woken device's catch-up progress.
+    space_progress: std::sync::atomic::AtomicU64,
+    progressed: Notify,
 }
 impl WakeState {
     pub(crate) fn admitted(&self, account: AccountId, message: Message, created_at_ms: u64) {
@@ -77,6 +83,39 @@ impl WakeState {
     fn set_sibling_interests(&self, declared: bool) {
         self.sibling_interests
             .store(declared, std::sync::atomic::Ordering::Release);
+    }
+    pub(crate) fn space_progressed(&self) {
+        self.space_progress
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        self.progressed.notify_waiters();
+    }
+    pub(crate) fn space_progress(&self) -> u64 {
+        self.space_progress
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+    /// Waits for a push wake's Space catch-up, from progress count `since`: until no Space
+    /// message has landed for [`CATCHUP_SETTLE`] after the last one (or after a mailbox fetch
+    /// that brought items), and never past `deadline`. With no progress at all it waits for
+    /// `deadline`: nothing tells that peers had nothing new.
+    pub(crate) async fn settle_catchup(&self, since: u64, fetched: bool, deadline: Instant) {
+        let mut seen = since;
+        let mut quiet_from = fetched.then(Instant::now);
+        loop {
+            let progressed = self.progressed.notified();
+            tokio::pin!(progressed);
+            progressed.as_mut().enable();
+            let count = self.space_progress();
+            if count != seen {
+                seen = count;
+                quiet_from = Some(Instant::now());
+            }
+            let until = quiet_from.map_or(deadline, |at| (at + CATCHUP_SETTLE).min(deadline));
+            tokio::select! {
+                biased;
+                () = tokio::time::sleep_until(until) => return,
+                () = &mut progressed => {}
+            }
+        }
     }
     pub(crate) fn local(&self, account: AccountId) -> Option<SiblingWakeState> {
         self.local

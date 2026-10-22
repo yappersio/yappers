@@ -119,7 +119,8 @@ pub extern "system" fn Java_io_yappers_app_AndroidPushBridge_nativeWake(
     {
         return 1;
     }
-    // The service callback owns this worker thread. Keep it alive until the bounded fetch ends.
+    // The service callback owns this worker thread. Keep it alive until the bounded fetch ends;
+    // a MESSAGE wake also waits for its Space catch-up, capped well under this budget.
     // Normal authenticated message/call observers own OS notifications and F1 receipts.
     tauri::async_runtime::block_on(state.handle_push_wake(class, Duration::from_secs(20)));
     1
