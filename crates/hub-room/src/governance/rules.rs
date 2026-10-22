@@ -2561,18 +2561,22 @@ impl<'a> Ctx<'a> {
 
     // ---- Judgment -----------------------------------------------------
 
-    /// A stored record's verdict (see the parent module's documentation).
-    pub(super) fn judge(&self, node: NodeId) -> GovernanceVerdict {
+    /// What keeps a stored record from its kind's rule, if anything: it is
+    /// not present, it is dated more than [`FUTURE_DATED_MS`] ahead of the
+    /// clock, or a parent is neither admitted nor held.
+    fn gate(&self, node: NodeId) -> Option<GovernanceVerdict> {
         let record = self.record(node);
         match &record.presence {
             Presence::Waiting(missing) => {
-                return GovernanceVerdict::Pending(GovernanceWait::Missing(missing.clone()));
+                return Some(GovernanceVerdict::Pending(GovernanceWait::Missing(
+                    missing.clone(),
+                )));
             }
-            Presence::Refused(reason) => return GovernanceVerdict::Reject(*reason),
+            Presence::Refused(reason) => return Some(GovernanceVerdict::Reject(*reason)),
             Presence::Present => {}
         }
         if record.body().created_at_ms > self.now_ms.saturating_add(FUTURE_DATED_MS) {
-            return GovernanceVerdict::Pending(GovernanceWait::FutureDated);
+            return Some(GovernanceVerdict::Pending(GovernanceWait::FutureDated));
         }
         // A held parent is stored, and its record in a channel may itself
         // be the one keeping it (erratum E4), so only a parent never admitted
@@ -2585,8 +2589,29 @@ impl<'a> Ctx<'a> {
                     verdict.is_admitted() || *verdict == GovernanceVerdict::Held
                 });
             if !admitted {
-                return dependency();
+                return Some(dependency());
             }
+        }
+        None
+    }
+
+    /// Whether `rival`, a record racing another for one subject -- a
+    /// transfer of the same ownership, an acceptance or cancellation of the
+    /// same invite --, takes part in that race: nothing judged before or
+    /// after its kind's rule keeps it from effect, neither [`Ctx::gate`] nor
+    /// a loss of its author device ([`Ctx::device_cut`]). A rival that has
+    /// no effect yet -- future dated, or waiting for a parent -- or never
+    /// will -- signed by a lost device -- decides no other record's verdict;
+    /// once it may, the change to its own verdict judges the race again.
+    /// None of this reads a verdict the race decides.
+    fn races(&self, rival: NodeId) -> bool {
+        self.gate(rival).is_none() && self.device_cut(rival).is_none()
+    }
+
+    /// A stored record's verdict (see the parent module's documentation).
+    pub(super) fn judge(&self, node: NodeId) -> GovernanceVerdict {
+        if let Some(verdict) = self.gate(node) {
+            return verdict;
         }
         let verdict = match self.rule(node) {
             Ok(verdict) | Err(verdict) => verdict,
@@ -3272,8 +3297,9 @@ impl<'a> Ctx<'a> {
     /// How one acceptance or cancellation of an invite stands against the
     /// others (the `INVITE` subject, erratum E8), as a pure function of the
     /// set of them: it never reads another's verdict, only whether each
-    /// stands on its own ([`Ctx::acceptance_alone`],
-    /// [`Ctx::cancellation_alone`]) and which had seen which.
+    /// takes part ([`Ctx::races`]) and stands on its own
+    /// ([`Ctx::acceptance_alone`], [`Ctx::cancellation_alone`]) and which had
+    /// seen which.
     ///
     /// Walking them causally, an acceptance is blocked by a cancellation it
     /// had seen, and a cancellation by an acceptance or a cancellation it had
@@ -3308,6 +3334,7 @@ impl<'a> Ctx<'a> {
                         // A record no deeper than this node cannot descend from it.
                         || self.record(*member).depth <= self.record(node).depth
                         || !self.graph.in_past(*member, node))
+                    && (*member == node || self.races(*member))
             })
             .collect();
         members.sort_unstable_by_key(|member| self.record(*member).id());
@@ -4711,18 +4738,23 @@ impl<'a> Ctx<'a> {
 
     /// A transfer against the other transfers of the same ownership (plan
     /// slice S38; the `OWNER` subject), as a pure function of the set of
-    /// them, like [`Ctx::invite_race`]: of those standing on their own, one
-    /// that had seen another has no effect -- its author had handed the
-    /// Space over already -- and of the rest, all concurrent, the one the
-    /// conflict order ranks highest stands, so every device picks the same
-    /// owner.
+    /// them, like [`Ctx::invite_race`]: of those taking part ([`Ctx::races`])
+    /// and standing on their own, one that had seen another has no effect --
+    /// its author had handed the Space over already -- and of the rest, all
+    /// concurrent, the one the conflict order ranks highest stands, so every
+    /// device picks the same owner. A future-dated fork of the old owner's
+    /// chain takes no part until it is due, so it never voids the transfer
+    /// with effect and hands the Space back to its old owner meanwhile.
     fn ownership_transferred(&self, node: NodeId) -> Judged<GovernanceVerdict> {
         use ScopedRejectReason as Reason;
         let ownership = self.transfer_alone(node)?;
         let standing: Vec<NodeId> = self
             .transfers_from(ownership)
             .into_iter()
-            .filter(|transfer| *transfer == node || self.transfer_alone(*transfer).is_ok())
+            .filter(|transfer| {
+                *transfer == node
+                    || (self.races(*transfer) && self.transfer_alone(*transfer).is_ok())
+            })
             .collect();
         let late = |transfer: NodeId| {
             standing

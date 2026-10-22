@@ -72,7 +72,9 @@
 //! genesis makes the founder owner, and each effective
 //! `OWNERSHIP_TRANSFERRED` naming the record before as its author's
 //! authority hands it on. The transfers of one record write the `OWNER`
-//! subject (`SPACE_FIELD(owner)`), and of those standing on their own --
+//! subject (`SPACE_FIELD(owner)`), and of those taking part -- due, every
+//! parent admitted, signed by a device no loss cut, as for an acceptance or
+//! cancellation racing others of its invite -- and standing on their own --
 //! the author owns the record, and the new owner's named incarnation has
 //! effect, no denial in the transfer's own causal past took it and no leave
 //! that had not seen the transfer ended it -- one that had seen another has
