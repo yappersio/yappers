@@ -226,6 +226,12 @@ impl Store {
         contents.remove(reverse.as_slice())?;
         drop(contents);
         drop(rooms);
+        change_held_bytes(
+            &mut write.open_table(schema::MIRROR_ROOM_PROGRESS)?,
+            room,
+            0,
+            expected.binding.exact_bytes,
+        )?;
         if !other {
             crate::physical_blobs::transaction::swap_scoped_attachment_mirror_in_write(
                 &write,

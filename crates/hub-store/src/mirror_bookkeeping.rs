@@ -20,6 +20,9 @@ use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 use serde::{Deserialize, Serialize};
 const MAX_ROW_BYTES: usize = 256;
 const CONTROL: &[u8] = b"pending";
+/// Prefix of a room's held-bytes counter: the sum of its interests' exact bytes, kept by every
+/// interest writer, so a status read never walks the interests.
+const HELD_BYTES_PREFIX: &[u8] = b"room-bytes/";
 /// The local interest row's format.
 const INTEREST_ROW_VERSION: u16 = 2;
 const PAGE: usize = 64;
@@ -249,7 +252,7 @@ impl Store {
             return Err(MirrorBookkeepingError::Conflict);
         }
         {
-            let states = write.open_table(schema::MIRROR_ROOM_PROGRESS)?;
+            let mut states = write.open_table(schema::MIRROR_ROOM_PROGRESS)?;
             let current = require_epoch(&states, room, epoch)?;
             if !current.enabled || current.complete {
                 return Err(MirrorBookkeepingError::Closed);
@@ -288,6 +291,8 @@ impl Store {
             };
             rooms.insert(key.as_slice(), encode(&key, &row)?.as_slice())?;
             contents.insert(reverse.as_slice(), encode(&reverse, &row)?.as_slice())?;
+            let replaced = old.map_or(0, |old| old.binding.exact_bytes);
+            change_held_bytes(&mut states, room, binding.exact_bytes, replaced)?;
         }
         Ok(())
     }
@@ -302,7 +307,7 @@ impl Store {
     ) -> Result<(), MirrorBookkeepingError> {
         let write = crate::durable_write(&self.database())?;
         {
-            let states = write.open_table(schema::MIRROR_ROOM_PROGRESS)?;
+            let mut states = write.open_table(schema::MIRROR_ROOM_PROGRESS)?;
             let current = require_epoch(&states, room, epoch)?;
             if current.complete {
                 return Err(MirrorBookkeepingError::Closed);
@@ -328,9 +333,18 @@ impl Store {
             }
             rooms.remove(key.as_slice())?;
             contents.remove(reverse.as_slice())?;
+            change_held_bytes(&mut states, room, 0, old.binding.exact_bytes)?;
         }
         write.commit()?;
         Ok(())
+    }
+
+    /// What `room`'s interests add up to: the bytes this device keeps as mirror custody for the
+    /// Space. One row read, never a walk of the interests.
+    pub fn mirror_room_held_bytes(&self, room: RoomId) -> Result<u64, MirrorBookkeepingError> {
+        let read = self.database().begin_read()?;
+        let states = read.open_table(schema::MIRROR_ROOM_PROGRESS)?;
+        Ok(get::<u64>(&states, &held_bytes_key(room))?.unwrap_or(0))
     }
 
     /// Blocking background-only operation; existing physical ledger may scan
@@ -511,6 +525,27 @@ fn put_state(
         room.as_bytes().as_slice(),
         encode(room.as_bytes(), &body)?.as_slice(),
     )?;
+    Ok(())
+}
+fn held_bytes_key(room: RoomId) -> Vec<u8> {
+    let mut key = HELD_BYTES_PREFIX.to_vec();
+    key.extend_from_slice(room.as_bytes());
+    key
+}
+/// Moves `room`'s held-bytes counter by an interest write that added `added` and dropped
+/// `removed` bytes, in that write's own transaction.
+fn change_held_bytes(
+    table: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
+    room: RoomId,
+    added: u64,
+    removed: u64,
+) -> Result<(), MirrorBookkeepingError> {
+    let key = held_bytes_key(room);
+    let held = get::<u64>(table, &key)?
+        .unwrap_or(0)
+        .saturating_sub(removed)
+        .saturating_add(added);
+    table.insert(key.as_slice(), encode(&key, &held)?.as_slice())?;
     Ok(())
 }
 fn pending(

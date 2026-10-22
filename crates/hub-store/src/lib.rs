@@ -406,7 +406,7 @@ pub use source_log::{
 };
 pub use store_health::{
     CONTENT_STORAGE_FREE_RESERVE_BYTES, DEFAULT_CONTENT_STORAGE_BUDGET_BYTES, StorageBudgetStatus,
-    StoreHealthReport, StoreTableHealth, StoreTableState,
+    StoreHealthReport, StoreTableHealth, StoreTableState, VolumeSpace,
 };
 pub use stream_resume::{
     MAX_STREAM_RESUME_BYTES_TOTAL, MAX_STREAM_RESUME_LEASE_MS, MAX_STREAM_RESUME_PAGE,
