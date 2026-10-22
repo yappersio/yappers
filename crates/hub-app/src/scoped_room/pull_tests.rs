@@ -6103,6 +6103,31 @@ async fn forged_or_unlinked_lower_runs_are_refused_and_land_nothing() {
         forged.operations = RoomScopedOpsList::new(operations).unwrap();
         forged
     };
+    // As an honest peer serves `operations`: with the objects their
+    // publications name, and no other.
+    let served = |operations: Vec<SignedRoomScopedOperation>| {
+        let named: BTreeSet<_> = operations
+            .iter()
+            .filter_map(|operation| decode_scoped_channel_publication(operation).ok())
+            .filter_map(|publication| {
+                derive_channel_object_commitment_digest(&publication.commitment).ok()
+            })
+            .collect();
+        let mut forged = with(operations);
+        let objects = forged
+            .objects
+            .as_slice()
+            .iter()
+            .filter(|object| {
+                derive_channel_object_commitment_digest(&object.commitment)
+                    .is_ok_and(|digest| named.contains(&digest))
+            })
+            .cloned()
+            .collect();
+        forged.objects =
+            hub_core::room_scoped_session::RoomScopedObjectBatch::new(objects).unwrap();
+        forged
+    };
     let mut gap = operations.clone();
     gap.remove(3);
     let unchanged = |label: &str| {
@@ -6164,9 +6189,20 @@ async fn forged_or_unlinked_lower_runs_are_refused_and_land_nothing() {
         .unwrap();
     let mut crossing = operations[..at_previous].to_vec();
     crossing.push(resigned(&owner, &operations[at_previous], 1));
+    // Still carrying the objects of the positions it left out: a protocol
+    // error of the page's own, whatever its runs.
+    match reader.receive(&member.app, room_id, &queue, with(crossing.clone())) {
+        Err(sync::ScopedSyncError::Protocol(refused)) => assert_eq!(
+            refused,
+            "history object lacks exact current entitled publication"
+        ),
+        other => panic!("objects off the page's operations are refused, not {other:?}"),
+    }
+    unchanged("a run carrying objects it does not name");
+    // As a peer holding the fork serves it, the fork's own object with it.
     assert!(
         reader
-            .receive(&member.app, room_id, &queue, with(crossing))
+            .receive(&member.app, room_id, &queue, served(crossing))
             .unwrap(),
         "a run off the floor's link is no protocol error"
     );
