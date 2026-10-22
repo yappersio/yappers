@@ -8,7 +8,7 @@ export function MobilePlaceCanvas({ place, glass = false, className }: {
   place: PlaceRef; glass?: boolean; className?: string;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
-  const art = usePlaceArt({ place, kind: glass ? "glass" : "world", size: 0 });
+  const art = usePlaceArt({ place, kind: glass ? "glass" : "world" });
   const key = art.status === "bitmap" ? art.key : null;
   useLayoutEffect(() => {
     const element = canvas.current, bitmap = key === null ? null : textures.get(key);

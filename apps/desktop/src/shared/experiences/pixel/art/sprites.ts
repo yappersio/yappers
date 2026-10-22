@@ -8,9 +8,9 @@
 // Cells whose palette entry is `blink` or `twinkle` are the lit ones the
 // skyline blinks in steps (the mockup's `.blink` and `.twk` classes).
 
-import type { LandmarkKind } from "../../../ui/art/landmarks";
-import type { PlaceModel } from "../../../theme/themePack";
-import type { Sprite, SpritePalette } from "./pixelArt";
+import type { PlaceRef } from "../../../../state/appearance/spaceArtStore";
+import { placeLandmark, type LandmarkKind } from "../../../ui/art/placeModel";
+import type { Sprite } from "./pixelArt";
 
 // ---------------------------------------------------------------------------
 // People (the mockup's AV_ROWS). H hair, h hair shade, S skin, s skin
@@ -282,17 +282,11 @@ export const LANDMARK_SPRITES: Readonly<Record<LandmarkKind, LandmarkSprite>> = 
 };
 
 /**
- * A place's landmark sprite: its model's landmark, except Istanbul, whose
- * pixel landmark is the Galata tower of both artworks (the mockup's `galata`).
+ * A place's landmark sprite: the sprite of the landmark its key draws
+ * (`placeLandmark`).
  */
-export function landmarkSprite(model: PlaceModel): LandmarkSprite {
-  return LANDMARK_SPRITES[model.landmark.kind];
-}
-
-/** A sprite's palette with its lit cells shown in their lit colours (for pictures that never blink). */
-export function litPalette(sprite: LandmarkSprite): SpritePalette {
-  if (sprite.lit === undefined) return sprite.palette;
-  return { ...sprite.palette, ...sprite.lit };
+export function landmarkSprite(place: PlaceRef): LandmarkSprite {
+  return LANDMARK_SPRITES[placeLandmark(place)];
 }
 
 // ---------------------------------------------------------------------------

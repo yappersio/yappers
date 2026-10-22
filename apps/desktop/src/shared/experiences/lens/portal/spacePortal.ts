@@ -41,8 +41,7 @@ import { experienceLensMessages as trLens } from "../../../../i18n/catalogs/tr/e
 import type { PortalContext, PortalDirector, PortalRequest, PreparedPortal } from "../../../theme/themePack";
 import { CATALOG_SIZE } from "../../../ui/art/catalogModel";
 import { choreograph, type Choreography, type LayerAnimation } from "../../../ui/motion/choreograph";
-import { placeFramings } from "../art/renderPlace";
-import { SCENE_H, SCENE_W, type PlaceFramings } from "../art/scenes";
+import { CATALOG_FRAMINGS, type PlaceFramings } from "../art/scenes";
 import { acquireApertureBitmap } from "../decor/aperture";
 import {
   BLADES,
@@ -201,8 +200,7 @@ export async function captionLayer(doc: Document, req: PortalRequest, dpr: numbe
   const layer = portalLayer(doc, "caption");
   const text = (uiLang(doc) === "tr" ? trLens : enLens).portal;
   const lensOf = async (place: PortalRequest["to"]["place"]) => {
-    const framings = placeFramings(place);
-    const lease = acquireApertureBitmap(place, 17, 17, framings.lens.k * 17, framings.lens.f, dpr);
+    const lease = acquireApertureBitmap(place, 17, 17, CATALOG_FRAMINGS.lens.k * 17, CATALOG_FRAMINGS.lens.f, dpr);
     let owned: ImageBitmap | null = null;
     try {
       owned = await lease.borrow((bitmap) => createImageBitmap(bitmap)).catch(() => null);
@@ -255,8 +253,8 @@ export async function buildLensScene(req: PortalRequest, ctx: PortalContext, opt
   const { look, viewport } = ctx;
   const zoom = zoomOf(ctx);
   const frame = portalFrame(viewport.w, viewport.h, lensOrigin(req, ctx, zoom));
-  const framings = placeFramings(req.to.place);
-  const aspect = req.to.place.kind === "catalog" ? CATALOG_SIZE.w / CATALOG_SIZE.h : SCENE_W / SCENE_H;
+  const framings = CATALOG_FRAMINGS;
+  const aspect = CATALOG_SIZE.w / CATALOG_SIZE.h;
   const picture = { w: portalPictureWidth(framings.portal.W, viewport.w), h: 0 };
   picture.h = picture.w / aspect;
   const settle: SettleTarget | null = options.variant === "full" ? { win: headerWindow(ctx, zoom), camera: framings.win } : null;

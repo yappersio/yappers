@@ -6,7 +6,6 @@
 // gradient pairs with their name colours. Raw colours are allowed in this
 // module (plan 6.6).
 
-import type { PlaceRef } from "../../../state/appearance/spaceArtStore";
 import type { PackPalette } from "../../theme/themePack";
 import { fnv1a32 } from "../../ui/art/seed";
 
@@ -41,8 +40,8 @@ export const NIGHT_PALETTE: PackPalette = {
   people: NIGHT_PEOPLE,
 };
 
-/** A Space keeps its id-derived line colour for catalog and generated images. */
-export function lineColor(spaceId: string, _place: PlaceRef): string {
+/** A Space keeps its id-derived line colour whatever its picture. */
+export function lineColor(spaceId: string): string {
   const others = NIGHT_LINES.length - 2;
   return NIGHT_LINES[2 + (fnv1a32(`${spaceId}:line`) % others)];
 }

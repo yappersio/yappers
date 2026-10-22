@@ -13,12 +13,10 @@ import type { SpacePeekProps } from "../../../theme/decorSlots";
 import { usePlaceArt } from "../../../ui/art/usePlaceArt";
 import { EASE, PEEK_SCAN_MS } from "../portal/curves";
 
-const PEEK_ART_PX = 256;
-
 export function SpacePeek({ item }: SpacePeekProps) {
   const { messages } = useI18n();
   const text = messages.experienceRelay.peek;
-  const art = usePlaceArt({ place: item.place, kind: "thumb", size: PEEK_ART_PX });
+  const art = usePlaceArt({ place: item.place, kind: "thumb" });
   const url = art.status === "url" ? art.url : null;
   const colour = useRef<HTMLSpanElement>(null);
   useLayoutEffect(() => {

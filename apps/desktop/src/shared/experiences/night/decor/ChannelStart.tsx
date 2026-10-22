@@ -7,13 +7,13 @@ import type { CSSProperties } from "react";
 import type { ChannelStartProps } from "../../../theme/decorSlots";
 import { lineColor } from "../palettes";
 
-export function ChannelStart({ space, place }: ChannelStartProps) {
+export function ChannelStart({ space }: ChannelStartProps) {
   return (
     <span
       data-scope="channel-start"
       data-part="root"
       aria-hidden="true"
-      style={{ "--night-line": lineColor(space.id, place) } as CSSProperties}
+      style={{ "--night-line": lineColor(space.id) } as CSSProperties}
       className="hub-has-scope hub-scope-channel-start hub-has-part hub-part-root"
     >
       <span data-scope="channel-start" data-part="map"

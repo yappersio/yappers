@@ -24,7 +24,7 @@ import { appliedAppearanceStore } from "../../../shared/theme/applyAppearance";
 import { portalEngine } from "../../../shared/ui/portal/portalEngine";
 import { getPortalRegions, portalStore } from "../../../shared/ui/portal/portalStore";
 import { useCanonicalStore } from "../../../state/canonical/canonicalStore";
-import { ONBOARDING_PLACE } from "../../../state/appearance/spaceArtStore";
+import { onboardingPlace } from "../../../state/appearance/spaceArtStore";
 import { FinalizationStatus, takeHandoffOrigin } from "../FinalizationStatus";
 import { IdentityGlass, OnboardingStage } from "./OnboardingStage";
 
@@ -106,7 +106,7 @@ export function HandoffHost({ onComplete }: HandoffProps) {
           await portalEngine.travel({
             kind: "handoff",
             from: {
-              place: ONBOARDING_PLACE,
+              place: onboardingPlace(appliedAppearanceStore.getState().effective.look),
               label: labels.current.from,
               origin: from ?? undefined,
             },

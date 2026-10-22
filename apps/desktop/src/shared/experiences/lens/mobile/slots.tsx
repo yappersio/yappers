@@ -18,7 +18,7 @@ export function HeaderArt({ place, surface }: MobileSlotProps["MobileHeaderArt"]
 
 export function DockItem({ item, current }: MobileSlotProps["MobileDockItem"]) {
   const icon = useSpaceIconUrl(item.spaceId);
-  const picture = usePlaceArt({ place: item.place, kind: "thumb", size: 48 });
+  const picture = usePlaceArt({ place: item.place, kind: "thumb" });
   const url = icon ?? (picture.status === "url" ? picture.url : null);
   return <span data-scope="lens-mobile" data-part="dock-lens" data-current={current ? "" : undefined}
     className="mobile-lens-dock" aria-hidden="true"><span className="mobile-lens-dock-glass">

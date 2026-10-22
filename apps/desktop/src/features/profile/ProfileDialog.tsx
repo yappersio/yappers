@@ -150,7 +150,7 @@ export function ProfileDialog({
           aria-invalid={statusErrorCode !== null}
         />
       </HubField>
-      <BackdropPicker key={`${accountId}:${look}`} seed={null} look={look}
+      <BackdropPicker key={`${accountId}:${look}`} look={look}
         legend={messages.settings.profileBanner} value={profileBannerImage(accountId, banner, look)}
         onValueIntent={pickBanner} onValueChange={pickBanner}
       />

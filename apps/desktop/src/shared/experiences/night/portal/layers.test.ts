@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const deps = vi.hoisted(() => ({
   target: { look: "night-dark" as const, width: 120, height: 80, dpr: 2 },
-  drawn: vi.fn(),
+  paint: vi.fn(),
 }));
 vi.mock("../../../ui/portal/worldBakeQueue", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../ui/portal/worldBakeQueue")>();
@@ -10,7 +10,7 @@ vi.mock("../../../ui/portal/worldBakeQueue", async (importOriginal) => {
 });
 vi.mock("../art/renderPlace", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../art/renderPlace")>();
-  return { ...actual, paintDrawnRegion: deps.drawn };
+  return { ...actual, paintCatalogRegion: deps.paint };
 });
 
 import { textures } from "../../../ui/portal/textureCache";
@@ -25,7 +25,7 @@ function canvas() {
   const node = { width: 180, height: 120, getContext: () => ({ transferFromImageBitmap: transfer }) } as unknown as HTMLCanvasElement;
   return { node, transfer };
 }
-const request = (): PlaceRequest => ({ place: { kind: "generated", seed: "night-target", variant: 0 }, kind: "world", w: 120, h: 80, dpr: 2, framing: { fx: 0.5, fy: 0.5, zoom: 1 }, lite: false });
+const request = (): PlaceRequest => ({ place: { kind: "catalog", id: "night-istanbul" }, kind: "world", w: 120, h: 80, dpr: 2, framing: { fx: 0.5, fy: 0.5, zoom: 1 }, lite: false });
 async function drain() { for (let i = 0; i < 20; i += 1) await Promise.resolve(); }
 
 /** Records the actual buildPlace/clearPlace DOM contract without mocking their view/pin ownership. */
@@ -77,7 +77,7 @@ function recordedDocument() {
 beforeEach(() => {
   deps.target.width = 120;
   deps.target.dpr = 2;
-  deps.drawn.mockReset();
+  deps.paint.mockReset();
   textures.releaseExcept("sky-light");
 });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -88,8 +88,8 @@ describe("Night world pixels", () => {
     vi.stubGlobal("document", doc);
     const front = doc.createElement("div");
     const back = doc.createElement("div");
-    const aRequest = {...request(), place:{kind:"generated", seed:"front-A", variant:0} as const};
-    const bRequest = {...request(), place:{kind:"generated", seed:"back-B", variant:0} as const};
+    const aRequest = {...request(), place:{kind:"catalog", id:"night-london"} as const};
+    const bRequest = {...request(), place:{kind:"catalog", id:"night-paris"} as const};
     const aKey = placeTextureKey(aRequest);
     const bKey = placeTextureKey(bRequest);
     const originalA = bitmap();
@@ -134,7 +134,7 @@ describe("Night world pixels", () => {
     expect(originalA.close).not.toHaveBeenCalled();
     clearPlace(front as unknown as HTMLElement, a);
   });
-  it("caps generated world keys but leaves a box's DPR policy unchanged", () => {
+  it("caps world keys but leaves a box's DPR policy unchanged", () => {
     const world = request();
     expect(paintDpr(world)).toBe(1.5);
     expect(placeTextureKey(world)).toBe(placeTextureKey({ ...world, dpr: 1.5 }));
@@ -196,14 +196,14 @@ describe("Night world pixels", () => {
     vi.stubGlobal("window", { requestIdleCallback: (callback: () => void) => { idle.push(callback); return idle.length; } });
     vi.stubGlobal("document", { documentElement: { style: { zoom: "" } } });
     const { node } = canvas();
-    deps.drawn.mockResolvedValue(node);
+    deps.paint.mockResolvedValue(node);
     let finish!: (value: ImageBitmap) => void;
     vi.stubGlobal("createImageBitmap", vi.fn(() => new Promise<ImageBitmap>((resolve) => { finish = resolve; })));
     const world = request();
     const result = requestPlace(world, true);
     idle.shift()!();
     await drain();
-    expect(deps.drawn.mock.calls[0][2].dpr).toBe(1.5);
+    expect(deps.paint.mock.calls[0][1].dpr).toBe(1.5);
     expect([node.width, node.height]).toEqual([180, 120]);
     deps.target.width = 121;
     const stale = bitmap();

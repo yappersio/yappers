@@ -14,14 +14,14 @@ function find(root: MarkupNode, scope: string, part: string): MarkupNode | undef
 }
 
 describe("Pixel sized header adapter", () => {
-  it("keeps the generated pixel scene and photo path separate from the image controller", () => {
+  it("draws the artwork and the photo path separate from the image controller", () => {
     const root = parseMarkup(renderToStaticMarkup(<I18nProvider initialPreference="en" systemLanguages={["en"]}>
-      <SpaceHeader space={{ id: "generated-header", name: "Scene", code: "SC" }}
-        place={{ kind: "generated", seed: "pixel-p5", variant: 0 }} status="ready" />
+      <SpaceHeader space={{ id: "catalog-header", name: "Scene", code: "SC" }}
+        place={{ kind: "catalog", id: "pixel-istanbul" }} status="ready" />
     </I18nProvider>));
     const art = find(root, "space-header", "art");
     expect(art?.attrs["data-artwork"]).toBeUndefined();
-    expect(find(root, "space-header", "scene")).toBeDefined();
-    expect(art?.children.some((child) => child.attrs["data-photo-for"] === "generated-header")).toBe(true);
+    expect(art?.attrs["data-catalog"]).toBe("pixel-istanbul");
+    expect(art?.children.some((child) => child.attrs["data-photo-for"] === "catalog-header")).toBe(true);
   });
 });

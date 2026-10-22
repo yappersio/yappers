@@ -23,15 +23,12 @@
 import type { PlaceRef } from "../../../../state/appearance/spaceArtStore";
 import type { LookId } from "../../../theme/experiences";
 import type { TextureCache } from "../../../theme/themePack";
-import { rasterizeSvg } from "../../../ui/art/artRaster";
 import { catalogBitmap } from "../../../ui/art/catalogImages";
+import { SOFTEN_CSS_PX } from "../../../ui/art/catalogModel";
 import { placeKey } from "../../../ui/art/placeModel";
 import { requestQuietIdle } from "../../../ui/portal/appQuiet";
 import { textureKey } from "../../../ui/portal/textureCache";
 import { createBakeSurfaceScope, releaseBakeSurface } from "../../../ui/portal/bakeSurfaceScope";
-import { sceneSvg } from "../art/renderPlace";
-import { SCENE_H, SCENE_W } from "../art/scenes";
-import { LENS_ART_VERSION } from "../artVersion";
 import { REF, RIN } from "./curves";
 import { syncAnatomy } from "../../../ui/anatomy";
 
@@ -70,7 +67,7 @@ export function lensTextureKey(kind: LensTextureKind, look: LookId, dpr: number)
   return textureKey({
     look,
     kind,
-    placeKey: `lens@${LENS_ART_VERSION}`,
+    placeKey: "lens",
     width: Math.round(size.w * scale),
     height: Math.round(size.h * scale),
     dpr: scale,
@@ -497,7 +494,7 @@ export function portalPictureKey(place: PlaceRef, look: LookId, cssW: number, as
   return textureKey({
     look,
     kind: blur ? "lens-portal-blur" : "lens-portal",
-    placeKey: `${placeKey(place)}@${LENS_ART_VERSION}`,
+    placeKey: placeKey(place),
     width: Math.round(cssW * scale),
     height: Math.round((cssW / aspect) * scale),
     dpr: scale,
@@ -533,10 +530,7 @@ export function ensurePortalPicture(
     let unadopted: ImageBitmap | null = null;
     let blur: ImageBitmap | null = null;
     try {
-      const bitmap =
-        place.kind === "catalog"
-          ? await catalogBitmap(place.id,look, width, height)
-          : await rasterizeSvg(sceneSvg(placeKey(place), { w: width, h: height }, { x: 0, y: 0, w: SCENE_W, h: SCENE_H }), width, height);
+      const bitmap = await catalogBitmap(place.id, width, height, SOFTEN_CSS_PX * scale);
       unadopted = bitmap;
       const small = scratch.surface(width / 4, height / 4);
       small.ctx.filter = `blur(${((15 * scale) / 4).toFixed(2)}px) saturate(1.08) brightness(1.02)`;

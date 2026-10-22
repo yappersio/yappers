@@ -235,6 +235,8 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
           <UnusedDevicesStrip accountId={accountId} inline />
           <main className="hub-scope-shell hub-part-stage mobile-stage" data-scope="shell" data-part="stage" data-region="stage">
             {backdrop && Backdrop !== null && <div className="mobile-backdrop" aria-hidden="true"><Backdrop place={stageSpace ? placeOfSpace(stageSpace) : homePlace()} /></div>}
+            {/* The reading paper over the backdrop stays still while a page enters, so the picture never shows through. */}
+            {backdrop && <div className="mobile-stage-paper" aria-hidden="true" />}
             <div ref={list} className="mobile-main-list" hidden={!messagesList} inert={!messagesList || undefined}
               onScroll={event => { if (messagesList) listScroll.current = event.currentTarget.scrollTop; }} />
             <div ref={stage} data-scope="shell" data-part="stage-content" className="product-view hub-scope-shell hub-part-stage-content mobile-stage-content">

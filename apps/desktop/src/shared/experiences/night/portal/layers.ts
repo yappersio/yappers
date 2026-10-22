@@ -20,7 +20,7 @@
 import type { PlaceRef } from "../../../../state/appearance/spaceArtStore";
 import type { AmbientMode } from "../../../ui/motion/ambientPolicy";
 import { CATALOG_SIZE } from "../../../ui/art/catalogModel";
-import { derivePlace, placeKey } from "../../../ui/art/placeModel";
+import { placeKey } from "../../../ui/art/placeModel";
 import { mulberry32 } from "../../../ui/art/seed";
 import { portalStore } from "../../../ui/portal/portalStore";
 import { textureKey, textures } from "../../../ui/portal/textureCache";
@@ -29,7 +29,6 @@ import { releaseBakeSurface } from "../../../ui/portal/bakeSurfaceScope";
 import {
   LIFE_COLORS,
   paintCatalogRegion,
-  paintDrawnRegion,
   placeBox,
   type Framing,
   type PlaceLife,
@@ -182,13 +181,11 @@ export interface PlaceRequest {
 
 /**
  * The pixel ratio a request is painted at: an artwork is painted from its
- * 2048 px masters, so its art is never painted wider than a master (a larger
- * bitmap would only hold the same pixels upscaled); the compositor scales the
- * rest. Drawn places are vector and keep the window's ratio.
+ * masters, so its art is never painted wider than a master (a larger bitmap
+ * would only hold the same pixels upscaled); the compositor scales the rest.
  */
 export function paintDpr(request: PlaceRequest): number {
   const dpr = request.kind === "world" ? worldDpr(request.dpr) : request.dpr;
-  if (request.place.kind !== "catalog") return dpr;
   const art = placeBox(request.w, request.h, request.framing);
   return Math.min(dpr, CATALOG_SIZE.w / art.width);
 }
@@ -217,14 +214,9 @@ export function placeTextureKey(request: PlaceRequest): string {
 
 async function paintRequest(request: PlaceRequest): Promise<ImageBitmap | null> {
   const region = regionOf(request);
-  const { place } = request;
   let canvas: HTMLCanvasElement | null = null;
   try {
-    if (place.kind === "generated") {
-      canvas = await paintDrawnRegion(derivePlace(place), request.lite, region);
-    } else {
-      canvas=await paintCatalogRegion(place.id,region);
-    }
+    canvas = await paintCatalogRegion(request.place.id, region);
     return await createImageBitmap(canvas);
   } finally {
     if (canvas !== null) releaseBakeSurface(canvas);
@@ -252,7 +244,6 @@ function worldGroupFor(request: PlaceRequest): string | undefined {
 export async function requestPlace(request: PlaceRequest, soon = false): Promise<string | null> {
   const key = placeTextureKey(request);
   if (textures.get(key) !== null) return key;
-  const { place } = request;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const painted = await requestTexture(key, () => paintRequest(request), soon, worldGroupFor(request), () => requestCurrent(request));
     if (painted !== null) return painted;

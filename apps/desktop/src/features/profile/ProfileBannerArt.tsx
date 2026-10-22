@@ -7,7 +7,7 @@ import { profileBannerImage } from "./profileBanner";
 
 /**
  * C25: a profile's banner strip, drawn by this viewer in its own look from the profile's backdrop
- * key; no key, or one this look cannot draw, shows the account's default image (`profileBannerImage`).
+ * key; no key, or one this app does not know, shows the account's default image (`profileBannerImage`).
  */
 export function ProfileBannerArt({
   accountId,
@@ -20,7 +20,7 @@ export function ProfileBannerArt({
   const dpr = useStore(appliedAppearanceStore, (state) => state.effective.dpr);
   const id = profileBannerImage(accountId, banner, look);
   const art = useRef<HTMLSpanElement>(null);
-  useCatalogBackground(art, id, look, dpr);
+  useCatalogBackground(art, id, dpr);
   return (
     <span ref={art} data-scope="profile-banner" data-part="root" data-banner={id} aria-hidden="true"
       className="hub-has-scope hub-scope-profile-banner hub-has-part hub-part-root"

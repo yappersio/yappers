@@ -7,12 +7,11 @@
 // it). The card sits on the start side.
 
 import type { OnboardingStageProps } from "../../../theme/decorSlots";
-import { placeFramings } from "../art/renderPlace";
+import { CATALOG_FRAMINGS } from "../art/scenes";
 import { REF } from "../portal/curves";
 import { FittedAperture } from "./aperture";
 
 export function OnboardingStage({ step, place, children }: OnboardingStageProps) {
-  const framings = placeFramings(place);
   return (
     <div data-scope="onboarding-stage" data-part="root" data-step={step}
       className="hub-has-scope hub-scope-onboarding-stage hub-has-part hub-part-root"
@@ -29,7 +28,7 @@ export function OnboardingStage({ step, place, children }: OnboardingStageProps)
             <FittedAperture
               place={place}
               drift
-              framing={(w) => ({ width: (framings.portal.W * w * 2.6) / REF.w, f: framings.portal.f })}
+              framing={(w) => ({ width: (CATALOG_FRAMINGS.portal.W * w * 2.6) / REF.w, f: CATALOG_FRAMINGS.portal.f })}
             />
           </span>
         </span>

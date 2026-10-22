@@ -33,7 +33,6 @@ import { useI18n } from "../../../../i18n/I18nProvider";
 import { FolderArtGlyph, folderTintStyle } from "../../../../features/dock/FolderArt";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import { useDecor, type SpaceSwitcherProps } from "../../../theme/decorSlots";
-import { derivePlace, placeKey } from "../../../ui/art/placeModel";
 import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
 import { HubHoverCard } from "../../../ui/overlay/HubHoverCard";
 import { effects } from "../../../ui/portal/effectsClient";
@@ -57,10 +56,9 @@ import {
   SINK_STEPS,
   TWINKLE_MS,
 } from "../portal/curves";
-import { warmPictures } from "../portal/layers";
 import { BarBuildingsContext, useBarBuildings, useSpaceBuildingSprite } from "./barBuildings";
 import { PixelSprite } from "./PixelSprite";
-import { BAR_H, LANDMARK_FIRST_X, LANDMARK_PITCH, horizonY } from "./skyline";
+import { LANDMARK_FIRST_X, LANDMARK_PITCH, horizonY } from "./skyline";
 
 const SKELETON_ITEMS = 4;
 /** A Space's (and a folder's) box, and an action's (the mockup's `.lm` widths). */
@@ -344,18 +342,9 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
   const list = useRef<HTMLUListElement>(null);
   const { items, currentId, orientation, status } = props;
   const size = useSyncExternalStore(windowSizeStore.subscribe, windowSizeStore.getSnapshot, () => NO_WINDOW);
-  // The portal's pictures of every Space, made at idle ahead of any travel (the current one first).
-  const look = useStore(appliedAppearanceStore, (state) => state.effective.look);
-  const dpr = useStore(appliedAppearanceStore, (state) => state.effective.dpr);
-  const spaces = items.filter((item): item is SwitcherSpaceItem => item.kind === "space" && item.syncing === null);
-  const ordered = [...spaces].sort((a, b) => Number(b.id === currentId) - Number(a.id === currentId));
-  const placesKey = ordered.map((item) => placeKey(item.place)).join(",");
-  const places = useRef(ordered.map((item) => item.place));
-  places.current = ordered.map((item) => item.place);
   useEffect(() => {
     void effects.supported();
-    return warmPictures(places.current.filter((place)=>place.kind==="generated"), BAR_H, size, look, dpr);
-  }, [placesKey, size, look, dpr]);
+  }, []);
 
   // The light column rises whenever it moves, never at the first paint.
   const settled = useRef(false);

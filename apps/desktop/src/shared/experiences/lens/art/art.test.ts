@@ -3,14 +3,11 @@ import { describe, expect, it } from "vitest";
 import { colorOnTokenRatio, parseLookTokens } from "../../../theme/contrastPairs";
 import type { LookId } from "../../../theme/experiences";
 import { EMPTY_ART_KINDS } from "../../../ui/art/emptyArtKinds";
-import { derivePlace, placeKey } from "../../../ui/art/placeModel";
 import { fnv1a32 } from "../../../ui/art/seed";
 import { LENS_PALETTES, LENS_PERSON_SKIES } from "../palettes";
 import { LENS_EMPTY_COLOURS, renderEmpty } from "./renderEmpty";
 import { personScene, renderAvatar } from "./renderAvatar";
-import { lensSceneOf, placeFramings, renderPlace, sceneSvg } from "./renderPlace";
-import { renderThumb } from "./renderThumb";
-import { CATALOG_FRAMINGS, PERSON_SCENES, SCENE_FRAMINGS, frameBox, mirrorFramings } from "./scenes";
+import { PERSON_SCENES, frameBox } from "./scenes";
 
 /** Node's file reader, typed locally (the desktop app has no Node type definitions). */
 const nodeFs: string = "node:fs";
@@ -19,7 +16,6 @@ const { readFileSync } = (await import(/* @vite-ignore */ nodeFs)) as {
 };
 
 const LOOKS = ["lens-light", "lens-dark"] as const satisfies readonly LookId[];
-const PLACES = Array.from({ length: 30 }, (_, index) => derivePlace({ kind: "generated", seed: `space-${index}`, variant: 0 }));
 
 function elementCount(svg: string): number {
   return (svg.match(/<[a-zA-Z]/g) ?? []).length;
@@ -30,52 +26,7 @@ function paints(svg: string): string[] {
   return [...svg.matchAll(/(?:fill|stroke|stop-color)="([^"]+)"/g)].map((match) => match[1]);
 }
 
-describe("Aperture place scenes", () => {
-  it("is deterministic per place and draws the mockup's three scenes across places", () => {
-    const [first] = PLACES;
-    expect(renderPlace(first, "lens-light", { w: 1440, h: 900 })).toBe(
-      renderPlace(derivePlace({ kind: "generated", seed: "space-0", variant: 0 }), "lens-light", { w: 1440, h: 900 }),
-    );
-    expect(new Set(PLACES.map((model) => lensSceneOf(model.key).kind))).toEqual(new Set(["fjord", "night", "kiln"]));
-    expect(new Set(PLACES.map((model) => lensSceneOf(model.key).mirrored))).toEqual(new Set([true, false]));
-  });
-
-  it("draws each scene in the mockup's colours", () => {
-    const of = (kind: "fjord" | "night" | "kiln") => PLACES.find((model) => lensSceneOf(model.key).kind === kind)!;
-    expect(renderPlace(of("fjord"), "lens-light", { w: 1600, h: 900 })).toContain('stop-color="#4C85D6"');
-    expect(renderPlace(of("night"), "lens-light", { w: 1600, h: 900 })).toContain('fill="#F6ECCB"');
-    expect(renderPlace(of("kiln"), "lens-light", { w: 1600, h: 900 })).toContain('fill="#7A3E2A"');
-  });
-
-  it("stays inside the element budget of 11.6, draws no words and names its definitions after the place", () => {
-    for (const model of PLACES) {
-      const svg = renderPlace(model, "lens-light", { w: 1440, h: 900 });
-      expect(elementCount(svg)).toBeLessThanOrEqual(1_200);
-      expect(svg).not.toMatch(/<(?:text|tspan|foreignObject)\b/);
-      const ids = [...svg.matchAll(/ id="([^"]+)"/g)].map((match) => match[1]);
-      for (const id of ids) expect(id.startsWith(lensSceneOf(model.key).id)).toBe(true);
-      for (const [, ref] of svg.matchAll(/url\(#([^)]+)\)/g)) expect(ids).toContain(ref);
-    }
-  });
-
-  it("crops a region exactly when asked, and fills the box otherwise", () => {
-    const key = PLACES[0].key;
-    expect(sceneSvg(key, { w: 30, h: 30 }, { x: 100, y: 50, w: 200, h: 200 })).toMatch(
-      /^<svg [^>]*width="30" height="30" viewBox="100\.0 50\.0 200\.0 200\.0" preserveAspectRatio="none"/,
-    );
-    expect(renderThumb(PLACES[0], "lens-light", 96)).toMatch(/^<svg [^>]*width="96" height="96"/);
-  });
-
-  it("frames each place as the mockup frames it: artworks by id, scenes by kind, mirrored with them", () => {
-    expect(placeFramings({ kind: "catalog", id: "city-copenhagen" })).toEqual(CATALOG_FRAMINGS);
-    for (const model of PLACES.slice(0, 8)) {
-      const ref = { kind: "generated" as const, seed: model.key.split(":")[1], variant: 0 as const };
-      const scene = lensSceneOf(placeKey(ref));
-      const expected = scene.mirrored ? mirrorFramings(SCENE_FRAMINGS[scene.kind]) : SCENE_FRAMINGS[scene.kind];
-      expect(placeFramings(ref)).toEqual(expected);
-    }
-  });
-
+describe("Aperture framing", () => {
   it("frames a picture in a box like the mockup's frame(): focal point centred, the box always covered", () => {
     const box = frameBox(16 / 9, 30, 30, 102, [0.3, 0.56]);
     expect(box.W).toBe(102);

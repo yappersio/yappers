@@ -5,7 +5,6 @@ import { engravedBarrel, ensureLensTexture, ensurePortalPicture } from "./textur
 
 const source = vi.hoisted(() => ({ bitmap: vi.fn() }));
 vi.mock("../../../ui/art/catalogImages", () => ({ catalogBitmap: source.bitmap }));
-vi.mock("../../../ui/art/artRaster", () => ({ rasterizeSvg: source.bitmap }));
 afterEach(() => { vi.unstubAllGlobals(); source.bitmap.mockReset(); });
 
 function context(draw = vi.fn()) {
@@ -49,9 +48,10 @@ describe("Lens scratch backings", () => {
   it.each([false, true])("releases portal blur scratch and only unadopted source images (failure=%s)", async (fail) => {
     const h = harness(fail), input = bitmap();
     source.bitmap.mockResolvedValue(input);
-    const key = await ensurePortalPicture({ kind: "catalog", id: "city-copenhagen" }, "lens-light", 80, 2, 1, h.textures);
+    const key = await ensurePortalPicture({ kind: "catalog", id: "sky-istanbul" }, "lens-light", 80, 2, 1, h.textures);
     expect(h.made).toHaveLength(1);
     expect(h.made[0]).toMatchObject({ width: 0, height: 0 });
+    expect(source.bitmap).toHaveBeenCalledWith("sky-istanbul", 80, 40, 2);
     if (fail) {
       expect(key).toBeNull();
       expect(input.close).toHaveBeenCalledTimes(1);

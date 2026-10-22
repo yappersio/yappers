@@ -618,7 +618,7 @@ export function createRingFlight(options: RingFlightOptions): PortalDirector {
       const zoom = view === null || ctx.viewport.w === 0 ? 1 : view.innerWidth / ctx.viewport.w;
       const { w, h, dpr } = ctx.viewport;
       const spaceId = req.arrivalKey.startsWith("space:") ? req.arrivalKey.slice("space:".length) : null;
-      const line = lineColor(spaceId ?? req.arrivalKey, req.to.place);
+      const line = lineColor(spaceId ?? req.arrivalKey);
 
       // -- the route bar: where the flight starts and the train heads ------------------------
       const strip = options.routeBar ? ctx.regions.chrome : null;

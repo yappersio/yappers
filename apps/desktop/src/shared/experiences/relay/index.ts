@@ -13,15 +13,11 @@ export const relayPack = definePack({
   palettes: { "relay-dark": RELAY_DARK_PALETTE },
   motion: RELAY_MOTION,
   art: async () => {
-    const [place, thumb, avatar, empty] = await Promise.all([
-      import("./art/renderPlace"),
-      import("./art/renderThumb"),
+    const [avatar, empty] = await Promise.all([
       import("./art/renderAvatar"),
       import("./art/renderEmpty"),
     ]);
     return {
-      renderPlace: place.renderPlace,
-      renderThumb: thumb.renderThumb,
       renderAvatar: avatar.renderAvatar,
       renderEmpty: empty.renderEmpty,
     };

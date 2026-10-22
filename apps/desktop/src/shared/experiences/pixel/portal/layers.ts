@@ -1,8 +1,7 @@
 // The block rebuild's layers and pictures (design-system 4.5 "Portal";
 // the mockup's `buildPortal` and `.pcard`). On the main thread, only at
-// Prepare: each place's picture for the worker -- a generated place's scene
-// grid (one pixel per 24 px cell) or an artwork's crop at its own
-// resolution, framed as the mockup frames it -- kept in the texture cache
+// Prepare: each place's picture for the worker -- an artwork's crop at its
+// own resolution, framed as the mockup frames it -- kept in the texture cache
 // (so a hover's preparation serves the click) and handed to the worker as
 // clones; the covered area (everything under the skyline bar); the canvas
 // layer; and the travel card with its three dithered copies (the mockup's
@@ -15,16 +14,14 @@
 import type { PortalContext } from "../../../theme/themePack";
 import type { LookId } from "../../../theme/experiences";
 import type { PlaceRef } from "../../../../state/appearance/spaceArtStore";
-import { catalogBitmap,catalogCoverCrop } from "../../../ui/art/catalogImages";
-import { derivePlace, placeKey } from "../../../ui/art/placeModel";
-import { requestQuietIdle } from "../../../ui/portal/appQuiet";
+import { catalogBitmap } from "../../../ui/art/catalogImages";
+import { SOFTEN_CSS_PX } from "../../../ui/art/catalogModel";
+import { placeKey } from "../../../ui/art/placeModel";
 import { textureKey, textures } from "../../../ui/portal/textureCache";
 import { PORTAL_LAYER_ATTRIBUTE } from "../../../ui/portal/types";
-import { gridPixels, spriteRects, spriteSize } from "../art/pixelArt";
-import { PIXEL_ART_VERSION } from "../artVersion";
-import { sceneGrid } from "../art/renderPlace";
+import { spriteRects, spriteSize } from "../art/pixelArt";
 import { landmarkSprite } from "../art/sprites";
-import { METER_SEGMENTS, MOSAIC_PX } from "./curves";
+import { METER_SEGMENTS } from "./curves";
 import { syncAnatomy } from "../../../ui/anatomy";
 
 /** The covered area in zoomed CSS px. */
@@ -55,95 +52,51 @@ export function coveredArea(ctx: PortalContext): Area {
 // ---------------------------------------------------------------------------
 // Pictures.
 
-/** How the worker reads a picture: a scene grid, an artwork's crop spanning the area, or none. */
+/** An artwork's crop spanning the area, as the worker reads it. */
 export interface PortalPicture {
   key: string;
-  mode: "grid" | "picture";
   /** CSS px of the area the picture spans from its top left corner. */
   spanW: number;
   spanH: number;
 }
 
-/** Catalog pictures fill the stage with a centered cover crop. */
-export function catalogCrop(area:{w:number;h:number}) {return catalogCoverCrop(area.w,area.h);}
-
-/** The texture key of a place's portal picture for `area`. */
-export function pictureKey(place: PlaceRef, area: Area, look: LookId, dpr: number): string {
-  // A scene grid depends on the look, the cell count and the generator's version; a crop on the area only.
-  return textureKey({
-    look,
-    kind: "pixel-portal",
-    placeKey: place.kind === "catalog" ? placeKey(place) : `${placeKey(place)}@${PIXEL_ART_VERSION}`,
-    width: Math.round(area.w),
-    height: Math.round(area.h),
-    dpr: place.kind === "catalog" ? 1 : dpr,
-  });
+/** The texture key of a place's portal picture for `area`; a crop depends on the area only. */
+export function pictureKey(place: PlaceRef, area: Area, look: LookId): string {
+  return textureKey({ look, kind: "pixel-portal", placeKey: placeKey(place), width: Math.round(area.w), height: Math.round(area.h), dpr: 1 });
 }
 
-function describe(place: PlaceRef, area: Area, key: string): PortalPicture {
-  if (place.kind === "catalog") return { key, mode: "picture", spanW: area.w, spanH: area.h };
-  return { key, mode: "grid", spanW: Math.ceil(area.w / MOSAIC_PX) * MOSAIC_PX, spanH: Math.ceil(area.h / MOSAIC_PX) * MOSAIC_PX };
+function describe(area: Area, key: string): PortalPicture {
+  return { key, spanW: area.w, spanH: area.h };
 }
 
 /** A picture already in the texture cache, or null. */
-export function readyPicture(place: PlaceRef, area: Area, look: LookId, dpr: number): PortalPicture | null {
-  const key = pictureKey(place, area, look, dpr);
-  return textures.has(key) ? describe(place, area, key) : null;
+export function readyPicture(place: PlaceRef, area: Area, look: LookId): PortalPicture | null {
+  const key = pictureKey(place, area, look);
+  return textures.has(key) ? describe(area, key) : null;
 }
 
 const baking = new Map<string, Promise<PortalPicture | null>>();
 
 /**
- * Makes a place's picture for `area` and keeps it in the texture cache: a
- * generated place's scene grid (tiny), or an artwork's crop at the
- * artwork's own resolution (the worker scales it). Concurrent calls share
- * one bake; a failed decode resolves null.
+ * Makes a place's picture for `area` (an artwork's crop at the artwork's
+ * own resolution, softened by `SOFTEN_CSS_PX` for the sets that soften; the
+ * worker scales it) and keeps it in the texture cache. Concurrent calls
+ * share one bake; a failed decode resolves null.
  */
-export function bakePicture(place: PlaceRef, area: Area, look: LookId, dpr: number): Promise<PortalPicture | null> {
-  const key = pictureKey(place, area, look, dpr);
-  if (textures.has(key)) return Promise.resolve(describe(place, area, key));
+export function bakePicture(place: PlaceRef, area: Area, look: LookId): Promise<PortalPicture | null> {
+  const key = pictureKey(place, area, look);
+  if (textures.has(key)) return Promise.resolve(describe(area, key));
   const running = baking.get(key);
   if (running !== undefined) return running;
   const bake = (async () => {
-    let bitmap: ImageBitmap;
-    if (place.kind === "catalog") {
-      bitmap=await catalogBitmap(place.id,look,Math.round(area.w),Math.round(area.h));
-    } else {
-      const grid = sceneGrid(derivePlace(place), look, Math.ceil(area.w / MOSAIC_PX), Math.ceil(area.h / MOSAIC_PX));
-      bitmap = await createImageBitmap(new ImageData(gridPixels(grid), grid.w, grid.h));
-    }
-    textures.put(key, bitmap);
-    return describe(place, area, key);
+    // The area is in CSS px and the bitmap has one pixel per CSS px.
+    textures.put(key, await catalogBitmap(place.id, Math.round(area.w), Math.round(area.h), SOFTEN_CSS_PX));
+    return describe(area, key);
   })()
     .catch(() => null)
     .finally(() => baking.delete(key));
   baking.set(key, bake);
   return bake;
-}
-
-/**
- * Makes the pictures of `places` for the area under a `chromeH` px bar in a
- * `width` x `height` window, one per idle callback, so a portal's Prepare
- * finds them made (the artworks' decode is the slow part). Returns a cancel.
- */
-export function warmPictures(places: readonly PlaceRef[], chromeH: number, size: { width: number; height: number }, look: LookId, dpr: number): () => void {
-  const area: Area = { x: 0, y: chromeH, w: size.width, h: Math.max(1, size.height - chromeH) };
-  const queue = [...places];
-  let cancelIdle: () => void = () => undefined;
-  let cancelled = false;
-  // Each picture waits for idle time in a quiet app (no portal, no switch).
-  const next = () => {
-    const place = queue.shift();
-    if (place === undefined) return;
-    void bakePicture(place, area, look, dpr).finally(() => {
-      if (!cancelled) cancelIdle = requestQuietIdle(next);
-    });
-  };
-  cancelIdle = requestQuietIdle(next);
-  return () => {
-    cancelled = true;
-    cancelIdle();
-  };
 }
 
 // ---------------------------------------------------------------------------
@@ -225,7 +178,7 @@ function cardElement(doc: Document, text: CardText, to: PlaceRef, area: Area): {
   kicker.append(from, icon(doc, ARROW), entering);
   const title = layer(doc, "div", "title");
   const plate = layer(doc, "span", "sprite");
-  const sprite = landmarkSprite(derivePlace(to));
+  const sprite = landmarkSprite(to);
   const size = spriteSize(sprite);
   const svg = doc.createElementNS(SVG, "svg");
   svg.setAttribute("viewBox", `0 0 ${size.w} ${size.h}`);

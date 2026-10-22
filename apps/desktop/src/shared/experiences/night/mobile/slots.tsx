@@ -27,10 +27,10 @@ export function TabMarker(_props: MobileSlotProps["MobileTabMarker"]) {
 }
 
 export function DockItem({ item, current }: MobileSlotProps["MobileDockItem"]) {
-  const icon=useSpaceIconUrl(item.spaceId),art=usePlaceArt({place:item.place,kind:"thumb",size:48});
+  const icon=useSpaceIconUrl(item.spaceId),art=usePlaceArt({place:item.place,kind:"thumb"});
   const url=icon??(art.status==="url"?art.url:null);
   return <span data-scope="night-mobile" data-part="station" data-current={current?"":undefined} className="mobile-night-station"
-    style={{"--mobile-night-line":lineColor(item.spaceId,item.place)} as CSSProperties} aria-hidden="true">
+    style={{"--mobile-night-line":lineColor(item.spaceId)} as CSSProperties} aria-hidden="true">
     <span className="mobile-night-station-window">{url?<img src={url} alt="" draggable={false}/>:<b>{item.code}</b>}</span>
   </span>;
 }

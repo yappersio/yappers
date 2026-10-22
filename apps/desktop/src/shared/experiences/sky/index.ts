@@ -4,22 +4,17 @@
 
 import type { DecorKit } from "../../theme/decorSlots";
 import { definePack, type ArtKit, type PortalKit } from "../../theme/themePack";
-import { SKY_ART_VERSION } from "./artVersion";
 import { SKY_MOTION } from "./motionProfile";
 import { SKY_PALETTES } from "./palettes";
 import { PreviewArt } from "./PreviewArt";
 import { PhonePreviewArt } from "./PhonePreviewArt";
 
 async function loadArt(): Promise<ArtKit> {
-  const [place, thumb, avatar, empty] = await Promise.all([
-    import("./art/renderPlace"),
-    import("./art/renderThumb"),
+  const [avatar, empty] = await Promise.all([
     import("./art/renderAvatar"),
     import("./art/renderEmpty"),
   ]);
   return {
-    renderPlace: place.renderPlace,
-    renderThumb: thumb.renderThumb,
     renderAvatar: avatar.renderAvatar,
     renderEmpty: empty.renderEmpty,
   };
@@ -55,5 +50,4 @@ export const skyPack = definePack({
   mobile: () => import("./mobile").then((module) => module.skyMobileKit),
   // The concept's voice stage takes the context sheet's room: no column beside it.
   voiceContext: "none",
-  artVersion: SKY_ART_VERSION,
 });

@@ -26,7 +26,7 @@
     .mobile-shell[data-channel="open"] .mobile-stage::after { content:""; position:absolute; inset-block:12px; inset-inline-end:0; inline-size:4px; pointer-events:none; background:repeating-linear-gradient(180deg,var(--hub-line-strong) 0 1px,transparent 1px 8px); }
     .mobile-main-list { position:relative; z-index:var(--hub-layer-local-raised); }
     .mobile-shell :is(.mobile-stage-content,.mobile-main-list,.mobile-home,.mobile-dm-surface,.mobile-channel-view,.mobile-message-view,.hub-scope-timeline.hub-part-viewport) { background:transparent; }
-    .mobile-shell[data-backdrop]:not([data-overview]) .mobile-stage-content { background:color-mix(in srgb,var(--hub-surface-reading-solid) 95%,transparent); }
+    .mobile-shell[data-backdrop]:not([data-overview]):not([data-list="messages"]) .mobile-stage-paper { background:color-mix(in srgb,var(--hub-surface-reading-solid) 95%,transparent); }
     .mobile-shell .hub-scope-empty-state.hub-part-root { padding:16px; border:1px solid var(--hub-line-default); border-radius:var(--hub-radius-fixed-12); background:color-mix(in srgb,var(--hub-surface-reading-solid) 95%,transparent); }
     .mobile-home { padding:12px; gap:12px; }
     .mobile-home-section { padding:12px; border:1px solid var(--hub-line-default); border-radius:var(--hub-radius-fixed-12); background:color-mix(in srgb,var(--hub-surface-reading-solid) 94%,transparent); }

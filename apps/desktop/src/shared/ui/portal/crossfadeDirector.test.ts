@@ -104,8 +104,8 @@ function context(): { ctx: PortalContext; root: FakeNode & Record<string, unknow
 
 const req: PortalRequest = {
   kind: "space",
-  from: { place: { kind: "catalog", id: "city-istanbul" }, label: "Home" },
-  to: { place: { kind: "generated", seed: "s", variant: 0 }, label: "Night Shift", code: "NSH" },
+  from: { place: { kind: "catalog", id: "sky-istanbul" }, label: "Home" },
+  to: { place: { kind: "catalog", id: "night-paris" }, label: "Night Shift", code: "NSH" },
   navigate: () => undefined,
   arrivalKey: "s",
 };

@@ -39,10 +39,11 @@ import { LOCAL_KEY } from "./people.mjs";
 const open = { kind: "open" };
 
 // The device-local places of the two city Spaces (state/appearance/spaceArtStore.ts's
-// `PlaceRef`, design-system 11.2) in every experience below: Istanbul shows its
-// catalog image; Tokyo has none, so its Space keeps the look's default place.
+// `PlaceRef`, design-system 11.2) in every experience below: Istanbul shows the
+// experience's own Istanbul (Open Sky's for a set without cities); Tokyo has none,
+// so its Space keeps the look's default place.
 const ART_TOKYO = null;
-const ART_ISTANBUL = { kind: "catalog", id: "city-istanbul" };
+const artIstanbul = (set) => ({ kind: "catalog", id: `${set}-istanbul` });
 
 /** A `previewContacts()`-shaped contact record, built directly (bypassing `fixtures/people.mjs`'s own roster, which this module must not collide with or mutate). */
 function contact(personKey, displayName, about, status) {
@@ -1261,13 +1262,10 @@ const RELAY_CONTACTS = [
  * `previewLook.ts`'s `seedPreviewSpaceArt` before mount) names, by Space key,
  * every Space the mockup itself draws with the Tokyo or Istanbul artwork,
  * read from each mockup's own place/env/img data (cited per experience
- * below). A Space key absent from `places` keeps the store's own default
- * generated place -- every mockup's remaining Spaces are its own bespoke
- * drawn/generated scenes (a distinct hue and seed each, or a distinct SVG
- * scene builder), never a plain re-grade of the two owner photographs, so
- * none of them map to either artwork id, and none of them encode a variant
- * (0-3) our own generated place recognises: seeding them would just fix them
- * to the same variant 0 the store already defaults to.
+ * below). A Space key absent from `places` keeps the store's own default: a
+ * catalog image of the look's own set picked by the Space's id. Every
+ * mockup's remaining Spaces are its own bespoke drawn scenes, never a plain
+ * re-grade of the two owner photographs, so none of them map to a catalog id.
  *
  * `switcherOrder` lists every one of the experience's Space keys top to
  * bottom exactly as the mockup's own switcher/rail/door column shows them
@@ -1287,19 +1285,9 @@ export const MOCKUP_EXPERIENCES = {
     activeSpaceKey: "sky-tokyo",
     chatChannelKey: "general",
     voiceChannelKey: "rooftop",
-    // Night Owls, Aurora Lab and Harbor Makers: `placeMood`/`placeVariation`
-    // (shared/experiences/sky/art/renderPlace.ts) hash a generated place's
-    // own `gen:<seed>:<variant>` key, so landing each on the mockup's exact
-    // scene (P2-sky's own rule, batch A round item 5) means a seed whose
-    // hash gives it, not a mood chosen directly -- verified: `fnv1a32` of
-    // each seed below at variant 0 gives `% 16` 0/1/2 (night/aurora/golden)
-    // and `(h >>> 2) & 3` 0 (the mockup's own scene, unmirrored, unreseeded).
     places: {
       "sky-tokyo": ART_TOKYO,
-      "sky-istanbul": ART_ISTANBUL,
-      "sky-owls": { kind: "generated", seed: "night-owls-4", variant: 0 },
-      "sky-aurora": { kind: "generated", seed: "aurora-lab-10", variant: 0 },
-      "sky-harbor": { kind: "generated", seed: "harbor-makers-24", variant: 0 },
+      "sky-istanbul": artIstanbul("sky"),
     },
     switcherOrder: ["sky-tokyo", "sky-istanbul", "sky-owls", "sky-aurora", "sky-harbor"],
     // PEOPLE.deniz.name (line ~1314): "Deniz Aydın", not the generic preview
@@ -1329,7 +1317,7 @@ export const MOCKUP_EXPERIENCES = {
     activeSpaceKey: "night-tokyo",
     chatChannelKey: "general",
     voiceChannelKey: "lounge",
-    places: { "night-tokyo": ART_TOKYO, "night-istanbul": ART_ISTANBUL },
+    places: { "night-tokyo": ART_TOKYO, "night-istanbul": artIstanbul("night") },
     switcherOrder: ["night-tokyo", "night-istanbul", "night-hubdev-14", "night-owls-3", "night-film-2"],
     // PEOPLE.arda.name (line ~911): "Arda Demir", the mockup's own local
     // viewer, not the generic preview profile's "Deniz".
@@ -1360,7 +1348,7 @@ export const MOCKUP_EXPERIENCES = {
     activeSpaceKey: "lens-tokyo",
     chatChannelKey: "trip-planning",
     voiceChannelKey: "lounge",
-    places: { "lens-tokyo": ART_TOKYO, "lens-istanbul": ART_ISTANBUL },
+    places: { "lens-tokyo": ART_TOKYO, "lens-istanbul": artIstanbul("sky") },
     switcherOrder: ["lens-tokyo", "lens-istanbul", "lens-fjord", "lens-night", "lens-kiln"],
     // PEOPLE.deniz.name (line ~826): "Deniz Aydın".
     localDisplayName: "Deniz Aydın",
@@ -1387,7 +1375,7 @@ export const MOCKUP_EXPERIENCES = {
     activeSpaceKey: "horizon-tokyo",
     chatChannelKey: "general",
     voiceChannelKey: "lounge",
-    places: { "horizon-tokyo": ART_TOKYO, "horizon-istanbul": ART_ISTANBUL },
+    places: { "horizon-tokyo": ART_TOKYO, "horizon-istanbul": artIstanbul("sky") },
     switcherOrder: [
       "horizon-kernel",
       "horizon-owls",
@@ -1423,7 +1411,7 @@ export const MOCKUP_EXPERIENCES = {
     activeSpaceKey: "pixel-tokyo",
     chatChannelKey: "general",
     voiceChannelKey: "rooftop",
-    places: { "pixel-tokyo": ART_TOKYO, "pixel-istanbul": ART_ISTANBUL },
+    places: { "pixel-tokyo": ART_TOKYO, "pixel-istanbul": artIstanbul("pixel") },
     switcherOrder: [
       "pixel-tokyo",
       "pixel-istanbul",
@@ -1448,21 +1436,9 @@ export const MOCKUP_EXPERIENCES = {
     activeSpaceKey: "relay-tky",
     chatChannelKey: "general",
     voiceChannelKey: "lounge",
-    // NSH/FLB (relay/art/renderPlace.ts): a "generated" place's archetype and
-    // accentHue come from `derivePlace`'s own hash of `seed`+`variant`
-    // (shared/ui/art/placeModel.ts), then renderPlace.ts's own `schemeIndex`
-    // buckets accentHue into one of its three night or two field colour
-    // schemes -- so landing a specific scheme, like a Space's line colour
-    // (fixtures/mockups.mjs's own night entry below), means search-picking a
-    // seed/variant pair whose hash lands there, not choosing a scheme
-    // directly. Both land on scheme 0, each renderer's first (the mockup's
-    // own Night Shift purple-sky-and-lavender-moon poster; its own Field Lab
-    // dark-ground-cream-contours poster).
     places: {
       "relay-tky": ART_TOKYO,
-      "relay-ist": ART_ISTANBUL,
-      "relay-nsh": { kind: "generated", seed: "relay-nsh", variant: 1 },
-      "relay-flb": { kind: "generated", seed: "relay-flb", variant: 0 },
+      "relay-ist": artIstanbul("relay"),
     },
     switcherOrder: ["relay-tky", "relay-ist", "relay-nsh", "relay-flb"],
     // PEOPLE.emre.name (line ~967): "Emre Kaya", the mockup's own local

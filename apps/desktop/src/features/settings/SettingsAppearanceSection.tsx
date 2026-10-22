@@ -21,19 +21,10 @@ import type {
   AppearanceMotion,
   AppearancePortals,
 } from "../../state/appearance/appearanceSchema";
-import {
-  setHomePlace,
-  useHomePlace,
-  type PlaceRef,
-} from "../../state/appearance/spaceArtStore";
+import { setHomePlace, useHomePlace } from "../../state/appearance/spaceArtStore";
 import { SettingsGroup, SettingsPage, SettingsResult, SettingsRow } from "./SettingsPage";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
-export function homePlaceKey(place:PlaceRef):string {return place.kind==="catalog"?place.id:`scene-${place.variant}`;}
-export function homePlaceFromKey(key:string,accountId:string):PlaceRef|null {
-  if(isCatalogImageId(key))return {kind:"catalog",id:key};
-  const match=/^scene-([0-3])$/.exec(key);return match===null?null:{kind:"generated",seed:accountId,variant:Number(match[1]) as 0|1|2|3};
-}
 
 /**
  * The Play preview of design-system 10.12.3: a contained crossfade between
@@ -98,8 +89,8 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
   const [homeIntent,setHomeIntent]=useState<{accountId:string;look:string;key:string}|null>(null);
   const homeIntentRef=useRef<{accountId:string;look:string;key:string}|null>(null);
   const scope=`${accountId}:${look}`;const homeScope=useRef(scope);homeScope.current=scope;
-  const displayedHome=homeIntent?.accountId===accountId&&homeIntent.look===look?homeIntent.key:homePlaceKey(homePlace);
-  function persistHomeIntent(){const intent=homeIntentRef.current;if(homeScope.current!==scope||intent?.accountId!==accountId||intent.look!==look)return;const place=homePlaceFromKey(intent.key,accountId);if(place!==null)setHomePlace(place);}
+  const displayedHome=homeIntent?.accountId===accountId&&homeIntent.look===look?homeIntent.key:homePlace.id;
+  function persistHomeIntent(){const intent=homeIntentRef.current;if(homeScope.current!==scope||intent?.accountId!==accountId||intent.look!==look)return;if(isCatalogImageId(intent.key))setHomePlace({kind:"catalog",id:intent.key});}
   useEffect(()=>{homeIntentRef.current=null;setHomeIntent(null);},[accountId,look]);
 
   // Leaving the section with an uncommitted preview rolls back instantly
@@ -145,7 +136,7 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
 
       {/* The picker spans the group: its legend names it, the group's description says what it is. */}
       <SettingsGroup description={text.homePlaceDescription}>
-        <BackdropPicker key={`${accountId}:${look}`} seed={accountId} look={look} legend={text.homePlace} value={displayedHome}
+        <BackdropPicker key={`${accountId}:${look}`} look={look} legend={text.homePlace} value={displayedHome}
           onValueIntent={(key)=>{if(homeScope.current!==scope)return;const intent={accountId,look,key};homeIntentRef.current=intent;setHomeIntent(intent);}}
           onValueChange={(key)=>{if(homeScope.current===scope&&homeIntentRef.current?.accountId===accountId&&homeIntentRef.current.look===look&&homeIntentRef.current.key===key)persistHomeIntent();}}/>
       </SettingsGroup>

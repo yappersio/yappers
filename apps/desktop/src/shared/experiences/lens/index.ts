@@ -4,22 +4,17 @@
 
 import type { DecorKit } from "../../theme/decorSlots";
 import { definePack, type ArtKit, type PortalKit } from "../../theme/themePack";
-import { LENS_ART_VERSION } from "./artVersion";
 import { LENS_MOTION } from "./motionProfile";
 import { LENS_PALETTES } from "./palettes";
 import { PreviewArt } from "./PreviewArt";
 import { PhonePreviewArt } from "./PhonePreviewArt";
 
 async function loadArt(): Promise<ArtKit> {
-  const [place, thumb, avatar, empty] = await Promise.all([
-    import("./art/renderPlace"),
-    import("./art/renderThumb"),
+  const [avatar, empty] = await Promise.all([
     import("./art/renderAvatar"),
     import("./art/renderEmpty"),
   ]);
   return {
-    renderPlace: place.renderPlace,
-    renderThumb: thumb.renderThumb,
     renderAvatar: avatar.renderAvatar,
     renderEmpty: empty.renderEmpty,
   };
@@ -55,5 +50,4 @@ export const lensPack = definePack({
   mobile: () => import("./mobile").then((module) => module.lensMobileKit),
   // The concept's #voice keeps a context column: the voice session (connection, audio).
   voiceContext: "session",
-  artVersion: LENS_ART_VERSION,
 });

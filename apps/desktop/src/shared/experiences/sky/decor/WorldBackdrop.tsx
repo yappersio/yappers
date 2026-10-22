@@ -200,11 +200,10 @@ function GlassLayer({ place, look, dpr, loops }: { place: PlaceRef; look: LookId
     () => textures.has(glassKey),
     () => false,
   );
-  const artwork = false; // Catalog pixels are already look-authored; generated pixels retain their kit grade.
   useEffect(() => {
     if (!ready || canvas.current === null) return;
-    paintGlass(canvas.current, glassKey, textures, look, artwork, size);
-  }, [artwork, glassKey, look, ready, size]);
+    paintGlass(canvas.current, glassKey, textures, size);
+  }, [glassKey, ready, size]);
   useGlassClip(layer);
   return (
     <div ref={layer} data-scope="world" data-part="glass" className="hub-has-scope hub-scope-world hub-has-part hub-part-glass">
@@ -229,11 +228,10 @@ export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
   const glassMaterial = useStore(appliedAppearanceStore, (state) => state.effective.material === "glass");
   // Forced colours hide the world: nothing of it animates then.
   const loops = !useStore(appliedAppearanceStore, (state) => state.env.forcedColors);
-  const artwork = false; // Catalog pixels are already look-authored; generated pixels retain their kit grade.
   const { width } = useSyncExternalStore(windowSizeStore.subscribe, windowSizeStore.getSnapshot, windowSizeStore.getSnapshot);
 
   // The world texture of this place.
-  const world = usePlaceArt({ place, kind: "world", size: 0 });
+  const world = usePlaceArt({ place, kind: "world" });
   const key = world.status === "bitmap" ? world.key : null;
 
   // The handle outlives place changes: the bitmap on screen is read at call time.
@@ -269,15 +267,15 @@ export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
     if (slotShows(front, key)) return undefined;
     // A world that shows nothing yet (just mounted, even inside a portal) is painted in place.
     if (!slotPainted(front)) {
-      paintWorldSlot(front, key, textures, look, artwork, dpr);
+      paintWorldSlot(front, key, textures, dpr);
       return undefined;
     }
     if (running) {
-      paintWorldSlot(current.slotB(), key, textures, look, artwork, dpr);
+      paintWorldSlot(current.slotB(), key, textures, dpr);
       return undefined;
     }
     const back = current.slotB();
-    if (!paintWorldSlot(back, key, textures, look, artwork, dpr)) return undefined;
+    if (!paintWorldSlot(back, key, textures, dpr)) return undefined;
     const generation = worldSlotGeneration(back);
     const fade = crossfadeWorld(back);
     let done = false;
@@ -303,7 +301,7 @@ export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
         retireCanceledSpare(current, back, () => worldSlotGeneration(back) === generation && slotShows(back, key));
       }
     };
-  }, [artwork, dpr, key, look]);
+  }, [dpr, key]);
 
   // The portal's per-look textures bake at idle once the world is up, so the first travel
   // never waits for them; a look change or an unmount stops the bakes of the old look.

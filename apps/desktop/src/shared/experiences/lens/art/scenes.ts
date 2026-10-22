@@ -1,23 +1,14 @@
 // Aperture's scenes (design-system 4.3, 11.6, 11.7; the mockup's `SCENES`,
-// `sceneFjord`, `sceneNight`, `sceneKiln` and `PLACES`).
+// `PLACES` and `frame()`).
 //
 //   - Person scenes: every avatar is a tiny portal onto a place of its own.
 //     The mockup's fourteen 64 x 64 scenes are carried over verbatim; a
 //     person's scene is `fnv1a32(accountId) % 14` (renderAvatar.ts), the
 //     same rule that picks their colours (palettes.ts).
-//   - Place scenes: a generated Space's place is one of the mockup's three
-//     drawn scenes (the fjord, the night city, the kiln hills) in its
-//     1600 x 900 space, varied by the place's own seed (mirrored, the city's
-//     towers and stars reseeded). Each scene carries the mockup's framings:
-//     `lens` (the switcher's lens: image width `k` times the glass, focal
-//     point `f`), `win` (the header window: image width `W` for a 200 px
-//     box) and `portal` (the portal's full-window camera, at 1440 x 900).
+//   - Framings: how a Space's artwork is framed in the switcher's lens, the
+//     header window and the portal's full-window camera (`PlaceFramings`).
 //
 // Raw colours are allowed in this module (plan 6.6).
-
-/** The place scenes' own coordinate space. */
-export const SCENE_W = 1600;
-export const SCENE_H = 900;
 
 export interface PersonScene {
   key: string;
@@ -161,25 +152,6 @@ export interface PlaceFramings {
 /** New catalog images are centered; no retired-image focal points are reused. */
 export const CATALOG_FRAMINGS:PlaceFramings={lens:{k:1.8,f:[.5,.5]},win:{W:200,f:[.5,.5]},portal:{W:1440,f:[.5,.5]}};
 
-export type SceneKind = "fjord" | "night" | "kiln";
-
-/** The drawn scenes' framings (`PLACES.fjord`, `.night`, `.kiln`), unmirrored. */
-export const SCENE_FRAMINGS: Readonly<Record<SceneKind, PlaceFramings>> = {
-  fjord: { lens: { k: 3.4, f: [0.3, 0.56] }, win: { W: 430, f: [0.42, 0.56] }, portal: { W: 1820, f: [0.5, 0.5] } },
-  night: { lens: { k: 4.2, f: [0.72, 0.3] }, win: { W: 560, f: [0.72, 0.3] }, portal: { W: 1820, f: [0.62, 0.42] } },
-  kiln: { lens: { k: 3.4, f: [0.6, 0.52] }, win: { W: 470, f: [0.47, 0.57] }, portal: { W: 1820, f: [0.6, 0.5] } },
-};
-
-/** A framing seen in a mirror. */
-export function mirrorFramings(framings: PlaceFramings): PlaceFramings {
-  const flip = (f: readonly [number, number]): [number, number] => [1 - f[0], f[1]];
-  return {
-    lens: { k: framings.lens.k, f: flip(framings.lens.f) },
-    win: { W: framings.win.W, f: flip(framings.win.f) },
-    portal: { W: framings.portal.W, f: flip(framings.portal.f) },
-  };
-}
-
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 
 /** Where a picture of `aspect` (width / height) sits in a `bw` x `bh` box (the mockup's `frame()`). */
@@ -193,90 +165,4 @@ export function frameBox(
   const W = Math.max(width, bw, bh * aspect);
   const H = W / aspect;
   return { W, H, x: clamp(bw / 2 - f[0] * W, bw - W, 0), y: clamp(bh / 2 - f[1] * H, bh - H, 0) };
-}
-
-// ---------------------------------------------------------------------------
-// Place scenes (the mockup's `sceneFjord`, `sceneNight`, `sceneKiln`).
-
-/** The Park-Miller generator of the mockup's night city. */
-function parkMiller(seed: number): () => number {
-  let state = seed % 2147483647 || 7;
-  return () => {
-    state = (state * 16807) % 2147483647;
-    return state / 2147483647;
-  };
-}
-
-/** The fjord (`sceneFjord`): definitions are named after `id`, so scenes inlined together never collide. */
-export function fjordScene(id: string): string {
-  return (
-    `<defs><linearGradient id="${id}s" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4C85D6"/><stop offset=".58" stop-color="#CDE0F5"/><stop offset="1" stop-color="#EAF2FA"/></linearGradient>` +
-    `<linearGradient id="${id}w" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4A7FB5"/><stop offset="1" stop-color="#1B3F69"/></linearGradient>` +
-    `<filter id="${id}b" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="9"/></filter></defs>` +
-    `<rect width="1600" height="900" fill="url(#${id}s)"/>` +
-    `<g fill="#FFF4DE" filter="url(#${id}b)"><ellipse cx="250" cy="170" rx="230" ry="58"/><ellipse cx="380" cy="128" rx="130" ry="70"/><ellipse cx="1180" cy="118" rx="270" ry="66"/><ellipse cx="1060" cy="92" rx="120" ry="60"/><ellipse cx="1420" cy="236" rx="170" ry="38"/><ellipse cx="700" cy="250" rx="150" ry="26"/></g>` +
-    `<path d="M0 470 140 392 260 452 420 300 560 440 700 372 860 486 1000 350 1160 460 1300 322 1460 432 1600 380V600H0Z" fill="#8FA7CB"/>` +
-    `<path d="M0 600 180 420 300 520 470 330 650 560 1600 560V600Z" fill="#4E72A0"/><path d="M900 600 1080 372 1230 520 1360 402 1600 600Z" fill="#3E6291"/>` +
-    `<path d="M470 330 520 380 492 392 474 372 452 394 430 372ZM1080 372 1124 420 1100 428 1084 412 1064 430 1048 412ZM1360 402 1396 434 1376 442 1362 430 1344 444Z" fill="#F4F7FB"/>` +
-    `<rect y="588" width="1600" height="312" fill="url(#${id}w)"/>` +
-    `<g stroke="#fff" stroke-opacity=".26" stroke-width="3" stroke-linecap="round"><path d="M300 650h120M520 700h200M980 660h160M1200 742h120M180 780h90M760 820h140"/></g>` +
-    `<rect x="760" y="556" width="46" height="32" fill="#C9553A"/><path d="M752 558 783 536 814 558Z" fill="#7A2F22"/><rect x="774" y="570" width="10" height="18" fill="#5A2319"/>`
-  );
-}
-
-const f0 = (value: number) => value.toFixed(0);
-
-/**
- * The night city (`sceneNight`): stars, the moon and its halo, towers with
- * lit windows. The mockup's own seed is 7; other places reseed it. Windows
- * are three paths (one per brightness), so the scene stays small.
- */
-export function nightScene(id: string, seed: number): string {
-  const rnd = parkMiller(seed);
-  let stars = "";
-  for (let index = 0; index < 90; index += 1) {
-    const cx = f0(rnd() * 1600);
-    const cy = f0(rnd() * 520);
-    const r = (rnd() * 1.8 + 0.6).toFixed(1);
-    const opacity = (rnd() * 0.6 + 0.3).toFixed(2);
-    stars += `<circle cx="${cx}" cy="${cy}" r="${r}" fill="#fff" opacity="${opacity}"/>`;
-  }
-  let city = "";
-  const lit = ["", "", ""];
-  let x = 0;
-  while (x < 1600) {
-    const w = 50 + rnd() * 90;
-    const h = 120 + rnd() * 300;
-    city += `M${f0(x)} ${f0(900 - h)}h${f0(w + 1)}V900H${f0(x)}Z`;
-    for (let wy = 900 - h + 18; wy < 880; wy += 22) {
-      for (let wx = x + 10; wx < x + w - 10; wx += 16) {
-        if (rnd() > 0.62) {
-          const bucket = Math.min(2, Math.floor(rnd() * 3));
-          lit[bucket] += `M${f0(wx)} ${f0(wy)}h7v10h-7Z`;
-        }
-      }
-    }
-    x += w;
-  }
-  return (
-    `<defs><linearGradient id="${id}s" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0B1230"/><stop offset=".62" stop-color="#26356E"/><stop offset="1" stop-color="#6A5A9E"/></linearGradient>` +
-    `<radialGradient id="${id}m"><stop offset="0" stop-color="#F6ECCB" stop-opacity=".35"/><stop offset="1" stop-color="#F6ECCB" stop-opacity="0"/></radialGradient></defs>` +
-    `<rect width="1600" height="900" fill="url(#${id}s)"/>${stars}` +
-    `<circle cx="1170" cy="230" r="220" fill="url(#${id}m)"/><circle cx="1170" cy="230" r="70" fill="#F6ECCB"/><circle cx="1196" cy="214" r="62" fill="#27366F" opacity=".18"/>` +
-    `<path d="${city}" fill="#0A0F26"/>` +
-    lit.map((d, index) => (d === "" ? "" : `<path d="${d}" fill="#F4C56B" opacity="${(0.6 + index * 0.17).toFixed(2)}"/>`)).join("")
-  );
-}
-
-/** The kiln hills (`sceneKiln`). */
-export function kilnScene(id: string): string {
-  return (
-    `<defs><linearGradient id="${id}s" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#E6946C"/><stop offset=".5" stop-color="#F5C79A"/><stop offset="1" stop-color="#FBE7CB"/></linearGradient>` +
-    `<filter id="${id}b" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="14"/></filter></defs>` +
-    `<rect width="1600" height="900" fill="url(#${id}s)"/><circle cx="1010" cy="430" r="150" fill="#FFF3DC"/>` +
-    `<g fill="#FFF6E6" opacity=".8" filter="url(#${id}b)"><ellipse cx="560" cy="250" rx="80" ry="40"/><ellipse cx="610" cy="190" rx="60" ry="36"/><ellipse cx="660" cy="130" rx="50" ry="30"/></g>` +
-    `<path d="M0 610C200 520 380 540 560 580S920 520 1120 560 1440 600 1600 540V900H0Z" fill="#D98A5E"/>` +
-    `<path d="M480 620C480 520 520 470 540 420V330H600V420C620 470 660 520 660 620Z" fill="#7A3E2A"/>` +
-    `<path d="M0 700C240 640 460 660 700 690S1180 650 1600 690V900H0Z" fill="#BF6A45"/><path d="M0 790C300 750 600 770 900 790S1400 770 1600 790V900H0Z" fill="#93472F"/>`
-  );
 }

@@ -4,8 +4,7 @@
 //
 // - An artwork is cropped from the full picture as the mockup frames it
 //   (`.scene-tokyo`, `.scene-istanbul`: the picture stretched over a box that
-//   puts the city's horizon on the apex); a generated place is the pack's
-//   scene (art/renderPlace.ts) rasterised once.
+//   puts the city's horizon on the apex).
 // - Worlds are taller than the window (`WORLD_BLEED` above and below), so a
 //   portal can roll them about the pivot without showing an edge.
 // - The frost (the mockup's `backdrop-filter: blur(30px) saturate(190%)
@@ -21,14 +20,12 @@
 
 import type { PlaceRef } from "../../../state/appearance/spaceArtStore";
 import type { TextureCache } from "../../theme/themePack";
-import { rasterizeSvg } from "../../ui/art/artRaster";
 import { catalogBitmap } from "../../ui/art/catalogImages";
-import { derivePlace, placeKey } from "../../ui/art/placeModel";
+import { SOFTEN_CSS_PX } from "../../ui/art/catalogModel";
+import { placeKey } from "../../ui/art/placeModel";
 import { bake } from "../../ui/portal/effectsClient";
 import { textureKey } from "../../ui/portal/textureCache";
 import { currentWorldTarget, normalizeWorldTarget, type WorldTarget } from "../../ui/portal/worldBakeQueue";
-import { HORIZON_ART_VERSION } from "./artVersion";
-import { renderScene } from "./art/renderPlace";
 import { APEX_Y, WORLD_BLEED } from "./geometry";
 
 export type HorizonTextureKind = "horizon-world" | "horizon-glass";
@@ -55,8 +52,7 @@ function devicePx(value: number, dpr: number): number {
 
 /**
  * The texture key of a place's world or frost for `target`, framed with its
- * horizon at `apexY` (the shell's apex unless a stage frames it lower); a
- * generated place's key carries the generator's version.
+ * horizon at `apexY` (the shell's apex unless a stage frames it lower).
  */
 export function horizonKey(
   kind: HorizonTextureKind,
@@ -66,8 +62,7 @@ export function horizonKey(
 ): string {
   target = normalizeWorldTarget(target);
   const region = worldRegion(target);
-  const base =
-    place.kind === "generated" ? `${placeKey(place)}@${HORIZON_ART_VERSION}` : placeKey(place);
+  const base = placeKey(place);
   const id = apexY === APEX_Y ? base : `${base}^${Math.round(apexY)}`;
   return textureKey({
     look: target.look,
@@ -82,12 +77,11 @@ export function horizonKey(
 // ---------------------------------------------------------------------------
 // Baking.
 
-function renderWorld(place: PlaceRef, target: WorldTarget, apexY: number): Promise<ImageBitmap> {
-  if(place.kind==="catalog"){const region=worldRegion(target);return catalogBitmap(place.id,target.look,devicePx(region.w,target.dpr),devicePx(region.h,target.dpr));}
+function renderWorld(place: PlaceRef, target: WorldTarget): Promise<ImageBitmap> {
   const region = worldRegion(target);
-  const frame = { width: target.width, height: target.height, apexY };
-  const svg = renderScene(derivePlace(place), target.look, frame, region);
-  return rasterizeSvg(svg, devicePx(region.w, target.dpr), devicePx(region.h, target.dpr));
+  const w = devicePx(region.w, target.dpr);
+  const h = devicePx(region.h, target.dpr);
+  return catalogBitmap(place.id, w, h, SOFTEN_CSS_PX * target.dpr);
 }
 
 /** False once the look, pixel ratio or window size moved on: the bake's result is dropped. */
@@ -142,7 +136,7 @@ export function bakeHorizonWorld(
   const unpinGlass = textures.pin(glass);
   const promise = (async () => {
     if (!textures.has(world)) {
-      const bitmap = await renderWorld(place, target, apexY);
+      const bitmap = await renderWorld(place, target);
       if (!stillCurrent(target)) {
         bitmap.close();
         return null;

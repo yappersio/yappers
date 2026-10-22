@@ -18,7 +18,7 @@ export function MobileSpaceArt({ item, current = false, index }: { item: Switche
   // switch reads an existing bitmap; no art generation or large blur belongs in its animation.
   useEffect(() => {
     if (kit.spaceSwitch === undefined) return;
-    const timer = window.setTimeout(() => queueWorldBakes([item.place], undefined, "resident"), 1_000);
+    const timer = window.setTimeout(() => queueWorldBakes([item.place]), 1_000);
     return () => window.clearTimeout(timer);
   }, [kit.spaceSwitch, key, look]);
   const image = useSpaceIconUrl(item.spaceId);

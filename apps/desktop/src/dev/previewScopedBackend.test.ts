@@ -1388,7 +1388,7 @@ describe("preview mockup experiences", () => {
     "mockup-relay",
   ];
 
-  it("keys every experience's switcherOrder to exactly its own Spaces, and its places to at least the Tokyo/Istanbul artwork", () => {
+  it("keys every experience's switcherOrder to exactly its own Spaces, and its places to exactly the Tokyo/Istanbul artwork", () => {
     expect([...MOCKUP_EXPERIENCE_KEYS].sort()).toEqual(Object.keys(TOKYO_ISTANBUL_KEYS).sort());
     for (const expKey of MOCKUP_EXPERIENCE_KEYS) {
       const experience = MOCKUP_EXPERIENCES[expKey];
@@ -1398,12 +1398,11 @@ describe("preview mockup experiences", () => {
       const keys = TOKYO_ISTANBUL_KEYS[expKey];
       if (keys === undefined) throw new Error(`no Tokyo/Istanbul keys for ${expKey}`);
       const [tokyoKey, istanbulKey] = keys;
-      // "At least": relay also seeds its own Night Shift/Field Lab places
-      // (its own generated posters, not the owner photographs), on top of
-      // the pair every experience gives its Tokyo/Istanbul Space.
-      expect(experience.places).toMatchObject({
+      // Istanbul is the experience's own Istanbul; Aperture and Horizon have no cities of their own.
+      const set = expKey === "lens" || expKey === "horizon" ? "sky" : expKey;
+      expect(experience.places).toEqual({
         [tokyoKey]: null,
-        [istanbulKey]: { kind: "catalog", id: "city-istanbul" },
+        [istanbulKey]: { kind: "catalog", id: `${set}-istanbul` },
       });
     }
   });
@@ -1459,10 +1458,9 @@ describe("night's own line colours (P5/Night visual review)", () => {
   // regression check on the specific keys `fixtures/mockups.mjs` search-picked
   // to land there, not a fact about `lineColor` itself.
   it("lands Yappers Dev, Night Owls and Film Club on their own mockup line colour", () => {
-    const generated = (spaceId: string) => ({ kind: "generated" as const, seed: spaceId, variant: 0 as const });
-    expect(lineColor(previewIds.space("night-hubdev-14"), generated("night-hubdev-14"))).toBe("#AFA3FF");
-    expect(lineColor(previewIds.space("night-owls-3"), generated("night-owls-3"))).toBe("#FF8FB8");
-    expect(lineColor(previewIds.space("night-film-2"), generated("night-film-2"))).toBe("#B6EE7E");
+    expect(lineColor(previewIds.space("night-hubdev-14"))).toBe("#AFA3FF");
+    expect(lineColor(previewIds.space("night-owls-3"))).toBe("#FF8FB8");
+    expect(lineColor(previewIds.space("night-film-2"))).toBe("#B6EE7E");
   });
 });
 

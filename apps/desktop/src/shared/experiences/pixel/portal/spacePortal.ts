@@ -147,12 +147,12 @@ export interface RebuildOptions {
  * does not wait (the worker then draws the void).
  */
 async function pictures(req: PortalRequest, area: Area, ctx: PortalContext, waitFor: boolean) {
-  const { look, viewport } = ctx;
+  const { look } = ctx;
   const places = [req.from.place, req.to.place];
-  const ready = places.map((place) => readyPicture(place, area, look, viewport.dpr));
-  const bakes = places.map((place, index) => (ready[index] === null ? bakePicture(place, area, look, viewport.dpr) : null));
+  const ready = places.map((place) => readyPicture(place, area, look));
+  const bakes = places.map((place, index) => (ready[index] === null ? bakePicture(place, area, look) : null));
   if (waitFor) await Promise.all(bakes);
-  return places.map((place, index) => ready[index] ?? readyPicture(place, area, look, viewport.dpr));
+  return places.map((place, index) => ready[index] ?? readyPicture(place, area, look));
 }
 
 function refOf(
@@ -169,7 +169,7 @@ function refOf(
   };
   (["a", "b"] as const).forEach((side, index) => {
     const picture = found[index];
-    params[`${side}Mode`] = picture === null ? "flat" : picture.mode;
+    params[`${side}Mode`] = picture === null ? "flat" : "picture";
     if (picture !== null) {
       params[`${side}SpanW`] = picture.spanW;
       params[`${side}SpanH`] = picture.spanH;

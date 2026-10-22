@@ -10,9 +10,8 @@
 // re-resolves and dithers out (the mockup's `paintPortal`, block by block
 // from the bottom-left origin). `quick` (480 ms) dithers the old place in,
 // steps its mosaic over to the new one and dithers out. Both draw from two
-// pictures: a place's scene grid (one pixel per 24 px cell, drawn without
-// smoothing) or a picture spanning the area (an artwork's crop), or a flat
-// void colour where a picture is missing. Mosaic colours are computed here
+// pictures: a picture spanning the area (an artwork's crop), or a flat void
+// colour where a picture is missing. Mosaic colours are computed here
 // at create, from the pictures themselves, or read from the grids the params
 // carry (the artworks' precomputed ones). A review freeze draws one frame
 // of the same program on the main thread (`spacePortal.ts`).
@@ -65,14 +64,13 @@ function lcg(seed: number): () => number {
   };
 }
 
-type Mode = "grid" | "picture" | "flat";
+type Mode = "picture" | "flat";
 
 interface Picture {
   bitmap: ImageBitmap | null;
   /** CSS px of the area the bitmap spans from its top left corner. */
   spanW: number;
   spanH: number;
-  smooth: boolean;
   /** The 24 px mosaic colours, row by row, and the 48 px block colours. */
   fine: string[];
   coarse: string[];
@@ -114,7 +112,7 @@ function rgb(r: number, g: number, b: number): string {
 }
 
 /** The mosaic colours of a picture: fine 24 px cells, coarse 48 px blocks (the mean of four). */
-function mosaic(bitmap: ImageBitmap | null, spanW: number, spanH: number, smooth: boolean, cols: number, rows: number, flat: string) {
+function mosaic(bitmap: ImageBitmap | null, spanW: number, spanH: number, cols: number, rows: number, flat: string) {
   const fine: string[] = [];
   const coarse: string[] = [];
   const blockCols = Math.ceil(cols / 2);
@@ -125,7 +123,6 @@ function mosaic(bitmap: ImageBitmap | null, spanW: number, spanH: number, smooth
   const small = new OffscreenCanvas(cols, rows);
   const ctx = small.getContext("2d");
   if (ctx === null) return { fine: new Array<string>(cols * rows).fill(flat), coarse: new Array<string>(blockCols * blockRows).fill(flat) };
-  ctx.imageSmoothingEnabled = smooth;
   ctx.imageSmoothingQuality = "high";
   const sw = (bitmap.width * cols * MOSAIC_PX) / spanW;
   const sh = (bitmap.height * rows * MOSAIC_PX) / spanH;
@@ -212,10 +209,9 @@ function setup(input: WorkerDrawInput) {
     const bitmap = mode === "flat" ? null : (input.bitmaps[next++] ?? null);
     const spanW = num(params, `${side}SpanW`, areaW);
     const spanH = num(params, `${side}SpanH`, areaH);
-    const smooth = mode === "picture";
     const given = text(params, `${side}Fine`, "") !== "";
-    const colours = given ? givenMosaic(params, side, fineCols, fineRows) : mosaic(bitmap, spanW, spanH, smooth, fineCols, fineRows, flat);
-    return { bitmap, spanW, spanH, smooth, ...colours };
+    const colours = given ? givenMosaic(params, side, fineCols, fineRows) : mosaic(bitmap, spanW, spanH, fineCols, fineRows, flat);
+    return { bitmap, spanW, spanH, ...colours };
   };
   const a = picture("a");
   const b = picture("b");
@@ -273,7 +269,6 @@ function sharp(ctx: OffscreenCanvasRenderingContext2D, picture: Picture, block: 
   }
   const scaleX = bitmap.width / picture.spanW;
   const scaleY = bitmap.height / picture.spanH;
-  ctx.imageSmoothingEnabled = picture.smooth;
   ctx.drawImage(
     bitmap,
     block.c * BLOCK_PX * scaleX,

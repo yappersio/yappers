@@ -9,7 +9,7 @@
 
 import { useI18n } from "../../../../i18n/I18nProvider";
 import type { SpacePeekProps } from "../../../theme/decorSlots";
-import { placeFramings } from "../art/renderPlace";
+import { CATALOG_FRAMINGS } from "../art/scenes";
 import { Aperture } from "./aperture";
 import { RING_PX } from "./SpaceSwitcher";
 
@@ -26,7 +26,6 @@ export function SpacePeek({ item, anchor }: SpacePeekProps) {
   if (current) facts.push(text.here);
   else if (item.voiceLive === true) facts.push(shell.voiceHere);
   const glass = LENS - 2 * RING_PX;
-  const framings = placeFramings(item.place);
   return (
     <div data-scope="space-peek" data-part="root" data-current={current ? "" : undefined}
       className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-root"
@@ -38,7 +37,7 @@ export function SpacePeek({ item, anchor }: SpacePeekProps) {
           className="hub-has-scope hub-scope-space-peek hub-has-part hub-part-glass"
         >
           {item.syncing === null && (
-            <Aperture place={item.place} w={glass} h={glass} width={framings.lens.k * glass * 0.55} f={framings.lens.f} />
+            <Aperture place={item.place} w={glass} h={glass} width={CATALOG_FRAMINGS.lens.k * glass * 0.55} f={CATALOG_FRAMINGS.lens.f} />
           )}
         </span>
       </span>

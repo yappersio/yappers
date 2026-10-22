@@ -10,7 +10,7 @@ import type { CloudKind } from "../art/sprites";
 import type { PixelLook } from "../palettes";
 
 /** The bar's height (`--hub-layout-chrome-h`) and where its art starts (the lower 44 px). */
-export const BAR_H = 84;
+const BAR_H = 84;
 const ART_TOP = 40;
 
 /** The first landmark's centre and the pitch between landmarks (the mockup's `BAR_ITEMS`). */

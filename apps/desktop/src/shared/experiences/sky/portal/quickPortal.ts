@@ -78,7 +78,7 @@ export const quickPortal: PortalDirector = {
     const target = currentWorldTarget();
     const destination = worldKey(req.to.place, target);
     const rim = skyTextureKey("sky-rim", ctx.look, ctx.viewport.dpr);
-    if (ctx.textures.get(destination) === null) void bakeWorld(req.to.place, target, "resident").catch(() => null);
+    if (ctx.textures.get(destination) === null) void bakeWorld(req.to.place, target).catch(() => null);
     if (ctx.textures.get(rim) === null) void ensureSkyTexture("sky-rim", ctx.look, ctx.viewport.dpr, ctx.textures).catch(() => null);
     const scene = await buildIrisScene(
       req,

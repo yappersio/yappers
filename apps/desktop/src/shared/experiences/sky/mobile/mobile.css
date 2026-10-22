@@ -30,7 +30,7 @@
     .mobile-sky-world .mobile-sky-soft { mask-image:var(--hub-paint-shared-experiences-sky-mobile-mobile-13); }
     .mobile-sky-light { background:var(--sky-world-light); }
     .mobile-shell :is(.mobile-stage-content,.mobile-main-list,.mobile-home) { background:transparent; }
-    .mobile-shell[data-backdrop]:not([data-overview]) .mobile-stage-content { background:var(--mobile-sky-paper); }
+    .mobile-shell[data-backdrop]:not([data-overview]):not([data-list="messages"]) .mobile-stage-paper { background:var(--mobile-sky-paper); }
     .mobile-main-list { position:relative; z-index:var(--hub-layer-local-raised); }
     .mobile-shell .hub-scope-spaces-dashboard.hub-part-mobile-sort { padding:8px; border:1px solid var(--hub-line-default); border-radius:var(--hub-radius-fixed-18); background:var(--hub-surface-reading-solid); }
     .mobile-dm-list > ul { border:1px solid var(--hub-line-default); border-radius:var(--hub-radius-fixed-22); overflow:hidden; background:var(--mobile-sky-paper); box-shadow:var(--sky-shadow-glass); }
