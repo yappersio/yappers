@@ -24,10 +24,6 @@ export const experiencePixelMessages: MessageCatalog["experiencePixel"] = {
     voice: "Burada ses a\u00e7\u0131k",
     owner: "Sahibi",
   },
-  channelStart: {
-    welcome: "#{name} kanal\u0131na ho\u015f geldin",
-    body: "{space} i\u00e7inde bu kanal\u0131n ba\u015f\u0131. Mesajlar u\u00e7tan uca \u015fifrelidir ve \u00fcyelerin cihazlar\u0131nda durur.",
-  },
   linkMap: {
     you: "Sen",
     more: (count: number) => `+${count}`,
@@ -40,7 +36,7 @@ export const experiencePixelMessages: MessageCatalog["experiencePixel"] = {
   building: {
     choose: "Bina se\u00e7",
     title: (space: string) => `Bina: ${space}`,
-    description: "Bu Space şehirde hangi bina olsun, seç. Bu cihazda saklanır.",
+    description: "Bu Space şehirde hangi bina olsun, seç.",
     automatic: "Otomatik",
     use: "Binay\u0131 kullan",
     failed: "Bina bu cihazda kaydedilemedi.",

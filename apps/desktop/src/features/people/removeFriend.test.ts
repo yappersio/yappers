@@ -53,7 +53,7 @@ describe("removeFriendRequest", () => {
     const request = removeFriendRequest(YUKI, "Yuki", TEXT, run, () => true);
     expect(request.title).toBe("Remove Yuki?");
     expect(request.description).toBe(
-      "You will no longer be friends on either side. Either of you can send a new request later.",
+      "You'll no longer be friends. Either of you can send a new request.",
     );
     expect(request.confirmLabel).toBe("Remove friend");
     expect(request.tone).toBe("danger");

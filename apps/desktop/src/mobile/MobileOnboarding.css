@@ -107,9 +107,6 @@
   :root[data-mobile-runtime] .hub-scope-onboarding-card.hub-part-actions > :last-child:nth-child(odd) {
     grid-column: 1 / -1;
   }
-  :root[data-mobile-runtime] .hub-scope-onboarding-card.hub-part-actions .hub-scope-button.hub-part-label {
-    white-space: normal;
-  }
   :root[data-mobile-runtime] .hub-scope-onboarding-card[data-step="backup"] .hub-scope-onboarding-card.hub-part-actions {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }

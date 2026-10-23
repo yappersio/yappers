@@ -59,7 +59,7 @@ export const callsMessages: MessageCatalog["calls"] = {
       case "declined":
         return incoming ? "Reddettin" : "Reddedildi";
       case "busy":
-        return incoming ? "Aramadayken gelen cevapsız arama" : "Meşgul";
+        return incoming ? "Cevapsız arama (meşguldün)" : "Meşgul";
       case "unavailable":
         return "Ulaşılamadı";
       case "cancelled":
@@ -86,7 +86,7 @@ export const callsMessages: MessageCatalog["calls"] = {
   noticeVoiceLost: (channel: string) => `${channel} kanalındaki ses bitti.`,
   noticeVoiceLostUnknown: "Ses bitti.",
   noticeAudioDeviceLost:
-    "Mikrofonun ya da hoparlörün çalışmıyor. Arama sürüyor; cihaz gelince yeniden bağlanır.",
+    "Mikrofonun ya da hoparlörün durdu. Geri gelince yeniden bağlanır.",
   noticeAudioDeviceFallback:
     "Ses cihazın gitti. Geri gelene kadar sistemin varsayılan cihazı kullanılıyor.",
   noticeAudioDeviceBack: "Ses cihazın geri geldi.",
@@ -110,15 +110,15 @@ export const callsMessages: MessageCatalog["calls"] = {
   askDescriptionStopStream: "Bu ses kanalından çıkarsan ekran paylaşımın biter.",
   askAlsoStopsStream: "Ekran paylaşımın da durur.",
   askDescriptionLeave: (channel: string) =>
-    `Aynı anda tek aramada olabilirsin. Önce ${channel} kanalından çıkarsın.`,
+    `Aynı anda tek arama. Önce ${channel} kanalından çıkarsın.`,
   askDescriptionHangUp: (current: string) =>
-    `Aynı anda tek aramada olabilirsin. Önce ${current} ile arama biter.`,
+    `Aynı anda tek arama. Önce ${current} ile arama biter.`,
   askDescriptionCancel: (current: string) =>
-    `Aynı anda tek aramada olabilirsin. Önce ${current} araması iptal edilir.`,
+    `Aynı anda tek arama. Önce ${current} araması iptal edilir.`,
   askDescriptionDecline: (caller: string) =>
-    `Aynı anda tek aramada olabilirsin. Önce ${caller} kişisinin araması reddedilir.`,
+    `Aynı anda tek arama. Önce ${caller} kişisinin araması reddedilir.`,
   askDescriptionLeaveDecline: (channel: string, caller: string) =>
-    `Aynı anda tek aramada olabilirsin. Önce ${channel} kanalından çıkarsın ve ${caller} kişisinin araması reddedilir.`,
+    `Aynı anda tek arama. Önce ${channel} kanalından çıkarsın, ${caller} aramasını reddedersin.`,
   confirmLeaveAndCall: "Çık ve ara",
   confirmHangUpAndCall: "Kapat ve ara",
   confirmCancelAndCall: "İptal et ve ara",
@@ -126,7 +126,7 @@ export const callsMessages: MessageCatalog["calls"] = {
   confirmLeaveDeclineAndCall: "Çık, reddet ve ara",
   confirmCancelAndJoin: "İptal et ve katıl",
   confirmHangUpAndJoin: "Kapat ve katıl",
-  confirmStopStreamAndMove: "Yayını durdur ve geç",
+  confirmStopStreamAndMove: "Durdur ve geç",
   unknownChannel: "bu ses kanalı",
   askChanged: "Bu arada araman değişti. Tekrar dene.",
   endFailed: "Arama bitmedi. Tekrar dene.",

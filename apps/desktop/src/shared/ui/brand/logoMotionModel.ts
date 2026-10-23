@@ -6,7 +6,13 @@ export type LogoMotionEvent =
   | { kind: "reduced"; value: boolean } | { kind: "hidden"; value: boolean };
 export const LOGO_TYPING_SETTLE_MS = 1_200;
 export const INITIAL_LOGO_MOTION: LogoMotionState = { typing: false, settling: false, notifyEpoch: 0, notifying: false, reduced: false, hidden: false };
+/** The same state object when nothing changed, so a key press while typing renders nothing. */
 export function logoMotion(state: LogoMotionState, event: LogoMotionEvent): LogoMotionState {
+  const next = nextLogoMotion(state, event);
+  return (Object.keys(next) as (keyof LogoMotionState)[]).every((key) => next[key] === state[key]) ? state : next;
+}
+
+function nextLogoMotion(state: LogoMotionState, event: LogoMotionEvent): LogoMotionState {
   switch (event.kind) {
     case "reset": return { ...INITIAL_LOGO_MOTION, reduced: state.reduced, hidden: state.hidden, notifyEpoch: state.notifyEpoch + 1 };
     case "input": return { ...state, typing: true, settling: false };

@@ -26,7 +26,7 @@ export const voiceMessages: MessageCatalog["voice"] = {
   linkConnecting: "Bağlanıyor…",
   linkReconnecting: "Yeniden bağlanıyor…",
   linkRelayed: (name: string) =>
-    `${name} ile doğrudan değil, sunucu üzerinden bağlısın; ses gecikebilir.`,
+    `${name} sunucu üzerinden; ses gecikebilir.`,
   blocked: "Engellendi",
   blockedHint: "Onu engelledin, bu yüzden sesini duymazsın.",
 
@@ -65,8 +65,8 @@ export const voiceMessages: MessageCatalog["voice"] = {
   pathRelayShort: "Sunucu",
   pathRelayShortRtt: (ms: number) => `Sunucu · ${ms} ms`,
   viaRelay: "Sunucuyla",
-  relayedTag: "Sunucu üzerinden",
-  relayNote: "Doğrudan değil, sunucu üzerinden bağlı; ses gecikebilir.",
+  relayedTag: "Sunucudan",
+  relayNote: "Sunucu üzerinden; ses gecikebilir.",
   emptyTitle: "Henüz kimse yok.",
   emptyDescription: "Başlamak için katıl.",
   joinVoice: "Sese katıl",
@@ -108,24 +108,24 @@ export const voiceMessages: MessageCatalog["voice"] = {
   e2eeTopic: "uçtan uca şifreli",
   e2eeWord: "Şifreli",
   e2eeVoiceHint: "Ses uçtan uca şifreli",
-  sealedRelays: "Sunucular yalnızca şifreli paketleri iletir",
-  relayNodeHint: "Sunucu · yalnızca şifreli paketleri iletir",
+  sealedRelays: "Sunucular sesini duyamaz",
+  relayNodeHint: "Sunucu · sesini duyamaz",
   tileRelayHint: (look: "night" | "lens") =>
     look === "night"
-      ? "Henüz doğrudan yol yok · ses uçtan uca şifreli kalır"
-      : "Henüz doğrudan yol yok. Ses uçtan uca şifreli kalır.",
+      ? "Sunucu üzerinden · yine uçtan uca şifreli"
+      : "Sunucu üzerinden. Yine uçtan uca şifreli.",
   panelRelayHintSealed: (name: string) =>
-    `${name} ile henüz doğrudan yol yok; ses sunucudan geçer ve uçtan uca şifreli kalır`,
+    `${name} sunucu üzerinden; ses uçtan uca şifreli kalır`,
   sessionRelayLead: (names: readonly string[], locale: string, look: "relay" | "lens") => {
     const list = new Intl.ListFormat(locale, { type: "conjunction" }).format(names);
     return look === "lens"
-      ? `${list}, doğrudan yol açılana kadar sunucu üzerinden bağlı.`
+      ? `${list}, şimdilik sunucu üzerinden bağlı.`
       : `${list}, sunucu üzerinden bağlı.`;
   },
   sessionRelayBody: (look: "relay" | "lens") =>
     look === "lens"
       ? "Ses uçtan uca şifreli kalır."
-      : "Ses uçtan uca şifreli kalır; sunucu okuyamadığı paketleri iletir.",
+      : "Ses uçtan uca şifreli kalır; sunucu duyamaz.",
 
   // Voice panel.
   panelLabel: "Ses",
@@ -140,9 +140,9 @@ export const voiceMessages: MessageCatalog["voice"] = {
   relayPeer: (name: string) => `${name} sunucu üzerinden`,
   pttShort: "Bas-konuş",
   pingLabel: (ms: number) => `Buradaki en yüksek gecikme: ${ms} ms`,
-  pingHint: "Bu cihaz ile diğerleri arasındaki en yüksek gecikme.",
+  pingHint: "Bu aramadaki en yüksek gecikme.",
   relayChipLabel: (count: number) => `${count} kişi sunucu üzerinden bağlı`,
-  relayChipHint: "Doğrudan değil, sunucu üzerinden bağlı; ses gecikebilir.",
+  relayChipHint: "Sunucu üzerinden; ses gecikebilir.",
   mute: "Mikrofonu kapat",
   deafen: "Sesi kapat",
   settings: "Ses ayarları",
@@ -158,9 +158,9 @@ export const voiceMessages: MessageCatalog["voice"] = {
       case "full":
         return "Burası dolu (75 kişi).";
       case "full_capacity":
-        return "Burası dolu: üyelerin bağlantıları daha fazla kişiyi kaldırmıyor.";
+        return "Bu arama şu an daha fazla kişi alamıyor.";
       case "needs_update":
-        return "Daha fazla kişinin katılması için buradaki birinin Yappers'ı güncellemesi gerekiyor.";
+        return "Daha fazla kişi için buradaki biri Yappers'ı güncellemeli.";
       case "struggling":
         return "Bağlantın zorlanıyor: aynı anda daha az kişiyi duyuyorsun.";
       case "reconnecting":
@@ -189,11 +189,11 @@ export const voiceMessages: MessageCatalog["voice"] = {
   recordKey: "Bir tuş seç",
   recordingKey: "Bir tuşa bas… (Esc iptal eder)",
   clearKey: "Temizle",
-  globalShortcut: "Başka uygulamadayken de çalışsın",
+  globalShortcut: "Başka uygulamada da çalışsın",
   globalShortcutHint: "Bu sırada diğer uygulamalar bu tuşu kullanamaz.",
   globalShortcutActive: "Sesteyken her uygulamada çalışır.",
   globalShortcutFailed: (key: string) =>
-    `${key} tüm uygulamalar için alınamadı; bas-konuş yalnızca Yappers öndeyken çalışıyor. Başka bir tuş seç.`,
+    `${key} tüm uygulamalara atanamadı; yalnızca Yappers'ta çalışır. Başka tuş seç.`,
   modifierCtrl: "Ctrl",
   modifierAlt: "Alt",
   modifierShift: "Shift",
@@ -250,24 +250,24 @@ export const voiceMessages: MessageCatalog["voice"] = {
   volumeRefused: "Ses düzeyi değiştirilemedi.",
 
   // Yapay zekâ gürültü engelleme ve mikrofon testi (deneme turu 1, T17 ve T27), ses ayarlarında.
-  aiNoiseSuppression: "Yapay zekâlı gürültü engelleme",
+  aiNoiseSuppression: "Akıllı gürültü engelleme",
   aiNoiseSuppressionHint:
-    "Sesin gitmeden önce klavye tıkırtısı, vantilatör gibi arka plan gürültülerini temizler. Bu cihazda çalışır.",
+    "Klavye, vantilatör gibi gürültüleri bu cihazda temizler.",
   micTestTitle: "Mikrofon testi",
   micTestDescription:
-    "Mikrofonunun sesini görmek için konuş. Burada söylediklerin kimseye gitmez.",
+    "Mikrofonunu denemek için konuş. Hiçbir şey gönderilmez.",
   micLevel: "Giriş düzeyi",
   micTestStarting: "Mikrofon başlatılıyor…",
   micTestListening: "Mikrofonun dinleniyor.",
   micTestInCall: "Sestesin; gösterge oradaki mikrofonunu gösterir.",
-  micTestMuted: "Mikrofonun kapalı; hiçbir şey gitmez, gösterge oynamaz.",
+  micTestMuted: "Mikrofonun kapalı; hiçbir şey gitmez.",
   micTestFailed: "Mikrofon testi ses cihazlarını açamadı.",
   inputSensitivity: "Giriş duyarlılığı",
   inputSensitivityHint:
-    "Çizginin altındaki sesler gönderilmez. Her şeyi göndermek için kapalı bırak.",
+    "Çizginin altındaki sesler gitmez. Kapalıyken her şey gider.",
   sensitivityValue: (percent: number) => (percent === 0 ? "Kapalı" : `%${percent}`),
   hearMyself: "Kendimi duy",
   hearMyselfHint:
-    "Mikrofon sesini hoparlörden çalar; gürültü engellemeyi deneyebilirsin. Yankı olmasın diye kulaklık kullan.",
+    "Mikrofonunu başkalarının duyacağı gibi duy. Yankı olmasın diye kulaklık tak.",
   hearMyselfInCall: "Sesteyken kullanılamaz.",
 };

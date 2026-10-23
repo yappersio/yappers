@@ -27,19 +27,19 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
   welcomeLead: "Yeni bir hesap aç ya da hesabını bu cihaza getir.",
   backToExperience: "Temalara dön",
   createAccount: "Hesap oluştur",
-  createTitle: "Yappers'ı ilk kez kullanıyorum",
+  createTitle: "Yappers'ta yeniyim",
   createDescription:
     "Hesap oluştur ve 12 kurtarma kelimeni sakla.",
-  existingTitle: "Zaten Yappers kullanıyorum",
+  existingTitle: "Hesabım var",
   existingDescription: "Hesabını bu cihaza getir.",
-  importWithSeed: "Kurtarma kelimelerimle içe aktar",
-  pairThisDevice: "Bu cihazı başka bir cihazla eşleştir",
+  importWithSeed: "Kelimelerle içe aktar",
+  pairThisDevice: "Başka cihazla eşleştir",
   preparing: "Hazırlanıyor",
   entryFailed: "Olmadı",
   backupTitle: "Kurtarma kelimelerin",
-  backupWarningTitle: "Bu kelimeleri bilen herkes hesabını ele geçirebilir",
+  backupWarningTitle: "Bu kelimeleri gizli tut",
   backupWarningBody:
-    "Hesabının tek yedeği bunlar. Bir kâğıda yaz ve güvenli bir yerde sakla.",
+    "Tek yedeğin bunlar; bilen herkes hesabını ele geçirebilir.",
   seedWords: "Kurtarma kelimeleri",
   hideWords: "Kelimeleri gizle",
   hideWordsShort: "Gizle",
@@ -54,12 +54,12 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
   showWord: "Kelimeyi göster",
   verifying: "Kontrol ediliyor",
   backupOpening: "Kurtarma kelimelerin açılıyor…",
-  backupResumeFailed: "Kurtarma kelimelerin yeniden açılamadı",
-  importTitle: "Kurtarma kelimeleriyle içe aktar",
+  backupResumeFailed: "Kelimeler yeniden açılamadı",
+  importTitle: "Kelimelerle içe aktar",
   importSecurityNote:
-    "Hesabını ve hesap yönetimini geri getirir. Mesaj geçmişi kelimelerde yoktur.",
+    "Hesabını ve yönetimini geri getirir. Mesajlar dahil değil.",
   importSpacesNote:
-    "Space'lerin, diğer cihazlarınla eşitlendikçe geri gelir. Hiçbiri çevrimiçi değilse Space'in bir üyesinden aldığın davet bağlantısını aç.",
+    "Space'ler diğer cihazların eşitlenince ya da bir üyenin davetiyle döner.",
   seedWordLabel: (position: number) => `${position}. kelime`,
   seedPasteHint: "Tüm kelimeleri yapıştır ya da tek tek yaz.",
   seedWordCount: (count: number) => `12 ya da 24 kelimeden ${count}`,
@@ -68,10 +68,10 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
     "Rakam ya da noktalama olmadan İngilizce kelimeler kullan.",
   showSeedWords: "Kelimeleri göster",
   clearSeedWords: "Temizle",
-  clearSeedConfirmTitle: "Yazılan kelimeler temizlensin mi?",
+  clearSeedConfirmTitle: "Kelimeler temizlensin mi?",
   clearSeedConfirmBody: "Bu ekranda yazdığın bütün kelimeler silinir.",
   clearSeedConfirmAction: "Kelimeleri temizle",
-  leaveImportConfirmTitle: "Geri dönüp kelimeler temizlensin mi?",
+  leaveImportConfirmTitle: "Geri dönülsün mü?",
   leaveImportConfirmBody: "Ekrandan çıkarsan yazdığın bütün kelimeler silinir.",
   leaveImportConfirmAction: "Geri dön",
   importing: "İçe aktarılıyor",
@@ -88,7 +88,7 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
   aboutPlaceholder: "Kendin hakkında bir satır",
   aboutHelp: "İsteğe bağlı. Arkadaşların görür.",
   profileStatus: "Profil durumu",
-  profileStatusPlaceholder: "Müsait, meşgul ya da kendi durumun",
+  profileStatusPlaceholder: "Müsait, meşgul ya da özel",
   profileStatusHelp: "Seç ya da kendin yaz, en fazla 15 karakter.",
   profileStatusOptions: "Profil durumu seçeneklerini aç",
   profileStatusTemplates: ["Müsait", "Meşgul", "Odaklanıyor", "Uzakta"],
@@ -100,7 +100,7 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
   profileStatusChooseCustom: "Kaydetmeden önce özel durumu listeden seç.",
   profileStatusCount: (count: number, limit: number) => `${count} / ${limit} karakter`,
   profilePrivacy:
-    "Aynı adı başkası da kullanabilir; adın arkadaş olmadan da görünebilir. Hakkında ve durum yalnızca arkadaşlarınla paylaşılır. Durum, çevrimiçi olduğun anlamına gelmez.",
+    "Adın herkese görünebilir. Hakkında ve durumu yalnızca arkadaşların görür.",
   saveProfile: "Profili kaydet",
   finalizationTitle: "Yappers'ın hazır",
   finalizationDetail: "Bu cihazda kontrol edildi.",
@@ -151,9 +151,9 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
   codeExpired: "Bu kodun süresi doldu",
   waitingForNewState: "Diğer cihazın yanıt vermesi bekleniyor.",
   accountSyncing: "Diğer cihazınla eşitleniyor",
-  accountSyncingDetail: "Profilin, arkadaşların ve hesap verilerin diğer cihazından geliyor.",
+  accountSyncingDetail: "Profilin ve arkadaşların diğer cihazından geliyor.",
   devicePreparing: "Kuruluyor",
-  devicePreparingDetail: "Bu cihazın anahtarları hazırlanıyor.",
+  devicePreparingDetail: "Bu cihaz güvenle hazırlanıyor.",
   pairingCancelling: "Eşleştirme iptal ediliyor",
   pairingCancellingDetail: "Bu eşleştirme temizleniyor.",
   pairingInterrupted: "Eşleştirme yarıda kaldı",
@@ -169,11 +169,11 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
   failureTitle: (reason: PairingFailure): string => {
     switch (reason) {
       case "timed_out":
-        return "Eşleştirme zaman aşımına uğradı";
+        return "Eşleştirme süresi doldu";
       case "source_unavailable":
         return "Diğer cihaz bulunamadı";
       case "device_limit":
-        return "Hesabın cihaz sınırına ulaştı";
+        return "Cihaz sınırına ulaşıldı";
       case "interrupted":
         return "Eşleştirme yarıda kaldı";
       case "failed":

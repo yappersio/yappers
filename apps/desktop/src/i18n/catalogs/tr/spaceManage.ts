@@ -14,7 +14,7 @@ export const spaceManageMessages: MessageCatalog["spaceManage"] = {
   deleteSpaceButton: "Space'i sil",
   deleteSpaceTitle: (name: string) => `${name} silinsin mi?`,
   deleteSpaceDetail:
-    "Space tüm üyeler için silinir; geri alınamaz. Bunu yalnızca sahibi yapabilir.",
+    "Tüm üyeler için silinir. Geri alınamaz.",
   deleteSpaceTypePrompt: (name: string) => `Silmek için ${name} yaz.`,
   deleteSpaceConfirm: "Space'i sil",
   deleteSpaceStale: "Bu Space bu arada silindi.",
@@ -38,7 +38,7 @@ export const spaceManageMessages: MessageCatalog["spaceManage"] = {
     "Tüm üyeler için silinir ve sesteki herkes çıkarılır. Geri alınamaz.",
   deleteChannelConnected: "Bu kanalın sesindesin; silersen çıkarsın.",
   deleteChannelConnectedSharing:
-    "Bu kanalın sesindesin ve ekranını paylaşıyorsun; silersen çıkarsın ve yayının durur.",
+    "Silersen çıkarsın ve yayının durur.",
   deleteChannelConfirm: "Kanalı sil",
   deleteChannelStale: "Bu kanal bu arada silindi.",
 

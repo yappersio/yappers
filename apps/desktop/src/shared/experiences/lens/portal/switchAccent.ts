@@ -23,10 +23,7 @@ export function switchAccent(ctx: SwitchAccentContext): Promise<SwitchAccent> {
   syncAnatomy(iris);
   iris.innerHTML = irisSvg();
   const size = Math.hypot(ctx.viewport.w, ctx.viewport.h) * 1.15;
-  const centre =
-    ctx.origin === null
-      ? { x: ctx.viewport.w / 2, y: ctx.viewport.h / 2 }
-      : { x: ctx.origin.x + ctx.origin.width / 2, y: ctx.origin.y + ctx.origin.height / 2 };
+  const centre = { x: ctx.viewport.w / 2, y: ctx.viewport.h / 2 };
   iris.style.position = "absolute";
   iris.style.width = `${size}px`;
   iris.style.height = `${size}px`;

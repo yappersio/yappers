@@ -41,7 +41,7 @@ describe("backup reveal", () => {
     expect(html).toMatch(/<ol[^>]*data-part="word-grid"[^>]*aria-label="Recovery words"/);
     expect(html.match(/data-part="word-cell"/g)).toHaveLength(12);
     for (const word of WORDS.split(" ")) expect(html).toContain(`>${word}</span>`);
-    expect(html).toContain("Anyone with these words can take over your account");
+    expect(html).toContain("Keep these words secret");
     expect(html).toContain("I\u2019ve written them down");
   });
 

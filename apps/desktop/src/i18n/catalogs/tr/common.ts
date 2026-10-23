@@ -26,9 +26,9 @@ export const commonMessages: MessageCatalog["common"] = {
   },
   dialog: {
     discardTitle: "Değişiklikler atılsın mı?",
-    discardDescription: "Bu formdaki değişikliklerin kaydedilmedi.",
+    discardDescription: "Değişikliklerin kaydedilmedi.",
     discard: "Değişiklikleri at",
-    keepEditing: "Düzenlemeye devam et",
+    keepEditing: "Düzenlemeye dön",
   },
   confirm: {
     invalidated: "Bu öğe artık yok.",

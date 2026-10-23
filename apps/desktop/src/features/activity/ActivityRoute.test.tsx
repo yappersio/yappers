@@ -29,7 +29,7 @@ describe("ActivityRoute", () => {
     const html = render();
     expect(hasPart(html, "activity-filters", "root")).toBe(true);
     expect(hasPart(html, "activity-header", "root")).toBe(true);
-    expect(html).toContain("Local network service is running");
+    expect(html).toContain("Network is running");
     expect(hasPart(html, "activity-traffic", "root")).toBe(true);
   });
 
@@ -55,7 +55,7 @@ describe("ActivityRoute", () => {
     expect(byRole(html, "combobox", "Kind")).not.toBeNull();
     expect(byRole(html, "combobox", "State")).not.toBeNull();
     expect(byRole(html, "checkbox", "Needs attention")).not.toBeNull();
-    expect(byRole(html, "button", "Clear filters")?.attrs["aria-disabled"]).toBe("true");
+    expect(byRole(html, "button", "Clear")?.attrs["aria-disabled"]).toBe("true");
   });
 
   it("speaks Turkish", () => {

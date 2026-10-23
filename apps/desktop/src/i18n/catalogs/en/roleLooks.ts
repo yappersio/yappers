@@ -6,7 +6,7 @@ export const roleLooksMessages = {
   // The role form's look fields.
   colorLabel: "Colour",
   colorDescription:
-    "Names of people with this role take this colour. It shifts a little where it would be hard to read.",
+    "Names with this role take this colour, adjusted if hard to read.",
   colorNone: "No colour",
   colorCustomLabel: "Custom colour",
   colorCustomPlaceholder: "#3498DB",
@@ -51,23 +51,23 @@ export const roleLooksMessages = {
     }
   },
   badgeLabel: "Badge",
-  badgeDescription: "A small icon beside their names. Hover it to see which role it belongs to.",
+  badgeDescription: "A small icon beside their names.",
   badgeNone: "No badge",
   badgeChoose: "Choose badge",
   badgeChange: "Change badge",
   badgeRemove: "Remove badge",
-  badgeMissing: "This badge isn't in the icon library any more. Pick another one or remove it.",
+  badgeMissing: "This badge is gone. Pick another or remove it.",
   hoistLabel: "Show members separately",
   hoistDescription: "People with this role get a group of their own in the member list.",
   previewLabel: "Preview",
   previewAdjusted: "Adjusted a little in this look so it stays readable.",
 
   // The role list.
-  hoistedTag: "Shown separately",
+  hoistedTag: "Own group",
 
   // A role that changed under an open form.
   roleDeletedTitle: "This role was deleted",
-  roleDeletedDetail: "Someone deleted it while you were editing, so there is nothing left to save.",
+  roleDeletedDetail: "Someone deleted it while you edited.",
   roleChangedTitle: "This role changed elsewhere",
   roleChangedDetail: "Saving replaces those changes with what you see here.",
 } as const;

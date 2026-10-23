@@ -80,7 +80,7 @@ describe("Activity details' reads and words (review R3-07)", () => {
 describe("Activity status and capabilities", () => {
   it("explains confirmation waiting, local source and last attempt before technical ids", () => {
     const html = details();
-    expect(html).toContain("Waiting for the contact&#x27;s device to confirm delivery.");
+    expect(html).toContain("Waiting for their device to confirm.");
     expect(html).toContain("Based on this device&#x27;s local records.");
     expect(html.indexOf("Last attempt")).toBeLessThan(html.indexOf("Technical details"));
     expect(byRole(html, "button", "Retry")).not.toBeNull();
@@ -92,9 +92,9 @@ describe("Activity status and capabilities", () => {
     const html = details({ ...item, direction: "incoming", state: "unavailable", localDelivery: null,
       issue: { reason: "local_receipt_missing", source: "local_state", retryAvailable: false,
         cancelAvailable: false, needsUserAction: false, recovery: "check_other_device" } });
-    expect(html).toContain("no local receipt details");
-    expect(html).toContain("does not include the original content");
-    expect(html).toContain("another device");
+    expect(html).toContain("no receipt details here");
+    expect(html).toContain("Delivery recorded");
+    expect(html).toContain("your other device");
     expect(byRole(html, "button", "Retry")).toBeNull();
     expect(byRole(html, "button", "Cancel delivery")).toBeNull();
   });
@@ -105,7 +105,7 @@ describe("Activity status and capabilities", () => {
   });
   it("keeps exact retry outcomes distinct from old aggregate delivered/deferred counters", () => {
     expect(activityActionFeedback({ kind: "retry", completedAtMs: 3, outcome: null }, en).message)
-      .toContain("without a verified result");
+      .toContain("No verified result");
     for (const text of [en, tr]) {
       const queued = text.retryOutcome("mailbox_queued");
       expect(queued).not.toEqual(text.retryOutcome("delivered"));
@@ -119,7 +119,7 @@ describe("Activity status and capabilities", () => {
     </I18nProvider>);
     expect(html).toContain("At least 6 messages to sam are waiting");
     expect(html).toContain('aria-expanded="false"');
-    expect(html).toContain("Messages loaded on this page");
+    expect(html).toContain("Open the group to see each delivery");
   });
   it.each(["en", "tr"] as const)("shows native Failed/Cancelled as neutral cancellation in both surfaces (%s)", locale => {
     const cancelled: ActivityItemSnapshot = { ...item, state: "failed", issue: { reason: "cancelled", source: "local_state",
@@ -157,7 +157,7 @@ describe("Activity status and capabilities", () => {
       expect(label.attrs["data-tone"]).toBe("attention");
       expect(label.attrs["data-attention"]).toBe("");
     }
-    expect(textContent(markup)).toContain("Automatic delivery attempts have stopped");
+    expect(textContent(markup)).toContain("Auto-retries stopped");
   });
 });
 

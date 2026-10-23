@@ -61,7 +61,7 @@ describe("askDiscardSend", () => {
     await askDiscardSend(confirm, queue, localId, enCatalog.composer);
     expect(requests).toHaveLength(1);
     expect(requests[0]?.title).toBe("Discard this message?");
-    expect(requests[0]?.description).toContain("cannot be undone");
+    expect(requests[0]?.description).toContain("can't be undone");
     expect(requests[0]?.confirmLabel).toBe("Discard message");
     expect(requests[0]?.tone).toBe("danger");
   });

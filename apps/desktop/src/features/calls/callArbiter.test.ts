@@ -710,7 +710,7 @@ describe("the question that stops a stream", () => {
     const question = callQuestion(text, JOIN_STAGE, [share], names);
     expect(question.title).toBe("Moving stops your stream. Move to Stage?");
     expect(question.description).toBe("Your screen share ends when you leave this voice channel.");
-    expect(question.confirmLabel).toBe("Stop stream and move");
+    expect(question.confirmLabel).toBe("Stop and move");
   });
 
   it("says the stream stops too when the call it is in ends", () => {
@@ -718,7 +718,7 @@ describe("the question that stops a stream", () => {
     const question = callQuestion(text, CALL_KENJI, [share, voice], names);
     expect(question.title).toBe("Leave Lounge and call Kenji?");
     expect(question.description).toBe(
-      "You can be in one call at a time. You leave Lounge first. Your screen share stops too.",
+      "One call at a time. You leave Lounge first. Your screen share stops too.",
     );
     const dm: CallSlot = { kind: "dm", callId: CALL_ID, peerAccountId: AIKO, ringingOut: false };
     expect(callQuestion(text, JOIN_STAGE, [share, dm], names).description).toContain(

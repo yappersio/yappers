@@ -212,7 +212,7 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
           </SettingsGroup>
 
           <SettingsGroup title={text.resources}>
-            <SettingsRow label={text.diskLimit} description={text.diskLimitDetail}>
+            <SettingsRow wide label={text.diskLimit} description={text.diskLimitDetail}>
               <HubNumberField
                 label={text.diskLimit}
                 unit={messages.common.units.gibibyteLong}
@@ -226,7 +226,7 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
                 onCommit={(value) => setDraft({ ...draft, maxDiskGiB: value })}
               />
             </SettingsRow>
-            <SettingsRow label={text.contentLimit} description={text.contentLimitDetail}>
+            <SettingsRow wide label={text.contentLimit} description={text.contentLimitDetail}>
               <HubNumberField
                 label={text.contentLimit}
                 value={draft.maxContentCount}
@@ -242,6 +242,7 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
             <SettingsRow
               label={text.concurrentTransfers}
               description={text.concurrentTransfersDetail}
+              wide
             >
               <HubNumberField
                 label={text.concurrentTransfers}
@@ -255,7 +256,7 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
                 onCommit={(value) => setDraft({ ...draft, maxServeConcurrency: value })}
               />
             </SettingsRow>
-            <SettingsRow label={text.uploadRate} description={text.uploadRateDetail}>
+            <SettingsRow wide label={text.uploadRate} description={text.uploadRateDetail}>
               <HubNumberField
                 label={text.uploadRate}
                 unit={messages.common.units.mebibytesPerSecond}
@@ -269,7 +270,7 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
                 onCommit={(value) => setDraft({ ...draft, maxUploadMiBPerSecond: value })}
               />
             </SettingsRow>
-            <SettingsRow label={text.retention} description={text.retentionDetail}>
+            <SettingsRow wide label={text.retention} description={text.retentionDetail}>
               <HubNumberField
                 label={text.retention}
                 unit={messages.common.units.day}
@@ -287,6 +288,7 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
 
           <SettingsGroup title={text.conditions}>
             <SettingsRow
+              wide
               label={text.network}
               description={text.networkSignal(settings.networkSignal)}
             >
@@ -299,6 +301,7 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
               />
             </SettingsRow>
             <SettingsRow
+              wide
               label={text.battery}
               description={text.batterySignal(settings.batterySignal)}
             >

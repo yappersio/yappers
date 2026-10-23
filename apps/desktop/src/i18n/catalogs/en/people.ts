@@ -10,7 +10,7 @@ export const peopleMessages = {
   prepareFriendInvite: "Retry friend invite",
   friendInviteUnavailable: "The friend invite couldn't be prepared.",
   friendInvitePreparing: "Preparing friend invite…",
-  showFriendInviteQr: "Show friend invite QR",
+  showFriendInviteQr: "Show QR code",
   friendInviteQr: "Friend invite QR",
   friendInviteQrDetail:
     "Share this QR only with the person you want to connect with.",
@@ -36,13 +36,13 @@ export const peopleMessages = {
   moreActions: (name: string) => `More actions for ${name}`,
   blockContactTitle: "Block person",
   blockContactDetail: (name: string) =>
-    `Block ${name}? Future contact requests and messages from this person will be rejected.`,
+    `Block ${name}? Their requests and messages will be refused.`,
   blockContactBoundary:
-    "This does not erase retained local message history.",
+    "Your message history here stays.",
   unblock: "Unblock",
   blockMemberTitle: (name: string) => `Block ${name}?`,
   blockMemberDetail:
-    "Their messages collapse, you won't hear them in voice, and their requests are refused. A friendship ends. They aren't told. You can unblock them in People.",
+    "Their messages collapse, you won't hear them, and any friendship ends. They aren't told.",
   blockMemberAlready: "This person is already blocked.",
   unblockPerson: (name: string) => `Unblock ${name}`,
   unblockTitle: (name: string) => `Unblock ${name}?`,
@@ -51,7 +51,7 @@ export const peopleMessages = {
   removeFriend: "Remove friend",
   removeFriendTitle: (name: string) => `Remove ${name}?`,
   removeFriendDetail:
-    "You will no longer be friends on either side. Either of you can send a new request later.",
+    "You'll no longer be friends. Either of you can send a new request.",
   removeFriendNotFriend: "This person isn't your friend anymore.",
   dismissOutcome: "Dismiss",
   relationshipError: (code: string) =>
@@ -82,15 +82,15 @@ export const peopleMessages = {
   ): string => {
     switch (kind) {
       case "direct_verified":
-        return "Request receipt verified";
+        return "Request delivered";
       case "mailbox_submitted":
-        return "Request submitted to mailbox";
+        return "Request in their mailbox";
       case "deferred":
-        return "Request queued for retry";
+        return "Request queued";
       case "retry_later":
         return "They can't take requests right now";
       case "degraded":
-        return "Request outcome needs attention";
+        return "Request needs attention";
     }
   },
   requestOutcomeDetail: (
@@ -103,9 +103,9 @@ export const peopleMessages = {
   ): string => {
     switch (kind) {
       case "direct_verified":
-        return "The recipient verified receipt of this request.";
+        return "They received your request.";
       case "mailbox_submitted":
-        return "Submitted and queued for retrieval. Recipient delivery is not verified.";
+        return "Waiting in their mailbox; not confirmed yet.";
       case "deferred":
         return "This device will try again. Keep Yappers running.";
       case "retry_later":
@@ -124,20 +124,19 @@ export const peopleMessages = {
   ): string => {
     switch (issue) {
       case "receipt_unverified":
-        return "A direct receipt was not verified.";
+        return "Delivery wasn't confirmed.";
       case "delivery_state_degraded":
-        return "Delivery state is degraded.";
+        return "Delivery state couldn't be read.";
       case "network_refresh_failed":
-        return "Network state refresh failed.";
+        return "Couldn't refresh the network state.";
       case "friend_invite_preparation_failed":
-        return "Local friend invite preparation failed.";
+        return "Couldn't prepare the friend invite.";
     }
   },
   sendRequest: "Send request",
   sendingRequest: "Sending…",
   requestSources: {
     groupTitle: "Friend requests",
-    groupDescription: "Who can send you a friend request.",
     withCode: "People who have my code",
     withCodeDescription: "Anyone you gave your code, link or QR code.",
     fromSpaces: "Members of Spaces we share",

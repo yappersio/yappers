@@ -11,10 +11,6 @@ export const experienceLensMessages: MessageCatalog["experienceLens"] = {
   peek: {
     here: "Buradas\u0131n",
   },
-  channelStart: {
-    title: "#{name} kanal\u0131na ho\u015f geldin",
-    body: "Bu kanal üyelerin cihazlarında durur ve cihazlar her buluştuğunda eşitlenir.",
-  },
   portal: {
     members: (count: number) => `${count} \u00fcye`,
     channels: (count: number) => `${count} kanal`,

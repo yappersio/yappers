@@ -37,7 +37,7 @@ function prompt(overrides: Partial<PanicPromptViewProps> = {}, locale: Locale = 
 }
 
 function wipeButton(html: string) {
-  return byRole(html, "button", "Wipe this device") ?? byRole(html, "button", "Bu cihazdaki verileri sil");
+  return byRole(html, "button", "Wipe this device") ?? byRole(html, "button", "Cihaz\u0131 sil");
 }
 
 afterEach(() => panicStore.getState().hide());
@@ -46,12 +46,8 @@ describe("the panic prompt", () => {
   it("says in plain words what is lost, asks for the app password and nothing else", () => {
     const html = prompt();
     expect(html).toContain("Wipe this device?");
-    expect(html).toContain("erases your account keys, messages, files and settings");
-    expect(html).toContain("restarts Yappers as if it were just installed");
-    // A call or transfer under way is one of the things a wipe ends.
-    expect(html).toContain("A call or file transfer that is running ends.");
-    expect(html).toContain("cannot be undone");
-    expect(html).toContain("Enter your app password to go on.");
+    expect(html).toContain("Erases all Yappers data here.");
+    expect(html).toContain("can&#x27;t be undone");
     expect(html).toMatch(/type="password"/u);
     expect(html).toContain("App password");
     expect(html).toContain("Show password");
@@ -118,7 +114,7 @@ describe("the panic prompt", () => {
 
   it("speaks Turkish, with none of the English left", () => {
     const html = prompt({}, "tr");
-    expect(html).toContain("Bu cihazdaki veriler silinsin mi?");
+    expect(html).toContain("Bu cihaz silinsin mi?");
     expect(html).toContain("Uygulama parolas\u0131");
     expect(wipeButton(html)).not.toBeNull();
     expect(byRole(html, "button", "Vazge\u00e7")).not.toBeNull();

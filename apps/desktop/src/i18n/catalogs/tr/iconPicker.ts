@@ -261,7 +261,7 @@ export const iconPickerMessages: MessageCatalog["iconPicker"] = {
   },
   label: "Simgeler",
   searchLabel: "Simge ara",
-  searchPlaceholder: "Ada veya anahtar kelimeye göre ara",
+  searchPlaceholder: "Simge ara",
   clearSearch: "Aramayı temizle",
   categoriesLabel: "Simge kategorileri",
   all: "Tümü",

@@ -308,7 +308,6 @@ export function ScopedCreateChannelFields({
       </HubField>
       <HubField
         label={form.channelIconLabel}
-        description={form.channelIconDescription}
         messageLines={1}
       >
         <ScopedIconField

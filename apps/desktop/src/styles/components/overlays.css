@@ -153,10 +153,7 @@
 }
 
 .hub-scope-menu.hub-part-item-label {
-  display: -webkit-box;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  display: block;
 }
 
 :is(.hub-scope-menu, .hub-scope-select).hub-part-item-description {
@@ -750,7 +747,11 @@
   font-stretch: var(--hub-type-dialog-title-stretch);
   letter-spacing: var(--hub-type-dialog-title-tracking);
   text-transform: var(--hub-type-dialog-title-case);
-  overflow-wrap: anywhere;
+  /* One line (UI polish pass): our questions are written to fit; a name in one ends in an ellipsis. */
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .hub-scope-dialog.hub-part-description {
@@ -799,9 +800,9 @@
 .hub-scope-dialog.hub-part-feedback-notice[data-tone="warning"] { color: var(--hub-warning-ink); }
 .hub-scope-dialog.hub-part-feedback-notice[data-tone="positive"] { color: var(--hub-positive-ink); }
 
+/* The actions stay on one row: their labels are short and never wrap (UI polish pass). */
 .hub-scope-dialog.hub-part-footer {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--hub-space-2);
@@ -810,8 +811,8 @@
 
 .hub-scope-dialog.hub-part-footer-secondary {
   display: flex;
-  flex-wrap: wrap;
   gap: var(--hub-space-2);
+  min-width: 0;
 }
 
 .hub-scope-confirm.hub-part-details {

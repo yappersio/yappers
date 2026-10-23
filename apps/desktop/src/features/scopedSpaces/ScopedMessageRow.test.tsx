@@ -198,7 +198,7 @@ describe("ScopedMessageRow actions (design-system 10.2)", () => {
 
   it("says why a message has no text instead of showing it empty", () => {
     expect(render({ message: message({ content: { kind: "keyPending" } }) })).toContain(
-      "Waiting for the decryption key",
+      "Waiting to unlock this message",
     );
     expect(render({ message: message({ content: { kind: "deleted" } }) })).toContain("Message deleted");
   });
@@ -546,7 +546,7 @@ describe("ScopedMessageRow text (test round 1, wave 4)", () => {
 
     it("shows the note when this device does not hold the original", () => {
       const html = render({ message: withText("agreed", { replyTo: reply({ state: "missing" }) }), naming });
-      expect(textContent(part(html, "reply-quote", "note")[0]!)).toBe("Original message is not available");
+      expect(textContent(part(html, "reply-quote", "note")[0]!)).toBe("Original message unavailable");
     });
 
     it("has no quote on a message that was itself deleted", () => {

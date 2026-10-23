@@ -280,7 +280,7 @@ describe("DmCallPanel", () => {
   it("shows the media error in the notice line with Try again, and the state as no audio", () => {
     const html = panel("in_call", { mediaError: "permission_denied" });
     expect(byRole(html, "region", "Voice call")?.attrs["data-state"]).toBe("no_audio");
-    expect(textContent(byRole(html, "alert") ?? parseMarkup(""))).toContain("isn't allowed");
+    expect(textContent(byRole(html, "alert") ?? parseMarkup(""))).toContain("can't use your microphone");
     expect(byRole(html, "button", "Try again")).not.toBeNull();
     // Without an error the alert region stays mounted and empty, so a notice is announced.
     expect(textContent(byRole(panel("in_call"), "alert") ?? parseMarkup("x"))).toBe("");

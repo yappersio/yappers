@@ -13,7 +13,7 @@ export const homeMessages: MessageCatalog["home"] = {
   noPeopleYet: "Henüz kişi yok.",
   syncingSpaceName: "Eşitlenen Space",
   syncingSpaceConnecting: "Eşitleniyor…",
-  syncingSpaceNoPeer: "Bir üyeye ulaşılması bekleniyor",
+  syncingSpaceNoPeer: "Bir üye bekleniyor",
   spaceUnreadCount: (count: number) => `${count} okunmamış`,
   setUpProfileTitle: "Profilini oluştur",
   greetingLead: (period: "morning" | "afternoon" | "evening" | "night"): string => {
@@ -33,7 +33,7 @@ export const homeMessages: MessageCatalog["home"] = {
   voicePeople: "Odadakiler",
   voicePeopleMore: (count: number) => `+${count}`,
   voiceGoToRoom: "Odaya git",
-  unreadSpacesTitle: "Space'lerde okunmamış",
+  unreadSpacesTitle: "Okunmamışlar",
   unreadSpacesAll: "Tümünü göster",
   unreadSpacesMoreChannels: (count: number) => `+${count}`,
   unreadMentionsLabel: (count: string) => `${count} okunmamış bahsetme`,

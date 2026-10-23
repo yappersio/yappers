@@ -32,7 +32,9 @@
     .mobile-home-section { padding:12px; border:1px solid var(--hub-line-default); border-radius:var(--hub-radius-fixed-12); background:color-mix(in srgb,var(--hub-surface-reading-solid) 94%,transparent); }
     .mobile-home-section :is(.mobile-home-dm,.mobile-home-row) { border-radius:0; box-shadow:none; background:transparent; border-block-end:1px solid var(--hub-line-default); padding-inline:0; }
     .mobile-home-section :is(.mobile-home-dm,.mobile-home-row):last-child { border-block-end:0; }
-    .mobile-home-section-heading h2 { font:600 12px/18px "Hub Bahnschrift",sans-serif; font-stretch:80%; letter-spacing:.08em; text-transform:uppercase; }
+    /* Font longhands where a percentage font-stretch rides along: the build minifier folds the two into
+       the `font` shorthand, where a percentage is invalid, and the whole declaration drops. */
+    .mobile-home-section-heading h2 { font-weight:600; font-size:12px; line-height:18px; font-family:"Hub Bahnschrift",sans-serif; font-stretch:80%; letter-spacing:.08em; text-transform:uppercase; }
     .mobile-dm-list { padding:4px; }
     .mobile-dm-list > ul { border:1px solid var(--hub-line-default); border-radius:var(--hub-radius-fixed-12); overflow:hidden; background:color-mix(in srgb,var(--hub-surface-reading-solid) 92%,transparent); }
     .mobile-dm-link > .hub-scope-avatar { box-shadow:var(--lens-drop); outline:2px solid var(--hub-line-strong); outline-offset:2px; }
@@ -48,7 +50,7 @@
     .mobile-navigation-stop[aria-current] .mobile-navigation-icon { outline:1px solid var(--lens-index); outline-offset:2px; }
     .mobile-lens-tab-index { position: absolute; inset-inline-start: calc(50% - 2px); inset-block-end: 1px; inline-size: 4px; block-size: 4px; border-radius: 50%; background: var(--lens-index); }
     .mobile-shell[data-platform="mobile"] .mobile-navigation .mobile-navigation-stop[aria-current] { color: var(--hub-text-primary); }
-    .mobile-shell[data-platform="mobile"] .mobile-navigation .mobile-navigation-label { font: 600 12px/18px "Hub Bahnschrift", sans-serif; font-stretch: 80%; letter-spacing: .06em; }
+    .mobile-shell[data-platform="mobile"] .mobile-navigation .mobile-navigation-label { font-weight: 600; font-size: 12px; line-height: 18px; font-family: "Hub Bahnschrift", sans-serif; font-stretch: 80%; letter-spacing: .06em; }
     .mobile-dock-space[aria-current] { outline: none; background: transparent; }
     .mobile-lens-dock { position: relative; display: block; inline-size: 48px; block-size: 48px; padding: 3px; border-radius: 50%; background: var(--lens-metal); box-shadow: var(--lens-drop); }
     .mobile-lens-dock-glass { position: relative; display: grid; place-items: center; inline-size: 100%; block-size: 100%; border-radius: 50%; overflow: hidden; background: var(--lens-graphite); color: var(--lens-mark-glyph); }
@@ -67,7 +69,7 @@
     .mobile-lens-hero-content { position:relative; inline-size:100%; padding:16px 12px; color:var(--hub-text-on-art); text-shadow:var(--hub-text-on-art-shadow); }
     .mobile-lens-hero-content .mobile-home-profile > .hub-scope-avatar { outline:3px solid var(--lens-mark-glyph); outline-offset:3px; box-shadow:var(--lens-drop); }
     .mobile-lens-hero-content h1 { font:600 23px/28px var(--hub-font-display); letter-spacing:-.025em; }
-    .mobile-lens-hero-content .mobile-home-caption { font:600 11px/16px "Hub Bahnschrift",sans-serif; font-stretch:80%; letter-spacing:.06em; text-transform:uppercase; }
+    .mobile-lens-hero-content .mobile-home-caption { font-weight:600; font-size:11px; line-height:16px; font-family:"Hub Bahnschrift",sans-serif; font-stretch:80%; letter-spacing:.06em; text-transform:uppercase; }
     .mobile-lens-hero-content :is(.mobile-home-caption,.mobile-home-status,h1,.hub-scope-icon-button) { color:var(--hub-text-on-art); }
     :is(.mobile-home-request, .mobile-home-code) { border-radius: var(--hub-radius-fixed-10); border:1px solid var(--hub-line-default); box-shadow: var(--hub-shadow-raised); }
     .mobile-shell .hub-scope-spaces-dashboard.hub-part-card { border-radius: var(--hub-radius-fixed-14); background: var(--hub-surface-reading-solid); box-shadow: var(--hub-shadow-raised); color: var(--m-card-ink); text-shadow: none; --hub-text-primary:var(--m-card-ink); --hub-text-body:var(--m-card-body); --hub-text-secondary:var(--m-card-secondary); --hub-text-tertiary:var(--m-card-meta); }

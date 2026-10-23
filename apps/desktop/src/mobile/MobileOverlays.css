@@ -37,9 +37,19 @@
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content[data-mobile-page] > .hub-part-header > .hub-part-heading { padding-block-start: 12px; }
   :root[data-mobile-runtime] .hub-scope-sheet.hub-part-close { flex: none; inline-size: 48px; block-size: 48px; }
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-heading { min-inline-size: 0; padding: 0; }
-  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-title { font: var(--mobile-title); text-transform: none; letter-spacing: 0; overflow-wrap: anywhere; }
-  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-footer { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 16px; }
-  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-footer > button { flex: 1 1 120px; min-inline-size: 0; }
+  /* A confirmation on the phone closes with its own Cancel: no corner X, so its question has the
+     dialog's whole width on one line (UI polish pass). */
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content[data-role="alertdialog"] > .hub-part-header > .hub-part-close { display: none; }
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-title { font: var(--mobile-title); text-transform: none; letter-spacing: 0; min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  /* The footer's two buttons share one row in equal widths while both labels fit; when they do not,
+     each takes a whole row, the action over Cancel. Three or more stack, the documented dialog
+     pattern. A label never wraps (UI polish pass). */
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-footer { display: flex; flex-wrap: wrap-reverse; gap: 8px; padding: 8px 16px; }
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-footer:has(> :nth-child(3)) { flex-direction: column; }
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-footer > * { flex: 1 1 0; min-inline-size: fit-content; }
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-footer > .hub-part-footer-secondary { display: flex; gap: 8px; }
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-footer > .hub-part-footer-secondary > * { flex: 1 1 0; }
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-footer:has(> :nth-child(3)) > * { flex: none; }
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content:has(.hub-scope-person-card),
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content:has(.hub-scope-screen-share) {
     inset: 0; max-block-size: var(--hub-mobile-viewport-height, 100dvh);

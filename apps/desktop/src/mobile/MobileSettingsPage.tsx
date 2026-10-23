@@ -13,10 +13,14 @@ export function MobileSettingsPage({ titleId, title, description, actions, child
   </section>;
 }
 
-export function MobileSettingsRow({ label, htmlFor, description, children }: {
-  label: ReactNode; htmlFor?: string; description?: ReactNode; children: ReactNode;
+/**
+ * Label (one line) and description left, the control right, as on the desktop; a `wide` control
+ * (segmented, slider, field) always takes the full width under its label.
+ */
+export function MobileSettingsRow({ label, htmlFor, description, wide = false, children }: {
+  label: ReactNode; htmlFor?: string; description?: ReactNode; wide?: boolean; children: ReactNode;
 }) {
-  return <div className="mobile-settings-row">
+  return <div className="mobile-settings-row" data-row-stacked={wide ? "" : undefined}>
     <div className="mobile-settings-row-label">{htmlFor ? <label htmlFor={htmlFor}>{label}</label> : <span>{label}</span>}
       {description && <p>{description}</p>}
     </div>

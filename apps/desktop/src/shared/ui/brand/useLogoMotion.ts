@@ -7,8 +7,29 @@ import { useDocumentMotionPause } from "../motion/useDocumentMotionPause";
 import { INITIAL_LOGO_MOTION, LOGO_TYPING_SETTLE_MS, logoMotion } from "./logoMotionModel";
 import { subscribeLogoVisual } from "./logoMotionSignals";
 
+/** A blink: the lid closes and opens again. */
+const BLINK_MS = 200;
+/** The four stars' cycles and first offsets; each twinkles for 6% of its cycle. */
+const TWINKLE_PERIODS_MS = [13_000, 17_000, 19_000, 23_000] as const;
+const TWINKLE_OFFSETS_MS = [2_000, 7_000, 11_000, 4_000] as const;
+const TWINKLE_SHARE = 0.06;
+/** The rim's glint: 1.2 s of every 15 s. */
+const GLINT_PERIOD_MS = 15_000;
+const GLINT_MS = 1_200;
+const GLINT_OFFSET_MS = 6_000;
+
+/** Which idle beats a logo plays: every one blinks; Night's stars twinkle, Horizon's rim glints. */
+export interface LogoIdle {
+  /** 0 to 1, stable per logo, so two logos never beat together. */
+  jitter: number;
+  stars: boolean;
+  glint: boolean;
+}
+
 /** Events/timers/iteration boundaries only; CSS owns every animated frame. */
-export function useLogoMotion(root: RefObject<SVGSVGElement | null>, mode: "brand" | "typing", typing: boolean) {
+export function useLogoMotion(
+  root: RefObject<SVGSVGElement | null>, mode: "brand" | "typing", typing: boolean, idle: LogoIdle,
+) {
   const [state, dispatch] = useReducer(logoMotion, INITIAL_LOGO_MOTION);
   const reduced = useStore(appliedAppearanceStore, (s) => s.env.reducedMotion || s.effective.motion === "reduced");
   const hidden = useDocumentMotionPause();
@@ -40,6 +61,51 @@ export function useLogoMotion(root: RefObject<SVGSVGElement | null>, mode: "bran
     };
   }, [account, mode, root]);
   useEffect(() => { if (mode === "typing") dispatch({ kind: typing ? "input" : "settle" }); }, [mode, typing, account, reduced]);
+
+  // Idle beats of the brand logo (blink, twinkle, glint), each a short one-off animation a timer starts through a
+  // data attribute and removes when it has played: between beats the logo draws no frame. (An
+  // endless CSS cycle restyled and laid out the SVG every frame for a blink every few seconds.)
+  const { jitter, stars, glint } = idle;
+  useEffect(() => {
+    const element = root.current;
+    if (element === null || mode !== "brand" || reduced || hidden) return;
+    const timers = new Set<number>();
+    const after = (ms: number, run: () => void) => {
+      const timer = window.setTimeout(() => {
+        timers.delete(timer);
+        run();
+      }, ms);
+      timers.add(timer);
+    };
+    const names: string[] = [];
+    const beat = (name: string, first: number, every: () => number, length: number) => {
+      names.push(name);
+      const play = () => {
+        element.setAttribute(name, "");
+        after(length, () => element.removeAttribute(name));
+        after(every(), play);
+      };
+      after(first, play);
+    };
+    // Two blinks per 11.5-16 s cycle, 44% of it apart: the gaps fall in 5-9 s.
+    const cycle = (11.5 + jitter * 4.5) * 1_000;
+    let short = true;
+    beat("data-blink", jitter * cycle, () => {
+      short = !short;
+      return cycle * (short ? 0.44 : 0.56);
+    }, BLINK_MS);
+    if (stars) {
+      TWINKLE_PERIODS_MS.forEach((period, index) => {
+        const first = (TWINKLE_OFFSETS_MS[index] + jitter * 23_000) % period;
+        beat(`data-twinkle-${index + 1}`, first, () => period, period * TWINKLE_SHARE);
+      });
+    }
+    if (glint) beat("data-glint", (GLINT_OFFSET_MS + jitter * GLINT_PERIOD_MS) % GLINT_PERIOD_MS, () => GLINT_PERIOD_MS, GLINT_MS);
+    return () => {
+      for (const timer of timers) window.clearTimeout(timer);
+      for (const name of names) element.removeAttribute(name);
+    };
+  }, [glint, hidden, jitter, mode, reduced, root, stars]);
 
   useEffect(() => {
     const element = root.current;

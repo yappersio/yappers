@@ -18,11 +18,11 @@ export const messagesMessages = {
   createCanvas: "New Canvas",
   createCanvasTitle: "New Canvas",
   createCanvasDetail:
-    "A Canvas shows several conversations side by side. Its layout stays on this device.",
+    "Shows several conversations side by side. Layout stays on this device.",
   create: "Create",
   canvasName: "Canvas name",
   canvasNamePlaceholder: "Weekend plans",
-  canvasNameInvalid: "Enter a short name without control characters.",
+  canvasNameInvalid: "Enter a short name without special characters.",
   canvasCreateFailed: "The Canvas could not be created on this device.",
   renameCanvas: "Rename Canvas",
   renameCanvasTitle: "Canvas name",
@@ -130,7 +130,7 @@ export const messagesMessages = {
   appearanceAccent: "Accent bubble",
   appearanceUndo: "Undo",
   appearanceResetPanel: "Use the Canvas style",
-  appearanceApplyCanvas: "Apply to the whole Canvas",
+  appearanceApplyCanvas: "Apply to Canvas",
   appearanceOpenCanvas: "Canvas appearance",
   appearanceOpenClassic: "Appearance",
   appearanceOpenPanel: (name: string) => `Appearance of ${name}'s panel`,
@@ -197,7 +197,7 @@ export const messagesMessages = {
   openConversationShort: "Open conversation",
   noAcceptedPeopleTitle: "No friends yet",
   noAcceptedPeople:
-    "Once you and someone accept each other as friends, you can message them here.",
+    "Once you're friends with someone, message them here.",
   conversationWith: (name: string) => `Conversation with ${name}`,
   conversationActions: (name: string) => `Conversation with ${name}: more actions`,
   openProfile: (name: string) => `${name}'s profile`,
@@ -213,7 +213,7 @@ export const messagesMessages = {
   retryOlder: "Try again",
   olderFailed: (code: string) =>
     commandErrorMessage("en", code, "messages.olderFailed"),
-  historyFailedTitle: "This conversation didn't load",
+  historyFailedTitle: "Couldn't load this chat",
   historyFailed: (code: string) =>
     commandErrorMessage("en", code, "messages.historyFailed"),
   historyRefreshFailed: (code: string) =>
@@ -223,7 +223,7 @@ export const messagesMessages = {
   today: "Today",
   yesterday: "Yesterday",
   newMessagesDivider: "New messages",
-  needsNewerVersion: "This message needs a newer version of Yappers",
+  needsNewerVersion: "Update Yappers to see this message",
   unreadableMessage: "This message can't be read",
   jumpToNew: (count: number) =>
     count === 0
@@ -247,7 +247,7 @@ export const messagesMessages = {
   editFailed: "Couldn't save the edit",
   deleteMessageTitle: "Delete this message?",
   deleteMessageDetail:
-    "It's removed for everyone as their devices receive the deletion. A modified app could keep a copy.",
+    "It's removed for everyone. A modified app could keep a copy.",
   changeError: (code: string) => commandErrorMessage("en", code, "messages.changeError"),
 
   reactionFailed: "Couldn't change the reaction",
@@ -263,10 +263,10 @@ export const messagesMessages = {
   // direct message may wait in a mailbox, so the wording never says "peer to peer".
   e2eeStatement: "End-to-end encrypted",
   e2eeAbbreviation: "E2EE",
-  composerE2eeTooltip: "Messages are end-to-end encrypted and stored on your devices first",
+  composerE2eeTooltip: "End-to-end encrypted, stored on your devices first",
   composerE2eeBandDetail: "stored on your devices first",
   byteCount: (count: string, limit: string) => `${count} / ${limit}`,
-  draftTooLarge: "This message is over 16,384 bytes. Shorten it to send.",
+  draftTooLarge: "This message is too long. Shorten it to send.",
   send: "Send",
   sending: "Sending…",
   sent: "Sent",
@@ -328,11 +328,11 @@ export const messagesMessages = {
       case "notSent":
         return "It was not saved. Try again or discard it.";
       case "queuedHere":
-        return "Saved on this device. No device of theirs has confirmed it yet.";
+        return "Saved on this device; not confirmed yet.";
       case "inMailbox":
-        return "Their mailbox holds it until one of their devices picks it up.";
+        return "Waiting in their mailbox for one of their devices.";
       case "sent":
-        return "Sent from your account. This device keeps no receipt for it.";
+        return "Sent from your account; no receipt on this device.";
       case "delivered":
         return "A device of theirs confirmed it arrived.";
       case "notDelivered":
@@ -351,15 +351,15 @@ export const messagesMessages = {
   cancelDelivery: "Cancel delivery",
   cancelDeliveryTitle: "Cancel this delivery?",
   cancelDeliveryDetail: (name: string) =>
-    `It stops trying to reach ${name} and withdraws any mailbox copy. The message stays in your history on this device.`,
+    `Stops trying to reach ${name}. The message stays here.`,
   keepDelivery: "Keep trying",
   cancelRequested: "Delivery cancelled.",
-  cancelMailboxKeptTitle: "Delivery stopped, mailbox copy kept",
+  cancelMailboxKeptTitle: "Mailbox copy kept",
   cancelMailboxKeptDetail:
-    "It stopped trying, but the mailbox copy could not be withdrawn. They may still receive it.",
+    "Delivery stopped, but they may still get the mailbox copy.",
   cancelNothingTitle: "Nothing to cancel",
   cancelNothingDetail: "This delivery had already finished.",
-  cancelNoLongerNeeded: "This delivery already finished, so there is nothing to cancel.",
+  cancelNoLongerNeeded: "This delivery already finished; nothing to cancel.",
   cancelFailedTitle: "Cancelling didn't work",
   diagnosticCode: (code: string) => `Diagnostic code: ${code}`,
 
@@ -368,27 +368,27 @@ export const messagesMessages = {
   profileAdvanced: "Advanced",
   profileUnavailable: "Profile unavailable",
   profileUnavailableDetail:
-    "You are no longer friends with this person, so their profile is not shown.",
+    "You're no longer friends, so their profile is hidden.",
   profileAbout: "About",
   profileAccountId: "Account ID",
   profileRelationship: "Relationship",
   localControls: "On this device",
   localControlsDetail:
-    "History and read state are kept separately on each of your devices.",
+    "Each of your devices keeps its own history.",
   clearThisDeviceEllipsis: "Clear this device's copy…",
   clearThisDeviceTitle: "Clear this device's copy?",
   clearThisDeviceDetail: (name: string) =>
-    `Your conversation with ${name} and its read state are removed from this device. This can't be undone.`,
+    `Your chat with ${name} is removed from this device. This can't be undone.`,
   clearThisDeviceBoundary:
     "Their copy and your other devices keep the conversation.",
   clearConfirmWord: "clear",
   clearConfirmPrompt: (word: string) => `Type "${word}" to confirm`,
-  confirmClearThisDevice: "Clear this device's copy",
+  confirmClearThisDevice: "Clear from device",
   blockEllipsis: "Block…",
   blockPerson: "Block",
   blockTitle: (name: string) => `Block ${name}?`,
   blockDetail:
-    "They can no longer message you or see your profile changes. You can unblock them later in People.",
+    "They can't message you or see profile changes. Unblock anytime in People.",
   // #37: a message's info (when it was sent and when this device received it), and this device's clock.
   messageInfo: "Message info",
   messageSentAt: "Sent",
@@ -400,7 +400,7 @@ export const messagesMessages = {
   clockAmount: (unit: "second" | "minute" | "hour", value: number) =>
     unit === "second" ? `${value} s` : unit === "minute" ? `${value} min` : `${value} h`,
   clockHowToFix: "How to fix",
-  clockFixTitle: "Set this device's clock right",
+  clockFixTitle: "Fix this device's clock",
   clockFixLead: "Turn on automatic date and time:",
   clockFixSteps: {
     windows: "Settings > Time & language > Date & time: turn on Set time automatically, then press Sync now.",

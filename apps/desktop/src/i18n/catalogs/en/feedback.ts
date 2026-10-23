@@ -6,16 +6,16 @@ export function platformVaultErrorMessage(code: string): string | null {
 
 export const feedbackMessages = {
   close: "Dismiss notification",
-  iosBackupProtectionFailedTitle: "Device backup protection failed",
+  iosBackupProtectionFailedTitle: "Backup protection failed",
   iosBackupProtectionFailedDetail:
-    "Yappers can continue, but its app data may be included in iCloud or device backups. Restore your account with your recovery words. Yappers will retry protection next time it starts.",
+    "App data may end up in iCloud backups. Yappers retries at next start.",
   diagnosticCode: (code: string) => `Diagnostic code: ${code}`,
   profileRefreshPending:
-    "Profile saved. The local view has not refreshed yet.",
+    "Profile saved. The screen hasn't refreshed yet.",
   deviceRefreshDegraded:
-    "Device revoked. The durable change completed, but the local view has not refreshed.",
+    "Device revoked. The screen hasn't refreshed yet.",
   deviceRevokeCommittedDegraded:
-    "Device authority was revoked, but some local view or network refresh work needs attention.",
+    "Device revoked, but some screens or the network haven't updated yet.",
   openIntentRejected:
-    "This open request is invalid, unavailable, or not allowed in the current account state.",
+    "This link is invalid or not allowed here.",
 } as const;

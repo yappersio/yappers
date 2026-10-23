@@ -24,18 +24,18 @@ function render(data: ConnectedPeersSnapshot | null, locale: "en" | "tr" = "en",
 }
 describe("Connected peers presentation", () => {
   it("never disables Refresh, so focus stays on it; Updating only while a pressed read runs (R3-04)", () => {
-    const idle = byRole(render(snapshot()), "button", "Refresh connections");
+    const idle = byRole(render(snapshot()), "button", "Refresh");
     expect(idle).not.toBeNull();
     expect(idle?.attrs.disabled).toBeUndefined();
     const pressed = render(snapshot(), "en", { refreshing: true });
     expect(pressed).toContain(en.connectedUpdating);
-    expect(byRole(pressed, "button", "Refresh connections")?.attrs.disabled).toBeUndefined();
+    expect(byRole(pressed, "button", "Refresh")?.attrs.disabled).toBeUndefined();
     expect(render(snapshot())).not.toContain(en.connectedUpdating);
   });
   it("distinguishes unavailable observation from an observed empty endpoint", () => {
     expect(render(snapshot({ available: false }))).toContain("aren&#x27;t available yet");
-    expect(render(snapshot({ available: false }))).not.toContain("0 connected peers");
-    expect(render(snapshot())).toContain("0 connected peers");
+    expect(render(snapshot({ available: false }))).not.toContain("0 connected");
+    expect(render(snapshot())).toContain("0 connected");
   });
   it.each([{ locale: "en" as const, text: en }, { locale: "tr" as const, text: tr }])(
     "does not claim there are no peers when the $locale reading is incomplete",
@@ -65,14 +65,14 @@ describe("Connected peers presentation", () => {
     expect(map.nodes).toHaveLength(3);
     expect(summariseLinkMap(map.nodes, map.edges).status).toEqual({ kind: "live", links: 2 });
     const html = render(data);
-    expect(html).toContain("At least 2 connected peers");
+    expect(html).toContain("At least 2 connected");
     expect(html).toContain("Direct · Relayed"); expect(html).toContain("Path unknown");
     expect(html).not.toContain("online, no live link");
     expect(html).not.toContain('data-part="pulse"');
   });
   it("renders Turkish and shortest-RTT wording without address secrets", () => {
     const html = render(snapshot({ peers: [{ ...peer("c", ["direct"]), rttMs: 0, connectionCount: 2 }] }), "tr");
-    expect(html).toContain("Bağlı kişiler"); expect(html).toContain("Doğrudan");
+    expect(html).toContain("Canlı bağlantılar"); expect(html).toContain("Doğrudan");
     expect(html).toContain("En kısa gecikme"); expect(html).not.toContain("127.0.0.1");
   });
 });

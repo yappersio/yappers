@@ -9,7 +9,7 @@
   :root[data-mobile-runtime] .mobile-nav-footer .hub-scope-identity-strip.hub-part-text { flex: 1; min-inline-size: 0; }
   :root[data-mobile-runtime] .mobile-nav-footer .hub-scope-identity-strip:is(.hub-part-name, .hub-part-secondary) { margin: 0; padding: 0; max-inline-size: 100%; }
   :root[data-mobile-runtime] .mobile-nav-footer .hub-scope-identity-strip.hub-part-actions { grid-column: 2; grid-row: 1; inline-size: auto; margin: 0; }
-  :root[data-mobile-runtime] .mobile-nav-footer .hub-scope-identity-strip.hub-part-friend-code { grid-column: 1; grid-row: 2; inline-size: 100%; min-inline-size: 0; min-block-size: 48px; margin: 0; display: flex; align-items: center; white-space: normal; overflow-wrap: anywhere; }
+  :root[data-mobile-runtime] .mobile-nav-footer .hub-scope-identity-strip.hub-part-friend-code { grid-column: 1; grid-row: 2; inline-size: 100%; min-inline-size: 0; min-block-size: 48px; margin: 0; display: flex; align-items: center; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   :root[data-mobile-runtime] .mobile-nav-footer .hub-scope-identity-strip.hub-part-status-control { grid-column: 2; grid-row: 2; position: static; inset: auto; translate: none; align-self: center; justify-self: stretch; display: flex; align-items: center; justify-content: flex-end; gap: var(--hub-space-1); inline-size: auto; max-inline-size: 100%; block-size: 48px; min-inline-size: 48px; min-block-size: 48px; padding: 0; margin: 0; background: transparent; }
   :root[data-mobile-runtime] .mobile-nav-footer .hub-scope-identity-strip.hub-part-status-control .hub-part-presence { position: static; inset: auto; flex: none; inline-size: 10px; block-size: 10px; margin: 0; }
   :root[data-mobile-runtime] .mobile-identity-status-label { min-inline-size: 0; font: var(--hub-type-caption); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: end; }
@@ -357,6 +357,8 @@
   :root[data-mobile-runtime] .hub-scope-stream-volume.hub-part-root { min-inline-size:0; gap:4px; }
   :root[data-mobile-runtime] .hub-scope-stream-volume .hub-scope-slider.hub-part-root { flex:1; min-inline-size:0; inline-size:0; }
   :root[data-mobile-runtime] .hub-scope-stream-stage.hub-part-bar > button { inline-size:48px; min-inline-size:48px; block-size:48px; padding:0; }
+  /* Segments split a phone's width evenly; a small inset leaves each word its room. */
+  :root[data-mobile-runtime] .hub-scope-segmented.hub-part-item { padding-inline:var(--hub-space-1); }
 }
 
 @layer hub.mobile-skins {
@@ -385,5 +387,10 @@
   :root[data-mobile-runtime] :is(button, .hub-scope-nav-item, [role="radio"], [role="checkbox"]) {
     min-block-size: 48px;
     min-inline-size: 48px;
+  }
+  /* A dialog footer button is never narrower than its label (above the 48 px floor), so a footer
+     whose labels do not fit side by side stacks (MobileOverlays.css) instead of cutting one. */
+  :root[data-mobile-runtime] .hub-scope-dialog:is(.hub-part-footer, .hub-part-footer-secondary) > button {
+    min-inline-size: fit-content;
   }
 }

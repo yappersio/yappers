@@ -6,26 +6,26 @@ import type { DeviceSnapshot } from "../../../bridge/backend";
 export const deviceMessages = {
   thisDeviceRevokedShort: "Device revoked",
   thisDeviceRevoked: "This device was revoked",
-  thisDeviceRevokedDetail: "This device no longer has permission to connect or make calls. Your local account data remains here; use another authorized device or your recovery words to recover access.",
+  thisDeviceRevokedDetail: "This device can't connect anymore. Use your recovery words or another device to get back in.",
   title: "Devices",
   adminState: "Admin access",
   fieldTitle: "Device map",
   fieldDescription: "A map of your devices.",
   archiveTitle: "Removed devices",
-  connectedTitle: "Connected peers",
-  connectedDescription: "Live connections held by this device right now.",
-  connectedRefresh: "Refresh connections",
+  connectedTitle: "Live connections",
+  connectedDescription: "Who this device is connected to right now.",
+  connectedRefresh: "Refresh",
   connectedLoading: "Loading connections…",
   connectedUpdating: "Updating connections…",
   connectedUnavailable: "Live connection details aren't available yet.",
-  connectedUnavailableHint: "Try again when the local network service is ready.",
-  connectedReadFailed: "Connections could not be refreshed",
+  connectedUnavailableHint: "Try again when the network is ready.",
+  connectedReadFailed: "Connection refresh failed",
   connectedRetryHint: "Try again to read the current connections.",
-  connectedEmpty: "This device holds no live peer connection right now.",
+  connectedEmpty: "Not connected to anyone right now.",
   connectedPartial: "Some connections may be missing from this reading.",
   connectedCaptured: "Last read",
-  connectedCount: (count: number, partial: boolean) => `${partial ? "At least " : ""}${count} connected peer${count === 1 ? "" : "s"}`,
-  connectedUnknownPeer: (prefix: string) => `Peer ${prefix}`,
+  connectedCount: (count: number, partial: boolean) => `${partial ? "At least " : ""}${count} connected`,
+  connectedUnknownPeer: (prefix: string) => `Unknown ${prefix}`,
   connectedPath: (path: "direct" | "relayed" | "unknown") => path === "direct" ? "Direct" : path === "relayed" ? "Relayed" : "Path unknown",
   connectedHeldPath: (path: string) => `Connected · ${path}`,
   connectedConnections: (count: number) => `${count} connection${count === 1 ? "" : "s"}`,
@@ -37,20 +37,20 @@ export const deviceMessages = {
   rootSeedNote:
     "Your recovery words control your account. They are never sent to a device you pair.",
   pairingNote:
-    "Pairing adds one device to your account. It may need a moment to catch up before it is ready.",
+    "Adds a device to your account. It may take a moment to catch up.",
   revocationNote:
-    "Revoking a device signs it out of your account. It can't erase what that device already has.",
+    "Revoking signs a device out. It can't erase what it already has.",
   emptyTitle: "This device isn't listed",
   emptyDescription:
-    "Your account's device list doesn't include this device. Try again in a moment.",
+    "Not in your device list yet. Try again in a moment.",
   unavailableTitle: "Devices aren't available yet",
   unavailableDescription:
     "Your account hasn't loaded its device list yet. Try again.",
   onlyThisDeviceTitle: "Just this device so far",
   onlyThisDeviceDescription:
-    "Pair another device to sync Yappers across more of your computers.",
+    "Pair another device to use Yappers there too.",
   activeCount: (count: number) => `${count} signed in`,
-  pendingCount: (count: number) => `${count} pairing not finished`,
+  pendingCount: (count: number) => `${count} not paired`,
   inactiveCount: (count: number) => `${count} inactive`,
   conflictCount: (count: number) => `${count} need attention`,
   revokedCount: (count: number) => `${count} removed`,
@@ -82,21 +82,21 @@ export const deviceMessages = {
   },
   deviceId: "Device id",
   keyVersion: "Key version",
-  endpoint: "Endpoint id",
+  endpoint: "Network id",
   endpointNotProjected: "Not available",
   copyDeviceId: "Copy device id",
-  copyEndpointId: "Copy endpoint id",
-  copyManifestId: "Copy manifest id",
+  copyEndpointId: "Copy network id",
+  copyManifestId: "Copy device list id",
   deviceIdCopied: "Device id copied.",
   deviceIdCopyFailed: "Device id could not be copied.",
-  endpointIdCopied: "Endpoint id copied.",
-  endpointIdCopyFailed: "Endpoint id could not be copied.",
-  manifestCopied: "Manifest id copied.",
-  manifestCopyFailed: "Manifest id could not be copied.",
+  endpointIdCopied: "Network id copied.",
+  endpointIdCopyFailed: "Network id could not be copied.",
+  manifestCopied: "Device list id copied.",
+  manifestCopyFailed: "Device list id could not be copied.",
   technicalDetails: "Technical details",
-  manifestId: "Current manifest id",
+  manifestId: "Device list id",
   revokeExplanation:
-    "Revoking signs this device out of your account. It can no longer read new messages or act for you.",
+    "Signs this device out. It can't read new messages or act for you.",
   revokeLocalNote:
     "You are using this device, so it can't be revoked from here.",
   revokedNote: "This device was signed out of your account.",
@@ -109,16 +109,16 @@ export const deviceMessages = {
   detailHelp:
     "Shows one of your devices. Revoking it signs it out of your account.",
   pairingAuthorityExplanation:
-    "Approving adds the new device to your account. Your recovery words are not sent to it, and it may need a moment to catch up before it is ready.",
+    "Adds the new device to your account. Your recovery words stay here.",
   pairingApproved: "Device approved",
   pairingApprovedDetail: (shortDeviceId: string) =>
-    `Device ${shortDeviceId} was added to your account. It may need a moment to catch up before it is ready.`,
+    `Device ${shortDeviceId} was added. It may take a moment to catch up.`,
   adminSeedExplanation:
-    "Your recovery words let this device manage your account's devices. They stay in this form only and are cleared as soon as you submit.",
+    "Lets this device manage your devices. The words are cleared once you submit.",
   revokeDevice: "Revoke device",
   revokeConfirmTitle: (name: string) => `Revoke ${name}?`,
   revokeConfirmDescription:
-    "It will be signed out of your account and can no longer read new messages or act for you. It keeps anything it already has.",
+    "It can't read new messages or act for you. It keeps what it has.",
   revoked: "Device revoked",
   neverConnectedNote: "This device never finished pairing.",
   removeDevice: "Remove",
@@ -130,13 +130,13 @@ export const deviceMessages = {
   pairDevice: "Pair device",
   localDevice: "This device",
   deviceName: (shortDeviceId: string) => `Device ${shortDeviceId}`,
-  enableAdmin: "Enable administration",
+  enableAdmin: "Enable admin",
   enableAdminSubtitle: "Enter your account's recovery words",
   seedWords: "Recovery words",
   seedWordN: (index: number) => `Recovery word ${index}`,
   showSeedWords: "Show words",
   pairNewDevice: "Pair new device",
-  pairNewDeviceSubtitle: "Enter the pairing code shown on the new device",
+  pairNewDeviceSubtitle: "Enter the code shown on the new device",
   pairingCode: "Pairing code",
   pair: "Pair",
   status: (status: DeviceSnapshot["status"]): string => {
@@ -148,7 +148,7 @@ export const deviceMessages = {
       case "conflict":
         return "Needs attention";
       case "pending":
-        return "Pairing not finished";
+        return "Not paired";
       case "inactive":
         return "Inactive";
     }
@@ -157,18 +157,18 @@ export const deviceMessages = {
   // unused-device strip.
   restore: {
     title: "Restoring your account",
-    searching: "Looking for your backup with trusted friends",
+    searching: "Finding your backup",
     searchingDetail:
-      "Your trusted friends keep an encrypted copy of your friends, Spaces and settings. This can take a few minutes; it keeps looking if you go on.",
+      "Trusted friends hold an encrypted copy. This can take a few minutes.",
     found: "Backup found. Restoring…",
     needsUnlock: "Your backup was found. Unlock to restore it.",
     restore: "Restore",
-    installed: "Your friends and Spaces are back",
+    installed: "Friends and Spaces restored",
     installedDetail: (contacts: number, spaces: number) =>
       `${contacts === 1 ? "1 friend" : `${contacts} friends`} and ${spaces === 1 ? "1 Space" : `${spaces} Spaces`} were restored.`,
-    continueWithoutBackup: "Continue without backup",
+    continueWithoutBackup: "Skip backup",
     continue: "Continue",
-    reviewTitle: "Remove devices you no longer use",
+    reviewTitle: "Remove unused devices",
     reviewLead: "Until you remove them, these devices can still read your new messages.",
     lastSeen: (ago: string) => `Last seen ${ago}`,
     notSeen: "Not seen since the restore",
@@ -183,8 +183,8 @@ export const deviceMessages = {
     notNow: "Not now",
     unused: (count: number) =>
       count === 1
-        ? "1 device has not been seen for a while. Until you remove it, it can still read new messages."
-        : `${count} devices have not been seen for a while. Until you remove them, they can still read new messages.`,
+        ? "1 device hasn't been seen for a while and can still read new messages."
+        : `${count} devices haven't been seen for a while and can still read new messages.`,
     unusedWhere: "Remove it on a device with your recovery words.",
     review: "Review",
     stillUse: (count: number) => (count === 1 ? "I still use it" : "I still use them"),

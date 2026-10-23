@@ -75,8 +75,12 @@
   min-width: 0;
 }
 
+/* The title keeps its one line whole; the count gives way first, with an ellipsis (UI polish pass). */
 .hub-scope-space-members.hub-part-title {
+  flex: none;
   margin: 0;
+  overflow-wrap: normal;
+  white-space: nowrap;
   color: var(--hub-text-primary);
   font: var(--hub-type-panel-title);
   font-stretch: var(--hub-type-panel-title-stretch);
@@ -85,8 +89,14 @@
 }
 
 .hub-scope-space-members.hub-part-count {
+  min-width: 0;
+  overflow: hidden;
+  padding-block: var(--hub-ink-room);
+  margin-block: calc(-1 * var(--hub-ink-room));
   color: var(--hub-text-tertiary);
   font: var(--hub-type-caption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .hub-scope-space-members.hub-part-count b {
@@ -894,8 +904,22 @@
   display: flex;
   align-items: baseline;
   gap: 8px;
+  min-width: 0;
   color: var(--hub-text-primary);
   font: var(--hub-type-body);
+}
+
+/* The role's name, its count and its tag share one line: the name ends in an ellipsis first. */
+.hub-scope-space-roles.hub-part-name > b {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hub-scope-space-roles.hub-part-name > .hub-part-count {
+  flex: none;
+  white-space: nowrap;
 }
 
 .hub-scope-space-roles:is(.hub-part-count, .hub-part-summary),

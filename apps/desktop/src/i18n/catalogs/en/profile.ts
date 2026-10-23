@@ -4,7 +4,7 @@ export const profileMessages = {
   displayName: "Display name",
   about: "About",
   status: "Status",
-  statusHint: "Shown next to your name; never presence.",
+  statusHint: "Shown next to your name; not your online status.",
   saveFailed: (code: string) =>
     commandErrorMessage("en", code, "profile.saveFailed"),
   invalid: "Profile details are invalid.",

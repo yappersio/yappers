@@ -7,7 +7,7 @@ import type { MessageCatalog } from "../../types";
 export const diagnosticsMessages: MessageCatalog["diagnostics"] = {
   title: "Tanılama",
   description:
-    "Hata bildirmek için gerekenler: sürüm, aktarma sunucuların, bağlantıların ve eşitleme durumu. Kimlikler kısaltılır; anahtar ya da mesaj metni eklenmez.",
+    "Hata bildirimi için. Anahtar ya da mesaj metni eklenmez.",
   loading: "Tanılama yükleniyor…",
   refresh: "Tanılamayı yenile",
   reportLabel: "Rapor",
@@ -17,11 +17,11 @@ export const diagnosticsMessages: MessageCatalog["diagnostics"] = {
   copyFailed: "Tanılama kopyalanamadı.",
   logsLabel: "Günlükler",
   logsHint:
-    "Son günlükler bu raporla birlikte seçtiğin dosyaya kaydedilir. Anahtar, parola ve bağlantılar çıkarılır; mesajlar ve kurtarma kelimeleri günlüğe hiç yazılmaz.",
+    "Son günlükler seçtiğin dosyaya. Gizli bilgiler ve mesajlar eklenmez.",
   saveLogs: "Günlükleri kaydet",
   shareLogs: "Günlükleri paylaş",
   shareLogsHint:
-    "Son günlükler bu raporla birlikte paylaşım menüsüyle gönderilir. Anahtar, parola ve bağlantılar çıkarılır; mesajlar ve kurtarma kelimeleri günlüğe hiç yazılmaz.",
+    "Son günlükler paylaşım menüsüyle. Gizli bilgiler ve mesajlar eklenmez.",
   logsSaved: (destination: string) => `Günlükler ${destination} konumuna kaydedildi`,
   saveLogsFailed: (code: string): string => commandErrorMessage("tr", code, "diagnostics.saveLogsFailed"),
   unavailableLabel: "Okunamadı",
@@ -45,7 +45,7 @@ export const diagnosticsMessages: MessageCatalog["diagnostics"] = {
       case "connecting":
         return "Bağlanıyor";
       case "fell_back":
-        return "Sunucun yanıt vermiyor; varsayılan sunucular kullanılıyor";
+        return "Sunucun yanıt vermiyor; varsayılanlar kullanılıyor";
       case "off":
         return "Ağ çalışmadığı için kapalı";
       case "not_reported":
@@ -106,7 +106,7 @@ export const diagnosticsMessages: MessageCatalog["diagnostics"] = {
   healthStoppedNone: "Yok",
   healthNoticeDamagedTitle: "Bazı yerel veriler hasarlı",
   healthNoticeDamaged:
-    "Yappers'ın bazı bölümleri çalışmayabilir. Hesabını kurtarma kelimelerinle geri yüklersen düzelir.",
+    "Bazı bölümler çalışmayabilir. Kurtarma kelimelerinle geri yüklersen düzelir.",
   healthNoticeFullTitle: "Depolama dolu",
   healthNoticeFull: "Yeni dosyalar saklanabilsin diye biraz yer aç.",
   healthNoticeStoppedTitle: "Bir arka plan hizmeti durdu",

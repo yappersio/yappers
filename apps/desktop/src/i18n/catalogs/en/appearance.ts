@@ -8,7 +8,7 @@ export const appearanceMessages = {
   experiences: {
     sky: {
       name: "Open Sky",
-      description: "Cities in daylight, seen through round windows above the clouds.",
+      description: "Daylight cities through round windows.",
     },
     night: {
       name: "Night Transit",
@@ -16,15 +16,15 @@ export const appearanceMessages = {
     },
     lens: {
       name: "Aperture",
-      description: "Quiet scenes framed by a row of camera lenses.",
+      description: "Quiet scenes framed by camera lenses.",
     },
     horizon: {
       name: "Horizon",
-      description: "Cities on a curved globe, beacons on the horizon.",
+      description: "Cities on a globe, beacons on the horizon.",
     },
     pixel: {
       name: "Pixel City",
-      description: "A pixel skyline where every Space is a landmark.",
+      description: "Pixel skyline where each Space is a landmark.",
     },
     relay: {
       name: "Relay",
@@ -63,7 +63,7 @@ export const appearanceMessages = {
   schemeFollowsWindows: "Changes with Windows light and dark mode",
   schemeFollowsDevice: "Changes with your device's light and dark mode",
   pairingLine: (day: string, night: string) => `${day} in light mode, ${night} in dark mode`,
-  dayNightSwitch: "Use a different look in dark mode",
+  dayNightSwitch: "Different look in dark mode",
   dayNightDescription: "Yappers follows Windows light and dark mode.",
   dayNightDeviceDescription: "Yappers follows your device's light and dark mode.",
   dayLookLabel: "In light mode",
@@ -83,12 +83,12 @@ export const appearanceMessages = {
   loadFailed: "Appearance couldn't be loaded.",
   loadFailedDetail: "Try again. If it still fails, reload Yappers.",
   reload: "Reload",
-  homePlaceDescription: "The place behind Home, People, Activity, Devices and Settings.",
+  homePlaceDescription: "Backdrop behind Home and other main pages.",
   materialDescription: "How panels show the place behind them.",
   materialGlass: "Glass",
   materialTinted: "Tinted",
   materialSolid: "Solid",
-  motionDeviceDescription: "How much Yappers moves. System follows your device's reduced motion setting.",
+  motionDeviceDescription: "How much Yappers moves. System follows your device.",
   motionSystem: "System",
   motionFull: "Full",
   motionReduced: "Reduced",

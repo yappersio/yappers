@@ -14,7 +14,7 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   changeSourceLabel: "Paylaşmak için başka bir ekran ya da pencere seç",
   quality: "Kalite",
   qualityLabel: "Yayın kalitesi",
-  qualityHint: "Değiştirirken yayın sürer; izleyenler yeni görüntüyü alır.",
+  qualityHint: "Değişiklik canlı uygulanır; yayın sürer.",
   previewLabel: "Paylaştığının önizlemesi",
   watchingShort: (count: number) => `${count} izliyor`,
   watchingCount: (count: number) =>
@@ -25,7 +25,7 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
         : `${count} kişi izliyor`,
   viewersLabel: "Kimler izliyor",
   viewersTitle: "Ekranını izleyenler",
-  viewersEmpty: "Henüz kimse yok. Bu aramadakiler adının yanında “İzle” düğmesini görür.",
+  viewersEmpty: "Henüz kimse yok. Aramadakiler “İzle”ye basabilir.",
   viewersClose: "İzleyenler listesini kapat",
 
   // The Go Live modal.
@@ -59,17 +59,17 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
       : `Bağlantın bu kalitede yaklaşık ${count} izleyiciye doğrudan yetiyor.`,
   directViewersMore: "Diğerleri yayını başka izleyiciler üzerinden alır.",
   directViewersNone:
-    "Bağlantın bu kalitede tek izleyiciye bile yetmiyor. Daha düşük bir kalite seç.",
-  privacyMode: "Gizlilik modu: daha az doğrudan izleyici",
+    "Bağlantın bu kaliteye yetmiyor. Daha düşük bir kalite seç.",
+  privacyMode: "Gizlilik modu: daha az izleyici",
   privacyModeHint:
-    "Gizlilik modunda her şey aktarma sunucusundan geçer; yalnızca 720p ve 1080p, en çok 30 fps.",
+    "Yalnızca sunucu üzerinden; en çok 1080p ve 30 fps.",
   onlyThisCall: "Yalnızca bu aramadakiler izleyebilir.",
   pickerNext: (surface: "monitor" | "window") =>
     surface === "window"
       ? "Sonra sistem hangi pencereyi paylaşacağını sorar."
       : "Sonra sistem hangi ekranı paylaşacağını sorar.",
   includeSound: "Sesi de paylaş",
-  includeSoundHint: "Bilgisayarında çalan her şey; Yappers'ın kendi sesleri ve aramalar hariç",
+  includeSoundHint: "Yappers dışındaki tüm bilgisayar sesleri",
   goLive: "Yayına başla",
   goLiveWorking: "Seçimin bekleniyor…",
   noQualityOffered: "Bu cihaz ekran paylaşımını desteklemiyor.",
@@ -81,7 +81,7 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
       return "Bu cihaz bu kalitede paylaşım yapamıyor. Daha düşük bir kalite seç.";
     }
     if (reason === "capture_failed") {
-      return "Ekran alınamadı. Sistemin gizlilik ayarlarında Yappers'ın ekran kaydına izin verdiğini kontrol et.";
+      return "Ekran alınamadı. Sistem ayarlarında Yappers'a ekran kaydı izni ver.";
     }
     return commandErrorMessage("tr", code, "screenShare.startFailure");
   },
@@ -89,7 +89,7 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   captureDenied: "Sistem Ayarları > Gizlilik > Ekran Kaydı'nda Yappers'a izin ver.",
   openSettings: "Ayarları aç",
   soundBlocked:
-    "İzleyenlere ses gitmiyor. Sistem Ayarları'nda Yappers'a sistem sesi kaydı izni ver.",
+    "İzleyenlere ses gitmiyor. Sistem Ayarları'nda sistem sesi kaydına izin ver.",
   qualityFailed: "Yayındayken bu kalite kullanılamıyor.",
   soundFailed: "Ses değiştirilemedi. Yayın olduğu gibi sürüyor.",
 
@@ -102,7 +102,7 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
       case "slow_upload":
         return "Bağlantın yavaş: kalite düşürüldü";
       case "relay_budget":
-        return "Sunucu üzerinden izleyenler sınırlı: kalite düşürüldü";
+        return "Sunucu sınırı: kalite düşürüldü";
     }
   },
 
@@ -170,8 +170,8 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   cameraStoppedForScreen: "Kamera kapandı: ekran paylaşımıyla birlikte çalışmaz",
 
   // Settings > Voice.
-  helpRelay: "Aramaları ve yayınları başkalarına aktar",
+  helpRelay: "Arama ve yayınları aktar",
   helpRelayHint:
-    "Bağlantın yettiğinde aramaları ve yayınları başkalarına aktar. Yalnızca almak için kapat. Gizlilik modunda bu cihaz hiç aktarmaz.",
+    "Bağlantın yettiğinde aramaları ve yayınları başkalarına aktarır. Gizlilik modunda kapalı.",
   helpRelayFailed: "Bu ayar kaydedilemedi.",
 };

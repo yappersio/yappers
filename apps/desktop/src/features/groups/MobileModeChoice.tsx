@@ -10,8 +10,8 @@ export function MobileModeChoice({ onContinue }: { onContinue(mode:ChatMode):voi
   return <OnboardingCard step="chat-mode" size="lg" wordmark title={copy.question}
     actions={<HubButton variant="primary" onClick={()=>onContinue(mode)}>{copy.continue}</HubButton>}>
     <div className="group-mode-choices" role="radiogroup" aria-label={copy.question}>
-      <button type="button" role="radio" aria-checked={mode==="lite"} onClick={()=>setMode("lite")} className="group-mode-choice"><MessagesSquare aria-hidden="true" /><strong>{copy.simple}</strong><span>{copy.simpleHint}</span></button>
-      <button type="button" role="radio" aria-checked={mode==="spaces"} onClick={()=>setMode("spaces")} className="group-mode-choice"><Building2 aria-hidden="true" /><strong>{copy.communities}</strong><span>{copy.communitiesHint}</span></button>
+      <button type="button" role="radio" aria-checked={mode==="lite"} onClick={()=>setMode("lite")} className="group-mode-choice"><MessagesSquare aria-hidden="true" /><strong>{copy.simple}</strong><span data-multiline="">{copy.simpleHint}</span></button>
+      <button type="button" role="radio" aria-checked={mode==="spaces"} onClick={()=>setMode("spaces")} className="group-mode-choice"><Building2 aria-hidden="true" /><strong>{copy.communities}</strong><span data-multiline="">{copy.communitiesHint}</span></button>
     </div>
   </OnboardingCard>;
 }

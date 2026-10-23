@@ -3,12 +3,16 @@
     flex: 0 0 auto; align-self: start; inline-size: 100%; min-inline-size: 0; min-block-size: 0;
     block-size: auto; overflow: visible; padding: var(--mobile-inset, 16px);
   }
+  /* The sort row: its label at the start, the select at the end, always one row. */
   :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-mobile-sort {
-    display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--hub-space-2);
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--hub-space-2);
     min-inline-size: 0; min-block-size: 48px; margin-block-end: var(--hub-space-3);
   }
+  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-mobile-sort > span {
+    min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
   :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-mobile-sort .hub-scope-select.hub-part-root {
-    min-inline-size: 0; max-inline-size: 100%; inline-size: min(100%, 15rem);
+    min-inline-size: 0; max-inline-size: 15rem;
   }
   :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-mobile-sort button { min-block-size: 48px; }
   :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-grid {
@@ -36,7 +40,7 @@
   }
   :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-recent > ul { max-block-size: 96px; }
   :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-channel-link { min-block-size: 48px; padding: var(--hub-space-2); }
-  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-channel-name { min-inline-size: 0; flex: 1; overflow-wrap: anywhere; }
+  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-channel-name { min-inline-size: 0; flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-voice-channel > .hub-scope-button.hub-part-root,
   :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-card .hub-scope-disclosure.hub-part-trigger { min-block-size: 48px; }
   :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-card :is(a, button):not(.hub-part-space-link):active { background: var(--hub-surface-pressed); }

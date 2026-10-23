@@ -172,7 +172,7 @@ describe("ScopedVoicePanel", () => {
 
   it("shows a refused command's own message, the audio refusal included", () => {
     expect(render({ errorCode: "scoped_audio_unavailable" })).toContain(
-      "This device&#x27;s microphones and speakers can&#x27;t be listed right now.",
+      "No microphone or speaker found.",
     );
     expect(render({ errorCode: "scoped_audio_unavailable", locale: "tr" })).toContain(
       "Mikrofon ve hoparlörler bulunamadı.",
@@ -189,8 +189,8 @@ describe("ScopedVoicePanel", () => {
       state: voice({ pushToTalk: true }),
       globalShortcutStatus: "failed",
     });
-    expect(fallback).toContain("push to talk works only while Yappers is focused");
-    expect(render({ globalShortcutStatus: "failed" })).not.toContain("only while Yappers is focused");
+    expect(fallback).toContain("it works only in Yappers");
+    expect(render({ globalShortcutStatus: "failed" })).not.toContain("works only in Yappers");
   });
 
   it("shows the relay chip only while a link is relayed, with its count in words", () => {

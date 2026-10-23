@@ -34,7 +34,7 @@ export const voiceMessages = {
   linkConnecting: "Connecting\u2026",
   linkReconnecting: "Reconnecting\u2026",
   linkRelayed: (name: string) =>
-    `Connected to ${name} through a relay, not directly; audio may lag.`,
+    `${name} is via relay; audio may lag.`,
   // A participant the local account blocked (plan slice S40): still in the channel, never played.
   blocked: "Blocked",
   blockedHint: "You blocked them, so you don't hear them.",
@@ -83,7 +83,7 @@ export const voiceMessages = {
   pathRelayShortRtt: (ms: number) => `Relay \u00b7 ${ms} ms`,
   viaRelay: "Via relay",
   relayedTag: "Relayed",
-  relayNote: "Connected through a relay, not directly; audio may lag.",
+  relayNote: "Via relay; audio may lag.",
   emptyTitle: "Nobody's here yet.",
   emptyDescription: "Join to start.",
   joinVoice: "Join voice",
@@ -129,25 +129,25 @@ export const voiceMessages = {
   e2eeTopic: "end-to-end encrypted",
   e2eeWord: "Encrypted",
   e2eeVoiceHint: "Voice is end-to-end encrypted",
-  sealedRelays: "Relays forward sealed packets only",
-  relayNodeHint: "Relay \u00b7 forwards encrypted packets only",
+  sealedRelays: "Relays can't hear your audio",
+  relayNodeHint: "Relay \u00b7 can't hear your audio",
   tileRelayHint: (look: "night" | "lens") =>
     look === "night"
-      ? "No direct path yet \u00b7 audio stays end-to-end encrypted"
-      : "No direct path yet. Audio stays end-to-end encrypted.",
+      ? "Via relay \u00b7 still end-to-end encrypted"
+      : "Via relay. Still end-to-end encrypted.",
   panelRelayHintSealed: (name: string) =>
-    `No direct path to ${name} yet \u2014 audio goes through a relay and stays end-to-end encrypted`,
+    `${name} is via relay; audio stays end-to-end encrypted`,
   sessionRelayLead: (names: readonly string[], locale: string, look: "relay" | "lens") => {
     const list = new Intl.ListFormat(locale, { type: "conjunction" }).format(names);
     const verb = names.length === 1 ? "is" : "are";
     return look === "lens"
-      ? `${list} ${verb} reached through a relay until a direct path opens.`
-      : `${list} ${verb} reached through a relay.`;
+      ? `${list} ${verb} via relay for now.`
+      : `${list} ${verb} via relay.`;
   },
   sessionRelayBody: (look: "relay" | "lens") =>
     look === "lens"
       ? "Audio stays end-to-end encrypted."
-      : "Audio stays end-to-end encrypted; the relay forwards packets it can't read.",
+      : "Audio stays end-to-end encrypted; the relay can't hear it.",
 
   // Voice panel.
   panelLabel: "Voice",
@@ -162,12 +162,12 @@ export const voiceMessages = {
   relayPeer: (name: string) => `${name} via relay`,
   pttShort: "PTT",
   pingLabel: (ms: number) => `Slowest round trip in this call: ${ms} ms`,
-  pingHint: "The slowest round trip between this device and the others in the call.",
+  pingHint: "The slowest delay to anyone in this call.",
   relayChipLabel: (count: number) =>
     count === 1
       ? "1 participant connected through a relay"
       : `${count} participants connected through a relay`,
-  relayChipHint: "Connected through a relay, not directly; audio may lag.",
+  relayChipHint: "Via relay; audio may lag.",
   mute: "Mute",
   deafen: "Deafen",
   settings: "Voice settings",
@@ -184,9 +184,9 @@ export const voiceMessages = {
       case "full":
         return "This call is full (75 people).";
       case "full_capacity":
-        return "This call is full: its members' connections can't carry more people.";
+        return "This call can't take more people right now.";
       case "needs_update":
-        return "Someone in this call needs to update Yappers before more people can join.";
+        return "Someone here must update Yappers before more can join.";
       case "struggling":
         return "Your connection is struggling: you hear fewer people at once.";
       case "reconnecting":
@@ -215,11 +215,11 @@ export const voiceMessages = {
   recordKey: "Choose a key",
   recordingKey: "Press a key\u2026 (Esc cancels)",
   clearKey: "Clear",
-  globalShortcut: "Also while Yappers isn't focused",
+  globalShortcut: "Works in other apps too",
   globalShortcutHint: "Other apps don't receive this key while it's in use.",
   globalShortcutActive: "Works in every app while you're in a voice channel.",
   globalShortcutFailed: (key: string) =>
-    `${key} couldn't be registered for every app; push to talk works only while Yappers is focused. Choose another key to try again.`,
+    `${key} couldn't be set for all apps; it works only in Yappers. Pick another key.`,
   modifierCtrl: "Ctrl",
   modifierAlt: "Alt",
   modifierShift: "Shift",
@@ -279,22 +279,22 @@ export const voiceMessages = {
   // AI noise suppression and the microphone test (test round 1, T17 and T27), in the voice settings.
   aiNoiseSuppression: "AI noise suppression",
   aiNoiseSuppressionHint:
-    "Filters keyboard clicks, fans and other background noise out of your microphone before your voice is sent. It runs on this device.",
+    "Removes keyboard, fan and other noise, on this device.",
   micTestTitle: "Microphone test",
   micTestDescription:
-    "Speak to see how loud your microphone is. Nothing you say here is sent to anyone.",
+    "Speak to check your mic. Nothing here is sent.",
   micLevel: "Input level",
   micTestStarting: "Starting the microphone…",
   micTestListening: "Listening to your microphone.",
-  micTestInCall: "You're in a call, so the meter shows your microphone in the call.",
-  micTestMuted: "You're muted in the call, so nothing is sent and the meter stays still.",
+  micTestInCall: "You're in a call; the meter shows your call mic.",
+  micTestMuted: "You're muted in the call; nothing is sent.",
   micTestFailed: "The microphone test couldn't use your devices.",
   inputSensitivity: "Input sensitivity",
   inputSensitivityHint:
-    "Sounds quieter than the line on the meter aren't sent. Leave it off to send everything.",
+    "Sounds below the line aren't sent. Off sends everything.",
   sensitivityValue: (percent: number) => (percent === 0 ? "Off" : `${percent}%`),
   hearMyself: "Hear myself",
   hearMyselfHint:
-    "Plays your processed microphone back on your speaker, so you can judge the noise suppression. Use headphones to avoid an echo.",
-  hearMyselfInCall: "Not available during a call, which is using your microphone.",
+    "Hear your mic as others will. Use headphones to avoid echo.",
+  hearMyselfInCall: "Not available during a call.",
 } as const;

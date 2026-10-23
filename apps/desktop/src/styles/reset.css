@@ -198,9 +198,8 @@ summary::marker {
 }
 
 /*
- * View Transitions: the experience switch (design-system 2.10) animates the
- * root snapshots and the accent from script, so the UA's default crossfade
- * never runs.
+ * View Transitions: the experience switch (design-system 2.10) crossfades the
+ * root snapshots from script, so the UA's default crossfade never runs.
  */
 ::view-transition-group(root) {
   animation: none;
@@ -211,21 +210,5 @@ summary::marker {
 }
 
 ::view-transition-new(root) {
-  animation: none;
-}
-
-::view-transition-group(hub-switch-accent) {
-  animation: none;
-}
-
-::view-transition-image-pair(hub-switch-accent) {
-  animation: none;
-}
-
-::view-transition-old(hub-switch-accent) {
-  animation: none;
-}
-
-::view-transition-new(hub-switch-accent) {
   animation: none;
 }

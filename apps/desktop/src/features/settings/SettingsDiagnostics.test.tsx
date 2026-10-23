@@ -281,8 +281,8 @@ describe("DiagnosticsView", () => {
   it("offers Save logs beside the report, from the first render, and says what stays out of the file", () => {
     for (const html of [render({ snapshot: null }), render()]) {
       expect(byRole(html, "button", "Save logs")).not.toBeNull();
-      expect(html).toContain("The recent logs, with this report at the top, in a file you choose.");
-      expect(html).toContain("message text and recovery words are never logged");
+      expect(html).toContain("Recent logs in a file you choose.");
+      expect(html).toContain("Secrets and messages are left out.");
     }
   });
 
@@ -298,7 +298,7 @@ describe("DiagnosticsView", () => {
   it("is in Turkish too", () => {
     const html = render({ locale: "tr" });
     expect(byRole(html, "button", "G\u{fc}nl\u{fc}kleri kaydet")).not.toBeNull();
-    expect(html).toContain("Son günlükler bu raporla birlikte");
+    expect(html).toContain("Son günlükler seçtiğin dosyaya");
     expect(html).toContain("Tan\u0131lama");
     expect(html).toContain("Tan\u0131lamay\u0131 kopyala");
     expect(html).toContain('aria-label="Tan\u0131lamay\u0131 yenile"');

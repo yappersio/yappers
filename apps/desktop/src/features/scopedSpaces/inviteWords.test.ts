@@ -122,9 +122,9 @@ describe("the English words that count", () => {
     expect(sum(1, 0, 0)).toBe("Invite delivered.");
     expect(sum(3, 0, 0)).toBe("3 invites delivered.");
     expect(sum(0, 1, 0)).toBe("Invite sent. It arrives when they come online.");
-    expect(sum(0, 3, 0)).toBe("3 invites sent. Each arrives when its person comes online.");
-    expect(sum(2, 1, 0)).toBe("3 invites sent: 2 delivered, 1 arriving when people come online.");
-    expect(sum(1, 1, 1)).toBe("2 of 3 invites sent, 1 failed. Press Invite to try those again.");
+    expect(sum(0, 3, 0)).toBe("3 invites sent. They arrive when people come online.");
+    expect(sum(2, 1, 0)).toBe("3 invites sent: 2 delivered, 1 on the way.");
+    expect(sum(1, 1, 1)).toBe("2 of 3 invites sent, 1 failed. Press Invite to retry.");
   });
 
   it("titles the toast of a run that ended with the dialog closed", () => {

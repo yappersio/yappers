@@ -76,16 +76,16 @@ describe("entry", () => {
 
   it("names both paths, each with its own actions", () => {
     expect(byRole(html, "region", "I’m new to Yappers")).not.toBeNull();
-    expect(byRole(html, "region", "I already have Yappers")).not.toBeNull();
+    expect(byRole(html, "region", "I have an account")).not.toBeNull();
     expect(html.match(/data-part="choice-actions"/g)).toHaveLength(2);
     expect(byRole(html, "button", "Create an account")?.attrs["data-variant"]).toBe("primary");
-    expect(byRole(html, "button", "Import with my recovery words")).not.toBeNull();
-    expect(byRole(html, "button", "Pair this device with another")).not.toBeNull();
+    expect(byRole(html, "button", "Use recovery words")).not.toBeNull();
+    expect(byRole(html, "button", "Pair with another device")).not.toBeNull();
   });
 
   it("leads with what the step offers", () => {
     expect(html).toContain(
-      "Start a new account, or bring the one you already have to this device.",
+      "Start fresh, or bring your account to this device.",
     );
   });
 });

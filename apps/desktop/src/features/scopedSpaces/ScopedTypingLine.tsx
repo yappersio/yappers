@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useRef } from "react";
+import { Fragment, memo, useMemo, useRef } from "react";
 
 import { BrandBird } from "../../shared/ui/brand/BrandBird";
 
@@ -19,9 +19,16 @@ import { useScopedNaming } from "./useScopedNaming";
  * look's own way (three hopping dots; Night Transit's shuttling light). It reads the typers the
  * backend reports (`scopedTypingWatch.ts`), leaves out this account and the accounts the reader
  * blocks, and names the rest as the channel's messages name their authors. Nobody typing is an
- * empty line that keeps its room (or, where the look keeps none, takes none).
+ * empty line that keeps its room (or, where the look keeps none, takes none). Memoized: the
+ * composer around it renders on every keystroke.
  */
-export function ScopedTypingLine({ spaceId, channelId }: { spaceId: string; channelId: string }) {
+export const ScopedTypingLine = memo(function ScopedTypingLine({
+  spaceId,
+  channelId,
+}: {
+  spaceId: string;
+  channelId: string;
+}) {
   const { messages } = useI18n();
   const words = messages.presence.typing;
   const naming = useScopedNaming(spaceId);
@@ -32,7 +39,7 @@ export function ScopedTypingLine({ spaceId, channelId }: { spaceId: string; chan
     return typingSegments(typers, words);
   }, [accountIds, naming, words]);
   return <ScopedTypingLineView segments={segments} />;
-}
+});
 
 /**
  * The line for one sentence, or none (`null`). A sentence that goes fades out with its words

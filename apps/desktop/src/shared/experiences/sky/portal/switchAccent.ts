@@ -22,10 +22,7 @@ export async function switchAccent(ctx: SwitchAccentContext): Promise<SwitchAcce
   const url = svgUrl(rimSvg(ctx.look, false));
   const ring = await decodeImage(url);
   const size = Math.max(ctx.viewport.w, ctx.viewport.h) * 1.2;
-  const centre =
-    ctx.origin === null
-      ? { x: ctx.viewport.w / 2, y: ctx.viewport.h / 2 }
-      : { x: ctx.origin.x + ctx.origin.width / 2, y: ctx.origin.y + ctx.origin.height / 2 };
+  const centre = { x: ctx.viewport.w / 2, y: ctx.viewport.h / 2 };
   ring.alt = "";
   ring.dataset.part = "ring";
   syncAnatomy(ring);

@@ -49,7 +49,7 @@ export function SettingsWindowsStartup() {
         <p role="alert">{text.windowsStartupFailed}</p>
         <HubButton onClick={() => setRetry(value => value + 1)}>{messages.common.retry}</HubButton>
       </> : <HubSwitch checked={enabled} onCheckedChange={value => { void change(value); }}
-        busy={busy} label={text.startWithWindows} description={text.startWithWindowsDescription} />}
+        busy={busy} label={text.startWithWindows} />}
     {failed ? <p role="alert">{text.windowsStartupFailed}</p> : null}
   </SettingsGroup>;
 }

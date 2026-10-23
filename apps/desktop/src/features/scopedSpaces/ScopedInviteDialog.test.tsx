@@ -205,13 +205,13 @@ describe("the Friends tab", () => {
     const html = render({ members: ALL_IN });
     expect(html).toContain('data-availability="everyone_in"');
     expect(html).toContain("All your friends are already in this Space.");
-    expect(byRole(html, "button", "Share a link or code instead")).not.toBeNull();
+    expect(byRole(html, "button", "Share a link or code")).not.toBeNull();
   });
 
   it("points nowhere when the Space takes no code", () => {
     const html = render({ members: ALL_IN, policy: INVITE_ONLY });
     expect(html).toContain("All your friends are already in this Space.");
-    expect(byRole(html, "button", "Share a link or code instead")).toBeNull();
+    expect(byRole(html, "button", "Share a link or code")).toBeNull();
   });
 
   it("puts Invites you sent under the friends", () => {

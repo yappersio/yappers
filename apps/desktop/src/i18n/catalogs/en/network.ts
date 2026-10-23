@@ -16,9 +16,7 @@ import type { ServerLinkError } from "../../../features/settings/serverLinkModel
 export const networkMessages = {
   title: "Relays",
   description:
-    "Relays carry your connections when your devices can't reach others directly.",
-  explanation:
-    "Your own relays take priority, followed by Space relays and Yappers relays. Others still reach you whichever relays they use.",
+    "Relays connect you when a direct link isn't possible.",
   choicesLabel: "Choose your relays",
   defaultRelays: "Default relays",
   defaultRelaysHint: "Space relays first, then Yappers relays (Europe, US).",
@@ -32,7 +30,7 @@ export const networkMessages = {
   statusCustom: (host: string) => `Using your relay (${host}).`,
   statusSpace: (host: string) => `Using a Space relay (${host}).`,
   statusSpaceConnecting: "Connecting to a Space relay…",
-  statusFallenBack: "Preferred relays aren't answering, so Yappers is using the app's relays.",
+  statusFallenBack: "Your preferred relays aren't answering; using Yappers relays.",
   statusLastResort: "Our relays aren't answering, so Yappers is using public relays.",
   toastLastResort: "Our relays aren't answering, so Yappers is using public relays.",
   toastLastResortEnded: "Our relays are answering again. Yappers is using them.",
@@ -65,27 +63,28 @@ export const networkMessages = {
   mailboxAnswering: "Answering",
   mailboxNotAnswering: "Not answering",
   mailboxDownNote: "Messages for you wait on your server until it's back.",
-  mailboxUseDefault: "Use the Yappers mailbox",
+  mailboxDefaultLabel: "Yappers mailbox",
+  mailboxUseDefault: "Switch to Yappers",
   toastMailboxDefault: "Using the Yappers mailbox.",
   toastServerDefault: "Using the default relays and the Yappers mailbox.",
   loadError: "Network settings couldn't be loaded.",
-  restartTitle: "Restart the network connection?",
+  restartTitle: "Restart the connection?",
   restartDescription:
-    "Applying this restarts Yappers's connection for a moment. Voice calls and file transfers in progress are interrupted.",
+    "Calls and file transfers in progress will drop.",
   restartInCallDescription:
-    "You're in a call, and applying this disconnects it. File transfers in progress are interrupted too.",
+    "Your call and file transfers in progress will drop.",
   restartConfirm: "Apply and restart",
   restartStale:
-    "The settings changed while you were deciding, so nothing was applied. Check them and apply again.",
+    "Settings changed meanwhile, so nothing was applied. Check and apply again.",
   toastFellBack: (host: string | null): string =>
     host === null
       ? "Preferred relays aren't answering. Yappers is using another relay."
       : `${host} isn't answering. Yappers is using another relay.`,
   toastRecovered: (host: string) => `${host} is answering again. Yappers is using it.`,
   serverTitle: "Add your server",
-  serverHint: "It sets your relay and mailbox together. Lost it? Run yappers-server link on the server.",
+  serverHint: "Sets your relay and mailbox. yappers-server link prints the link.",
   serverLinkLabel: "Server link",
-  serverLinkPlaceholder: "Paste the link your server printed",
+  serverLinkPlaceholder: "Paste your server link",
   serverUse: "Use this server",
   serverApplied: "Your server is in use.",
   serverConfirmTitle: "Use this server?",

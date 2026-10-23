@@ -78,7 +78,6 @@ export function SwitchAccentHost({ look, playKey, onAccent }: SwitchAccentHostPr
         const { width, height } = root.getBoundingClientRect();
         const created = await kits.portals.switchAccent({
           root,
-          origin: null,
           look: playLook,
           viewport: { w: width, h: height, dpr: window.devicePixelRatio },
           worker: services.worker,

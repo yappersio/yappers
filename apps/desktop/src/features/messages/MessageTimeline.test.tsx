@@ -325,7 +325,7 @@ describe("MessageTimeline text", () => {
     const html = render([
       fixture({ text: "ok", replyTo: reply({ state: "missing", authorAccountId: null, excerpt: null }) }),
     ]);
-    expect(textContent(part(html, "reply-quote", "note")[0]!)).toBe("Original message is not available");
+    expect(textContent(part(html, "reply-quote", "note")[0]!)).toBe("Original message unavailable");
     expect(part(html, "reply-quote", "root")[0]?.tag).toBe("div");
   });
 

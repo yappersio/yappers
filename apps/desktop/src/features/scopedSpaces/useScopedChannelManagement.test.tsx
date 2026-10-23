@@ -76,7 +76,7 @@ describe("scopedChannelDeleteRequest", () => {
   it("names the channel, says what goes and that it cannot be undone, in danger tone", () => {
     const built = request();
     expect(built.title).toBe("Delete #general?");
-    expect(built.description).toContain("cannot be undone");
+    expect(built.description).toContain("can't be undone");
     expect(built.description).toContain("messages");
     expect(built.confirmLabel).toBe("Delete channel");
     expect(built.tone).toBe("danger");
@@ -100,7 +100,7 @@ describe("scopedChannelDeleteRequest", () => {
       sharing: true,
     });
     const shown = renderToStaticMarkup(<>{sharing.details}</>);
-    expect(shown).toContain("sharing your screen");
+    expect(shown).toContain("stops your stream");
     expect(shown).toContain("stops your stream");
     // A device that only listens is told about the call alone; one that is not in it, nothing.
     const listening = request({ channel: channel(LOUNGE, "Lounge", "voice"), connected: true });

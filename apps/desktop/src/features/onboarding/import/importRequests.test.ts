@@ -19,7 +19,7 @@ describe("leaveImportRequest", () => {
 
   it("asks in Turkish too", () => {
     const request = leaveImportRequest(trCatalog.onboarding);
-    expect(request.title).toBe("Geri dönüp kelimeler temizlensin mi?");
+    expect(request.title).toBe("Geri dönülsün mü?");
     expect(request.confirmLabel).toBe("Geri dön");
   });
 

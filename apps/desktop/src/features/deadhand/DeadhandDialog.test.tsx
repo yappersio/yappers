@@ -51,15 +51,15 @@ describe("turning a trigger on: the recovery check", () => {
   it("asks for the three words at the positions drawn, in secret fields, before the password", () => {
     const html = render();
     expect(html).toContain("Turn on the panic shortcut");
-    expect(html).toContain("Show that you saved your recovery words");
+    expect(html).toContain("Confirm your recovery words");
     expect(html).toContain("Word 2");
     expect(html).toContain("Word 5");
     expect(html).toContain("Word 10");
     // Three words and the app password: four secret fields, each revealable.
     expect(html.match(/type="password"/gu)).toHaveLength(4);
     expect(html.indexOf("Word 10")).toBeLessThan(html.indexOf("App password"));
-    expect(html).toContain("only way back into your account");
-    expect(byRole(html, "button", "Use another device instead")).not.toBeNull();
+    expect(html).toContain("need these words after a wipe");
+    expect(byRole(html, "button", "Use another device")).not.toBeNull();
     expect(byRole(html, "button", "Turn on")?.attrs["data-variant"]).toBe("danger");
   });
 
@@ -69,17 +69,17 @@ describe("turning a trigger on: the recovery check", () => {
       recoveryWordsAvailable: false,
     });
     expect(html).not.toContain("Word 2");
-    expect(html).toContain("This device does not hold your recovery words");
-    expect(byRole(html, "button", "Enter recovery words instead")).toBeNull();
-    expect(byRole(html, "button", "Use another device instead")).toBeNull();
+    expect(html).toContain("Your recovery words aren&#x27;t on this device");
+    expect(byRole(html, "button", "Use recovery words")).toBeNull();
+    expect(byRole(html, "button", "Use another device")).toBeNull();
     expect(html.match(/type="password"/gu)).toHaveLength(1);
   });
 
   it("lets the person swap the words for another device, and back", () => {
     const device = render({ form: { ...FORM, proofMode: "device" } });
     expect(device).not.toContain("Word 2");
-    expect(device).toContain("Yappers checks that another device of your account is set up");
-    expect(byRole(device, "button", "Enter recovery words instead")).not.toBeNull();
+    expect(device).toContain("We&#x27;ll check for one.");
+    expect(byRole(device, "button", "Use recovery words")).not.toBeNull();
   });
 
   it("carries the words typed, not their hiding: the fields hold what was typed", () => {
@@ -91,12 +91,12 @@ describe("turning a trigger on: the recovery check", () => {
 
   it("asks for no proof when changing or turning off, only the password", () => {
     const change = render({ mode: "change", form: { ...FORM, shortcut: "Control+Alt+KeyP" } });
-    expect(change).not.toContain("Show that you saved your recovery words");
+    expect(change).not.toContain("Confirm your recovery words");
     expect(change).toContain("Change the panic shortcut");
     expect(byRole(change, "button", "Save")).not.toBeNull();
     expect(byRole(change, "button", "Save")?.attrs["data-variant"]).toBe("primary");
     const off = render({ mode: "off" });
-    expect(off).not.toContain("Show that you saved your recovery words");
+    expect(off).not.toContain("Confirm your recovery words");
     expect(off).toContain("Turn off the panic shortcut");
     expect(off).toContain("Nothing on this device is deleted.");
     expect(off).not.toContain("Shortcut");
@@ -189,14 +189,14 @@ describe("the recovery fields on their own", () => {
   it("shows the device path when the words are not on offer, even if words were asked for", () => {
     const html = fields("words", false);
     expect(html).not.toContain("Word 1");
-    expect(html).toContain("This device does not hold your recovery words");
+    expect(html).toContain("Your recovery words aren&#x27;t on this device");
   });
 
   it("speaks Turkish", () => {
     const html = fields("words", true, "tr");
     expect(html).toContain("1. kelime");
     expect(html).toContain("12. kelime");
-    expect(html).toContain("Kurtarma kelimelerini saklad\u0131\u011f\u0131n\u0131 g\u00f6ster");
+    expect(html).toContain("Kelimelerini do\u011frula");
   });
 });
 
@@ -205,7 +205,7 @@ describe("in Turkish", () => {
     const html = render({}, "tr");
     expect(html).toContain("Panik k\u0131sayolunu a\u00e7");
     expect(html).toContain("Uygulama parolas\u0131");
-    expect(html).toContain("Kurtarma kelimelerini");
+    expect(html).toContain("Kelimelerini do\u011frula");
     expect(html).not.toContain("Turn on");
     expect(html).not.toContain("App password");
     const off = render({ mode: "off", trigger: "duress" }, "tr");

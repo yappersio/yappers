@@ -22,7 +22,7 @@ describe("HelpRelaySwitchView", () => {
   it("is a switch named Help relay calls and streams, described by what it does", () => {
     const html = render();
     expect(byRole(html, "switch", "Help relay calls and streams")).not.toBeNull();
-    expect(textContent(parseMarkup(html))).toContain("pass calls and streams on to others");
+    expect(textContent(parseMarkup(html))).toContain("Passes calls and streams on");
   });
 
   it("is on by default and shows the setting it is given", () => {
@@ -55,7 +55,7 @@ describe("HelpRelaySwitchView", () => {
   it("is written in Turkish when the app is", () => {
     const html = render({}, "tr");
     const name =
-      "Aramaları ve yayınları başkalarına aktar";
+      "Arama ve yayınları aktar";
     expect(byRole(html, "switch", name)).not.toBeNull();
   });
 });

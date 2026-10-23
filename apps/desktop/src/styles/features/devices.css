@@ -24,8 +24,10 @@
   gap: var(--hub-space-2);
 }
 
+/* The section's title and description left, its one action right, on every width. */
 .device-section-heading {
   display: flex;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--hub-space-2);
@@ -33,9 +35,21 @@
   color: var(--hub-text-tertiary);
 }
 
+.device-section-heading > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.device-section-heading > .hub-scope-button.hub-part-root {
+  flex: none;
+}
+
 .device-section-heading h2 {
   margin: 0;
+  overflow: hidden;
   color: var(--hub-text-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* The ledger in the nav column sits on the nav's spacing standard (THEME2): the same insets and
@@ -138,7 +152,6 @@
 
 .device-map-canvas > .hub-scope-link-map.hub-part-root { margin: 0; }
 .hub-scope-connected-peers.hub-part-root { display: grid; gap: var(--hub-space-3); min-inline-size: 0; }
-.hub-scope-connected-peers .device-section-heading { flex-wrap: wrap; }
 .hub-scope-connected-peers .device-section-heading p { margin: var(--hub-space-1) 0 0; color: var(--hub-text-secondary); }
 .connected-peers-status { min-block-size: 1.5em; margin: 0; color: var(--hub-text-secondary); }
 .connected-peers-placeholder { display: block; block-size: 260px; }

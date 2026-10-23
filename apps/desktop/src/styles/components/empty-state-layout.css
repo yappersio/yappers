@@ -23,12 +23,14 @@
   .hub-scope-voice-stage.hub-part-scroll, .hub-scope-icon-picker.hub-part-body,
   .hub-scope-messages-chooser.hub-part-root, .hub-scope-messages-conversation.hub-part-error,
   .hub-scope-shell.hub-part-route-state, .hub-scope-space-edge.hub-part-root) > :is(.hub-scope-empty-state.hub-part-root, .hub-empty-region):only-child,
+/* The wrapper is the :has() subject, so only its own children are watched: with the owner as the
+   subject, any change deep in a live stage (a keystroke in the composer) restyled the whole stage. */
 :is(.hub-empty-body, .hub-scope-sheet.hub-part-body,
   .hub-scope-shell.hub-part-stage-content, .hub-scope-scroll-area.hub-part-viewport,
   .hub-scope-space-search.hub-part-body, .hub-scope-shared-list.hub-part-body,
   .hub-scope-voice-stage.hub-part-scroll, .hub-scope-icon-picker.hub-part-body,
   .hub-scope-messages-chooser.hub-part-root, .hub-scope-messages-conversation.hub-part-error,
-  .hub-scope-shell.hub-part-route-state, .hub-scope-space-edge.hub-part-root):has(> :only-child > :is(.hub-scope-empty-state.hub-part-root, .hub-empty-region):only-child) > :only-child {
+  .hub-scope-shell.hub-part-route-state, .hub-scope-space-edge.hub-part-root) > :only-child:has(> :is(.hub-scope-empty-state.hub-part-root, .hub-empty-region):only-child) {
   display: grid;
   align-self: stretch;
   justify-self: stretch;

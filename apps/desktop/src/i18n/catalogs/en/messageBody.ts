@@ -15,16 +15,16 @@ export const messageBodyMessages = {
   // The question a link asks before it opens.
   link: {
     confirmTitle: "Open this link?",
-    confirmDescription: "It opens in your default browser. Yappers can't check where it leads. Only open links to sites you trust.",
+    confirmDescription: "Opens in your browser. Only open links you trust.",
     confirmLabel: "Open link",
     openFailed: "The link couldn't be opened.",
     asciiForm: (host: string) =>
       `The name uses letters that can look like others. Browsers see it as ${host}.`,
     credentials:
-      "This address has a user name before the site. The site is the part in bold, after the “@”.",
+      "The real site is the bold part after the “@”.",
     trustLabel: (host: string) => `Trust ${host}`,
     trustDescription:
-      "Links to this site will open without asking. You can take this back in Settings > Privacy.",
+      "Links to this site open without asking. Undo in Settings > Privacy.",
   },
 
   // A Space invitation link inside the text (the card under it says the rest).
@@ -83,10 +83,10 @@ export const messageBodyMessages = {
     providerTitle: (provider: string) => `${provider} player`,
     providerPlayer: (provider: string) => `${provider} player`,
     loadingMedia: "Loading media…",
-    mediaTooLarge: "This media exceeds the 32 MiB playback limit. Open it in your browser.",
+    mediaTooLarge: "Too large to play here. Open it in your browser.",
     mediaUnsupported: "This media can't play here. Open it in your browser.",
     mediaUnavailable: "The media couldn't be loaded. Try again or open it in your browser.",
-    twitchUnsupported: "Twitch can't embed under this app's origin. Open it in your browser.",
+    twitchUnsupported: "Twitch can't play here. Open it in your browser.",
     spotifyManualPlay: "Spotify requires Play inside its player after loading.",
     stopVideo: "Stop",
     openInBrowser: "Open in browser",
@@ -96,7 +96,7 @@ export const messageBodyMessages = {
   // The line above a reply.
   reply: {
     deleted: "Original message was deleted",
-    missing: "Original message is not available",
+    missing: "Original message unavailable",
     attachment: "Attachment",
     noText: "Message",
     quoteLabel: (author: string, excerpt: string) =>
@@ -111,16 +111,16 @@ export const messageBodyMessages = {
   // Settings > Privacy: link previews and the sites whose links open without asking.
   settings: {
     groupTitle: "Link previews",
-    groupDescription: "Kept on this device. What a message's links can do before you press them.",
+    groupDescription: "What links can load before you press them.",
     previews: "Load link previews",
     previewsDescription:
-      "Fetch images, player thumbnails and titles, and Space invitation details. These requests reveal your IP address to the site or inviting device. Players load only when pressed, even with this off.",
+      "Shows images, titles and invite details. Sites can see your IP.",
     trustedTitle: "Trusted sites",
     trustedDescription: "Links to these sites open without asking.",
     trustedEmpty: "No trusted sites yet. Choose “Trust” when a link asks to open.",
     untrust: (host: string) => `Stop trusting ${host}`,
     untrustConfirmTitle: (host: string) => `Stop trusting ${host}?`,
     untrustConfirmDescription: "Links to this site will ask before opening on this device.",
-    untrustConfirmAction: "Remove trusted site",
+    untrustConfirmAction: "Stop trusting",
   },
 } as const;

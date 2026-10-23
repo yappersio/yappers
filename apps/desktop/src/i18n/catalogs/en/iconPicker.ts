@@ -260,7 +260,7 @@ export const iconPickerMessages = {
   },
   label: "Icons",
   searchLabel: "Search icons",
-  searchPlaceholder: "Search by name or keyword",
+  searchPlaceholder: "Search icons",
   clearSearch: "Clear search",
   categoriesLabel: "Icon categories",
   all: "All",

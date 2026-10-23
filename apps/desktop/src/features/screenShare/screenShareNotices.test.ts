@@ -130,7 +130,7 @@ describe("the lowered-quality notices and the refusals", () => {
       "Your connection is slow: quality lowered",
     );
     expect(shareLoweredNotice(text, "relay_budget").title).toBe(
-      "Relayed viewers are limited: quality lowered",
+      "Relay limit: quality lowered",
     );
   });
 
@@ -140,7 +140,7 @@ describe("the lowered-quality notices and the refusals", () => {
     expect(shareFailureText(text, { reason: "unsupported" })).toContain("lower");
     expect(
       shareFailureText(text, { reason: "capture_failed", name: "NotReadableError" }),
-    ).toContain("privacy settings");
+    ).toContain("system settings");
     expect(
       shareFailureText(text, { reason: "backend", code: "screen_share_no_speak_standing" }),
     ).toBe("You can't stream in this channel.");

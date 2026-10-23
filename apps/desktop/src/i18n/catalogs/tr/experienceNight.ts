@@ -6,10 +6,6 @@ export const experienceNightMessages: MessageCatalog["experienceNight"] = {
   spaceCard: {
     e2ee: "Uçtan uca şifreli",
   },
-  channelStart: {
-    title: (channelName: string) => `#${channelName} kanalının başlangıcı`,
-    e2ee: "Buradaki her mesaj cihazlar arasında eşitlenir ve hep uçtan uca şifreli kalır.",
-  },
   peek: {
     travel: "Git",
   },
@@ -21,7 +17,7 @@ export const experienceNightMessages: MessageCatalog["experienceNight"] = {
     },
     detail: {
       ready: "Ağ bu cihazda çalışıyor.",
-      storage: "Dosya deposunda sorun var. Buradaki mesajlar ve dosyalar okunabilir.",
+      storage: "Depolamada sorun var; buradakiler okunabilir.",
       starting: "Ağ bu cihazda başlıyor.",
       waiting_for_account: "Ağ, bu cihazda hesap açılınca başlar.",
       unconfigured: "Ağ bu cihazda kurulmadı.",

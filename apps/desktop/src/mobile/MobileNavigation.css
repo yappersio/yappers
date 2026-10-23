@@ -19,7 +19,7 @@
   .mobile-shell[data-platform="mobile"] .mobile-navigation .mobile-navigation-stop:active { background: var(--hub-surface-pressed); }
   .mobile-shell[data-platform="mobile"] .mobile-navigation .mobile-navigation-icon { display: grid; place-items: center; inline-size: 30px; block-size: 30px; border-radius: 0; }
   /* Turkish labels run long: one line, never an ellipsis. */
-  .mobile-shell[data-platform="mobile"] .mobile-navigation .mobile-navigation-label { display: block; min-inline-size: 0; max-inline-size: 100%; font: 600 12px/18px var(--hub-font-ui); white-space: nowrap; overflow: visible; text-overflow: clip; overflow-wrap: normal; letter-spacing: 0; text-align: center; }
+  .mobile-shell[data-platform="mobile"] .mobile-navigation .mobile-navigation-label { display: block; min-inline-size: 0; max-inline-size: 100%; font: 600 12px/18px var(--hub-font-ui); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; letter-spacing: 0; text-align: center; }
   .mobile-shell[data-platform="mobile"] .mobile-navigation .mobile-navigation-code { display: none; }
   :root[data-mobile-keyboard="open"] .mobile-shell[data-platform="mobile"] .mobile-navigation { display: none; }
   :root[data-hub-motion="reduced"] .mobile-navigation-marker { transition: none; }
@@ -28,7 +28,6 @@
 
 @layer hub.a11y {
   :root[data-mobile-font="large"] .mobile-shell[data-platform="mobile"] .mobile-navigation .mobile-navigation-stop { grid-template-columns: minmax(0, 1fr); }
-  :root[data-mobile-font="large"] .mobile-shell[data-platform="mobile"] .mobile-navigation .mobile-navigation-label { white-space: normal; overflow-wrap: anywhere; letter-spacing: 0; }
 }
 
 @layer hub.mobile-skins {

@@ -34,12 +34,6 @@ export const experienceRelayMessages = {
     voice: "Voice live here",
     owner: "Owner",
   },
-  channelStart: {
-    kicker: "Start of channel",
-    /** "WELCOME TO #GENERAL" (the name keeps its own language). */
-    welcome: "Welcome to #{name}",
-    history: "History lives on members' devices",
-  },
   linkMap: {
     title: "Link map",
     /**
@@ -59,7 +53,7 @@ export const experienceRelayMessages = {
     direct: (count: number) => `Direct ${count}`,
     relayed: (count: number) => `Relay ${count}`,
     more: (count: number) => `+${count} more`,
-    waiting: "Waiting for peers",
+    waiting: "Waiting for others",
     /** How a peer in the list is reached, for assistive technology. */
     pathDirect: "direct",
     pathRelayed: "through a relay",

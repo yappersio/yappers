@@ -13,11 +13,6 @@ export const experienceLensMessages = {
   peek: {
     here: "You are here",
   },
-  /** The channel start: `{name}` is the channel's name, set in its own language. */
-  channelStart: {
-    title: "Welcome to #{name}",
-    body: "This channel lives on its members' devices and syncs whenever two of you meet.",
-  },
   /**
    * The portal: the barrel's engraving (set in capitals along the ring) and
    * the caption pill; facts appear only when the backend reported them.

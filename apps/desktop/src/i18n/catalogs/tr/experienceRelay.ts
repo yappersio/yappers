@@ -25,11 +25,6 @@ export const experienceRelayMessages: MessageCatalog["experienceRelay"] = {
     voice: "Burada ses açık",
     owner: "Sahibi",
   },
-  channelStart: {
-    kicker: "Kanalın başı",
-    welcome: "#{name} kanalına hoş geldin",
-    history: "Geçmiş üyelerin cihazlarında",
-  },
   linkMap: {
     title: "Bağlantı haritası",
     status: {

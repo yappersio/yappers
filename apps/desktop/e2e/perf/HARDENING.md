@@ -16,6 +16,12 @@ node e2e/perf/hardening-hour.mjs --port 5177 --minutes 60 --label after
 node e2e/perf/summarize-hour.mjs <before-report.json> <after-report.json>
 ```
 
+`ui-cpu.mjs --port <dev preview> --out ui-cpu/<label>` measures the webview's own
+CPU per key flow (a long channel's scroll, typing, channel and Space switches,
+Settings pages, the backdrop gallery, the voice panel): main-thread task,
+script, layout and style time, Profiler commits, long tasks and dropped
+frames, and in a second page the components each flow rendered.
+
 `hardening.mjs` uses the public DEV React Profiler and an actual 600-message
 timeline. It records scroll, unsent typing, channel/Space navigation and idle
 controls. Timing under concurrent QA is not an isolated hardware benchmark.

@@ -86,7 +86,7 @@ export const inviteFlowMessages: MessageCatalog["inviteFlow"] = {
     },
     retry: "Tekrar dene",
     retryLabel: (name: string) => `${name} için daveti tekrar dene`,
-    retryAll: "Gitmeyenleri tekrar dene",
+    retryAll: "Gitmeyenleri gönder",
     back: "Geri",
     progress: (done: number, total: number) => `${total} kişiden ${done} tamam`,
     failure: (code: string): string => commandErrorMessage("tr", code, "inviteFlow.failure"),
@@ -95,7 +95,7 @@ export const inviteFlowMessages: MessageCatalog["inviteFlow"] = {
   summary: (summary: InviteSummary): string => {
     const sent = summary.delivered + summary.queued;
     if (summary.failed > 0) {
-      return `${summary.total} davetten ${sent} tanesi gitti, ${summary.failed} tanesi gitmedi. Tekrar denemek için “Davet et”e bas.`;
+      return `${summary.total} davetten ${sent} tanesi gitti, ${summary.failed} tanesi gitmedi. Tekrar için “Davet et”e bas.`;
     }
     if (summary.queued === 0) {
       return summary.total === 1 ? "Davet teslim edildi." : `${summary.total} davetin hepsi teslim edildi.`;
@@ -103,9 +103,9 @@ export const inviteFlowMessages: MessageCatalog["inviteFlow"] = {
     if (summary.delivered === 0) {
       return summary.total === 1
         ? "Davet gönderildi. Çevrimiçi olunca teslim edilir."
-        : `${summary.total} davet gönderildi. Her biri, kişi çevrimiçi olunca teslim edilir.`;
+        : `${summary.total} davet gönderildi. Kişiler çevrimiçi olunca ulaşır.`;
     }
-    return `${summary.total} davet gönderildi: ${summary.delivered} tanesi teslim edildi, ${summary.queued} tanesi kişi çevrimiçi olunca teslim edilecek.`;
+    return `${summary.total} davet gönderildi: ${summary.delivered} tanesi teslim edildi, ${summary.queued} tanesi yolda.`;
   },
   dismissSummary: "Kapat",
   toastTitle: (failed: number): string =>
@@ -132,23 +132,23 @@ export const inviteFlowMessages: MessageCatalog["inviteFlow"] = {
       policy === "open"
         ? "Kodu olan herkes hemen katılır."
         : "Kodu olan herkes katılmak için istek gönderebilir.",
-    copyText: "Davet metnini kopyala",
+    copyText: "Daveti kopyala",
     copied: "Kopyalandı",
     copyFailed: "Panoya kopyalanamadı.",
-    copiedWithoutLink: "Tam bağlantı hazırlanamadı; davet bağlantısız kopyalandı.",
+    copiedWithoutLink: "Kopyalandı ama tam bağlantı olmadan.",
     invitation: (spaceName: string, code: string, joinLabel: string, link: string | null): string =>
       [
         `Yappers'ta ${spaceName} Space'ine katıl!`,
         `Yappers'ı aç, “${joinLabel}” seçeneğini seç ve şu kodu yaz: ${code}`,
         ...(link === null ? [] : ["Ya da aynı yere bu bağlantıyı yapıştır:", link]),
       ].join("\n"),
-    showLink: "Tam bağlantıyı göster",
-    hideLink: "Tam bağlantıyı gizle",
+    showLink: "Bağlantıyı göster",
+    hideLink: "Bağlantıyı gizle",
     linkLabel: "Tam bağlantı",
     linkPreparing: "Bağlantı hazırlanıyor…",
     qr: (code: string) => `${code} için QR`,
     revoke: "Kodu iptal et",
-    revokeTitle: "Bu davet kodu iptal edilsin mi?",
+    revokeTitle: "Davet kodu iptal edilsin mi?",
     revokeDetail: "Birkaç dakika içinde çalışmaz olur. Yenisini oluşturabilirsin.",
     revokeConfirm: "Kodu iptal et",
     revoked: "Kod iptal edildi.",
@@ -159,9 +159,9 @@ export const inviteFlowMessages: MessageCatalog["inviteFlow"] = {
   sent: {
     heading: "Gönderdiğin davetler",
     loading: "Gönderdiğin davetler yükleniyor…",
-    none: "Bu Space'e henüz kimseye davet göndermedin.",
+    none: "Bu Space için henüz davet göndermedin.",
     unavailable: "Davetlerin şu an yüklenemiyor.",
-    partial: "Bazı kayıtlar okunamadı; listede eksik davet olabilir.",
+    partial: "Bazı davetler okunamadı; eksik olabilir.",
     partialMore: "Şimdilik yüklenenler gösteriliyor. Daha eskileri de olabilir.",
     more: "Daha fazla göster",
     someone: "Biri",
@@ -194,7 +194,7 @@ export const inviteFlowMessages: MessageCatalog["inviteFlow"] = {
         case "failed":
           return "Mesaj gönderilmedi.";
         case "unknown":
-          return "Teslim edilip edilmediği bilinmiyor.";
+          return "Teslim durumu bilinmiyor.";
       }
     },
     copy: "Kodu kopyala",
@@ -211,7 +211,7 @@ export const inviteFlowMessages: MessageCatalog["inviteFlow"] = {
     revokeTitle: (name: string) => `${name} için davet iptal edilsin mi?`,
     revokeTitleSomeone: "Bu davet iptal edilsin mi?",
     revokeDetail:
-      "Davet ve kodları çalışmaz olur. Daveti içeren mesaj yerinde kalır ama artık kimseyi içeri almaz.",
+      "Davet ve kodları çalışmaz olur.",
     revokeConfirm: "Daveti iptal et",
   },
 };

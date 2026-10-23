@@ -96,15 +96,15 @@ describe("the link previews group", () => {
   it("is a device group with the previews switch, as it is set", () => {
     const html = drawView();
     expect(html).toContain("Link previews");
-    expect(html).toContain("Kept on this device.");
+    expect(html).toContain("What links can load before you press them.");
     expect(isChecked(html, "Load link previews")).toBe(true);
     expect(isChecked(drawView({ previews: false }), "Load link previews")).toBe(false);
   });
 
   it("says what a preview tells the other side: the reader's IP address", () => {
     const html = drawView();
-    expect(html).toContain("These requests reveal your IP address");
-    expect(html).toContain("Players load only when pressed, even with this off.");
+    expect(html).toContain("Sites can see your IP.");
+    expect(html).toContain("Shows images, titles and invite details.");
   });
 
   it("says no site is trusted yet, with nothing to remove", () => {
@@ -134,7 +134,7 @@ describe("the link previews group", () => {
   it("speaks Turkish, with none of the English left", () => {
     const html = drawView({ trusted: ["docs.example.com"] }, "tr");
     const previews =
-      "Ba\u{11f}lant\u{131} \u{f6}nizlemelerini y\u{fc}kle";
+      "\u{d6}nizlemeleri y\u{fc}kle";
     expect(isChecked(html, previews)).toBe(true);
     expect(html).not.toContain("Load link previews");
     const untrust = "docs.example.com sitesine g\u{fc}venmeyi b\u{131}rak";

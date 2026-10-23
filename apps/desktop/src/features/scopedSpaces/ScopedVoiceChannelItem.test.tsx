@@ -194,7 +194,7 @@ describe("ScopedVoiceChannelItem", () => {
     expect(byRole(html, "img", "Muted")).not.toBeNull();
     expect(byRole(html, "img", "Deafened")).not.toBeNull();
     expect(
-      byRole(html, "img", "Connected to Lena through a relay, not directly; audio may lag."),
+      byRole(html, "img", "Lena is via relay; audio may lag."),
     ).not.toBeNull();
     expect(html).toContain("Reconnecting\u2026");
   });

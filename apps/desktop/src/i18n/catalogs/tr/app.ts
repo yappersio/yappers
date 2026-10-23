@@ -8,7 +8,7 @@ export const appMessages: MessageCatalog["app"] = {
   optimizingStorage: "Bu cihazda depolama alanı düzenleniyor…",
   localDataUnavailable: "Yerel veri okunamadı.",
   schemaResetRequired:
-    "Bu veriler başka bir Yappers sürümüne ait. Sıfırdan başlarsan eski veriler yeni adlı bir klasörde saklanır.",
+    "Veriler başka bir sürüme ait. Sıfırdan başlarsan eskisi ayrı bir klasörde kalır.",
   backendUnavailable: "Yappers'ın hizmeti yanıt vermiyor.",
   diagnosticCode: (code: string) => `Hata kodu: ${code}`,
   contentStorageDegraded: "Dosya deposunda sorun var.",
@@ -24,5 +24,5 @@ export const appMessages: MessageCatalog["app"] = {
   utilityHelp: "Yardım",
   closeUtilityHelp: "Yardımı kapat",
   activityInspectorHelp:
-    "Ağ etkinliği bu cihazın paket kayıtlarını gösterir. Ağın çalışması, karşı tarafın çevrimiçi olduğu ya da mesajın teslim edildiği anlamına gelmez.",
+    "Bu cihazın ağ kayıtlarını gösterir. Teslimi ya da çevrimiçi olmayı kanıtlamaz.",
 };

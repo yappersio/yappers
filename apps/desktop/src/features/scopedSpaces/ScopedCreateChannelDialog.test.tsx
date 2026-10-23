@@ -99,7 +99,7 @@ describe("ScopedChannelAccessFields", () => {
     expect(byRole(html, "switch", "Private channel")).not.toBeNull();
     expect(isChecked(html, "Private channel")).toBe(false);
     expect(describedBy(html, "switch", "Private channel")).toBe(
-      "Only the members and roles you pick read and write it. The owner and Admins always can.",
+      "Only members and roles you pick can read and write. Owner and Admins always can.",
     );
     expect(countRole(html, "checkbox")).toBe(0);
     expect(html).not.toContain("Who can read and write");
@@ -108,7 +108,7 @@ describe("ScopedChannelAccessFields", () => {
   it("speaks Turkish for an announcement channel's writers", () => {
     const html = renderAccess({ isPrivate: false, announcement: true, locale: "tr" });
     expect(html).toContain("Kimler yazabilir");
-    expect(html).toContain("Space&#x27;teki herkes okur.");
+    expect(html).toContain("Herkes okur.");
     expect(html).not.toContain("Who can write");
   });
 });

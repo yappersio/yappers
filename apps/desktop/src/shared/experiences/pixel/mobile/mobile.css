@@ -48,7 +48,9 @@
     .mobile-pixel-dock-bed { display: block; block-size: 6px; background: repeating-linear-gradient(90deg,transparent 0 12px,var(--pixel-bar-5) 12px 14px,transparent 14px 24px); }
     .mobile-navigation-marker { inset-block: 1px; border: var(--hub-px) solid var(--pixel-roof-900); border-radius: 0; background: var(--pixel-cream); box-shadow: var(--hub-shadow-shared-experiences-pixel-mobile-mobile-3); clip-path: polygon(4px 0,calc(100% - 4px) 0,calc(100% - 4px) 4px,100% 4px,100% calc(100% - 4px),calc(100% - 4px) calc(100% - 4px),calc(100% - 4px) 100%,4px 100%,4px calc(100% - 4px),0 calc(100% - 4px),0 4px,4px 4px); transition-timing-function: steps(4,jump-end); }
     .mobile-shell[data-platform="mobile"] .mobile-navigation .mobile-navigation-stop[aria-current] { color: var(--pixel-plate-ink); }
-    .mobile-shell[data-platform="mobile"] .mobile-navigation .mobile-navigation-label { font: 600 12px/18px "Hub Bahnschrift",sans-serif; font-stretch: 75%; letter-spacing: .06em; text-transform: uppercase; }
+    /* Font longhands where a percentage font-stretch rides along: the build minifier folds the two into
+       the `font` shorthand, where a percentage is invalid, and the whole declaration drops. */
+    .mobile-shell[data-platform="mobile"] .mobile-navigation .mobile-navigation-label { font-weight: 600; font-size: 12px; line-height: 18px; font-family: "Hub Bahnschrift",sans-serif; font-stretch: 75%; letter-spacing: .06em; text-transform: uppercase; }
     .mobile-shell[data-platform="mobile"] .mobile-navigation .mobile-navigation-stop:active { transform: translateY(var(--hub-press-shift)); background: transparent; }
     .mobile-dock { --hub-surface-hover: var(--pixel-roof-900); --hub-surface-selected: var(--pixel-roof-900); --hub-action-ghost-bg-hover: var(--pixel-roof-900); background: var(--pixel-roof-900); color: var(--pixel-sign-ink); }
     .mobile-dock > .hub-scope-icon-button, .mobile-dock-items .mobile-dock-space { color: var(--pixel-sign-ink); }

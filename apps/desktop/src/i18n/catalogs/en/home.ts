@@ -12,7 +12,7 @@ export const homeMessages = {
   noPeopleYet: "No people yet.",
   syncingSpaceName: "Syncing Space",
   syncingSpaceConnecting: "Syncing…",
-  syncingSpaceNoPeer: "Waiting for a member to be reachable",
+  syncingSpaceNoPeer: "Waiting for a member",
   spaceUnreadCount: (count: number) => `${count} unread`,
   setUpProfileTitle: "Set up your profile",
   /** The greeting before the display name ("Good evening, Deniz"); the name follows it. */
@@ -73,17 +73,17 @@ export const homeMessages = {
   ): string => {
     switch (state) {
       case "ready":
-        return "Network runtime is running";
+        return "Network is running";
       case "starting":
-        return "Network runtime is starting";
+        return "Network is starting";
       case "waiting_for_account":
-        return "Network runtime is waiting for an account";
+        return "Waiting for an account";
       case "unconfigured":
-        return "Network runtime is not configured";
+        return "Network not set up";
       case "error":
-        return "Network runtime reported an error";
+        return "Network error";
       case "stopped":
-        return "Network runtime is stopped";
+        return "Network stopped";
     }
   },
   attention: "Needs attention",
@@ -93,9 +93,9 @@ export const homeMessages = {
   viewActivityAction: "View activity",
   retryAction: "Retry",
   pendingRelationships: (count: string) =>
-    `${count} pending relationship record${count === "1" ? "" : "s"}`,
+    `${count} pending request${count === "1" ? "" : "s"}`,
   pendingRelationshipsDetail: "Accept or ignore them in People.",
-  contentStorageDegraded: "Content storage needs maintenance.",
+  contentStorageDegraded: "Storage needs attention.",
   contentStorageDegradedDetail: "Free up space or change limits in Settings.",
   refreshFailed: (_code: string) =>
     commandErrorMessage("en", _code, "home.refreshFailed"),

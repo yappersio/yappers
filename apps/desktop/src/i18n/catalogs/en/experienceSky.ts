@@ -10,8 +10,6 @@ export const experienceSkyMessages = {
     /** The strip's calm line: the one fact that is always true. */
     encrypted: "End-to-end encrypted",
   },
-  /** The channel start's title; `{name}` is the channel's name, set in its own language. */
-  channelStart: "Welcome to #{name}",
   /** The portal's title card: the destination's facts, only when the backend reported them. */
   portal: {
     members: (count: number) => `${count} member${count === 1 ? "" : "s"}`,

@@ -7,6 +7,7 @@ import { readLocalePreference, resolveLocalePreference } from "../i18n/localePre
 import { HubMotionProvider } from "../shared/ui/motion/HubMotionProvider";
 import { installBrowserGuard } from "../shared/ui/overlay/browserGuard";
 import { LayerProvider } from "../shared/ui/overlay/LayerProvider";
+import { TruncationTooltipHost } from "../shared/ui/overlay/TruncationTooltipHost";
 import { createLayerRoots } from "../shared/ui/overlay/useLayerRoot";
 import { App } from "./App";
 import { SnapshotOwner } from "./bootstrap/SnapshotOwner";
@@ -46,6 +47,7 @@ export function mountDesktopApp(container: HTMLElement): void {
               <App />
             </SnapshotOwner>
             <DesktopContextMenuOwner root={document} />
+            <TruncationTooltipHost />
           </LayerProvider>
         </HubMotionProvider>
       </I18nProvider>

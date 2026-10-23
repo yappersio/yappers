@@ -50,21 +50,21 @@ export const roleLooksMessages: MessageCatalog["roleLooks"] = {
   },
   badgeLabel: "Rozet",
   badgeDescription:
-    "Adın yanında küçük bir simge. Üzerine gelince rolün adı görünür.",
+    "Adın yanında küçük bir simge.",
   badgeNone: "Rozet yok",
   badgeChoose: "Rozet seç",
   badgeChange: "Rozeti değiştir",
   badgeRemove: "Rozeti kaldır",
-  badgeMissing: "Bu rozet artık simge kitaplığında yok. Başka bir tane seç ya da kaldır.",
+  badgeMissing: "Bu rozet artık yok. Başkasını seç ya da kaldır.",
   hoistLabel: "Üyeleri ayrı göster",
   hoistDescription: "Bu roldekiler üye listesinde ayrı bir grupta görünür.",
   previewLabel: "Önizleme",
   previewAdjusted: "Okunabilir kalması için bu görünümde biraz ayarlandı.",
 
-  hoistedTag: "Ayrı gösterilir",
+  hoistedTag: "Ayrı grup",
 
   roleDeletedTitle: "Bu rol silindi",
-  roleDeletedDetail: "Sen düzenlerken biri sildi; kaydedilecek bir şey kalmadı.",
+  roleDeletedDetail: "Sen düzenlerken biri sildi.",
   roleChangedTitle: "Bu rol başka yerde değişti",
   roleChangedDetail: "Kaydedersen o değişikliklerin yerine burada gördüklerin geçer.",
 };

@@ -1,23 +1,21 @@
-// The experience switch (design-system 2.10): changing look is a portal of its
-// own, and it never stutters because nothing expensive happens while it
-// animates.
+// The experience switch (design-system 2.10): changing look is a short
+// crossfade, and it never stutters because nothing expensive happens while it
+// plays.
 //
 //   1. Await the target styles and layout kit, keeping the current screen.
-//      Optional preparation (at 1500 ms give up the flourish): art, fonts, registered preparation
-//      (textures, artworks) and the pack's switch accent. A preparation that
-//      runs late drops only the accent; the standard animation still plays.
+//      Optional preparation (at most 1500 ms): art, fonts and registered
+//      preparation (textures, artworks).
 //   2. Freeze: floating layers close, ambient loops pause, the input shield
 //      takes the pointer. Nothing changes on <html> for this.
-//   3. Swap inside a View Transition: `flushSync(apply)` changes the classes
-//      and mounts the accent; the old look stays one snapshot meanwhile. A
-//      window that renders no frames applies at once (`windowRendersFrames`),
-//      and a transition that stalls is skipped (`stallWatch.ts`); a slow
-//      machine is neither.
-//   4. Animate the root snapshots and the accent's children: transform and
-//      opacity only, on the compositor, with one start time. Only reduced
-//      motion plays the plain crossfade instead.
-//   5. Settle: shield and accent go, ambient resumes, every committed switch
-//      is announced ("Relay applied").
+//   3. Swap inside a View Transition: `flushSync(apply)` changes the classes;
+//      the old look stays one snapshot meanwhile. A window that renders no
+//      frames applies at once (`windowRendersFrames`), and a transition that
+//      stalls is skipped (`stallWatch.ts`); a slow machine is neither.
+//   4. Crossfade the root snapshots: opacity only, on the compositor, 240 ms.
+//      Nothing sweeps across the window and nothing moves (UI polish pass,
+//      2026-10-22). Reduced motion swaps at once.
+//   5. Settle: the shield goes, ambient resumes, every committed switch is
+//      announced ("Relay applied").
 //
 // The pointer or keyboard focus on a card or a palette row warms the pack it
 // would switch to (`warmExperience`), so a click finds the kits and faces
@@ -63,12 +61,10 @@ import {
   FONT_SAMPLE, isPackEssentialsReady, loadPackEssentials, loadPackKits, packFonts,
 } from "./packRegistry";
 import { watchStall } from "./stallWatch";
-import type { EffectsWorker, SwitchAccent, TextureCache } from "./themePack";
+import type { EffectsWorker, TextureCache } from "./themePack";
 import { syncAnatomy } from "../ui/anatomy";
 
 export interface SwitchOptions {
-  /** Where the switch grows from (the trigger's rectangle); the window centre by default. */
-  origin?: DOMRect;
   /** Commit the change (and write it) instead of previewing it. */
   commit?: boolean;
   /** The control that asked; it shows the busy state past 300 ms of preparation. */
@@ -113,16 +109,8 @@ export const switchStatusStore = createStore<SwitchStatus>()(() => ({
   trigger: null,
 }));
 
-// Timings of design-system 2.10, step 4.
-const OLD_FADE_MS = 320;
-const OLD_SCALE_MS = 420;
-const OLD_SCALE_TO = 1.035;
-const NEW_FADE_DELAY_MS = 80;
-const NEW_FADE_MS = 360;
-const NEW_SCALE_FROM = 0.985;
-const ACCENT_MS = 560;
-/** Reduced motion: a plain crossfade. */
-const PLAIN_FADE_MS = 160;
+/** Step 4: the old and the new look crossfade over this long. */
+const CROSSFADE_MS = 240;
 /**
  * How long a view transition may show no sign of a frame while the main
  * thread stays free (see `stallWatch.ts`). A window that renders no frames
@@ -132,7 +120,7 @@ const PLAIN_FADE_MS = 160;
  * frame after it, does not count.
  */
 export const VIEW_TRANSITION_BOUND_MS = 2_000;
-/** What the bound grants once `ready` came: the longest animation, the accent's 560 ms, with slack. */
+/** What the bound grants once `ready` came: the crossfade, with slack. */
 const ANIMATION_GRACE_MS = 600;
 /** An unfocused window has this long to show one animation frame before the switch applies at once. */
 export const FRAME_PROBE_MS = 300;
@@ -142,7 +130,6 @@ type Mode = "preview" | "commit" | "choice" | "none";
 interface SwitchRequest extends SwitchQueueRequest {
   readonly patch: AppearancePatch;
   mode: Mode;
-  readonly origin: DOMRect | null;
   readonly trigger: HTMLElement | null;
   readonly controller: AbortController;
   cancelled: boolean;
@@ -155,13 +142,6 @@ interface SwitchRequest extends SwitchQueueRequest {
   reject(error: unknown): void;
   /** Called by a cancel: the running transition skips itself. */
   onCancel: (() => void) | null;
-}
-
-/** A pack accent whose dispose runs once and that is never mounted after it. */
-interface GuardedAccent {
-  readonly accent: SwitchAccent;
-  disposed: boolean;
-  dispose(): void;
 }
 
 const participants = new Set<SwitchParticipant>();
@@ -199,7 +179,7 @@ export function registerSwitchGate(gate: SwitchGate): () => void {
   };
 }
 
-/** The effects worker and texture cache the pack accents draw with (P1D registers them). */
+/** The effects worker and texture cache a picker card's accent draws with (P1D registers them). */
 export function setSwitchAccentServices(services: { worker: EffectsWorker; textures: TextureCache } | null): void {
   accentServices = services;
 }
@@ -279,7 +259,6 @@ function createRequest(patch: AppearancePatch, mode: Mode, options: SwitchOption
   const request: SwitchRequest = {
     patch,
     mode,
-    origin: options.origin ?? null,
     trigger: options.trigger ?? null,
     controller: new AbortController(),
     cancelled: false,
@@ -598,19 +577,6 @@ export function rollbackInstantly(): void {
 // ---------------------------------------------------------------------------
 // The transition.
 
-function guard(accent: SwitchAccent): GuardedAccent {
-  const guarded: GuardedAccent = {
-    accent,
-    disposed: false,
-    dispose() {
-      if (guarded.disposed) return;
-      guarded.disposed = true;
-      accent.dispose();
-    },
-  };
-  return guarded;
-}
-
 function transitionRoot(): HTMLElement {
   return document.getElementById("hub-layer-transition") ?? document.body;
 }
@@ -660,19 +626,18 @@ async function applyReadyRequest(request: SwitchRequest, afterApply?: () => void
 }
 
 /**
- * Loads what the switch waits for and makes the pack's accent; null when there
- * is none to play (reduced motion, no accent services yet) or preparation ran
- * past its limit or was cancelled. A late preparation costs the flourish and
- * nothing else: the switch still plays the standard root animation.
+ * Loads what the switch waits for: the pack's kits, its fonts and every
+ * participant's preparation, for at most `PREPARE_LIMIT_MS` (a cancel stops it
+ * too). A late preparation costs nothing but the wait: the switch still plays.
  */
-async function prepare(request: SwitchRequest, target: EffectiveAppearance): Promise<GuardedAccent | null> {
+async function prepare(request: SwitchRequest, target: EffectiveAppearance): Promise<void> {
   // Participants see a prepare-only signal: aborted by a real cancel or by
   // the 1500 ms limit. The request's own signal means only a cancel.
   const preparation = new AbortController();
   const cancelPreparation = () => preparation.abort();
   request.controller.signal.addEventListener("abort", cancelPreparation, { once: true });
   const signal = preparation.signal;
-  const work = (async (): Promise<GuardedAccent | null> => {
+  const work = (async (): Promise<void> => {
     const loading = loadPackKits(target.experience);
     const fonts = packFonts(target.experience).map((font) => document.fonts.load(font, FONT_SAMPLE));
     const shared = [...participants].map(async (participant) => {
@@ -683,18 +648,6 @@ async function prepare(request: SwitchRequest, target: EffectiveAppearance): Pro
       }
     });
     await Promise.all([loading, ...fonts, ...shared]);
-    const kits = await loading;
-    if (accentServices === null || target.motion === "reduced" || signal.aborted) return null;
-    return guard(
-      await kits.portals.switchAccent({
-        root: transitionRoot(),
-        origin: request.origin,
-        look: target.look,
-        viewport: { w: window.innerWidth, h: window.innerHeight, dpr: target.dpr },
-        worker: accentServices.worker,
-        textures: accentServices.textures,
-      }),
-    );
   })();
   let limit = 0;
   const timeout = new Promise<"late">((resolve) => {
@@ -702,15 +655,9 @@ async function prepare(request: SwitchRequest, target: EffectiveAppearance): Pro
   });
   try {
     const result = await Promise.race([work, timeout, abortable(request.controller.signal)]);
-    if (result === "late" || result === "aborted") {
-      preparation.abort();
-      void work.then((accent) => accent?.dispose(), () => undefined);
-      return null;
-    }
-    return result;
+    if (result === "late" || result === "aborted") preparation.abort();
   } catch (error) {
     report(error);
-    return null;
   } finally {
     window.clearTimeout(limit);
     request.controller.signal.removeEventListener("abort", cancelPreparation);
@@ -752,79 +699,13 @@ function tokenValue(name: string, fallback: string): string {
   return value === "" ? fallback : value;
 }
 
-function timeValue(name: string, fallback: number): number {
-  const value = tokenValue(name, "");
-  const parsed = Number.parseFloat(value);
-  if (!Number.isFinite(parsed)) return fallback;
-  return value.endsWith("ms") ? parsed : parsed * 1_000;
-}
-
-/**
- * A scale about the trigger's centre, folded into one transform so the
- * effect stays compositable (a transform-origin keyframe would keep it on
- * the main thread).
- */
-function scaleAbout(origin: DOMRect | null, scale: number): string {
-  if (origin === null) return `scale(${scale})`;
-  const x = origin.left + origin.width / 2 - window.innerWidth / 2;
-  const y = origin.top + origin.height / 2 - window.innerHeight / 2;
-  return `translate(${x}px, ${y}px) scale(${scale}) translate(${-x}px, ${-y}px)`;
-}
-
-/**
- * Step 4 on the pseudo-elements; the first animation carries the shared start
- * time. An engine that refuses the standard set (an easing it cannot parse)
- * gets the plain crossfade rather than none.
- */
-function playRoot(origin: DOMRect | null, plain: boolean): Animation[] {
-  try {
-    return animateRoot(origin, plain);
-  } catch (error) {
-    report(error);
-    return animateRoot(origin, true);
-  }
-}
-
-function animateRoot(origin: DOMRect | null, plain: boolean): Animation[] {
+/** Step 4 on the pseudo-elements: the old look fades out as the new one fades in. */
+function crossfadeRoot(): void {
   const root = document.documentElement;
-  const old = "::view-transition-old(root)";
-  const neu = "::view-transition-new(root)";
-  if (plain) {
-    return [
-      root.animate({ opacity: [1, 0] }, { duration: PLAIN_FADE_MS, fill: "forwards", pseudoElement: old }),
-      root.animate({ opacity: [0, 1] }, { duration: PLAIN_FADE_MS, fill: "both", pseudoElement: neu }),
-    ];
-  }
-  const easeIn = tokenValue("--hub-ease-in", "ease-in");
-  const standard = tokenValue("--hub-ease-standard", "ease-out");
-  const spring = FEATURES.linearEasing ? tokenValue("--hub-ease-spring", standard) : standard;
-  const springMs = timeValue("--hub-motion-spring", 520);
-  return [
-    root.animate({ opacity: [1, 0] }, { duration: OLD_FADE_MS, easing: easeIn, fill: "forwards", pseudoElement: old }),
-    root.animate(
-      { transform: [scaleAbout(origin, 1), scaleAbout(origin, OLD_SCALE_TO)] },
-      { duration: OLD_SCALE_MS, easing: standard, fill: "forwards", pseudoElement: old },
-    ),
-    root.animate(
-      { opacity: [0, 1] },
-      { delay: NEW_FADE_DELAY_MS, duration: NEW_FADE_MS, easing: standard, fill: "both", pseudoElement: neu },
-    ),
-    root.animate(
-      { transform: [scaleAbout(origin, NEW_SCALE_FROM), scaleAbout(origin, 1)] },
-      { duration: springMs, easing: spring, fill: "both", pseudoElement: neu },
-    ),
-  ];
-}
-
-function mountAccent(accent: GuardedAccent): void {
-  if (accent.disposed) return;
-  Object.assign(accent.accent.element.style, {
-    position: "fixed",
-    inset: "0",
-    pointerEvents: "none",
-    viewTransitionName: "hub-switch-accent",
-  });
-  transitionRoot().append(accent.accent.element);
+  const easing = tokenValue("--hub-ease-standard", "ease-out");
+  const timing = { duration: CROSSFADE_MS, easing, fill: "both" } as const;
+  root.animate({ opacity: [1, 0] }, { ...timing, pseudoElement: "::view-transition-old(root)" });
+  root.animate({ opacity: [0, 1] }, { ...timing, pseudoElement: "::view-transition-new(root)" });
 }
 
 const ignore = () => undefined;
@@ -846,10 +727,9 @@ export function warmExperience(experience: ExperienceId): void {
  * Performance marks of the switch, left in every build for the motion check
  * (plan 6.4): the capture-frame budget of design-system 2.10 step 3 is the
  * time from `hub:switch:start` to `hub:switch:ready`, which is marked in the
- * first frame of the pseudo-element animations. `start` says which path runs
- * (`plain`, and whether the accent plays); `instant` says why a switch
- * applied without a transition (`hidden`, `unfocused`, or `stalled` once the
- * watch skipped it).
+ * first frame of the pseudo-element animations. `instant` says why a switch
+ * applied without a transition (`reduced` motion, `hidden`, `unfocused`, or
+ * `stalled` once the watch skipped it).
  */
 export const SWITCH_MARKS = {
   start: "hub:switch:start",
@@ -881,12 +761,7 @@ function windowRendersFrames(): Promise<boolean> {
   });
 }
 
-async function transitionTo(
-  request: SwitchRequest,
-  accent: GuardedAccent | null,
-  plain: boolean,
-  looks: { from: LookId; to: LookId },
-): Promise<void> {
+async function transitionTo(request: SwitchRequest, looks: { from: LookId; to: LookId }): Promise<void> {
   let transition: ViewTransition | null = null;
   let applyError: unknown = null;
   const apply = async () => {
@@ -896,7 +771,7 @@ async function transitionTo(
     }
     if (request.applied) return;
     try {
-      await applyReadyRequest(request, () => { if (accent !== null) mountAccent(accent); });
+      await applyReadyRequest(request);
     } catch (error) {
       applyError = error;
       throw error;
@@ -916,7 +791,7 @@ async function transitionTo(
     await apply();
     return;
   }
-  performance.mark(SWITCH_MARKS.start, { detail: { ...looks, plain, accent: accent !== null } });
+  performance.mark(SWITCH_MARKS.start, { detail: looks });
   // The bound is on silence, never on work: it counts only while the main
   // thread is free, and the callback's own time is granted to the frame after it.
   const watch = watchStall(VIEW_TRANSITION_BOUND_MS, () => {
@@ -948,35 +823,16 @@ async function transitionTo(
       return;
     }
     watch.progress(ANIMATION_GRACE_MS);
-    await animateAndFinish(started, request, accent, plain);
+    window.requestAnimationFrame(() => performance.mark(SWITCH_MARKS.ready));
+    crossfadeRoot();
+    await started.finished.catch(ignore);
   } finally {
     watch.stop();
     request.onCancel = null;
   }
 }
 
-async function animateAndFinish(
-  transition: ViewTransition,
-  request: SwitchRequest,
-  accent: GuardedAccent | null,
-  plain: boolean,
-): Promise<void> {
-  window.requestAnimationFrame(() => performance.mark(SWITCH_MARKS.ready));
-  const animations = playRoot(request.origin, plain);
-  if (accent !== null && !accent.disposed) {
-    const accentAnimations = accent.accent.play();
-    const keepAlive = document.documentElement.animate(
-      { opacity: [1, 1] },
-      { duration: ACCENT_MS, pseudoElement: "::view-transition-group(hub-switch-accent)" },
-    );
-    await animations[0].ready;
-    const start = animations[0].startTime;
-    for (const animation of [...accentAnimations, keepAlive]) animation.startTime = start;
-  }
-  await transition.finished.catch(ignore);
-}
-
-/** Without View Transitions: the classes swap under a 160 ms scrim fade. */
+/** Without View Transitions: the classes swap under a scrim fade of the crossfade's length. */
 async function fallbackSwap(apply: () => Promise<void>): Promise<void> {
   const scrim = document.createElement("div");
   scrim.setAttribute("aria-hidden", "true");
@@ -990,7 +846,7 @@ async function fallbackSwap(apply: () => Promise<void>): Promise<void> {
   });
   transitionRoot().append(scrim);
   try {
-    const half = PLAIN_FADE_MS / 2;
+    const half = CROSSFADE_MS / 2;
     await scrim.animate({ opacity: [0, 1] }, { duration: half, fill: "forwards" }).finished.catch(ignore);
     await apply();
     await scrim.animate({ opacity: [1, 0] }, { duration: half, fill: "forwards" }).finished.catch(ignore);
@@ -1001,7 +857,6 @@ async function fallbackSwap(apply: () => Promise<void>): Promise<void> {
 
 async function run(request: SwitchRequest): Promise<void> {
   let shield: HTMLElement | null = null;
-  let accent: GuardedAccent | null = null;
   let frozen = false;
   try {
     if (request.cancelled) return;
@@ -1015,8 +870,7 @@ async function run(request: SwitchRequest): Promise<void> {
     }
     switchStatusStore.setState({ phase: "preparing", target: target.look, trigger: request.trigger });
     shield = mountShield();
-    const preparedLook = target.look;
-    accent = await prepare(request, target);
+    await prepare(request, target);
     if (request.cancelled) return;
 
     // A modal opened during Prepare: hold, prepared, until the gates clear.
@@ -1031,20 +885,17 @@ async function run(request: SwitchRequest): Promise<void> {
     // The store and the environment may have changed meanwhile.
     if (!await ensureRequestReady(request)) return;
     target = resolveEffective(documentFor(request), environment);
-    if (target.look !== preparedLook) {
-      accent?.dispose();
-      accent = null;
-    }
     if (isHidden() || effectiveEqual(target, appliedEffective())) {
       await applyReadyRequest(request);
       return;
     }
-    // Reduced motion alone plays the plain crossfade; a late preparation has
-    // already cost the accent and nothing more.
-    const plain = target.motion === "reduced";
-    if (plain) {
-      accent?.dispose();
-      accent = null;
+    // Reduced motion swaps at once.
+    if (target.motion === "reduced") {
+      performance.mark(SWITCH_MARKS.instant, {
+        detail: { from: appliedEffective().look, to: target.look, reason: "reduced" },
+      });
+      await applyReadyRequest(request);
+      return;
     }
 
     // Step 2: freeze.
@@ -1052,7 +903,7 @@ async function run(request: SwitchRequest): Promise<void> {
     frozen = true;
     eachParticipant("freeze");
     shield.style.visibility = "visible";
-    await transitionTo(request, accent, plain, { from: appliedEffective().look, to: target.look });
+    await transitionTo(request, { from: appliedEffective().look, to: target.look });
   } catch (error) {
     report(error);
     if (request.failed && !request.cancelled) {
@@ -1062,7 +913,6 @@ async function run(request: SwitchRequest): Promise<void> {
   } finally {
     // Step 5: settle, whatever happened above.
     waitingForGates = null;
-    accent?.dispose();
     shield?.remove();
     switchStatusStore.setState({ phase: "idle", target: null, trigger: null });
     if (frozen) {

@@ -2223,7 +2223,7 @@
   }
 
   .hub-scope-horizon-portal.hub-part-switch-accent {
-    position: fixed;
+    position: absolute;
     inset: 0;
     overflow: hidden;
     pointer-events: none;

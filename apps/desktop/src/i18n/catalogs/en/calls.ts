@@ -12,7 +12,7 @@ export const callsMessages = {
   authorizationEnded: {
     blocked_locally: "The call ended because you blocked this person.",
     contact_ended: "The call ended because this friendship is no longer active.",
-    authority_changed: "The call ended because its authorization changed.",
+    authority_changed: "The call ended because permissions changed.",
   },
   // No device of the callee could be rung, and one runs a build without calls.
   peerNeedsUpdate: (name: string) => `${name} needs to update Yappers for this.`,
@@ -72,7 +72,7 @@ export const callsMessages = {
       case "declined":
         return incoming ? "You declined" : "Declined";
       case "busy":
-        return incoming ? "Missed call while you were in a call" : "Busy";
+        return incoming ? "Missed call (you were busy)" : "Busy";
       case "unavailable":
         return "Couldn't reach them";
       case "cancelled":
@@ -100,7 +100,7 @@ export const callsMessages = {
   noticeVoiceLost: (channel: string) => `The voice call in ${channel} ended.`,
   noticeVoiceLostUnknown: "The voice call ended.",
   noticeAudioDeviceLost:
-    "Your microphone or speaker stopped working. The call goes on; it reconnects when the device is back.",
+    "Your mic or speaker stopped. It reconnects when it's back.",
   noticeAudioDeviceFallback: "Your audio device is gone. Using the system default until it's back.",
   noticeAudioDeviceBack: "Your audio device is back.",
 
@@ -121,23 +121,23 @@ export const callsMessages = {
   askDescriptionStopStream: "Your screen share ends when you leave this voice channel.",
   askAlsoStopsStream: "Your screen share stops too.",
   askDescriptionLeave: (channel: string) =>
-    `You can be in one call at a time. You leave ${channel} first.`,
+    `One call at a time. You leave ${channel} first.`,
   askDescriptionHangUp: (current: string) =>
-    `You can be in one call at a time. Your call with ${current} ends first.`,
+    `One call at a time. Your call with ${current} ends first.`,
   askDescriptionCancel: (current: string) =>
-    `You can be in one call at a time. Your call to ${current} is cancelled first.`,
+    `One call at a time. Your call to ${current} is cancelled first.`,
   askDescriptionDecline: (caller: string) =>
-    `You can be in one call at a time. The call from ${caller} is declined first.`,
+    `One call at a time. The call from ${caller} is declined first.`,
   askDescriptionLeaveDecline: (channel: string, caller: string) =>
-    `You can be in one call at a time. You leave ${channel} and the call from ${caller} is declined first.`,
+    `One call at a time. You leave ${channel} and decline ${caller} first.`,
   confirmLeaveAndCall: "Leave and call",
   confirmHangUpAndCall: "Hang up and call",
   confirmCancelAndCall: "Cancel and call",
   confirmDeclineAndCall: "Decline and call",
-  confirmLeaveDeclineAndCall: "Leave, decline and call",
+  confirmLeaveDeclineAndCall: "Leave, decline, call",
   confirmCancelAndJoin: "Cancel and join",
   confirmHangUpAndJoin: "Hang up and join",
-  confirmStopStreamAndMove: "Stop stream and move",
+  confirmStopStreamAndMove: "Stop and move",
   unknownChannel: "this voice channel",
   askChanged: "Your call changed while you were deciding. Try again.",
   endFailed: "The current call didn't end. Try again.",

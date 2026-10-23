@@ -413,6 +413,26 @@ accessible name or focus ring), `--forced-colors`, `--reduced-motion`,
 `--material solid`, `--zoom <n>`, `--browser-keys` (presses Hub's
 accelerators), `--layout-shift`.
 
+Layout reports (UI polish pass, 2026-10-22): `--overflow-report` lists text
+wider than its box; `--wrap-report` (`wrap-rules.mjs`) lists one-line parts
+(buttons, tabs, menu items, segments, chips, badges, titles, labels, names,
+or anything marked `data-single-line`) that lay out on more than one line, a
+setting row whose control sits under its label at 360 px or wider, and cut
+text with neither a tooltip nor a full accessible name. Descriptions,
+paragraphs, toasts and `data-multiline` parts may wrap. `--placeholder-report`
+lists empty fields whose placeholder wraps, breaks inside a word or is
+clipped without an ellipsis (`placeholder-report.txt`). Any of these reports writes
+`layout-defects.jsonl` and one deduplicated `defect-list.txt` by component
+and part; the wrap report also lists, for review only, the cut text a tooltip
+covers (`cut-covered.txt`), `--flex-wrap-report` the wrapping flex rows
+that did wrap (`flex-wrap-list.txt`) and `--target-report` the controls under
+the phone's 44 px hit target (`target-list.txt`), all three also in
+`layout-notes.jsonl`. `--resize-viewports` loads each page once and resizes it
+through `--viewport`'s list; `--no-screenshots` measures without shooting.
+`node e2e/preview/defect-list.mjs <dir>... [--notes kind] [--out file]` merges
+several runs into one list (with `--notes`, the review notes of that kind).
+`node --test e2e/preview/wrap-rules.test.mjs` checks the rules' pure parts.
+
 ## WebKit smoke
 
 ```powershell

@@ -16,6 +16,7 @@ import {
   cloneElement,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type FocusEvent,
@@ -23,6 +24,7 @@ import {
   type ReactElement,
   type ReactNode,
   type Ref,
+  type RefObject,
 } from "react";
 
 import { useLayer } from "../overlay/layerStack";
@@ -50,6 +52,7 @@ function groupWarm(now: number): boolean {
 
 interface AnchorProps {
   ref?: Ref<HTMLElement>;
+  "data-tooltip"?: TooltipKind;
   "aria-describedby"?: string;
   onPointerEnter?(event: PointerEvent<HTMLElement>): void;
   onPointerMove?(event: PointerEvent<HTMLElement>): void;
@@ -94,11 +97,15 @@ export function HubTooltip({
   const staticSpecimen = !portal;
   const [openState, setOpenState] = useState(staticSpecimen && defaultOpen);
   const open = openState && !disabled;
+  // The floating surface (positioning, the layer) mounts when the tooltip first opens and goes
+  // once its exit has played, so a closed tooltip costs its anchor's handlers alone: a timeline
+  // holds hundreds of icon buttons, each with one.
+  const [surfaceMounted, setSurfaceMounted] = useState(false);
+  if (open && !staticSpecimen && !surfaceMounted) setSurfaceMounted(true);
   const id = useId();
   const anchorRef = useRef<HTMLElement | null>(null);
   const timer = useRef<number | null>(null);
   const enteredAt = useRef(0);
-  const root = useLayerRoot("tooltip");
   const body = content ?? label;
 
   function clearTimer() {
@@ -117,18 +124,6 @@ export function HubTooltip({
     clearTimer();
     timer.current = window.setTimeout(() => setOpen(false), TOOLTIP_CLOSE_DELAY_MS);
   }
-
-  const floating = useHubFloating("tooltip", {
-    open: open && !staticSpecimen,
-    onOpenChange: (next) => setOpen(next),
-  });
-
-  useLayer(open && !staticSpecimen, {
-    kind: "tooltip",
-    transient: true,
-    element: () => floating.refs.floating.current,
-    onDismiss: () => setOpen(false),
-  });
 
   useEffect(() => {
     if (!open || staticSpecimen) return;
@@ -151,9 +146,11 @@ export function HubTooltip({
   }
 
   const props = children.props;
-  const mergedRef = useMergeRefs<HTMLElement>([anchorRef, floating.refs.setReference, props.ref ?? null]);
+  const mergedRef = useMergeRefs<HTMLElement>([anchorRef, props.ref ?? null]);
   const anchor = cloneElement(children, {
     ref: mergedRef,
+    // Marks an anchor whose text a tooltip can show in full (capture.mjs's `--wrap-report`).
+    "data-tooltip": disabled ? undefined : kind,
     "aria-describedby":
       kind === "description" && open
         ? [props["aria-describedby"], `${id}-tooltip`].filter(Boolean).join(" ")
@@ -190,48 +187,130 @@ export function HubTooltip({
     },
   });
 
-  const shown = staticSpecimen ? open : floating.mounted;
   const surface = (
-    <div
-      {...anatomyProps("div", {
-...((staticSpecimen
-        ? { "data-side": "top" as const, "data-align": "center" as const, "data-positioned": "" }
-        : floating.positionerProps)),
-"data-scope": "tooltip",
-"data-part": "positioner",
-"data-static": staticSpecimen ? "" : undefined,
-"onPointerEnter": clearTimer,
-"onPointerLeave": () => {
-        if (!staticSpecimen) closeLater();
-      }
-})}
-    >
-      <div
-        id={`${id}-tooltip`}
-        role="tooltip"
-        aria-hidden={kind === "description" ? undefined : true}
-        data-scope="tooltip"
-        data-part="content"
-        data-kind={kind}
-        data-status={staticSpecimen ? "open" : floating.status}
-        data-side={staticSpecimen ? "top" : floating.side} className="hub-has-scope hub-scope-tooltip hub-has-part hub-part-content"
-      >
-        <span data-scope="tooltip" data-part="label" className="hub-has-scope hub-scope-tooltip hub-has-part hub-part-label">
-          {body}
-        </span>
-        {shortcut !== undefined && shortcut.length > 0 && (
-          <span data-scope="tooltip" data-part="shortcut" className="hub-has-scope hub-scope-tooltip hub-has-part hub-part-shortcut">
-            <HubKbd keys={shortcut} />
-          </span>
-        )}
-      </div>
-    </div>
+    <TooltipContent id={id} kind={kind} body={body} shortcut={shortcut} status="open" side="top" />
   );
-
   return (
     <>
       {anchor}
-      {shown && (staticSpecimen ? surface : <FloatingPortal root={root}>{surface}</FloatingPortal>)}
+      {staticSpecimen
+        ? open && (
+            <div
+              {...anatomyProps("div", {
+                "data-side": "top" as const,
+                "data-align": "center" as const,
+                "data-positioned": "",
+                "data-scope": "tooltip",
+                "data-part": "positioner",
+                "data-static": "",
+              })}
+            >
+              {surface}
+            </div>
+          )
+        : surfaceMounted && (
+            <FloatingTooltip
+              anchor={anchorRef}
+              open={open}
+              id={id}
+              kind={kind}
+              body={body}
+              shortcut={shortcut}
+              onOpenChange={setOpen}
+              onRest={clearTimer}
+              onLeave={closeLater}
+              onExited={() => setSurfaceMounted(false)}
+            />
+          )}
     </>
+  );
+}
+
+interface TooltipContentProps {
+  id: string;
+  kind: TooltipKind;
+  body: ReactNode;
+  shortcut: readonly string[] | undefined;
+  status: string;
+  side: string;
+}
+
+function TooltipContent({ id, kind, body, shortcut, status, side }: TooltipContentProps) {
+  return (
+    <div
+      id={`${id}-tooltip`}
+      role="tooltip"
+      aria-hidden={kind === "description" ? undefined : true}
+      data-scope="tooltip"
+      data-part="content"
+      data-kind={kind}
+      data-status={status}
+      data-side={side} className="hub-has-scope hub-scope-tooltip hub-has-part hub-part-content"
+    >
+      <span data-scope="tooltip" data-part="label" className="hub-has-scope hub-scope-tooltip hub-has-part hub-part-label">
+        {body}
+      </span>
+      {shortcut !== undefined && shortcut.length > 0 && (
+        <span data-scope="tooltip" data-part="shortcut" className="hub-has-scope hub-scope-tooltip hub-has-part hub-part-shortcut">
+          <HubKbd keys={shortcut} />
+        </span>
+      )}
+    </div>
+  );
+}
+
+/** The positioned surface of an open (or closing) tooltip, in the tooltip layer. */
+function FloatingTooltip({
+  anchor,
+  open,
+  onOpenChange,
+  onRest,
+  onLeave,
+  onExited,
+  ...content
+}: Omit<TooltipContentProps, "status" | "side"> & {
+  anchor: RefObject<HTMLElement | null>;
+  open: boolean;
+  onOpenChange(next: boolean): void;
+  /** The pointer reached the surface: the close it was waiting for is cancelled. */
+  onRest(): void;
+  onLeave(): void;
+  /** The exit has played: the surface may unmount. */
+  onExited(): void;
+}) {
+  const root = useLayerRoot("tooltip");
+  const floating = useHubFloating("tooltip", { open, onOpenChange });
+  const setReference = floating.refs.setReference;
+  useLayoutEffect(() => {
+    setReference(anchor.current);
+  }, [anchor, setReference]);
+
+  useLayer(open, {
+    kind: "tooltip",
+    transient: true,
+    element: () => floating.refs.floating.current,
+    onDismiss: () => onOpenChange(false),
+  });
+
+  const exited = !floating.mounted;
+  useEffect(() => {
+    if (exited) onExited();
+  }, [exited, onExited]);
+
+  if (exited) return null;
+  return (
+    <FloatingPortal root={root}>
+      <div
+        {...anatomyProps("div", {
+          ...floating.positionerProps,
+          "data-scope": "tooltip",
+          "data-part": "positioner",
+          "onPointerEnter": onRest,
+          "onPointerLeave": onLeave,
+        })}
+      >
+        <TooltipContent {...content} status={floating.status} side={floating.side} />
+      </div>
+    </FloatingPortal>
   );
 }

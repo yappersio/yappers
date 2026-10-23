@@ -25,7 +25,7 @@ describe("the interface sounds notice in About", () => {
   it("is headed, with the licence's own text behind a disclosure", () => {
     const html = credit("en");
     expect(byRole(html, "region", "Interface sounds")).not.toBeNull();
-    const button = byRole(html, "button", "Interface sounds licence (MIT)");
+    const button = byRole(html, "button", "Sounds licence (MIT)");
     expect(button?.attrs["aria-expanded"]).toBe("false");
   });
 
@@ -42,7 +42,7 @@ describe("the interface sounds notice in About", () => {
     expect(words).toContain("Cuelume");
     expect(words).toContain("Daniel Belyi");
     expect(byRole(html, "region", "Aray\u00fcz sesleri")).not.toBeNull();
-    expect(html).toContain("Aray\u00fcz sesleri lisans\u0131 (MIT)");
+    expect(html).toContain("Ses lisans\u0131 (MIT)");
     expect(html).toContain("Copyright (c) 2026 Daniel Belyi");
   });
 });

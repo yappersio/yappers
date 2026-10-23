@@ -192,7 +192,7 @@ describe("saving", () => {
       title: "Save the word filter?",
       tone: "danger",
       description:
-        "Another moderator changed the word filter while you were editing. Saving replaces their changes with yours.",
+        "Another moderator changed it meanwhile. Saving replaces their changes.",
     });
     expect(deps.save).toHaveBeenCalledTimes(1);
   });
@@ -223,7 +223,7 @@ describe("saving", () => {
 
     expect(questions).toHaveLength(1);
     expect(questions[0]?.description).toBe(
-      "Another moderator changed the word filter while you were editing. Saving replaces their changes with yours. 1 word will stop being filtered for everyone in this Space.",
+      "Another moderator changed it meanwhile. Saving replaces their changes. 1 word will stop being filtered for everyone in this Space.",
     );
   });
 

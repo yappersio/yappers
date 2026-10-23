@@ -18,7 +18,7 @@
   .mobile-shell .hub-scope-home-attention.hub-part-item a { display: inline-flex; align-items: center; min-inline-size: 48px; min-block-size: 48px; }
   .mobile-friends-toolbar { display: flex; flex-direction: column; flex: none; gap: var(--hub-space-2); padding: var(--hub-space-4); border-bottom: 1px solid var(--hub-line-default); }
   .mobile-friends-collections { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--hub-space-1); }
-  .mobile-friends-collections button { min-inline-size: 0; min-block-size: 48px; padding: var(--hub-space-2); border: 0; border-radius: var(--hub-radius-control); color: var(--hub-text-secondary); background: var(--hub-surface-nav-solid); font: inherit; white-space: normal; overflow-wrap: anywhere; }
+  .mobile-friends-collections button { min-inline-size: 0; min-block-size: 48px; padding: var(--hub-space-2); border: 0; border-radius: var(--hub-radius-control); color: var(--hub-text-secondary); background: var(--hub-surface-nav-solid); font: inherit; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .mobile-friends-collections button[aria-pressed="true"] { color: var(--hub-accent-ink); background: var(--hub-surface-selected); }
   .mobile-friends-collections button:active { background: var(--hub-surface-pressed); }
 }

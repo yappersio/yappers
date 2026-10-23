@@ -194,15 +194,27 @@ export function SettingsRow({
   label,
   htmlFor,
   description,
+  wide = false,
   children,
 }: {
   label: ReactNode;
   /** The id of the row's one focusable control; omit for a control that names itself (a group of radios). */
   htmlFor?: string;
   description?: ReactNode;
+  /**
+   * The control needs the row's whole width on a phone (a segmented control, a slider, a text
+   * field, a preview): there it always sits under its label, by design, never by length.
+   */
+  wide?: boolean;
   children: ReactNode;
 }) {
-  if (isMobileRuntime()) return <MobileSettingsRow label={label} htmlFor={htmlFor} description={description}>{children}</MobileSettingsRow>;
+  if (isMobileRuntime()) {
+    return (
+      <MobileSettingsRow label={label} htmlFor={htmlFor} description={description} wide={wide}>
+        {children}
+      </MobileSettingsRow>
+    );
+  }
   return (
     <div data-scope="settings-page" data-part="row"
       className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-row"

@@ -126,12 +126,11 @@ describe("NetworkSettingsView", () => {
     expect(failed).not.toContain("<form");
   });
 
-  it("offers the default relays, checked, with no relay fields and the explanation", () => {
+  it("offers the default relays, checked, with no relay fields", () => {
     const html = render();
     expect(checked(option(html, "default"))).toBe(true);
     expect(checked(option(html, "custom"))).toBe(false);
     expect(html).not.toContain("data-relay-field");
-    expect(html).toContain("Others still reach you whichever relays they use.");
     expect(html).toContain("Using the default relays.");
   });
 
@@ -229,7 +228,7 @@ describe("NetworkSettingsView", () => {
     [
       { kind: "fallen_back", home: "https://default.example.org/", seq: 1 },
       true,
-      "Preferred relays aren&#x27;t answering, so Yappers is using the app&#x27;s relays.",
+      "Your preferred relays aren&#x27;t answering; using Yappers relays.",
     ],
     [{ kind: "off", home: null, seq: 1 }, true, "Relays are off while the network isn&#x27;t running."],
     [{ kind: "off", home: null, seq: 1 }, false, "Relays are off on the local network."],
@@ -240,15 +239,15 @@ describe("NetworkSettingsView", () => {
   it("speaks Turkish, status lines included", () => {
     const html = render({ locale: "tr", settings: CUSTOM_SETTINGS });
     expect(html).toContain("Aktarma sunucuları");
-    expect(html).toContain("Kendi aktarma sunucuların");
+    expect(html).toContain("Kendi sunucuların");
     expect(html).toContain("Kendi sunucun kullanılıyor (relay.example.org).");
-    expect(render({ locale: "tr" })).toContain("Varsayılan aktarma sunucuları kullanılıyor.");
+    expect(render({ locale: "tr" })).toContain("Varsayılan sunucular kullanılıyor.");
     expect(
       render({
         locale: "tr",
         status: { kind: "fallen_back", home: "https://default.example.org/", seq: 1 },
       }),
-    ).toContain("Tercih edilen sunucular yanıt vermiyor");
+    ).toContain("Tercih ettiğin sunucular yanıt vermiyor");
     expect(
       render({ locale: "tr", settings: { ...DEFAULT_SETTINGS, applies: false } }),
     ).toContain("Yerel ağda aktarma sunucusu kullanılmıyor.");

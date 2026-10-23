@@ -9,7 +9,7 @@ import type { RelayConnection } from "../../../features/settings/diagnosticsMode
 export const diagnosticsMessages = {
   title: "Diagnostics",
   description:
-    "What a bug report needs: this build, your relays and paths, and how syncing is going. Ids are cut to eight characters, and no keys or message text are included.",
+    "For bug reports. No keys or message text are included.",
   loading: "Reading diagnostics...",
   refresh: "Refresh diagnostics",
   reportLabel: "Report",
@@ -19,12 +19,12 @@ export const diagnosticsMessages = {
   copyFailed: "Couldn't copy the diagnostics.",
   logsLabel: "Logs",
   logsHint:
-    "The recent logs, with this report at the top, in a file you choose. Keys, tokens, passwords and links are cut out; message text and recovery words are never logged.",
+    "Recent logs in a file you choose. Secrets and messages are left out.",
   saveLogs: "Save logs",
   /** Phones: the same logs go out through the system share sheet (#58). */
   shareLogs: "Share logs",
   shareLogsHint:
-    "The recent logs, with this report at the top, through the share menu. Keys, tokens, passwords and links are cut out; message text and recovery words are never logged.",
+    "Recent logs via the share menu. Secrets and messages are left out.",
   logsSaved: (destination: string) => `Logs saved to ${destination}`,
   saveLogsFailed: (code: string): string => commandErrorMessage("en", code, "diagnostics.saveLogsFailed"),
   unavailableLabel: "Couldn't be read",
@@ -48,7 +48,7 @@ export const diagnosticsMessages = {
       case "connecting":
         return "Connecting";
       case "fell_back":
-        return "Your relay isn't answering, so the default relays are in use";
+        return "Your relay isn't answering; using defaults";
       case "off":
         return "Off while the network isn't running";
       case "not_reported":
@@ -92,7 +92,7 @@ export const diagnosticsMessages = {
   syncFailuresNone: "None",
   syncLastFailure: "Last device sync failure",
   syncSkippedContacts: "Contacts skipped",
-  syncLastGovernanceFailure: "Last peer governance failure",
+  syncLastGovernanceFailure: "Last Space settings sync failure",
   // The app's health (R-STORE-8): the diagnostics group and the shell's notice.
   healthTitle: "Health",
   healthData: "Local data",
@@ -108,7 +108,7 @@ export const diagnosticsMessages = {
   healthStoppedNone: "None",
   healthNoticeDamagedTitle: "Some local data is damaged",
   healthNoticeDamaged:
-    "Parts of Yappers may not work. Restoring your account from its recovery words fixes it.",
+    "Parts of Yappers may not work. Restoring from recovery words fixes it.",
   healthNoticeFullTitle: "Storage is full",
   healthNoticeFull: "Free some space so new files can be kept.",
   healthNoticeStoppedTitle: "A background service stopped",

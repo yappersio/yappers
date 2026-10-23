@@ -17,13 +17,27 @@
 //     [--delay ms] (existing preview read-latency control)
 //     [--keyboard] [--forced-colors] [--reduced-motion] [--material solid]
 //     [--zoom 2] [--browser-keys] [--layout-shift] [--mobile] [--chat-mode lite|spaces]
-//     [--overflow-report] [--list]
+//     [--overflow-report] [--wrap-report] [--placeholder-report] [--flex-wrap-report] [--target-report]
+//     [--resize-viewports] [--no-screenshots] [--list]
 //
 // `--scenario` accepts committed world names, scenario-catalogue ids
 // (section 6.3), `package:<id>` (every catalogue id that package's
 // scenarios/*.mjs module owns), or `all`. `--route` filters world-scenario
 // cases by route key (`--list` prints them); a catalogue id carries its own
 // route already. `--theme` is `--look`'s alias, matching the URL contract.
+//
+// `--wrap-report` (wrap-rules.mjs) reports one-line parts that wrap, setting rows whose control
+// drops under its label at 360 px or wider, and cut text with no tooltip or full accessible name.
+// Either report also writes `layout-defects.jsonl` (every entry) and `defect-list.txt` (one
+// deduplicated list by component and part; defect-list.mjs merges several runs). The wrap report
+// also lists the cut text a tooltip covers (`cut-covered.txt`, to review our own copy), and
+// `--flex-wrap-report` the wrapping flex rows that did wrap (`flex-wrap-list.txt`), and
+// `--target-report` the controls under the phone's 44 px hit target (`target-list.txt`); none of
+// these counts as a defect. `--placeholder-report` reports empty fields whose placeholder wraps,
+// breaks inside a word or is clipped without an ellipsis (`placeholder-report.txt`, and in
+// `layout-defects.jsonl` and `defect-list.txt`).
+// `--resize-viewports` loads each page once and resizes it through `--viewport`'s list;
+// `--no-screenshots` measures without shooting.
 
 import { spawn } from "node:child_process";
 import { access, mkdir, writeFile } from "node:fs/promises";
@@ -41,6 +55,17 @@ import {
   SCENARIO_CATALOGUE,
 } from "./index.mjs";
 import { waitForMotionLockFree } from "./motion.mjs";
+import {
+  classifyCandidates,
+  collectLayoutCandidates,
+  collectPlaceholders,
+  collectSmallTargets,
+  collectWrappedRows,
+  countByCategory,
+  coveredCuts,
+  formatDefectList,
+  groupDefects,
+} from "./wrap-rules.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, "..", "..");
@@ -52,6 +77,8 @@ const MOBILE_USER_AGENT =
   "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36";
 /** How long a case waits for `__HUB_PREVIEW__.ready`, which waits for `#root`'s first child: a tree that throws before its first commit never gets one. */
 const READY_TIMEOUT_MS = 15_000;
+/** `--resize-viewports`: how long a resized page settles before it is measured or shot. */
+const RESIZE_SETTLE_MS = 350;
 
 /**
  * The nine looks (design-system 3.4). Mirrors `shared/theme/experiences.ts`'s
@@ -166,6 +193,12 @@ function parseArgs(argv) {
     reducedMotion: false,
     mobile: false,
     overflowReport: false,
+    wrapReport: false,
+    flexWrapReport: false,
+    targetReport: false,
+    placeholderReport: false,
+    resizeViewports: false,
+    screenshots: true,
     chatMode: null,
     material: null,
     zoom: null,
@@ -180,6 +213,12 @@ function parseArgs(argv) {
     "--reduced-motion": () => (options.reducedMotion = true),
     "--mobile": () => (options.mobile = true),
     "--overflow-report": () => (options.overflowReport = true),
+    "--wrap-report": () => (options.wrapReport = true),
+    "--flex-wrap-report": () => (options.flexWrapReport = true),
+    "--target-report": () => (options.targetReport = true),
+    "--placeholder-report": () => (options.placeholderReport = true),
+    "--resize-viewports": () => (options.resizeViewports = true),
+    "--no-screenshots": () => (options.screenshots = false),
     "--browser-keys": () => (options.browserKeys = true),
     "--layout-shift": () => (options.layoutShift = true),
   };
@@ -539,7 +578,8 @@ async function auditBrowserKeys(page) {
 /**
  * `--overflow-report`: visible text that does not fit its box -- content wider than the element under
  * hidden/clipped/visible overflow, or a text box running past the viewport's right edge. Deliberate
- * truncation (`text-overflow: ellipsis`, line clamps) and scroll containers are skipped.
+ * truncation (`text-overflow: ellipsis`, line clamps), scroll containers and screen-reader-only
+ * text are skipped.
  */
 async function auditTextOverflow(page) {
   return page.evaluate(() => {
@@ -548,6 +588,34 @@ async function auditTextOverflow(page) {
     const inSideScroller = (el) => {
       for (let parent = el.parentElement; parent !== null; parent = parent.parentElement) {
         if (/(auto|scroll)/u.test(getComputedStyle(parent).overflowX) && parent.scrollWidth > parent.clientWidth) return true;
+      }
+      return false;
+    };
+    // Screen-reader-only text: a 1 px box that clips its content, or a clip-path inset.
+    const visuallyHidden = (el) => {
+      for (let node = el; node !== null && node !== document.body; node = node.parentElement) {
+        const style = getComputedStyle(node);
+        if (/inset\(50%/u.test(style.clipPath) || style.clip === "rect(0px, 0px, 0px, 0px)") return true;
+        const box = node.getBoundingClientRect();
+        if ((box.width <= 1 || box.height <= 1) && style.overflow !== "visible") return true;
+      }
+      return false;
+    };
+    // Under visible overflow only what shows counts: text, or a box that is not fully transparent
+    // (a delivery tick's resting flash is wider than its line, but drawn only while it plays).
+    const visiblyWider = (el) => {
+      if (getComputedStyle(el).overflowX !== "visible") return true;
+      const edge = el.getBoundingClientRect().right + 1;
+      const range = document.createRange();
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        if (node.nodeType === 3) {
+          range.selectNodeContents(node);
+          if ([...range.getClientRects()].some((rect) => rect.right > edge)) return true;
+          continue;
+        }
+        if (!node.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+        if (node.getBoundingClientRect().right > edge) return true;
       }
       return false;
     };
@@ -568,8 +636,10 @@ async function auditTextOverflow(page) {
       if (/(auto|scroll)/u.test(css.overflowX)) continue;
       const text = el.textContent.trim().replace(/\s+/gu, " ").slice(0, 60);
       if (el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0) {
-        found.push({ kind: "overflow", element: describe(el), text, by: el.scrollWidth - el.clientWidth });
-      } else if ((box.right > innerWidth + 1 || box.left < -1) && !inSideScroller(el)) {
+        if (!visuallyHidden(el) && visiblyWider(el)) {
+          found.push({ kind: "overflow", element: describe(el), text, by: el.scrollWidth - el.clientWidth });
+        }
+      } else if ((box.right > innerWidth + 1 || box.left < -1) && !inSideScroller(el) && !visuallyHidden(el)) {
         found.push({ kind: "offscreen", element: describe(el), text, by: Math.round(Math.max(box.right - innerWidth, -box.left)) });
       }
     }
@@ -600,12 +670,27 @@ async function auditTextOverflow(page) {
   });
 }
 
-async function capture(browser, testCase, options, overflow = []) {
+/** The cases that share one loaded page: with `--resize-viewports`, every viewport of a URL. */
+function caseGroups(cases, options) {
+  if (!options.resizeViewports) return cases.map((testCase) => [testCase]);
+  const groups = new Map();
+  for (const testCase of cases) {
+    const key = `${testCase.url}\t${testCase.scheme}\t${testCase.scale}`;
+    const group = groups.get(key) ?? [];
+    group.push(testCase);
+    groups.set(key, group);
+  }
+  return [...groups.values()];
+}
+
+/** Loads `group[0]`'s page once, then shoots and measures each of the group's viewports. */
+async function capture(browser, group, options, defects, notes) {
+  const first = group[0];
   const context = await browser.newContext({
-    viewport: { width: testCase.width, height: testCase.height },
-    deviceScaleFactor: testCase.scale,
-    colorScheme: testCase.scheme,
-    locale: testCase.url.includes("locale=tr") ? "tr-TR" : "en-US",
+    viewport: { width: first.width, height: first.height },
+    deviceScaleFactor: first.scale,
+    colorScheme: first.scheme,
+    locale: first.url.includes("locale=tr") ? "tr-TR" : "en-US",
     timezoneId: "UTC",
     reducedMotion: options.reducedMotion ? "reduce" : "no-preference",
     forcedColors: options.forcedColors ? "active" : "none",
@@ -617,10 +702,16 @@ async function capture(browser, testCase, options, overflow = []) {
   page.on("pageerror", (error) => errors.push(error.message));
   const problems = [];
   try {
-    await page.goto(testCase.url, { waitUntil: "load" });
-    // Do not race an undefined promise before the dynamically imported preview installs.
-    await page.waitForFunction(() => window.__HUB_PREVIEW__?.ready !== undefined,
-      undefined, { timeout: READY_TIMEOUT_MS });
+    await page.goto(first.url, { waitUntil: "load" });
+    if (first.scenario.startsWith("gallery-")) {
+      // A gallery mounts its own page and never installs `__HUB_PREVIEW__`.
+      await page.waitForFunction(() => document.getElementById("root")?.firstElementChild != null,
+        undefined, { timeout: READY_TIMEOUT_MS });
+    } else {
+      // Do not race an undefined promise before the dynamically imported preview installs.
+      await page.waitForFunction(() => window.__HUB_PREVIEW__?.ready !== undefined,
+        undefined, { timeout: READY_TIMEOUT_MS });
+    }
     await page
       .evaluate(
         (ms) => Promise.race([window.__HUB_PREVIEW__?.ready, new Promise((resolve) => setTimeout(resolve, ms))]),
@@ -643,21 +734,55 @@ async function capture(browser, testCase, options, overflow = []) {
     })) {
       errors.push("#root is empty");
     }
-    if (options.zoom !== null) {
-      await page.evaluate((zoom) => {
-        document.documentElement.style.zoom = String(zoom);
-      }, options.zoom);
-      await page.waitForTimeout(200);
-    }
-    await mkdir(path.join(here, "out", options.out), { recursive: true });
     const outDir = path.join(here, "out", options.out);
-    await page.screenshot({ path: path.join(outDir, `${testCase.name}.png`), animations: "disabled" });
-    if (options.keyboard) {
-      const client = await context.newCDPSession(page);
-      problems.push(...(await auditKeyboard(page, client, outDir, testCase.name)));
+    await mkdir(outDir, { recursive: true });
+    for (const [index, testCase] of group.entries()) {
+      if (index > 0) {
+        await page.setViewportSize({ width: testCase.width, height: testCase.height });
+        await page.waitForTimeout(RESIZE_SETTLE_MS);
+      }
+      // Text layout depends on the look's web fonts: measure only once they are in.
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      if (options.zoom !== null) {
+        await page.evaluate((zoom) => {
+          document.documentElement.style.zoom = String(zoom);
+        }, options.zoom);
+        await page.waitForTimeout(200);
+      }
+      if (options.screenshots) {
+        await page.screenshot({ path: path.join(outDir, `${testCase.name}.png`), animations: "disabled" });
+      }
+      if (options.keyboard) {
+        const client = await context.newCDPSession(page);
+        problems.push(...(await auditKeyboard(page, client, outDir, testCase.name)));
+      }
+      if (options.browserKeys) problems.push(...(await auditBrowserKeys(page)));
+      if (options.overflowReport) {
+        for (const entry of await auditTextOverflow(page)) {
+          defects.push({ case: testCase.name, kind: entry.kind, category: "overflow",
+            component: entry.element, selector: entry.element, text: entry.text, size: `+${entry.by}px` });
+        }
+      }
+      if (options.wrapReport) {
+        const candidates = await page.evaluate(collectLayoutCandidates);
+        for (const defect of classifyCandidates(candidates, testCase.width)) {
+          defects.push({ case: testCase.name, ...defect });
+        }
+        for (const note of coveredCuts(candidates)) notes.push({ case: testCase.name, ...note });
+      }
+      if (options.placeholderReport) {
+        for (const defect of await page.evaluate(collectPlaceholders)) defects.push({ case: testCase.name, ...defect });
+      }
+      if (options.flexWrapReport) {
+        for (const note of await page.evaluate(collectWrappedRows)) notes.push({ case: testCase.name, ...note });
+      }
+      if (options.targetReport) {
+        for (const note of await page.evaluate(collectSmallTargets)) notes.push({ case: testCase.name, ...note });
+      }
     }
-    if (options.browserKeys) problems.push(...(await auditBrowserKeys(page)));
-    if (options.overflowReport) overflow.push(...(await auditTextOverflow(page)).map((entry) => ({ case: testCase.name, ...entry })));
+  } catch (error) {
+    // A case that never gets ready fails on its own; the rest of the run goes on.
+    errors.push(String(error?.message ?? error).split("\n")[0]);
   } finally {
     await context.close();
   }
@@ -677,34 +802,55 @@ const server = await startServer(options.port);
 let browser = null;
 let failures = 0;
 const byScenario = new Map();
-const overflow = [];
+const defects = [];
+const notes = [];
 try {
   browser = await launchBrowser(options.browser);
-  for (const testCase of cases) {
-    const { errors, problems } = await capture(browser, testCase, options, overflow);
-    failures += errors.length > 0 || problems.length > 0 ? 1 : 0;
-    process.stdout.write(
-      `${errors.length + problems.length > 0 ? "ERR " : "ok  "}${testCase.name}${
-        errors.length > 0 ? `: ${errors.join(" | ")}` : ""
-      }${problems.length > 0 ? ` (${problems.length} a11y problem(s))` : ""}\n`,
-    );
-    const group = byScenario.get(testCase.scenario) ?? [];
-    group.push(testCase);
-    byScenario.set(testCase.scenario, group);
+  for (const group of caseGroups(cases, options)) {
+    const { errors, problems } = await capture(browser, group, options, defects, notes);
+    for (const testCase of group) {
+      failures += errors.length > 0 || problems.length > 0 ? 1 : 0;
+      process.stdout.write(
+        `${errors.length + problems.length > 0 ? "ERR " : "ok  "}${testCase.name}${
+          errors.length > 0 ? `: ${errors.join(" | ")}` : ""
+        }${problems.length > 0 ? ` (${problems.length} a11y problem(s))` : ""}\n`,
+      );
+      const scenarioCases = byScenario.get(testCase.scenario) ?? [];
+      scenarioCases.push(testCase);
+      byScenario.set(testCase.scenario, scenarioCases);
+    }
   }
-  for (const [scenario, group] of byScenario) {
-    await buildContactSheet({ scenario, cases: group, outDir: path.join(here, "out", options.out) });
+  const outDir = path.join(here, "out", options.out);
+  if (options.screenshots) {
+    for (const [scenario, group] of byScenario) await buildContactSheet({ scenario, cases: group, outDir });
   }
-  if (options.overflowReport) {
-    const lines = overflow.map((entry) => `${entry.case}\t${entry.kind} +${entry.by}px\t${entry.element}\t${entry.text}`);
-    await writeFile(path.join(here, "out", options.out, "overflow-report.txt"), lines.length > 0 ? `${lines.join("\n")}\n` : "");
-    process.stdout.write(`overflow report: ${overflow.length} entr${overflow.length === 1 ? "y" : "ies"}\n`);
+  const write = (name, lines) => writeFile(path.join(outDir, name), lines.length > 0 ? `${lines.join("\n")}\n` : "");
+  const reports = [
+    [options.overflowReport, "overflow-report", ["overflow", "offscreen", "layout", "alignment", "clipped-step"]],
+    [options.wrapReport, "wrap-report", ["wrap", "row-drop", "cut"]],
+    [options.placeholderReport, "placeholder-report", ["placeholder"]],
+  ];
+  for (const [wanted, name, kinds] of reports) {
+    if (!wanted) continue;
+    const entries = defects.filter((entry) => kinds.includes(entry.kind));
+    await write(`${name}.txt`, entries.map((entry) =>
+      `${entry.case}\t${entry.kind}/${entry.category} ${entry.size}\t${entry.component}\t${entry.selector}\t${entry.text}`));
+    process.stdout.write(`${name}: ${entries.length} entr${entries.length === 1 ? "y" : "ies"}\n`);
   }
+  if (options.overflowReport || options.wrapReport || options.placeholderReport) {
+    await write("layout-defects.jsonl", defects.map((entry) => JSON.stringify(entry)));
+    await writeFile(path.join(outDir, "defect-list.txt"),
+      `${JSON.stringify(countByCategory(defects))}\n\n${formatDefectList(groupDefects(defects))}`);
+  }
+  const lists = [["cut-covered", "cut-covered.txt"], ["flex-wrap", "flex-wrap-list.txt"], ["small-target", "target-list.txt"]];
+  for (const [kind, name] of lists) {
+    const entries = notes.filter((note) => note.kind === kind);
+    if (entries.length > 0) await writeFile(path.join(outDir, name), formatDefectList(groupDefects(entries)));
+  }
+  if (notes.length > 0) await write("layout-notes.jsonl", notes.map((note) => JSON.stringify(note)));
 } finally {
   await browser?.close();
   await stopServer(server);
 }
-process.stdout.write(
-  `${cases.length} screenshots in e2e/preview/out/${options.out}, ${failures} with problems\n`,
-);
+process.stdout.write(`${cases.length} cases in e2e/preview/out/${options.out}, ${failures} with problems\n`);
 if (failures > 0) process.exitCode = 1;

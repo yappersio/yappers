@@ -24,7 +24,7 @@ export const sharedContentMessages: MessageCatalog["sharedContent"] = {
   listLabel: (kind) =>
     kind === "media" ? "Paylaşılan fotoğraf ve videolar" : kind === "files" ? "Paylaşılan dosyalar" : "Paylaşılan bağlantılar",
   loading: "Paylaşılan içerik yükleniyor…",
-  errorTitle: "Paylaşılan içerik yüklenemedi",
+  errorTitle: "İçerik yüklenemedi",
   retry: "Tekrar dene",
   emptyTitle: (kind) =>
     kind === "media" ? "Henüz fotoğraf ya da video yok" : kind === "files" ? "Henüz dosya yok" : "Henüz bağlantı yok",

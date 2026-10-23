@@ -14,17 +14,17 @@ export const wordFilterMessages = {
   section: {
     filterTitle: "Word filter",
     filterLead:
-      "Choose words this Space masks, holds for review or blocks. Every member's Yappers applies the same list.",
+      "Mask, hold or block words in this Space.",
     honesty:
-      "Yappers keeps held messages from showing, but a modified app can still read one on its own device: every member holds the channel's keys.",
+      "A modified app can still read held messages.",
     loading: "Loading the word filter",
-    loadFailedTitle: "Yappers could not read the word filter",
+    loadFailedTitle: "Couldn't load the filter",
     noPermission: "Changing the word filter needs the Moderate messages permission.",
 
     addLabel: "Add words",
     addPlaceholder: "spam, spam*",
     addHint:
-      "Separate words with commas. End a word with * to match every word that starts with it: spam* catches spammer.",
+      "Separate with commas. End with * to match prefixes: spam* catches spammer.",
     addAction: "Add",
     actionLabel: "When a message has one",
     actions: {
@@ -34,8 +34,8 @@ export const wordFilterMessages = {
     },
     actionHints: {
       mask: "Shows *** instead of the word, in every message.",
-      hold: "Hides the message from everyone but its author and moderators until one approves it.",
-      block: "Holds it too, and the sender's Yappers refuses to send it, naming the word.",
+      hold: "Hides it from everyone but the author and moderators until approved.",
+      block: "Holds it, and the sender's app refuses to send it.",
     },
     entryProblem: (problem: string, label = ""): string => {
       switch (problem) {
@@ -44,9 +44,9 @@ export const wordFilterMessages = {
         case "star":
           return "Only a final * is allowed, as in spam*.";
         case "too_long":
-          return "Too long: a word is at most 64 bytes.";
+          return "Too long: keep words short.";
         case "control":
-          return "Take out line breaks and control characters.";
+          return "Remove line breaks and special characters.";
         case "no_letter":
           return "A word needs at least a letter or a digit.";
         case "duplicate":
@@ -68,14 +68,14 @@ export const wordFilterMessages = {
 
     presetsTitle: "Built-in lists",
     presetsLead:
-      "Common profanity lists that come with Yappers. Their words are not shown, and they take the same actions.",
+      "Common profanity lists. Their words stay hidden.",
     presetNames: { english: "English list", turkish: "Turkish list" },
     presetOff: "Off",
 
     holdDaysLabel: "Held messages wait",
     holdDaysUnit: "days",
     holdDaysHint:
-      "A held message nobody approves is gone for everyone after this many days (1 to 90).",
+      "Unapproved held messages are deleted after this many days.",
     holdDaysRange: "Between 1 and 90 days.",
     holdDaysDecrement: "One day less",
     holdDaysIncrement: "One day more",
@@ -86,10 +86,10 @@ export const wordFilterMessages = {
     revert: "Undo changes",
     saved: "Word filter saved.",
     nothingChanged: "Nothing changed.",
-    saveFailed: "Yappers could not save the word filter.",
-    changedElsewhereTitle: "The word filter changed elsewhere",
+    saveFailed: "Couldn't save the word filter.",
+    changedElsewhereTitle: "Filter changed elsewhere",
     changedElsewhere:
-      "Another moderator saved a change while you were editing. Reload to see it; your unsaved changes are lost.",
+      "Another moderator saved changes. Reload to see them; yours will be lost.",
     reload: "Reload",
     saveConfirmTitle: "Save the word filter?",
     saveConfirmDetail: (removedWords: number, offLists: number): string => {
@@ -99,17 +99,17 @@ export const wordFilterMessages = {
       return `${parts.join(" and ")} will stop being filtered for everyone in this Space.`;
     },
     saveOverwriteDetail:
-      "Another moderator changed the word filter while you were editing. Saving replaces their changes with yours.",
+      "Another moderator changed it meanwhile. Saving replaces their changes.",
     saveConfirmAction: "Save",
     saveChanged: "The word filter changed while you were deciding. Nothing was saved.",
 
     // The queue of held messages.
     queueTitle: "Held for review",
     queueLead:
-      "Messages that matched a Hold or Block word wait here, hidden from everyone but their author and moderators. Approve one to show it to everyone, or delete it.",
+      "Held messages wait here, visible only to the author and moderators.",
     queueEmpty: "Nothing is waiting for review.",
     queueLoading: "Loading held messages",
-    queueFailedTitle: "Yappers could not read the held messages",
+    queueFailedTitle: "Couldn't load held messages",
     queueRefresh: "Refresh",
     queueTruncated: "Showing the newest 200.",
     queueChannel: (name: string): string => `#${name}`,
@@ -122,8 +122,8 @@ export const wordFilterMessages = {
     deleteHeld: "Delete",
     deleteLabel: (author: string): string => `Delete the message from ${author}`,
     approveGone: "That message no longer waits for review.",
-    approveFailed: "Yappers could not approve the message.",
-    deleteFailed: "Yappers could not delete the message.",
+    approveFailed: "Couldn't approve the message.",
+    deleteFailed: "Couldn't delete the message.",
     deleteConfirmTitle: "Delete this held message?",
     deleteConfirmDetail:
       "It is deleted for everyone, its author included. This can't be undone.",

@@ -137,7 +137,7 @@ describe("a paste of text", () => {
     handlerFor(opts, "tr")(pasteEvent({ text: LONG }).event);
     const { request } = prompt();
     expect(request.title).toBe("Dosya olarak gönderilsin mi?");
-    expect(request.confirmLabel).toBe("message.txt olarak gönder");
+    expect(request.confirmLabel).toBe("Dosya olarak gönder");
     expect(request.cancelLabel).toBe("Mesajda kalsın");
   });
 });

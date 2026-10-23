@@ -1,8 +1,8 @@
 // Relay's switch accent (design-system 2.10, 4.6 "Other transitions"): the
-// skewed hazard band sweeps right to left across the view with its orange
-// hairline and a lime edge, inside the 560 ms budget. The children of the
-// accent element animate (transform only), created paused; in a picker card
-// the host time-compresses it to 180 ms.
+// skewed hazard band sweeps right to left across the picker card with its
+// orange hairline and a lime edge, inside the 560 ms budget. The children of
+// the accent element animate (transform only), created paused; the card's
+// host time-compresses it to 180 ms.
 
 import type { SwitchAccent, SwitchAccentContext } from "../../../theme/themePack";
 import { BAND_SKEW_DEG, BAND_SLANT, BAND_W, EASE, HC_REF, SWITCH_ACCENT_MS, WC_REF } from "./curves";
@@ -13,7 +13,7 @@ export function switchAccent(ctx: SwitchAccentContext): Promise<SwitchAccent> {
   const { w, h } = ctx.viewport;
   const bw = (BAND_W * w) / WC_REF;
   const slant = (BAND_SLANT * h) / HC_REF;
-  const element = el(doc, "div", { position: "fixed", inset: "0", overflow: "hidden", pointerEvents: "none" }, "switch-accent");
+  const element = el(doc, "div", { position: "absolute", inset: "0", overflow: "hidden", pointerEvents: "none" }, "switch-accent");
   element.setAttribute("aria-hidden", "true");
   const strip = (width: number, background: string) =>
     el(doc, "div", { position: "absolute", top: "-12px", bottom: "-12px", left: "0", width: `${width}px`, background });

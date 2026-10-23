@@ -10,7 +10,7 @@ export const commonMessages = {
   notifications: "Notifications",
   toastCount: (count: number) => `\u00d7${count}`,
   resizePanel: "Resize panel",
-  unknownPeer: "Unknown peer",
+  unknownPeer: "Unknown person",
   keys: {
     ctrl: "Ctrl",
   },
@@ -24,7 +24,7 @@ export const commonMessages = {
   },
   dialog: {
     discardTitle: "Discard changes?",
-    discardDescription: "Your changes to this form have not been saved.",
+    discardDescription: "Your changes aren't saved.",
     discard: "Discard changes",
     keepEditing: "Keep editing",
   },

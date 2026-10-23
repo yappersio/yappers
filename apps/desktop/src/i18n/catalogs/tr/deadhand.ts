@@ -24,14 +24,14 @@ export const deadhandMessages: MessageCatalog["deadhand"] = {
   settings: {
     groupTitle: "Acil silme",
     groupDescription:
-      "Yappers'ı açmadan bu cihazdaki her şeyi sil: bir kısayolla, ikinci bir parolayla ya da uzun süre açılmazsa. Hepsi uygulama parolası ister.",
+      "Bu cihazı hızla sil: kısayolla, ikinci parolayla ya da uzun süre açılmazsa.",
     mobileGroupDescription:
-      "Bu cihazdaki her şeyi sil: ikinci bir parolayla ya da uzun süre açılmazsa. Hepsi uygulama parolası ister.",
+      "Bu cihazı sil: ikinci parolayla ya da uzun süre açılmazsa.",
     unreadableTitle: "Bu ayarlar okunamadı",
     unreadable: "Hiçbir şey değişmedi. Birazdan tekrar dene.",
-    needsPasswordTitle: "Önce uygulama parolası belirle",
+    needsPasswordTitle: "Önce parola belirle",
     needsPassword:
-      "Bunlar uygulama parolası ister (yukarıda). Parolayı kaldırırsan hepsi kapanır.",
+      "Bunlar uygulama parolası ister. Parolayı kaldırırsan hepsi kapanır.",
     needsPasswordFor: {
       panic: "Önce bir uygulama parolası belirle. Panik kısayolu yalnızca onunla çalışır.",
       duress: "Önce bir uygulama parolası belirle. Baskı parolası yalnızca onunla çalışır.",
@@ -39,40 +39,40 @@ export const deadhandMessages: MessageCatalog["deadhand"] = {
     },
     setPassword: "Parola belirle",
     wipeTitle: "Silme geri alınamaz",
-    wipe: "Hesap anahtarların, mesajların, dosyaların ve ayarların bu cihazdan silinir; Yappers yeni kurulmuş gibi açılır. Diğer cihazların bundan haberdar olmaz: sonra birinden bu cihazı kaldır. Hesabını yalnızca kurtarma kelimelerin ya da başka bir cihazın geri getirir.",
+    wipe: "Tüm Yappers verileri silinir. Başkalarındaki kopyalar kalır, diğer cihazlarına haber verilmez. Hesabı kurtarma kelimelerin ya da başka cihazın geri getirir.",
     diskNote:
-      "Yappers'ın dosyaları diskte şifreli değil; SSD'de silinen veriler, disk o alanı yeniden kullanana kadar özel araçlarla okunabilir. Bu ayarlar yalnızca bu cihaz için.",
+      "Diskte şifreli değil; SSD'de silinen verinin izi kalabilir.",
 
     panicTitle: "Panik kısayolu",
     panicDescription:
-      "Yappers arka plandayken bile her yerde bir tuş bileşimine bas. Yappers uygulama parolanı ister; doğruysa bu cihazdaki her şeyi siler.",
-    panicSwitch: "Bu cihazı bir kısayolla sil",
+      "Her yerde kısayola bas ve parolanı gir; bu cihaz silinir.",
+    panicSwitch: "Kısayolla sil",
     shortcutLabel: "Kısayol",
     shortcutChange: "Kısayolu değiştir",
     shortcutWorks: "Her uygulamada çalışır.",
     shortcutUnavailable:
-      "Bu kısayol alınamadı, şu an çalışmıyor. Başka bir uygulama kullanıyor olabilir: başkasını seç.",
+      "Bu kısayol çalışmıyor; başka bir uygulama kullanıyor olabilir. Başkasını seç.",
     shortcutStarting: "Kısayol hazırlanıyor…",
 
     duressTitle: "Baskı parolası",
     duressDescription:
-      "İkinci bir parola. Uygulama parolası istendiğinde (açılışta ya da kilit ekranında) bunu girersen bu cihaz sessizce silinir ve Yappers sıfırdan kurulmuş gibi açılır. Dışarıdan bakan biri farkı anlayamaz.",
-    duressSwitch: "Bu cihazı ikinci bir parolayla sil",
+      "İkinci bir parola. Kilit açarken girilirse bu cihazı sessizce siler.",
+    duressSwitch: "İkinci parolayla sil",
     duressLabel: "Baskı parolası",
     duressIsSet: "Belirlendi. Bir daha gösterilmez.",
-    duressChange: "Baskı parolasını değiştir",
+    duressChange: "Parolayı değiştir",
 
     inactivityTitle: "Uzun süre açılmazsa sil",
     inactivityDescription:
-      "Yappers'ın kilidi bu süre boyunca açılmazsa bu cihazdaki her şey silinir: bir sonraki açılışta, hiçbir şey sormadan önce ya da Yappers kilitli dururken.",
-    inactivitySwitch: "Uzun süre kullanılmazsa bu cihazı sil",
+      "Yappers bu süre boyunca açılmazsa bu cihaz silinir.",
+    inactivitySwitch: "Uzun süre açılmazsa sil",
     inactivityLabel: "Şu süre sonra sil",
     inactivityChange: "Süreyi değiştir",
     inactivityOption: (count: number): string => `${count} gün`,
     inactivityDue: (when: string): string =>
       `O zamana kadar kilidi açmazsan ${when} tarihinde silinir.`,
     inactivityClock:
-      "Süre, kilidin son açıldığı andan sayılır. Cihazın saatini geri almak bunu bozabilir.",
+      "Son kilit açılışından sayılır. Saati geri almak bunu bozabilir.",
 
     done: (trigger: TriggerName, mode: "on" | "change" | "off"): string => {
       switch (mode) {
@@ -107,9 +107,9 @@ export const deadhandMessages: MessageCatalog["deadhand"] = {
       }
       switch (trigger) {
         case "panic":
-          return "Silmeyi başlatacak tuşları seç. Basınca uygulama parolan istenir; doğruysa bu cihazdaki her şey silinir.";
+          return "Silmeyi başlatacak tuşları seç.";
         case "duress":
-          return "İkinci bir parola seç. Uygulama parolası istendiğinde bunu girersen bu cihaz sessizce silinir.";
+          return "Bu cihazı sessizce silecek ikinci bir parola seç.";
         case "inactivity":
           return "Kilit ne kadar süre açılmazsa bu cihaz silinsin, seç.";
       }
@@ -132,21 +132,21 @@ export const deadhandMessages: MessageCatalog["deadhand"] = {
     periodLabel: "Şu süre sonra sil",
     shortcutLabel: "Kısayol",
     shortcutHint:
-      "Ctrl, Alt ya da Win ekle ki yazarken yanlışlıkla basılmasın. Tek başına Shift yetmez.",
+      "Yazarken tetiklenmesin diye Ctrl, Alt ya da Win ekle.",
     shortcutNeedsModifier: "Bu tuşa Ctrl, Alt ya da Win ekle.",
     shortcutRecord: "Kısayol seç",
     shortcutRecording: "Tuşlara bas… (Esc iptal eder)",
-    proofTitle: "Kurtarma kelimelerini sakladığını göster",
+    proofTitle: "Kelimelerini doğrula",
     proofWordsLead:
-      "Silmeden sonra hesabına yalnızca kurtarma kelimelerinle ya da başka bir cihazınla dönebilirsin. Şu kelimeleri gir.",
+      "Silmeden sonra bu kelimeler gerekir. İstenenleri gir.",
     proofWord: (position: number): string => `${position}. kelime`,
     showWord: "Kelimeyi göster",
-    proofUseDevice: "Onun yerine başka bir cihaz kullan",
-    proofUseWords: "Onun yerine kurtarma kelimelerini gir",
+    proofUseDevice: "Başka cihaz kullan",
+    proofUseWords: "Kelimeleri gir",
     proofDeviceLead:
-      "Hesabının başka bir cihazda kurulu olduğuna bakılır. Silmeden sonra o cihazla eşleştirip hesabını geri getirebilirsin.",
+      "Geri dönmek için başka bir cihazın olmalı; bu kontrol edilir.",
     proofNoWordsLead:
-      "Bu cihazda kurtarma kelimelerin yok; hesabının başka bir cihazda kurulu olduğuna bakılır. Silmeden sonra o cihazla eşleştirip hesabını geri getirebilirsin.",
+      "Kurtarma kelimelerin bu cihazda yok; geri dönmek için başka bir cihaz gerekir.",
   },
 
   confirm: {
@@ -155,16 +155,16 @@ export const deadhandMessages: MessageCatalog["deadhand"] = {
     description: (trigger: TriggerName, mode: "on" | "change" | "off"): string => {
       if (mode === "off") {
         return trigger === "duress"
-          ? "Baskı parolası unutulur ve yanlış parola sayılır. İstediğin zaman yenisini belirleyebilirsin."
-          : `${capitalized(SUBJECT[trigger])} kapanır. Bu cihazdaki hiçbir şey silinmez. İstediğin zaman tekrar açabilirsin.`;
+          ? "Bundan sonra yanlış parola sayılır."
+          : "Bu cihazdaki hiçbir şey silinmez.";
       }
       switch (trigger) {
         case "panic":
-          return "Bundan sonra kısayola basıp uygulama parolanı girersen bu cihazdaki hesap anahtarların, mesajların, dosyaların ve ayarların silinir; süren arama ya da aktarım kesilir. Geri alınamaz.";
+          return "Kısayol ve uygulama parolan bu cihazı siler. Geri alınamaz.";
         case "duress":
-          return "Bundan sonra uygulama parolası istendiğinde baskı parolasını girersen bu cihazdaki hesap anahtarların, mesajların, dosyaların ve ayarların sessizce silinir. Geri alınamaz.";
+          return "Kilit açarken girilirse bu cihaz sessizce silinir. Geri alınamaz.";
         case "inactivity":
-          return "Bundan sonra kilit seçtiğin süre boyunca açılmazsa bu cihazdaki hesap anahtarların, mesajların, dosyaların ve ayarların silinir. Geri alınamaz.";
+          return "Kilit zamanında açılmazsa bu cihaz silinir. Geri alınamaz.";
       }
     },
     action: (mode: "on" | "change" | "off"): string => (mode === "on" ? "Aç" : "Kapat"),
@@ -172,10 +172,10 @@ export const deadhandMessages: MessageCatalog["deadhand"] = {
   },
 
   panic: {
-    title: "Bu cihazdaki veriler silinsin mi?",
-    lead: "Bu cihazdaki hesap anahtarları, mesajlar, dosyalar ve ayarlar silinir ve Yappers yeni kurulmuş gibi açılır. Süren arama ya da aktarım kesilir. Geri alınamaz. Devam etmek için uygulama parolanı gir.",
+    title: "Bu cihaz silinsin mi?",
+    lead: "Buradaki tüm Yappers verileri silinir. Geri alınamaz.",
     passwordLabel: "Uygulama parolası",
-    wipe: "Bu cihazdaki verileri sil",
+    wipe: "Cihazı sil",
     cancel: "Vazgeç",
     wiping: "Bu cihaz siliniyor. Yappers birazdan yeniden açılır.",
     turnedOff: "Panik kısayolu kapatıldı. Hiçbir şey silinmedi.",
@@ -188,11 +188,11 @@ export const deadhandMessages: MessageCatalog["deadhand"] = {
       case "password_empty":
         return "Uygulama parolanı gir.";
       case "password_too_long":
-        return "Parola çok uzun. En fazla 1.024 bayt (yaklaşık 1.000 karakter) olabilir.";
+        return "Çok uzun. En fazla yaklaşık 1.000 karakter olabilir.";
       case "duress_empty":
         return "Baskı parolasını gir.";
       case "duress_too_long":
-        return "Parola çok uzun. En fazla 1.024 bayt (yaklaşık 1.000 karakter) olabilir.";
+        return "Çok uzun. En fazla yaklaşık 1.000 karakter olabilir.";
       case "duress_mismatch":
         return "İki baskı parolası aynı değil.";
       case "shortcut_missing":
@@ -202,7 +202,7 @@ export const deadhandMessages: MessageCatalog["deadhand"] = {
       case "shortcut_voice":
         return "Bu tuş bileşimi bas-konuş için kullanılıyor. Başkasını seç.";
       case "shortcut_unavailable":
-        return "Bu kısayol alınamadı. Başka bir uygulama kullanıyor olabilir: başkasını seç.";
+        return "Bu kısayol kullanılamıyor. Başkasını seç.";
       case "period_unchanged":
         return "Süre zaten bu.";
       case "proof_incomplete":

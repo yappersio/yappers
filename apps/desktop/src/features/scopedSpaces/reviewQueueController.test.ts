@@ -183,7 +183,7 @@ describe("approving", () => {
     await queue.approve(ONE.message.createOperationId);
     expect(toasts[0]).toMatchObject({
       tone: "danger",
-      title: "Yappers could not approve the message.",
+      title: "Couldn't approve the message.",
       description: enCatalog.scopedSpaces.errorMessage("scoped_rejected"),
     });
     await toasts[0]?.action?.onAction();
@@ -239,7 +239,7 @@ describe("deleting", () => {
     const { queue, toasts } = setup({ remove });
     await ready(queue);
     await queue.remove(ONE.message.createOperationId);
-    expect(toasts[0]).toMatchObject({ tone: "danger", title: "Yappers could not delete the message." });
+    expect(toasts[0]).toMatchObject({ tone: "danger", title: "Couldn't delete the message." });
     expect(toasts[0]?.action?.label).toBe("Retry");
   });
 

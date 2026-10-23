@@ -12,7 +12,7 @@ import type { MessageCatalog } from "../../types";
 
 export const activityMessages: MessageCatalog["activity"] = {
   title: "Ağ etkinliği",
-  recentPackets: (count: number) => `Son ${count} paket`,
+  recentPackets: (count: number) => `Son ${count} öğe`,
   showAll: "Tümünü göster",
   allActivity: "Tüm ağ etkinliği",
   filters: "Filtreler",
@@ -26,7 +26,7 @@ export const activityMessages: MessageCatalog["activity"] = {
   filterFriendControl: "Arkadaşlık",
   needsAttention: "Sorunlu",
   clearFilters: "Temizle",
-  noFilterMatches: "Yüklenen kayıtlarda bu filtrelere uyan yok.",
+  noFilterMatches: "Bu filtrelere uyan bir şey yok.",
   pageNumber: (page: number) => `Sayfa ${page}`,
   closeActivity: "Etkinliği kapat",
   help: "Ağ etkinliği hakkında",
@@ -40,18 +40,18 @@ export const activityMessages: MessageCatalog["activity"] = {
   waiting: "Bekliyor",
   waitingGroup: (count: number, peerName: string, morePages: boolean) =>
     `${peerName} için ${morePages ? "en az " : ""}${count} mesaj bekliyor`,
-  waitingGroupScope: "Bu sayfada yüklenen mesajlar. Tek tek görmek için grubu aç.",
+  waitingGroupScope: "Tek tek görmek için grubu aç.",
   deliveryExplanation: "Teslim durumu",
   deliveryReason: (reason: ActivityDeliveryReason): string => {
     switch (reason) {
-      case "queued": return "Sırada; henüz deneme yapılmadı.";
+      case "queued": return "Sırada; henüz denenmedi.";
       case "confirmation_pending": return "Karşı cihazın teslimi onaylaması bekleniyor.";
       case "confirmation_unverified": return "Gelen yanıt teslimi onaylamadı.";
       case "peer_unreachable": return "Karşı cihaza bağlanılamadı.";
       case "peer_needs_update": return "Karşı tarafın Yappers'ı güncellemesi gerekiyor.";
       case "local_failure": return "Bu denemede teslim edilemedi.";
       case "delivery_stopped": return "Otomatik denemeler durdu. Tekrar göndermek için sohbeti aç.";
-      case "local_receipt_missing": return "Teslim kaydı var ama bu cihazda alındı bilgisi yok. Kayıt mesajın içeriğini tutmaz.";
+      case "local_receipt_missing": return "Teslim kaydı var ama burada alındı bilgisi yok.";
       case "local_delivery_missing": return "Bu cihazda bu kaydın teslim bilgisi yok.";
       case "cancelled": return "Bu cihazdaki denemeler iptal edildi.";
       case "expired": return "Deneme süresi doldu.";
@@ -60,10 +60,10 @@ export const activityMessages: MessageCatalog["activity"] = {
   },
   deliveryRecovery: (recovery: ActivityDeliveryIssue["recovery"]): string => {
     switch (recovery) {
-      case "wait": return "Bekleyebilirsin; bu cihaz denemeye devam edecek.";
+      case "wait": return "Bekleyebilirsin; denemeye devam ediyor.";
       case "retry": return "Bu cihazdan tekrar deneyebilirsin.";
       case "open_conversation": return "Mesajları görmek için sohbeti aç.";
-      case "check_other_device": return "Eksik bilgiler başka bir cihazında olabilir; sohbete oradan bak.";
+      case "check_other_device": return "Bu sohbete diğer cihazından bak.";
       case "none": return "Burada yapılacak bir şey yok.";
     }
   },
@@ -74,7 +74,7 @@ export const activityMessages: MessageCatalog["activity"] = {
   actionPending: "İşlem sürüyor…",
   lastManualAction: "Son işlemin",
   noManualAction: "Bu oturumda teslim için bir işlem yapmadın.",
-  targetChanged: "Bu teslim ya da hesabı değişti. Devam etmek için güncel ayrıntıları aç.",
+  targetChanged: "Bu teslim değişti. Güncel ayrıntıları aç.",
   failureStage: "Hatanın aşaması",
   failureStageLabel: (stage: string): string => {
     switch (stage) {
@@ -96,12 +96,12 @@ export const activityMessages: MessageCatalog["activity"] = {
       case "mailbox_queued": return "Denendi: kopya posta kutusuna bırakıldı; teslim henüz onaylanmadı.";
       case "not_attempted": return "Bu istek için deneme yapılmadı.";
       case "unavailable": return "Bu isteğin sonucu bilinmiyor.";
-      case null: return "İstek doğrulanmış bir sonuç olmadan döndü.";
+      case null: return "Bu teslim için doğrulanmış sonuç yok.";
     }
   },
   cancelDelivery: "Teslimi iptal et",
   confirmCancel: "Teslim iptal edilsin mi?",
-  confirmCancelDescription: (peerName: string) => `Bu cihaz ${peerName} için denemeyi bırakır ve varsa posta kutusundaki kopyayı silmeyi dener. Alınmış bir kopya geri alınamaz.`,
+  confirmCancelDescription: (peerName: string) => `${peerName} için denemeler durur. Alınmış bir kopya geri alınamaz.`,
   keep: "Devam etsin",
   retryPending: "Tekrar deneniyor.",
   retryResult: (delivered: number, deferred: number) => {
@@ -120,7 +120,7 @@ export const activityMessages: MessageCatalog["activity"] = {
     const local =
       state === "cancelled"
         ? "Denemeler iptal edildi."
-        : "İptal istendi; sonuç henüz belli değil.";
+        : "İptal istendi; henüz onaylanmadı.";
     switch (mailboxDelete) {
       case "not_queued":
         return `${local} Posta kutusunda kopya yoktu.`;

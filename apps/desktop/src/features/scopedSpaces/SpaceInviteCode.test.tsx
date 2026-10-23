@@ -121,9 +121,9 @@ describe("InviteCodeView: the code to share yourself", () => {
 
   it("reads in Turkish", () => {
     const html = view({ works: "6 g\u00fcn daha ge\u00e7erli (biti\u015f: 5 Eki)." }, "tr");
-    expect(byRole(html, "button", "Davet metnini kopyala")).not.toBeNull();
+    expect(byRole(html, "button", "Daveti kopyala")).not.toBeNull();
     expect(byRole(html, "button", "Kodu iptal et")).not.toBeNull();
-    expect(byRole(html, "button", "Tam ba\u011flant\u0131y\u0131 g\u00f6ster")).not.toBeNull();
+    expect(byRole(html, "button", "Ba\u011flant\u0131y\u0131 g\u00f6ster")).not.toBeNull();
     expect(html).toContain('aria-label="7K2P-9QXM i\u00e7in QR"');
   });
 });

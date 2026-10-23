@@ -25,7 +25,7 @@ export const experienceHorizonMessages = {
   },
   network: {
     /** The Network card's title in a call: "Voice with 4 peers". */
-    voice: (count: number) => `Voice with ${count} peer${count === 1 ? "" : "s"}`,
+    voice: (count: number) => `Voice with ${count} ${count === 1 ? "person" : "people"}`,
     direct: (count: number) => `${count} direct`,
     relayed: (count: number) => `${count} through a relay`,
     connecting: (count: number) => `${count} connecting`,

@@ -143,7 +143,7 @@ export function DiagnosticsView({
   return (
     <>
       <SettingsGroup title={text.title} description={text.description}>
-        <SettingsRow label={text.reportLabel} description={text.reportHint}>
+        <SettingsRow label={text.reportLabel} description={text.reportHint} wide>
           <div data-scope="settings-page" data-part="actions"
             className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-actions"
           >
@@ -168,7 +168,7 @@ export function DiagnosticsView({
             />
           </div>
         </SettingsRow>
-        <SettingsRow label={text.logsLabel} description={share ? text.shareLogsHint : text.logsHint}>
+        <SettingsRow label={text.logsLabel} description={share ? text.shareLogsHint : text.logsHint} wide>
           <div data-scope="settings-page" data-part="actions"
             className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-actions"
           >
@@ -255,7 +255,7 @@ function NetworkGroup({ snapshot }: { snapshot: DiagnosticsSnapshot }) {
           </SettingsRow>
         </>
       )}
-      <SettingsRow label={text.livePaths} description={text.pathsNote(paths.spaces, paths.unread)}>
+      <SettingsRow label={text.livePaths} description={text.pathsNote(paths.spaces, paths.unread)} wide>
         <Value>{text.paths(paths.direct, paths.relayed, paths.unknown)}</Value>
       </SettingsRow>
       {network.kind === "unavailable" && <Unreadable errorCode={network.errorCode} />}
@@ -265,7 +265,7 @@ function NetworkGroup({ snapshot }: { snapshot: DiagnosticsSnapshot }) {
         </SettingsRow>
       )}
       {network.kind === "ready" && network.value.networkFailure !== null && (
-        <SettingsRow label={text.networkProblem}>
+        <SettingsRow label={text.networkProblem} wide>
           <Value>{network.value.networkFailure}</Value>
         </SettingsRow>
       )}
@@ -293,7 +293,7 @@ function SyncGroup({ snapshot }: { snapshot: DiagnosticsSnapshot }) {
         <SettingsRow label={text.syncLast}>
           <Value>{text.syncTrigger(trigger)}</Value>
         </SettingsRow>
-        <SettingsRow label={text.syncRoutes}>
+        <SettingsRow label={text.syncRoutes} wide>
           <Value>
             {text.syncRoutesValue(
               report.routesConsidered,

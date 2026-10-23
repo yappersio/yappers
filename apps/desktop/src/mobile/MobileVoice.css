@@ -2,13 +2,13 @@
 @layer hub.mobile {
   .mobile-voice-view { display:flex; flex:1 1 auto; flex-direction:column; block-size:100%; min-block-size:0; inline-size:100%; min-inline-size:0; color:var(--hub-text-body); background:var(--hub-surface-reading-solid); }
   .mobile-voice-header { min-inline-size:0; inline-size:100%; overflow:hidden; }
-  .mobile-voice-header strong { display:block; overflow-wrap:anywhere; }
+  .mobile-voice-header strong { display:block; min-inline-size:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
   .mobile-voice-header small { display:block; font:var(--mobile-caption); color:var(--hub-text-secondary); }
   .mobile-voice-body { flex:1; min-block-size:0; overflow-y:auto; padding:var(--mobile-inset); }
   .mobile-voice-back { margin-block-end:var(--hub-space-3); }
   .mobile-voice-tiles { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; align-items:stretch; }
   .mobile-voice-person { display:flex; flex-direction:column; align-items:center; justify-content:flex-start; gap:8px; min-inline-size:0; padding:16px 8px 12px; box-sizing:border-box; border:1px solid var(--hub-line-default); border-radius:var(--hub-radius-panel,var(--hub-radius-control)); background:var(--hub-surface-reading-solid); }
-  .mobile-voice-person strong { font:var(--mobile-section); text-align:center; overflow-wrap:anywhere; text-transform:none; }
+  .mobile-voice-person strong { display:block; max-inline-size:100%; font:var(--mobile-section); text-align:center; min-inline-size:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; text-transform:none; }
   .mobile-voice-avatar { border-radius:50%; padding:4px; border:2px solid transparent; }
   .mobile-voice-avatar > .hub-scope-avatar.hub-part-root { inline-size:64px; block-size:64px; }
   .mobile-voice-person[data-speaking] .mobile-voice-avatar { border-color:var(--hub-voice-speaking); box-shadow:var(--hub-shadow-mobile-mobile-voice-1); animation:mobile-speaking-ring 1s ease-in-out infinite alternate; }
@@ -24,8 +24,8 @@
   .mobile-voice-summary { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:12px; align-items:center; padding:16px 0 20px; border-block-end:1px solid var(--hub-line-default); }
   .mobile-voice-summary-copy { min-inline-size:0; }
   .mobile-voice-summary-copy > p { margin:0 0 4px; font:var(--mobile-caption); color:var(--hub-text-secondary); text-transform:none; letter-spacing:normal; }
-  .mobile-voice-summary-copy :is(h1,h2) { margin:0; font:var(--mobile-display,var(--mobile-title)); color:var(--hub-text-body); text-transform:none; letter-spacing:normal; overflow-wrap:anywhere; }
-  .mobile-voice-summary-status { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-block-start:8px; font:var(--mobile-caption); color:var(--hub-text-secondary); }
+  .mobile-voice-summary-copy :is(h1,h2) { margin:0; font:var(--mobile-display,var(--mobile-title)); color:var(--hub-text-body); text-transform:none; letter-spacing:normal; min-inline-size:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+  .mobile-voice-summary-status { display:flex; align-items:center; gap:6px; min-inline-size:0; white-space:nowrap; margin-block-start:8px; font:var(--mobile-caption); color:var(--hub-text-secondary); }
   .mobile-voice-status-dot { flex:none; inline-size:6px; block-size:6px; border-radius:50%; background:var(--hub-text-secondary); }
   .mobile-voice-status-dot[data-live] { background:var(--hub-voice-live); }
   .mobile-voice-elapsed { font-variant-numeric:tabular-nums; color:var(--hub-text-body); }
@@ -36,7 +36,7 @@
   .mobile-voice-section-heading > span { font:var(--mobile-caption); color:var(--hub-text-secondary); }
   .mobile-voice-invite-card { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8px; min-inline-size:0; padding:12px 8px; border:1px dashed var(--hub-line-strong); border-radius:var(--hub-radius-panel,var(--hub-radius-control)); color:var(--hub-text-secondary); background:transparent; }
   .mobile-voice-invite-card > p { margin:0; font:var(--mobile-caption); text-align:center; overflow-wrap:anywhere; }
-  .mobile-voice-invite-card button { min-inline-size:0; max-inline-size:100%; min-block-size:48px; block-size:auto; white-space:normal; }
+  .mobile-voice-invite-card button { min-inline-size:0; max-inline-size:100%; min-block-size:48px; }
   .mobile-voice-controls { flex:none; display:flex; justify-content:space-around; align-items:center; gap:var(--hub-space-2); min-block-size:72px; padding:var(--hub-space-2) var(--mobile-inset); border-top:1px solid var(--hub-line-default); background:var(--hub-surface-nav-solid); }
   .mobile-voice-controls > button { flex:1; min-inline-size:48px; min-block-size:48px; }
   .mobile-voice-alone, .mobile-voice-notice { margin-block:var(--hub-space-3); font:var(--mobile-body); overflow-wrap:anywhere; }
@@ -56,8 +56,10 @@
   .mobile-native-voice-bar:has(> .mobile-voice-bar-notice) { flex-wrap:wrap; }
   .mobile-voice-bar-notice { flex:1 1 100%; min-inline-size:0; margin:0; font:var(--mobile-caption); color:var(--hub-text-secondary); overflow-wrap:anywhere; }
   .mobile-dm-call-view { display:grid; grid-template-columns:minmax(0,1fr); gap:16px; min-inline-size:0; padding:16px; box-sizing:border-box; background:var(--hub-surface-reading-solid); }
-  .mobile-dm-call-view h2 { margin:0; font:var(--mobile-section); text-transform:none; letter-spacing:normal; overflow-wrap:anywhere; }
+  .mobile-dm-call-view h2 { margin:0; font:var(--mobile-section); text-transform:none; letter-spacing:normal; min-inline-size:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
   .mobile-dm-call-view .mobile-voice-controls { padding-inline:12px; margin-inline:0; }
+  /* The shared screen in a DM call gets the same 16:10 frame as in a voice channel; without it the frame collapses. */
+  .mobile-dm-call-view .hub-scope-stream-frame.hub-part-root { inline-size:100%; aspect-ratio:16 / 10; min-block-size:200px; }
   button.mobile-voice-avatar { min-inline-size:48px; min-block-size:48px; background:transparent; color:inherit; cursor:pointer; }
   .mobile-voice-peer-volume { display:grid; gap:8px; margin-block-end:16px; overflow-wrap:anywhere; }
   .mobile-voice-peer-volume input { inline-size:100%; min-inline-size:0; min-block-size:48px; }

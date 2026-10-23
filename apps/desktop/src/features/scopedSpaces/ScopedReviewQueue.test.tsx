@@ -70,7 +70,7 @@ describe("the review queue before and beside its rows", () => {
 
   it("says the read failed in words, with a retry, beside the Refresh button", () => {
     const html = render({ phase: "error", errorCode: "scoped_storage_unavailable" });
-    expect(html).toContain("Yappers could not read the held messages");
+    expect(html).toContain("Couldn&#x27;t load held messages");
     expect(html).toContain("Local storage is unavailable");
     expect(byRole(html, "button", "Retry")).not.toBeNull();
     expect(byRole(html, "button", "Refresh")).not.toBeNull();
@@ -81,7 +81,7 @@ describe("the review queue before and beside its rows", () => {
     expect(html).toContain("Nothing is waiting for review.");
     expect(html).not.toContain("messages</span>");
     // The lead names who sees a held message and what a moderator can do.
-    expect(html).toContain("hidden from everyone but their author and moderators");
+    expect(html).toContain("visible only to the author and moderators");
   });
 
   it("says a full page may hide older messages", () => {

@@ -102,8 +102,8 @@ describe("deviceRevokeRequest", () => {
     expect(request.title).toBe("Revoke Device device-a?");
     expect(request.confirmLabel).toBe("Revoke device");
     expect(request.tone).toBe("danger");
-    expect(request.description).toContain("signed out of your account");
-    expect(request.description).toContain("keeps anything it already has");
+    expect(request.description).toContain("can't read new messages");
+    expect(request.description).toContain("keeps what it has");
     expect(request.typeToConfirm).toBeUndefined();
   });
 

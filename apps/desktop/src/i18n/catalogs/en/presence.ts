@@ -18,20 +18,20 @@ export const presenceMessages = {
   },
   settings: {
     groupTitle: "Presence & typing",
-    groupDescription: "Kept on this device only. Your other devices keep their own choice.",
+    groupDescription: "This device only.",
     shareStatus: "Show when I'm online",
     shareStatusDescription:
-      "Members of your Spaces see this device as online, and when it was last seen. Off, they see it as offline and are not told when it was last seen.",
+      "Space members see when you're online and last seen.",
     typingIndicators: "Typing indicators",
     typingIndicatorsDescription:
-      "Show when others are typing, and let them see when you are. Off, this device neither sends nor shows typing.",
+      "See when others type, and let them see you.",
     hiddenNote:
-      "Members this device is directly connected to can still tell that it is connected.",
-    loadFailedTitle: "Presence settings unavailable",
+      "People connected directly can still tell you're online.",
+    loadFailedTitle: "Couldn't load these settings",
     loadFailed: "This device's presence settings could not be read.",
     saveFailedTitle: "That change was not saved",
-    saveFailedApplied: "It applies until Yappers restarts; then this device goes back to the saved choice.",
+    saveFailedApplied: "It applies until Yappers restarts.",
     saveFailedUnchanged: "Nothing was changed.",
-    saveFailedUnknown: "The switches may not show what this device does now. Reopen this page to check.",
+    saveFailedUnknown: "These switches may be out of date. Reopen this page.",
   },
 } as const;

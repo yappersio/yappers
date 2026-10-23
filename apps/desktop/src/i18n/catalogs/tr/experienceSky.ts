@@ -8,7 +8,6 @@ export const experienceSkyMessages: MessageCatalog["experienceSky"] = {
     failed: "Yenilenemedi",
     encrypted: "Uçtan uca şifreli",
   },
-  channelStart: "#{name} kanal\u0131na ho\u015f geldin",
   portal: {
     members: (count: number) => `${count} \u00fcye`,
     channels: (count: number) => `${count} kanal`,

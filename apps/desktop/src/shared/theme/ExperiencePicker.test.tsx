@@ -192,7 +192,7 @@ describe("ExperiencePickerView", () => {
       `Relay ${DARK}`,
     ]);
     expect(describedBy(html, "radio", `Open Sky ${TWO} Light mode`)).toBe(
-      "Cities in daylight, seen through round windows above the clouds.",
+      "Daylight cities through round windows.",
     );
   });
 
@@ -236,10 +236,10 @@ describe("ExperiencePickerView", () => {
 
   it("Settings: the day-and-night switch, closed and inert while off", () => {
     const html = view(LENS_LIGHT, "settings");
-    const toggle = byRole(html, "switch", "Use a different look in dark mode");
+    const toggle = byRole(html, "switch", "Different look in dark mode");
     expect(toggle?.attrs["data-scope"]).toBe("switch");
-    expect(isChecked(html, "Use a different look in dark mode")).toBe(false);
-    expect(describedBy(html, "switch", "Use a different look in dark mode")).toBe(
+    expect(isChecked(html, "Different look in dark mode")).toBe(false);
+    expect(describedBy(html, "switch", "Different look in dark mode")).toBe(
       "Yappers follows Windows light and dark mode.",
     );
     expect(html).toMatch(/data-part="day-night-body" data-state="closed" inert=""/);
@@ -251,7 +251,7 @@ describe("ExperiencePickerView", () => {
       schemePreference: "light",
     };
     const html = view(pairing, "settings");
-    expect(isChecked(html, "Use a different look in dark mode")).toBe(true);
+    expect(isChecked(html, "Different look in dark mode")).toBe(true);
     expect(html).toMatch(/data-part="day-night-body" data-state="open"/);
     // The row names which look shows when; the switch's own hint says it follows Windows (#29).
     expect(html).toContain("Aperture in light mode, Relay in dark mode");
@@ -286,7 +286,7 @@ describe("ExperiencePickerView", () => {
 
   it("Settings in Turkish", () => {
     const html = view(LENS_LIGHT, "settings", { locale: "tr" });
-    expect(html).toContain("Koyu modda farkl\u0131 bir tema kullan");
+    expect(html).toContain("Koyu modda farkl\u0131 tema");
     expect(html).toContain("Windows&#x27;a uy");
   });
 });

@@ -528,6 +528,15 @@
   padding: var(--hub-space-2) var(--hub-space-3);
   cursor: text;
 }
+/* A text area's placeholder is one line of prose: it neither wraps nor breaks inside a word,
+   whatever the field does with its value (a pasted token may break anywhere). Chromium has no
+   ellipsis for it, so the copy must fit the narrowest phone; capture.mjs's
+   `--placeholder-report` checks. */
+.hub-scope-text-area.hub-part-input::placeholder {
+  white-space: nowrap;
+  word-break: normal;
+  overflow-wrap: normal;
+}
 .hub-scope-text-area.hub-part-input {
   min-block-size: calc(var(--rows-min, 2) * 1lh);
   max-block-size: calc(var(--rows-max, 8) * 1lh);
@@ -870,7 +879,17 @@
   box-shadow: none;
 }
 .hub-scope-switch.hub-part-root[data-size="sm"] .hub-part-thumb[data-state="checked"] { transform: translateX(12px); }
-.hub-scope-switch.hub-part-label { grid-column: 2; color: var(--hub-text-primary); }
+/* The label is one line (UI polish pass): a longer one ends in an ellipsis, read in full in the
+   truncation tooltip; any nuance goes in the description. */
+.hub-scope-switch.hub-part-root { max-inline-size: 100%; }
+.hub-scope-switch.hub-part-label {
+  grid-column: 2;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--hub-text-primary);
+}
 .hub-scope-switch.hub-part-description { grid-column: 2; color: var(--hub-text-tertiary); }
 .hub-scope-switch.hub-part-root[data-disabled] { cursor: default; opacity: 0.6; }
 /* In settings (the app's, a Space's, a channel's) and dialogs a switch is a row: its text left,
@@ -885,6 +904,11 @@
 :is(.settings-route, [data-space-settings], [data-channel-settings], [role="dialog"], [role="alertdialog"]) .hub-scope-switch.hub-part-label { grid-column: 1; grid-row: 1; min-inline-size: 0; }
 :is(.settings-route, [data-space-settings], [data-channel-settings], [role="dialog"], [role="alertdialog"]) .hub-scope-switch.hub-part-description { grid-column: 1; grid-row: 2; }
 :is(.settings-route, [data-space-settings], [data-channel-settings], [role="dialog"], [role="alertdialog"]) .hub-scope-switch.hub-part-track { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
+/* Below 360 px a switch row stacks as every settings row does: the switch under its text, right. */
+@media (width < 360px) {
+  :is(.settings-route, [data-space-settings], [data-channel-settings], [role="dialog"], [role="alertdialog"]) .hub-scope-switch.hub-part-root { grid-template-columns: minmax(0, 1fr); }
+  :is(.settings-route, [data-space-settings], [data-channel-settings], [role="dialog"], [role="alertdialog"]) .hub-scope-switch.hub-part-track { grid-column: 1; grid-row: 3; justify-self: end; }
+}
 .hub-scope-switch.hub-part-root[data-busy] { cursor: progress; }
 .hub-scope-switch.hub-part-busy-indicator { display: grid; place-items: center; }
 
@@ -1419,6 +1443,8 @@
   display: inline-flex;
   align-items: center;
   gap: var(--hub-space-1-5);
+  min-width: 0;
+  max-width: 100%;
   color: var(--hub-text-secondary);
 }
 .hub-scope-status.hub-part-root[data-tone="positive"] { color: var(--hub-positive); }
@@ -1426,8 +1452,9 @@
 .hub-scope-status.hub-part-root[data-tone="danger"] { color: var(--hub-danger); }
 .hub-scope-status.hub-part-root[data-tone="info"] { color: var(--hub-info); }
 .hub-scope-status.hub-part-icon { display: grid; place-items: center; }
-.hub-scope-status.hub-part-label { display: inline-grid; justify-items: start; }
-.hub-scope-status.hub-part-label > * { grid-area: 1 / 1; }
+.hub-scope-status.hub-part-label { display: inline-grid; justify-items: start; min-width: 0; }
+/* One line (UI polish pass): a status longer than its place ends in an ellipsis. */
+.hub-scope-status.hub-part-label > * { grid-area: 1 / 1; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hub-scope-status.hub-part-label-reserve { visibility: hidden; }
 .hub-scope-status.hub-part-label-active {
   animation: hub-primitive-fade-in var(--hub-motion-control) var(--hub-ease-standard);
@@ -1739,4 +1766,27 @@
   }
   .hub-scope-spinner.hub-part-dot:nth-child(2) { animation-delay: var(--hub-motion-portal); }
   .hub-scope-spinner.hub-part-dot:nth-child(3) { animation-delay: calc(var(--hub-motion-portal) * 2); }
+}
+
+/* One-line parts (UI polish pass, 2026-10-22): labels, values, segments, tabs, chips, badges, keys
+   and titles never wrap. Our copy is written to fit; a longer text (a name, a value) ends in an
+   ellipsis and reads in full in the truncation tooltip (TruncationTooltipHost). Descriptions,
+   messages and toasts' text still wrap. */
+.hub-scope-segmented.hub-part-item-label,
+.hub-scope-tabs.hub-part-trigger-label,
+.hub-scope-menu.hub-part-item-label,
+.hub-scope-badge.hub-part-label,
+.hub-scope-choice-cards:is(.hub-part-item-label, .hub-part-item-tag-text, .hub-part-group-label),
+.hub-scope-list-row:is(.hub-part-label, .hub-part-meta),
+.hub-scope-field.hub-part-label,
+.hub-scope-radio-group:is(.hub-part-label, .hub-part-item-label),
+.hub-scope-kbd.hub-part-key,
+.hub-scope-callout.hub-part-title,
+.hub-scope-empty-state.hub-part-title,
+.hub-scope-stepper.hub-part-label,
+:where(.hub-scope-disclosure.hub-part-trigger) > [data-type="body"] {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

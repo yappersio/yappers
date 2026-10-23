@@ -28,7 +28,7 @@ describe("the noise suppression notice in About", () => {
   it("is headed, with the licence's own text behind a disclosure", () => {
     const html = credit("en");
     expect(byRole(html, "region", "Noise suppression")).not.toBeNull();
-    const button = byRole(html, "button", "Noise suppression licence (BSD-3-Clause)");
+    const button = byRole(html, "button", "RNNoise licence");
     expect(button?.attrs["aria-expanded"]).toBe("false");
   });
 
@@ -55,7 +55,8 @@ describe("the noise suppression notice in About", () => {
     expect(words).toContain("RNNoise");
     expect(words).toContain("nnnoiseless");
     expect(byRole(html, "region", "G\u00fcr\u00fclt\u00fc engelleme")).not.toBeNull();
-    expect(html).toContain("G\u00fcr\u00fclt\u00fc engelleme lisans\u0131 (BSD-3-Clause)");
+    expect(byRole(html, "button", "RNNoise lisans\u0131")).not.toBeNull();
+    expect(words).toContain("(BSD-3-Clause)");
     expect(html).toContain("Copyright (c) 2020, Joe Neeman");
   });
 });

@@ -188,7 +188,7 @@ describe("ScopedVoiceStageView", () => {
     expect(text).toContain("Deafened");
     expect(text).toContain("Listening");
     expect(text).toContain("Through a relay");
-    expect(text).toContain("Connected through a relay, not directly; audio may lag.");
+    expect(text).toContain("Via relay; audio may lag.");
     // No latency without a measurement.
     expect(text).not.toMatch(/\d+ ms/);
   });

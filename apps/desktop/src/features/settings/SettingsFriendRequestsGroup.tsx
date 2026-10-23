@@ -94,7 +94,7 @@ export function FriendRequestsView({
 
   return (
     <>
-      <SettingsGroup title={text.groupTitle} description={text.groupDescription}>
+      <SettingsGroup title={text.groupTitle}>
         {shown === null && phase !== "error" && (
           <p role="status" data-scope="settings-page" data-part="loading"
             className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-loading"

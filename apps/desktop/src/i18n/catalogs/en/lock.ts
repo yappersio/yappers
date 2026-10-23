@@ -39,7 +39,7 @@ export const lockMessages = {
   unlock: "Unlock",
   capsLock: "Caps Lock is on",
   waitOver: "You can try again now.",
-  unreadableTitle: "Yappers could not check the app lock",
+  unreadableTitle: "Couldn't check the app lock",
   unreadableLead: "Nothing is shown until it can. Your data is unchanged.",
 
   // What a refused entry or command says; a wrong or backed-off entry adds the wait.
@@ -77,7 +77,7 @@ export const lockMessages = {
         case "weak":
           return "Weak. Use 12 or more characters; a few unrelated words work well.";
         case "fair":
-          return "Fair. A longer password, or one more word, makes it much harder to guess.";
+          return "Fair. Add another word to make it stronger.";
         case "good":
           return "Good.";
         case "strong":
@@ -86,38 +86,38 @@ export const lockMessages = {
     },
     forgotTitle: "There is no reset",
     forgot:
-      "If you forget this password, the only way back into this device's keys is to restore your account from its recovery words. Yappers cannot reset it.",
-    deviceOnly: "This password protects this device only. Your other devices keep their own.",
+      "Forget it and you'll need your recovery words. Yappers can't reset it.",
+    deviceOnly: "Protects this device only.",
   },
 
   // Settings > Privacy > App password.
   settings: {
     groupTitle: "App password",
-    groupDescriptionOffMobile: "Ask for a password when Yappers starts. Use Lock now to lock this device.",
-    groupDescriptionOnMobile: "Yappers asks for the password when it starts. Use Lock now at any time.",
-    protectsMobile: "The lock keeps other people using this device out of Yappers. Device keys remain sealed until you enter the password after a restart. It does not protect a compromised device.",
-    removeDescriptionMobile: "Yappers stops asking for a password. This device's keys return to its secure storage.",
-    removeConfirmDescriptionMobile: "Yappers will stop asking for a password when it starts or locks. Anyone using this device can open Yappers. You can set a new password later.",
-    idleDescriptionMobile: "Lock after this long without interacting with Yappers. Kept on this device.",
+    groupDescriptionOffMobile: "Ask for a password when Yappers starts.",
+    groupDescriptionOnMobile: "Yappers asks for the password when it starts.",
+    protectsMobile: "Keeps others on this device out. Can't protect a hacked device.",
+    removeDescriptionMobile: "Yappers stops asking for a password.",
+    removeConfirmDescriptionMobile: "Anyone using this device can open Yappers.",
+    idleDescriptionMobile: "Locks after this long unused.",
     groupDescriptionOff:
-      "Ask for a password when Yappers starts, and lock Yappers with the lock button or Ctrl+L.",
+      "Ask for a password at start. Lock any time with Ctrl+L.",
     groupDescriptionOn:
-      "Yappers asks for the password when it starts. Lock it any time with the lock button or Ctrl+L.",
+      "Asks for the password at start. Lock any time with Ctrl+L.",
     protects:
-      "The lock keeps people at your computer out of Yappers and seals this device's keys until the password is entered. It does not stop someone who signs in to this computer's account and has the right tools.",
+      "Keeps people at your computer out, but not someone who takes over your login.",
     setAction: "Set password",
-    setDone: "The app password is set. Yappers asks for it when it starts.",
+    setDone: "Password set.",
     changeTitle: "Change password",
     changeAction: "Change password",
-    changeDone: "The password was changed.",
+    changeDone: "Password changed.",
     removeTitle: "Remove password",
     removeDescription:
-      "Yappers stops asking for a password. This device's keys go back to this computer's secure storage.",
+      "Yappers stops asking for a password.",
     removeAction: "Remove password",
-    removeDone: "The app password was removed.",
+    removeDone: "Password removed.",
     removeConfirmTitle: "Remove the app password?",
     removeConfirmDescription:
-      "Yappers will no longer ask for a password when it starts or locks, and anyone using this computer can open it. You can set a new password at any time.",
+      "Anyone using this computer can open Yappers.",
     removeConfirmAction: "Remove password",
     removeConfirmDeadhand: (triggers: readonly ("panic" | "duress" | "inactivity")[]): string =>
       `It also turns off ${nameList(triggers.map((trigger) => TRIGGER_NAMES[trigger]))}, which need the password.`,
@@ -126,7 +126,7 @@ export const lockMessages = {
     lockNowAction: "Lock now",
     idleLabel: "Lock automatically",
     idleDescription:
-      "After this long without using the mouse or keyboard in Yappers. Kept on this device.",
+      "After this long without mouse or keyboard use.",
     idleOption: (minutes: number): string => {
       if (minutes === 0) return "Never";
       if (minutes === 60) return "After 1 hour";
@@ -139,13 +139,13 @@ export const lockMessages = {
   // the first only).
   lockGroup: {
     title: "Lock",
-    askOnOpen: "Ask for password when opening",
+    askOnOpen: "Require password to open",
     biometric: "Use fingerprint or face",
-    callsRequireUnlock: "Ask to unlock for incoming calls",
+    callsRequireUnlock: "Unlock to answer calls",
     reauthTitle: "Enter your app password",
     reauthAction: "Confirm",
     passwordLabel: "App password",
-    needPassword: "Turn on “Ask for password when opening” first.",
+    needPassword: "Turn on “Require password to open” first.",
     wrong: "Wrong password. Nothing was changed.",
     throttled: "Too many tries. Try again later.",
     failed: "That could not be changed. Try again.",
@@ -163,8 +163,8 @@ export const lockMessages = {
 
   // Onboarding's optional password step (create and import).
   onboarding: {
-    title: "Protect this app with a password",
-    lead: "Optional. Yappers asks for the password when it starts and whenever you lock it, and keeps this device's keys sealed until you enter it.",
+    title: "Protect with a password",
+    lead: "Optional. Yappers asks for it at start and when you lock it.",
     laterNote: "You can set, change or remove it later in Settings > Privacy.",
     skip: "Skip for now",
     emptyHint: "Enter a password, or choose Skip for now.",

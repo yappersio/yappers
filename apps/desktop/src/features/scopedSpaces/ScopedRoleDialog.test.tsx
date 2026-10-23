@@ -241,12 +241,12 @@ describe("the role form's look", () => {
     expect(byRole(crowned, "button", "Change badge")).not.toBeNull();
     expect(byRole(crowned, "button", "Remove badge")).not.toBeNull();
     expect(crowned).toContain('data-icon="crown"');
-    expect(crowned).not.toContain("isn&#x27;t in the icon library");
+    expect(crowned).not.toContain("This badge is gone");
   });
 
   it("keeps a badge the library no longer has, and says so", () => {
     const html = render(null, HELD, { badge: "retired-icon" });
-    expect(html).toContain("This badge isn&#x27;t in the icon library any more.");
+    expect(html).toContain("This badge is gone.");
     expect(html).toContain("retired-icon");
     expect(byRole(html, "button", "Remove badge")).not.toBeNull();
   });
@@ -318,7 +318,7 @@ describe("ScopedRoleSyncNotice", () => {
   it("says a deleted role has nothing left to save", () => {
     const html = notice("deleted");
     expect(html).toContain("This role was deleted");
-    expect(html).toContain("there is nothing left to save");
+    expect(html).toContain("Someone deleted it while you edited.");
   });
 
   it("warns that saving a role changed elsewhere replaces those changes", () => {

@@ -11,10 +11,10 @@ import type {
 
 export const activityMessages = {
   title: "Network activity",
-  recentPackets: (count: number) => `Latest ${count} packets`,
+  recentPackets: (count: number) => `Latest ${count} items`,
   showAll: "Show all activity",
   allActivity: "All network activity",
-  filters: "Activity filters",
+  filters: "Filters",
   directionFilter: "Direction",
   kindFilter: "Kind",
   stateFilter: "State",
@@ -24,8 +24,8 @@ export const activityMessages = {
   filterDelivery: "Delivery",
   filterFriendControl: "Friend control",
   needsAttention: "Needs attention",
-  clearFilters: "Clear filters",
-  noFilterMatches: "No loaded records match these filters.",
+  clearFilters: "Clear",
+  noFilterMatches: "Nothing matches these filters.",
   pageNumber: (page: number) => `Page ${page}`,
   closeActivity: "Close activity",
   help: "About Network Activity",
@@ -39,18 +39,18 @@ export const activityMessages = {
   waiting: "Waiting",
   waitingGroup: (count: number, peerName: string, morePages: boolean) =>
     `${morePages ? "At least " : ""}${count} messages to ${peerName} are waiting`,
-  waitingGroupScope: "Messages loaded on this page. Open the group to review individual deliveries.",
+  waitingGroupScope: "Open the group to see each delivery.",
   deliveryExplanation: "Delivery status",
   deliveryReason: (reason: ActivityDeliveryReason): string => {
     switch (reason) {
-      case "queued": return "This device has queued the delivery; no attempt is recorded yet.";
-      case "confirmation_pending": return "Waiting for the contact's device to confirm delivery.";
+      case "queued": return "Queued; not tried yet.";
+      case "confirmation_pending": return "Waiting for their device to confirm.";
       case "confirmation_unverified": return "The reply did not confirm delivery.";
-      case "peer_unreachable": return "A connection to the contact's device could not be completed.";
+      case "peer_unreachable": return "Couldn't reach their device.";
       case "peer_needs_update": return "The contact needs to update Yappers for this.";
       case "local_failure": return "This attempt could not complete delivery.";
-      case "delivery_stopped": return "Automatic delivery attempts have stopped. Open the conversation to resend if needed.";
-      case "local_receipt_missing": return "This device has a delivery record but no local receipt details. The record does not include the original content.";
+      case "delivery_stopped": return "Auto-retries stopped. Open the chat to resend.";
+      case "local_receipt_missing": return "Delivery recorded, but no receipt details here.";
       case "local_delivery_missing": return "This device has no local delivery details for this record.";
       case "cancelled": return "Retries were cancelled on this device.";
       case "expired": return "The delivery's retry period ended.";
@@ -59,10 +59,10 @@ export const activityMessages = {
   },
   deliveryRecovery: (recovery: ActivityDeliveryIssue["recovery"]): string => {
     switch (recovery) {
-      case "wait": return "You can wait; this device will continue its scheduled attempts.";
+      case "wait": return "You can wait; it keeps retrying.";
       case "retry": return "You can try again from this device.";
       case "open_conversation": return "Open the conversation to review the messages available here.";
-      case "check_other_device": return "Check the conversation on another device that may hold the missing details.";
+      case "check_other_device": return "Check this chat on your other device.";
       case "none": return "There is no delivery action available here.";
     }
   },
@@ -73,7 +73,7 @@ export const activityMessages = {
   actionPending: "Running delivery action…",
   lastManualAction: "Last manual action",
   noManualAction: "No manual delivery action recorded in this session.",
-  targetChanged: "This delivery or its account changed. Open its latest details to continue.",
+  targetChanged: "This delivery changed. Open its latest details.",
   failureStage: "Attempt failure stage",
   /** A retry's failure stage in words; a stage this build does not know is named as it came. */
   failureStageLabel: (stage: string): string => {
@@ -96,24 +96,22 @@ export const activityMessages = {
       case "mailbox_queued": return "Tried: a mailbox copy was queued; delivery is not yet confirmed.";
       case "not_attempted": return "No delivery attempt ran for this request.";
       case "unavailable": return "The exact result of this request is unavailable.";
-      case null: return "The request returned without a verified result for this delivery.";
+      case null: return "No verified result for this delivery.";
     }
   },
   cancelDelivery: "Cancel delivery",
   confirmCancel: "Cancel this delivery?",
-  confirmCancelDescription: (peerName: string) => `Stop this device's retries to ${peerName} and try to remove any queued mailbox copy. A copy already received cannot be recalled.`,
+  confirmCancelDescription: (peerName: string) => `Stops retries to ${peerName}. A copy already received can't be recalled.`,
   keep: "Keep",
   retryPending: "Retry request pending.",
   retryResult: (delivered: number, deferred: number) => {
     if (delivered > 0) {
-      return `Retry requested. ${delivered} verified delivery result${
-        delivered === 1 ? "" : "s"
-      } recorded.`;
+      return `Retried. ${delivered} ${delivered === 1 ? "delivery" : "deliveries"} confirmed.`;
     }
     if (deferred > 0) {
-      return "Retry requested. Delivery remains pending.";
+      return "Retried. Still pending.";
     }
-    return "Retry requested. Awaiting activity verification.";
+    return "Retried. Waiting for confirmation.";
   },
   cancelResult: (
     state: DeliveryActionResponse["state"],
@@ -121,15 +119,15 @@ export const activityMessages = {
   ) => {
     const local =
       state === "cancelled"
-        ? "Local retries cancelled."
-        : "Cancellation requested; local result is not yet confirmed.";
+        ? "Retries cancelled."
+        : "Cancel requested; not confirmed yet.";
     switch (mailboxDelete) {
       case "not_queued":
         return `${local} No mailbox copy was queued.`;
       case "deleted":
         return `${local} Queued mailbox copy deleted.`;
       case "failed":
-        return `${local} The mailbox copy could not be deleted; the peer may still receive it.`;
+        return `${local} The mailbox copy couldn't be deleted; they may still get it.`;
       case null:
         return local;
     }
@@ -140,17 +138,17 @@ export const activityMessages = {
   ): string => {
     switch (state) {
       case "unconfigured":
-        return "Network is not configured";
+        return "Network not set up";
       case "waiting_for_account":
         return "Waiting for account";
       case "starting":
-        return "Starting local network";
+        return "Starting network";
       case "ready":
-        return "Local network service is running";
+        return "Network is running";
       case "error":
-        return "Local network service needs attention";
+        return "Network needs attention";
       case "stopped":
-        return "Local network service stopped";
+        return "Network stopped";
     }
   },
   packetId: "Packet ID",

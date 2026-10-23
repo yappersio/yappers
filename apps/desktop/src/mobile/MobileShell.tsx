@@ -257,7 +257,7 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
             {!lite && <HubIconButton label={messages.shell.routes.spaces} icon={<Users size={24} />} onClick={() => go(productRoutePaths.spaces)} />}
           </nav>
           <section className="mobile-nav">
-            <div className="mobile-drawer-heading"><span data-user-text={navLabel !== null && path.startsWith(`${productRoutePaths.spaces}/`) ? "" : undefined}>{navLabel ?? copy.menu}</span><HubIconButton label={copy.close} icon={<CloseIcon size={22} />} onClick={() => drawer.setSide(null)} /></div>
+            <div className="mobile-drawer-heading"><span className="mobile-drawer-title" data-user-text={navLabel !== null && path.startsWith(`${productRoutePaths.spaces}/`) ? "" : undefined}>{navLabel ?? copy.menu}</span><HubIconButton label={copy.close} icon={<CloseIcon size={22} />} onClick={() => drawer.setSide(null)} /></div>
             <div ref={navHeader} className="hub-scope-shell hub-part-nav-header-host" />
             <div ref={nav} className="mobile-nav-body hub-scope-shell hub-part-nav-content-host" />
             {!navLabel && <div className="mobile-nav-fallback">{controls.map(({ id, path: destination, label, Icon }) => <button key={id} type="button" onClick={() => go(destination)}><Icon size={22} />{label}</button>)}</div>}
@@ -266,7 +266,7 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
         </div>
         <div ref={drawer.rightRef} className="mobile-drawer mobile-drawer-right" data-side="right" inert={drawer.side !== "right" || undefined}
           role="dialog" aria-modal={drawer.side === "right" || undefined} aria-label={contextLabel ?? copy.members}>
-          <div className="mobile-drawer-heading"><span>{contextLabel ?? copy.members}</span><HubIconButton label={copy.close} icon={<CloseIcon size={22} />} onClick={() => drawer.setSide(null)} /></div>
+          <div className="mobile-drawer-heading"><span className="mobile-drawer-title">{contextLabel ?? copy.members}</span><HubIconButton label={copy.close} icon={<CloseIcon size={22} />} onClick={() => drawer.setSide(null)} /></div>
           <div ref={mountHost(hosts.mobileActions ?? null)} className="mobile-context-tools" />
           <div ref={mountHost(hosts.context)} className="mobile-context-body hub-scope-shell hub-part-context-content" />
         </div>

@@ -15,22 +15,22 @@ export const mailboxMessages = {
   section: "Mailbox",
   title: "Mailbox",
   description:
-    "Where messages wait for you while this app is closed. Friends and Space members leave them there, and this device picks them up when it's back.",
+    "Holds your messages while Yappers is closed.",
   choicesLabel: "Choose your mailbox",
-  operator: "The operator's mailbox",
+  operator: "Yappers mailbox",
   recommended: "Recommended",
   operatorHint:
-    "The default, run by the people who publish this Yappers app. Friends and Space members reach you even while this app is closed.",
-  operatorUnavailable: "This build of Yappers doesn't include an operator's mailbox.",
+    "Default. People reach you even while Yappers is closed.",
+  operatorUnavailable: "This build has no Yappers mailbox.",
   thisDevice: "This device only",
   thisDeviceHint:
-    "Friends and Space members reach you only while this app is running.",
+    "People reach you only while Yappers is running.",
   custom: "A custom mailbox",
   customHint:
-    "A mailbox someone else runs. Paste the route its operator gives you.",
+    "Someone else's mailbox. Paste the route they give you.",
   routeLabel: "Mailbox route (JSON)",
   routeHint:
-    "The route file the mailbox's operator shares: its endpoint_id, direct_addresses and relay_urls.",
+    "The route file the mailbox's owner shares.",
   routeError: (error: MailboxRouteTextError): string => {
     switch (error) {
       case "empty":
@@ -40,7 +40,7 @@ export const mailboxMessages = {
       case "not_json":
         return "This isn't valid JSON. Paste the route exactly as you received it.";
       case "shape":
-        return "This isn't a mailbox route. It needs a 64-character lowercase endpoint_id, and lists of direct_addresses and relay_urls.";
+        return "This isn't a mailbox route. Paste the file you were given as is.";
     }
   },
   test: "Test",
@@ -55,7 +55,7 @@ export const mailboxMessages = {
   effective: (kind: MailboxEffectiveKind, endpoint: string): string => {
     switch (kind) {
       case "operator":
-        return `The operator's mailbox (${endpoint})`;
+        return `Yappers mailbox (${endpoint})`;
       case "this_device":
         return `This device (${endpoint})`;
       case "custom":
@@ -67,15 +67,15 @@ export const mailboxMessages = {
   fallback: (reason: MailboxFallbackReason): string => {
     switch (reason) {
       case "operator_unavailable":
-        return "This build has no operator's mailbox, so this device's own mailbox is used.";
+        return "No Yappers mailbox in this build; using this device's own.";
       case "rotation_in_grace":
-        return "Your mailbox changed recently, so your choice waits until the previous one is no longer checked. Apply it again after that.";
+        return "Your mailbox just changed. Apply again after the old one stops.";
       case "mailbox_not_adopted":
-        return "Your chosen mailbox couldn't be set up, so the previous one stays in use. Check its route and apply it again.";
+        return "Couldn't set up that mailbox; the old one stays. Check its route and retry.";
       case "waits_for_network":
-        return "Your choice is saved. It takes effect the next time this app's network starts.";
+        return "Saved. It applies when the network next starts.";
       case "changed_elsewhere":
-        return "Another device of your account moved the account's mailbox after you chose yours, so that one stays in use. Apply your choice again to switch back.";
+        return "Another of your devices changed the mailbox. Apply again to switch back.";
     }
   },
   graceEnds: (date: string) =>

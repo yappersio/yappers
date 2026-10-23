@@ -122,7 +122,6 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
       titleId={titleId}
       scope={text.scopeDevice}
       title={text.appearanceTitle}
-      description={text.appearanceDescription}
       actions={
         <HubButton type="button" variant="quiet" onClick={() => void resetAppearance()}>
           <RotateCcw aria-hidden="true" size={15} />
@@ -144,6 +143,7 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
       <SettingsGroup title={text.renderingTitle}>
         <SettingsRow
           label={text.material}
+          wide
           description={
             document.autoTuned.material
               ? `${text.materialDescription} · ${text.autoTunedNote}`
@@ -163,7 +163,7 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
             ]}
           />
         </SettingsRow>
-        <SettingsRow label={text.motion} description={isMobileRuntime() ? messages.appearance.motionDeviceDescription : undefined}>
+        <SettingsRow wide label={text.motion} description={isMobileRuntime() ? messages.appearance.motionDeviceDescription : undefined}>
           <HubSegmented
             label={text.motion}
             value={document.motion}
@@ -177,7 +177,7 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
             ]}
           />
         </SettingsRow>
-        <SettingsRow label={text.portals}>
+        <SettingsRow wide label={text.portals}>
           <HubSegmented
             label={text.portals}
             value={document.portals}
@@ -191,11 +191,12 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
             ]}
           />
         </SettingsRow>
-        <SettingsRow label={text.portalPreviewLabel}>
+        <SettingsRow wide label={text.portalPreviewLabel}>
           <PortalPlayPreview portals={document.portals} label={text.playPreview} />
         </SettingsRow>
         <SettingsRow
           label={text.ambientEffects}
+          wide
           description={
             document.autoTuned.ambient
               ? `${text.ambientDescription} · ${text.autoTunedNote}`
@@ -215,7 +216,7 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
             ]}
           />
         </SettingsRow>
-        <SettingsRow label={text.density} description={text.densityDescription}>
+        <SettingsRow wide label={text.density} description={text.densityDescription}>
           <HubSegmented
             label={text.density}
             value={document.density}

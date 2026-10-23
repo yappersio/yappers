@@ -26,6 +26,6 @@
     background: var(--hub-surface-nav-solid);
   }
   :root[data-mobile-runtime] [data-mobile-photo-page] .hub-scope-dialog.hub-part-footer-secondary { display: contents; }
-  :root[data-mobile-runtime] [data-mobile-photo-page] .hub-scope-dialog.hub-part-footer button { inline-size: 100%; min-block-size: 48px; white-space: normal; }
+  :root[data-mobile-runtime] [data-mobile-photo-page] .hub-scope-dialog.hub-part-footer button { inline-size: 100%; min-block-size: 48px; }
   :root[data-mobile-runtime] .mobile-photo-change { display: flex; justify-content: flex-end; min-block-size: 48px; margin-block-end: 12px; }
 }

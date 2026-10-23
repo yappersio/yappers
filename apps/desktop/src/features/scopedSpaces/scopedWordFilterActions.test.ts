@@ -155,7 +155,7 @@ describe("approvalNotice", () => {
     const notice = approvalNotice({ ok: false, errorCode: "scoped_rejected" }, CREATE_ID, en, errors, retry);
     expect(notice).toMatchObject({
       tone: "danger",
-      title: "Yappers could not approve the message.",
+      title: "Couldn't approve the message.",
       description: "The Space rejected this action.",
       dedupeKey: `held-approve:${CREATE_ID}`,
     });

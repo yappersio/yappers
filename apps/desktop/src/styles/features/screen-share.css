@@ -651,14 +651,19 @@
   text-shadow: var(--hub-paint-features-screen-share-19);
 }
 
+/* One line: on a narrow stage the name gives way first, the size and rate keep their place. */
 .hub-scope-stream-stage.hub-part-name {
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font: var(--hub-type-author);
 }
 
 .hub-scope-stream-stage.hub-part-meta {
   flex: none;
   opacity: 0.8;
+  white-space: nowrap;
   font: var(--hub-type-micro);
 }
 

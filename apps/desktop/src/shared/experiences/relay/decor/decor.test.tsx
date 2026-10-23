@@ -370,7 +370,7 @@ describe("Relay link map", () => {
     it("is Waiting, with the waiting ring and no legend, while nobody but you is here", () => {
       const html = render(<LinkMap nodes={[me]} edges={[]} />);
       expect(top(html)).toBe("Link mapWaiting");
-      expect(html).toContain("Waiting for peers");
+      expect(html).toContain("Waiting for others");
       expect(legend(html)).toHaveLength(0);
     });
 
@@ -383,7 +383,7 @@ describe("Relay link map", () => {
       const html = render(<LinkMap nodes={devices} edges={[link("d1", null), link("d2", null)]} />);
       expect(top(html)).toBe("Link map3 devices");
       expect(legend(html)).toHaveLength(0);
-      expect(html).not.toContain("Waiting for peers");
+      expect(html).not.toContain("Waiting for others");
     });
 
     it("says it in Turkish too", () => {

@@ -21,7 +21,7 @@ export const composerMessages: MessageCatalog["composer"] = {
   replyStartedToSelf: "Kendi mesajına yanıt. Yanıtını yaz.",
   replyDropsEditTitle: "Değişiklikler atılsın mı?",
   replyDropsEditDescription:
-    "Düzenlediğin mesajda değişiklik var. Başka bir mesajı yanıtlarsan düzenleme kapanır ve bu değişiklikler gider.",
+    "Yanıtlarsan düzenleme kapanır, değişiklikler gider.",
   replyDropsEditConfirm: "At ve yanıtla",
 
   discardSendTitle: "Bu mesaj atılsın mı?",
@@ -46,14 +46,14 @@ export const composerMessages: MessageCatalog["composer"] = {
   // A long text pasted into the composer.
   longTextTitle: "Dosya olarak gönderilsin mi?",
   longTextDescription: (characters: string) =>
-    `Yapıştırırsan mesaj ${characters} karakter olur. Metin dosyası olarak gönderebilir ya da mesajda bırakabilirsin.`,
+    `Mesajın ${characters} karakter olur.`,
   longTextDescriptionOverLimit: (characters: string, limit: string) =>
-    `Yapıştırırsan mesaj ${characters} karakter olur; sınır ${limit}. Metin dosyası olarak gönder.`,
+    `Mesaj ${characters} karakter olur; sınır ${limit}. Dosya olarak gönder.`,
   /** A message limit as a phrase, for the prompt that says a text is over it. */
   limitCharacters: (count: string) => `${count} karakter`,
   limitBytes: (count: string) => `${count} bayt`,
   longTextPreviewLabel: "Metnin başı",
-  sendAsFile: "message.txt olarak gönder",
+  sendAsFile: "Dosya olarak gönder",
   keepAsText: "Mesajda kalsın",
   dontPaste: "Yapıştırma",
 

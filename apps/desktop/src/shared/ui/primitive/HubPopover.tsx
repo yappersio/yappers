@@ -9,11 +9,12 @@ import { anatomyProps } from "../anatomy";
 // stack) closes and returns focus to the trigger. `morphFrom` grows the
 // surface out of its trigger (M2).
 
-import { FloatingFocusManager, FloatingPortal, useMergeRefs } from "@floating-ui/react";
+import { FloatingFocusManager, FloatingPortal } from "@floating-ui/react";
 import { CloseIcon } from "../icons/HubIcons";
 import {
   cloneElement,
   isValidElement,
+  useEffect,
   useId,
   useLayoutEffect,
   useRef,
@@ -23,6 +24,7 @@ import {
   type ReactElement,
   type ReactNode,
   type Ref,
+  type RefObject,
 } from "react";
 
 import { useLayer } from "../overlay/layerStack";
@@ -107,13 +109,16 @@ export function HubPopover({
 }) {
   const staticSpecimen = !portal;
   const [open, setOpenState] = useState(staticSpecimen && defaultOpen);
+  // The floating surface (positioning, the layer, focus management) mounts when the popover first
+  // opens and goes once its exit has played: a closed popover costs its trigger alone, and a
+  // timeline holds one per message row.
+  const [surfaceMounted, setSurfaceMounted] = useState(false);
+  if (open && !staticSpecimen && !surfaceMounted) setSurfaceMounted(true);
   const trigger = useRef<HTMLButtonElement | null>(null);
-  const ownedRef = useRef(ownedElements);
-  ownedRef.current = ownedElements;
+  const content = useRef<HTMLElement | null>(null);
   const returnToTrigger = useRef(false);
   const dismissLockedRef = useRef(dismissLocked);
   dismissLockedRef.current = dismissLocked;
-  const root = useLayerRoot("floating");
   const titleId = useId();
 
   function setOpen(next: boolean, focus: "trigger" | "preserve" = "preserve") {
@@ -124,78 +129,16 @@ export function HubPopover({
     onOpenChange?.(next);
   }
 
-  const floating = useHubFloating("popover", {
-    open: open && !staticSpecimen,
-    onOpenChange: (next, _event, reason) =>
-      setOpen(next, reason === "escape-key" || reason === "click" ? "trigger" : "preserve"),
-  });
-
-  useLayer(open && !staticSpecimen, {
-    kind: "popover",
-    element: () => floating.refs.floating.current,
-    inside: (target) => (trigger.current?.contains(target) ?? false) ||
-      (ownedRef.current?.().some((element) => element.contains(target)) ?? false),
-    locked: () => dismissLockedRef.current,
-    onDismiss: (reason) => setOpen(false, reason === "escape" ? "trigger" : "preserve"),
-    opener: trigger.current,
-    returnFocus: () => returnToTrigger.current,
-    focusFallback: () => trigger.current,
-  });
-
   useLayoutEffect(() => {
     if (disabled && open) setOpen(false);
   });
-
-  // Floating UI 0.27's getInsideElements only controls aria/inert marking. Opt-in notices
-  // therefore use this local focus predicate; every ordinary popover keeps the library policy.
-  // Child menus/selects are reached through the controls in this surface, never an entire root.
-  useLayoutEffect(() => {
-    if (!open || ownedElements === undefined || dismissLocked) return;
-    const inside = (target: Node): boolean => {
-      if (trigger.current?.contains(target)) return true;
-      const content = floating.refs.floating.current;
-      const queue = [...(content === null ? [] : [content]), ...(ownedRef.current?.() ?? [])];
-      const visited = new Set<Element>();
-      for (const element of queue) {
-        if (visited.has(element)) continue;
-        visited.add(element);
-        if (element.contains(target)) return true;
-        for (const control of element.querySelectorAll("[aria-controls]")) {
-          for (const id of (control.getAttribute("aria-controls") ?? "").split(/\s+/)) {
-            const child = document.getElementById(id);
-            if (child !== null && !visited.has(child)) queue.push(child);
-          }
-        }
-      }
-      return false;
-    };
-    const onFocus = (event: FocusEvent) => {
-      const target = event.target;
-      if (!(target instanceof Node) ||
-        (target instanceof Element && target.hasAttribute("data-floating-ui-focus-guard")) ||
-        inside(target)) return;
-      setOpen(false, "preserve");
-    };
-    document.addEventListener("focusin", onFocus);
-    return () => document.removeEventListener("focusin", onFocus);
-  }, [dismissLocked, floating.refs.floating, open, ownedElements]);
-
-  // Initial focus and the morph, once positioned (the first frame the surface shows).
-  useLayoutEffect(() => {
-    if (!open || staticSpecimen || floating.status !== "initial" || !floating.isPositioned) return;
-    const content = floating.refs.floating.current?.querySelector<HTMLElement>('[data-part="content"]');
-    if (content === null || content === undefined) return;
-    if (morphFrom && trigger.current !== null) playMorph(content, trigger.current.getBoundingClientRect());
-    initialFocusTarget(content).focus({ preventScroll: true });
-  }, [floating.isPositioned, floating.refs.floating, floating.status, morphFrom, open, staticSpecimen]);
 
   function close({ focus = "preserve" }: HubPopoverCloseOptions = {}) {
     setOpen(false, focus);
   }
 
-  const triggerRef = useMergeRefs<HTMLButtonElement>([trigger, floating.refs.setReference]);
   const triggerProps: HubPopoverTriggerProps = {
-    ref: triggerRef,
+    ref: trigger,
     type: "button",
     disabled,
     "aria-haspopup": "dialog",
@@ -209,24 +152,21 @@ export function HubPopover({
     onKeyDown: (event) => {
       if (event.key !== "ArrowDown" || disabled || staticSpecimen) return;
       event.preventDefault();
-      const content = floating.refs.floating.current?.querySelector<HTMLElement>('[data-part="content"]');
-      if (open && content !== null && content !== undefined) initialFocusTarget(content).focus();
+      if (open && content.current !== null) initialFocusTarget(content.current).focus();
       else setOpen(true);
     },
   };
 
-  const surface = (
+  const surface = (positioner: Record<string, unknown>, status: string, side: string) => (
     <div
       {...anatomyProps("div", {
-...((staticSpecimen
-        ? { "data-side": "bottom" as const, "data-align": "end" as const, "data-positioned": "" }
-        : floating.positionerProps)),
-"data-scope": "popover",
-"data-part": "positioner",
-"data-static": staticSpecimen ? "" : undefined
-})}
+        ...positioner,
+        "data-scope": "popover",
+        "data-part": "positioner",
+      })}
     >
       <section
+        ref={content}
         id={`${titleId}-content`}
         role="dialog"
         aria-label={title === undefined ? label : undefined}
@@ -236,8 +176,8 @@ export function HubPopover({
         data-part="content"
         data-size={size}
         data-state="open"
-        data-status={staticSpecimen ? "open" : floating.status}
-        data-side={staticSpecimen ? "bottom" : floating.side}
+        data-status={status}
+        data-side={side}
         data-busy={pending ? "" : undefined}
         tabIndex={-1} className="hub-has-scope hub-scope-popover hub-has-part hub-part-content"
       >
@@ -283,23 +223,143 @@ export function HubPopover({
     <>
       {requiredPopoverTrigger(triggerDefinition.render(triggerProps), triggerProps)}
       {staticSpecimen
-        ? open && surface
-        : floating.mounted && (
-            <FloatingPortal root={root} preserveTabOrder>
-              <FloatingFocusManager
-                context={floating.context}
-                disabled={!floating.isPositioned}
-                modal={false}
-                initialFocus={-1}
-                returnFocus={false}
-                closeOnFocusOut={!dismissLocked && ownedElements === undefined}
-                getInsideElements={() => ownedRef.current?.() ?? []}
-              >
-                {surface}
-              </FloatingFocusManager>
-            </FloatingPortal>
+        ? open && surface({ "data-side": "bottom", "data-align": "end", "data-positioned": "", "data-static": "" }, "open", "bottom")
+        : surfaceMounted && (
+            <PopoverSurface
+              open={open}
+              trigger={trigger}
+              content={content}
+              dismissLocked={dismissLocked}
+              dismissLockedRef={dismissLockedRef}
+              returnToTrigger={returnToTrigger}
+              morphFrom={morphFrom}
+              ownedElements={ownedElements}
+              setOpen={setOpen}
+              onExited={() => setSurfaceMounted(false)}
+              surface={surface}
+            />
           )}
     </>
+  );
+}
+
+/** The positioned, focus-managed surface of an open (or closing) popover, in the floating layer. */
+function PopoverSurface({
+  open,
+  trigger,
+  content,
+  dismissLocked,
+  dismissLockedRef,
+  returnToTrigger,
+  morphFrom,
+  ownedElements,
+  setOpen,
+  onExited,
+  surface,
+}: {
+  open: boolean;
+  trigger: RefObject<HTMLButtonElement | null>;
+  content: RefObject<HTMLElement | null>;
+  dismissLocked: boolean;
+  dismissLockedRef: RefObject<boolean>;
+  returnToTrigger: RefObject<boolean>;
+  morphFrom: boolean;
+  ownedElements: (() => Element[]) | undefined;
+  setOpen(next: boolean, focus?: "trigger" | "preserve"): void;
+  /** The exit has played: the surface may unmount. */
+  onExited(): void;
+  surface(positioner: Record<string, unknown>, status: string, side: string): ReactNode;
+}) {
+  const root = useLayerRoot("floating");
+  const ownedRef = useRef(ownedElements);
+  ownedRef.current = ownedElements;
+  const setOpenRef = useRef(setOpen);
+  setOpenRef.current = setOpen;
+  const floating = useHubFloating("popover", {
+    open,
+    onOpenChange: (next, _event, reason) =>
+      setOpen(next, reason === "escape-key" || reason === "click" ? "trigger" : "preserve"),
+  });
+  const setReference = floating.refs.setReference;
+  useLayoutEffect(() => {
+    setReference(trigger.current);
+  }, [setReference, trigger]);
+
+  useLayer(open, {
+    kind: "popover",
+    element: () => floating.refs.floating.current,
+    inside: (target) => (trigger.current?.contains(target) ?? false) ||
+      (ownedRef.current?.().some((element) => element.contains(target)) ?? false),
+    locked: () => dismissLockedRef.current,
+    onDismiss: (reason) => setOpen(false, reason === "escape" ? "trigger" : "preserve"),
+    opener: trigger.current,
+    returnFocus: () => returnToTrigger.current,
+    focusFallback: () => trigger.current,
+  });
+
+  // Floating UI 0.27's getInsideElements only controls aria/inert marking. Opt-in notices
+  // therefore use this local focus predicate; every ordinary popover keeps the library policy.
+  // Child menus/selects are reached through the controls in this surface, never an entire root.
+  useLayoutEffect(() => {
+    if (!open || ownedElements === undefined || dismissLocked) return;
+    const inside = (target: Node): boolean => {
+      if (trigger.current?.contains(target)) return true;
+      const floatingElement = floating.refs.floating.current;
+      const queue = [...(floatingElement === null ? [] : [floatingElement]), ...(ownedRef.current?.() ?? [])];
+      const visited = new Set<Element>();
+      for (const element of queue) {
+        if (visited.has(element)) continue;
+        visited.add(element);
+        if (element.contains(target)) return true;
+        for (const control of element.querySelectorAll("[aria-controls]")) {
+          for (const id of (control.getAttribute("aria-controls") ?? "").split(/\s+/)) {
+            const child = document.getElementById(id);
+            if (child !== null && !visited.has(child)) queue.push(child);
+          }
+        }
+      }
+      return false;
+    };
+    const onFocus = (event: FocusEvent) => {
+      const target = event.target;
+      if (!(target instanceof Node) ||
+        (target instanceof Element && target.hasAttribute("data-floating-ui-focus-guard")) ||
+        inside(target)) return;
+      setOpenRef.current(false, "preserve");
+    };
+    document.addEventListener("focusin", onFocus);
+    return () => document.removeEventListener("focusin", onFocus);
+  }, [dismissLocked, floating.refs.floating, open, ownedElements, trigger]);
+
+  // Initial focus and the morph, once positioned (the first frame the surface shows).
+  useLayoutEffect(() => {
+    if (!open || floating.status !== "initial" || !floating.isPositioned) return;
+    const element = content.current;
+    if (element === null) return;
+    if (morphFrom && trigger.current !== null) playMorph(element, trigger.current.getBoundingClientRect());
+    initialFocusTarget(element).focus({ preventScroll: true });
+  }, [content, floating.isPositioned, floating.status, morphFrom, open, trigger]);
+
+  const exited = !floating.mounted;
+  useEffect(() => {
+    if (exited) onExited();
+  }, [exited, onExited]);
+
+  if (exited) return null;
+  return (
+    <FloatingPortal root={root} preserveTabOrder>
+      <FloatingFocusManager
+        context={floating.context}
+        disabled={!floating.isPositioned}
+        modal={false}
+        initialFocus={-1}
+        returnFocus={false}
+        closeOnFocusOut={!dismissLocked && ownedElements === undefined}
+        getInsideElements={() => ownedRef.current?.() ?? []}
+      >
+        {surface(floating.positionerProps, floating.status, floating.side) as ReactElement}
+      </FloatingFocusManager>
+    </FloatingPortal>
   );
 }
 

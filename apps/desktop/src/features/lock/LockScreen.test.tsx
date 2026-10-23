@@ -113,7 +113,7 @@ describe("the lock screen's card", () => {
 
   it("says a paste over 1,024 bytes is too long, and sends nothing", () => {
     const html = prompt({ password: "x".repeat(1025) });
-    expect(html).toContain("That password is too long. Use at most 1,024 bytes");
+    expect(html).toContain("That password is too long.");
     expect(submitButton(html)?.attrs["aria-disabled"]).toBe("true");
     const fine = prompt({ password: "x".repeat(1024) });
     expect(fine).not.toContain("too long");
@@ -259,7 +259,7 @@ describe("what the lock layer shows for each phase", () => {
 
   it("says the lock could not be read, and offers a retry, with nothing of the app", () => {
     const html = render(<LockScreen phase="failed" />);
-    expect(html).toContain("Yappers could not check the app lock");
+    expect(html).toContain("Couldn&#x27;t check the app lock");
     expect(byRole(html, "button", "Retry")).not.toBeNull();
     expect(html).not.toContain("Password");
   });
