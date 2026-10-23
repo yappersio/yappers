@@ -76,10 +76,11 @@ impl Store {
         key: &[u8],
         budget: usize,
     ) -> Result<Option<Vec<u8>>, MirrorBookkeepingError> {
+        let physical = table.physical();
         let read = self.database().begin_read()?;
         check(&read, source, setting)?;
-        let rows = read.open_table(table.definition())?;
-        let Some(raw) = rows.get(key)? else {
+        let rows = read.open_table(physical.definition())?;
+        let Some(raw) = physical.get(&rows, key)? else {
             return Ok(None);
         };
         if key.len().saturating_add(raw.value().len()) > budget.min(CAP) {
@@ -100,19 +101,26 @@ impl Store {
         if limit == 0 || start > end {
             return Ok(Vec::new());
         }
+        let physical = table.physical();
         let read = self.database().begin_read()?;
         check(&read, source, setting)?;
-        let rows = read.open_table(table.definition())?;
+        let rows = read.open_table(physical.definition())?;
         let mut result = Vec::new();
         let mut used = 0usize;
-        for item in rows.range::<&[u8]>(start..=end)?.take(limit) {
+        for item in physical
+            .range(&rows, Bound::Included(start), Bound::Included(end))?
+            .take(limit)
+        {
             let (key, value) = item?;
             used = used
-                .checked_add(key.value().len())
+                .checked_add(physical.logical_len(key.value()))
                 .and_then(|n| n.checked_add(value.value().len()))
                 .filter(|n| *n <= budget.min(CAP))
                 .ok_or(MirrorBookkeepingError::EvidenceLimit)?;
-            result.push((key.value().to_vec(), value.value().to_vec()));
+            result.push((
+                physical.logical(key.value()).into_owned(),
+                value.value().to_vec(),
+            ));
         }
         Ok(result)
     }

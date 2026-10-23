@@ -63,7 +63,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 213] = [
+const EXPECTED_TABLES: [&str; 209] = [
     "message_archive_pending_cleanup",
     "physical_blob_owner_locators",
     "mirror_room_progress",
@@ -210,16 +210,11 @@ const EXPECTED_TABLES: [&str; 213] = [
     "message_archive_copied_order",
     "message_archive_copied_counts",
     "room_scoped_chain_positions",
-    "room_scoped_content",
     "room_scoped_chains",
     "room_scoped_held_chains",
     "room_scoped_lanes",
-    "room_scoped_timeline",
-    "room_scoped_messages",
     "room_scoped_touches",
     "room_scoped_chain_touches",
-    "room_scoped_message_ids",
-    "room_scoped_epoch_content",
     "room_scoped_key_grants",
     "room_scoped_seal_recipients",
     "room_scoped_key_history_grants",
@@ -244,7 +239,8 @@ const EXPECTED_TABLES: [&str; 213] = [
     "room_scoped_gov_chains",
     "room_scoped_lane_anchors",
     "room_scoped_mentions",
-    "room_scoped_unread_counters",
+    "room_scoped_op_rows",
+    "room_scoped_postings",
     "room_scoped_gov_checkpoints",
     "room_scoped_gov_member_counts",
     "room_scoped_gov_attestations",
@@ -281,7 +277,7 @@ const EXPECTED_TABLES: [&str; 213] = [
 
 #[test]
 fn fresh_store_has_exactly_the_expected_tables_and_reopens() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 130);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 131);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -351,11 +347,22 @@ fn store_at_version(data_dir: &std::path::Path, version: u64) -> redb::Database 
 }
 
 /// No pre-release store is migrated: a store with today's table set under any other version,
-/// older (the last pre-v1 schemas 125 and 126 among them) or newer, is refused by version,
-/// repeatedly, and neither the database nor the identity and vault files beside it change.
+/// older (the last pre-v1 schemas 125 and 126 among them, and 130, the last before the
+/// consolidated index tables of 131) or newer, is refused by version, repeatedly, and neither
+/// the database nor the identity and vault files beside it change.
 #[test]
 fn other_schema_version_is_refused_without_touching_the_store() {
-    for version in [1, 125, 126, 127, 128, CURRENT_SCHEMA_VERSION + 1, u64::MAX] {
+    for version in [
+        1,
+        125,
+        126,
+        127,
+        128,
+        129,
+        130,
+        CURRENT_SCHEMA_VERSION + 1,
+        u64::MAX,
+    ] {
         let temp = tempfile::tempdir().unwrap();
         drop(store_at_version(temp.path(), version));
         write_markers(temp.path());

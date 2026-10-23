@@ -52,16 +52,13 @@ const CATEGORIES: [(&str, &[&str]); 5] = [
     (
         "messages",
         &[
-            "room_scoped_messages",
+            "room_scoped_op_rows",
+            "room_scoped_postings",
             "room_scoped_message_",
-            "room_scoped_content",
-            "room_scoped_epoch_content",
-            "room_scoped_timeline",
             "room_scoped_durable_",
             "room_scoped_reaction_",
             "room_scoped_mentions",
             "room_scoped_read_markers",
-            "room_scoped_unread_counters",
             "room_scoped_late_unread",
             "room_scoped_decrypt_queue",
             "room_scoped_objectless",
@@ -350,7 +347,8 @@ mod tests {
         assert_eq!(category("room_scoped_key_grants"), "keysGrants");
         assert_eq!(category("room_scoped_seal_recipients"), "keysGrants");
         assert_eq!(category("room_scoped_gov_records"), "governance");
-        assert_eq!(category("room_scoped_messages"), "messages");
+        assert_eq!(category("room_scoped_op_rows"), "messages");
+        assert_eq!(category("room_scoped_postings"), "messages");
         assert_eq!(category("room_scoped_durable_operations"), "messages");
         assert_eq!(category("physical_blob_records"), "attachments");
         assert_eq!(category("room_scoped_admission_heads"), "indexes");
@@ -363,7 +361,7 @@ mod tests {
             "total": 1000, "blobFiles": 2, "tableMs": 5,
             "parts": { "hubRedb": 600, "blobs.data": 400 },
             "tables": [
-                { "name": "room_scoped_messages", "entries": 10, "stored": 100, "metadata": 5, "fragmented": 1 },
+                { "name": "room_scoped_op_rows", "entries": 10, "stored": 100, "metadata": 5, "fragmented": 1 },
                 { "name": "room_scoped_key_grants", "entries": 3, "stored": 30, "metadata": 2, "fragmented": 0 },
                 { "name": "brand_new", "entries": 1, "stored": 7, "metadata": 0, "fragmented": 0 },
             ],
@@ -373,7 +371,7 @@ mod tests {
         assert_eq!(sample.stored("keysGrants"), 32);
         assert!(sample.tables.contains_key("room_scoped_key_grants"));
         assert!(sample.tables.contains_key("brand_new"));
-        assert!(!sample.tables.contains_key("room_scoped_messages"));
+        assert!(!sample.tables.contains_key("room_scoped_op_rows"));
         assert!(growth_line(&sample).starts_with("0,a01-d1,live,1000,600,400,0,105,"));
     }
 }

@@ -67,10 +67,13 @@ fn sources(store: &Store) {
             Vec::new(),
         ),
     ] {
-        write
-            .open_table(kind.definition())
-            .unwrap()
-            .insert(key.as_slice(), value.as_slice())
+        let physical = kind.physical();
+        physical
+            .insert(
+                &mut write.open_table(physical.definition()).unwrap(),
+                &key,
+                &value,
+            )
             .unwrap();
     }
     write.commit().unwrap();
@@ -147,10 +150,13 @@ fn source_capture_is_not_a_grant_and_each_exact_derived_row_is_rechecked() {
             .clone();
         // Deliberately bypass the index hook to prove exact-row CAS independently.
         let write = store.database().begin_write().unwrap();
-        write
-            .open_table(kind.definition())
-            .unwrap()
-            .insert(row.key.as_slice(), b"changed".as_slice())
+        let physical = kind.physical();
+        physical
+            .insert(
+                &mut write.open_table(physical.definition()).unwrap(),
+                &row.key,
+                b"changed",
+            )
             .unwrap();
         write.commit().unwrap();
         assert!(matches!(

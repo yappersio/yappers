@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 const CONTEXT: &str = "hub.persisted-rows-fingerprint.v1";
 // Explicit byte-family inventory. Schema additions/type changes must update this
 // diagnostic, and cannot be silently treated as absent or skipped tables.
-const BYTE_TABLE_NAMES: [&str; 197] = [
+const BYTE_TABLE_NAMES: [&str; 193] = [
     "account_backup_adoptions",
     "account_block_intervals",
     "account_blocks",
@@ -152,13 +152,11 @@ const BYTE_TABLE_NAMES: [&str; 197] = [
     "room_scoped_chains",
     "room_scoped_checkpoint_accepted",
     "room_scoped_checkpoint_tips",
-    "room_scoped_content",
     "room_scoped_decrypt_queue",
     "room_scoped_delivery_watermarks",
     "room_scoped_durable_document_index",
     "room_scoped_durable_documents",
     "room_scoped_durable_operations",
-    "room_scoped_epoch_content",
     "room_scoped_fallout",
     "room_scoped_fingerprints",
     "room_scoped_gov_attestations",
@@ -189,11 +187,11 @@ const BYTE_TABLE_NAMES: [&str; 197] = [
     "room_scoped_member_names",
     "room_scoped_member_profiles",
     "room_scoped_mentions",
-    "room_scoped_message_ids",
     "room_scoped_message_payload_refs",
-    "room_scoped_messages",
     "room_scoped_objectless",
+    "room_scoped_op_rows",
     "room_scoped_outgoing_joins",
+    "room_scoped_postings",
     "room_scoped_reaction_chips",
     "room_scoped_reaction_reactors",
     "room_scoped_reaction_states",
@@ -202,9 +200,7 @@ const BYTE_TABLE_NAMES: [&str; 197] = [
     "room_scoped_room_origin",
     "room_scoped_seal_holders",
     "room_scoped_seal_recipients",
-    "room_scoped_timeline",
     "room_scoped_touches",
-    "room_scoped_unread_counters",
     "stream_resume_state",
     "stream_resume_tickets",
     "stream_sessions",
@@ -313,7 +309,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(Some(dir.path())).unwrap();
         let first = store.persisted_rows_fingerprint().unwrap();
-        assert_eq!(first.table_count, 213);
+        assert_eq!(first.table_count, 209);
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();
         write

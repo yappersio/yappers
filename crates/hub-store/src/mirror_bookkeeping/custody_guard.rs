@@ -13,8 +13,8 @@
 //! existing exact Copy/Mirror/own-upload ledger owner and physical revision.
 use super::*;
 use crate::{
-    PhysicalBlobOwner, PhysicalBlobOwnerKind, attachment_refs_key, content_key,
-    message_payload_refs_key, messages_key,
+    PhysicalBlobOwner, PhysicalBlobOwnerKind, RoomScopedIndexTable, attachment_refs_key,
+    content_key, message_payload_refs_key, messages_key, room_scoped_index::PhysicalTable,
 };
 use hub_core::{
     ids::{AccountId, RoomChannelId, RoomOperationId},
@@ -22,7 +22,7 @@ use hub_core::{
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     wire::WireVersion,
 };
-use redb::{ReadTransaction, TableDefinition};
+use redb::ReadTransaction;
 
 pub(super) const INDEX_FENCE: &[u8] = b"scoped-index-fence";
 const POISON: &[u8] = b"invalid-mirror-fence";
@@ -53,15 +53,17 @@ enum InputTable {
     AttachmentRefs,
 }
 impl InputTable {
-    fn definition(self) -> TableDefinition<'static, &'static [u8], &'static [u8]> {
+    /// Where the input's rows are stored: index inputs where their index
+    /// table keeps them (`RoomScopedIndexTable::physical`).
+    fn physical(self) -> PhysicalTable {
         match self {
-            Self::LocalFrontier => schema::GOVERNANCE_FRONTIER,
-            Self::PeerFrontier => schema::PEER_GOVERNANCE_FRONTIER,
-            Self::ManifestState => schema::MANIFEST_STATE,
-            Self::Content => schema::ROOM_SCOPED_CONTENT,
-            Self::Messages => schema::ROOM_SCOPED_MESSAGES,
-            Self::PayloadRefs => schema::ROOM_SCOPED_MESSAGE_PAYLOAD_REFS,
-            Self::AttachmentRefs => schema::ROOM_SCOPED_ATTACHMENT_REFS,
+            Self::LocalFrontier => PhysicalTable::alone(schema::GOVERNANCE_FRONTIER),
+            Self::PeerFrontier => PhysicalTable::alone(schema::PEER_GOVERNANCE_FRONTIER),
+            Self::ManifestState => PhysicalTable::alone(schema::MANIFEST_STATE),
+            Self::Content => RoomScopedIndexTable::Content.physical(),
+            Self::Messages => RoomScopedIndexTable::Messages.physical(),
+            Self::PayloadRefs => RoomScopedIndexTable::MessagePayloadRefs.physical(),
+            Self::AttachmentRefs => RoomScopedIndexTable::AttachmentRefs.physical(),
         }
     }
 }
@@ -175,8 +177,9 @@ impl MirrorCustodySourceSnapshot {
             return Err(MirrorBookkeepingError::SourceChanged);
         }
         for expected in &self.rows {
-            let table = write.open_table(expected.table.definition())?;
-            let actual = table.get(expected.key.as_slice())?;
+            let physical = expected.table.physical();
+            let table = write.open_table(physical.definition())?;
+            let actual = physical.get(&table, &expected.key)?;
             if actual.as_ref().map(|row| row.value()) != expected.value.as_deref() {
                 return Err(MirrorBookkeepingError::SourceChanged);
             }
@@ -233,8 +236,9 @@ impl MirrorCustodySourceSnapshot {
             return Err(MirrorBookkeepingError::SourceChanged);
         }
         for expected in &self.rows {
-            let table = read.open_table(expected.table.definition())?;
-            let actual = table.get(expected.key.as_slice())?;
+            let physical = expected.table.physical();
+            let table = read.open_table(physical.definition())?;
+            let actual = physical.get(&table, &expected.key)?;
             if actual.as_ref().map(|row| row.value()) != expected.value.as_deref() {
                 return Err(MirrorBookkeepingError::SourceChanged);
             }
@@ -571,8 +575,9 @@ fn capture_row(
     bytes: &mut usize,
     cap: usize,
 ) -> Result<(), MirrorBookkeepingError> {
-    let table = read.open_table(kind.definition())?;
-    let value = table.get(key)?;
+    let physical = kind.physical();
+    let table = read.open_table(physical.definition())?;
+    let value = physical.get(&table, key)?;
     *bytes = bytes
         .checked_add(key.len())
         .and_then(|total| total.checked_add(value.as_ref().map_or(0, |row| row.value().len())))

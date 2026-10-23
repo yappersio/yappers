@@ -77,25 +77,15 @@ pub(crate) const PROFILE_CARD_PUBLICATIONS: TableDefinition<&[u8], &[u8]> =
 // each table's key encoding.
 pub(crate) const ROOM_SCOPED_CHAIN_POSITIONS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::CHAIN_POSITIONS;
-pub(crate) const ROOM_SCOPED_CONTENT: TableDefinition<&[u8], &[u8]> =
-    crate::room_scoped_index::CONTENT;
 pub(crate) const ROOM_SCOPED_CHAINS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::CHAINS;
 pub(crate) const ROOM_SCOPED_HELD_CHAINS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::HELD_CHAINS;
 pub(crate) const ROOM_SCOPED_LANES: TableDefinition<&[u8], &[u8]> = crate::room_scoped_index::LANES;
-pub(crate) const ROOM_SCOPED_TIMELINE: TableDefinition<&[u8], &[u8]> =
-    crate::room_scoped_index::TIMELINE;
-pub(crate) const ROOM_SCOPED_MESSAGES: TableDefinition<&[u8], &[u8]> =
-    crate::room_scoped_index::MESSAGES;
 pub(crate) const ROOM_SCOPED_TOUCHES: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::TOUCHES;
 pub(crate) const ROOM_SCOPED_CHAIN_TOUCHES: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::CHAIN_TOUCHES;
-pub(crate) const ROOM_SCOPED_MESSAGE_IDS: TableDefinition<&[u8], &[u8]> =
-    crate::room_scoped_index::MESSAGE_IDS;
-pub(crate) const ROOM_SCOPED_EPOCH_CONTENT: TableDefinition<&[u8], &[u8]> =
-    crate::room_scoped_index::EPOCH_CONTENT;
 pub(crate) const ROOM_SCOPED_KEY_GRANTS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::KEY_GRANTS;
 pub(crate) const ROOM_SCOPED_SEAL_RECIPIENTS: TableDefinition<&[u8], &[u8]> =
@@ -144,11 +134,16 @@ pub(crate) const ROOM_SCOPED_ATTACHMENT_REFS: TableDefinition<&[u8], &[u8]> =
 pub(crate) const ROOM_SCOPED_MESSAGE_PAYLOAD_REFS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::MESSAGE_PAYLOAD_REFS;
 // P2.1 (schema 88, ADR 0057 D10): the mentions this device's decrypt worker
-// found, and each local account's unread count per channel.
+// found.
 pub(crate) const ROOM_SCOPED_MENTIONS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::MENTIONS;
-pub(crate) const ROOM_SCOPED_UNREAD_COUNTERS: TableDefinition<&[u8], &[u8]> =
-    crate::room_scoped_index::UNREAD_COUNTERS;
+// Schema 131 (store consolidation): the consolidated index tables. Content and
+// messages by operation; the timeline, unread counters and message ids by topic,
+// and epoch content by epoch (`room_scoped_index::physical`).
+pub(crate) const ROOM_SCOPED_OP_ROWS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::physical::OP_ROWS;
+pub(crate) const ROOM_SCOPED_POSTINGS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::physical::POSTINGS;
 // ADR 0055 plan slice S46g (schema 72): the publications this device stores
 // without their channel objects, by room, topic and creation time.
 pub(crate) const ROOM_SCOPED_OBJECTLESS: TableDefinition<&[u8], &[u8]> =

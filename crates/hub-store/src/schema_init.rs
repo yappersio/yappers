@@ -8,7 +8,7 @@ use crate::{StoreError, StoreResult, repository_usage, schema};
 /// only when a row format breaks. A table missing from an existing store is created empty, and a
 /// table this build does not know is left alone: a dropped table never refuses a store, and an
 /// older build never wipes a newer build's table.
-pub const CURRENT_SCHEMA_VERSION: u64 = 130;
+pub const CURRENT_SCHEMA_VERSION: u64 = 131;
 
 pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
     let fresh = is_empty(database)?;
@@ -187,16 +187,11 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_MEMBER_NAMES)?;
     write.open_table(schema::PROFILE_CARD_PUBLICATIONS)?;
     write.open_table(schema::ROOM_SCOPED_CHAIN_POSITIONS)?;
-    write.open_table(schema::ROOM_SCOPED_CONTENT)?;
     write.open_table(schema::ROOM_SCOPED_CHAINS)?;
     write.open_table(schema::ROOM_SCOPED_HELD_CHAINS)?;
     write.open_table(schema::ROOM_SCOPED_LANES)?;
-    write.open_table(schema::ROOM_SCOPED_TIMELINE)?;
-    write.open_table(schema::ROOM_SCOPED_MESSAGES)?;
     write.open_table(schema::ROOM_SCOPED_TOUCHES)?;
     write.open_table(schema::ROOM_SCOPED_CHAIN_TOUCHES)?;
-    write.open_table(schema::ROOM_SCOPED_MESSAGE_IDS)?;
-    write.open_table(schema::ROOM_SCOPED_EPOCH_CONTENT)?;
     write.open_table(schema::ROOM_SCOPED_KEY_GRANTS)?;
     write.open_table(schema::ROOM_SCOPED_SEAL_RECIPIENTS)?;
     write.open_table(schema::ROOM_SCOPED_KEY_HISTORY_GRANTS)?;
@@ -221,7 +216,8 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_GOV_CHAINS)?;
     write.open_table(schema::ROOM_SCOPED_LANE_ANCHORS)?;
     write.open_table(schema::ROOM_SCOPED_MENTIONS)?;
-    write.open_table(schema::ROOM_SCOPED_UNREAD_COUNTERS)?;
+    write.open_table(schema::ROOM_SCOPED_OP_ROWS)?;
+    write.open_table(schema::ROOM_SCOPED_POSTINGS)?;
     write.open_table(schema::ROOM_SCOPED_GOV_CHECKPOINTS)?;
     write.open_table(schema::ROOM_SCOPED_GOV_MEMBER_COUNTS)?;
     write.open_table(schema::ROOM_SCOPED_GOV_ATTESTATIONS)?;
