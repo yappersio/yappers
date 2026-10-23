@@ -1063,18 +1063,30 @@ async fn verify_one(bot: &Bot, item: &Value) -> Value {
     let deadline = Duration::from_millis(item["timeoutMs"].as_u64().unwrap_or(180_000));
     tracing::info!(target: "swarm", key = %key, "file verify: start");
     let stage = std::sync::Mutex::new("lookup");
-    let result =
-        match tokio::time::timeout(deadline, verify_inner(bot, item, &folder, &stage)).await {
-            Ok(result) => result,
-            Err(_) => Err(CmdError::new(
-                "fetch_hung",
-                format!(
-                    "no outcome within {} s, stuck in {}",
-                    deadline.as_secs(),
-                    stage.lock().map_or("?", |stage| *stage)
-                ),
-            )),
-        };
+    // A quit while the item is in flight (a planned churn restart) ends it as
+    // the bot leaving: once the network shuts down, every read the item
+    // still makes (a waiting file's next view poll) fails as stale.
+    let mut stopping = bot.stopping.subscribe();
+    let result = tokio::select! {
+        biased;
+        _ = stopping.wait_for(|stopping| *stopping) => Err(CmdError::new(
+            "bot_exited",
+            format!("the bot quit in {}", stage.lock().map_or("?", |stage| *stage)),
+        )),
+        outcome = tokio::time::timeout(deadline, verify_inner(bot, item, &folder, &stage)) => {
+            match outcome {
+                Ok(result) => result,
+                Err(_) => Err(CmdError::new(
+                    "fetch_hung",
+                    format!(
+                        "no outcome within {} s, stuck in {}",
+                        deadline.as_secs(),
+                        stage.lock().map_or("?", |stage| *stage)
+                    ),
+                )),
+            }
+        }
+    };
     tracing::info!(
         target: "swarm",
         key = %key,
