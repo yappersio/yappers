@@ -72,6 +72,30 @@ fn durable_writes_count_at_the_caller_of_their_helpers() {
 }
 
 #[test]
+fn a_thread_takes_only_its_own_writes_and_forgets_them() {
+    let (_directory, store) = store();
+    let _ = take_thread_writes();
+    let line = write_row(&store, 0);
+    write_row(&store, 1);
+    std::thread::scope(|scope| {
+        scope.spawn(|| write_row(&store, 2));
+    });
+    let taken = take_thread_writes();
+    let own = taken
+        .iter()
+        .find(|site| site.file == file!() && site.line == line)
+        .expect("this thread's site was taken")
+        .counters;
+    assert_eq!(own.transactions, 2, "the other thread's write is its own");
+    assert!(own.bytes_written >= 2 * PAGE_BYTES, "{own:?}");
+    assert!(own.syncs >= 2, "{own:?}");
+    assert!(
+        take_thread_writes().is_empty(),
+        "a take forgets what it took"
+    );
+}
+
+#[test]
 fn the_file_length_and_the_space_measures_are_kept() {
     let (_directory, store) = store();
     let write = store.database().begin_write().unwrap();

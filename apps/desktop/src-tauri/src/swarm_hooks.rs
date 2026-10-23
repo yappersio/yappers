@@ -284,8 +284,8 @@ pub async fn export_dm_attachment(
 
 pub use hub_app::swarm_hooks::{CatchUp, PathTotals, catch_up, cpu_paths, presence_members};
 pub use hub_store::swarm_hooks::{
-    CacheStats, DatabaseSpace, FILE_SAMPLE_INTERVAL_MS, FileSample, TableSize, WriteChurn,
-    WriteCounters, WriteSite, write_churn,
+    CacheStats, DatabaseSpace, FILE_SAMPLE_INTERVAL_MS, FileSample, PAGE_BYTES, TableSize,
+    WriteChurn, WriteCounters, WriteSite, write_churn,
 };
 
 /// The entries of the app's big in-memory tables by name, and the main

@@ -571,7 +571,8 @@ fn attachments_json(bot: &Bot) -> Value {
 }
 
 /// What this process wrote to its database by call site (`file:line`), plus
-/// the writes no counted site began, for the bloat report's write churn.
+/// the writes no counted site began, for the bloat report's write churn; its
+/// pages are its bytes in whole database pages.
 fn write_churn_json() -> Vec<Value> {
     let churn = swarm_hooks::write_churn();
     let row = |site: String, counters: &swarm_hooks::WriteCounters| {
@@ -580,6 +581,7 @@ fn write_churn_json() -> Vec<Value> {
             "transactions": counters.transactions,
             "writes": counters.backend_writes,
             "bytes": counters.bytes_written,
+            "pages": counters.bytes_written / swarm_hooks::PAGE_BYTES,
         })
     };
     let mut rows: Vec<Value> = churn
