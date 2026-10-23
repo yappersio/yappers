@@ -38,6 +38,15 @@
 //! cargo test --release -p hub-app --lib -- --ignored --exact --nocapture scoped_room::b1_measurement_tests::b1_presence_bandwidth_by_online_count
 //! ```
 //!
+//! [`relayed_admission_pages_stay_within_budget`] (store consolidation slice
+//! S0) is the exception: compiled only with the `swarm-hooks` feature, it is
+//! an ordinary test that counts its commits on its own thread, so it runs
+//! beside the others and asserts its page budget in any profile:
+//!
+//! ```text
+//! cargo test -p hub-app --features swarm-hooks --lib -- --exact --nocapture scoped_room::b1_measurement_tests::relayed_admission_pages_stay_within_budget
+//! ```
+//!
 //! Env vars (all optional, each read once):
 //!
 //! - `HUB_B1_DEPTH` (default `1000`): total messages
@@ -2250,4 +2259,286 @@ impl ReportLine {
         write!(self.0, " {key}={value:.3}").expect("a String takes every write");
         self
     }
+}
+
+// ---------------------------------------------------------------------
+// relayed_admission_pages_stay_within_budget: what one relayed admission
+// commit writes, counted by `hub_store::swarm_hooks`.
+// ---------------------------------------------------------------------
+
+/// Members of the page-budget Space, the owner included, as in the stress
+/// run.
+#[cfg(feature = "swarm-hooks")]
+const BUDGET_MEMBERS: usize = 20;
+/// Its open channels.
+#[cfg(feature = "swarm-hooks")]
+const BUDGET_CHANNELS: usize = 10;
+/// Members who send, the owner first; the reader who admits is the member
+/// after them, and the rest are gone once they have joined.
+#[cfg(feature = "swarm-hooks")]
+const BUDGET_SENDERS: usize = 3;
+/// Messages each sender writes in each channel before the measure: the
+/// history the reader already holds.
+#[cfg(feature = "swarm-hooks")]
+const BUDGET_HISTORY_PER_LANE: usize = 10;
+/// Relayed plain-text creates measured, one admission commit each.
+#[cfg(feature = "swarm-hooks")]
+const BUDGET_MEASURED: usize = 60;
+/// The most pages one relayed admission commit of a received plain-text
+/// create may write on average
+/// (`hub_store::Store::commit_room_scoped_relayed_admission`). Today's layout
+/// (schema 130) is modeled at ~30-33 pages at this Space's table sizes (the
+/// store consolidation design, section 1, models ~35 at the quiet stress
+/// run's larger tables); this is that plus a margin, to be set to the first
+/// measured mean plus ~10%. The co-located layout (schema 131) lowers it to
+/// ~22-24.
+#[cfg(feature = "swarm-hooks")]
+const RELAYED_ADMISSION_PAGE_BUDGET: f64 = 38.0;
+
+/// A sender's writer lane in one channel: the sender's index among the
+/// senders, the channel and the lane's scope.
+#[cfg(feature = "swarm-hooks")]
+type BudgetLane = (usize, RoomChannelId, RoomScopeIdBody);
+
+/// One message a sender wrote, with its object, ready for another member to
+/// admit.
+#[cfg(feature = "swarm-hooks")]
+type BudgetMessage = (SignedRoomScopedOperation, Vec<RoomScopedAdmissionObject>);
+
+/// `senders[lane.0]` sends `text` in its lane `lane`.
+#[cfg(feature = "swarm-hooks")]
+fn budget_send(
+    senders: &[&TestAccount],
+    room_id: RoomId,
+    lane: BudgetLane,
+    text: &str,
+) -> BudgetMessage {
+    let (sender, channel_id, scope) = lane;
+    let account = senders[sender];
+    let sent = account
+        .app
+        .scoped_rooms()
+        .send_text(account.device(), room_id, channel_id, text, test_now_ms())
+        .unwrap_or_else(|error| panic!("sending {text:?} failed: {error:?}"));
+    let operation = durable_operation(&account.app, scope, sent.operation_id);
+    let objects = message_object(&account.app, &operation)
+        .into_iter()
+        .collect();
+    (operation, objects)
+}
+
+/// Store consolidation slice S0: the pages one relayed admission commit
+/// writes for a received plain-text create, in a Space shaped like the
+/// stress run's -- [`BUDGET_MEMBERS`] members, [`BUDGET_CHANNELS`] open
+/// channels, [`BUDGET_SENDERS`] senders with a lane in every channel and
+/// [`BUDGET_HISTORY_PER_LANE`] messages of history in each -- stay within
+/// [`RELAYED_ADMISSION_PAGE_BUDGET`] on average. The reader admits
+/// [`BUDGET_MEASURED`] creates one at a time, round robin over the lanes,
+/// each on an existing chain of another account, and the commit's bytes are
+/// counted on this thread alone
+/// (`hub_store::swarm_hooks::take_thread_writes`), so tests running beside it
+/// do not count. No runtime runs, so neither the decrypt worker nor the
+/// relayed flush commits here; the bloat report has their pages per commit.
+/// Prints one `PAGE_BUDGET` line with the measured mean and maximum.
+#[cfg(feature = "swarm-hooks")]
+#[test]
+fn relayed_admission_pages_stay_within_budget() {
+    use hub_store::swarm_hooks::{PAGE_BYTES, take_thread_writes};
+
+    let owner = TestAccount::create("budget-owner");
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Budget Space", test_now_ms())
+        .expect("create space")
+        .room_id;
+    let owner_authority = owner
+        .app
+        .scoped_rooms()
+        .local_account_authority(room_id)
+        .expect("owner local authority");
+
+    // Every member joins in one group, as `join_members` joins one: the
+    // owner invites them all, each imports the Space so far and accepts,
+    // and the owner admits the acceptances.
+    let mut members: Vec<TestAccount> = (1..BUDGET_MEMBERS)
+        .map(|index| TestAccount::create(&format!("budget-member-{index}")))
+        .collect();
+    let tickets: Vec<ScopedInviteTicket> = members
+        .iter()
+        .map(|member| {
+            owner
+                .app
+                .scoped_rooms()
+                .invite(owner.device(), room_id, member.account_id(), test_now_ms())
+                .expect("invite member")
+        })
+        .collect();
+    let space = SpaceSoFar {
+        room_id,
+        operations: causal_order(space_scope_operations(&owner.app, room_id)),
+        authorities: vec![Arc::clone(&owner_authority)],
+    };
+    let mut authorities = vec![owner_authority];
+    let mut acceptances = Vec::with_capacity(members.len());
+    for (member, ticket) in members.iter().zip(&tickets) {
+        let (authority, acceptance) = accept_invite(&member.app, member.device(), ticket, &space);
+        owner
+            .app
+            .scoped_rooms()
+            .register_account_authority(Arc::clone(&authority));
+        authorities.push(authority);
+        acceptances.push(acceptance);
+    }
+    let accepted: Vec<RoomOperationId> = acceptances
+        .iter()
+        .map(|acceptance| acceptance.unsigned.operation_id)
+        .collect();
+    let report = owner
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, acceptances, Vec::new())
+        .expect("owner imports acceptances");
+    assert!(
+        accepted.iter().all(|id| report.admitted.contains(id)),
+        "the owner did not admit every acceptance: {report:?}"
+    );
+    // The senders after the owner and the reader stay; the rest are gone.
+    drop(members.split_off(BUDGET_SENDERS));
+
+    let channel_ids: Vec<RoomChannelId> = (0..BUDGET_CHANNELS)
+        .map(|index| {
+            owner
+                .app
+                .scoped_rooms()
+                .create_channel(
+                    owner.device(),
+                    room_id,
+                    &format!("budget-{index}"),
+                    test_now_ms(),
+                )
+                .expect("create channel")
+        })
+        .collect();
+    let mut operations = causal_order(space_scope_operations(&owner.app, room_id));
+    for channel_id in &channel_ids {
+        let channel_operations = channel_scope_operations(&owner.app, room_id, *channel_id);
+        operations.extend(causal_order(channel_operations));
+    }
+    for member in &members {
+        register_authorities(&member.app, member.account_id(), &authorities[1..]);
+        import_missing(&member.app, room_id, &operations);
+    }
+
+    let senders: Vec<&TestAccount> = std::iter::once(&owner)
+        .chain(&members[..BUDGET_SENDERS - 1])
+        .collect();
+    let reader = &members[BUDGET_SENDERS - 1];
+    let mut lanes: Vec<BudgetLane> = Vec::with_capacity(BUDGET_SENDERS * BUDGET_CHANNELS);
+    let mut lane_operations = Vec::new();
+    for (sender, account) in senders.iter().enumerate() {
+        for channel_id in &channel_ids {
+            account
+                .app
+                .scoped_rooms()
+                .ensure_writer_lane(account.device(), room_id, *channel_id, test_now_ms())
+                .expect("open a sender's writer lane");
+            let basis = channel_lane(&account.app, room_id, *channel_id, account.account_id());
+            let scope = authoring::writer_scope(room_id, *channel_id, account.account_id(), basis);
+            lanes.push((sender, *channel_id, scope));
+            lane_operations.extend(
+                authoring::fetch_scope_operations(account.app.store(), scope)
+                    .expect("read a sender's writer lane"),
+            );
+        }
+    }
+    let lane_operations = causal_order(lane_operations);
+    for account in senders.iter().copied().chain([reader]) {
+        import_missing(&account.app, room_id, &lane_operations);
+    }
+
+    // The history the reader holds before the measure, admitted in chunks.
+    let mut history: Vec<BudgetMessage> = Vec::new();
+    for round in 0..BUDGET_HISTORY_PER_LANE {
+        for lane in &lanes {
+            history.push(budget_send(
+                &senders,
+                room_id,
+                *lane,
+                &format!("history-{round}"),
+            ));
+        }
+    }
+    for chunk in history.chunks(IMPORT_CHUNK) {
+        let operations = chunk
+            .iter()
+            .map(|(operation, _)| operation.clone())
+            .collect();
+        let objects = chunk
+            .iter()
+            .flat_map(|(_, objects)| objects.iter().cloned())
+            .collect();
+        let report = reader
+            .app
+            .scoped_rooms()
+            .import_operations(room_id, operations, objects)
+            .expect("reader imports history");
+        assert!(
+            report.rejected.is_empty() && report.pending.is_empty(),
+            "the reader did not admit its history: {report:?}"
+        );
+    }
+
+    let mut pages = Vec::with_capacity(BUDGET_MEASURED);
+    for index in 0..BUDGET_MEASURED {
+        let (operation, objects) = budget_send(
+            &senders,
+            room_id,
+            lanes[index % lanes.len()],
+            &format!("measured-{index}"),
+        );
+        // The sender's own commit ran on this thread too: it is not the
+        // reader's.
+        let _ = take_thread_writes();
+        let report = reader
+            .app
+            .scoped_rooms()
+            .import_operations(room_id, vec![operation], objects)
+            .expect("reader admits a relayed create");
+        assert!(
+            report.rejected.is_empty() && report.pending.is_empty(),
+            "the reader did not admit create {index}: {report:?}"
+        );
+        let commits: Vec<_> = take_thread_writes()
+            .into_iter()
+            .filter(|site| site.file.ends_with("room_scoped_admission.rs"))
+            .collect();
+        let [commit] = commits.as_slice() else {
+            panic!("create {index}: one admission commit expected, found {commits:?}");
+        };
+        assert_eq!(
+            (commit.counters.transactions, commit.counters.syncs),
+            (1, 0),
+            "create {index}: a relayed admission commit does not wait for the disk: {commit:?}"
+        );
+        pages.push(commit.counters.bytes_written as f64 / PAGE_BYTES as f64);
+    }
+
+    let mean = pages.iter().sum::<f64>() / pages.len() as f64;
+    let max = pages.iter().copied().fold(0.0, f64::max);
+    let mut line = ReportLine(String::from("PAGE_BUDGET"));
+    line.count("members", BUDGET_MEMBERS)
+        .count("channels", BUDGET_CHANNELS)
+        .count("lanes", lanes.len())
+        .count("history", history.len())
+        .count("measured", BUDGET_MEASURED)
+        .measure("pages_per_commit.mean", mean)
+        .measure("pages_per_commit.max", max)
+        .measure("budget", RELAYED_ADMISSION_PAGE_BUDGET);
+    println!("{}", line.0);
+    assert!(
+        mean <= RELAYED_ADMISSION_PAGE_BUDGET,
+        "relayed admission commits are over their page budget: {}",
+        line.0
+    );
 }

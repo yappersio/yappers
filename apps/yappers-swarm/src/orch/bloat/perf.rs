@@ -56,6 +56,8 @@ pub struct ChurnRow {
     pub transactions: u64,
     pub writes: u64,
     pub bytes: u64,
+    /// The bytes in whole database pages.
+    pub pages: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -339,6 +341,7 @@ impl PerfSample {
                         transactions: number(row, "transactions"),
                         writes: number(row, "writes"),
                         bytes: number(row, "bytes"),
+                        pages: number(row, "pages"),
                     };
                     (site, churn)
                 })
@@ -416,6 +419,7 @@ impl PerfSample {
                 row.transactions = row.transactions.saturating_sub(before.transactions);
                 row.writes = row.writes.saturating_sub(before.writes);
                 row.bytes = row.bytes.saturating_sub(before.bytes);
+                row.pages = row.pages.saturating_sub(before.pages);
             }
         }
         for (name, count) in &mut window.attachments {
@@ -495,6 +499,10 @@ pub struct ChurnLine {
     pub transactions: u64,
     pub writes: u64,
     pub bytes: u64,
+    pub pages: u64,
+    /// The pages one of its transactions wrote on average: the cost of one
+    /// relayed admission commit, decrypt worker commit or relayed flush.
+    pub pages_per_transaction: Option<f64>,
 }
 
 /// One device's database file against its live data, from its last store
@@ -704,6 +712,7 @@ pub fn analyze(
             line.transactions += row.transactions;
             line.writes += row.writes;
             line.bytes += row.bytes;
+            line.pages += row.pages;
         }
         report.per_device.push(DeviceCpu {
             device: device.clone(),
@@ -748,6 +757,9 @@ pub fn analyze(
             transactions: row.transactions,
             writes: row.writes,
             bytes: row.bytes,
+            pages: row.pages,
+            pages_per_transaction: (row.transactions > 0)
+                .then(|| row.pages as f64 / row.transactions as f64),
         })
         .collect();
     churn.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.site.cmp(&b.site)));
@@ -1127,18 +1139,21 @@ impl PerfReport {
         } else {
             let _ = writeln!(
                 md,
-                "Over the window and its drain, every device; the {} sites that wrote the most bytes of {}.\n\n| site | transactions | page writes | bytes |\n|---|---|---|---|",
+                "Over the window and its drain, every device; the {} sites that wrote the most bytes of {}. Pages are whole database pages; pages per transaction is what one commit at the site cost on average (the relayed admission commit, the decrypt worker's commit and the relayed flush are each a site of their own).\n\n| site | transactions | page writes | bytes | pages | pages per transaction |\n|---|---|---|---|---|---|",
                 self.write_churn.len().min(CHURN_ROWS),
                 self.write_sites
             );
             for line in self.write_churn.iter().take(CHURN_ROWS) {
                 let _ = writeln!(
                     md,
-                    "| {} | {} | {} | {} |",
+                    "| {} | {} | {} | {} | {} | {} |",
                     line.site,
                     line.transactions,
                     line.writes,
-                    mb(line.bytes)
+                    mb(line.bytes),
+                    line.pages,
+                    line.pages_per_transaction
+                        .map_or_else(|| "-".to_owned(), |pages| format!("{pages:.1}"))
                 );
             }
         }
@@ -1324,7 +1339,7 @@ mod tests {
                 { "name": "presence", "calls": 0, "totalNs": 0, "maxNs": 0 },
             ],
             "writeChurn": [
-                { "site": "commit_admission", "transactions": calls, "writes": calls * 3, "bytes": bytes },
+                { "site": "commit_admission", "transactions": calls, "writes": calls * 3, "bytes": bytes, "pages": calls * 30 },
             ],
             "catchUp": { "historyPages": 2, "historyPageBytes": 10, "firstHistoryPageMs": 5 },
             "busy": [
@@ -1403,6 +1418,7 @@ mod tests {
         assert_eq!(window.paths["admit_batch"].total_ns, 50);
         assert_eq!(window.paths["admit_batch"].max_ns, 9);
         assert_eq!(window.write_churn["commit_admission"].bytes, 300);
+        assert_eq!(window.write_churn["commit_admission"].pages, 90);
         assert_eq!(window.busy["watcher"].busy_ns, 3);
         let restarted = PerfSample {
             pid: 8,
@@ -1457,8 +1473,12 @@ mod tests {
         assert_eq!(report.paths[0].calls, 14);
         assert!((report.paths[0].total_ms - 500.0).abs() < 1e-9);
         assert_eq!(report.write_churn[0].bytes, 1_010);
+        assert_eq!(report.write_churn[0].pages, 420);
+        assert_eq!(report.write_churn[0].pages_per_transaction, Some(30.0));
         assert!(!report.per_device[1].whole_window);
         assert!(report.markdown().contains("| admit_batch | 14 |"));
+        assert!(report.markdown().contains("| commit_admission | 14 | 42 |"));
+        assert!(report.markdown().contains("| 420 | 30.0 |"));
     }
 
     #[test]

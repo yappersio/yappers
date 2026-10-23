@@ -21,10 +21,11 @@
 //! durable write after it syncs them and writes a header. redb offers no
 //! hook per row, so rows are not counted; [`table_sizes`] has each table's
 //! entries. [`cache_stats`] is the main database's page cache, for its memory
-//! breakdown.
+//! breakdown. [`take_thread_writes`] is the same count for the calling thread
+//! alone, for a test that measures its own commits while other tests write.
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, VecDeque},
     io,
     panic::Location,
@@ -154,6 +155,9 @@ pub fn table_sizes(store: &crate::Store) -> Result<Vec<TableSize>, String> {
 /// The most write call sites counted apart; transactions begun at a site
 /// first seen after these count as unattributed.
 const MAX_WRITE_SITES: usize = 1_024;
+/// redb 4.1's page size: its builder sets another only in redb's own tests
+/// and fuzzing. A commit's bytes over it are the pages it wrote.
+pub const PAGE_BYTES: u64 = 4_096;
 /// The least time between two samples of the file's length.
 pub const FILE_SAMPLE_INTERVAL_MS: u64 = 30_000;
 /// The most samples kept of each kind; the oldest go first.
@@ -265,6 +269,17 @@ thread_local! {
     /// The site of the write transaction this thread began last: redb writes
     /// a transaction's pages on the thread that commits it.
     static CURRENT_SITE: Cell<Option<usize>> = const { Cell::new(None) };
+    /// What this thread wrote by site index since [`take_thread_writes`] last
+    /// took it.
+    static THREAD_SITES: RefCell<BTreeMap<usize, WriteCounters>> =
+        const { RefCell::new(BTreeMap::new()) };
+}
+
+/// Applies `count` to this thread's own counters of `site`, if it has one.
+fn count_on_thread(site: Option<usize>, count: impl FnOnce(&mut WriteCounters)) {
+    if let Some(site) = site {
+        THREAD_SITES.with_borrow_mut(|sites| count(sites.entry(site).or_default()));
+    }
 }
 
 fn churn() -> MutexGuard<'static, Churn> {
@@ -301,6 +316,7 @@ pub(crate) fn write_began(site: &'static Location<'static>) {
     };
     CURRENT_SITE.set(index);
     churn.counters(index).transactions += 1;
+    count_on_thread(index, |counters| counters.transactions += 1);
     let now = hub_core::time::unix_now_ms_saturating();
     let due = churn
         .file_samples
@@ -322,15 +338,21 @@ pub(crate) fn write_began(site: &'static Location<'static>) {
 pub(crate) fn backend_wrote(bytes: usize) {
     let site = CURRENT_SITE.get();
     let mut churn = churn();
+    let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
     let counters = churn.counters(site);
     counters.backend_writes += 1;
-    counters.bytes_written += u64::try_from(bytes).unwrap_or(u64::MAX);
+    counters.bytes_written += bytes;
+    count_on_thread(site, |counters| {
+        counters.backend_writes += 1;
+        counters.bytes_written += bytes;
+    });
 }
 
 /// The backend synced the file on this thread.
 pub(crate) fn backend_synced() {
     let site = CURRENT_SITE.get();
     churn().counters(site).syncs += 1;
+    count_on_thread(site, |counters| counters.syncs += 1);
 }
 
 /// The backend reported or set the file's length.
@@ -355,6 +377,28 @@ pub fn write_churn() -> WriteChurn {
         file_samples: churn.file_samples.iter().copied().collect(),
         space_samples: churn.space_samples.iter().copied().collect(),
     }
+}
+
+/// What the calling thread wrote to the database by call site since its last
+/// call (or since it began), in the order the process first saw the sites,
+/// and forgets it. Unattributed I/O
+/// is not kept per thread.
+#[must_use]
+pub fn take_thread_writes() -> Vec<WriteSite> {
+    let taken = THREAD_SITES.with_borrow_mut(std::mem::take);
+    let churn = churn();
+    taken
+        .into_iter()
+        .filter_map(|(index, counters)| {
+            let site = churn.sites.get(index)?;
+            Some(WriteSite {
+                file: site.file,
+                line: site.line,
+                column: site.column,
+                counters,
+            })
+        })
+        .collect()
 }
 
 /// Measures `store`'s database file against what redb holds in it and keeps
