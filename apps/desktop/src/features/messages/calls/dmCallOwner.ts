@@ -112,7 +112,11 @@ export function createDmCallOwner(deps: DmCallOwnerDependencies): DmCallOwner {
     const { store } = deps;
     store.getState().activateAccount(accountId, active, ownership.accepts);
     // Preserve the anonymous lock-screen chip, but do not track old notices until a fresh event/read.
-    if (preserved !== null) store.getState().applyState(nextDmCallGeneration(), preserved);
+    // The call goes on across the lock, so the mute it had before deafening comes along with it.
+    if (preserved !== null) {
+      store.getState().applyState(nextDmCallGeneration(), preserved);
+      if (preserved.call !== null) store.getState().setMutedBeforeDeafen(previous.mutedBeforeDeafen);
+    }
     deps.logStore.getState().activateAccount(accountId);
     const tracked = new Set<string>(), ended = new Set<string>();
     const pendingEnds = new Map<string, DmCallEnded>();
@@ -185,6 +189,12 @@ export function createDmCallOwner(deps: DmCallOwnerDependencies): DmCallOwner {
         deps.listenEnded((event) => {
           if (!active() || !ownership.accepts(event.owner)) return;
           const id = key(event.owner, event.entry.callId);
+          // A ring refused busy never becomes the current call, so nothing tracked it: it is taken
+          // only from the attachment this run already knows to be current.
+          if (!tracked.has(id) && event.entry.direction === "incoming" && event.entry.outcome === "busy" &&
+            newestAttachment !== 0n && BigInt(event.owner.callSession) === newestAttachment) {
+            track(event.owner, event.entry.callId);
+          }
           if (!tracked.has(id)) {
             const session = store.getState();
             if (session.pending === "start" && session.pendingOwner !== null && event.entry.direction === "outgoing" &&
