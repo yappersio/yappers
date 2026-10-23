@@ -219,6 +219,40 @@ async fn every_callee_device_rings_the_first_accept_wins_and_a_hang_up_ends_both
 }
 
 #[tokio::test]
+async fn a_callee_device_dialed_late_hears_the_call_was_answered_elsewhere() {
+    let network = Arc::new(MemoryNetwork::default());
+    let alice = device(&network, 1, 11);
+    let bob_desk = device(&network, 2, 21);
+    let bob_phone = device(&network, 2, 22);
+    let phone_dial = network.hold_dials(device_id(22));
+
+    let (_alice_media, alice_io) = live_audio_media_channel();
+    let started = alice.app.dm_calls().start(account(2), alice_io).unwrap();
+    view_until(&bob_desk, ringing).await;
+    view_until(&bob_phone, ringing).await;
+    let (_bob_media, bob_io) = live_audio_media_channel();
+    bob_desk
+        .app
+        .dm_calls()
+        .accept(started.call_id, bob_io)
+        .unwrap();
+    view_until(&alice, in_call).await;
+    view_until(&bob_desk, in_call).await;
+
+    // The phone's dial completes on the caller only after the desk answered.
+    phone_dial.notify_one();
+    let phone = records_until(&bob_phone, 1).await;
+    assert_eq!(phone[0].outcome, DmCallOutcome::AnsweredElsewhere);
+    assert_eq!(phone[0].call_id, started.call_id);
+    view_until(&bob_phone, idle).await;
+    assert!(
+        in_call(alice.app.dm_calls().current()),
+        "the call stays on the desk"
+    );
+    assert!(in_call(bob_desk.app.dm_calls().current()));
+}
+
+#[tokio::test]
 async fn exact_owner_mutations_cannot_hang_up_or_accept_a_replacement_call() {
     let network = Arc::new(MemoryNetwork::default());
     let alice = device(&network, 1, 11);

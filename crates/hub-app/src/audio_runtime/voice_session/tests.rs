@@ -744,3 +744,77 @@ fn authority_rechecks_wake_on_account_and_route_changes_only() {
     assert_eq!(earliest(None, Some(later)), Some(later));
     assert_eq!(earliest(None, None), None);
 }
+
+/// Code review pass 3 D3-02: a speaker heard through a forwarder that rejoins
+/// under a new join plays its new join's frames, whose sequence starts over,
+/// although the plan named no absence in between.
+#[test]
+fn a_forwarded_speaker_that_rejoins_plays_its_new_joins_frames() {
+    use super::super::voice_forwarding::plan::{Directed, LinkRole, LocalSpeech};
+    use hub_core::ids::{RoomChannelId, RoomId};
+    use hub_crypto::{DeviceKeyBundle, OsEntropy};
+
+    let mut core = core(VoiceMediaSettings::new(CancellationToken::new()));
+    let (forwarder, _) = link_up(&mut core, 9, account(9));
+    let device = Arc::new(DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap());
+    let speaker = VoiceSpeaker {
+        account_id: account(1),
+        device_id: DeviceId::from_bytes([1; 32]),
+    };
+    let (events, _received) = mpsc::unbounded_channel();
+    let plan = |join: u8| ForwardingPlan {
+        local: LocalSpeech {
+            device: Arc::clone(&device),
+            speaker: VoiceSpeaker {
+                account_id: account(2),
+                device_id: device.device_id(),
+            },
+            room_id: RoomId::from_bytes([1; 32]),
+            channel_id: RoomChannelId::from_bytes([2; 32]),
+            join_id: VoiceJoinId::from_bytes([2; 16]),
+        },
+        forwarding: false,
+        roles: BTreeMap::from([(forwarder, LinkRole::Forwarder { home: true })]),
+        directory: BTreeMap::from([(
+            VoiceJoinId::from_bytes([join; 16]),
+            Directed {
+                speaker,
+                signing_key: device.signing_key().public_key(),
+                speaks: true,
+                heard: true,
+            },
+        )]),
+        events: events.clone(),
+    };
+    let heard = |core: &mut SessionCore, remote: &mut Remote, ticks: std::ops::Range<u64>| {
+        let measured_from = ticks.start + 10;
+        let mut amplitude = 0.0;
+        for tick in ticks {
+            core.engine
+                .ingest_forwarded(
+                    forwarder,
+                    speaker,
+                    remote.frame(tick),
+                    START_US + tick * FRAME_US,
+                )
+                .unwrap();
+            if let Some(mix) = core
+                .engine
+                .playout(None)
+                .unwrap()
+                .filter(|_| tick >= measured_from)
+            {
+                amplitude += tone_amplitude(&mix, remote.frequency_hz());
+            }
+        }
+        amplitude
+    };
+
+    core.set_forwarding(Some(plan(0x11)));
+    let first = heard(&mut core, &mut Remote::new(1), 0..40);
+    assert!(first > 10_000.0, "the first join plays: {first}");
+    // The speaker rejoined: a fresh sender, sequence 1 again, same forwarder.
+    core.set_forwarding(Some(plan(0x12)));
+    let again = heard(&mut core, &mut Remote::new(1), 40..80);
+    assert!(again > 10_000.0, "the new join plays: {again}");
+}

@@ -351,6 +351,18 @@ describe("a call that ended", () => {
     h.handlers.ended?.({ ...ended("failed", "incoming"), reason: "authority_changed" });
     expect(h.notices).toHaveLength(0);
   });
+  it("keeps the mute from before deafening through lock and unlock, and drops it with the account", async () => {
+    const h = harness(); h.owner.start("acc-1"); await h.settle();
+    h.handlers.changed?.({ ...state({ phase: "in_call", connectedAtMs: 9 }), muted: true, deafened: true });
+    h.store.getState().setMutedBeforeDeafen(true);
+    h.owner.start("acc-1", { current: () => true, accepts: () => true, locked: true });
+    expect(h.store.getState().mutedBeforeDeafen).toBe(true);
+    h.owner.start("acc-1");
+    expect(h.store.getState().mutedBeforeDeafen).toBe(true);
+    expect(h.store.getState().state.deafened).toBe(true);
+    h.owner.start("acc-2");
+    expect(h.store.getState().mutedBeforeDeafen).toBe(false);
+  });
   it("adds its line to the conversation's log once that log is held", async () => {
     const h = harness();
     h.owner.start("acc-1");
@@ -367,8 +379,11 @@ describe("a call that ended", () => {
     const h = harness();
     h.owner.start("acc-1");
     await h.settle();
+    await loadDmCallLog(h.logStore, PEER);
 
-    h.handlers.changed?.(state({}));
+    // In a call with someone else; the busy ring itself never becomes the current call.
+    h.handlers.changed?.(state({ callId: "e".repeat(32), peerAccountId: "f".repeat(64), phase: "in_call", connectedAtMs: 5 }));
+    h.handlers.ended?.(ended("busy", "incoming"));
     h.handlers.ended?.(ended("busy", "incoming"));
 
     expect(h.notices).toEqual([
@@ -378,6 +393,8 @@ describe("a call that ended", () => {
         dedupeKey: `dm-call:${CALL_ID}`,
       },
     ]);
+    expect(h.logStore.getState().peers[PEER]).toHaveLength(1);
+    expect(h.store.getState().state.call?.callId).toBe("e".repeat(32));
   });
 
   it.each<[DmCallOutcome, "incoming" | "outgoing", string, string]>([

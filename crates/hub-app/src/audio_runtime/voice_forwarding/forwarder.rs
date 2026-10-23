@@ -89,16 +89,21 @@ impl ForwardingState {
         state
     }
 
-    /// Takes a new plan; returns the speakers the directory no longer holds,
-    /// which leave the selection here and the engine at the caller.
+    /// Takes a new plan; returns the speakers the directory no longer holds
+    /// under the same join, which leave the selection here and the engine at
+    /// the caller. A speaker that rejoined is gone too: its new join's frames
+    /// start over at sequence 1, so its old receiver must not take them.
     pub(crate) fn replace_plan(&mut self, plan: ForwardingPlan, now_ms: u64) -> Vec<VoiceSpeaker> {
-        let held: Vec<VoiceSpeaker> = plan.directory.values().map(|entry| entry.speaker).collect();
         let gone: Vec<VoiceSpeaker> = self
             .plan
             .directory
-            .values()
-            .map(|entry| entry.speaker)
-            .filter(|speaker| !held.contains(speaker))
+            .iter()
+            .filter(|(join, entry)| {
+                plan.directory
+                    .get(join)
+                    .is_none_or(|held| held.speaker != entry.speaker)
+            })
+            .map(|(_, entry)| entry.speaker)
             .collect();
         for speaker in &gone {
             self.selection.forget(*speaker);
