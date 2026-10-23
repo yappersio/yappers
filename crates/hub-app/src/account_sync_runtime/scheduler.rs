@@ -44,7 +44,10 @@ use tokio::{
     time::Instant,
 };
 
-use crate::{HubApp, LocalDeviceNode, StateInvalidation, StateInvalidationScope};
+use crate::{
+    HubApp, LocalDeviceNode, StateInvalidation, StateInvalidationScope,
+    runtime_actor::LocalRecoveryGate,
+};
 
 use super::{
     AccountSyncFailureClass, AccountSyncRoute, AccountSyncRuntimeConfig, AccountSyncRuntimeError,
@@ -433,6 +436,7 @@ async fn run_runtime(
     let mut upsert_waiters =
         BTreeMap::<RouteKey, Vec<oneshot::Sender<Result<(), AccountSyncRuntimeError>>>>::new();
     let mut pending = PendingRoutes::default();
+    let mut local_recovery = LocalRecoveryGate::default();
     let mut active_routes = BTreeSet::new();
     // Every turn starts the routes that may run with the same state.
     macro_rules! spawn_routes {
@@ -461,8 +465,7 @@ async fn run_runtime(
         tokio::select! {
             command = command_rx.recv() => match command {
                 Some(RuntimeCommand::ReprobeParked { reply }) => {
-                    pending.reprobe_parked(&active_routes);
-                    spawn_routes!(AccountSyncTrigger::RecoveryCoalesced);
+                    local_recovery.signal();
                     let _ = reply.send(());
                 }
                 Some(RuntimeCommand::Upsert { route, reply }) => {
@@ -560,6 +563,10 @@ async fn run_runtime(
                     spawn_routes!(AccountSyncTrigger::SiblingAhead);
                 }
                 Err(_) => sibling_wakes_open = false,
+            },
+            () = local_recovery.ready() => {
+                pending.reprobe_parked(&active_routes);
+                spawn_routes!(AccountSyncTrigger::RecoveryCoalesced);
             },
             _ = wait_retry_deadline(retry_deadline) => {
                 spawn_routes!(AccountSyncTrigger::RecoveryCoalesced);

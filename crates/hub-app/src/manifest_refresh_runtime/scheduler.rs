@@ -12,7 +12,7 @@ use tokio::{
     task::{JoinHandle, JoinSet},
 };
 
-use crate::HubApp;
+use crate::{HubApp, runtime_actor::LocalRecoveryGate};
 
 use super::{
     MAX_MANIFEST_REFRESH_RETRY_ROUTES, ManifestRefreshRetryReport, ManifestRefreshRetryRoute,
@@ -200,6 +200,7 @@ async fn run_runtime(
     let mut cursor = 0_usize;
     let mut backoffs = AccountBackoffs::default();
     let mut recovery = Recovery::default();
+    let mut local_recovery = LocalRecoveryGate::default();
     let mut refreshes = JoinSet::<RefreshCompletion>::new();
     let mut active_accounts = BTreeSet::new();
     let mut interval_pending = false;
@@ -237,11 +238,7 @@ async fn run_runtime(
         tokio::select! {
             command = command_rx.recv() => match command {
                 Some(RuntimeCommand::ReprobeExhausted { reply }) => {
-                    recovery.pending = true;
-                    if refreshes.is_empty() {
-                        interval_pending |= recovery.rearm(&mut routes);
-                        spawn_pending!();
-                    }
+                    local_recovery.signal();
                     let _ = reply.send(());
                 }
                 Some(RuntimeCommand::Upsert { route, reply }) => {
@@ -313,6 +310,13 @@ async fn run_runtime(
                     return;
                 }
                 None => return,
+            },
+            () = local_recovery.ready() => {
+                recovery.pending = true;
+                if refreshes.is_empty() {
+                    interval_pending |= recovery.rearm(&mut routes);
+                    spawn_pending!();
+                }
             },
             () = async {
                 match due {

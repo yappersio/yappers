@@ -187,7 +187,7 @@ impl ManifestRefreshRetryRuntime {
             .await?)
     }
 
-    /// Grants one attempt to an exhausted sibling; its existing failure budget still applies.
+    /// Queue a local recovery signal; the trailing gate retains the sibling's failure budget.
     pub(crate) async fn reprobe_exhausted(&self) -> Result<(), ManifestRefreshRetryRuntimeError> {
         self.actor
             .request(|reply| RuntimeCommand::ReprobeExhausted { reply })

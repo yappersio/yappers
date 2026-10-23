@@ -79,6 +79,29 @@ impl<Command, Startup> Drop for ActorHandle<Command, Startup> {
     }
 }
 
+/// Local network/resume signals grant one recovery probe at the end of a two-second
+/// window. Signals inside it coalesce, so an early Resumed never consumes the probe
+/// before the later network-ready callback. The owning actor acknowledges immediately;
+/// this timer sleeps only in its select loop and disappears on actor shutdown.
+#[derive(Default)]
+pub(crate) struct LocalRecoveryGate(Option<tokio::time::Instant>);
+
+impl LocalRecoveryGate {
+    pub(crate) fn signal(&mut self) {
+        self.0
+            .get_or_insert_with(|| tokio::time::Instant::now() + std::time::Duration::from_secs(2));
+    }
+
+    /// Cancellation-safe: other commands can win select without losing the pending window.
+    pub(crate) async fn ready(&mut self) {
+        match self.0 {
+            Some(at) => tokio::time::sleep_until(at).await,
+            None => std::future::pending().await,
+        }
+        self.0 = None;
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RouteIndexError {
     CapacityExceeded,
@@ -142,6 +165,38 @@ mod tests {
             actor.request(|reply| Command::Echo(1, reply)).await,
             Err(ActorError::Closed)
         );
+    }
+
+    async fn assert_recovery_pending(gate: &mut LocalRecoveryGate) {
+        tokio::select! {
+            biased;
+            () = gate.ready() => panic!("recovery fired before the trailing edge"),
+            () = async {} => {},
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn local_recovery_keeps_the_later_network_signal_until_the_trailing_edge() {
+        use std::time::Duration;
+        let start = tokio::time::Instant::now();
+        let mut gate = LocalRecoveryGate::default();
+        gate.signal(); // Resumed, while the network is still down.
+        assert_recovery_pending(&mut gate).await;
+        tokio::time::advance(Duration::from_millis(1_500)).await;
+        assert_recovery_pending(&mut gate).await;
+        gate.signal(); // The real network callback: the same burst must still get its probe.
+        tokio::time::advance(Duration::from_millis(499)).await;
+        assert_recovery_pending(&mut gate).await;
+        tokio::time::advance(Duration::from_millis(1)).await;
+        gate.ready().await;
+        assert_eq!(start.elapsed(), Duration::from_secs(2));
+        assert_recovery_pending(&mut gate).await; // Exactly one probe, no queued duplicate.
+        tokio::time::advance(Duration::from_secs(60)).await;
+        assert_recovery_pending(&mut gate).await; // No polling or new attempt without a signal.
+        gate.signal();
+        tokio::time::advance(Duration::from_secs(2)).await;
+        gate.ready().await;
+        assert_eq!(start.elapsed(), Duration::from_secs(64));
     }
 
     #[test]
