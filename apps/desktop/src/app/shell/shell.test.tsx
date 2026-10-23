@@ -505,6 +505,17 @@ describe("system navigation", () => {
     } as unknown as Parameters<typeof unreadDirectMessages>[0];
     expect(unreadDirectMessages(entries)).toBe(3);
     expect(unreadDirectMessages({})).toBe(0);
+    const readOnPhone = {
+      aiko: {
+        readThroughSeq: null,
+        readThroughCreatedAtMs: 2_000,
+        messages: [
+          { direction: "incoming", archiveSeq: "1", createdAtMs: 2_000 },
+          { direction: "incoming", archiveSeq: "2", createdAtMs: 3_000 },
+        ],
+      },
+    } as unknown as Parameters<typeof unreadDirectMessages>[0];
+    expect(unreadDirectMessages(readOnPhone)).toBe(1);
   });
 
   it("keeps Settings current on every section", () => {

@@ -161,6 +161,20 @@ export class ConversationQueryAdapter {
   }
 
   /**
+   * Reads the newest page for the notification and unread watchers (D4-03). A conversation not on
+   * screen whose window stands apart from the newest end (a jump to an old message the reader then
+   * left) goes back to it, or its new DMs would never be looked at; one on screen keeps the
+   * reader's place.
+   */
+  refreshForNotice(accountId: string, peerAccountId: string): Promise<boolean> {
+    const key = conversationKey(accountId, peerAccountId);
+    const current = this.store.getState().entries[key];
+    return current?.window.mode === "archive" && !this.visible.has(key)
+      ? this.returnToNewest(accountId, peerAccountId)
+      : this.refreshNewest(accountId, peerAccountId);
+  }
+
+  /**
    * Reads the newest page after the reader's own send was confirmed. A window standing apart from
    * the newest end (a jump to an old message, `archive`) goes back to it first, or the message
    * would never show.

@@ -5,16 +5,21 @@ import { directMessage } from "./notificationFixtures";
 
 const STARTED = 10_000;
 
-function incoming(seq: number, admittedAtMs = STARTED + 1) {
-  return directMessage({ archiveSeq: String(seq), admittedAtMs });
+function incoming(seq: number, admittedAtMs = STARTED + 1, createdAtMs = 1_000_000) {
+  return directMessage({ archiveSeq: String(seq), admittedAtMs, createdAtMs });
 }
 
 function outgoing(seq: number) {
   return directMessage({ archiveSeq: String(seq), direction: "outgoing", admittedAtMs: STARTED + 1 });
 }
 
-function detect(messages: ReturnType<typeof incoming>[], seen: string | undefined, readThroughSeq: string | null = null) {
-  return detectNewDirectMessages({ seen, messages, readThroughSeq, startedAtMs: STARTED });
+function detect(
+  messages: ReturnType<typeof incoming>[],
+  seen: string | undefined,
+  readThroughSeq: string | null = null,
+  readThroughCreatedAtMs: number | null = null,
+) {
+  return detectNewDirectMessages({ seen, messages, readThroughSeq, readThroughCreatedAtMs, startedAtMs: STARTED });
 }
 
 describe("the first time a conversation is seen", () => {
@@ -59,12 +64,20 @@ describe("the first time a conversation is seen", () => {
 });
 
 describe("a conversation seen before", () => {
-  it("an exact outgoing record reads through older foreign sequences, but not a later foreign message", () => {
-    const older=incoming(11),mine=outgoing(12),future=incoming(13);
-    expect(detect([future,mine,older],"10","10").fresh).toEqual([future]);
-    expect(detect([future,mine,older],"10","14").fresh).toEqual([]);
-    const later=incoming(15);
-    expect(detect([later,mine],"13","10").fresh).toEqual([later]);
+  it("takes the read mark as given: a loaded outgoing copy of old history reads nothing", () => {
+    const older = incoming(11);
+    const copiedHistory = outgoing(12);
+    const future = incoming(13);
+    expect(detect([future, copiedHistory, older], "10", "10").fresh).toEqual([future, older]);
+    expect(detect([future, copiedHistory, older], "10", "12").fresh).toEqual([future]);
+    expect(detect([future, copiedHistory, older], "10", "14").fresh).toEqual([]);
+  });
+
+  it("leaves out what another device read by creation time, whatever the sequence", () => {
+    const readElsewhere = incoming(11, STARTED + 1, 2_000);
+    const unread = incoming(12, STARTED + 1, 3_000);
+    expect(detect([unread, readElsewhere], "10", null, 2_000).fresh).toEqual([unread]);
+    expect(detect([unread, readElsewhere], "10", null, 3_000).fresh).toEqual([]);
   });
   it("takes the messages past the newest sequence it looked at, newest first", () => {
     const eleven = incoming(11);

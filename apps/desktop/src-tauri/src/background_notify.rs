@@ -281,6 +281,19 @@ fn background_since() -> Option<u64> {
     }
 }
 
+/// The earliest time a message of `key` that reached this device then is still news: not before
+/// the app went to the background, and after the last one told of. A subject is chosen only
+/// among those, so traffic after a told mention never brings that mention back (D4-04).
+fn news_from(key: &str, background_since_ms: u64) -> u64 {
+    TOLD.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .and_then(|told| told.get(key))
+        .map_or(background_since_ms, |last| {
+            background_since_ms.max(last.saturating_add(1))
+        })
+}
+
 /// Whether the message of `key` that reached this device at `received_ms` is news: after the
 /// app went to the background and after the last one told of. Marks it told when it is.
 fn first_tell(key: &str, received_ms: u64, background_since_ms: u64) -> bool {
@@ -329,9 +342,11 @@ fn level_admits(level: Level, mention: bool) -> bool {
     }
 }
 
-/// Whether a DM from `peer` can notify: an accepted friend, not muted.
+/// Whether a DM or a call from `peer` can notify: not muted. Native admission stores DMs and
+/// rings calls only from accepted contacts, so the policy's names never gate it: they are the
+/// webview's snapshot, which misses a friend accepted on a sibling while it was paused (D4-05).
 fn direct_open(policy: &Policy, peer: &str) -> bool {
-    policy.open() && policy.contacts.contains_key(peer) && !policy.chat_muted(&format!("dm:{peer}"))
+    policy.open() && !policy.chat_muted(&format!("dm:{peer}"))
 }
 
 // -- The words --
@@ -397,7 +412,12 @@ pub(crate) fn direct_notice(policy: &Policy, peer: &str, text: &str, locked: boo
         String::new()
     };
     Notice {
-        title: policy.contacts.get(peer).cloned().unwrap_or_default(),
+        // A friend the webview has no name for yet is told of under the app's name.
+        title: policy
+            .contacts
+            .get(peer)
+            .cloned()
+            .unwrap_or_else(|| policy.copy.locked_title.clone()),
         body: if text.is_empty() {
             policy.copy.new_message.clone()
         } else {
@@ -562,7 +582,7 @@ mod watcher {
 
     use super::{
         ChannelMessage, PAGE_MESSAGES, call_notice, channel_level, channel_notice, channel_subject,
-        direct_notice, direct_open, first_tell, level_admits, policy, shown_caller,
+        direct_notice, direct_open, first_tell, level_admits, news_from, policy, shown_caller,
     };
     use crate::{
         android_background,
@@ -656,7 +676,7 @@ mod watcher {
         let Ok(page) = state.conversation_page(peer.to_owned(), None).await else {
             return;
         };
-        let Some((admitted, text)) = page.newest_incoming() else {
+        let Some((admitted, text)) = page.newest_unread_incoming() else {
             return;
         };
         if !first_tell(&format!("dm:{peer}"), admitted, since) {
@@ -686,14 +706,13 @@ mod watcher {
             return;
         };
         let views = page.notice_views();
+        let key = format!("{space}/{channel}");
         let Some((newest, subject, mention)) =
-            channel_subject(&views, account, since, &policy.own_names)
+            channel_subject(&views, account, news_from(&key, since), &policy.own_names)
         else {
             return;
         };
-        if !level_admits(level, mention)
-            || !first_tell(&format!("{space}/{channel}"), newest, since)
-        {
+        if !level_admits(level, mention) || !first_tell(&key, newest, since) {
             return;
         }
         let message = ChannelMessage {

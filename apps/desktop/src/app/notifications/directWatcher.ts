@@ -37,6 +37,7 @@ export function createDirectWatcher(context: WatcherContext): Watcher {
       seen: seen.get(peerAccountId),
       messages: entry.messages,
       readThroughSeq: entry.readThroughSeq,
+      readThroughCreatedAtMs: entry.readThroughCreatedAtMs,
       startedAtMs: context.startedAtMs,
     });
     if (result.seen !== undefined) {

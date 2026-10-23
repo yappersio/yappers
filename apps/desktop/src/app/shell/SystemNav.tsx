@@ -60,16 +60,19 @@ function isUnder(pathname: string, path: string): boolean {
 
 /**
  * Unread direct messages in the conversations this session has loaded:
- * incoming messages past each conversation's read mark (all of them where
- * none was ever read). A conversation not loaded yet adds nothing: the count
- * never claims more than the app knows.
+ * incoming messages past each conversation's read marks -- the archive
+ * sequence one and the creation time another device read through -- (all of
+ * them where none was ever read). A conversation not loaded yet adds nothing:
+ * the count never claims more than the app knows.
  */
 export function unreadDirectMessages(entries: Readonly<Record<string, ConversationEntry>>): number {
   let count = 0;
   for (const entry of Object.values(entries)) {
     const mark = entry.readThroughSeq;
+    const readThroughMs = entry.readThroughCreatedAtMs;
     for (const message of entry.messages) {
       if (message.direction !== "incoming") continue;
+      if (readThroughMs != null && message.createdAtMs <= readThroughMs) continue;
       if (mark === null || compareDecimalStrings(message.archiveSeq, mark) > 0) count += 1;
     }
   }
