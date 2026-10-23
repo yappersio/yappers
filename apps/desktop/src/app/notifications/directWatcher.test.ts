@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ConversationMessageSnapshot } from "../../bridge/backend";
+import { CATCH_UP_DELAY_MS } from "../../features/messages/catchUpQueue";
 import { conversationKey } from "../../features/messages/conversationStore";
 import { NOW, conversationScope, createHarness, type Harness } from "./notificationHarness";
 import { ALICE, BOB, ME, contact, directMessage } from "./notificationFixtures";
@@ -212,9 +213,19 @@ describe("a direct message", () => {
 });
 
 describe("a full invalidation", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  /** Lets the window that gathers a run of full notices pass, and the look it starts finish. */
+  async function afterTheWindow(harness: Harness) {
+    await vi.advanceTimersByTimeAsync(CATCH_UP_DELAY_MS);
+    await harness.settle();
+  }
+
   /** A full notice names no conversation: the backend lost track of what changed. */
-  async function full(harness: Harness) {
-    await harness.emit([], { full: true });
+  async function full(harness: Harness, fullCause: "overflow" | "lag" | "command" = "lag") {
+    await harness.emit([], { full: true, fullCause });
+    await afterTheWindow(harness);
   }
 
   it("tells of a message that came in a burst the backend reported as full", async () => {
@@ -278,6 +289,55 @@ describe("a full invalidation", () => {
     expect(harness.refreshConversation).not.toHaveBeenCalled();
   });
 
+  it("looks at nothing after a command's full notice, which cannot bring in a message", async () => {
+    const harness = createHarness();
+    await harness.start();
+    harness.world.focused = false;
+    await arrive(harness, [newMessage(5, "one")]);
+    harness.refreshConversation.mockClear();
+    harness.world.directPages.set(ALICE, [newMessage(6, "two"), newMessage(5, "one")]);
+    await full(harness, "command");
+    expect(harness.refreshConversation).not.toHaveBeenCalled();
+    expect(harness.notifier.show).toHaveBeenCalledTimes(1);
+  });
+
+  it("looks at them after an overflow as after a lag", async () => {
+    const harness = createHarness();
+    await harness.start();
+    harness.world.focused = false;
+    await arrive(harness, [newMessage(5, "one")]);
+    harness.world.directPages.set(ALICE, [newMessage(6, "two"), newMessage(5, "one")]);
+    await full(harness, "overflow");
+    expect(harness.notifier.show).toHaveBeenLastCalledWith({ title: "Alice", body: "two" });
+  });
+
+  it("looks only once, after the window, for a run of full notices", async () => {
+    const harness = createHarness();
+    await harness.start();
+    harness.world.focused = false;
+    await arrive(harness, [newMessage(5, "one")]);
+    harness.refreshConversation.mockClear();
+    for (let step = 0; step < 5; step++) {
+      await harness.emit([], { full: true, fullCause: step % 2 === 0 ? "lag" : "overflow" });
+      await vi.advanceTimersByTimeAsync(CATCH_UP_DELAY_MS / 10);
+    }
+    expect(harness.refreshConversation).not.toHaveBeenCalled();
+    await afterTheWindow(harness);
+    expect(harness.refreshConversation).toHaveBeenCalledTimes(1);
+  });
+
+  it("looks at nothing once the run has stopped before the window passed", async () => {
+    const harness = createHarness();
+    await harness.start();
+    harness.world.focused = false;
+    await arrive(harness, [newMessage(5, "one")]);
+    harness.refreshConversation.mockClear();
+    await harness.emit([], { full: true });
+    harness.engine.stop();
+    await afterTheWindow(harness);
+    expect(harness.refreshConversation).not.toHaveBeenCalled();
+  });
+
   describe("with many conversations", () => {
     const FRIENDS = Array.from({ length: 6 }, (_, index) => String(index + 5).repeat(64));
 
@@ -310,6 +370,7 @@ describe("a full invalidation", () => {
     it("looks at them two at a time, the one with the newest message first", async () => {
       const { harness, started, open, peak } = await watchAll();
       await harness.emit([], { full: true });
+      await afterTheWindow(harness);
       expect(started).toEqual([FRIENDS[5], FRIENDS[4]]);
       for (let step = 0; step < FRIENDS.length; step++) {
         open.get(started[step])!();
@@ -323,6 +384,7 @@ describe("a full invalidation", () => {
       const { harness, started, open } = await watchAll();
       await harness.emit([], { full: true });
       await harness.emit([], { full: true });
+      await afterTheWindow(harness);
       expect(started).toHaveLength(2);
       harness.engine.stop();
       for (const peer of [...started]) open.get(peer)!();

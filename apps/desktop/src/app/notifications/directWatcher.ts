@@ -5,12 +5,12 @@ import { readChatPreferences } from "../../features/groups/chatPreferences";
 // unread count and the taskbar badge current on every route -- tells the friend's new messages
 // from what it saw before (`directMessages.ts`), asks the rules (`notificationDecision.ts`) and
 // delivers. Do Not Disturb silences the delivery, not the load. A `full` invalidation names no
-// conversation, so the watcher looks at each conversation it already watches, a few at a time and
-// the newest first; what was read or told before is not told again.
+// conversation, so once a run of them is over the watcher looks at each conversation it already
+// watches, a few at a time and the newest first; what was read or told before is not told again.
 
 import type { InvalidationScope } from "../../bridge/stateEvents";
 import { conversationKey } from "../../features/messages/conversationStore";
-import { SummaryReadQueue } from "../../features/messages/dmSummaryRefresh";
+import { CatchUpQueue, CoalescingTimer } from "../../features/messages/catchUpQueue";
 import { contactDisplayName, knownMemberNames } from "../../features/people/personName";
 import { rememberBounded } from "./boundedMemory";
 import { detectNewDirectMessages } from "./directMessages";
@@ -85,10 +85,11 @@ export function createDirectWatcher(context: WatcherContext): Watcher {
   }
 
   // The conversation with the newest loaded message goes first.
-  const catchUp = new SummaryReadQueue(look, (peerAccountId) =>
+  const catchUp = new CatchUpQueue(look, (peerAccountId) =>
     deps.conversations.getState().entries[conversationKey(context.accountId, peerAccountId)]
       ?.messages[0]?.createdAtMs ?? 0,
   );
+  const gather = new CoalescingTimer(() => catchUp.add(watched()));
 
   return {
     scopes(scopes: readonly InvalidationScope[]) {
@@ -97,11 +98,12 @@ export function createDirectWatcher(context: WatcherContext): Watcher {
       }
     },
     full() {
-      catchUp.add(watched());
+      gather.poke();
     },
     start() {
       catchUp.setOpen(true);
       return () => {
+        gather.cancel();
         catchUp.setOpen(false);
         seen.clear();
       };

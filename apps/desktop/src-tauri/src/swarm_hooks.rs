@@ -426,7 +426,7 @@ fn spawn_invalidations(state: Arc<DesktopState>, sink: mpsc::UnboundedSender<ser
             {
                 network_refresh.send_replace(Some(binding));
             }
-            if !prepared.full && prepared.scopes.is_empty() {
+            if prepared.full_cause.is_none() && prepared.scopes.is_empty() {
                 continue;
             }
             let Some(revision) = state
@@ -441,7 +441,8 @@ fn spawn_invalidations(state: Arc<DesktopState>, sink: mpsc::UnboundedSender<ser
                     revision,
                     account_id: Some(encode_id(account_id.as_bytes())),
                     session_id: state.event_session_id(),
-                    full: prepared.full,
+                    full: prepared.full_cause.is_some(),
+                    full_cause: prepared.full_cause,
                     scopes: prepared.scopes,
                 },
             );
@@ -477,6 +478,7 @@ fn spawn_network_refresh(
                         account_id: Some(encode_id(account_id.as_bytes())),
                         session_id: binding.session_id(),
                         full: false,
+                        full_cause: None,
                         scopes: vec![InvalidationScope::Account],
                     },
                 );

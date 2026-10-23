@@ -64,7 +64,7 @@ function setup() {
     for (const listener of subscribers) listener();
   };
   const invalidate = (scope: AppInvalidatedEvent["scopes"][number], accountId: string | null = binding.accountId) => {
-    events.at(-1)?.({ revision: 2, sessionId: 1, full: false, accountId, scopes: [scope] });
+    events.at(-1)?.({ revision: 2, sessionId: 1, full: false, fullCause: null, accountId, scopes: [scope] });
   };
   const start = async () => {
     query.start();

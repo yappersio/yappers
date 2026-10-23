@@ -6,7 +6,8 @@ import { listenForInvalidations } from "../../bridge/stateEvents";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { conversationKey, conversationStore } from "./conversationStore";
 import { dmSummaryOf, type DmSummary } from "./dmSummaryModel";
-import { SummaryFreshness, SummaryReadQueue } from "./dmSummaryRefresh";
+import { CatchUpQueue } from "./catchUpQueue";
+import { SummaryCatchUp, SummaryFreshness } from "./dmSummaryRefresh";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 interface Cache { accountId: string | null; entries: Readonly<Record<string, DmSummary>>; }
@@ -18,13 +19,18 @@ const protectedUntil = new Map<string, number>();
 /** Counts every notice that could change a summary, also while no screen shows the cache. */
 const freshness = new SummaryFreshness();
 /** Visible rows (`ensure`) go first, then the newest conversations, which the list shows on top. */
-const reads = new SummaryReadQueue(
+const reads = new CatchUpQueue(
   peerAccountId => {
     const accountId = cache.getState().accountId;
     return accountId === null ? Promise.resolve() : load(accountId, peerAccountId);
   },
   peerAccountId => (protectedUntil.get(peerAccountId) ?? 0) > Date.now() ? Number.MAX_SAFE_INTEGER
     : cache.getState().entries[peerAccountId]?.updatedAt ?? 0,
+);
+const catchUp = new SummaryCatchUp(
+  freshness, reads,
+  () => Object.keys(cache.getState().entries),
+  () => Object.keys(cache.getState().entries).filter(peerAccountId => (protectedUntil.get(peerAccountId) ?? 0) > Date.now()),
 );
 let epoch = 0, consumers = 0, listening = false, unlisten: (() => void) | null = null, stopConversations: (() => void) | null = null;
 function current(accountId: string) {
@@ -85,15 +91,15 @@ function load(accountId: string, peerAccountId: string): Promise<void> {
   running.set(key, request);
   return request;
 }
-/** A full notice names no conversation, so every cached summary is read again, a few at a time. */
+/** A full notice names no conversation: what `SummaryCatchUp` reads again depends on its cause. */
 function listen(accountId: string) {
   if (listening) return;
   listening = true;
   const captured = epoch;
   void listenForInvalidations(event => {
     if (captured !== epoch || !current(accountId) || (event.accountId !== null && event.accountId !== accountId)) return;
+    if (event.full) { catchUp.full(event.fullCause); return; }
     const entries = cache.getState().entries;
-    if (event.full) { freshness.markAll(); reads.add(Object.keys(entries)); return; }
     for (const scope of event.scopes) {
       if (scope.kind !== "conversation" || !entries[scope.peerAccountId]) continue;
       freshness.mark(scope.peerAccountId); reads.add([scope.peerAccountId]);
@@ -102,7 +108,7 @@ function listen(accountId: string) {
 }
 function reset(accountId: string | null) {
   ++epoch; consumers = 0; listening = false; unlisten?.(); stopConversations?.(); unlisten = null; stopConversations = null;
-  reads.setOpen(false); freshness.reset(); touched.clear(); protectedUntil.clear();
+  catchUp.cancel(); reads.setOpen(false); freshness.reset(); touched.clear(); protectedUntil.clear();
   cache.setState({ accountId, entries: {} });
 }
 function retain(accountId: string): () => void {

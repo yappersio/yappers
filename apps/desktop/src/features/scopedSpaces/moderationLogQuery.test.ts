@@ -20,7 +20,7 @@ function setup() {
   });
   const change = (value: string | null) => { authority = value; for (const listener of subscribers) listener(); };
   const invalidate = (scope: AppInvalidatedEvent["scopes"][number], accountId: string | null = binding.accountId) => {
-    events.at(-1)!({ revision: 2, sessionId: 1, full: false, accountId, scopes: [scope] });
+    events.at(-1)!({ revision: 2, sessionId: 1, full: false, fullCause: null, accountId, scopes: [scope] });
   };
   const start = async () => { query.start(); listeners.at(-1)!.resolve(vi.fn()); await settle(); };
   return { query, requests, listeners, events, subscribers, change, invalidate, start };
@@ -63,7 +63,7 @@ describe("moderation log query lifetime", () => {
   });
   it("does not accept old events or callbacks after stop/start", async () => {
     const f = setup(); await f.start(); const oldEvent = f.events[0]!; f.query.stop(); await f.start();
-    oldEvent({ accountId: binding.accountId, sessionId: 1, revision: 3, full: true, scopes: [] });
+    oldEvent({ accountId: binding.accountId, sessionId: 1, revision: 3, full: true, fullCause: "lag", scopes: [] });
     expect(f.requests).toHaveLength(1);
     f.requests[0]!.resolve(page(1)); await settle(); expect(f.query.getSnapshot().page).toBeNull();
     f.requests[1]!.resolve(page(2)); await settle(); expect(f.query.getSnapshot().page?.capturedAtMs).toBe(2); f.query.stop();

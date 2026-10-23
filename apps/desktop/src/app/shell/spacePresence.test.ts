@@ -39,6 +39,7 @@ function event(accountId: string, spaceIds: string[]): AppInvalidatedEvent {
     accountId,
     sessionId: 1,
     full: false,
+    fullCause: null,
     scopes: spaceIds.map((spaceId) => ({ kind: "spacePresence", spaceId })),
   };
 }

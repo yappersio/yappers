@@ -95,6 +95,7 @@ export function createScopedContext(world, host) {
         accountId: host.accountId(),
         sessionId: 1,
         full: false,
+        fullCause: null,
         scopes,
       });
     },

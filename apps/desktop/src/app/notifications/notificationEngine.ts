@@ -4,8 +4,9 @@
 // direct messages, friend requests, voice presence and the unread badge -- each of which reads what
 // changed, decides through `notificationDecision.ts` and delivers here: a sound through
 // `notificationSounds.ts`, a system notification through `osNotifier.ts`. A `full` event names no
-// scope (the backend lost track of what changed), so the direct watcher looks at each conversation
-// it watches; the others catch up on the next event of their own.
+// scope: after a command nothing came in from outside, but after an overflow or a lag (the backend
+// lost track of what changed) the direct and channel watchers look at what they watch, a few at a
+// time; the other watchers catch up on the next event of their own.
 //
 // Everything the engine touches comes in through `NotificationEngineDeps`, so the tests run it on
 // fakes; `notificationRuntime.ts` wires the real stores and bridges.
@@ -95,7 +96,7 @@ export function createNotificationEngine(deps: NotificationEngineDeps): Notifica
         if (event.accountId !== null && event.accountId !== accountId) return;
         for (const watcher of watchers) {
           watcher.scopes?.(event.scopes);
-          if (event.full) watcher.full?.();
+          if (event.full && event.fullCause !== "command") watcher.full?.();
         }
       })
       .then(

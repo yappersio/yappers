@@ -333,6 +333,7 @@ describe("preview scoped backend messages", () => {
         accountId: LOCAL,
         sessionId: 1,
         full: false,
+        fullCause: null,
         scopes: [{ kind: "spaceChannel", spaceId: TOKYO, channelId: TOKYO_GENERAL }],
       },
     });
@@ -370,6 +371,7 @@ describe("preview scoped backend messages", () => {
         accountId: LOCAL,
         sessionId: 1,
         full: false,
+        fullCause: null,
         scopes: [{ kind: "spaceChannel", spaceId: TOKYO, channelId: TOKYO_GENERAL }],
       },
     });
@@ -836,6 +838,7 @@ describe("preview scoped backend channel and Space settings", () => {
         accountId: LOCAL,
         sessionId: 1,
         full: false,
+        fullCause: null,
         scopes: [{ kind: "spaceList" }, { kind: "space", spaceId: TOKYO }],
       },
     });

@@ -1,5 +1,5 @@
-/** DM reads that run at once. A full notice queues every DM to look at again; the rest wait. */
-export const SUMMARY_READS = 2;
+import type { FullCause } from "../../bridge/stateEvents";
+import { CoalescingTimer, type CatchUpQueue } from "./catchUpQueue";
 
 /**
  * Which cached DM summaries are known to be current. Every change notice moves one clock: a
@@ -55,58 +55,37 @@ export class SummaryFreshness {
 }
 
 /**
- * The DM reads waiting for a turn (the summary cache's, and the notification watcher's after a
- * full notice). At most `limit` run at once, a DM waiting twice is read once, and the best-ranked
- * waiting DM goes first (equal ranks keep the order they were added). Nothing starts while the
- * queue is closed, and closing drops what waits.
+ * What a full invalidation asks of the summary cache, by its cause. After a command (nothing came
+ * in from outside) only the rows a screen asked for lately are read again. After an overflow or a
+ * lag any summary may be behind: all are marked at once, so no screen keeps one read before the
+ * notice, and one catch-up reads them (visible and newest first) when a run of notices is over.
  */
-export class SummaryReadQueue {
-  private readonly waiting = new Set<string>();
-  private running = 0;
-  private open = false;
+export class SummaryCatchUp {
+  private readonly everything: CoalescingTimer;
 
-  /** `read` never rejects. A higher `rank` is read sooner. */
   constructor(
-    private readonly read: (peerAccountId: string) => Promise<void>,
-    private readonly rank: (peerAccountId: string) => number,
-    private readonly limit: number = SUMMARY_READS,
-  ) {}
-
-  setOpen(open: boolean): void {
-    this.open = open;
-    if (open) this.pump();
-    else this.waiting.clear();
+    private readonly freshness: SummaryFreshness,
+    private readonly reads: CatchUpQueue,
+    /** Every cached summary's DM. */
+    cached: () => readonly string[],
+    /** The DMs whose rows a screen asked for lately. */
+    private readonly visible: () => readonly string[],
+  ) {
+    this.everything = new CoalescingTimer(() => reads.add(cached()));
   }
 
-  add(peerAccountIds: Iterable<string>): void {
-    if (!this.open) return;
-    for (const peerAccountId of peerAccountIds) this.waiting.add(peerAccountId);
-    this.pump();
-  }
-
-  private pump(): void {
-    while (this.open && this.running < this.limit && this.waiting.size > 0) {
-      const peerAccountId = this.next();
-      this.waiting.delete(peerAccountId);
-      ++this.running;
-      const settled = () => {
-        --this.running;
-        this.pump();
-      };
-      void this.read(peerAccountId).then(settled, settled);
+  full(cause: FullCause | null): void {
+    if (cause === "command") {
+      const rows = this.visible();
+      for (const peerAccountId of rows) this.freshness.mark(peerAccountId);
+      this.reads.add(rows);
+      return;
     }
+    this.freshness.markAll();
+    this.everything.poke();
   }
 
-  private next(): string {
-    let best: string | undefined;
-    let bestRank = 0;
-    for (const peerAccountId of this.waiting) {
-      const rank = this.rank(peerAccountId);
-      if (best === undefined || rank > bestRank) {
-        best = peerAccountId;
-        bestRank = rank;
-      }
-    }
-    return best!;
+  cancel(): void {
+    this.everything.cancel();
   }
 }
