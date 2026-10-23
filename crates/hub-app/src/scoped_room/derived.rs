@@ -27,7 +27,7 @@
 //! while this process holds the epoch's key already
 //! (`super::cached_channel_epoch_key`) and the object is in the batch or
 //! the store -- judged as the worker judges it and filed by the worker's
-//! own code ([`file_revision`]), its channel published once it commits
+//! own code ([`plan_revision`]), its channel published once it commits
 //! ([`publish_channels`]). Everything else is queued as before: edits, held
 //! positions, reaction states, and keys this process has not opened.
 //!
@@ -48,7 +48,7 @@
 //! whatever its length, and the worker that opens it notes once whether it
 //! mentions the local account -- names it as `@` and its display name, or
 //! answers one of its messages -- in `room_scoped_mentions`, under the
-//! create's timeline position ([`set_mention`]); the row leaves with the
+//! create's timeline position ([`plan_mention`]); the row leaves with the
 //! revision's other derived rows. Unread mention counts read those rows
 //! (`super::ScopedRoomUseCases::unread_mentions`), never decrypting.
 //!
@@ -390,14 +390,43 @@ pub(super) fn forget_references(
     target: RoomOperationId,
     created_at_ms: u64,
 ) -> Result<(), ScopedRoomError> {
-    set_mention(rows, topic, target, created_at_ms, false)?;
-    set_references(rows, topic, target, &BTreeSet::new())
+    let mut planned = PlannedRows::default();
+    plan_mention(rows, &mut planned, topic, target, created_at_ms, false)?;
+    plan_references(rows, &mut planned, topic, target, &BTreeSet::new())?;
+    planned.apply(rows);
+    Ok(())
 }
 
-/// Notes whether `target`, created at `created_at_ms`, mentions the local
-/// account (see the module doc's "Mentions").
-fn set_mention(
-    rows: &mut Rows<'_>,
+/// Derived-row writes planned against a batch's rows and written only once
+/// every read they rest on succeeded, so a failure leaves no partial rows.
+#[derive(Default)]
+pub(super) struct PlannedRows(Vec<(Table, Vec<u8>, Option<Vec<u8>>)>);
+
+impl PlannedRows {
+    fn put(&mut self, table: Table, key: &[u8], value: Vec<u8>) {
+        self.0.push((table, key.to_vec(), Some(value)));
+    }
+
+    fn delete(&mut self, table: Table, key: &[u8]) {
+        self.0.push((table, key.to_vec(), None));
+    }
+
+    /// Writes every planned row into `rows`.
+    pub(super) fn apply(self, rows: &mut Rows<'_>) {
+        for (table, key, value) in self.0 {
+            match value {
+                Some(value) => rows.put(table, &key, value),
+                None => rows.delete(table, &key),
+            }
+        }
+    }
+}
+
+/// Plans noting whether `target`, created at `created_at_ms`, mentions the
+/// local account (see the module doc's "Mentions").
+fn plan_mention(
+    rows: &Rows<'_>,
+    planned: &mut PlannedRows,
     topic: RoomScopeId,
     target: RoomOperationId,
     created_at_ms: u64,
@@ -406,9 +435,9 @@ fn set_mention(
     let key = mentions_key(topic, created_at_ms, target);
     let held = rows.get(Table::Mentions, &key)?.is_some();
     if mentions && !held {
-        rows.put(Table::Mentions, &key, Vec::new());
+        planned.put(Table::Mentions, &key, Vec::new());
     } else if !mentions && held {
-        rows.delete(Table::Mentions, &key);
+        planned.delete(Table::Mentions, &key);
     }
     Ok(())
 }
@@ -456,9 +485,11 @@ fn mentions_name(text: &str, name: &str) -> bool {
     })
 }
 
-/// Makes `origins` the attachments `target`'s current revision references.
-fn set_references(
-    rows: &mut Rows<'_>,
+/// Plans making `origins` the attachments `target`'s current revision
+/// references.
+fn plan_references(
+    rows: &Rows<'_>,
+    planned: &mut PlannedRows,
     topic: RoomScopeId,
     target: RoomOperationId,
     origins: &BTreeSet<RoomOperationId>,
@@ -472,22 +503,22 @@ fn set_references(
         return Ok(());
     }
     for origin in old.difference(origins) {
-        rows.delete(
+        planned.delete(
             Table::AttachmentRefs,
             &attachment_refs_key(topic, *origin, target),
         );
     }
     for origin in origins.difference(&old) {
-        rows.put(
+        planned.put(
             Table::AttachmentRefs,
             &attachment_refs_key(topic, *origin, target),
             Vec::new(),
         );
     }
     if origins.is_empty() {
-        rows.delete(Table::MessagePayloadRefs, &key);
+        planned.delete(Table::MessagePayloadRefs, &key);
     } else {
-        rows.put(Table::MessagePayloadRefs, &key, encode_origins(origins));
+        planned.put(Table::MessagePayloadRefs, &key, encode_origins(origins));
     }
     Ok(())
 }
@@ -832,13 +863,14 @@ impl Worker<'_> {
                         None => edit,
                     });
                 }
-                file_revision(
+                plan_revision(
                     &self.uses.app,
                     self.room_id,
                     &mut self.batch,
                     &item,
                     body.as_ref(),
-                )?;
+                )?
+                .apply(self.batch.rows());
                 self.channels.insert(item.channel_id);
             }
         }
@@ -922,19 +954,20 @@ pub(super) fn open_publication<'o>(
     )
 }
 
-/// Files what the current revision `item` derives, `body` its plaintext as
-/// it shows (`None` for one that does not decode, which references and
-/// mentions nothing): the attachments it references and whether it
-/// mentions the local account. What this device's worker files, and an
+/// Plans filing what the current revision `item` derives, `body` its
+/// plaintext as it shows (`None` for one that does not decode, which
+/// references and mentions nothing): the attachments it references and
+/// whether it mentions the local account. Every read comes first, so a
+/// failure writes nothing. What this device's worker files, and an
 /// admission that derives a new create in its own transaction
 /// (`super::index::IndexBatch::derive_folded`) alike.
-pub(super) fn file_revision(
+pub(super) fn plan_revision(
     app: &HubApp,
     room_id: RoomId,
     batch: &mut IndexBatch<'_>,
     item: &DeriveItem,
     body: Option<&ChannelMessageBody>,
-) -> Result<(), ScopedRoomError> {
+) -> Result<PlannedRows, ScopedRoomError> {
     let origins: BTreeSet<RoomOperationId> = body
         .map(|body| {
             body.payload
@@ -945,21 +978,29 @@ pub(super) fn file_revision(
                 .collect()
         })
         .unwrap_or_default();
-    set_references(batch.rows(), item.topic, item.target, &origins)?;
+    let mut planned = PlannedRows::default();
+    plan_references(
+        batch.rows(),
+        &mut planned,
+        item.topic,
+        item.target,
+        &origins,
+    )?;
     if let Some((created_at_ms, _)) = batch.create_of(item.target)? {
         let mentions = match body {
             Some(body) => mentions_local(app, room_id, batch, item, body)?,
             None => false,
         };
-        set_mention(
+        plan_mention(
             batch.rows(),
+            &mut planned,
             item.topic,
             item.target,
             created_at_ms,
             mentions,
         )?;
     }
-    Ok(())
+    Ok(planned)
 }
 
 /// Whether `body`, the current revision `item` of another account's
