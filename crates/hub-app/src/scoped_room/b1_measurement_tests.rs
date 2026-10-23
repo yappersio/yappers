@@ -2281,7 +2281,8 @@ const BUDGET_SENDERS: usize = 3;
 /// history the reader already holds.
 #[cfg(feature = "swarm-hooks")]
 const BUDGET_HISTORY_PER_LANE: usize = 10;
-/// Relayed plain-text creates measured, one admission commit each.
+/// Relayed plain-text creates measured, one admission commit each: two per
+/// lane, within one burst of the per-author rate limit.
 #[cfg(feature = "swarm-hooks")]
 const BUDGET_MEASURED: usize = 60;
 /// The most pages one relayed admission commit of a received plain-text
@@ -2343,7 +2344,19 @@ fn budget_send(
 #[cfg(feature = "swarm-hooks")]
 #[test]
 fn relayed_admission_pages_stay_within_budget() {
+    use hub_core::limits::{SPACE_MESSAGE_RATE_LIMIT_CREATES, SPACE_MESSAGE_RATE_LIMIT_WINDOW_MS};
     use hub_store::swarm_hooks::{PAGE_BYTES, take_thread_writes};
+
+    // A member who is not the owner may create at most
+    // `SPACE_MESSAGE_RATE_LIMIT_CREATES` in a channel within the rate
+    // window, by signed time, which here is the wall clock: the senders write
+    // in bursts of that many per lane and wait the window out after each.
+    let wait_out_rate_limit = || {
+        std::thread::sleep(Duration::from_millis(
+            SPACE_MESSAGE_RATE_LIMIT_WINDOW_MS + 100,
+        ));
+    };
+    assert!(BUDGET_MEASURED <= SPACE_MESSAGE_RATE_LIMIT_CREATES * BUDGET_SENDERS * BUDGET_CHANNELS);
 
     let owner = TestAccount::create("budget-owner");
     let room_id = owner
@@ -2457,7 +2470,8 @@ fn relayed_admission_pages_stay_within_budget() {
         import_missing(&account.app, room_id, &lane_operations);
     }
 
-    // The history the reader holds before the measure, admitted in chunks.
+    // The history the reader holds before the measure, admitted in chunks;
+    // the measure starts after a wait as well.
     let mut history: Vec<BudgetMessage> = Vec::new();
     for round in 0..BUDGET_HISTORY_PER_LANE {
         for lane in &lanes {
@@ -2467,6 +2481,11 @@ fn relayed_admission_pages_stay_within_budget() {
                 *lane,
                 &format!("history-{round}"),
             ));
+        }
+        if (round + 1) % SPACE_MESSAGE_RATE_LIMIT_CREATES == 0
+            || round + 1 == BUDGET_HISTORY_PER_LANE
+        {
+            wait_out_rate_limit();
         }
     }
     for chunk in history.chunks(IMPORT_CHUNK) {

@@ -31,6 +31,19 @@ fn write_row(store: &Store, key: u64) -> u32 {
     line
 }
 
+/// [`write_row`] at a call site of its own, so a test of the per-thread
+/// counters never writes at the site another test reads process-wide.
+fn write_thread_row(store: &Store, key: u64) -> u32 {
+    let (line, write) = (line!(), store.database().begin_write().unwrap());
+    write
+        .open_table(ROWS)
+        .unwrap()
+        .insert(key, [8_u8; 4096].as_slice())
+        .unwrap();
+    write.commit().unwrap();
+    line
+}
+
 #[test]
 fn a_write_transaction_counts_at_its_call_site_with_its_bytes_and_syncs() {
     let (_directory, store) = store();
@@ -75,10 +88,10 @@ fn durable_writes_count_at_the_caller_of_their_helpers() {
 fn a_thread_takes_only_its_own_writes_and_forgets_them() {
     let (_directory, store) = store();
     let _ = take_thread_writes();
-    let line = write_row(&store, 0);
-    write_row(&store, 1);
+    let line = write_thread_row(&store, 0);
+    write_thread_row(&store, 1);
     std::thread::scope(|scope| {
-        scope.spawn(|| write_row(&store, 2));
+        scope.spawn(|| write_thread_row(&store, 2));
     });
     let taken = take_thread_writes();
     let own = taken
