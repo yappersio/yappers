@@ -50,7 +50,7 @@ use hub_core::ids::{
     AccountId, ChainRef, ChannelKeyEpochId, DeviceId, RoomChannelId, RoomId, RoomMessageId,
     RoomOperationId, RoomScopeId,
 };
-use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition, TableHandle};
+use redb::{ReadableDatabase, ReadableTableMetadata, TableDefinition, TableHandle};
 
 use crate::{
     Store, StoreError,
