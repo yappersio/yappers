@@ -1003,6 +1003,7 @@ export function installTauriMock(initial) {
             accountId,
             sessionId: 1,
             full: true,
+            fullCause: "command",
             scopes: [],
           },
         });

@@ -57,6 +57,20 @@ pub(crate) enum InvalidationScope {
     Mirror,
 }
 
+/// Why an event is full, which tells the frontend how much to catch up: after `Overflow` or `Lag`
+/// anything may have arrived, after `Command` only what this device itself did has changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum FullCause {
+    /// One batch changed more scopes than an event names.
+    Overflow,
+    /// Invalidations were lost: the receiver lagged or a sequence number was skipped.
+    Lag,
+    /// A local command's result or state change (`emit_full`); nothing arrived from outside.
+    Command,
+}
+
+/// `full_cause` is set exactly when `full` is.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AppInvalidatedEvent {
@@ -64,6 +78,7 @@ pub(crate) struct AppInvalidatedEvent {
     pub account_id: Option<String>,
     pub session_id: u64,
     pub full: bool,
+    pub full_cause: Option<FullCause>,
     pub scopes: Vec<InvalidationScope>,
 }
 
@@ -123,7 +138,7 @@ pub(crate) fn spawn(app: AppHandle) {
             }
             // A route wake requests native reconciliation, not a snapshot read.
             // Its refresh publishes Account only when the observed report changed.
-            if !prepared.full && prepared.scopes.is_empty() {
+            if prepared.full_cause.is_none() && prepared.scopes.is_empty() {
                 continue;
             }
             let applying = trace.as_ref().map(|_| Instant::now());
@@ -143,7 +158,8 @@ pub(crate) fn spawn(app: AppHandle) {
                     revision,
                     account_id: Some(encode_id(account_id.as_bytes())),
                     session_id: app.state::<DesktopState>().event_session_id(),
-                    full: prepared.full,
+                    full: prepared.full_cause.is_some(),
+                    full_cause: prepared.full_cause,
                     scopes: prepared.scopes,
                 },
             );
@@ -195,6 +211,7 @@ fn spawn_network_refresh(app: AppHandle) -> watch::Sender<Option<NetworkRefreshB
                         account_id: Some(encode_id(account_id.as_bytes())),
                         session_id: binding.session_id(),
                         full: false,
+                        full_cause: None,
                         scopes: vec![InvalidationScope::Account],
                     },
                 );
@@ -269,7 +286,7 @@ impl BatchTrace {
             first_seq = self.first_sequence,
             last_seq = self.last_sequence,
             events = self.events,
-            full = prepared.full,
+            full = prepared.full_cause.is_some(),
             serialized = prepared.serialize,
             scopes = prepared.scopes.len(),
             batch_us = latency_trace::micros(self.received, applying),
@@ -279,6 +296,7 @@ impl BatchTrace {
     }
 }
 
+/// A full event for a local command's result or state change ([`FullCause::Command`]).
 pub(crate) fn emit_full(app: &AppHandle, revision: u64) {
     let state = app.state::<DesktopState>();
     emit(
@@ -290,6 +308,7 @@ pub(crate) fn emit_full(app: &AppHandle, revision: u64) {
                 .map(|account_id| encode_id(account_id.as_bytes())),
             session_id: state.event_session_id(),
             full: true,
+            full_cause: Some(FullCause::Command),
             scopes: Vec::new(),
         },
     );
@@ -302,6 +321,7 @@ fn emit(app: &AppHandle, event: AppInvalidatedEvent) {
 #[derive(Default)]
 pub(crate) struct InvalidationBatch {
     pub(crate) event_count: usize,
+    /// Invalidations were lost before or inside this batch (a lagged receiver, a skipped sequence).
     pub(crate) full: bool,
     invalidations: Vec<StateInvalidation>,
 }
@@ -337,8 +357,8 @@ impl InvalidationBatch {
     pub(crate) fn prepare_for(self, account_id: AccountId) -> Option<PreparedInvalidation> {
         let mut scopes = BTreeSet::new();
         let mut matched = false;
-        let mut full = self.full;
-        let mut refresh_network = full;
+        let mut full_cause = self.full.then_some(FullCause::Lag);
+        let mut refresh_network = full_cause.is_some();
         for invalidation in self
             .invalidations
             .into_iter()
@@ -352,17 +372,17 @@ impl InvalidationBatch {
                 }
             }
         }
-        if !matched && !full {
+        if !matched && full_cause.is_none() {
             return None;
         }
         if scopes.len() > MAX_TAURI_INVALIDATION_SCOPES {
-            full = true;
+            full_cause = full_cause.or(Some(FullCause::Overflow));
             refresh_network = true;
             scopes.clear();
         }
-        let serialize = full || !scopes.iter().all(is_query_scope);
+        let serialize = full_cause.is_some() || !scopes.iter().all(is_query_scope);
         Some(PreparedInvalidation {
-            full,
+            full_cause,
             refresh_network,
             serialize,
             scopes: scopes.into_iter().collect(),
@@ -371,7 +391,8 @@ impl InvalidationBatch {
 }
 
 pub(crate) struct PreparedInvalidation {
-    pub(crate) full: bool,
+    /// Set when the event goes out full; `Lag` wins over `Overflow`.
+    pub(crate) full_cause: Option<FullCause>,
     pub(crate) refresh_network: bool,
     /// MC3 F1-b: this batch goes out only after the operations in flight
     /// (`DesktopState::apply_state_invalidation`): it is full, or names a
@@ -494,7 +515,7 @@ mod tests {
         let prepared = batch.prepare_for(local).unwrap();
         assert!(!prepared.serialize);
         assert!(!prepared.refresh_network);
-        assert!(!prepared.full);
+        assert_eq!(prepared.full_cause, None);
         assert_eq!(
             prepared.scopes,
             vec![InvalidationScope::ProfilePhoto {
@@ -552,7 +573,7 @@ mod tests {
         );
 
         let prepared = batch.prepare_for(account_id).unwrap();
-        assert!(!prepared.full);
+        assert_eq!(prepared.full_cause, None);
         assert!(prepared.refresh_network);
         assert!(prepared.serialize);
         assert_eq!(
@@ -577,7 +598,7 @@ mod tests {
         );
         let prepared = batch.prepare_for(local).unwrap();
         assert!(prepared.refresh_network);
-        assert!(!prepared.full);
+        assert_eq!(prepared.full_cause, None);
         assert!(!prepared.serialize);
         assert!(prepared.scopes.is_empty());
     }
@@ -604,7 +625,7 @@ mod tests {
         let prepared = batch.prepare_for(local).unwrap();
         assert!(prepared.refresh_network);
         assert!(prepared.serialize);
-        assert!(!prepared.full);
+        assert_eq!(prepared.full_cause, None);
         assert_eq!(
             prepared.scopes,
             vec![InvalidationScope::Conversation {
@@ -625,7 +646,7 @@ mod tests {
         );
 
         let prepared = batch.prepare_for(current).unwrap();
-        assert!(prepared.full);
+        assert_eq!(prepared.full_cause, Some(FullCause::Lag));
         assert!(prepared.refresh_network);
         assert!(prepared.serialize);
         assert!(prepared.scopes.is_empty());
@@ -677,7 +698,7 @@ mod tests {
         assert_eq!(batch.sequence_range(), (1, 2));
 
         let prepared = batch.prepare_for(account_id).unwrap();
-        assert!(!prepared.full);
+        assert_eq!(prepared.full_cause, None);
         assert!(!prepared.refresh_network);
         assert!(!prepared.serialize);
         assert_eq!(prepared.scopes.len(), 3);
@@ -706,7 +727,7 @@ mod tests {
         );
 
         let prepared = batch.prepare_for(account_id).unwrap();
-        assert!(!prepared.full);
+        assert_eq!(prepared.full_cause, None);
         assert!(!prepared.refresh_network);
         assert!(prepared.serialize);
     }
@@ -848,6 +869,7 @@ mod tests {
             account_id: Some(encode_id(account_id.as_bytes())),
             session_id: 13,
             full: false,
+            full_cause: None,
             scopes: vec![
                 InvalidationScope::Delivery {
                     peer_account_id: encode_id(peer_account_id.as_bytes()),
@@ -868,6 +890,7 @@ mod tests {
                 "accountId": encode_id(account_id.as_bytes()),
                 "sessionId": 13,
                 "full": false,
+                "fullCause": null,
                 "scopes": [
                     {
                         "kind": "delivery",
@@ -902,7 +925,7 @@ mod tests {
         );
 
         let prepared = batch.prepare_for(account_id).unwrap();
-        assert!(!prepared.full);
+        assert_eq!(prepared.full_cause, None);
         assert!(!prepared.refresh_network);
         assert!(!prepared.serialize);
         assert_eq!(
@@ -920,6 +943,7 @@ mod tests {
             account_id: None,
             session_id: 3,
             full: true,
+            full_cause: Some(FullCause::Command),
             scopes: Vec::new(),
         })
         .unwrap();
@@ -930,8 +954,51 @@ mod tests {
                 "accountId": null,
                 "sessionId": 3,
                 "full": true,
+                "fullCause": "command",
                 "scopes": [],
             })
         );
+    }
+
+    #[test]
+    fn full_cause_names_what_made_the_event_full() {
+        let local = account(1);
+
+        let mut sequence = None;
+        let mut lagged = InvalidationBatch::new(true);
+        lagged.push(
+            event(1, local, [StateInvalidationScope::Activity]),
+            &mut sequence,
+        );
+        assert_eq!(
+            lagged.prepare_for(local).unwrap().full_cause,
+            Some(FullCause::Lag)
+        );
+
+        let mut sequence = None;
+        let mut overflowing = InvalidationBatch::new(false);
+        for index in 0..=MAX_TAURI_INVALIDATION_SCOPES as u64 {
+            overflowing.push(
+                event(
+                    index + 1,
+                    local,
+                    [StateInvalidationScope::Conversation {
+                        peer_account_id: account(index as u8 + 2),
+                    }],
+                ),
+                &mut sequence,
+            );
+        }
+        let prepared = overflowing.prepare_for(local).unwrap();
+        assert_eq!(prepared.full_cause, Some(FullCause::Overflow));
+        assert!(prepared.scopes.is_empty());
+
+        let mut sequence = None;
+        let mut within = InvalidationBatch::new(false);
+        within.push(
+            event(1, local, [StateInvalidationScope::Activity]),
+            &mut sequence,
+        );
+        assert_eq!(within.prepare_for(local).unwrap().full_cause, None);
     }
 }

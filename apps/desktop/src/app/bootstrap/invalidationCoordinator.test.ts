@@ -20,6 +20,7 @@ function event(
     accountId: "account-a",
     sessionId: 7,
     full: false,
+    fullCause: null,
     scopes,
     ...overrides,
   };

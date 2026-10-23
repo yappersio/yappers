@@ -4,10 +4,13 @@ import { readChatPreferences } from "../../features/groups/chatPreferences";
 // store -- also when the conversation is not on screen, which is what keeps the Messages entry's
 // unread count and the taskbar badge current on every route -- tells the friend's new messages
 // from what it saw before (`directMessages.ts`), asks the rules (`notificationDecision.ts`) and
-// delivers. Do Not Disturb silences the delivery, not the load.
+// delivers. Do Not Disturb silences the delivery, not the load. A `full` invalidation names no
+// conversation, so once a run of them is over the watcher looks at each conversation it already
+// watches, a few at a time and the newest first; what was read or told before is not told again.
 
 import type { InvalidationScope } from "../../bridge/stateEvents";
 import { conversationKey } from "../../features/messages/conversationStore";
+import { CatchUpQueue, CoalescingTimer } from "../../features/messages/catchUpQueue";
 import { contactDisplayName, knownMemberNames } from "../../features/people/personName";
 import { rememberBounded } from "./boundedMemory";
 import { detectNewDirectMessages } from "./directMessages";
@@ -59,18 +62,51 @@ export function createDirectWatcher(context: WatcherContext): Watcher {
     });
   }
 
+  /** One look at a conversation, shared with the look an event of its own asks for. */
+  function look(peerAccountId: string): Promise<void> {
+    return context
+      .coalesce(`direct:${peerAccountId}`, () => evaluate(peerAccountId))
+      .catch(() => undefined);
+  }
+
+  /** The conversations to look at again after a full invalidation: friends already watched. */
+  function watched(): string[] {
+    const entries = deps.conversations.getState().entries;
+    const contacts = readReadyAccount(deps.canonical, context.accountId)?.contacts ?? [];
+    return contacts
+      .filter(
+        (contact) =>
+          contact.state === "accepted" &&
+          (seen.has(contact.accountId) ||
+            entries[conversationKey(context.accountId, contact.accountId)] !== undefined),
+      )
+      .map((contact) => contact.accountId)
+      .slice(0, MAX_WATCHED_CONVERSATIONS);
+  }
+
+  // The conversation with the newest loaded message goes first.
+  const catchUp = new CatchUpQueue(look, (peerAccountId) =>
+    deps.conversations.getState().entries[conversationKey(context.accountId, peerAccountId)]
+      ?.messages[0]?.createdAtMs ?? 0,
+  );
+  const gather = new CoalescingTimer(() => catchUp.add(watched()));
+
   return {
     scopes(scopes: readonly InvalidationScope[]) {
       for (const scope of scopes) {
-        if (scope.kind !== "conversation") continue;
-        const { peerAccountId } = scope;
-        void context
-          .coalesce(`direct:${peerAccountId}`, () => evaluate(peerAccountId))
-          .catch(() => undefined);
+        if (scope.kind === "conversation") void look(scope.peerAccountId);
       }
     },
+    full() {
+      gather.poke();
+    },
     start() {
-      return () => seen.clear();
+      catchUp.setOpen(true);
+      return () => {
+        gather.cancel();
+        catchUp.setOpen(false);
+        seen.clear();
+      };
     },
   };
 }

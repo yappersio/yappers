@@ -6,11 +6,14 @@ import { readChatPreferences } from "../../features/groups/chatPreferences";
 // asks the rules whether the reader should hear of it (`notificationDecision.ts`) and delivers.
 // A voice channel carries no messages and is left to the voice watcher; a channel that is
 // silenced (Do Not Disturb, a mute, everything switched off) is not even read, and read afresh
-// the next time it counts.
+// the next time it counts. A `full` invalidation names no channel, so once a run of them is over
+// the watcher reads again each channel it has already looked at, a few at a time, the most
+// recently looked at first.
 
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import type { ScopedChannelSummary, ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
 import type { InvalidationScope } from "../../bridge/stateEvents";
+import { CatchUpQueue, CoalescingTimer } from "../../features/messages/catchUpQueue";
 import {
   SCOPED_SPACE_LIST_KEY,
   scopedChannelsKey,
@@ -146,18 +149,40 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
     });
   }
 
+  /** One look at a channel, shared with the look an event of its own asks for. */
+  function look(spaceId: string, channelId: string): Promise<void> {
+    return context
+      .coalesce(`channel:${spaceId}/${channelId}`, () => evaluate(spaceId, channelId))
+      .catch(() => undefined);
+  }
+
+  // The channels already looked at, the most recent one first: `seen` keeps them in the order of
+  // their last look, and the queue reads equal ranks in the order they were added.
+  const catchUp = new CatchUpQueue(
+    (key) => {
+      const slash = key.indexOf("/");
+      return look(key.slice(0, slash), key.slice(slash + 1));
+    },
+    () => 0,
+  );
+  const gather = new CoalescingTimer(() => catchUp.add([...seen.keys()].reverse()));
+
   return {
     scopes(scopes: readonly InvalidationScope[]) {
       for (const scope of scopes) {
-        if (scope.kind !== "spaceChannel") continue;
-        const { spaceId, channelId } = scope;
-        void context
-          .coalesce(`channel:${spaceId}/${channelId}`, () => evaluate(spaceId, channelId))
-          .catch(() => undefined);
+        if (scope.kind === "spaceChannel") void look(scope.spaceId, scope.channelId);
       }
     },
+    full() {
+      gather.poke();
+    },
     start() {
-      return () => seen.clear();
+      catchUp.setOpen(true);
+      return () => {
+        gather.cancel();
+        catchUp.setOpen(false);
+        seen.clear();
+      };
     },
   };
 }

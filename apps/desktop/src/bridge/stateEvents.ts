@@ -20,11 +20,20 @@ export type InvalidationScope =
   | { kind: "messageClock" }
   | { kind: "mirror" };
 
+/**
+ * Why an event is full. After an `overflow` (more scopes than an event names) or a `lag` (events
+ * were lost) anything may have arrived; after a `command` only what this device itself did has
+ * changed.
+ */
+export type FullCause = "overflow" | "lag" | "command";
+
 export interface AppInvalidatedEvent {
   revision: number;
   accountId: string | null;
   sessionId: number;
   full: boolean;
+  /** Set exactly when `full` is. */
+  fullCause: FullCause | null;
   scopes: InvalidationScope[];
 }
 

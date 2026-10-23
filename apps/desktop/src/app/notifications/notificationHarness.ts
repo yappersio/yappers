@@ -252,15 +252,18 @@ export function createHarness(options: HarnessOptions = {}) {
     /** Sends the backend's event with these scopes and waits for the engine to act on it. */
     async emit(
       scopes: InvalidationScope[],
-      overrides: Partial<Pick<AppInvalidatedEvent, "accountId" | "full">> = {},
+      overrides: Partial<Pick<AppInvalidatedEvent, "accountId" | "full" | "fullCause">> = {},
     ) {
+      // A full event without a stated cause is a lag: anything may have arrived.
+      const { full = false, fullCause = full ? "lag" : null, ...rest } = overrides;
       world.listener?.({
         revision: ++world.revision,
         accountId: ME,
         sessionId: 1,
-        full: false,
+        full,
+        fullCause,
         scopes,
-        ...overrides,
+        ...rest,
       });
       await settle();
     },

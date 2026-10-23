@@ -16,6 +16,7 @@ function event(overrides: Partial<AppInvalidatedEvent> = {}): AppInvalidatedEven
     accountId: "account-a",
     sessionId: 1,
     full: false,
+    fullCause: null,
     scopes: [{ kind: "spaceList" }],
     ...overrides,
   };
