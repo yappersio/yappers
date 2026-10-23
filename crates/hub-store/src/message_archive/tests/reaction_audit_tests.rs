@@ -176,7 +176,7 @@ fn reaction_repair_resumes_whole_overfull_group_even_after_partial_audit_looks_h
     {
         let mut table = write.open_table(schema::MESSAGE_ARCHIVE_REACTIONS).unwrap();
         table.remove(key.as_slice()).unwrap();
-        for marker in 0..21 {
+        for marker in 0..41 {
             let mut key = key.clone();
             key[143] = marker;
             table.insert(key.as_slice(), value.as_slice()).unwrap();
@@ -203,7 +203,7 @@ fn reaction_repair_resumes_whole_overfull_group_even_after_partial_audit_looks_h
     );
     assert!(
         audit(&store.database()).is_ok(),
-        "remaining20 structurally fit, but repair must finish"
+        "remaining40 structurally fit, but repair must finish"
     );
     set_test_batches(1, Box::new(|_| {}));
     drop(store);

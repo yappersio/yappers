@@ -422,9 +422,14 @@ impl<'app> MessageHistoryUseCases<'app> {
         {
             own.push(row.open(device)?);
         }
-        if own.len() == 20
-            && !own.iter().any(|known| known.emoji == body.emoji)
-            && own.iter().all(|body| body.present)
+        // The archive's bounds: emoji present at once, and rows a withdrawal keeps (D1-01).
+        let known = own.iter().any(|known| known.emoji == body.emoji);
+        let present_others = own
+            .iter()
+            .filter(|known| known.present && known.emoji != body.emoji)
+            .count();
+        if (!known && own.len() >= hub_store::MAX_DM_REACTION_ROWS)
+            || (body.present && present_others >= hub_store::MAX_DM_REACTION_EMOJI)
         {
             return Err(MessageHistoryError::ReactionAtCapacity);
         }
@@ -1130,7 +1135,7 @@ fn message_history_now_ms() -> Result<u64, MessageHistoryError> {
 pub enum MessageHistoryError {
     #[error("reaction target is unavailable in this conversation")]
     ReactionTargetUnavailable,
-    #[error("twenty active emoji are already held for this actor and target")]
+    #[error("this actor's emoji limit for the target is reached")]
     ReactionAtCapacity,
     #[error(transparent)]
     Outbox(#[from] OutboxStoreError),

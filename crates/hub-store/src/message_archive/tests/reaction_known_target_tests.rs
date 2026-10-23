@@ -262,7 +262,7 @@ fn known_reaction_group_cas_refuses_stale_prepare_without_erasing_newer_winner()
 }
 
 #[test]
-fn known_reaction_twenty_bound_counts_removals_and_evicts_oldest_removal_per_reactor() {
+fn known_reaction_bounds_count_present_emoji_and_keep_every_removal_per_reactor() {
     let (_dir, store, device, account, peer, target) = fixture();
     let emoji = [
         "😀", "😃", "😄", "😁", "😆", "😅", "😂", "🙂", "🙃", "😉", "😊", "😇", "🥰", "😍", "🤩",
@@ -310,10 +310,12 @@ fn known_reaction_twenty_bound_counts_removals_and_evicts_oldest_removal_per_rea
         &store, &device, account, peer, target, account, emoji[20], true, 5000, 60,
     );
     assert_eq!(apply(&store, &new), ReactionOutcome::Applied);
-    assert!(read(&store, &device, account, peer, target, account, emoji[0]).is_none());
-    let retained = read(&store, &device, account, peer, target, account, emoji[1]).unwrap();
-    assert!(!open_reaction(&device, &retained).unwrap().present);
-    assert_eq!(
+    // D1-01: the slot's reuse keeps both removals for siblings that have not read them.
+    for emoji in &emoji[..2] {
+        let retained = read(&store, &device, account, peer, target, account, emoji).unwrap();
+        assert!(!open_reaction(&device, &retained).unwrap().present);
+    }
+    let rows = |store: &Store| {
         store
             .database()
             .begin_read()
@@ -321,9 +323,46 @@ fn known_reaction_twenty_bound_counts_removals_and_evicts_oldest_removal_per_rea
             .open_table(schema::MESSAGE_ARCHIVE_REACTIONS)
             .unwrap()
             .len()
-            .unwrap(),
-        21
+            .unwrap()
+    };
+    assert_eq!(rows(&store), 22);
+    // Removals fill the group to its row bound; past it a new emoji is refused, never evicting.
+    let more = [
+        "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r",
+        "s", "t",
+    ];
+    for (i, emoji) in more[..19].iter().enumerate() {
+        let at = 6000 + 10 * i as u64;
+        let marker = 70 + 2 * i as u8;
+        let add = prepared(
+            &store, &device, account, peer, target, account, emoji, true, at, marker,
+        );
+        assert_eq!(apply(&store, &add), ReactionOutcome::Applied);
+        let remove = prepared(
+            &store,
+            &device,
+            account,
+            peer,
+            target,
+            account,
+            emoji,
+            false,
+            at + 1,
+            marker + 1,
+        );
+        assert_eq!(apply(&store, &remove), ReactionOutcome::Applied);
+    }
+    assert_eq!(rows(&store), 41);
+    let past_bound = prepared(
+        &store, &device, account, peer, target, account, more[19], true, 9000, 120,
     );
+    assert_eq!(apply(&store, &past_bound), ReactionOutcome::AtCapacity);
+    let again = prepared(
+        &store, &device, account, peer, target, account, emoji[0], true, 9001, 121,
+    );
+    assert_eq!(apply(&store, &again), ReactionOutcome::Applied);
+    assert_eq!(rows(&store), 41);
+    assert!(super::super::audit::audit(&store.database()).is_ok());
 }
 
 #[test]
@@ -1340,7 +1379,7 @@ fn copied_target_settlement_and_reaction_history_log_survive_restart_and_repair(
 }
 
 #[test]
-fn pending_settlement_twenty_cap_folds_removal_and_keeps_other_reactor_independent() {
+fn pending_settlement_emoji_cap_keeps_the_folded_removal_and_other_reactor_independent() {
     let (_dir, store, device, account, peer, _) = fixture();
     let packet = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 77);
     let emoji = [
@@ -1430,18 +1469,17 @@ fn pending_settlement_twenty_cap_folds_removal_and_keeps_other_reactor_independe
     )
     .unwrap();
     assert!(pending_bytes(&store).is_empty());
-    assert!(
-        read(
-            &store,
-            &device,
-            account,
-            peer,
-            packet.delivery_id,
-            account,
-            emoji[0]
-        )
-        .is_none()
-    );
+    let removed = read(
+        &store,
+        &device,
+        account,
+        peer,
+        packet.delivery_id,
+        account,
+        emoji[0],
+    )
+    .unwrap();
+    assert!(!open_reaction(&device, &removed).unwrap().present);
     assert_eq!(
         read(
             &store,
@@ -1478,7 +1516,7 @@ fn pending_settlement_twenty_cap_folds_removal_and_keeps_other_reactor_independe
             .iter()
             .filter(|entry| matches!(entry, MessageArchiveHistoryEntry::Reaction { .. }))
             .count(),
-        21
+        22
     );
     assert!(super::super::audit::audit(&store.database()).is_ok());
 }

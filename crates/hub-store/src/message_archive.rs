@@ -25,7 +25,7 @@ pub use carrier::{
     DM_SIBLING_CARRIER_MAX_INTENTS, DmSiblingCarrierIntent, DmSiblingCarrierSubject,
 };
 pub use pending_cleanup::PendingArchiveCleanupProgress;
-pub use reactions::ArchivedReaction;
+pub use reactions::{ArchivedReaction, MAX_DM_REACTION_EMOJI, MAX_DM_REACTION_ROWS};
 
 pub use model::{
     ArchivedAttachmentAudience, ArchivedAttachmentRef, ArchivedEdit, ArchivedMessage,
