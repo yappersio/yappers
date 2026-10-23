@@ -1091,7 +1091,7 @@ impl PerfReport {
             optional(self.process_percent, "%"),
             optional(self.product_percent, "%"),
         );
-        md.push_str("Harness timers use calling-thread CPU time on Windows and wall busy time on other platforms.\n\n");
+        md.push_str("Harness timers use calling-thread CPU time on Windows and wall busy time on other platforms. Windows GetThreadTimes advances in approximately 15.6 ms ticks: short calls and per-call maxima may be zero or whole ticks, and short-window CPU splits are quantized.\n\n");
         let _ = writeln!(
             md,
             "CPU by path: elapsed time inside each path over every device; paths nest (`admit_batch` holds the admission phases, `history_receive` its page's admission), so the shares overlap. `gossip_forward` and `account_sync_pass` are elapsed time across `.await`s, not CPU.\n\n| path | calls | total | mean | max | of product CPU |\n|---|---|---|---|---|---|"
@@ -1464,6 +1464,7 @@ mod tests {
         assert_eq!(report.write_churn[0].bytes, 1_010);
         assert!(!report.per_device[1].whole_window);
         assert!(report.markdown().contains("| admit_batch | 14 |"));
+        assert!(report.markdown().contains("15.6 ms ticks"));
     }
 
     #[test]
