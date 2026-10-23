@@ -103,7 +103,13 @@
 //! this file, as are [`owner_creates_space_with_history`],
 //! and [`spawn_real_runtime`] (ADR 0055 plan slice S17b).
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
 use hub_core::{
     channel_message_payload::CHANNEL_MESSAGE_TEXT_BYTES,
@@ -115,7 +121,7 @@ use hub_core::{
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
 use hub_net::{
     EndpointMode, IrohEndpoint, IrohEndpointAddr, IrohScopedDialer, IrohScopedListener,
-    ScopedDialer, ScopedLinkError, ScopedListener,
+    ScopedDialer, ScopedLink, ScopedLinkError, ScopedLinkFuture, ScopedListener,
 };
 use hub_store::LocalIdentity;
 
@@ -762,24 +768,24 @@ async fn requester_redeems_a_join_link_over_the_addresses_it_carries() {
     with_timeout(owner_endpoint.close()).await;
 }
 
+#[cfg(windows)]
+struct Counted(IrohScopedDialer, AtomicUsize);
+impl ScopedDialer for Counted {
+    fn dial<'a>(
+        &'a self,
+        remote: IrohEndpointAddr,
+        alpn: &'a [u8],
+    ) -> ScopedLinkFuture<'a, Result<Arc<dyn ScopedLink>, ScopedLinkError>> {
+        self.1.fetch_add(1, Ordering::Relaxed);
+        self.0.dial(remote, alpn)
+    }
+}
+
 /// QUIC drops undelivered frames on application close: definitive refusals must survive it.
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn join_refusals_over_quic_are_definitive_without_redial() {
     use hub_core::room_scoped_session::RoomScopedCloseCode;
-    use hub_net::{ScopedLink, ScopedLinkFuture};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    struct Counted(IrohScopedDialer, AtomicUsize);
-    impl ScopedDialer for Counted {
-        fn dial<'a>(
-            &'a self,
-            remote: IrohEndpointAddr,
-            alpn: &'a [u8],
-        ) -> ScopedLinkFuture<'a, Result<Arc<dyn ScopedLink>, ScopedLinkError>> {
-            self.1.fetch_add(1, Ordering::Relaxed);
-            self.0.dial(remote, alpn)
-        }
-    }
     for banned in [false, true] {
         let owner = TestAccount::create("review-refusal-owner").await;
         let requester = TestAccount::create("review-refusal-requester").await;
@@ -856,4 +862,78 @@ async fn join_refusals_over_quic_are_definitive_without_redial() {
         client.close().await;
         issuer.close().await;
     }
+}
+
+/// A fresh Space/link is redeemed immediately through the real issuer. Two transient
+/// action-admission misses after the handshake must reach the requester as BUSY and recover.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn immediate_new_space_join_retries_real_issuer_admission_until_ready() {
+    let owner = TestAccount::create("batch17c-owner").await;
+    let requester = TestAccount::create("batch17c-requester").await;
+    let issuer = owner.endpoint();
+    let client = requester.endpoint();
+    let owner_runtime = spawn_real_runtime(&owner, &issuer);
+    let dialer = Arc::new(Counted(
+        IrohScopedDialer::new(client.clone()),
+        AtomicUsize::new(0),
+    ));
+    let requester_runtime = ScopedRoomSessionRuntime::spawn(
+        Arc::clone(&requester.app),
+        requester.identity,
+        Arc::clone(&requester.device),
+        dialer.clone(),
+        Arc::new(IrohScopedListener::bind(
+            client.clone(),
+            ROOM_SCOPED_SESSION_ALPN,
+        )),
+    );
+    let now = test_now_ms();
+    let (room, channel) = owner_creates_space_with_history(&owner, now);
+    let rooms = owner.app.scoped_rooms();
+    rooms
+        .set_join_policy(&owner.device, room, RoomScopedJoinPolicy::OPEN, now + 40)
+        .unwrap();
+    let link = rooms
+        .create_join_link(
+            &owner.device,
+            room,
+            super::ScopedJoinLinkOptions {
+                expires_in_ms: None,
+                max_uses: None,
+                requires_approval: false,
+            },
+            ScopedEndpointHint::from_endpoint_addr(&issuer.addr()).unwrap(),
+            now + 50,
+        )
+        .unwrap();
+    // Per-app injection acts only in record_signed_join_request, in the join exchange. Handshake,
+    // proof of work, signing, admission, storage, and all frames use production code.
+    owner
+        .app
+        .scoped_room_runtime
+        .unavailable_join_admissions
+        .store(2, Ordering::Relaxed);
+    let outcome = with_timeout(requester_runtime.redeem_join_link(link, None, None))
+        .await
+        .unwrap();
+    assert_eq!(outcome, ScopedJoinLinkRedemption::Joined(room));
+    assert_eq!(
+        owner
+            .app
+            .scoped_room_runtime
+            .unavailable_join_admissions
+            .load(Ordering::Relaxed),
+        0
+    );
+    assert_eq!(
+        dialer.1.load(Ordering::Relaxed),
+        4,
+        "one work ask, two BUSY refusals, then a successful join"
+    );
+    wait_for(|| has_message_text(&requester, room, channel, "before you joined")).await;
+    requester_runtime.shutdown().await.unwrap();
+    owner_runtime.shutdown().await.unwrap();
+    client.close().await;
+    issuer.close().await;
 }

@@ -282,6 +282,20 @@ impl ScopedRoomUseCases {
         now_ms: u64,
         pending_since_ms: Option<u64>,
     ) -> Result<ScopedJoinRequestRecorded, ScopedJoinRequestError> {
+        #[cfg(test)]
+        if self
+            .app
+            .scoped_room_runtime
+            .unavailable_join_admissions
+            .fetch_update(
+                std::sync::atomic::Ordering::Relaxed,
+                std::sync::atomic::Ordering::Relaxed,
+                |left| left.checked_sub(1),
+            )
+            .is_ok()
+        {
+            return Err(ScopedRoomError::ActionAdmissionUnavailable.into());
+        }
         if request.statement.room_id != room_id
             || !request_fresh(request.statement.requested_at_ms, now_ms)
             || link.expires_at_ms.is_some_and(|until| now_ms >= until)

@@ -283,7 +283,7 @@ impl AccountSyncRuntime {
             .await?)
     }
 
-    /// A trusted local connectivity/resume event, never a peer or account mutation wake.
+    /// Queue a trusted local connectivity/resume signal for the trailing recovery gate.
     pub(crate) async fn reprobe_parked(&self) -> Result<(), AccountSyncRuntimeError> {
         self.actor
             .request(|reply| RuntimeCommand::ReprobeParked { reply })

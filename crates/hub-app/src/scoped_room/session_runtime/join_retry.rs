@@ -37,7 +37,8 @@ impl ScopedJoinLinkRedemptionError {
             _ => return None,
         };
         // Longer refusals belong to the caller; never shorten the peer's requested wait.
-        (ms <= 5_000).then(|| Duration::from_millis(u64::from(ms)))
+        (ms < crate::scoped_room::join::JOIN_WORK_BUSY_RETRY_AFTER_MS)
+            .then(|| Duration::from_millis(u64::from(ms)))
     }
 }
 
@@ -94,6 +95,39 @@ mod tests {
         assert!(result.unwrap_err().is_transient());
         assert_eq!(calls, 4);
         assert_eq!(start.elapsed(), Duration::from_millis(3_500));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn verification_rate_busy_is_definitive_in_every_phase() {
+        for ms in [5_000, 5_001] {
+            for phase in 0..3 {
+                let code = RoomScopedCloseCode::BUSY.code();
+                let mut error = Some(match phase {
+                    0 => ScopedSessionError::ClosedByPeer {
+                        code,
+                        retry_after_ms: Some(ms),
+                    }
+                    .into(),
+                    1 => ScopedJoinError::ClosedByPeer {
+                        code,
+                        retry_after_ms: Some(ms),
+                    }
+                    .into(),
+                    _ => ScopedJoinError::Sync(ScopedSyncError::ClosedByPeer {
+                        code,
+                        retry_after_ms: Some(ms),
+                    })
+                    .into(),
+                });
+                let start = tokio::time::Instant::now();
+                let result: Result<(), _> = retry(|| {
+                    std::future::ready(Err(error.take().expect("rate BUSY must not redial")))
+                })
+                .await;
+                assert!(!result.unwrap_err().is_transient());
+                assert_eq!(start.elapsed(), Duration::ZERO);
+            }
+        }
     }
 
     #[test]
