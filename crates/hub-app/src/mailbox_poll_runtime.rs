@@ -61,14 +61,12 @@ pub struct MailboxPollRuntimeConfig {
     /// Maximum fetched items per destination; one round is capped at 32 and
     /// one ten-round trigger quantum at 320 total.
     pub max_items: u16,
-    /// The mailbox this process serves itself (the desktop's embedded one).
-    /// A grace route that names it is never polled: the account endpoint
-    /// would dial its own process through the network, and a hung handshake
-    /// there cost a poll every interval. What friends still submit there
-    /// during the grace waits in that store until it expires; their direct
-    /// delivery and the account's sibling history sync cover it. The current
-    /// route is always polled, since an account whose card names the
-    /// embedded mailbox has no other.
+    /// The mailbox this process serves itself (the desktop's embedded one),
+    /// which the message clock never asks for the time. It is polled like any
+    /// other destination, as a grace route too (D1-05): what friends queued
+    /// there before a switch to another mailbox is fetched until the grace
+    /// ends, and each destination polls on its own, so a slow one delays no
+    /// other.
     pub local_mailbox: Option<IrohEndpointId>,
 }
 
@@ -697,21 +695,6 @@ impl<P: MailboxPoller> PollScheduler<P> {
     }
 }
 
-/// The destinations actually polled: every one but a grace route naming the
-/// process's own mailbox (see [`MailboxPollRuntimeConfig::local_mailbox`]).
-fn poll_targets(
-    destinations: &MailboxPollDestinations,
-    local_mailbox: Option<IrohEndpointId>,
-) -> Vec<IrohEndpointAddr> {
-    destinations
-        .as_slice()
-        .iter()
-        .enumerate()
-        .filter(|(index, destination)| *index == 0 || Some(destination.id) != local_mailbox)
-        .map(|(_, destination)| destination.clone())
-        .collect()
-}
-
 async fn poll_destination<P: MailboxPoller>(
     poller: Arc<P>,
     destination: IrohEndpointAddr,
@@ -755,7 +738,6 @@ async fn run_runtime<P: MailboxPoller>(
     startup_reply: PollReply,
     mut command_rx: mpsc::Receiver<RuntimeCommand>,
 ) {
-    let local_mailbox = scheduler.config.local_mailbox;
     let mut observed_addr = endpoint.addr();
     // Code review P1 #10: polls follow a deadline, not a ticker, so a missed one after sleep
     // fires once; rounds where every mailbox failed back off (jittered) up to
@@ -763,7 +745,7 @@ async fn run_runtime<P: MailboxPoller>(
     let interval = scheduler.config.interval;
     let mut next_poll = tokio::time::Instant::now() + interval;
     let mut poll_failures = 0_u32;
-    scheduler.set_destinations(poll_targets(&destinations, local_mailbox));
+    scheduler.set_destinations(destinations.as_slice().to_vec());
     let _ = scheduler.request_poll(MailboxPollTrigger::Startup, startup_reply);
     let mut receipt_retry = Some(spawn_receipt_retry(&scheduler.poller));
     loop {
@@ -778,7 +760,7 @@ async fn run_runtime<P: MailboxPoller>(
                     let changed = destinations != next;
                     if changed {
                         destinations = next;
-                        scheduler.set_destinations(poll_targets(&destinations, local_mailbox));
+                        scheduler.set_destinations(destinations.as_slice().to_vec());
                         poll_failures = 0;
                         scheduler.trigger_automatic(MailboxPollTrigger::DestinationsChanged);
                     }
@@ -1098,21 +1080,6 @@ mod tests {
     }
 
     #[test]
-    fn poll_targets_drop_only_a_grace_route_to_the_local_mailbox() {
-        let current = addr(1);
-        let local = addr(2);
-        let grace = MailboxPollDestinations::new(vec![current.clone(), local.clone()]).unwrap();
-        assert_eq!(poll_targets(&grace, Some(local.id)), vec![current.clone()]);
-        assert_eq!(poll_targets(&grace, None).len(), 2);
-        // An account whose card names the embedded mailbox has no other route.
-        let embedded = MailboxPollDestinations::new(vec![local.clone(), current.clone()]).unwrap();
-        assert_eq!(
-            poll_targets(&embedded, Some(local.id)),
-            vec![local, current]
-        );
-    }
-
-    #[test]
     fn request_ids_and_partial_attempt_reports_remain_distinct() {
         let mut entropy = SequenceEntropy(10);
         let first_ids = next_request_ids(&mut entropy).unwrap();
@@ -1255,23 +1222,33 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_grace_route_to_the_local_mailbox_is_never_polled() {
+    async fn a_grace_route_to_the_local_mailbox_is_still_polled() {
+        // D1-05: what friends queued in the embedded mailbox before a switch to another one is
+        // fetched through the grace.
         let endpoint = local_endpoint(40).await;
         let current = addr(41);
         let local = addr(42);
         let config = MailboxPollRuntimeConfig::new(Duration::from_secs(3_600), 16)
             .unwrap()
             .with_local_mailbox(local.id);
-        let (mut runtime, mut received) =
-            spawn_fake(None, endpoint.clone(), vec![current.clone(), local], config);
+        let (mut runtime, mut received) = spawn_fake(
+            None,
+            endpoint.clone(),
+            vec![current.clone(), local.clone()],
+            config,
+        );
         assert_eq!(
             runtime.wait_startup().await.unwrap().destinations_attempted,
-            1
+            2
         );
-        assert_eq!(runtime.poll_now().await.unwrap().destinations_attempted, 1);
+        assert_eq!(runtime.poll_now().await.unwrap().destinations_attempted, 2);
         runtime.shutdown().await.unwrap();
         endpoint.close().await;
-        assert_eq!(drain(&mut received), vec![current.id, current.id]);
+        let calls = drain(&mut received);
+        assert_eq!(calls.len(), 4);
+        for polled in [current.id, local.id] {
+            assert_eq!(calls.iter().filter(|call| **call == polled).count(), 2);
+        }
     }
 
     #[tokio::test]
