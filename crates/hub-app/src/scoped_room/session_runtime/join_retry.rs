@@ -18,27 +18,30 @@ impl ScopedJoinLinkRedemptionError {
     }
 
     fn busy_delay(&self) -> Option<Duration> {
-        let ms = match self {
+        let (ms, handshake) = match self {
             Self::HandshakeFailed(ScopedSessionError::AuthorityBusy { retry_after_ms }) => {
-                *retry_after_ms
+                (*retry_after_ms, true)
             }
             Self::HandshakeFailed(ScopedSessionError::ClosedByPeer {
                 code,
                 retry_after_ms: Some(ms),
-            })
-            | Self::JoinRefused(ScopedJoinError::ClosedByPeer {
+            }) if *code == RoomScopedCloseCode::BUSY.code() => (*ms, true),
+            Self::JoinRefused(ScopedJoinError::ClosedByPeer {
                 code,
                 retry_after_ms: Some(ms),
             })
             | Self::JoinRefused(ScopedJoinError::Sync(ScopedSyncError::ClosedByPeer {
                 code,
                 retry_after_ms: Some(ms),
-            })) if *code == RoomScopedCloseCode::BUSY.code() => *ms,
+            })) if *code == RoomScopedCloseCode::BUSY.code() => (*ms, false),
             _ => return None,
         };
-        // Longer refusals belong to the caller; never shorten the peer's requested wait.
-        (ms < crate::scoped_room::join::JOIN_WORK_BUSY_RETRY_AFTER_MS)
-            .then(|| Duration::from_millis(u64::from(ms)))
+        let allowed = if handshake {
+            ms <= crate::scoped_room::authority_budget::AUTHORITY_BUSY_RETRY_AFTER_MS
+        } else {
+            ms < crate::scoped_room::join::JOIN_WORK_BUSY_RETRY_AFTER_MS
+        };
+        allowed.then(|| Duration::from_millis(u64::from(ms)))
     }
 }
 
@@ -98,9 +101,9 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn verification_rate_busy_is_definitive_in_every_phase() {
+    async fn verification_rate_busy_is_definitive_only_during_join() {
         for ms in [5_000, 5_001] {
-            for phase in 0..3 {
+            for phase in 1..3 {
                 let code = RoomScopedCloseCode::BUSY.code();
                 let mut error = Some(match phase {
                     0 => ScopedSessionError::ClosedByPeer {
@@ -128,6 +131,38 @@ mod tests {
                 assert_eq!(start.elapsed(), Duration::ZERO);
             }
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn handshake_authority_busy_5000_retries_with_the_advertised_wait_and_a_cap() {
+        for wire in [false, true] {
+            let start = tokio::time::Instant::now();
+            let mut calls = 0;
+            let result: Result<(), _> = retry(|| {
+                calls += 1;
+                let error = if wire {
+                    ScopedSessionError::ClosedByPeer {
+                        code: RoomScopedCloseCode::BUSY.code(),
+                        retry_after_ms: Some(5_000),
+                    }
+                } else {
+                    ScopedSessionError::AuthorityBusy {
+                        retry_after_ms: 5_000,
+                    }
+                };
+                std::future::ready(Err(error.into()))
+            })
+            .await;
+            assert!(result.unwrap_err().is_transient());
+            assert_eq!(calls, 4);
+            assert_eq!(start.elapsed(), Duration::from_secs(15));
+        }
+        assert!(
+            !ScopedJoinLinkRedemptionError::HandshakeFailed(ScopedSessionError::AuthorityBusy {
+                retry_after_ms: 5_001
+            })
+            .is_transient()
+        );
     }
 
     #[test]

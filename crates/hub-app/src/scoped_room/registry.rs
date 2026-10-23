@@ -483,6 +483,7 @@ const KEYS_WANTED: usize = 1_024;
 
 #[derive(Default)]
 pub(crate) struct ScopedRoomRuntime {
+    pub(super) join_catch_ups: super::join_catch_up::CatchUps,
     #[cfg(test)]
     pub(super) unavailable_join_admissions: std::sync::atomic::AtomicUsize,
     group_calls: super::group_calls::GroupCalls,
@@ -880,6 +881,20 @@ impl ScopedRoomRuntime {
             unadmitted.pop_front();
         }
         unadmitted.push_back(authority);
+    }
+
+    /// Verified handshake authority, still memory-only until membership is admitted.
+    pub(super) fn held_unadmitted(
+        &self,
+        room: RoomId,
+        account: AccountId,
+    ) -> Option<Arc<AcceptedRoomAccountAuthority>> {
+        self.unadmitted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|held| (held.room_id(), held.account_id()) == (room, account))
+            .cloned()
     }
 
     /// The authority held for `account_id` in `room_id`, removed from the book.
