@@ -543,7 +543,7 @@ use hub_core::{
 use hub_crypto::{ChannelEpochKey, DeviceKeyBundle, EntropySource, OsEntropy};
 use hub_room::{
     AcceptedRoomAccountAuthority, ContentNeed, GovernanceInput, GovernanceState, GovernanceView,
-    LaneChainId, ScopedAuthorization, ScopedRejectReason, StatementReading,
+    LaneChainId, ScopedAuthorization, ScopedChannelKeyEpoch, ScopedRejectReason, StatementReading,
 };
 use hub_store::{RoomScopedAdmissionBatch, RoomScopedAdmissionObject};
 
@@ -4018,14 +4018,9 @@ impl ScopedRoomUseCases {
     ) -> Result<Option<Arc<ChannelEpochKey>>, ScopedRoomError> {
         // An old plaintext cache cannot bless a Pending/ineffective Root.
         let state = governance::state(&self.app, room_id)?;
-        let Some(epoch) = state.channel_key_epoch_by_id(channel_id, epoch_id).cloned() else {
+        let Some(epoch) = readable_epoch(&self.app, &state, channel_id, epoch_id)? else {
             return Ok(None);
         };
-        match key_bundle::epoch_sealing(&self.app, &state, &epoch) {
-            Ok(_) => {}
-            Err(ScopedRoomError::Pending { .. }) => return Ok(None),
-            Err(other) => return Err(other),
-        }
         if let Some(cached) = self
             .app
             .scoped_room_runtime
@@ -4881,6 +4876,45 @@ impl ScopedRoomUseCases {
         }
         Ok(())
     }
+}
+
+/// `epoch_id` of `channel_id` as `state` admits it, when this device can
+/// tell how its key is sealed (`key_bundle::epoch_sealing`): `None` for an
+/// epoch not the channel's, or one whose bundle Root it cannot verify yet,
+/// whose key no cached copy may stand in for.
+fn readable_epoch(
+    app: &HubApp,
+    state: &GovernanceState,
+    channel_id: RoomChannelId,
+    epoch_id: ChannelKeyEpochId,
+) -> Result<Option<ScopedChannelKeyEpoch>, ScopedRoomError> {
+    let Some(epoch) = state.channel_key_epoch_by_id(channel_id, epoch_id).cloned() else {
+        return Ok(None);
+    };
+    match key_bundle::epoch_sealing(app, state, &epoch) {
+        Ok(_) => Ok(Some(epoch)),
+        Err(ScopedRoomError::Pending { .. }) => Ok(None),
+        Err(other) => Err(other),
+    }
+}
+
+/// The key of `epoch_id` this process opened already, as
+/// [`ScopedRoomUseCases::resolve_channel_epoch_key`] hands it out under
+/// `state`: the process-local cache's copy, past the same
+/// [`readable_epoch`] check. It needs no device, so an admission derives
+/// with it what this device's decrypt worker would
+/// (`index::IndexBatch::derive_folded`); `None` while nothing opened the key
+/// this run, and the content waits for the worker.
+fn cached_channel_epoch_key(
+    app: &HubApp,
+    state: &GovernanceState,
+    channel_id: RoomChannelId,
+    epoch_id: ChannelKeyEpochId,
+) -> Result<Option<Arc<ChannelEpochKey>>, ScopedRoomError> {
+    if readable_epoch(app, state, channel_id, epoch_id)?.is_none() {
+        return Ok(None);
+    }
+    Ok(app.scoped_room_runtime.cached_channel_epoch_key(epoch_id))
 }
 
 /// The message a committed send request names, when it was sent to

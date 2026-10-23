@@ -10,7 +10,10 @@
 //! S46f reactions count once this device's decrypt worker derives them
 //! (`super::derived`); the tests at the end cover the worker itself.
 
-use std::sync::Arc;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use hub_core::{
     channel_object::derive_channel_object_commitment_digest,
@@ -29,7 +32,7 @@ use hub_core::{
 use hub_crypto::{ChannelEpochKey, DeviceKeyBundle, OsEntropy, VaultPassword};
 use hub_net::FilesystemBlobStore;
 use hub_room::ScopedRejectReason;
-use hub_store::LocalIdentity;
+use hub_store::{LocalIdentity, RoomScopedIndexTable};
 
 use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
 
@@ -1563,6 +1566,236 @@ fn an_objects_refill_re_derives_and_invalidates() {
         view_of(&member, message).reactions,
         vec![chip(THUMBS_UP, 1, false)]
     );
+}
+
+// ---------------------------------------------------------------------------
+// S5: the decrypt fold (`super::index`'s `IndexBatch::derive_folded`).
+// ---------------------------------------------------------------------------
+
+/// Every row `account` holds that this device's worker files: reaction
+/// states and chips, attachment references, and mentions.
+fn worker_rows(account: &TestAccount) -> BTreeMap<(RoomScopedIndexTable, Vec<u8>), Vec<u8>> {
+    let store = account.app.store();
+    let mut rows = derived::derived_rows(store).expect("read the derived rows");
+    for (key, value) in store
+        .room_scoped_index_range(
+            RoomScopedIndexTable::Mentions,
+            &[],
+            &[u8::MAX; 256],
+            usize::MAX,
+        )
+        .expect("read the mentions")
+    {
+        rows.insert((RoomScopedIndexTable::Mentions, key), value);
+    }
+    rows
+}
+
+/// `author`'s writer lane of `channel_id`, as `holder` holds it.
+fn lane_of(
+    holder: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    author: AccountId,
+) -> RoomScopeIdBody {
+    authoring::channel_writer_scopes(&holder.app, room_id, channel_id)
+        .expect("list the channel's lanes")
+        .into_iter()
+        .find(|lane| lane.subject_account_id == Some(author))
+        .expect("the author's lane")
+}
+
+/// S5: a device that opened a channel's key already derives each new create
+/// of another account in the admission storing it -- the attachment
+/// references and the mention of the local account its worker would file,
+/// filed by the worker's own code -- and publishes the channel once. No
+/// decrypt queue row is left, and the worker, handed the same creates
+/// again, files exactly the same rows and counts the same mention.
+#[tokio::test]
+async fn a_folded_create_files_what_the_worker_files() {
+    let owner = TestAccount::create("s5-fold-owner");
+    let member = TestAccount::create("s5-fold-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, 1_000);
+    catch_up(&owner, &member, room_id, channel_id);
+    // Sending its question opens the channel's key on the member's device.
+    let question = send(&member, room_id, channel_id, "a question", 1_100);
+    import_scope(
+        &member,
+        &owner,
+        room_id,
+        lane_of(&member, room_id, channel_id, member.account_id()),
+    );
+    let plain = send(&owner, room_id, channel_id, "plain", 1_200);
+    let dir = tempfile::tempdir().expect("create a blob directory");
+    let with_file = send_attachment(&owner, room_id, channel_id, dir.path(), 1_210).await;
+    let answer = owner
+        .app
+        .scoped_rooms()
+        .send_reply(
+            owner.device(),
+            room_id,
+            channel_id,
+            "an answer",
+            question.create_operation_id,
+            1_220,
+        )
+        .expect("answer the question");
+
+    let knobs = member.app.scoped_room_runtime.index_knobs();
+    let _ = knobs.take_published_channels();
+    import_scope(
+        &owner,
+        &member,
+        room_id,
+        lane_of(&owner, room_id, channel_id, owner.account_id()),
+    );
+    assert!(queue_states(&member, room_id).is_empty(), "nothing is left");
+    assert_eq!(
+        knobs.take_published_channels(),
+        vec![BTreeSet::from([channel_id])],
+        "the channel is published once"
+    );
+    let topic = index::channel_topic(room_id, channel_id).expect("the channel's topic");
+    assert_eq!(
+        derived::message_rows(member.app.store(), topic, with_file.create_operation_id)
+            .expect("count the attachment message's rows"),
+        1,
+        "its references"
+    );
+    let folded = worker_rows(&member);
+    assert_eq!(
+        folded
+            .keys()
+            .filter(|(table, _)| *table == RoomScopedIndexTable::Mentions)
+            .count(),
+        1,
+        "the answer mentions the member"
+    );
+    let history = governance::state(&member.app, room_id)
+        .expect("read the member's governance")
+        .channel_history(member.account_id(), channel_id)
+        .expect("the member reads the channel");
+    let mentions = || {
+        member
+            .app
+            .scoped_rooms()
+            .unread_mentions(room_id, channel_id, member.account_id(), history)
+            .expect("count the mentions")
+    };
+    assert_eq!(mentions(), (1, false));
+
+    // The worker, handed the same creates, derives each and files alike.
+    let epoch = governance::state(&member.app, room_id)
+        .expect("read the member's governance")
+        .channel_key_epoch(channel_id)
+        .expect("the channel has an epoch")
+        .epoch_id;
+    let mut batch = index::IndexBatch::new(&member.app, room_id);
+    for create in [
+        plain.create_operation_id,
+        with_file.create_operation_id,
+        answer.operation_id,
+    ] {
+        derived::queue(batch.rows(), room_id, epoch, create).expect("queue the create");
+    }
+    let delta = batch.into_delta().expect("the queue rows");
+    member
+        .app
+        .store()
+        .commit_room_scoped_index_deferred(&delta)
+        .expect("commit the queue rows");
+    assert_eq!(queue_states(&member, room_id), [0, 0, 0]);
+    let _ = knobs.take_derives();
+    assert!(
+        member
+            .app
+            .scoped_rooms()
+            .run_decrypt_chunk(member.device(), room_id)
+            .expect("run a worker transaction")
+            .emptied
+    );
+    assert_eq!(knobs.take_derives(), (3, 1), "the worker derived all three");
+    assert_eq!(worker_rows(&member), folded);
+    assert_eq!(mentions(), (1, false));
+}
+
+/// S5: a device that has not opened a channel's key this run leaves a new
+/// create to its worker, as before; once the worker opened the key, the
+/// next create derives in the admission storing it.
+#[test]
+fn a_create_whose_key_is_not_cached_waits_for_the_worker() {
+    let owner = TestAccount::create("s5-miss-owner");
+    let member = TestAccount::create("s5-miss-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, 1_000);
+    let first = send(&owner, room_id, channel_id, LONG_TEXT, 1_100);
+    catch_up(&owner, &member, room_id, channel_id);
+    assert_eq!(
+        queued_operations(&member, room_id),
+        vec![first.create_operation_id]
+    );
+    let chunk = member
+        .app
+        .scoped_rooms()
+        .run_decrypt_chunk(member.device(), room_id)
+        .expect("run a worker transaction");
+    assert!(chunk.emptied, "{chunk:?}");
+    assert_eq!(chunk.channels, BTreeSet::from([channel_id]));
+
+    let second = send(&owner, room_id, channel_id, LONG_TEXT, 1_200);
+    let knobs = member.app.scoped_room_runtime.index_knobs();
+    let _ = knobs.take_published_channels();
+    catch_up(&owner, &member, room_id, channel_id);
+    assert!(
+        queue_states(&member, room_id).is_empty(),
+        "the second derived in its admission"
+    );
+    assert_eq!(
+        knobs.take_published_channels(),
+        vec![BTreeSet::from([channel_id])]
+    );
+    assert_eq!(view_of(&member, second).message_id, second.message_id);
+}
+
+/// S5: what the fold does not take stays the worker's on a device holding
+/// the channel's key: an edit, and a create its edit revises in the same
+/// admission, are both queued, and the worker derives them as before.
+#[test]
+fn an_edit_and_the_create_it_revises_stay_queued_with_the_key_held() {
+    let owner = TestAccount::create("s5-edit-owner");
+    let member = TestAccount::create("s5-edit-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, 1_000);
+    catch_up(&owner, &member, room_id, channel_id);
+    // Sending opens the channel's key on the member's device.
+    send(&member, room_id, channel_id, "hello", 1_100);
+    let message = send(&owner, room_id, channel_id, LONG_TEXT, 1_200);
+    let edit = owner
+        .app
+        .scoped_rooms()
+        .edit_text(
+            owner.device(),
+            room_id,
+            channel_id,
+            message.create_operation_id,
+            "an edited message",
+            1_210,
+        )
+        .expect("edit the message");
+    catch_up(&owner, &member, room_id, channel_id);
+    let queued: BTreeSet<RoomOperationId> =
+        queued_operations(&member, room_id).into_iter().collect();
+    assert_eq!(
+        queued,
+        BTreeSet::from([message.create_operation_id, edit.operation_id])
+    );
+    assert!(
+        member
+            .app
+            .scoped_rooms()
+            .run_decrypt_chunk(member.device(), room_id)
+            .expect("run a worker transaction")
+            .emptied
+    );
+    assert!(queue_states(&member, room_id).is_empty());
 }
 
 // ---------------------------------------------------------------------------

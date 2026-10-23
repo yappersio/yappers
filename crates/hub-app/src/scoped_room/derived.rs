@@ -22,6 +22,15 @@
 //! its message holds already, so a plain text message costs its admission
 //! no queue row and the worker no transaction.
 //!
+//! S5, the decrypt fold: an admission whose new create of a message nothing
+//! touches yet would queue it derives it in its own transaction instead,
+//! while this process holds the epoch's key already
+//! (`super::cached_channel_epoch_key`) and the object is in the batch or
+//! the store -- judged as the worker judges it and filed by the worker's
+//! own code ([`file_revision`]), its channel published once it commits
+//! ([`publish_channels`]). Everything else is queued as before: edits, held
+//! positions, reaction states, and keys this process has not opened.
+//!
 //! # Edits
 //!
 //! An edit changes a message's text only: the attachments and the reply a
@@ -97,6 +106,7 @@
 //! row queues a channel's or a reactor's states again, a chunk at a time.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet, btree_map},
     sync::{Arc, Mutex, PoisonError, TryLockError, Weak},
     time::Duration,
@@ -109,7 +119,10 @@ use hub_core::{
     channel_publication::{ChannelObjectPublication, decode_scoped_channel_publication},
     codec::{decode_canonical_body, encode_canonical_body},
     content::{CONTENT_AEAD_TAG_BYTES, CONTENT_CONTAINER_PREFIX_BYTES},
-    ids::{ChannelKeyEpochId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
+    ids::{
+        ChannelKeyEpochId, ChannelObjectCommitmentDigest, RoomChannelId, RoomId, RoomOperationId,
+        RoomScopeId,
+    },
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_reaction::ReactionSetPayload,
 };
@@ -808,9 +821,8 @@ impl Worker<'_> {
         };
         match item.kind {
             DerivedKind::Revision => {
-                // A revision that does not decode references and mentions
-                // nothing. An edit's attachments and reply are its
-                // create's (`super::projection::shown_revision`).
+                // An edit's attachments and reply are its create's
+                // (`super::projection::shown_revision`).
                 let mut body = ChannelMessageBody::decode(&plaintext).ok();
                 if operation_id != item.target
                     && let Some(edit) = body.take()
@@ -820,66 +832,17 @@ impl Worker<'_> {
                         None => edit,
                     });
                 }
-                let origins: BTreeSet<RoomOperationId> = body
-                    .as_ref()
-                    .map(|body| {
-                        body.payload
-                            .attachments
-                            .as_slice()
-                            .iter()
-                            .map(|reference| reference.origin_operation_id)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                set_references(self.batch.rows(), item.topic, item.target, &origins)?;
-                if let Some((created_at_ms, _)) = self.batch.create_of(item.target)? {
-                    let mentions = match &body {
-                        Some(body) => self.mentions_local(&item, body)?,
-                        None => false,
-                    };
-                    set_mention(
-                        self.batch.rows(),
-                        item.topic,
-                        item.target,
-                        created_at_ms,
-                        mentions,
-                    )?;
-                }
+                file_revision(
+                    &self.uses.app,
+                    self.room_id,
+                    &mut self.batch,
+                    &item,
+                    body.as_ref(),
+                )?;
                 self.channels.insert(item.channel_id);
             }
         }
         Ok(Outcome::Done)
-    }
-
-    /// Whether `body`, the current revision `item` of another account's
-    /// message, mentions the local account (see the module doc's
-    /// "Mentions"): names its display name in the room, or answers one of
-    /// its messages.
-    fn mentions_local(
-        &self,
-        item: &DeriveItem,
-        body: &ChannelMessageBody,
-    ) -> Result<bool, ScopedRoomError> {
-        let app = &self.uses.app;
-        let local_account_id = app.scoped_room_runtime.local_account_id(app.store())?;
-        if item.account_id == local_account_id {
-            return Ok(false);
-        }
-        if let Some(reply) = &body.reply_to
-            && self
-                .batch
-                .create_of(reply.target_operation_id)?
-                .is_some_and(|(_, author)| author == local_account_id)
-        {
-            return Ok(true);
-        }
-        let Some(text) = body.payload.text.as_ref() else {
-            return Ok(false);
-        };
-        Ok(
-            member_profiles::member_name(app, self.room_id, local_account_id, local_account_id)
-                .is_some_and(|(name, _)| mentions_name(text.as_str(), &name)),
-        )
     }
 
     /// The body of the create `item` is an edit of: `None` while its object
@@ -925,22 +888,108 @@ impl Worker<'_> {
         let Some(operation) = store.room_scoped_durable_operation(lane_scope, operation_id)? else {
             return Ok(None);
         };
-        let Ok(publication) = decode_scoped_channel_publication(&operation) else {
-            return Ok(None);
-        };
-        let Ok(object_id) = derive_channel_object_commitment_digest(&publication.commitment) else {
-            return Ok(None);
-        };
-        let Some(object) = store.room_scoped_object(object_id)? else {
-            return Ok(None);
-        };
-        Ok(hub_crypto::open_channel_object_with_epoch(
-            epoch_key,
-            &publication.commitment,
-            &object.ciphertext,
-        )
-        .ok())
+        open_publication(&operation, epoch_key, |object_id| {
+            Ok(store
+                .room_scoped_object(object_id)?
+                .map(|object| Cow::Owned(object.ciphertext)))
+        })
     }
+}
+
+/// The plaintext of the publication `operation` makes, under `epoch_key`,
+/// its object's ciphertext read by `ciphertext`: `None` when the
+/// publication does not decode, its object is not held, or it does not
+/// open.
+pub(super) fn open_publication<'o>(
+    operation: &SignedRoomScopedOperation,
+    epoch_key: &ChannelEpochKey,
+    ciphertext: impl FnOnce(
+        ChannelObjectCommitmentDigest,
+    ) -> Result<Option<Cow<'o, [u8]>>, ScopedRoomError>,
+) -> Result<Option<Vec<u8>>, ScopedRoomError> {
+    let Ok(publication) = decode_scoped_channel_publication(operation) else {
+        return Ok(None);
+    };
+    let Ok(object_id) = derive_channel_object_commitment_digest(&publication.commitment) else {
+        return Ok(None);
+    };
+    let Some(ciphertext) = ciphertext(object_id)? else {
+        return Ok(None);
+    };
+    Ok(
+        hub_crypto::open_channel_object_with_epoch(epoch_key, &publication.commitment, &ciphertext)
+            .ok(),
+    )
+}
+
+/// Files what the current revision `item` derives, `body` its plaintext as
+/// it shows (`None` for one that does not decode, which references and
+/// mentions nothing): the attachments it references and whether it
+/// mentions the local account. What this device's worker files, and an
+/// admission that derives a new create in its own transaction
+/// (`super::index::IndexBatch::derive_folded`) alike.
+pub(super) fn file_revision(
+    app: &HubApp,
+    room_id: RoomId,
+    batch: &mut IndexBatch<'_>,
+    item: &DeriveItem,
+    body: Option<&ChannelMessageBody>,
+) -> Result<(), ScopedRoomError> {
+    let origins: BTreeSet<RoomOperationId> = body
+        .map(|body| {
+            body.payload
+                .attachments
+                .as_slice()
+                .iter()
+                .map(|reference| reference.origin_operation_id)
+                .collect()
+        })
+        .unwrap_or_default();
+    set_references(batch.rows(), item.topic, item.target, &origins)?;
+    if let Some((created_at_ms, _)) = batch.create_of(item.target)? {
+        let mentions = match body {
+            Some(body) => mentions_local(app, room_id, batch, item, body)?,
+            None => false,
+        };
+        set_mention(
+            batch.rows(),
+            item.topic,
+            item.target,
+            created_at_ms,
+            mentions,
+        )?;
+    }
+    Ok(())
+}
+
+/// Whether `body`, the current revision `item` of another account's
+/// message, mentions the local account (see the module doc's "Mentions"):
+/// names its display name in the room, or answers one of its messages.
+fn mentions_local(
+    app: &HubApp,
+    room_id: RoomId,
+    batch: &IndexBatch<'_>,
+    item: &DeriveItem,
+    body: &ChannelMessageBody,
+) -> Result<bool, ScopedRoomError> {
+    let local_account_id = app.scoped_room_runtime.local_account_id(app.store())?;
+    if item.account_id == local_account_id {
+        return Ok(false);
+    }
+    if let Some(reply) = &body.reply_to
+        && batch
+            .create_of(reply.target_operation_id)?
+            .is_some_and(|(_, author)| author == local_account_id)
+    {
+        return Ok(true);
+    }
+    let Some(text) = body.payload.text.as_ref() else {
+        return Ok(false);
+    };
+    Ok(
+        member_profiles::member_name(app, room_id, local_account_id, local_account_id)
+            .is_some_and(|(name, _)| mentions_name(text.as_str(), &name)),
+    )
 }
 
 /// The epochs none of whose counting grants to this device gave the
@@ -1239,6 +1288,10 @@ pub(super) fn publish_channels(app: &HubApp, room_id: RoomId, channels: &BTreeSe
     if channels.is_empty() {
         return;
     }
+    #[cfg(test)]
+    app.scoped_room_runtime
+        .index_knobs()
+        .note_published_channels(channels);
     app.scoped_room_runtime
         .bundle_sources()
         .permission_ready(room_id, channels);

@@ -97,12 +97,14 @@
 //! from it.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet, btree_map},
     sync::Arc,
 };
 
 use hub_core::{
     channel_epoch_key_grant::{CompactKeyGrantDevice, CompactKeyGrantGroup, KeyGrantor},
+    channel_message_payload::ChannelMessageBody,
     channel_object::{RoomScopedMessageIdBody, derive_room_scoped_message_id},
     channel_publication::{
         ChannelPublicationError, ChannelPublicationKind, decode_scoped_channel_publication,
@@ -113,8 +115,8 @@ use hub_core::{
     },
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     ids::{
-        AccountId, ChannelKeyEpochId, DeviceId, RoomChannelId, RoomId, RoomMessageId,
-        RoomOperationId, RoomScopeId,
+        AccountId, ChannelKeyEpochId, ChannelObjectCommitmentDigest, DeviceId, RoomChannelId,
+        RoomId, RoomMessageId, RoomOperationId, RoomScopeId,
     },
     room_operation::RoomOperationKind,
     room_permissions::RoomPermissions,
@@ -128,6 +130,7 @@ use hub_core::{
         keys_sealed_v2_grantor, room_scoped_writer_action_kind,
     },
 };
+use hub_crypto::ChannelEpochKey;
 use hub_room::{
     ChainAnchors, ContentNeed, GovernanceState, GovernanceView, LaneChainId, LaneChainOperations,
     LaneForks, LaneOverlay, LaneProfile, LaneSegment, LaneVerdict, ScopedAuthorization,
@@ -1986,6 +1989,11 @@ pub(super) struct IndexBatch<'a> {
     /// at -- this device's clock plus `ALLOWED_CLOCK_SKEW_MS` -- read once per
     /// batch.
     due_bound: Option<u64>,
+    /// S5, the decrypt fold: `None` while this batch queues what it derives
+    /// for this device's worker; while an admission's batch folds
+    /// ([`Self::fold_creates`]), the new creates noted to derive in its own
+    /// transaction, each with the epoch it would be queued under.
+    folds: Option<BTreeMap<RoomOperationId, ChannelKeyEpochId>>,
 }
 
 /// What one batch did to a channel's unread counters.
@@ -2115,6 +2123,7 @@ impl<'a> IndexBatch<'a> {
             history_floors: BTreeMap::new(),
             history_required: BTreeSet::new(),
             due_bound: None,
+            folds: None,
         }
     }
 
@@ -3422,7 +3431,7 @@ impl<'a> IndexBatch<'a> {
             // no reaction states yet, so its own revision is all it derives -- what
             // `derive_message` would find, without reading the touches of
             // each kind again.
-            self.derive(operation_id)?;
+            self.derive_create(operation_id)?;
         }
         self.note_late_arrival_if_needed(row, operation_id)
     }
@@ -5286,6 +5295,11 @@ impl<'a> IndexBatch<'a> {
     /// admission's or authored commit's transaction writes beside the
     /// operations, and whether fallout is left for [`drain`].
     pub(super) fn finish(mut self) -> Result<IndexFinish, ScopedRoomError> {
+        // A create noted to fold that no [`Self::derive_folded`] took is the
+        // worker's.
+        for (operation_id, epoch) in self.folds.take().unwrap_or_default() {
+            derived::queue(&mut self.rows, self.room_id, epoch, operation_id)?;
+        }
         let budget = first_chunk_rows(self.app);
         let fallout_left = !self.run_fallout(budget)?;
         self.settle_counters()?;
@@ -5415,18 +5429,47 @@ impl<'a> IndexBatch<'a> {
     }
 
     /// Queues `operation_id`, stored content that came to count on its
-    /// message, for the worker -- unless the local account's history of its
-    /// channel starts at an anchor after it was created (`FROM_GRANT`, the
-    /// S46 design's O3), whose content this device never derives, or it is
-    /// a revision too short to reference an attachment.
+    /// message, for the worker, when it is one the worker derives
+    /// ([`Self::derivation_epoch`]).
     fn derive(&mut self, operation_id: RoomOperationId) -> Result<(), ScopedRoomError> {
+        if let Some(epoch) = self.derivation_epoch(operation_id)? {
+            derived::queue(&mut self.rows, self.room_id, epoch, operation_id)?;
+        }
+        Ok(())
+    }
+
+    /// [`Self::derive`] for `operation_id`, a create this batch stores that
+    /// no touch names yet: while the batch folds ([`Self::fold_creates`]),
+    /// it is noted rather than queued, and derived in this transaction once
+    /// the batch knows the objects it commits ([`Self::derive_folded`]).
+    fn derive_create(&mut self, operation_id: RoomOperationId) -> Result<(), ScopedRoomError> {
+        let Some(epoch) = self.derivation_epoch(operation_id)? else {
+            return Ok(());
+        };
+        let folding = !self.permission_reconciling && self.judging != Judging::Rebuild;
+        if folding && let Some(folds) = &mut self.folds {
+            folds.insert(operation_id, epoch);
+            return Ok(());
+        }
+        derived::queue(&mut self.rows, self.room_id, epoch, operation_id)
+    }
+
+    /// The epoch `operation_id`, stored content that came to count on its
+    /// message, is derived under -- `None` when the local account's history
+    /// of its channel starts at an anchor after it was created
+    /// (`FROM_GRANT`, the S46 design's O3), whose content this device never
+    /// derives, or it is a revision too short to reference an attachment.
+    fn derivation_epoch(
+        &mut self,
+        operation_id: RoomOperationId,
+    ) -> Result<Option<ChannelKeyEpochId>, ScopedRoomError> {
         #[cfg(any(test, feature = "swarm-hooks"))]
         let _timer = super::metrics::Timer::start(super::metrics::Phase::DeriveQueue);
         let Some(row) = self.content(operation_id)? else {
-            return Ok(());
+            return Ok(None);
         };
         let Some(epoch) = row.epoch else {
-            return Ok(());
+            return Ok(None);
         };
         let local_account_id = self
             .app
@@ -5441,7 +5484,7 @@ impl<'a> IndexBatch<'a> {
             && row.chain.lane.account_id == local_account_id
             && !self.may_reference_attachments(&row, operation_id)?
         {
-            return Ok(());
+            return Ok(None);
         }
         let channel_id = row.chain.lane.channel_id;
         let state = self.state()?;
@@ -5449,9 +5492,114 @@ impl<'a> IndexBatch<'a> {
             .channel_history(local_account_id, channel_id)
             .is_some_and(|history| !history.shows(row.created_at_ms))
         {
-            return Ok(());
+            return Ok(None);
         }
-        derived::queue(&mut self.rows, self.room_id, epoch, operation_id)
+        Ok(Some(epoch))
+    }
+
+    /// Has this batch, an admission's, note the creates it stores for the
+    /// decrypt fold ([`Self::derive_create`], [`Self::derive_folded`]).
+    pub(super) fn fold_creates(&mut self) {
+        self.folds = Some(BTreeMap::new());
+    }
+
+    /// S5, the decrypt fold: derives in this transaction what this device's
+    /// worker would derive from the creates this batch noted
+    /// ([`Self::fold_creates`]) -- each judged again as the worker judges
+    /// it ([`Self::derivable`]) and filed by the worker's own code
+    /// (`derived::file_revision`) -- opened with the epoch key this process
+    /// holds already (`super::cached_channel_epoch_key`) and its object, as
+    /// `objects` gives the ones the batch commits, or the store holds it.
+    /// Every other create is queued for the worker as before: one whose key
+    /// is not cached, whose object is not held or does not open, whose
+    /// position its chain holds, or whose channel's permissions are being
+    /// reconciled. Returns the channels it derived in, which
+    /// [`derived::publish_channels`] invalidates once the batch commits.
+    pub(super) fn derive_folded<'o>(
+        &mut self,
+        objects: impl Fn(ChannelObjectCommitmentDigest) -> Option<&'o [u8]>,
+    ) -> Result<BTreeSet<RoomChannelId>, ScopedRoomError> {
+        let mut channels = BTreeSet::new();
+        let Some(folds) = self.folds.take() else {
+            return Ok(channels);
+        };
+        let mut keys = BTreeMap::new();
+        for (operation_id, epoch) in folds {
+            match self.fold(operation_id, &objects, &mut keys)? {
+                Some(channel_id) => {
+                    channels.insert(channel_id);
+                }
+                None => derived::queue(&mut self.rows, self.room_id, epoch, operation_id)?,
+            }
+        }
+        Ok(channels)
+    }
+
+    /// Derives `operation_id`, a create noted to fold, as this device's
+    /// worker would (see [`Self::derive_folded`]); `None`, deriving nothing,
+    /// for one the fold leaves to the worker. `keys` holds the epoch keys
+    /// looked up so far.
+    fn fold<'o>(
+        &mut self,
+        operation_id: RoomOperationId,
+        objects: &impl Fn(ChannelObjectCommitmentDigest) -> Option<&'o [u8]>,
+        keys: &mut BTreeMap<ChannelKeyEpochId, Option<Arc<ChannelEpochKey>>>,
+    ) -> Result<Option<RoomChannelId>, ScopedRoomError> {
+        if self.permission_reconciling || self.judging == Judging::Rebuild {
+            return Ok(None);
+        }
+        let Some(raw) = self.rows.get(Table::Content, &content_key(operation_id))? else {
+            return Ok(None);
+        };
+        let row = ContentRow::decode(&raw)?;
+        if row.kind != ContentKind::Create || self.permission_dirty(row.chain.lane.channel_id)? {
+            return Ok(None);
+        }
+        let state = self.state()?;
+        let chain_state = self.chain_state(row.chain, &state)?;
+        if chain_state.profile.at(row.seq).held[row.kind.need().index()].is_some() {
+            return Ok(None);
+        }
+        let Some(item) = self.derivable(operation_id)? else {
+            return Ok(None);
+        };
+        let key = match keys.entry(item.epoch) {
+            btree_map::Entry::Occupied(entry) => entry.get().clone(),
+            btree_map::Entry::Vacant(entry) => {
+                // A key this device cannot vouch for now is the worker's to
+                // try again: it never fails the admission.
+                let key =
+                    super::cached_channel_epoch_key(self.app, &state, item.channel_id, item.epoch)
+                        .unwrap_or_else(|error| {
+                            tracing::debug!(room = ?self.room_id, ?error, "decrypt fold: no key");
+                            None
+                        });
+                entry.insert(key).clone()
+            }
+        };
+        let Some(key) = key else {
+            return Ok(None);
+        };
+        let Some(operation) = self.stored.get(&operation_id) else {
+            return Ok(None);
+        };
+        let store = self.app.store();
+        let Some(plaintext) = derived::open_publication(operation, &key, |object_id| {
+            if let Some(ciphertext) = objects(object_id) {
+                return Ok(Some(Cow::Borrowed(ciphertext)));
+            }
+            Ok(store
+                .room_scoped_object(object_id)?
+                .map(|object| Cow::Owned(object.ciphertext)))
+        })?
+        else {
+            return Ok(None);
+        };
+        let body = ChannelMessageBody::decode(&plaintext).ok();
+        let app = self.app;
+        let room_id = self.room_id;
+        derived::file_revision(app, room_id, self, &item, body.as_ref())?;
+        Ok(Some(item.channel_id))
     }
 
     /// Whether the revision `operation_id`, stored as `row`, may reference
@@ -9023,6 +9171,9 @@ pub(super) struct IndexTestKnobs {
     /// SP-5: how many authored commits still to come have a step after
     /// their commit fail, as a drain or own-read error there would.
     post_commit_failures: std::sync::atomic::AtomicUsize,
+    /// The channels each `derived::publish_channels` call published, in
+    /// order, since the last [`Self::take_published_channels`].
+    published_channels: std::sync::Mutex<Vec<BTreeSet<RoomChannelId>>>,
 }
 
 #[cfg(test)]
@@ -9193,6 +9344,25 @@ impl IndexTestKnobs {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()
+    }
+
+    /// Records the channels one `derived::publish_channels` call published.
+    pub(super) fn note_published_channels(&self, channels: &BTreeSet<RoomChannelId>) {
+        self.published_channels
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(channels.clone());
+    }
+
+    /// The channels each `derived::publish_channels` call published since
+    /// the last call, in order.
+    pub(super) fn take_published_channels(&self) -> Vec<BTreeSet<RoomChannelId>> {
+        std::mem::take(
+            &mut *self
+                .published_channels
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
     }
 
     /// Lowers the items one decrypt worker transaction derives.
