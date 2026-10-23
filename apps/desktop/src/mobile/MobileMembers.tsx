@@ -18,11 +18,12 @@ import "./MobileMembers.css";
 
 type BanView = { accountId: string; name: string };
 type MobileMemberItem = MemberListItem | { kind: "ban-head"; key: string } | { kind: "ban-row"; key: string; ban: BanView };
-export function MobileMembers({ items, bans = [], onUnban, phase, error, query, onQuery, onRetry, onShown, onOpen, actionsOf, onInvite, notice, after }: {
+export function MobileMembers({ items, bans = [], onUnban, phase, error, query, onQuery, onRetry, onShown, onOpen, actionsOf, onInvite, notice, after, searchComplete = true }: {
   items: readonly MemberListItem[]; phase: string; error: string | null; query: string; onQuery(value: string): void;
   onRetry(): void; onShown(accountIds: string[], nearEnd: boolean): void; onOpen(view: MemberView): void;
   actionsOf(view: MemberView, viewRoles: () => void): HubMenuEntry[]; onInvite?: () => void; notice?: ReactNode; after?: ReactNode;
   bans?: readonly BanView[]; onUnban?(accountId: string): Promise<{ ok: true } | { ok: false; errorCode: string }>;
+  searchComplete?: boolean;
 }) {
   const { messages } = useI18n();
   const scroll = useRef<HTMLDivElement>(null);
@@ -57,7 +58,7 @@ export function MobileMembers({ items, bans = [], onUnban, phase, error, query, 
               <MobileBannedRow ban={(list[item.index] as Extract<MobileMemberItem, { kind: "ban-row" }>).ban} onUnban={onUnban} />}
           </div>)}
         </div>
-        {items.length === 0 && <p className="mobile-members-empty">{query.trim() ? messages.spaceAdmin.findNone : messages.scopedSpaces.memberPanelEmpty}</p>}
+        {items.length === 0 && searchComplete && <p className="mobile-members-empty">{query.trim() ? messages.spaceAdmin.findNone : messages.scopedSpaces.memberPanelEmpty}</p>}
         {after}
       </div>}
   </section>;
