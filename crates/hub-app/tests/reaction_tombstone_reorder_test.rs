@@ -234,7 +234,7 @@ fn a_late_kick_retracts_a_tombstone_without_losing_existing_reactions() {
             room,
             channel,
             sent.message_id,
-            "{2665}",
+            "\u{1F44D}",
             true,
             8_000,
         )
