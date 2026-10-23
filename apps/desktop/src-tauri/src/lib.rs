@@ -912,7 +912,7 @@ fn spawn_content_gc(app: AppHandle) {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(15 * 60));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let app = &app;
-        content_gc_loop(interval, CONTENT_GC_RETRY_AFTER, |run| async move {
+        content_gc_loop(interval, CONTENT_GC_TIMING, |run| async move {
             let state = app.state::<state::DesktopState>();
             let before = state.revision();
             let result = match run {
@@ -936,6 +936,25 @@ fn spawn_content_gc(app: AppHandle) {
 /// collection pass per retry.
 const CONTENT_GC_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
 const CONTENT_GC_RETRIES: u32 = 3;
+/// The pause before the next bounded collection pass after one that filled
+/// its batch (pass-3 D2-04): a backlog drains within minutes rather than
+/// eight files per maintenance, and content operations run in between.
+const CONTENT_GC_CONTINUE_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The GC loop's pauses before a collection run outside the regular
+/// maintenance.
+#[derive(Clone, Copy, Debug)]
+struct ContentGcTiming {
+    /// After a run whose collection gave way to content in use.
+    retry_after: std::time::Duration,
+    /// After a run whose collection filled its batch.
+    continue_after: std::time::Duration,
+}
+
+const CONTENT_GC_TIMING: ContentGcTiming = ContentGcTiming {
+    retry_after: CONTENT_GC_RETRY_AFTER,
+    continue_after: CONTENT_GC_CONTINUE_AFTER,
+};
 
 /// What one GC loop run does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -946,35 +965,48 @@ enum ContentGcRun {
     Retry,
 }
 
-/// Runs `run` at every `interval` tick after the first, and after a run that
-/// returns `Ok(true)` (its collection gave way to content in use) up to
-/// [`CONTENT_GC_RETRIES`] collection retries `retry_after` apart, until one
-/// does not give way or the next tick comes.
+/// Runs `run` at every `interval` tick after the first. After a run whose
+/// collection gave way to content in use it runs up to [`CONTENT_GC_RETRIES`]
+/// collection retries `timing.retry_after` apart, until one does not give way;
+/// after a run whose collection filled its batch it runs the collection again
+/// `timing.continue_after` later, for as long as each fills its batch. The
+/// next tick's maintenance replaces a pending retry or continuation.
 async fn content_gc_loop<F, Fut>(
     mut interval: tokio::time::Interval,
-    retry_after: std::time::Duration,
+    timing: ContentGcTiming,
     mut run: F,
 ) where
     F: FnMut(ContentGcRun) -> Fut,
-    Fut: std::future::Future<Output = Result<bool, hub_app::ContentPinReconciliationError>>,
+    Fut: std::future::Future<
+            Output = Result<state::ContentGcFollowUp, hub_app::ContentPinReconciliationError>,
+        >,
 {
+    use state::ContentGcFollowUp;
     interval.tick().await;
     let mut retries = 0_u32;
+    let mut backlog = false;
     loop {
-        let kind = if retries == 0 {
-            interval.tick().await;
-            ContentGcRun::Maintenance
+        let soon = if backlog {
+            Some(timing.continue_after)
         } else {
-            tokio::select! {
-                _ = interval.tick() => ContentGcRun::Maintenance,
-                () = tokio::time::sleep(retry_after) => ContentGcRun::Retry,
-            }
+            (retries > 0).then_some(timing.retry_after)
         };
-        let gave_way = matches!(run(kind).await, Ok(true));
-        retries = match (kind, gave_way) {
-            (_, false) => 0,
-            (ContentGcRun::Maintenance, true) => CONTENT_GC_RETRIES,
-            (ContentGcRun::Retry, true) => retries - 1,
+        let kind = match soon {
+            None => {
+                interval.tick().await;
+                ContentGcRun::Maintenance
+            }
+            Some(after) => tokio::select! {
+                _ = interval.tick() => ContentGcRun::Maintenance,
+                () = tokio::time::sleep(after) => ContentGcRun::Retry,
+            },
+        };
+        let follow_up = run(kind).await.unwrap_or(ContentGcFollowUp::Idle);
+        backlog = follow_up == ContentGcFollowUp::Backlog;
+        retries = match (follow_up, kind) {
+            (ContentGcFollowUp::GaveWay, ContentGcRun::Retry) if retries > 0 => retries - 1,
+            (ContentGcFollowUp::GaveWay, _) => CONTENT_GC_RETRIES,
+            _ => 0,
         };
     }
 }
@@ -996,7 +1028,10 @@ mod tests {
         let mut count = 0;
         let task = tokio::spawn(super::content_gc_loop(
             tokio::time::interval(std::time::Duration::from_millis(1)),
-            std::time::Duration::from_secs(3_600),
+            super::ContentGcTiming {
+                retry_after: std::time::Duration::from_secs(3_600),
+                continue_after: std::time::Duration::from_secs(3_600),
+            },
             move |_| {
                 let send = send.clone();
                 count += 1;
@@ -1006,7 +1041,7 @@ mod tests {
                     if attempt == 1 {
                         Err(hub_app::ContentPinReconciliationError::ClockUnavailable)
                     } else {
-                        Ok(false)
+                        Ok(crate::state::ContentGcFollowUp::Idle)
                     }
                 }
             },
@@ -1021,24 +1056,27 @@ mod tests {
         observed.expect("GC stopped after the first error");
     }
 
-    /// The kinds of the first `count` GC loop runs when a run gives way to content in use as
-    /// `gives_way` says (BE-02).
+    /// The kinds of the first `count` GC loop runs when a run asks for what `follow_up` says
+    /// (BE-02).
     async fn gc_loop_runs(
         count: usize,
-        gives_way: fn(super::ContentGcRun, usize) -> bool,
+        follow_up: fn(super::ContentGcRun, usize) -> crate::state::ContentGcFollowUp,
     ) -> Vec<super::ContentGcRun> {
         let (send, mut receive) = tokio::sync::mpsc::channel(count);
         let mut runs = 0;
         let task = tokio::spawn(super::content_gc_loop(
             tokio::time::interval(std::time::Duration::from_secs(1)),
-            std::time::Duration::from_millis(1),
+            super::ContentGcTiming {
+                retry_after: std::time::Duration::from_millis(1),
+                continue_after: std::time::Duration::from_millis(1),
+            },
             move |kind| {
                 let send = send.clone();
                 runs += 1;
-                let gave_way = gives_way(kind, runs);
+                let follow_up = follow_up(kind, runs);
                 async move {
                     let _ = send.send(kind).await;
-                    Ok(gave_way)
+                    Ok(follow_up)
                 }
             },
         ));
@@ -1057,17 +1095,52 @@ mod tests {
     #[tokio::test]
     async fn content_gc_retries_a_collection_that_gave_way_a_bounded_number_of_times() {
         use super::ContentGcRun::{Maintenance, Retry};
+        use crate::state::ContentGcFollowUp::{GaveWay, Idle};
         assert_eq!(
-            gc_loop_runs(5, |_, _| true).await,
+            gc_loop_runs(5, |_, _| GaveWay).await,
             vec![Maintenance, Retry, Retry, Retry, Maintenance]
         );
         assert_eq!(
-            gc_loop_runs(3, |kind, _| kind == Maintenance).await,
+            gc_loop_runs(3, |kind, _| if kind == Maintenance {
+                GaveWay
+            } else {
+                Idle
+            })
+            .await,
             vec![Maintenance, Retry, Maintenance]
         );
         assert_eq!(
-            gc_loop_runs(2, |_, _| false).await,
+            gc_loop_runs(2, |_, _| Idle).await,
             vec![Maintenance, Maintenance]
+        );
+    }
+
+    /// Pass-3 D2-04: a collection that filled its batch continues, one bounded pass at a time,
+    /// past the retry budget and before the next maintenance, until a pass leaves no backlog; a
+    /// pass that then gives way still gets its retries.
+    #[tokio::test]
+    async fn content_gc_continues_a_backlog_until_a_pass_does_not_fill_its_batch() {
+        use super::ContentGcRun::{Maintenance, Retry};
+        use crate::state::ContentGcFollowUp::{Backlog, GaveWay, Idle};
+        assert_eq!(
+            gc_loop_runs(7, |_, run| if run <= 5 { Backlog } else { Idle }).await,
+            vec![Maintenance, Retry, Retry, Retry, Retry, Retry, Maintenance]
+        );
+        assert_eq!(
+            gc_loop_runs(6, |_, run| match run {
+                1 => Backlog,
+                2 => GaveWay,
+                _ => Idle,
+            })
+            .await,
+            vec![
+                Maintenance,
+                Retry,
+                Retry,
+                Maintenance,
+                Maintenance,
+                Maintenance
+            ]
         );
     }
 }

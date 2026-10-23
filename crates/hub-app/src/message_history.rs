@@ -547,6 +547,7 @@ impl<'app> MessageHistoryUseCases<'app> {
             target,
             cancelled_at_ms,
         )?;
+        self.app.dm_delivery_settled(target);
         Ok(draft)
     }
 

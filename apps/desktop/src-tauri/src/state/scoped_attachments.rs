@@ -45,13 +45,12 @@ use std::{
 };
 
 use hub_app::{
-    ScopedAttachmentExportOutcome, ScopedAttachmentFetchError, ScopedAttachmentState,
-    ScopedAttachmentTransferError, ScopedMessageAttachmentReference, ScopedMessageContent,
-    ScopedMessageSent, ScopedOutgoingAttachment,
+    ScopedAttachmentFetchError, ScopedAttachmentState, ScopedAttachmentTransferError,
+    ScopedMessageAttachmentReference, ScopedMessageContent, ScopedMessageSent,
+    ScopedOutgoingAttachment,
 };
 use hub_core::ids::{RoomChannelId, RoomId, RoomOperationId};
 use hub_crypto::DeviceKeyBundle;
-use hub_net::FilesystemBlobStore;
 use serde::{Deserialize, Serialize};
 
 use crate::network::DesktopScopedAttachmentFetchNetworkError;
@@ -1132,21 +1131,54 @@ impl DesktopState {
             device.lock();
             return Err(scoped_stale_binding());
         }
-        let result = self
-            .resolve_and_export_scoped_attachment(
-                device.signing_device(),
-                &blobs,
-                room_id,
-                channel_id,
-                create_operation_id,
-                origin_operation_id,
-                &destination_parent,
-                expected_context.as_ref(),
-            )
-            .await;
+        let destination = self.scoped_attachment_export_destination(
+            device.signing_device(),
+            room_id,
+            channel_id,
+            create_operation_id,
+            origin_operation_id,
+            &destination_parent,
+            expected_context.as_ref(),
+        );
+        // Pass-3 D2-03: the whole-file decrypt and write runs without the global operations
+        // lock, under the content operation guard; the result is published only when the state
+        // it was bound to is still current.
+        drop(_operation);
+        let result = async {
+            let destination = destination?;
+            let (protect, protection_failed) =
+                crate::received_file_safety::export_protection_hook();
+            self.app
+                .scoped_rooms()
+                .export_scoped_attachment_with_protection(
+                    device.signing_device(),
+                    &blobs,
+                    room_id,
+                    channel_id,
+                    origin_operation_id,
+                    &destination,
+                    protect,
+                )
+                .await
+                .map_err(|error| {
+                    crate::received_file_safety::export_error(
+                        &protection_failed,
+                        map_scoped_room_error(error),
+                    )
+                })
+        }
+        .await;
         let account = device.identity().account_id();
+        let _operation = self.operations.lock().await;
+        let current = self.device_binding_is_current(&binding, &device)
+            && expected_context
+                .as_ref()
+                .is_none_or(|context| self.received_attachment_export_context_is_current(context));
         device.lock();
         let outcome = result?;
+        if !current {
+            return Err(scoped_stale_binding());
+        }
         crate::received_file_safety::record_saved_attachment(account, &outcome.destination)?;
         Ok(ScopedExportAttachmentResponse {
             destination: outcome.destination.to_string_lossy().into_owned(),
@@ -1154,25 +1186,24 @@ impl DesktopState {
         })
     }
 
-    /// The resolve-then-export half of [`Self::scoped_export_attachment`],
-    /// split out only so that method's own device-unlock/operations-lock
-    /// dance -- identical to every other write in this file's siblings --
-    /// stays visible at a glance. Resolves the one message by its create
-    /// operation id rather than paging the channel for it.
+    /// The resolve half of [`Self::scoped_export_attachment`], run under the
+    /// operations lock: where the export of the one message's file goes.
+    /// Resolves the message by its create operation id rather than paging
+    /// the channel for it.
     #[allow(clippy::too_many_arguments)]
-    async fn resolve_and_export_scoped_attachment(
+    fn scoped_attachment_export_destination(
         &self,
         device: &DeviceKeyBundle,
-        blobs: &FilesystemBlobStore,
         room_id: RoomId,
         channel_id: RoomChannelId,
         create_operation_id: RoomOperationId,
         origin_operation_id: RoomOperationId,
         destination_parent: &Path,
         expected_context: Option<&super::attachment_safety::ReceivedAttachmentExportContext>,
-    ) -> Result<ScopedAttachmentExportOutcome, DesktopStateError> {
-        let scoped = self.app.scoped_rooms();
-        let view = scoped
+    ) -> Result<PathBuf, DesktopStateError> {
+        let view = self
+            .app
+            .scoped_rooms()
             .scoped_message_view(device, room_id, channel_id, create_operation_id)
             .map_err(map_scoped_projection_error)?
             .ok_or(DesktopStateError::Scoped(ScopedErrorKind::NotFound))?;
@@ -1201,25 +1232,7 @@ impl DesktopState {
             }
         };
         let file_name = sanitize_export_file_name(&metadata.file_name);
-        let destination = unused_export_destination(destination_parent, &file_name)?;
-        let (protect, protection_failed) = crate::received_file_safety::export_protection_hook();
-        scoped
-            .export_scoped_attachment_with_protection(
-                device,
-                blobs,
-                room_id,
-                channel_id,
-                origin_operation_id,
-                &destination,
-                protect,
-            )
-            .await
-            .map_err(|error| {
-                crate::received_file_safety::export_error(
-                    &protection_failed,
-                    map_scoped_room_error(error),
-                )
-            })
+        unused_export_destination(destination_parent, &file_name)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1390,17 +1403,21 @@ impl DesktopState {
             device.lock();
             return Err(scoped_stale_binding());
         }
+        let scoped = self.app.scoped_rooms();
+        let resolve = || {
+            let view = scoped
+                .scoped_message_view(device.signing_device(), room, channel, create)
+                .map_err(map_scoped_projection_error)?
+                .ok_or(DesktopStateError::Scoped(ScopedErrorKind::NotFound))?;
+            require_scoped_previewable_attachment(view.content.clone(), origin)?;
+            scoped_available_attachment_reference(view.content, origin)
+        };
+        let resolved = resolve();
+        // Pass-3 D2-03: the prefix inspection authenticates the whole file, so it runs without
+        // the global operations lock; the result is checked again under it.
+        drop(_operation);
         let result = async {
-            let scoped = self.app.scoped_rooms();
-            let resolve = || {
-                let view = scoped
-                    .scoped_message_view(device.signing_device(), room, channel, create)
-                    .map_err(map_scoped_projection_error)?
-                    .ok_or(DesktopStateError::Scoped(ScopedErrorKind::NotFound))?;
-                require_scoped_previewable_attachment(view.content.clone(), origin)?;
-                scoped_available_attachment_reference(view.content, origin)
-            };
-            let reference = resolve()?;
+            let reference = resolved?;
             let captured;
             let (bytes, actual_file_bytes) = if let Some(prefix) = prefix {
                 (prefix, prefix.len() as u64)
@@ -1419,6 +1436,7 @@ impl DesktopState {
                 captured = inspected.prefix;
                 (captured.as_slice(), file_bytes)
             };
+            let _operation = self.operations.lock().await;
             let current = resolve()?;
             if !self.device_binding_is_current(&binding, &device) || current != reference {
                 return Err(scoped_stale_binding());
@@ -1479,58 +1497,52 @@ impl DesktopState {
             device.lock();
             return Err(scoped_stale_binding());
         }
-        let result = self
-            .resolve_and_preview_scoped_attachment(
+        let resolved = self
+            .app
+            .scoped_rooms()
+            .scoped_message_view(
                 device.signing_device(),
-                &blobs,
                 room_id,
                 channel_id,
                 create_operation_id,
-                origin_operation_id,
-                max_bytes,
-                validate_only,
             )
-            .await;
-        device.lock();
-        result
-    }
-
-    /// The resolve-then-read half of [`Self::scoped_preview_attachment`],
-    /// split out for the same reason as
-    /// [`Self::resolve_and_export_scoped_attachment`]: the device-unlock and
-    /// operations-lock dance stays visible at a glance in the method above.
-    #[allow(clippy::too_many_arguments)]
-    async fn resolve_and_preview_scoped_attachment(
-        &self,
-        device: &DeviceKeyBundle,
-        blobs: &FilesystemBlobStore,
-        room_id: RoomId,
-        channel_id: RoomChannelId,
-        create_operation_id: RoomOperationId,
-        origin_operation_id: RoomOperationId,
-        max_bytes: u64,
-        validate_only: bool,
-    ) -> Result<Vec<u8>, DesktopStateError> {
-        let scoped = self.app.scoped_rooms();
-        let view = scoped
-            .scoped_message_view(device, room_id, channel_id, create_operation_id)
-            .map_err(map_scoped_projection_error)?
-            .ok_or(DesktopStateError::Scoped(ScopedErrorKind::NotFound))?;
-        require_scoped_previewable_attachment(view.content, origin_operation_id)?;
+            .map_err(map_scoped_projection_error)
+            .and_then(|view| {
+                let view = view.ok_or(DesktopStateError::Scoped(ScopedErrorKind::NotFound))?;
+                require_scoped_previewable_attachment(view.content, origin_operation_id)
+            });
+        if let Err(error) = resolved {
+            device.lock();
+            return Err(error);
+        }
         if validate_only {
+            device.lock();
             return Ok(Vec::new());
         }
-        scoped
+        // Pass-3 D2-03: the preview authenticates the whole file without the global operations
+        // lock; its bytes are returned only while the state it was bound to is current.
+        drop(_operation);
+        let result = self
+            .app
+            .scoped_rooms()
             .preview_scoped_attachment(
-                device,
-                blobs,
+                device.signing_device(),
+                &blobs,
                 room_id,
                 channel_id,
                 origin_operation_id,
                 max_bytes,
             )
             .await
-            .map_err(map_scoped_room_error)
+            .map_err(map_scoped_room_error);
+        let _operation = self.operations.lock().await;
+        let current = self.device_binding_is_current(&binding, &device);
+        device.lock();
+        let bytes = result?;
+        if !current {
+            return Err(scoped_stale_binding());
+        }
+        Ok(bytes)
     }
 }
 
