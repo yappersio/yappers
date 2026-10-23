@@ -2991,6 +2991,32 @@ impl<'a> Ctx<'a> {
         Ok(GovernanceVerdict::Effective)
     }
 
+    /// Whether a record creating what `node` creates -- a channel, a
+    /// category, a key epoch, named by an id any member may copy -- comes
+    /// first and stands: one of `rivals` that `creates`, with a lower id,
+    /// effective or held. A rival that cannot have effect -- dated ahead,
+    /// waiting, signed without the right to create, or by a lost device --
+    /// never displaces a creation; once it may, the change to its verdict
+    /// judges `node` again. Only lower ids are read, so no two creations
+    /// read each other's verdicts and every device reaches the same one.
+    fn created_before(
+        &self,
+        node: NodeId,
+        rivals: &[NodeId],
+        creates: impl Fn(&Action) -> bool,
+    ) -> bool {
+        let id = self.record(node).id();
+        rivals.iter().any(|rival| {
+            let record = self.record(*rival);
+            record.id() < id
+                && creates(&record.action)
+                && matches!(
+                    self.verdict(*rival),
+                    GovernanceVerdict::Effective | GovernanceVerdict::Held
+                )
+        })
+    }
+
     fn channel_created(&self, node: NodeId) -> Judged<GovernanceVerdict> {
         let record = self.record(node);
         let body = record.body();
@@ -3003,29 +3029,9 @@ impl<'a> Ctx<'a> {
         let Some(channel) = record.channel() else {
             return Ok(reject(ScopedRejectReason::InvalidChannelCreatedContext));
         };
-        let (genesis, _, _) = self.space()?;
-        let Action::SpaceCreated(created) = &self.record(genesis).action else {
-            return Err(unresolved());
-        };
-        let earlier = self
-            .subject(SubjectId::Channel(channel))
-            .iter()
-            .any(|other| {
-                let other_node = *other;
-                let other = self.record(other_node);
-                let group_candidate = created.genesis.space_kind
-                    != hub_core::room_scoped_control::SpaceKind::GROUP
-                    || (created
-                        .genesis
-                        .group_restriction(&other.operation, &other.action)
-                        .is_none()
-                        && other.body().author_seq == 1
-                        && other.body().previous_operation_id.is_none()
-                        && other.body().causal_parents.is_empty()
-                        && self.verdict(other_node).is_effective());
-                other.id() < record.id()
-                    && group_candidate
-                    && validate_channel_created_context(&other.operation).is_ok()
+        let earlier =
+            self.created_before(node, self.subject(SubjectId::Channel(channel)), |action| {
+                matches!(action, Action::ChannelCreated(_))
             });
         if earlier {
             return Ok(reject(ScopedRejectReason::ChannelAlreadyExists));
@@ -3815,9 +3821,8 @@ impl<'a> Ctx<'a> {
         let Ok(epoch_id) = derive_channel_key_epoch_id(epoch) else {
             return Ok(reject(Reason::InvalidPayload));
         };
-        let repeated = self.bucket(Watch::EpochId(epoch_id)).iter().any(|other| {
-            let other = self.record(*other);
-            other.id() < record.id() && matches!(other.action, Action::ChannelKeyEpoch(_))
+        let repeated = self.created_before(node, self.bucket(Watch::EpochId(epoch_id)), |action| {
+            matches!(action, Action::ChannelKeyEpoch(_))
         });
         if repeated {
             return Ok(reject(Reason::ChannelKeyEpochAlreadyInitialized));
@@ -3843,13 +3848,11 @@ impl<'a> Ctx<'a> {
         let Some(category_id) = category_id else {
             return Ok(reject(Reason::InvalidPayload));
         };
-        let repeated = self
-            .subject(SubjectId::Category(category_id))
-            .iter()
-            .any(|other| {
-                let other = self.record(*other);
-                other.id() < record.id() && matches!(other.action, Action::CategoryCreated(_))
-            });
+        let repeated = self.created_before(
+            node,
+            self.subject(SubjectId::Category(category_id)),
+            |action| matches!(action, Action::CategoryCreated(_)),
+        );
         if repeated {
             return Ok(reject(Reason::CategoryAlreadyExists));
         }

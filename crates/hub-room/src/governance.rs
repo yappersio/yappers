@@ -38,7 +38,11 @@
 //! category archived already, another channel's epoch, a loss that takes
 //! nothing from a record's subject, another account's record of a device
 //! loss in a channel the device's account still reads) is stored without
-//! effect instead, so no verdict depends on arrival order.
+//! effect instead, so no verdict depends on arrival order. A creation of a
+//! channel, category or key epoch is refused as a duplicate only by one of
+//! the same id with a lower operation id that has effect or is held: a
+//! copy that cannot have effect -- dated ahead, waiting, or signed without
+//! the right to create -- never takes the id from the creation that has it.
 //!
 //! A present record's verdict ([`GovernanceVerdict`]) is `Pending` while it
 //! is dated more than [`FUTURE_DATED_MS`] ahead of the supplied clock or a
