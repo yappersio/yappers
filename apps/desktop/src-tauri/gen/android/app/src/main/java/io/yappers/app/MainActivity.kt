@@ -66,9 +66,12 @@ class MainActivity : TauriActivity() {
     updateEngine = AndroidUpdateEngine(this)
     notificationEngine = AndroidNotificationEngine(this)
     qrScope = AndroidQrScanScope(this)
-    networkMonitor = AndroidNetworkMonitor(this) {
+    networkMonitor = AndroidNetworkMonitor(this, changed = {
       runOnUiThread { activeWebView?.evaluateJavascript("window.dispatchEvent(new Event('hub:mobile-network'))", null) }
-    }.also { it.start() }
+    }, routed = {
+      // Straight to Rust on the callback thread: the webview may be paused.
+      try { nativeNetworkChanged() } catch (_: UnsatisfiedLinkError) { /* Normal startup failed; no endpoint runs. */ }
+    }).also { it.start() }
     acceptNotificationIntent(intent)
     acceptOpenIntent(intent)
     onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -233,6 +236,8 @@ class MainActivity : TauriActivity() {
   private external fun nativeAcceptColdCall(token: String)
   private var pendingAnswer: String? = null
   private external fun nativeAcceptCall(callId: String)
+  /** A new default network or new addresses on it (`android_network.rs`). */
+  private external fun nativeNetworkChanged()
 
   private fun acceptNotificationIntent(source: Intent) {
     if (source.action == ColdPushNotifications.OPEN) {

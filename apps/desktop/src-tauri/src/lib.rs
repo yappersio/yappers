@@ -9,6 +9,8 @@ mod android_background;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod android_logs;
 #[cfg(target_os = "android")]
+mod android_network;
+#[cfg(target_os = "android")]
 mod android_push;
 #[cfg(target_os = "android")]
 mod android_vault;
@@ -309,6 +311,9 @@ pub fn run() {
                 install_ios_deep_links(app);
             }
             window_lifecycle::install(app)?;
+            // Code review L2: endpoints learn of a changed Android network from native code.
+            #[cfg(target_os = "android")]
+            android_network::install(app.handle());
             if let Ok(state) = opened {
                 app.manage(state);
                 start_services(app.handle());
