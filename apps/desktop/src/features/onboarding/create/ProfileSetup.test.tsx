@@ -62,7 +62,7 @@ describe("profile setup fields", () => {
     const html = render();
     const feedback = /data-part="feedback" data-lines="2" class="hub-has-scope hub-scope-onboarding-card hub-has-part hub-part-feedback"><p ([^>]*)>([^<]*)</.exec(html);
     expect(feedback?.[1]).toContain('data-part="note"');
-    expect(feedback?.[2]).toMatch(/^Display names are not globally unique/);
+    expect(feedback?.[2]).toMatch(/^Your name may be seen by anyone/);
   });
 
   it("is translated", () => {

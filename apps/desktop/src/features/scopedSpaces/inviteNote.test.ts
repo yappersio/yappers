@@ -36,7 +36,7 @@ describe("pickerNote: the line beside Cancel and Invite", () => {
     );
     expect(note.tone).toBe("positive");
     expect(note.dismissible).toBe(true);
-    expect(note.text).toBe("2 invites sent: 1 delivered, 1 arriving when people come online.");
+    expect(note.text).toBe("2 invites sent: 1 delivered, 1 on the way.");
   });
 
   it("warns when someone failed, and points at the people still picked", () => {

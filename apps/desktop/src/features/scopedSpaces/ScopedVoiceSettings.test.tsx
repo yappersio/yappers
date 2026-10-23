@@ -86,14 +86,14 @@ describe("ScopedVoiceSettingsControls", () => {
     expect(isChecked(activity, "Push to talk")).toBe(false);
     expect(hasPart(activity, "voice-settings", "key-row")).toBe(true);
     expect(activity).toContain("Choose Push to talk to use a key.");
-    const switchNode = byRole(activity, "switch", "Also while Yappers isn't focused");
+    const switchNode = byRole(activity, "switch", "Works in other apps too");
     expect(switchNode).not.toBeNull();
     expect(switchNode !== null && "disabled" in switchNode.attrs).toBe(true);
 
     const ptt = render({ pushToTalk: true });
     expect(isChecked(ptt, "Push to talk")).toBe(true);
     expect(ptt).toContain("Press the button, then the key to hold while you talk.");
-    const enabledSwitch = byRole(ptt, "switch", "Also while Yappers isn't focused");
+    const enabledSwitch = byRole(ptt, "switch", "Works in other apps too");
     expect(enabledSwitch !== null && "disabled" in enabledSwitch.attrs).toBe(false);
   });
 
@@ -103,7 +103,7 @@ describe("ScopedVoiceSettingsControls", () => {
       shortcut: { ...DEFAULT_SCOPED_VOICE_SHORTCUT_PREFERENCE, global: true },
       globalShortcutStatus: "failed",
     });
-    expect(failed).toContain("couldn&#x27;t be registered for every app");
+    expect(failed).toContain("couldn&#x27;t be set for all apps");
     const active = render({
       pushToTalk: true,
       shortcut: { ...DEFAULT_SCOPED_VOICE_SHORTCUT_PREFERENCE, global: true },
@@ -116,7 +116,7 @@ describe("ScopedVoiceSettingsControls", () => {
       globalShortcutStatus: "failed",
       locale: "tr",
     });
-    expect(turkish).toContain("tüm uygulamalar için alınamadı");
+    expect(turkish).toContain("tüm uygulamalara atanamadı");
   });
 
   it("waits while the devices load and shows the audio refusal's message", () => {
@@ -127,6 +127,6 @@ describe("ScopedVoiceSettingsControls", () => {
     });
     expect(byRole(refused, "alert")).toBeNull();
     expect(byRole(refused, "combobox", "Input device")?.attrs["aria-describedby"]).toBeTruthy();
-    expect(refused).toContain("can&#x27;t be listed right now");
+    expect(refused).toContain("No microphone or speaker found");
   });
 });

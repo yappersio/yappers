@@ -57,7 +57,7 @@ describe("Messages chooser copy", () => {
   it.each(["en", "tr"] as const)("retains the %s no-friends prerequisite and People action", (locale) => {
     const html = render([contact("c", "Pending Person", "pending")], locale);
     expect(html).toContain(locale === "en" ? "No friends yet" : "Henüz arkadaş yok");
-    expect(html).toContain(locale === "en" ? "Once you and someone accept each other as friends" : "Biriyle arkadaş olunca");
+    expect(html).toContain(locale === "en" ? "Once you&#x27;re friends with someone" : "Biriyle arkadaş olunca");
     expect(byRole(html, "button", locale === "en" ? "Go to People" : "Kişiler'e git")).not.toBeNull();
   });
 });

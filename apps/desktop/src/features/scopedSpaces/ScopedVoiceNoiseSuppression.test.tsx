@@ -26,7 +26,7 @@ describe("ScopedVoiceNoiseSuppressionSwitch", () => {
   it("is a switch named for the AI noise suppression, described by what it does", () => {
     const html = render();
     expect(byRole(html, "switch", "AI noise suppression")).not.toBeNull();
-    expect(textContent(parseMarkup(html))).toContain("background noise");
+    expect(textContent(parseMarkup(html))).toContain("fan and other noise");
   });
 
   it("shows the setting it is given", () => {
@@ -44,7 +44,7 @@ describe("ScopedVoiceNoiseSuppressionSwitch", () => {
   });
 
   it("is written in Turkish when the app is", () => {
-    const name = "Yapay zekâlı gürültü engelleme";
+    const name = "Akıllı gürültü engelleme";
     expect(byRole(render({}, "tr"), "switch", name)).not.toBeNull();
   });
 });

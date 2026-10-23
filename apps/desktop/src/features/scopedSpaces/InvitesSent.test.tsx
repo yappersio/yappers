@@ -134,9 +134,9 @@ describe("InvitesSentView: the invites you sent", () => {
   });
 
   it("says there are none only once everything was read", () => {
-    expect(textContent(parseMarkup(view()))).toContain("You have not sent anyone an invite");
+    expect(textContent(parseMarkup(view()))).toContain("No invites sent for this Space yet");
     const more = view({ state: { ...ready([]), partial: true, nextCursor: "next" } });
-    expect(textContent(parseMarkup(more))).not.toContain("You have not sent anyone an invite");
+    expect(textContent(parseMarkup(more))).not.toContain("No invites sent for this Space yet");
     expect(byRole(more, "button", "Look for more")).not.toBeNull();
     expect(textContent(parseMarkup(more))).toContain("Showing the invites read so far.");
   });

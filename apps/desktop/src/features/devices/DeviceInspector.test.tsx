@@ -125,7 +125,7 @@ describe("DeviceInspector", () => {
     const html = render([LOCAL, REMOTE], "remote");
     expect(isExpanded(html, "Technical details")).toBe(false);
     const { technical, visible } = splitText(html);
-    for (const label of ["Device id", "Endpoint id", "Key version", "Current manifest id"]) {
+    for (const label of ["Device id", "Network id", "Key version", "Device list id"]) {
       expect(technical).toContain(label);
       expect(visible).not.toContain(label);
     }
@@ -140,7 +140,7 @@ describe("DeviceInspector", () => {
   it("explains Revoke in one sentence and offers it for an active remote device", () => {
     const html = render([LOCAL, REMOTE], "remote");
     expect(html).toContain(
-      "Revoking signs this device out of your account. It can no longer read new messages or act for you.",
+      "Signs this device out. It can&#x27;t read new messages or act for you.",
     );
     expect(byRole(html, "button", "Revoke device")).not.toBeNull();
     expect(html).toContain('data-variant="danger"');
@@ -176,7 +176,7 @@ describe("DeviceInspector", () => {
     expect(html).toContain("Teknik ayr\u0131nt\u0131lar");
     expect(html).toContain("Anahtar s\u00fcr\u00fcm\u00fc");
     expect(byRole(html, "button", "Cihaz\u0131 kald\u0131r")).not.toBeNull();
-    expect(html).toContain("oturumu kapanır");
+    expect(html).toContain("Oturumu kapanır");
     expect(textContent(parseMarkup(html))).not.toMatch(/nesil|projeksiyon|yetki/i);
   });
 });

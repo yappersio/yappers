@@ -115,7 +115,7 @@ describe("the quote as it draws each state", () => {
   it("says a message this device does not hold is not available, with nothing to press", () => {
     const markup = html(<ReplyQuoteView facts={{ state: "missing" }} onJump={null} busy={false} />);
     expect(byRole(markup, "button")).toBeNull();
-    expect(textContent(part(markup, "note")[0]!)).toBe("Original message is not available");
+    expect(textContent(part(markup, "note")[0]!)).toBe("Original message unavailable");
   });
 
   it("colours the name by the author, and marks the name as user text", () => {
@@ -253,6 +253,6 @@ describe("the quote above a direct-message reply", () => {
   it("says a message this device does not hold is not available, with nothing to press", () => {
     const markup = draw({ state: "missing", authorAccountId: null, excerpt: null });
     expect(byRole(markup, "button")).toBeNull();
-    expect(textContent(part(markup, "note")[0]!)).toBe("Original message is not available");
+    expect(textContent(part(markup, "note")[0]!)).toBe("Original message unavailable");
   });
 });

@@ -38,7 +38,7 @@ describe("the presence settings group", () => {
   it("is a device group with the two choices, as they are set", () => {
     const html = render();
     expect(html).toContain("Presence &amp; typing");
-    expect(html).toContain("Kept on this device only");
+    expect(html).toContain("This device only.");
     expect(isChecked(html, "Show when I'm online")).toBe(true);
     expect(isChecked(html, "Typing indicators")).toBe(true);
     const changed = render({ settings: { shareStatus: false, typingIndicators: false } });
@@ -48,9 +48,9 @@ describe("the presence settings group", () => {
 
   it("says what each choice does, and that direct connections can still be told", () => {
     const html = render();
-    expect(html).toContain("they see it as offline and are not told when it was last seen");
-    expect(html).toContain("this device neither sends nor shows typing");
-    expect(html).toContain("directly connected to can still tell that it is connected");
+    expect(html).toContain("see when you&#x27;re online and last seen");
+    expect(html).toContain("See when others type, and let them see you.");
+    expect(html).toContain("People connected directly can still tell you&#x27;re online.");
   });
 
   it("shows the choice being saved, its own switch busy meanwhile", () => {
@@ -72,7 +72,7 @@ describe("the presence settings group", () => {
 
   it("says the settings could not be read, and offers to read them again", () => {
     const html = render({ phase: "error", settings: null });
-    expect(html).toContain("Presence settings unavailable");
+    expect(html).toContain("Couldn&#x27;t load these settings");
     expect(html).toContain("could not be read");
     expect(byRole(html, "button", "Retry")).not.toBeNull();
     expect(byRole(html, "switch")).toBeNull();
@@ -88,7 +88,7 @@ describe("the presence settings group", () => {
     expect(unchanged).toContain("Nothing was changed.");
     expect(unchanged).toContain('data-tone="error"');
     const unknown = render({ saveFailure: "unknown" });
-    expect(unknown).toContain("may not show what this device does now");
+    expect(unknown).toContain("These switches may be out of date.");
     expect(render()).not.toContain("That change was not saved");
   });
 

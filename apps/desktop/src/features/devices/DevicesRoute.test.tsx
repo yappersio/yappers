@@ -80,7 +80,7 @@ describe("DevicesRoute", () => {
 
   it("offers Enable administration instead of Pair when this account holds no admin device", () => {
     const html = render(<DevicesRoute projection={projection({ isAdmin: false })} />);
-    expect(byRole(html, "button", "Enable administration")).not.toBeNull();
+    expect(byRole(html, "button", "Enable admin")).not.toBeNull();
     expect(byRole(html, "button", "Pair device")).toBeNull();
   });
 
@@ -116,7 +116,7 @@ describe("DevicesRoute", () => {
 
   it("speaks Turkish", () => {
     const html = render(<DevicesRoute projection={null} />, "tr");
-    expect(html).toContain("Cihazlar hen\u00fcz kullan\u0131lam\u0131yor");
+    expect(html).toContain("Cihazlar hen\u00fcz haz\u0131r de\u011fil");
   });
 
   it("speaks Turkish in the ready ledger, without the old developer words", () => {

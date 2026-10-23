@@ -33,10 +33,10 @@ function checked(chunk: string): boolean {
 }
 
 describe("SettingsLanguageSection", () => {
-  it.each(["en", "tr"] as const)("keeps %s device/immediate scope and named choices without a duplicate header caption", (locale) => {
+  it.each(["en", "tr"] as const)("names the %s choices without a caption under the picker", (locale) => {
     const html = render(locale, [locale]);
     expect(html).not.toContain('data-part="description"');
-    expect(html).toContain(locale === "en" ? "Applies immediately, on this device only." : "Yalnızca bu cihazda, hemen geçerli.");
+    expect(html).not.toContain("Applies immediately");
     expect(html).toContain("English");
     expect(html).toContain("Türkçe");
     expect(html).toContain('type="radio"');

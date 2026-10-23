@@ -176,7 +176,7 @@ describe("GoLiveDialogView", () => {
       "Your connection feeds 1 viewer directly at this quality.",
     );
     expect(words(render({ caps: capabilities(() => H264, 0) }))).toContain(
-      "Your connection can't feed a viewer directly at this quality. Choose a lower one.",
+      "Your connection can't stream at this quality. Choose a lower one.",
     );
   });
 
@@ -194,7 +194,7 @@ describe("GoLiveDialogView", () => {
     expect(byRole(on, "switch", "Include sound")).not.toBeNull();
     expect(isChecked(on, "Include sound")).toBe(true);
     expect(describedBy(on, "switch", "Include sound")).toBe(
-      "Everything your computer plays, except Yappers's own sounds and voices",
+      "All computer audio except Yappers",
     );
     const off = render({ soundAvailable: true, choice: { ...CHOICE, sound: false } });
     expect(isChecked(off, "Include sound")).toBe(false);
@@ -250,8 +250,8 @@ describe("GoLiveDialogView", () => {
     expect(byRole(html, "radio", "Source")).toBeNull();
     expect(byRole(html, "radio", "60 fps")).toBeNull();
     expect(byRole(html, "radio", "30 fps")).not.toBeNull();
-    expect(words(html)).toContain("Privacy mode: fewer direct viewers.");
-    expect(words(html)).toContain("only 720p and 1080p at up to 30 fps are offered");
+    expect(words(html)).toContain("Privacy mode: fewer viewers.");
+    expect(words(html)).toContain("up to 1080p at 30 fps");
   });
 
   it("says nothing of privacy mode when it is off", () => {

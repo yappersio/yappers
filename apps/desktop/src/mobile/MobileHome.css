@@ -1,6 +1,9 @@
 @layer hub.mobile {
   .mobile-home { display: flex; flex: 0 0 auto; flex-direction: column; gap: 16px; inline-size: 100%; min-inline-size: 0; padding: 16px; box-sizing: border-box; color: var(--hub-text-body); }
-  .mobile-home h1, .mobile-home h2, .mobile-home p { margin: 0; text-transform: none; letter-spacing: normal; white-space: normal; overflow-wrap: anywhere; text-align: start; }
+  .mobile-home h1, .mobile-home h2, .mobile-home p { margin: 0; text-transform: none; letter-spacing: normal; text-align: start; }
+  /* Headings and the rows' names are one line (UI polish pass); paragraphs wrap. */
+  .mobile-home h1, .mobile-home h2 { min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .mobile-home p { white-space: normal; overflow-wrap: anywhere; }
   .mobile-home h1 { font: var(--mobile-title, 600 20px/28px var(--hub-font-ui)); }
   .mobile-home h2 { font: var(--hub-type-panel-title); font-size: 16px; line-height: 24px; font-stretch: var(--hub-type-panel-title-stretch);
     letter-spacing: var(--hub-type-panel-title-tracking); text-transform: var(--hub-type-panel-title-case); }
@@ -12,15 +15,15 @@
   .mobile-home-section-heading a { min-block-size: 48px; display: inline-flex; align-items: center; color: var(--hub-accent-ink); }
   .mobile-home-row, .mobile-home-request { display: flex; align-items: center; gap: 8px; min-block-size: 64px; padding: 8px; border-radius: var(--m-card-radius); background: var(--m-card-surface); color: inherit; text-decoration: none; }
   .mobile-home-row > span:first-child, .mobile-home-request > span:first-child { flex: 1; min-inline-size: 0; }
-  .mobile-home-row strong, .mobile-home-request strong { display: block; font: var(--mobile-body, 400 16px/24px var(--hub-font-ui)); overflow-wrap: anywhere; }
-  .mobile-home-row small, .mobile-home-request small { display: block; font: var(--mobile-caption, 400 12px/16px var(--hub-font-ui)); color: var(--hub-text-secondary); overflow-wrap: anywhere; }
+  .mobile-home-row strong, .mobile-home-request strong { display: block; font: var(--mobile-body, 400 16px/24px var(--hub-font-ui)); min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .mobile-home-row small, .mobile-home-request small { display: block; font: var(--mobile-caption, 400 12px/16px var(--hub-font-ui)); color: var(--hub-text-secondary); min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .mobile-home-count { flex: none; font: var(--mobile-caption, 400 12px/16px var(--hub-font-ui)); min-inline-size: 24px; padding: 4px 8px; border-radius: var(--hub-radius-control); color: var(--hub-accent-ink); background: var(--hub-surface-selected); }
   .mobile-home-notices > a { display: block; min-block-size: 48px; padding: 8px; color: var(--hub-accent-ink); overflow-wrap: anywhere; }
   .mobile-home-code { padding: 16px; border: 1px solid var(--hub-line-default); border-radius: var(--hub-radius-panel); background: var(--m-card-surface); }
   .mobile-home-code-value { font: 600 24px/32px var(--hub-font-mono); }
-  .mobile-home-code-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-  .mobile-home-code-actions button { flex: 1 1 120px; min-inline-size: 0; max-inline-size: 100%; min-block-size: 48px; block-size: auto; white-space: normal; }
-  .mobile-home-code-actions .hub-part-label { min-inline-size: 0; white-space: normal; overflow-wrap: anywhere; }
+  /* The code's actions share one row in equal widths; a label never wraps (UI polish pass). */
+  .mobile-home-code-actions { display: flex; gap: 8px; }
+  .mobile-home-code-actions button { flex: 1 1 0; min-inline-size: 0; min-block-size: 48px; }
   .mobile-home-code-placeholder { min-block-size: 128px; display: grid; align-content: center; }
   .mobile-home-qr { display: grid; justify-items: center; gap: 16px; min-inline-size: 0; text-align: center; }
   .mobile-home-row:active, .mobile-home-request:active { background: var(--hub-surface-pressed); }

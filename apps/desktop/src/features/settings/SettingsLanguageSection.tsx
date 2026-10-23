@@ -24,7 +24,6 @@ export function SettingsLanguageSection() {
       <SettingsGroup>
         <HubRadioGroup
           legend={text.languagePickerLabel}
-          message={text.languageAppliesImmediately}
           value={preference}
           onValueChange={(value) => setPreference(value as LocalePreference)}
           options={[

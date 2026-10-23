@@ -42,7 +42,7 @@ describe("AdminEnableModal", () => {
 
   it("keeps Enable administration disabled until at least one word is typed", () => {
     const html = render();
-    const submit = byRole(html, "button", "Enable administration");
+    const submit = byRole(html, "button", "Enable admin");
     expect(submit).not.toBeNull();
     expect(submit?.attrs["aria-disabled"]).toBe("true");
   });

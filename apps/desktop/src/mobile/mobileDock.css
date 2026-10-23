@@ -16,7 +16,7 @@
   .mobile-dock-landmark svg { max-inline-size: 100%; max-block-size: 100%; }
   .mobile-dock-loading { display: grid; gap: var(--hub-space-2); }
   .mobile-dock-loading span { display: block; inline-size: 48px; block-size: 48px; background: var(--hub-surface-sunken); border: 1px solid var(--hub-line-default); }
-  .mobile-shell .mobile-title-fallback { white-space: normal; overflow-wrap: anywhere; }
-  .mobile-shell .mobile-drawer-heading > span { min-inline-size: 0; white-space: normal; overflow-wrap: anywhere; }
+  /* Titles are one line (UI polish pass); a longer one ends in an ellipsis. */
+  .mobile-shell .mobile-title-fallback { min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .mobile-shell .mobile-drawer-heading .hub-scope-button { flex: none; }
 }

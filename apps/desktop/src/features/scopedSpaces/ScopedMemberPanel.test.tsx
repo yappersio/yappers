@@ -241,7 +241,7 @@ describe("ScopedMemberPanel", () => {
       {accountId:OTHER_ACCOUNT_ID,online:true,lastSeenMs:null,link:{path:"relayed",rttMs:30}},
     ]};
     const html=render(false,readyEntry,null,MEMBER_PERMISSIONS,null,locale);
-    expect(html).toContain(locale==="en"?">Linked with 2 peers<":">2 kişiye bağlı<");
+    expect(html).toContain(locale==="en"?">Connected to 2 people<":">2 kişiye bağlı<");
     expect(html).toContain(locale==="en"?"1 direct, 1 through a relay.":"1 doğrudan, 1 sunucu üzerinden.");
     expect(html).not.toContain(locale==="en"?"Messages live on members":"Mesajlar üyelerin cihazlarında");
   });
@@ -569,7 +569,7 @@ describe("ScopedMemberPanel in each concept", () => {
     stub.presence = presence;
     const html = render(false);
     expect(html).toContain('data-kind="peers"');
-    expect(html).toContain(">Peers<");
+    expect(html).toContain(">Connections<");
     expect(html).toContain('data-part="map"');
     expect(html).toContain('data-section="direct"');
     expect(html).toContain('data-section="relayed"');
@@ -599,7 +599,7 @@ describe("ScopedMemberPanel in each concept", () => {
     expect(html).not.toContain('data-part="map"');
     expect(html).toContain('data-section="online"');
     expect(html).toContain('data-foot="mesh"');
-    expect(html).toContain("Linked with 2 peers");
+    expect(html).toContain("Connected to 2 people");
   });
 
   it("draws at most twelve sessions on Horizon's open mesh card and counts the rest as +N", () => {
@@ -641,7 +641,7 @@ describe("ScopedMemberPanel in each concept", () => {
     const foot = html.split('data-foot="mesh"')[1] ?? "";
     expect(foot).toMatch(/<button type="button"[^>]*data-part="mesh-summary"[^>]*aria-expanded="false"/);
     expect(foot).not.toContain("aria-controls");
-    expect(foot).toContain(">Linked with 15 peers<");
+    expect(foot).toContain(">Connected to 15 people<");
     expect(foot).toContain(">12 direct<");
     expect(foot).toContain(">3 through a relay<");
     // Relayed sessions are end-to-end encrypted too: the row still says so (R3-07, D2).
@@ -654,7 +654,7 @@ describe("ScopedMemberPanel in each concept", () => {
 
   it("says E2EE in the row, and opens the card it controls", () => {
     const closed = renderMeshFoot(1, 0, false);
-    expect(closed).toContain(">Linked with 1 peer<");
+    expect(closed).toContain(">Connected to 1 person<");
     expect(closed).toContain(">1 direct<");
     expect(closed).toMatch(/<abbr[^>]*title="End-to-end encrypted"[^>]*>E2EE<\/abbr>/);
     expect(closed).not.toContain("data-open");
@@ -678,7 +678,7 @@ describe("ScopedMemberPanel in each concept", () => {
       expect(render(false), experience).toMatch(/<h2(?=[^>]*data-part="title")(?=[^>]*data-echo="")[^>]*>Members<\/h2>/);
     }
     stub.experience = "night";
-    expect(render(false)).toMatch(/<h2(?=[^>]*data-part="title")(?![^>]*data-echo)[^>]*>Peers<\/h2>/);
+    expect(render(false)).toMatch(/<h2(?=[^>]*data-part="title")(?![^>]*data-echo)[^>]*>Connections<\/h2>/);
     stub.experience = "sky";
     expect(render(false)).toMatch(/<h2(?=[^>]*data-part="title")(?![^>]*data-echo)[^>]*>Here now<\/h2>/);
   });
@@ -696,7 +696,7 @@ describe("ScopedMemberPanel in each concept", () => {
 // Relay's "Waiting for peers" note, and the reader's own row while its network row reads offline
 // (as while a network restarts) beside a peer that is online over a direct path.
 describe("ScopedMemberPanel's Waiting for peers note", () => {
-  const NOTE = "Waiting for peers.";
+  const NOTE = "Waiting for members.";
 
   /** The reader's own network row reads `own`; the owner is online over a direct path when `peer`. */
   function answer(own: boolean, peer: boolean): ScopedSpacePresence {
@@ -727,7 +727,7 @@ describe("ScopedMemberPanel's Waiting for peers note", () => {
   it.each(["en","tr"] as const)("Relay's %s delayed detail concerns current reachability without a future-sync promise", (locale) => {
     stub.experience="relay";stub.presence=answer(true,false);stub.delayElapsed=true;
     const html=render(false,readyEntry,null,MEMBER_PERMISSIONS,null,locale);
-    expect(html).toContain(locale==="en"?"Waiting for peers.":"Üyeler bekleniyor.");
+    expect(html).toContain(locale==="en"?"Waiting for members.":"Üyeler bekleniyor.");
     expect(html).toContain(locale==="en"?"No one is reachable right now.":"Şu an kimseye ulaşılamıyor.");
     expect(html).not.toContain(locale==="en"?"Everything you write":"Yazdığın her şey");
   });

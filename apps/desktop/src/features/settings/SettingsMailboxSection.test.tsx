@@ -120,17 +120,17 @@ describe("MailboxSettingsView", () => {
     const html = render();
     expect(html).toContain("Mailbox");
     const operator = option(html, "operator");
-    expect(operator).toContain("The operator&#x27;s mailbox");
+    expect(operator).toContain("Yappers mailbox");
     expect(operator).toContain("Recommended");
     expect(checked(operator)).toBe(true);
     expect(operator).not.toContain("disabled");
     const thisDevice = option(html, "this_device");
     expect(thisDevice).toContain(
-      "Friends and Space members reach you only while this app is running.",
+      "People reach you only while Yappers is running.",
     );
     expect(checked(thisDevice)).toBe(false);
     expect(checked(option(html, "custom"))).toBe(false);
-    expect(html).toContain(`The operator&#x27;s mailbox (${shortId(OPERATOR_ID)})`);
+    expect(html).toContain(`Yappers mailbox (${shortId(OPERATOR_ID)})`);
     expect(html).not.toContain("<textarea");
   });
 
@@ -145,9 +145,9 @@ describe("MailboxSettingsView", () => {
     });
     const operator = option(html, "operator");
     expect(operator).toContain("disabled");
-    expect(operator).toContain("This build of Yappers doesn&#x27;t include an operator&#x27;s mailbox.");
+    expect(operator).toContain("This build has no Yappers mailbox.");
     expect(html).toContain(`This device (${shortId(OPERATOR_ID)})`);
-    expect(html).toContain("so this device&#x27;s own mailbox is used");
+    expect(html).toContain("using this device&#x27;s own");
   });
 
   it("shows the custom route field with the stored route for a custom choice", () => {
@@ -182,7 +182,7 @@ describe("MailboxSettingsView", () => {
     });
     const date = formatDateTime(GRACE_ENDS_AT_MS, "en-US");
     expect(saveBar.feedback?.tone).toBe("error");
-    expect(saveBar.feedback?.message).toContain(`You can switch to another one after ${date}`);
+    expect(saveBar.feedback?.message).toContain(`Switch to another after ${date}`);
     expect(html).toContain(`Your previous mailbox is still checked until ${date}.`);
   });
 
@@ -203,13 +203,13 @@ describe("MailboxSettingsView", () => {
       applied: true,
     });
     expect(html).toContain(`Another mailbox (${shortId(OPERATOR_ID)})`);
-    expect(html).toContain("Your chosen mailbox couldn&#x27;t be set up");
+    expect(html).toContain("Couldn&#x27;t set up that mailbox");
     expect(saveBar.feedback?.tone).toBe("success");
     expect(saveBar.feedback?.message).toBe("Mailbox settings applied.");
   });
 
   it("says the operator's mailbox is the default", () => {
-    expect(option(render(), "operator")).toContain("The default, run by the people who publish");
+    expect(option(render(), "operator")).toContain("Default. People reach you even while Yappers is closed.");
   });
 
   it("says a saved choice waits for the network to start, and no change was applied yet", () => {
@@ -222,7 +222,7 @@ describe("MailboxSettingsView", () => {
       },
       applied: true,
     });
-    expect(html).toContain("Your choice is saved. It takes effect the next time");
+    expect(html).toContain("Saved. It applies when the network next starts.");
     expect(html).not.toContain("Mailbox settings applied.");
   });
 
@@ -230,13 +230,13 @@ describe("MailboxSettingsView", () => {
     const html = render({
       settings: { ...SETTINGS, effective: "other", fallbackReason: "changed_elsewhere" },
     });
-    expect(html).toContain("Another device of your account moved the account&#x27;s mailbox");
-    expect(html).toContain("Apply your choice again to switch back.");
+    expect(html).toContain("Another of your devices changed the mailbox.");
+    expect(html).toContain("Apply again to switch back.");
   });
 
   it.each([
     ["mailbox_unreachable", "The mailbox didn't answer, so nothing changed."],
-    ["mailbox_not_a_mailbox", "but it isn't a Yappers mailbox, so nothing changed."],
+    ["mailbox_not_a_mailbox", "isn't a Yappers mailbox, so nothing changed."],
   ])("explains the refusal %s", (code, sentence) => {
     render({
       draft: { choice: "custom", customText: "{}" },
@@ -274,7 +274,7 @@ describe("MailboxSettingsView", () => {
     for (const [error, sentence] of [
       ["invalid_route", "Yappers can&#x27;t use this route on this network."],
       ["unreachable", "The mailbox didn&#x27;t answer. Check the route"],
-      ["not_a_mailbox", "Something answered at this address, but it isn&#x27;t a Yappers mailbox."],
+      ["not_a_mailbox", "That address isn&#x27;t a Yappers mailbox."],
       ["unavailable", "The mailbox couldn&#x27;t be tested right now."],
     ] as const) {
       const failed = render({ draft, routeTest: { kind: "failed", text, error } });
@@ -315,10 +315,10 @@ describe("MailboxSettingsView", () => {
       locale: "tr",
       settings: { ...SETTINGS, fallbackReason: "waits_for_network" },
     });
-    expect(waiting).toContain("Seçimin kaydedildi.");
+    expect(waiting).toContain("Kaydedildi.");
     expect(
       render({ locale: "tr", settings: { ...SETTINGS, fallbackReason: "changed_elsewhere" } }),
-    ).toContain("başka bir cihazı");
+    ).toContain("Başka bir cihazın");
     render({
       locale: "tr",
       draft: { choice: "custom", customText: "{}" },

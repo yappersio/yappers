@@ -175,7 +175,7 @@ describe("a link to a trusted site", () => {
     expect(asked).toHaveLength(1);
     expect(open).not.toHaveBeenCalled();
     const html = detailsHtml(asked[0]!);
-    expect(html).toContain("This address has a user name before the site");
+    expect(html).toContain("The real site is the bold part");
     expect(html).not.toContain("Trust evil.example");
     expect(html).toContain("evil.example</strong>");
     answerNow();

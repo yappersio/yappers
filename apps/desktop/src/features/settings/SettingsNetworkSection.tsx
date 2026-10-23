@@ -532,11 +532,6 @@ export function NetworkSettingsView({
               text={text}
             />
           )}
-          <p data-scope="settings-page" data-part="note" data-type="caption"
-            className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note"
-          >
-            {text.explanation}
-          </p>
           {mailboxRoute !== null && (
             <MailboxStatusGroup
               host={mailboxRouteHost(mailboxRoute)}
@@ -693,7 +688,7 @@ function MailboxStatusGroup({
         )}
       </SettingsRow>
       {probe === "down" && (
-        <SettingsRow label={text.mailboxDownNote}>
+        <SettingsRow label={text.mailboxDefaultLabel} description={text.mailboxDownNote}>
           <HubButton type="button" size="compact" disabled={disabled} onClick={onUseYappersMailbox}>
             {text.mailboxUseDefault}
           </HubButton>

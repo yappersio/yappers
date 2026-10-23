@@ -40,10 +40,10 @@ describe("Settings > Privacy > App password, without a password", () => {
   it("sets one, twice, with a strength hint and a plain warning that there is no reset", () => {
     const html = render({ status: WITHOUT_PASSWORD });
     // The Lock group's first switch opens the set form in a dialog.
-    expect(html).toContain("Ask for password when opening");
+    expect(html).toContain("Require password to open");
     // The warning: a forgotten password means restoring from the recovery words.
     expect(html).toContain("There is no reset");
-    expect(html).toContain("restore your account from its recovery words");
+    expect(html).toContain("you&#x27;ll need your recovery words");
   });
 
   it("offers no lock button, change, remove or timeout until there is a password", () => {
@@ -56,8 +56,8 @@ describe("Settings > Privacy > App password, without a password", () => {
   });
 
   it("tells what the last set or removal did above the group", () => {
-    const html = render({ status: WITHOUT_PASSWORD, notice: "The app password was removed." });
-    expect(html).toContain("The app password was removed.");
+    const html = render({ status: WITHOUT_PASSWORD, notice: "Password removed." });
+    expect(html).toContain("Password removed.");
     expect(html).toContain('data-tone="success"');
   });
 });
@@ -69,10 +69,10 @@ describe("Settings > Privacy > App password, with a password", () => {
     expect(html).toContain("Lock automatically");
     // The idle timeout is kept per device.
     expect(html).toContain("After 15 minutes");
-    expect(html).toContain("Kept on this device.");
-    expect(html).toContain("keeps people at your computer out of Yappers");
-    expect(html).toContain("does not stop someone who signs in to this computer");
-    expect(html).toContain("This password protects this device only.");
+    expect(html).toContain("After this long without mouse or keyboard use.");
+    expect(html).toContain("Keeps people at your computer out");
+    expect(html).toContain("not someone who takes over your login");
+    expect(html).toContain("Protects this device only.");
   });
 
   it("shows the idle choice this device holds, and that it could not be saved", () => {
@@ -90,7 +90,7 @@ describe("Settings > Privacy > App password, with a password", () => {
     expect(html).toContain("Repeat the password");
     expect(byRole(html, "button", "Change password")).not.toBeNull();
     // Removing is the Lock group's first switch turned off (its form opens in a dialog).
-    expect(html).toContain("Ask for password when opening");
+    expect(html).toContain("Require password to open");
     expect(html.match(/Current password/gu)).toHaveLength(1);
     // The set form is gone: there is a password.
     expect(byRole(html, "button", "Set password")).toBeNull();
@@ -108,7 +108,7 @@ describe("Settings > Privacy > App password, with a password", () => {
 describe("in Turkish", () => {
   it("speaks Turkish, with none of the English left", () => {
     const off = render({ status: WITHOUT_PASSWORD }, "tr");
-    expect(off).toContain("A\u00e7\u0131l\u0131\u015fta \u015fifre sor");
+    expect(off).toContain("A\u00e7\u0131l\u0131\u015fta parola sor");
     expect(off).toContain("S\u0131f\u0131rlama yok");
     expect(off).not.toContain("Set password");
     const on = render({}, "tr");

@@ -55,6 +55,6 @@ describe("moderation log view", () => {
   it("tells the reader that newer records may exist without moving them off their page (R2-01)", () => {
     const html = render({ phase: "ready", page, pending: false, errorCode: null, stale: true });
     expect(html).toContain('data-part="stale"');
-    expect(html).toContain("Refresh to start again");
+    expect(html).toContain("Refresh to start over");
   });
 });

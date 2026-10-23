@@ -36,7 +36,7 @@ describe("scopedSpaceDeleteRequest", () => {
   it("names the Space, says it cannot be undone and waits for its exact name", () => {
     const built = request();
     expect(built.title).toBe("Delete Tokyo Crew?");
-    expect(built.description).toContain("cannot be undone");
+    expect(built.description).toContain("can't be undone");
     expect(built.confirmLabel).toBe("Delete Space");
     expect(built.tone).toBe("danger");
     expect(built.typeToConfirm).toEqual({ expected: "Tokyo Crew", prompt: "Type Tokyo Crew to delete it." });

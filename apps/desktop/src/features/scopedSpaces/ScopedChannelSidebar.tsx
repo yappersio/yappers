@@ -1,6 +1,6 @@
 import { FolderPlus, Hash, Lock, Megaphone, Plus, RotateCcw, Settings } from "lucide-react";
 import { Reorder, useDragControls } from "motion/react";
-import { memo, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { NavLink } from "react-router";
 
 import { buildSpaceChannelRoute, productLocationState } from "../../app/router/routeDescriptors";
@@ -400,7 +400,8 @@ function ChannelCategoryRows({
     () => new Map(group.channels.map((channel) => [channel.channelId, channel])),
     [group.channels],
   );
-  const settleDrag = () => setDragOrder(null);
+  // Stable, so the memoised rows keep bailing out while the voice rows' speaking state moves.
+  const settleDrag = useCallback(() => setDragOrder(null), []);
 
   const rows = displayOrder.map((channelId, visualIndex) => {
     const channel = byId.get(channelId);

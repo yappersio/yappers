@@ -13,8 +13,10 @@
   /* Section labels keep the look's role; the phone only floors the size. */
   :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] [data-type="section-label"] { font-size: 12px; line-height: 16px; }
   :root[data-mobile-runtime] .hub-scope-button.hub-part-root { max-inline-size: 100%; block-size: auto; }
+  /* A button's label is one line on the phone too (UI polish pass): our labels are written to
+     fit, and a longer one ends in an ellipsis. */
   :root[data-mobile-runtime] .hub-scope-button.hub-part-label {
-    min-inline-size: 0; white-space: normal; overflow-wrap: anywhere; font-size: 15px; line-height: 20px;
+    min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 15px; line-height: 20px;
   }
 }
 

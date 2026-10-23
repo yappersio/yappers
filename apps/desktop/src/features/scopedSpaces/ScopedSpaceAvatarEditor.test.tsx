@@ -99,10 +99,10 @@ describe("the Space icon editor", () => {
 
   it("says a change reaches the other members later when this device is offline", () => {
     canonicalStore.getState().acceptSnapshot(networkSnapshot("error"));
-    expect(render(null)).toContain("You are offline. The icon is kept on this device");
+    expect(render(null)).toContain("You&#x27;re offline. The icon is shared when you&#x27;re back.");
     canonicalStore.setState(UNLOADED);
     canonicalStore.getState().acceptSnapshot(networkSnapshot("ready"));
-    expect(render(null)).not.toContain("You are offline");
+    expect(render(null)).not.toContain("You&#x27;re offline");
   });
 
   it("is translated", () => {

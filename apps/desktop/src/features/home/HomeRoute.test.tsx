@@ -167,13 +167,13 @@ describe("HomeRoute attention", () => {
 
   it("surfaces pending relationships with a Review link to People", () => {
     const html = render(null, [contact("b".repeat(64), "pending", "Kenji")], devices(), backend());
-    expect(html).toContain("1 pending relationship record");
+    expect(html).toContain("1 pending request");
     expect(byRole(html, "link", "Review")?.attrs.href).toBe("/people");
   });
 
   it("surfaces degraded content storage with a Settings link", () => {
     const html = render(null, [], devices(), backend({ contentStorageDegraded: true }));
-    expect(html).toContain("Content storage needs maintenance.");
+    expect(html).toContain("Storage needs attention.");
     expect(byRole(html, "link", "Settings")?.attrs.href).toBe("/settings/contribution");
   });
 

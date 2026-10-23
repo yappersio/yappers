@@ -19,7 +19,7 @@ describe("Devices with fresh local revocation proof", () => {
     proof = { accountId: "a", localDeviceId: "b", localDeviceGeneration: 1, sessionId: "1", networkGeneration: "2",
       revoked: true, reason: "device_revoked" };
     const html = render();
-    expect(html).toContain("data-device-revoked"); expect(html).toContain("Your local account data remains here");
+    expect(html).toContain("data-device-revoked"); expect(html).toContain("Use your recovery words or another device to get back in");
     expect(html).not.toContain('data-scope="connected-peers"');
     expect(html).not.toContain('data-focus-origin="device-pair-trigger"');
     expect(html).not.toContain('data-focus-origin="device-admin-trigger"');

@@ -65,7 +65,7 @@ describe("PeopleLibrary", () => {
 
   it("offers the invite to copy and a QR button once one exists", () => {
     const html = render(null, "invite-code-123", []);
-    expect(byRole(html, "button", "Show friend invite QR")).not.toBeNull();
+    expect(byRole(html, "button", "Show QR code")).not.toBeNull();
   });
 
   it("disables Add friend and notes the missing profile when there is none", () => {

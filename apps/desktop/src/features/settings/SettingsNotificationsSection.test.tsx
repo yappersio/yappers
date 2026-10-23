@@ -126,18 +126,18 @@ describe("the Notifications settings section", () => {
 
   it("says that Do Not Disturb leaves the interface sounds on", () => {
     const html = render(preferences());
-    expect(html).toContain("Do Not Disturb leaves them on");
-    expect(html).toContain("Interface sounds stay on");
+    expect(html).toContain("Do Not Disturb keeps them");
+    expect(html).toContain("Interface sounds and unread counts stay");
   });
 
   it("explains where a Space's notifications are chosen and a channel is muted", () => {
-    expect(render(preferences())).toContain("Choose what a Space notifies you of from its menu");
+    expect(render(preferences())).toContain("Set a Space&#x27;s notifications from its menu");
   });
 
   it("speaks Turkish, with none of the English left", () => {
     const html = render(preferences(), "tr");
     expect(byRole(html, "heading", "Bildirimler")).not.toBeNull();
-    expect(isChecked(html, "Masa\u{fc}st\u{fc} bildirimlerini g\u{f6}ster")).toBe(true);
+    expect(isChecked(html, "Masa\u{fc}st\u{fc} bildirimleri")).toBe(true);
     expect(isChecked(html, "Rahats\u{131}z Etme")).toBe(false);
     expect(byRole(html, "slider", "Ses d\u{fc}zeyi")?.attrs["aria-valuetext"]).toBe("%70");
     expect(html).not.toContain("Do Not Disturb");

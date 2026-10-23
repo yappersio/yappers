@@ -96,7 +96,7 @@ describe("Change code", () => {
     const run = vi.fn(async () => null);
     const request = changeFriendCodeRequest(enCatalog.shortCodes, enCatalog.people.error, run);
     expect(request.title).toBe("Change your friend code?");
-    expect(request.description).toContain("Your current code stops working");
+    expect(request.description).toContain("The old code stops working");
     expect(request.confirmLabel).toBe("Change code");
     expect(run).not.toHaveBeenCalled();
     const turkish = changeFriendCodeRequest(trCatalog.shortCodes, trCatalog.people.error, run);

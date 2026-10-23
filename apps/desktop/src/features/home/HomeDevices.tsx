@@ -115,8 +115,11 @@ export function HomeDevices({
                     </span>
                     <span data-scope="home-devices" data-part="device-meta" data-type="caption" className="hub-has-scope hub-scope-home-devices hub-has-part hub-part-device-meta">
                       {messages.devices.status(device.status)}
-                      <span aria-hidden="true">{" · "}</span>
-                      <DeviceConnectionCue accountId={accountId} device={device} />
+                      {/* A removed device has no connection to show, nor its separator. */}
+                      {device.status !== "revoked" && <>
+                        <span aria-hidden="true">{" · "}</span>
+                        <DeviceConnectionCue accountId={accountId} device={device} />
+                      </>}
                       <span aria-hidden="true">{" · "}</span>
                       <span data-scope="home-devices" data-part="device-id" data-numeric="" className="hub-has-scope hub-scope-home-devices hub-has-part hub-part-device-id">
                         {shortId(device.deviceId)}

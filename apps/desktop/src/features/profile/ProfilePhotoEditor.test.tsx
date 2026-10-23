@@ -56,7 +56,7 @@ describe("the profile photo control", () => {
 
   it("tells the reader when the change reaches others later: offline", () => {
     const html = render({ offline: true });
-    expect(html).toContain("You are offline. The photo is kept on this device");
+    expect(html).toContain("You&#x27;re offline. The photo is shared when you&#x27;re back.");
   });
 
   it("disables both controls and says why when the photo cannot change now", () => {

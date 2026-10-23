@@ -173,7 +173,7 @@ describe("ScopedChannelAccessSection", () => {
 
   it("says a channel with no grant to everyone is private", () => {
     const html = render(accessEntry([FOUNDING, WRITERS_GRANT]));
-    expect(html).toContain("Private: only these grants, the owner and Admins can read this channel.");
+    expect(html).toContain("Private: only these people, the owner and Admins can read it.");
     expect(html).not.toContain("Every member can read this channel.");
   });
 
@@ -194,7 +194,7 @@ describe("ScopedChannelAccessSection", () => {
   it("asks in the dialog for who, the permission and earlier messages, with no caption restating them", () => {
     const html = renderDialog(null);
     expect(html).toContain(">Add access<");
-    expect(html).toContain('placeholder="Search for a person or role"');
+    expect(html).toContain('placeholder="Search people or roles"');
     // The combobox and the select are named for assistive technology, not captioned.
     expect(html).toContain('aria-label="Member or role"');
     expect(html).not.toContain(">Member or role<");
@@ -263,7 +263,7 @@ describe("scopedRevokeRequest", () => {
       async () => ({ ok: true }),
     );
     expect(request.title).toBe("Remove access for Writers?");
-    expect(request.description).toContain("They stop reading this channel unless");
+    expect(request.description).toContain("They lose access unless");
     expect(request.confirmLabel).toBe("Remove");
     expect(request.tone).toBe("danger");
     await expect(request.action?.(new AbortController().signal)).resolves.toEqual({ ok: true });

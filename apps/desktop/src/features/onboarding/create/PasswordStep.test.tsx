@@ -21,7 +21,7 @@ const CARD_ROOT = /<(?:section|form)[^>]*data-scope="onboarding-card" data-part=
 describe("onboarding's password step", () => {
   it("is optional: a skip beside the primary button, and a line that it can be set later", () => {
     const html = render("create");
-    expect(html).toContain("Protect this app with a password");
+    expect(html).toContain("Protect with a password");
     expect(html).toContain("Optional.");
     expect(html).toContain("You can set, change or remove it later in Settings &gt; Privacy.");
     expect(byRole(html, "button", "Skip for now")).not.toBeNull();
@@ -34,7 +34,7 @@ describe("onboarding's password step", () => {
     expect(html).toContain("Repeat the password");
     expect(byRole(html, "meter", "Password strength")).not.toBeNull();
     expect(html).toContain("There is no reset");
-    expect(html).toContain("restore your account from its recovery words");
+    expect(html).toContain("you&#x27;ll need your recovery words");
   });
 
   it("sits between the account and the recovery words on the create path", () => {

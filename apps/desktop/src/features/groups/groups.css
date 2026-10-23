@@ -91,8 +91,9 @@
 }
 @layer hub.mobile-skins {
   :root [data-group-chat] .hub-scope-space-channel[data-scope="space-channel"][data-part="start"] { display: none; }
-  :root[data-mobile-runtime] .group-mode-choices .group-mode-choice { min-inline-size: 0; white-space: normal; color: var(--hub-text-primary); }
-  :root[data-mobile-runtime] .group-mode-choices .group-mode-choice > strong,
+  :root[data-mobile-runtime] .group-mode-choices .group-mode-choice { min-inline-size: 0; color: var(--hub-text-primary); }
+  /* The choice's name is one line; its description wraps (UI polish pass). */
+  :root[data-mobile-runtime] .group-mode-choices .group-mode-choice > strong { min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   :root[data-mobile-runtime] .group-mode-choices .group-mode-choice > span { min-inline-size: 0; white-space: normal; overflow-wrap: anywhere; }
   :root[data-mobile-runtime] .group-mode-choices .group-mode-choice > strong { color: var(--hub-text-primary); }
   :root[data-mobile-runtime] .group-mode-choices .group-mode-choice > span { color: var(--hub-text-secondary); }

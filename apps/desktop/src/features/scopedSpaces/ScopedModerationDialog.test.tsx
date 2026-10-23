@@ -29,7 +29,7 @@ describe("scopedModerationRequest", () => {
   it("makes a ban wait for the member's name typed exactly", () => {
     const ban = request({ kind: "ban", accountId: MEMBER_ACCOUNT_ID });
     expect(ban.title).toBe(`Ban ${NAME}?`);
-    expect(ban.description).toContain("until they're unbanned");
+    expect(ban.description).toContain("until unbanned");
     expect(ban.typeToConfirm).toEqual({ expected: NAME, prompt: `Type ${NAME} to ban them.` });
   });
 
@@ -44,7 +44,7 @@ describe("scopedModerationRequest", () => {
   it("makes someone an Admin as a neutral confirmation naming them", () => {
     const appoint = request({ kind: "appointAdmin", accountId: MEMBER_ACCOUNT_ID });
     expect(appoint.title).toBe(`Make ${NAME} an Admin?`);
-    expect(appoint.description).toContain("Admins hold every permission in this Space.");
+    expect(appoint.description).toContain("Admins have every permission.");
     expect(appoint.tone).toBe("neutral");
   });
 

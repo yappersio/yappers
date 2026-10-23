@@ -84,7 +84,7 @@ describe("applyBehindRestartWarning", () => {
       confirmLabel: TEXT.restartConfirm,
       tone: "neutral",
     });
-    expect(TEXT.restartDescription).toContain("Voice calls and file transfers");
+    expect(TEXT.restartDescription).toContain("Calls and file transfers");
     expect(apply).toHaveBeenCalledTimes(1);
   });
 
@@ -92,7 +92,7 @@ describe("applyBehindRestartWarning", () => {
     const { guard, asked } = guardOf({ inCall: true });
     await applyBehindRestartWarning(guard, true, () => true, vi.fn().mockResolvedValue(null));
     expect(asked[0]?.description).toBe(TEXT.restartInCallDescription);
-    expect(TEXT.restartInCallDescription).toContain("You're in a call");
+    expect(TEXT.restartInCallDescription).toContain("Your call and file transfers");
   });
 
   it("applies nothing when the person declines", async () => {

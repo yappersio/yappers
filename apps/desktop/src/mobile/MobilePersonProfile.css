@@ -14,10 +14,12 @@
   :root[data-mobile-runtime] .hub-scope-messages-profile.hub-part-root { min-inline-size: 0; max-inline-size: 100%; }
   :root[data-mobile-runtime] .hub-scope-messages-profile:is(.hub-part-identity, .hub-part-fields, .hub-part-local) { min-inline-size: 0; max-inline-size: 100%; }
   :root[data-mobile-runtime] .hub-scope-messages-profile:is(.hub-part-name, .hub-part-status, .hub-part-local-detail) {
-    text-transform: none; letter-spacing: normal; white-space: normal; overflow-wrap: anywhere; text-align: start;
+    text-transform: none; letter-spacing: normal; text-align: start;
   }
+  /* The name and status are one line (UI polish pass); the detail wraps. */
+  :root[data-mobile-runtime] .hub-scope-messages-profile:is(.hub-part-name, .hub-part-status) { min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  :root[data-mobile-runtime] .hub-scope-messages-profile.hub-part-local-detail { white-space: normal; overflow-wrap: anywhere; }
   :root[data-mobile-runtime] .hub-scope-messages-profile.hub-part-local .hub-scope-button.hub-part-root {
-    min-inline-size: 0; max-inline-size: 100%; inline-size: 100%; min-block-size: 48px; block-size: auto; white-space: normal; text-align: start;
+    min-inline-size: 0; max-inline-size: 100%; inline-size: 100%; min-block-size: 48px; text-align: start;
   }
-  :root[data-mobile-runtime] .hub-scope-messages-profile.hub-part-local .hub-scope-button.hub-part-label { min-inline-size: 0; white-space: normal; overflow-wrap: anywhere; }
 }

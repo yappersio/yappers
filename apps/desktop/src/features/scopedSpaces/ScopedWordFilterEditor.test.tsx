@@ -63,7 +63,7 @@ describe("the word filter editor, before and beside the filter", () => {
 
   it("says the read failed in words, with a retry", () => {
     const html = render(editorReducer(INITIAL_EDITOR, { type: "failed", errorCode: "scoped_storage_unavailable" }));
-    expect(html).toContain("Yappers could not read the word filter");
+    expect(html).toContain("Couldn&#x27;t load the filter");
     expect(html).toContain("Local storage is unavailable");
     expect(byRole(html, "button", "Retry")).not.toBeNull();
   });
@@ -115,13 +115,13 @@ describe("the word filter editor with a filter", () => {
 
   it("explains how to add words and what the chosen action does", () => {
     const html = render(stateOf([]));
-    expect(html).toContain("Separate words with commas.");
+    expect(html).toContain("Separate with commas.");
     expect(html).toContain("spam* catches spammer");
-    expect(html).toContain("Hides the message from everyone but its author and moderators until one approves it.");
+    expect(html).toContain("Hides it from everyone but the author and moderators until approved.");
     const mask = render(stateOf([{ type: "chooseAction", action: "mask" }]));
     expect(mask).toContain("Shows *** instead of the word, in every message.");
     const block = render(stateOf([{ type: "chooseAction", action: "block" }]));
-    expect(block).toContain("the sender&#x27;s Yappers refuses to send it, naming the word.");
+    expect(block).toContain("the sender&#x27;s app refuses to send it.");
     // The three actions are one choice.
     expect(byRole(html, "radio", "Mask")).not.toBeNull();
     expect(byRole(html, "radio", "Hold for review")).not.toBeNull();
@@ -134,7 +134,7 @@ describe("the word filter editor with a filter", () => {
     const duplicate = render(stateOf([{ type: "input", text: "SPAM" }, { type: "add" }]));
     expect(duplicate).toContain("&quot;SPAM&quot; is already in the list.");
     const tooLong = render(stateOf([{ type: "input", text: "a".repeat(65) }, { type: "add" }]));
-    expect(tooLong).toContain("Too long: a word is at most 64 bytes.");
+    expect(tooLong).toContain("Too long: keep words short.");
     const empty = render(stateOf([{ type: "add" }]));
     expect(empty).toContain("Type a word first.");
   });
@@ -154,15 +154,15 @@ describe("the word filter editor with a filter", () => {
     expect(countRole(html, "combobox")).toBe(2);
     expect(html).toContain("Mask");
     expect(html).toContain("Off");
-    expect(html).toContain("Their words are not shown");
+    expect(html).toContain("Their words stay hidden");
     expect(byRole(html, "spinbutton")).not.toBeNull();
     expect(html).toContain('value="7"');
     expect(html).toContain("days");
-    expect(html).toContain("gone for everyone after this many days (1 to 90)");
+    expect(html).toContain("deleted after this many days");
   });
 
   it("says a moderator can still not stop: a modified app can read a held message on its own device", () => {
-    expect(render(stateOf([]))).toContain("a modified app can still read one on its own device");
+    expect(render(stateOf([]))).toContain("A modified app can still read held messages.");
   });
 });
 
@@ -188,7 +188,7 @@ describe("saving from the editor", () => {
     expect(render(stateOf([...edit, { type: "saved", changed: true }]))).not.toContain("Word filter saved.");
     expect(render(stateOf([...edit, { type: "saved", changed: false }]))).not.toContain("Nothing changed.");
     const failed = render(stateOf([...edit, { type: "saveFailed", errorCode: "scoped_rejected" }]));
-    expect(failed).toContain("Yappers could not save the word filter.");
+    expect(failed).toContain("Couldn&#x27;t save the word filter.");
     expect(failed).toContain('role="alert"');
   });
 
@@ -196,8 +196,8 @@ describe("saving from the editor", () => {
     const elsewhere = { ...FILTER, holdDays: 30 };
     const state = stateOf([{ type: "holdDays", days: 9 }, { type: "refreshed", filter: elsewhere }]);
     const html = render(state);
-    expect(html).toContain("The word filter changed elsewhere");
-    expect(html).toContain("your unsaved changes are lost");
+    expect(html).toContain("Filter changed elsewhere");
+    expect(html).toContain("yours will be lost");
     expect(byRole(html, "button", "Reload")).not.toBeNull();
     expect(render(stateOf([]))).not.toContain("changed elsewhere");
   });
@@ -206,14 +206,14 @@ describe("saving from the editor", () => {
 describe("in Turkish", () => {
   it("speaks Turkish, with none of the English left", () => {
     const html = render(stateOf([{ type: "input", text: "!!!" }, { type: "add" }]), "tr");
-    expect(html).toContain("Kelime filtresi");
+    expect(html).toContain("kelimeleri maskele");
     expect(html).toContain("Maskelenen (1)");
     expect(html).toContain("\u0130ncelemeye al\u0131nan (2)");
     expect(html).toContain("Engellenen (1)");
     expect(html).toContain("4 / 1.000 kelime. Her kelime en fazla 64 bayt.");
     expect(html).toContain("Bir kelimede en az bir harf ya da rakam olmal\u0131.");
     expect(html).toContain("Yerle\u015fik listeler");
-    expect(byRole(html, "button", "Kelime filtresini kaydet")).not.toBeNull();
+    expect(byRole(html, "button", "Filtreyi kaydet")).not.toBeNull();
     expect(html).not.toContain("Save word filter");
     expect(html).not.toContain("Masked");
   });

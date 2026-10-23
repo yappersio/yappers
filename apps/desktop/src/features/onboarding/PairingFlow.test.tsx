@@ -59,7 +59,7 @@ describe("pairing progress", () => {
   it("plays the motif with Cancel while catching up", () => {
     const html = render({ session_id: "s", state: "catching_up" });
     expect(html).toMatch(/data-scope="pairing-motif" data-part="root" data-state="running"/);
-    expect(html).toContain("Catching up with your other device");
+    expect(html).toContain("Catching up with your device");
     expect(buttons(html)).toHaveLength(1);
   });
 
