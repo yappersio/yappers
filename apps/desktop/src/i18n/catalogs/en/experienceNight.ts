@@ -7,11 +7,6 @@ export const experienceNightMessages = {
   spaceCard: {
     e2ee: "End-to-end encrypted",
   },
-  /** The beginning of a channel (the mockup's `.empty`): its title and the channel's promise. */
-  channelStart: {
-    title: (channelName: string) => `This is the start of #${channelName}`,
-    e2ee: "Every message here syncs peer to peer and stays end-to-end encrypted, even when nobody else is online.",
-  },
   peek: {
     /** The hint on a station's peek (the mockup's "Click to travel"). */
     travel: "Click to travel",
@@ -25,7 +20,7 @@ export const experienceNightMessages = {
     },
     detail: {
       ready: "The network is running on this device.",
-      storage: "Content storage needs maintenance. Messages and files already here stay readable.",
+      storage: "Storage needs attention; what's here stays readable.",
       starting: "The network is starting on this device.",
       waiting_for_account: "The network starts once this device has an account.",
       unconfigured: "The network is not set up on this device.",

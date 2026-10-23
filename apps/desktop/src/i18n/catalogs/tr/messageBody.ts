@@ -13,16 +13,16 @@ export const messageBodyMessages: MessageCatalog["messageBody"] = {
   // The question a link asks before it opens.
   link: {
     confirmTitle: "Bu bağlantı açılsın mı?",
-    confirmDescription: "Tarayıcında açılır. Yappers bağlantının nereye gittiğini kontrol edemez; yalnızca güvendiğin siteleri aç.",
+    confirmDescription: "Tarayıcında açılır. Yalnızca güvendiğin bağlantıları aç.",
     confirmLabel: "Bağlantıyı aç",
     openFailed: "Bağlantı açılamadı.",
     asciiForm: (host) =>
       `Adda başka harflere benzeyen harfler var. Tarayıcı bunu ${host} olarak görür.`,
     credentials:
-      "Bu adreste sitenin önünde bir kullanıcı adı var. Asıl site “@” işaretinden sonraki kalın kısım.",
+      "Asıl site, “@” işaretinden sonraki kalın kısım.",
     trustLabel: (host) => `${host} sitesine güven`,
     trustDescription:
-      "Bu sitenin bağlantıları sormadan açılır. Ayarlar > Gizlilik'ten geri alabilirsin.",
+      "Bu sitenin bağlantıları sormadan açılır. Ayarlar > Gizlilik'ten geri al.",
   },
 
   // A Space invitation link inside the text (the card under it says the rest).
@@ -80,7 +80,7 @@ export const messageBodyMessages: MessageCatalog["messageBody"] = {
     providerTitle: (provider) => `${provider} oynatıcısı`,
     providerPlayer: (provider) => `${provider} oynatıcısı`,
     loadingMedia: "Medya yükleniyor…",
-    mediaTooLarge: "Bu medya 32 MB sınırını aşıyor. Tarayıcında aç.",
+    mediaTooLarge: "Burada oynatmak için çok büyük. Tarayıcında aç.",
     mediaUnsupported: "Bu medya burada oynatılamıyor. Tarayıcında aç.",
     mediaUnavailable: "Medya yüklenemedi. Tekrar dene ya da tarayıcında aç.",
     twitchUnsupported: "Twitch burada oynatılamıyor. Tarayıcında aç.",
@@ -107,16 +107,16 @@ export const messageBodyMessages: MessageCatalog["messageBody"] = {
   // Settings > Privacy: link previews and the sites whose links open without asking.
   settings: {
     groupTitle: "Bağlantı önizlemeleri",
-    groupDescription: "Mesajlardaki bağlantılara basmadan önce ne yüklensin. Bu cihazda saklanır.",
-    previews: "Bağlantı önizlemelerini yükle",
+    groupDescription: "Bağlantılara basmadan önce ne yüklensin.",
+    previews: "Önizlemeleri yükle",
     previewsDescription:
-      "Görselleri, video kapaklarını, başlıkları ve Space davet bilgilerini yükle. Bu, IP adresini siteye ya da davet eden cihaza gösterir. Oynatıcılar her zaman ancak basınca yüklenir.",
+      "Görselleri, başlıkları ve davet bilgilerini gösterir. Siteler IP adresini görebilir.",
     trustedTitle: "Güvenilen siteler",
     trustedDescription: "Bu sitelere giden bağlantılar sormadan açılır.",
     trustedEmpty: "Güvenilen site yok. Bir bağlantı açarken “Güven”i seçebilirsin.",
     untrust: (host) => `${host} sitesine güvenmeyi bırak`,
     untrustConfirmTitle: (host) => `${host} güvenilir sitelerden kaldırılsın mı?`,
     untrustConfirmDescription: "Bu sitenin bağlantıları açılmadan önce yine sorulur.",
-    untrustConfirmAction: "Güvenilen siteyi kaldır",
+    untrustConfirmAction: "Güvenmeyi bırak",
   },
 };

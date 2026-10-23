@@ -27,13 +27,13 @@ export const composerMessages = {
   /** A reply asked for while an edit with unsaved changes is open. */
   replyDropsEditTitle: "Discard your changes?",
   replyDropsEditDescription:
-    "You changed a message you are editing. Replying to another message closes the edit and drops those changes.",
+    "Replying closes the edit and drops your changes.",
   replyDropsEditConfirm: "Discard and reply",
 
   // Discarding a message that failed to send (the last UI step).
   discardSendTitle: "Discard this message?",
   discardSendDetail:
-    "It was not sent, and this device keeps no other copy of it. This cannot be undone.",
+    "It wasn't sent and has no other copy. This can't be undone.",
   discardSendConfirm: "Discard message",
   discardSendChanged: "That message changed while you were deciding.",
 
@@ -52,9 +52,9 @@ export const composerMessages = {
   // A long text pasted into the composer.
   longTextTitle: "Send this as a file?",
   longTextDescription: (characters: string) =>
-    `Pasting that makes your message ${characters} characters long. Send it as a text file, or keep it as text in the message.`,
+    `Your message would be ${characters} characters long.`,
   longTextDescriptionOverLimit: (characters: string, limit: string) =>
-    `Pasting that makes your message ${characters} characters long, more than a message can hold (${limit}). Send it as a text file instead.`,
+    `That's ${characters} characters, over the ${limit} limit. Send it as a file.`,
   /** A message limit as a phrase, for the prompt that says a text is over it. */
   limitCharacters: (count: string) => `${count} characters`,
   limitBytes: (count: string) => `${count} bytes`,

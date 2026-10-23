@@ -15,7 +15,7 @@ export const viewerMessages = {
     mismatchLabel: "File details mismatch",
     mismatch: "The file's name, type or size does not match its contents. Save it to open it elsewhere.",
     trust: "Only open files from sources you trust.",
-    dangerTrust: "This file can run code or change your device. Only open files from sources you trust.",
+    dangerTrust: "It can run code or change your device. Open it only if you trust the sender.",
     saveTitle: (name: string, sender: string) => `Save ${name} from ${sender}?`,
     confirmSave: "Save file",
     revealTitle: (name: string, sender: string) => `Show ${name} from ${sender} in its folder?`,

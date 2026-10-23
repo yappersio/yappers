@@ -26,7 +26,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
   create: "Oluştur",
   canvasName: "Tuval adı",
   canvasNamePlaceholder: "Hafta sonu planları",
-  canvasNameInvalid: "Kontrol karakteri içermeyen kısa bir ad gir.",
+  canvasNameInvalid: "Özel karakter içermeyen kısa bir ad gir.",
   canvasCreateFailed: "Tuval bu cihazda oluşturulamadı.",
   renameCanvas: "Yeniden adlandır",
   renameCanvasTitle: "Tuval adı",
@@ -242,7 +242,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
   today: "Bugün",
   yesterday: "Dün",
   newMessagesDivider: "Yeni mesajlar",
-  needsNewerVersion: "Bu mesaj için Yappers'ın daha yeni bir sürümü gerekiyor",
+  needsNewerVersion: "Bu mesajı görmek için Yappers'ı güncelle",
   unreadableMessage: "Bu mesaj okunamıyor",
   jumpToNew: (count: number) =>
     count === 0 ? "En yeniye git" : `${count} yeni mesaj`,
@@ -261,7 +261,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
   editFailed: "Düzenleme kaydedilemedi",
   deleteMessageTitle: "Bu mesaj silinsin mi?",
   deleteMessageDetail:
-    "Silme herkesin cihazına ulaştıkça kaybolur. Değiştirilmiş bir uygulama kopyasını tutabilir.",
+    "Herkes için silinir. Değiştirilmiş bir uygulama kopyasını tutabilir.",
   changeError: (code: string) => commandErrorMessage("tr", code, "messages.changeError"),
 
   reactionFailed: "Tepki değiştirilemedi",
@@ -275,10 +275,10 @@ export const messagesMessages: MessageCatalog["messages"] = {
   enterToSend: "Göndermek için Enter",
   e2eeStatement: "Uçtan uca şifreli",
   e2eeAbbreviation: "E2EE",
-  composerE2eeTooltip: "Mesajlar uçtan uca şifreli ve önce senin cihazlarında saklanır",
+  composerE2eeTooltip: "Uçtan uca şifreli, önce senin cihazlarında saklanır",
   composerE2eeBandDetail: "önce senin cihazlarında saklanır",
   byteCount: (count: string, limit: string) => `${count} / ${limit}`,
-  draftTooLarge: "Mesaj 16.384 baytı aşıyor. Göndermek için kısalt.",
+  draftTooLarge: "Mesaj çok uzun. Göndermek için kısalt.",
   send: "Gönder",
   sending: "Gönderiliyor…",
   sent: "Gönderildi",
@@ -340,9 +340,9 @@ export const messagesMessages: MessageCatalog["messages"] = {
       case "notSent":
         return "Kaydedilmedi. Tekrar dene ya da sil.";
       case "queuedHere":
-        return "Bu cihaza kaydedildi. Henüz karşı tarafın hiçbir cihazı onaylamadı.";
+        return "Bu cihaza kaydedildi; henüz onaylanmadı.";
       case "inMailbox":
-        return "Karşı tarafın bir cihazı alana kadar posta kutusunda bekliyor.";
+        return "Karşı tarafın posta kutusunda bekliyor.";
       case "sent":
         return "Hesabından gönderildi. Bu cihazda teslim bilgisi yok.";
       case "delivered":
@@ -362,12 +362,12 @@ export const messagesMessages: MessageCatalog["messages"] = {
   cancelDelivery: "Teslimi iptal et",
   cancelDeliveryTitle: "Teslim iptal edilsin mi?",
   cancelDeliveryDetail: (name: string) =>
-    `${name} kişisine göndermeyi bırakır ve posta kutusundaki kopyayı geri çeker. Mesaj bu cihazda kalır.`,
+    `${name} kişisine göndermeyi bırakır. Mesaj bu cihazda kalır.`,
   keepDelivery: "Denemeye devam et",
   cancelRequested: "Teslim iptal edildi.",
-  cancelMailboxKeptTitle: "Teslim durdu, posta kutusundaki kopya kaldı",
+  cancelMailboxKeptTitle: "Posta kutusunda kopya kaldı",
   cancelMailboxKeptDetail:
-    "Gönderme durdu ama posta kutusundaki kopya geri çekilemedi. Karşı taraf yine de alabilir.",
+    "Gönderme durdu ama karşı taraf posta kutusundaki kopyayı alabilir.",
   cancelNothingTitle: "İptal edilecek bir şey yok",
   cancelNothingDetail: "Mesaj zaten teslim edilmişti.",
   cancelNoLongerNeeded: "Mesaj zaten teslim edildi; iptal edilecek bir şey yok.",
@@ -385,21 +385,21 @@ export const messagesMessages: MessageCatalog["messages"] = {
   profileRelationship: "İlişki",
   localControls: "Bu cihazda",
   localControlsDetail:
-    "Geçmiş ve okundu bilgisi her cihazında ayrı tutulur.",
+    "Her cihazın kendi geçmişini tutar.",
   clearThisDeviceEllipsis: "Bu cihazdan temizle…",
-  clearThisDeviceTitle: "Bu cihazdaki kopya temizlensin mi?",
+  clearThisDeviceTitle: "Bu cihazdan temizlensin mi?",
   clearThisDeviceDetail: (name: string) =>
-    `${name} ile sohbetin ve okundu bilgisi bu cihazdan silinir. Geri alınamaz.`,
+    `${name} ile sohbetin bu cihazdan silinir. Geri alınamaz.`,
   clearThisDeviceBoundary:
     "Onun kopyası ve diğer cihazlarındaki sohbet kalır.",
   clearConfirmWord: "temizle",
   clearConfirmPrompt: (word: string) => `Onaylamak için "${word}" yaz`,
-  confirmClearThisDevice: "Bu cihazdan temizle",
+  confirmClearThisDevice: "Cihazdan temizle",
   blockEllipsis: "Engelle…",
   blockPerson: "Engelle",
   blockTitle: (name: string) => `${name} engellensin mi?`,
   blockDetail:
-    "Artık sana mesaj gönderemez ve profilindeki değişiklikleri göremez. Engeli sonra Kişiler'den kaldırabilirsin.",
+    "Sana yazamaz, profil değişikliklerini göremez. Kişiler'den engeli kaldırabilirsin.",
   // #37: mesaj bilgisi (ne zaman gönderildi, bu cihaz ne zaman aldı) ve bu cihazın saati.
   messageInfo: "Mesaj bilgisi",
   messageSentAt: "Gönderildi",

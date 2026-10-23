@@ -26,7 +26,7 @@ export const shellMessages: MessageCatalog["shell"] = {
   },
   search: {
     label: "Yappers'ta ara",
-    placeholder: "Ara veya git",
+    placeholder: "Ara",
     placeholderSearch: "Ara",
     placeholderJump: "Git…",
   },
@@ -40,7 +40,7 @@ export const shellMessages: MessageCatalog["shell"] = {
     refreshing: "Yenileniyor",
     storageLimited: "Depolama sınırlı",
     storageLimitedDetail:
-      "Dosya deposunda sorun var. Buradaki mesajlar ve dosyalar okunabilir.",
+      "Depolamada sorun var; buradakiler okunabilir.",
     refreshFailed: "Durum yenilenemedi.",
     openActivity: (state: string) => `${state}. Ağ etkinliğini aç`,
     node: (id: string) => `Düğüm ${id}`,
@@ -204,12 +204,12 @@ export const shellMessages: MessageCatalog["shell"] = {
   },
   notFound: {
     title: "Sayfa bulunamadı",
-    detail: "Bu sayfa yok. Kaldırılmış ya da burada desteklenmiyor olabilir.",
+    detail: "Kaldırılmış ya da burada desteklenmiyor olabilir.",
     home: "Ana sayfaya dön",
   },
   routeError: {
     title: "Bu ekran açılamadı",
-    detail: "Bu ekran gösterilirken bir sorun oldu. Verilerin değişmedi.",
+    detail: "Bir sorun oldu. Verilerin değişmedi.",
     reload: "Yeniden yükle",
   },
 };

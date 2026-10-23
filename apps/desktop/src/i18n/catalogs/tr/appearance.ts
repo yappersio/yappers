@@ -6,7 +6,7 @@ export const appearanceMessages: MessageCatalog["appearance"] = {
   experiences: {
     sky: {
       name: "Open Sky",
-      description: "Bulutların üstünden, yuvarlak pencerelerden gündüz şehirleri.",
+      description: "Yuvarlak pencerelerden gündüz şehirleri.",
     },
     night: {
       name: "Night Transit",
@@ -18,15 +18,15 @@ export const appearanceMessages: MessageCatalog["appearance"] = {
     },
     horizon: {
       name: "Horizon",
-      description: "Yuvarlak bir dünyada şehirler, ufukta ışıklar.",
+      description: "Küre üstünde şehirler, ufukta ışıklar.",
     },
     pixel: {
       name: "Pixel City",
-      description: "Her Space'in bir binası olduğu piksel bir şehir.",
+      description: "Her Space'in bir binası olan piksel şehir.",
     },
     relay: {
       name: "Relay",
-      description: "Sinyal kapıları ve tabelalar, siyah üstüne limon yeşili.",
+      description: "Sinyal kapıları, siyah üstüne limon yeşili.",
     },
   },
   // A look is its experience name (untranslated, lang="en") and, for a
@@ -61,7 +61,7 @@ export const appearanceMessages: MessageCatalog["appearance"] = {
   schemeFollowsWindows: "Windows'un açık ve koyu moduyla değişir",
   schemeFollowsDevice: "Cihazının açık ve koyu moduyla değişir",
   pairingLine: (day: string, night: string) => `Açık modda ${day}, koyu modda ${night}`,
-  dayNightSwitch: "Koyu modda farklı bir tema kullan",
+  dayNightSwitch: "Koyu modda farklı tema",
   dayNightDescription: "Yappers, Windows'un açık ve koyu modunu izler.",
   dayNightDeviceDescription: "Yappers, cihazının açık ve koyu modunu izler.",
   dayLookLabel: "Açık modda",
@@ -81,12 +81,12 @@ export const appearanceMessages: MessageCatalog["appearance"] = {
   loadFailed: "Görünüm yüklenemedi.",
   loadFailedDetail: "Tekrar dene. Sorun sürerse Yappers'ı yeniden yükle.",
   reload: "Yeniden yükle",
-  homePlaceDescription: "Ana sayfa, Kişiler, Etkinlik, Cihazlar ve Ayarlar'ın arka planı.",
+  homePlaceDescription: "Ana sayfa ve ana bölümlerin arka planı.",
   materialDescription: "Panellerin arka planı ne kadar gösterdiği.",
   materialGlass: "Cam",
   materialTinted: "Renkli",
   materialSolid: "Düz",
-  motionDeviceDescription: "Ekrandaki hareketin miktarı. Sistem, cihazının hareketi azalt ayarına uyar.",
+  motionDeviceDescription: "Ekrandaki hareket miktarı. Sistem, cihazına uyar.",
   motionSystem: "Sistem",
   motionFull: "Tam",
   motionReduced: "Azaltılmış",

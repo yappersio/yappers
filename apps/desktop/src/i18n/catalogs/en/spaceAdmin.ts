@@ -7,14 +7,14 @@ import type { ScopedJoinPolicy } from "../../../bridge/scopedJoinBridge";
 export const spaceAdminMessages = {
   moderationLog: {
     title: "Moderation log",
-    description: "Records available on this device. Pages show separate selections, so newer records may appear later. Names are current; times come from authors.",
+    description: "Moderation actions seen on this device.",
     refresh: "Refresh",
     loading: "Reading local records…",
-    unavailable: "Moderation history is not available with your current access.",
+    unavailable: "You can't see moderation history.",
     failed: "Couldn’t read moderation history.",
     emptyPage: "No visible records on this page.",
-    partial: "Only part of the history is shown. More records may exist, or this device may lack the evidence or access needed to show them.",
-    stale: "New records may have arrived since this page was read. Refresh to start again from the first page.",
+    partial: "Only part of the history is shown. More may exist.",
+    stale: "New records may have arrived. Refresh to start over.",
     next: "Next records",
     captured: "Read on this device",
     authorTime: "Author-reported time",
@@ -31,7 +31,7 @@ export const spaceAdminMessages = {
     },
     reasons: {
       rules_without_effect: "The current rules give this record no effect.",
-      awaiting_evidence: "Held while required evidence is unavailable.",
+      awaiting_evidence: "Held until missing details arrive.",
       invalid_target: "The target does not satisfy this action’s rules."
     },
     actions: {
@@ -67,7 +67,7 @@ export const spaceAdminMessages = {
   // Members panel: titles and counts, in each concept's words.
   membersTitle: "Members",
   hereNowTitle: "Here now",
-  peersTitle: "Peers",
+  peersTitle: "Connections",
   spaceKicker: "Space",
   membersCount: (total: number) => (total === 1 ? "1 member" : `${total} members`),
   totalCount: (total: number) => `${total} total`,
@@ -117,12 +117,12 @@ export const spaceAdminMessages = {
   endToEnd: "End-to-end encrypted",
   spaceIdLabel: "Space ID",
   linkedPeers: (count: number) =>
-    count === 0 ? "No live links right now" : count === 1 ? "Linked with 1 peer" : `Linked with ${count} peers`,
+    count === 0 ? "No live links right now" : count === 1 ? "Connected to 1 person" : `Connected to ${count} people`,
   directCount: (count: number) => `${count} direct`,
   relayedCount: (count: number) => (count === 1 ? "1 through a relay" : `${count} through a relay`),
   shelfNote: (direct: number, relayed: number) =>
     `${direct} direct, ${relayed} through a relay.`,
-  waitingForPeers: "Waiting for peers.",
+  waitingForPeers: "Waiting for members.",
   waitingForPeersDetail: (space: string) =>
     space.length > 0 ? `Nobody from ${space} is reachable right now.` : "No one is reachable right now.",
   // Moderation.
@@ -156,7 +156,7 @@ export const spaceAdminMessages = {
   renameCategoryAction: (name: string) => `Rename ${name}`,
   archiveCategoryAction: (name: string) => `Archive ${name}`,
   archiveCategoryTitle: (name: string) => `Archive category ${name}?`,
-  archiveCategoryDetail: "The category goes away for everyone in this Space. Its channels and their messages stay.",
+  archiveCategoryDetail: "The category goes away for everyone. Its channels and messages stay.",
   joinPolicyDescription: (policy: ScopedJoinPolicy) => {
     switch (policy) {
       case "invite_only":

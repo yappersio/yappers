@@ -44,7 +44,7 @@ export const scopedSpacesMessages = {
     change: "Change", view: "View",
     server: (position: number) => `Server ${position}`,
     saved: "Space relays updated.",
-    none: "No connection servers are set for this Space.",
+    none: "No relays set for this Space.",
     invalid: "Enter up to three different HTTPS server addresses without a path.",
     clearTitle: "Clear the Space relays?",
     clearDescription: "Only this Space's server preferences will be cleared.",
@@ -109,7 +109,7 @@ export const scopedSpacesMessages = {
 
   invalidLinkTitle: "That link isn't valid.",
   invalidLinkDescription:
-    "The Space or channel in this link could not be recognized on this device.",
+    "This Space or channel isn't on this device.",
   backToSpaces: "Back to Spaces",
 
   timelineLoading: "Loading messages…",
@@ -125,7 +125,7 @@ export const scopedSpacesMessages = {
   messageSent: "Sent",
   messageDelivered: "Delivered",
   deletedMessage: "Message deleted",
-  keyPendingMessage: "Waiting for the decryption key…",
+  keyPendingMessage: "Waiting to unlock this message…",
   contentPendingMessage: "Message content is still downloading…",
   malformedMessage: "This message could not be displayed.",
   emptyMessageContent: "(no content)",
@@ -172,9 +172,9 @@ export const scopedSpacesMessages = {
       case "empty":
         return "Enter a search query.";
       case "too_long":
-        return "That search is too long: keep it under 256 bytes.";
+        return "That search is too long.";
       case "control_characters":
-        return "Remove control characters from the search.";
+        return "Remove special characters from the search.";
     }
   },
 
@@ -195,7 +195,7 @@ export const scopedSpacesMessages = {
   banMember: "Ban",
   banMemberTitle: (name: string) => `Ban ${name}?`,
   banMemberDetail:
-    "They lose access to this Space's channels and can't join again until they're unbanned.",
+    "They lose access and can't rejoin until unbanned.",
   leaveSpace: "Leave Space",
   leaveSpaceTitle: "Leave this Space?",
   leaveSpaceDetail: "You lose access to its channels. Only a new invite lets you join again.",
@@ -251,7 +251,7 @@ export const scopedSpacesMessages = {
           : `${seconds / 3_600}h`,
   newMemberWaitLabel: "New member wait",
   newMemberWaitHint:
-    "How long new members wait before posting. While on, for their first day new members also can't send links, files or more than 3 mentions, unless a role lets them attach files.",
+    "How long new members wait to post. Day one also limits links, files and mentions.",
   newMemberWaitChoice: (minutes: number) => (minutes === 0 ? "Off" : `${minutes} minutes`),
   settingSaveFailed: (reason: string) => reason.includes("Detail code:") || reason.includes("Ayrıntı kodu:") ? reason : `Not saved. ${reason}`,
   waitTime: (minutes: number, seconds: number) =>
@@ -262,7 +262,7 @@ export const scopedSpacesMessages = {
   composerSlowModeOn: (interval: string) => `Slow mode: ${interval}`,
   // #56: a newcomer's first day in a Space with a new-member wait, said before a send.
   newcomerLeft: (left: { unit: "hour" | "minute"; value: number }) => (left.unit === "hour" ? `${left.value} h` : `${left.value} min`),
-  composerNewcomer: (left: string) => `New here: links, files and more than 3 mentions unlock in ${left}`,
+  composerNewcomer: (left: string) => `New here: links, files and extra mentions unlock in ${left}`,
   composerNewcomerLink: (left: string) => `Links unlock in ${left}. Remove the link to send.`,
   composerNewcomerMentions: (left: string) => `Up to 3 mentions until ${left} pass. Remove some to send.`,
   attachNewcomer: (left: string) => `Files unlock in ${left}`,
@@ -278,16 +278,16 @@ export const scopedSpacesMessages = {
   makeAdmin: "Make Admin",
   makeAdminTitle: (name: string) => `Make ${name} an Admin?`,
   makeAdminDetail:
-    "Admins hold every permission in this Space. Only you can remove them as Admins.",
+    "Admins have every permission. Only you can remove them.",
   removeAdmin: "Remove Admin",
   removeAdminTitle: (name: string) => `Remove ${name} as an Admin?`,
   removeAdminDetail:
     "They keep only the permissions their roles and this Space's defaults give them.",
   // P-SPACE-AUTHZ section 4: a role manager cuts what a member still does with what a change took.
-  cutUse: "Cut use of the last role change",
-  cutUseTitle: (name: string) => `Cut ${name}'s use of the last role change?`,
-  cutUseDetail: "What that change took away stops working for them in every channel now.",
-  cutUseConfirm: "Cut use",
+  cutUse: "Enforce last role change",
+  cutUseTitle: (name: string) => `Enforce ${name}'s last role change?`,
+  cutUseDetail: "What that change removed stops working now, in every channel.",
+  cutUseConfirm: "Enforce",
   // A member's person actions, for every reader.
   memberMessage: "Message",
   memberAddFriend: "Add friend",
@@ -323,7 +323,7 @@ export const scopedSpacesMessages = {
   deleteRoleDetail: "Everyone who holds it loses its permissions. This can't be undone.",
   roleNameLabel: "Role name",
   roleNameRequired: "Enter a role name.",
-  roleNameInvalid: "Use at most 100 bytes and no control characters.",
+  roleNameInvalid: "Use a shorter name without special characters.",
   roleMemberCount: (count: number) => (count === 1 ? "1 member" : `${count} members`),
   rolePermissionSummary: (labels: readonly string[], more: number): string => {
     if (labels.length === 0) return "No permissions";
@@ -405,13 +405,13 @@ export const scopedSpacesMessages = {
   channelAccessHeading: "Access",
   channelAccessLoading: "Loading access…",
   channelAccessPrivateNote:
-    "Private: only these grants, the owner and Admins can read this channel.",
+    "Private: only these people, the owner and Admins can read it.",
   channelAccessOpenNote: "Every member can read this channel.",
   revokeAccess: "Remove",
   revokeAccessLabel: (name: string) => `Remove access for ${name}`,
   revokeAccessTitle: (name: string) => `Remove access for ${name}?`,
   revokeAccessDetail:
-    "They stop reading this channel unless another grant, a role, or being the owner or an Admin still lets them.",
+    "They lose access unless a role or Admin status still allows it.",
   addAccessHeading: "Add access",
   addAccessGranteeLabel: "Member or role",
   addAccessGranteePlaceholder: "Choose who…",
@@ -424,7 +424,7 @@ export const scopedSpacesMessages = {
   editAccessTitle: (name: string) => `Access for ${name}`,
   saveAccess: "Save",
   editAccessRegrantFailed: (message: string) =>
-    `The old rule was removed, but the new one was not added. ${message} Save again to add it.`,
+    `The old rule was removed, but the new one wasn't added. ${message} Save again.`,
   addAccessHistoryLabel: "Can see earlier messages",
 
   // A channel's permission rules (7f): what a role or everyone may add, attach, pin or stream here.
@@ -481,9 +481,9 @@ export const scopedSpacesMessages = {
   mirrorBadge: "Mirror",
   mirrorBadgeHelp: "Keeps this Space's history and files available.",
   mirrorEnable: "Enable mirror",
-  mirrorHelp: "Keeps this Space's full history and files on this device and shares them with members. Yappers must stay running; closing the window keeps it in the tray.",
-  mirrorNotSaved: "The mirror setting isn't saved. It may reset after restarting. Please try again.",
-  mirrorSpacePermissionDescription: "Can keep a full copy of this Space on their device and share it with members.",
+  mirrorHelp: "Keeps this Space's history and files here for members. Yappers must stay running.",
+  mirrorNotSaved: "The mirror setting wasn't saved. Try again.",
+  mirrorSpacePermissionDescription: "Can keep a full copy of this Space and share it with members.",
   mirrorNotPermitted: "Your role doesn't allow mirroring this Space.",
   mirrorRevoked: "Mirroring stopped: your role no longer allows it.",
   mirrorLimit: "Storage limit",
@@ -509,7 +509,7 @@ export const scopedSpacesMessages = {
       case "invite_only":
         return "Invite only";
       case "approval":
-        return "Anyone with a link, with approval";
+        return "Link, then approval";
       case "open":
         return "Anyone with a link";
     }
@@ -564,8 +564,8 @@ export const scopedSpacesMessages = {
   // New member history policy (S35d, owner decision 55).
   historyPolicyHeading: "Message history",
   historyPolicyLoading: "Loading history setting…",
-  historyPolicyLabel: "New members see earlier messages",
-  historyPolicyHint: "Off, new members see only messages sent after they join or are added.",
+  historyPolicyLabel: "Show history to new members",
+  historyPolicyHint: "Off: new members see only messages after they join.",
 
   joinRequestsLoading: "Loading requests…",
   joinRequestsErrorTitle: "Requests unavailable",
@@ -596,8 +596,8 @@ export const scopedSpacesMessages = {
   approveAllTitle: (count: number) => (count === 1 ? "Approve 1 request?" : `Approve ${count} requests?`),
   approveAllDescription: "Each person joins the Space now.",
   // #52: the person-or-role picker.
-  searchPersonOrRolePlaceholder: "Search for a person or role",
-  searchPersonPlaceholder: "Search for a person",
+  searchPersonOrRolePlaceholder: "Search people or roles",
+  searchPersonPlaceholder: "Search people",
   searchPersonHint: "Type a name to find people.",
   searchingMembers: "Searching…",
   searchMembersFailed: "Results could not load. Try again.",
@@ -640,7 +640,7 @@ export const scopedSpacesMessages = {
   spaceMenu: (name: string) => `${name} menu`,
   changeBackdrop: "Change backdrop…",
   backdropTitle: (name: string) => `Backdrop for ${name}`,
-  backdropDescription: "Only on this device. Other members keep their own view.",
+  backdropDescription: "Only on this device.",
   backdropLegend: "Backdrop",
   backdropSave: "Save backdrop",
   optional: "Optional",
@@ -648,9 +648,9 @@ export const scopedSpacesMessages = {
   moveFailed: (channelName: string) => `Couldn't move #${channelName}`,
   privateLabel: "Private",
   readOnlyLabel: "Read only",
-  timelineDegradedTitle: "Couldn't refresh this channel",
+  timelineDegradedTitle: "Couldn't refresh channel",
   channelStartLine: "This is the start of the channel.",
-  channelE2eeNote: "End-to-end encrypted; history lives on members' devices.",
+  channelE2eeNote: "End-to-end encrypted.",
   authorYou: "You",
   today: "Today",
   yesterday: "Yesterday",
@@ -664,7 +664,7 @@ export const scopedSpacesMessages = {
   copyText: "Copy text",
   deleteMessageTitle: "Delete this message?",
   deleteMessageDetail: (channelName: string) =>
-    `It will be removed for everyone in #${channelName} as their devices receive the deletion.`,
+    `It's removed for everyone in #${channelName}.`,
   deleteFailed: "Couldn't delete the message",
   // Reactions and pins (S42d).
   reactionsLabel: "Reactions",
@@ -687,9 +687,9 @@ export const scopedSpacesMessages = {
   pinnedListLabel: (channelName: string) => `Pinned messages in #${channelName}`,
   pinnedClose: "Close pinned messages",
   pinnedLoading: "Loading pinned messages…",
-  pinnedErrorTitle: "Couldn't load pinned messages",
+  pinnedErrorTitle: "Couldn't load pins",
   pinnedEmpty: "No pinned messages in this channel yet.",
-  messageSentDescription: "On this device; no device of another person holds it yet",
+  messageSentDescription: "On this device; not delivered to anyone yet",
   messageDeliveredDescription: "Delivered to a device of another person",
   counter: (value: string, max: string) => `${value} / ${max}`,
   sendFailed: (reason: string) => reason.includes("Detail code:") || reason.includes("Ayrıntı kodu:") ? reason : `Couldn't send. ${reason}`,
@@ -724,7 +724,7 @@ export const scopedSpacesMessages = {
   spaceMenuUnnamed: "Space menu",
   channelMoved: (channelName: string) => `Moved #${channelName}`,
   emptyChannelWelcome: (channelName: string) => `Welcome to #${channelName}`,
-  emptyChannelText: "This is the start of the channel. Everything here syncs straight between members' devices.",
+  emptyChannelText: "This is the start of the channel.",
   emptyChannelCaption: "No messages yet. Say hello.",
   attachmentSavedOffline: "Saved offline",
 
@@ -733,8 +733,8 @@ export const scopedSpacesMessages = {
   e2eeAbbreviation: "E2EE",
   e2eeShort: "Encrypted",
   channelE2eeTooltip: "Messages in this channel are end-to-end encrypted",
-  composerE2eeTooltip: "Messages are end-to-end encrypted and stored on your devices first",
-  composerE2eeBandDetail: "delivered peer to peer",
+  composerE2eeTooltip: "End-to-end encrypted, stored on your devices first",
+  composerE2eeBandDetail: "sent straight between devices",
 
   errorMessage: (code: string | null): string => commandErrorMessage("en", code, "scopedSpaces.errorMessage"),
 } as const;

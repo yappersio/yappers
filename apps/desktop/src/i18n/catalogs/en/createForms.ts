@@ -38,7 +38,7 @@ export const createFormsMessages = {
 
   // Create Space: the optional icon.
   iconLabel: "Space icon",
-  iconHint: "PNG or JPEG, up to 512 KiB. Everyone in the Space sees it.",
+  iconHint: "PNG or JPEG, up to 512 KB. Everyone in the Space sees it.",
   iconChoose: "Choose image",
   iconChange: "Change image",
   iconRemove: "Remove image",
@@ -46,16 +46,16 @@ export const createFormsMessages = {
     `The icon wasn't saved. ${reason} Try again, or set it in the Space's settings.`,
 
   // A new Space's first channels, when they could not be made.
-  defaultChannelsFailedTitle: "The Space is ready, but its first channels are missing",
+  defaultChannelsFailedTitle: "First channels are missing",
   defaultChannelsFailed: (reason: string) => `${reason} Add channels from the channel list.`,
 
   // Create channel: the category and the private switch.
   categoryLabel: "Category",
   categoryNone: "No category",
   categorySaveFailed: (reason: string) =>
-    `The channel was created, but it wasn't moved to this category. ${reason} Try again, or move it from the channel list.`,
+    `Created, but not moved to this category. ${reason} Move it from the list.`,
   privateDescription:
-    "Only the members and roles you pick read and write it. The owner and Admins always can.",
+    "Only members and roles you pick can read and write. Owner and Admins always can.",
 
   // Create channel: the type cards, the announcement's writers and the channel icon.
   channelKindLabel: (kind: "text" | "voice" | "announcement"): string => {
@@ -80,14 +80,13 @@ export const createFormsMessages = {
   },
   writersLegend: "Who can write",
   writersDescription:
-    "Everyone in the Space can read it. You, the owner and Admins can always write; add roles or members below.",
+    "Everyone reads. You, the owner and Admins can always write; add more below.",
   channelIconLabel: "Icon",
-  channelIconDescription: "Shown before the channel's name. Optional.",
   channelIconNone: "No icon",
   channelIconChoose: "Choose icon",
   channelIconChange: "Change icon",
   channelIconRemove: "Remove icon",
-  channelIconMissing: "This icon isn't in the icon library any more. Pick another one or remove it.",
+  channelIconMissing: "This icon is gone. Pick another or remove it.",
   channelIconSaving: "Saving the icon…",
   channelIconSaveFailed: (reason: string) => `The icon wasn't saved. ${reason}`,
 } as const;

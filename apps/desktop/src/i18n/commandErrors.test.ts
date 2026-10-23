@@ -91,8 +91,8 @@ describe("EN/TR command error presentation", () => {
   });
 
   it("preserves contextual refusals and the mailbox grace date in EN and TR", () => {
-    expect(enCatalog.mailbox.refusal("mailbox_rotation_in_grace", "14 Oct 2026")).toContain("You can switch to another one after 14 Oct 2026");
-    expect(trCatalog.mailbox.refusal("mailbox_rotation_in_grace", "14 Eki 2026")).toContain("14 Eki 2026 sonrasında");
+    expect(enCatalog.mailbox.refusal("mailbox_rotation_in_grace", "14 Oct 2026")).toContain("Switch to another after 14 Oct 2026");
+    expect(trCatalog.mailbox.refusal("mailbox_rotation_in_grace", "14 Eki 2026")).toContain("14 Eki 2026 sonrası");
     for (const code of ["mailbox_unreachable", "mailbox_not_a_mailbox"]) {
       expect(enCatalog.mailbox.refusal(code, null)).toContain("nothing changed");
       expect(trCatalog.mailbox.refusal(code, null)).toContain("hiçbir şey değişmedi");

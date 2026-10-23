@@ -20,7 +20,7 @@ export const screenShareMessages = {
   changeSourceLabel: "Choose another screen or window to share",
   quality: "Quality",
   qualityLabel: "Stream quality",
-  qualityHint: "The stream keeps running while you change it; viewers get a fresh picture.",
+  qualityHint: "Changes apply live; the stream keeps running.",
   previewLabel: "Preview of what you share",
   watchingShort: (count: number) => `${count} watching`,
   watchingCount: (count: number) =>
@@ -31,7 +31,7 @@ export const screenShareMessages = {
         : `${count} people are watching`,
   viewersLabel: "Who is watching",
   viewersTitle: "Watching your screen",
-  viewersEmpty: "Nobody yet. People in this call see a Watch button next to your name.",
+  viewersEmpty: "Nobody yet. Others in the call can tap Watch.",
   viewersClose: "Close the list of viewers",
 
   // The Go Live modal.
@@ -65,17 +65,17 @@ export const screenShareMessages = {
       : `Your connection feeds about ${count} viewers directly at this quality.`,
   directViewersMore: "Everyone past that watches through other viewers.",
   directViewersNone:
-    "Your connection can't feed a viewer directly at this quality. Choose a lower one.",
-  privacyMode: "Privacy mode: fewer direct viewers",
+    "Your connection can't stream at this quality. Choose a lower one.",
+  privacyMode: "Privacy mode: fewer viewers",
   privacyModeHint:
-    "Privacy mode sends everything through relays, so only 720p and 1080p at up to 30 fps are offered.",
+    "Relays only, so up to 1080p at 30 fps.",
   onlyThisCall: "Only people in this call can watch.",
   pickerNext: (surface: "monitor" | "window") =>
     surface === "window"
       ? "Next, your system asks which window to share."
       : "Next, your system asks which screen to share.",
   includeSound: "Include sound",
-  includeSoundHint: "Everything your computer plays, except Yappers's own sounds and voices",
+  includeSoundHint: "All computer audio except Yappers",
   goLive: "Go live",
   goLiveWorking: "Waiting for your choice…",
   noQualityOffered: "This device can't encode video for sharing.",
@@ -87,7 +87,7 @@ export const screenShareMessages = {
       return "This device can't share at this quality. Choose a lower one.";
     }
     if (reason === "capture_failed") {
-      return "Your screen couldn't be captured. Check that Yappers may record your screen in your system's privacy settings.";
+      return "Couldn't capture your screen. Allow screen recording for Yappers in system settings.";
     }
     return commandErrorMessage("en", code, "screenShare.startFailure");
   },
@@ -95,7 +95,7 @@ export const screenShareMessages = {
   // macOS refused the capture (SS8).
   captureDenied: "Allow Yappers in System Settings > Privacy > Screen Recording.",
   openSettings: "Open Settings",
-  soundBlocked: "No sound reaches your viewers. Allow Yappers to record system audio in System Settings.",
+  soundBlocked: "Viewers get no sound. Allow system audio recording in System Settings.",
   qualityFailed: "That quality isn't available while you're live.",
   soundFailed: "The sound couldn't be changed. Your stream goes on as it was.",
 
@@ -106,7 +106,7 @@ export const screenShareMessages = {
       case "slow_upload":
         return "Your connection is slow: quality lowered";
       case "relay_budget":
-        return "Relayed viewers are limited: quality lowered";
+        return "Relay limit: quality lowered";
     }
   },
 
@@ -165,6 +165,6 @@ export const screenShareMessages = {
   // Settings > Voice.
   helpRelay: "Help relay calls and streams",
   helpRelayHint:
-    "When your connection can spare it, pass calls and streams on to others. Turn this off to only receive. In privacy mode this device never relays.",
+    "Passes calls and streams on when you have spare bandwidth. Off in privacy mode.",
   helpRelayFailed: "That setting couldn't be saved.",
 } as const;

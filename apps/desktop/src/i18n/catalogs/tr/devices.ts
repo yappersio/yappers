@@ -5,17 +5,17 @@ import type { MessageCatalog } from "../../types";
 
 
 export const deviceMessages: MessageCatalog["devices"] = {
-  thisDeviceRevokedShort: "Cihaz iptal edildi",
-  thisDeviceRevoked: "Bu cihazın yetkisi iptal edildi",
-  thisDeviceRevokedDetail: "Bu cihaz artık bağlanamaz ve arama yapamaz. Hesap verilerin burada duruyor; yeniden girmek için başka bir cihazını ya da kurtarma kelimelerini kullan.",
+  thisDeviceRevokedShort: "Cihaz kaldırıldı",
+  thisDeviceRevoked: "Bu cihaz kaldırıldı",
+  thisDeviceRevokedDetail: "Artık bağlanamaz. Geri girmek için kurtarma kelimelerini ya da başka cihazını kullan.",
   title: "Cihazlar",
   adminState: "Hesap yönetimi",
   fieldTitle: "Cihaz haritası",
   fieldDescription: "Cihazların ve aralarındaki bağlantılar.",
   archiveTitle: "Kaldırılan cihazlar",
-  connectedTitle: "Bağlı kişiler",
+  connectedTitle: "Canlı bağlantılar",
   connectedDescription: "Bu cihazın şu an bağlı olduğu kişiler.",
-  connectedRefresh: "Bağlantıları yenile",
+  connectedRefresh: "Yenile",
   connectedLoading: "Bağlantılar yükleniyor…",
   connectedUpdating: "Bağlantılar yenileniyor…",
   connectedUnavailable: "Bağlantı bilgisi henüz yok.",
@@ -26,7 +26,7 @@ export const deviceMessages: MessageCatalog["devices"] = {
   connectedPartial: "Bazı bağlantılar eksik olabilir.",
   connectedCaptured: "Son okuma",
   connectedCount: (count: number, partial: boolean) => `${partial ? "En az " : ""}${count} bağlı kişi`,
-  connectedUnknownPeer: (prefix: string) => `Bağlantı ${prefix}`,
+  connectedUnknownPeer: (prefix: string) => `Bilinmeyen ${prefix}`,
   connectedPath: (path: "direct" | "relayed" | "unknown") => path === "direct" ? "Doğrudan" : path === "relayed" ? "Sunucu üzerinden" : "Yol bilinmiyor",
   connectedHeldPath: (path: string) => `Bağlı · ${path}`,
   connectedConnections: (count: number) => `${count} bağlantı`,
@@ -43,15 +43,15 @@ export const deviceMessages: MessageCatalog["devices"] = {
     "Kaldırılan cihazın oturumu kapanır. Cihazda zaten olan bilgiler silinmez.",
   emptyTitle: "Bu cihaz listede yok",
   emptyDescription:
-    "Bu cihaz hesabının cihaz listesinde görünmüyor. Birazdan tekrar dene.",
-  unavailableTitle: "Cihazlar henüz kullanılamıyor",
+    "Henüz cihaz listende yok. Birazdan tekrar dene.",
+  unavailableTitle: "Cihazlar henüz hazır değil",
   unavailableDescription:
     "Cihaz listesi henüz yüklenmedi. Tekrar dene.",
   onlyThisDeviceTitle: "Şimdilik yalnızca bu cihaz",
   onlyThisDeviceDescription:
-    "Cihazların arasında eşitlemek için başka bir cihaz eşleştir.",
+    "Başka bir cihaz eşleştirip Yappers'ı orada da kullan.",
   activeCount: (count: number) => `${count} oturum açık`,
-  pendingCount: (count: number) => `${count} eşleştirme tamamlanmadı`,
+  pendingCount: (count: number) => `${count} eşleşmedi`,
   inactiveCount: (count: number) => `${count} etkin değil`,
   conflictCount: (count: number) => `${count} sorunlu`,
   revokedCount: (count: number) => `${count} kaldırıldı`,
@@ -83,21 +83,21 @@ export const deviceMessages: MessageCatalog["devices"] = {
   },
   deviceId: "Cihaz kimliği",
   keyVersion: "Anahtar sürümü",
-  endpoint: "Uç nokta kimliği",
+  endpoint: "Ağ kimliği",
   endpointNotProjected: "Yok",
   copyDeviceId: "Cihaz kimliğini kopyala",
-  copyEndpointId: "Uç nokta kimliğini kopyala",
-  copyManifestId: "Cihaz listesi kimliğini kopyala",
+  copyEndpointId: "Ağ kimliğini kopyala",
+  copyManifestId: "Liste kimliğini kopyala",
   deviceIdCopied: "Cihaz kimliği kopyalandı.",
   deviceIdCopyFailed: "Cihaz kimliği kopyalanamadı.",
-  endpointIdCopied: "Uç nokta kimliği kopyalandı.",
-  endpointIdCopyFailed: "Uç nokta kimliği kopyalanamadı.",
+  endpointIdCopied: "Ağ kimliği kopyalandı.",
+  endpointIdCopyFailed: "Ağ kimliği kopyalanamadı.",
   manifestCopied: "Cihaz listesi kimliği kopyalandı.",
   manifestCopyFailed: "Cihaz listesi kimliği kopyalanamadı.",
   technicalDetails: "Teknik ayrıntılar",
   manifestId: "Cihaz listesi kimliği",
   revokeExplanation:
-    "Kaldırılan cihazın oturumu kapanır. Yeni mesajları okuyamaz, senin adına bir şey yapamaz.",
+    "Oturumu kapanır. Yeni mesajları okuyamaz, senin adına bir şey yapamaz.",
   revokeLocalNote: "Bu cihazı kullandığın için buradan kaldırılamaz.",
   revokedNote: "Bu cihazın oturumu kapatıldı.",
   revokeNeedsAdminNote:
@@ -108,16 +108,16 @@ export const deviceMessages: MessageCatalog["devices"] = {
   detailHelp:
     "Cihazlarından biri. Kaldırırsan oturumu kapanır.",
   pairingAuthorityExplanation:
-    "Onaylarsan yeni cihaz hesabına eklenir. Kurtarma kelimelerin ona gönderilmez; eşitlenmesi biraz sürebilir.",
+    "Yeni cihaz hesabına eklenir. Kurtarma kelimelerin burada kalır.",
   pairingApproved: "Cihaz onaylandı",
   pairingApprovedDetail: (shortDeviceId: string) =>
-    `${shortDeviceId} cihazı hesabına eklendi. Eşitlenmesi biraz sürebilir.`,
+    `${shortDeviceId} cihazı eklendi. Eşitlenmesi biraz sürebilir.`,
   adminSeedExplanation:
-    "Kurtarma kelimelerinle bu cihaz hesabının cihazlarını yönetebilir. Kelimeler yalnızca bu formda durur, gönderince silinir.",
+    "Bu cihaz hesabının cihazlarını yönetebilir. Kelimeler gönderince silinir.",
   revokeDevice: "Cihazı kaldır",
   revokeConfirmTitle: (name: string) => `${name} kaldırılsın mı?`,
   revokeConfirmDescription:
-    "Oturumu kapanır; yeni mesajları okuyamaz, senin adına bir şey yapamaz. Üzerinde zaten olanlar kalır.",
+    "Yeni mesajları okuyamaz, senin adına bir şey yapamaz. Üzerindekiler kalır.",
   revoked: "Cihaz kaldırıldı",
   neverConnectedNote: "Bu cihaz eşleşmeyi hiç tamamlamadı.",
   removeDevice: "Kaldır",
@@ -135,7 +135,7 @@ export const deviceMessages: MessageCatalog["devices"] = {
   seedWordN: (index: number) => `${index}. kurtarma kelimesi`,
   showSeedWords: "Kelimeleri göster",
   pairNewDevice: "Cihaz eşleştir",
-  pairNewDeviceSubtitle: "Yeni cihazda görünen eşleştirme kodunu gir",
+  pairNewDeviceSubtitle: "Yeni cihazda görünen kodu gir",
   pairingCode: "Eşleştirme kodu",
   pair: "Eşleştir",
   status: (status: DeviceSnapshot["status"]): string => {
@@ -147,7 +147,7 @@ export const deviceMessages: MessageCatalog["devices"] = {
       case "conflict":
         return "Sorunlu";
       case "pending":
-        return "Eşleştirme tamamlanmadı";
+        return "Eşleşmedi";
       case "inactive":
         return "Etkin değil";
     }
@@ -155,17 +155,17 @@ export const deviceMessages: MessageCatalog["devices"] = {
   // #32/#34: geri yükleme adımı (yedek araması, sonra kullanmadığın cihazlar) ve kullanılmayan cihaz şeridi.
   restore: {
     title: "Hesabın geri yükleniyor",
-    searching: "Güvendiğin arkadaşlarında yedeğin aranıyor",
+    searching: "Yedeğin aranıyor",
     searchingDetail:
-      "Güvendiğin arkadaşların; arkadaşlarının, Space'lerinin ve ayarlarının şifreli bir kopyasını saklar. Birkaç dakika sürebilir; devam etsen de arama sürer.",
+      "Güvendiğin arkadaşlar şifreli bir kopya saklar. Birkaç dakika sürebilir.",
     found: "Yedek bulundu. Geri yükleniyor…",
     needsUnlock: "Yedeğin bulundu. Geri yüklemek için kilidi aç.",
     restore: "Geri yükle",
-    installed: "Arkadaşların ve Space'lerin geri geldi",
+    installed: "Arkadaşlar ve Space'ler döndü",
     installedDetail: (contacts: number, spaces: number) => `${contacts} arkadaş ve ${spaces} Space geri yüklendi.`,
-    continueWithoutBackup: "Yedek olmadan devam et",
+    continueWithoutBackup: "Yedeksiz devam et",
     continue: "Devam et",
-    reviewTitle: "Kullanmadığın cihazları kaldır",
+    reviewTitle: "Eski cihazları kaldır",
     reviewLead: "Sen kaldırana kadar bu cihazlar yeni mesajlarını okuyabilir.",
     lastSeen: (ago: string) => `Son görülme ${ago}`,
     notSeen: "Geri yüklemeden beri görülmedi",
@@ -178,7 +178,7 @@ export const deviceMessages: MessageCatalog["devices"] = {
     confirmTitle: "Yedeğin bulundu",
     confirmBody: (holder: string, date: string) => `Yedeğin ${holder} kişisinde bulundu (${date}). Geri yüklensin mi?`,
     notNow: "Şimdi değil",
-    unused: (count: number) => `${count} cihaz bir süredir görülmedi. Sen kaldırana kadar yeni mesajları okuyabilir.`,
+    unused: (count: number) => `${count} cihaz bir süredir görülmedi; hâlâ yeni mesajları okuyabilir.`,
     unusedWhere: "Kurtarma kelimelerin olan bir cihazdan kaldır.",
     review: "İncele",
     stillUse: () => "Hâlâ kullanıyorum",

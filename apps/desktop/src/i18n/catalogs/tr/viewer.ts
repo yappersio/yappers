@@ -15,7 +15,7 @@ export const viewerMessages = {
     mismatchLabel: "Dosya bilgileri eşleşmiyor",
     mismatch: "Dosyanın adı, türü ya da boyutu içeriğiyle uyuşmuyor. Başka yerde açmak için kaydet.",
     trust: "Yalnızca güvendiğin kişilerden gelen dosyaları aç.",
-    dangerTrust: "Bu dosya kod çalıştırabilir ya da cihazını değiştirebilir. Yalnızca güvendiğin kişilerden gelen dosyaları aç.",
+    dangerTrust: "Kod çalıştırabilir ya da cihazını değiştirebilir. Yalnızca gönderene güveniyorsan aç.",
     saveTitle: (name: string, sender: string) => `${sender} kişisinden gelen ${name} kaydedilsin mi?`,
     confirmSave: "Dosyayı kaydet",
     revealTitle: (name: string, sender: string) => `${sender} kişisinden gelen ${name} klasörde gösterilsin mi?`,
@@ -61,7 +61,7 @@ export const viewerMessages = {
     zoomOut: "Uzaklaştır",
     fit: "Pencereye sığdır",
     actualSize: "Gerçek boyut",
-    hint: "Yakınlaştırmak için kaydır, taşımak için sürükle",
+    hint: "Kaydırarak yakınlaştır, sürükleyerek taşı",
     zoomLevel: (percent: string) => `Yakınlaştırma ${percent}`,
   },
   player: {

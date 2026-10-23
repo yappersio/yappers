@@ -49,7 +49,7 @@ export const inviteFlowMessages = {
     checkRetry: "Try again",
     noFriends: "You have no friends to invite yet. Add friends in People.",
     everyoneIn: "All your friends are already in this Space.",
-    otherTab: "Share a link or code instead",
+    otherTab: "Share a link or code",
     leftOut: (people: readonly LeftOut[]): string => {
       if (people.length === 1) {
         const { name, reason } = people[0];
@@ -103,7 +103,7 @@ export const inviteFlowMessages = {
   summary: (summary: InviteSummary): string => {
     const sent = summary.delivered + summary.queued;
     if (summary.failed > 0) {
-      return `${sent} of ${summary.total} invites sent, ${summary.failed} failed. Press Invite to try those again.`;
+      return `${sent} of ${summary.total} invites sent, ${summary.failed} failed. Press Invite to retry.`;
     }
     if (summary.queued === 0) {
       return summary.total === 1 ? "Invite delivered." : `${summary.total} invites delivered.`;
@@ -111,9 +111,9 @@ export const inviteFlowMessages = {
     if (summary.delivered === 0) {
       return summary.total === 1
         ? "Invite sent. It arrives when they come online."
-        : `${summary.total} invites sent. Each arrives when its person comes online.`;
+        : `${summary.total} invites sent. They arrive when people come online.`;
     }
-    return `${summary.total} invites sent: ${summary.delivered} delivered, ${summary.queued} arriving when people come online.`;
+    return `${summary.total} invites sent: ${summary.delivered} delivered, ${summary.queued} on the way.`;
   },
   dismissSummary: "Dismiss",
   toastTitle: (failed: number): string => (failed > 0 ? "Some invites didn't go out" : "Invites sent"),
@@ -143,7 +143,7 @@ export const inviteFlowMessages = {
     copyText: "Copy invite text",
     copied: "Copied",
     copyFailed: "Couldn't copy to the clipboard.",
-    copiedWithoutLink: "Copied without the full link, which couldn't be made just now.",
+    copiedWithoutLink: "Copied, but without the full link.",
     invitation: (spaceName: string, code: string, joinLabel: string, link: string | null): string =>
       [
         `Join ${spaceName} on Yappers!`,
@@ -168,9 +168,9 @@ export const inviteFlowMessages = {
   sent: {
     heading: "Invites you sent",
     loading: "Reading the invites you sent…",
-    none: "You have not sent anyone an invite to this Space yet.",
+    none: "No invites sent for this Space yet.",
     unavailable: "Your invites can't be read right now.",
-    partial: "Some records could not be read, so this list may be missing invites.",
+    partial: "Some invites couldn't be read and may be missing.",
     partialMore: "Showing the invites read so far. Older ones may follow.",
     more: "Look for more",
     someone: "Someone",
@@ -220,7 +220,7 @@ export const inviteFlowMessages = {
     revokeTitle: (name: string) => `Revoke the invite for ${name}?`,
     revokeTitleSomeone: "Revoke this invite?",
     revokeDetail:
-      "The invite stops working, and so does any code for it. A message that already carried it stays where it is, but it no longer lets anyone in.",
+      "The invite and its codes stop working.",
     revokeConfirm: "Revoke invite",
   },
 } as const;

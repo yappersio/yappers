@@ -17,7 +17,7 @@ export const spaceManageMessages = {
   deleteSpaceButton: "Delete Space",
   deleteSpaceTitle: (name: string) => `Delete ${name}?`,
   deleteSpaceDetail:
-    "The Space disappears for every member, and this cannot be undone. Only you, as its owner, can do this.",
+    "It disappears for every member. This can't be undone.",
   deleteSpaceTypePrompt: (name: string) => `Type ${name} to delete it.`,
   deleteSpaceConfirm: "Delete Space",
   deleteSpaceStale: "This Space was deleted meanwhile.",
@@ -39,12 +39,12 @@ export const spaceManageMessages = {
   deleteChannel: "Delete channel…",
   deleteChannelTitle: (name: string) => `Delete #${name}?`,
   deleteChannelDetail:
-    "It disappears for every member, with its messages, as their devices receive the deletion. This cannot be undone.",
+    "It disappears for every member, with its messages. This can't be undone.",
   deleteChannelVoiceDetail:
-    "It disappears for every member and anyone in its call is disconnected. This cannot be undone.",
+    "It disappears for everyone and its call ends. This can't be undone.",
   deleteChannelConnected: "You are in its call, so deleting it disconnects you.",
   deleteChannelConnectedSharing:
-    "You are in its call and sharing your screen, so deleting it disconnects you and stops your stream.",
+    "Deleting it disconnects you and stops your stream.",
   deleteChannelConfirm: "Delete channel",
   deleteChannelStale: "This channel was deleted meanwhile.",
 

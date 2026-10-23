@@ -8,7 +8,7 @@ import type { MessageCatalog } from "../../types";
 export const dmFilesMessages: MessageCatalog["dmFiles"] = {
   // The composer.
   attachFiles: "Dosya ekle",
-  captionTooLarge: "Açıklamayı 8.192 bayt sınırına sığacak şekilde kısalt.",
+  captionTooLarge: "Açıklama çok uzun. Kısalt.",
 
   // A file's card.
   download: "İndir",

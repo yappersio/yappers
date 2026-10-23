@@ -6,7 +6,7 @@ import type {
 
 export const commandMessages = {
   label: "Command palette",
-  placeholder: "Search Spaces, people, places and settings",
+  placeholder: "Search Spaces, people and settings",
   closeHint: "Esc closes",
   clearRecents: "Clear recents",
   clearRecentsConfirmTitle: "Clear recent commands?",
@@ -30,13 +30,13 @@ export const commandMessages = {
     home: ["Home", "Open your Home", "dashboard"] as const,
     people: ["People", "Open your people", "friends", "contacts"] as const,
     messages: ["Messages", "Open direct messages", "conversations"] as const,
-    devices: ["Devices", "Open devices and authority", "security"] as const,
+    devices: ["Devices", "Open your devices", "security"] as const,
     activity: ["Activity", "Open network activity", "delivery"] as const,
     settings: ["Settings", "Open account and device settings", "preferences"] as const,
   },
   settings: {
     profile: ["Profile", "Your name, about and status", "display name"] as const,
-    privacy: ["Privacy", "Identity and privacy explanations", "identity"] as const,
+    privacy: ["Privacy", "Identity and privacy", "identity"] as const,
     appearance: ["Appearance", "Experience, scheme and motion", "theme", "experience", "motion"] as const,
     language: ["Language", "The language Yappers speaks", "locale", "turkish", "english"] as const,
     voice: ["Voice", "Devices, push to talk and levels", "microphone", "audio"] as const,
@@ -49,13 +49,13 @@ export const commandMessages = {
       "badge",
     ] as const,
     mailbox: ["Mailbox", "Where messages wait while you are away", "offline"] as const,
-    contribution: ["Content contribution", "Local contribution policy", "storage"] as const,
+    contribution: ["File sharing", "How much of others' files you keep", "storage"] as const,
     network: ["Relays", "The relays that carry your connections", "network", "relay"] as const,
     devices: ["Devices", "This account's devices", "admin"] as const,
-    about: ["About", "Versions and local diagnostics", "schema", "diagnostics"] as const,
+    about: ["About", "Versions and diagnostics", "schema", "diagnostics"] as const,
   },
   actions: {
-    addPerson: ["Add a person", "Open Add Person for explicit review", "friend"] as const,
+    addPerson: ["Add a person", "Open Add Person", "friend"] as const,
     addPersonCode: [
       "Add using this friend code",
       "Review the code before sending a request",
@@ -70,7 +70,7 @@ export const commandMessages = {
     `${device.isLocal ? "This device" : "Account device"} \u00b7 ${device.status}`,
   activitySubtitle: (item: ActivityItemSnapshot) =>
     `${item.direction} \u00b7 ${item.state} \u00b7 ${item.contentType}`,
-  providerActivityTitle: "Loaded provider activity",
+  providerActivityTitle: "File sharing activity",
   providerActivitySubtitle: (item: ContentProviderActivitySnapshot) =>
     `${item.direction} \u00b7 ${item.outcome}`,
   spaceSubtitle: "Space",

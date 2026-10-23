@@ -37,12 +37,12 @@ export const peopleMessages: MessageCatalog["people"] = {
   moreActions: (name: string) => `${name} için diğer işlemler`,
   blockContactTitle: "Kişiyi engelle",
   blockContactDetail: (name: string) =>
-    `${name} engellensin mi? Bu kişiden gelecek istekler ve mesajlar reddedilir.`,
+    `${name} engellensin mi? İstekleri ve mesajları reddedilir.`,
   blockContactBoundary: "Bu cihazdaki mesaj geçmişi silinmez.",
   unblock: "Engeli kaldır",
   blockMemberTitle: (name: string) => `${name} engellensin mi?`,
   blockMemberDetail:
-    "Mesajları gizlenir, seste onu duymazsın, istekleri reddedilir ve arkadaşlık biter. Ona haber verilmez. Engeli Kişiler'den kaldırabilirsin.",
+    "Mesajları gizlenir, onu duymazsın ve arkadaşlık biter. Ona haber verilmez.",
   blockMemberAlready: "Bu kişi zaten engelli.",
   unblockPerson: (name: string) => `${name} kişisinin engelini kaldır`,
   unblockTitle: (name: string) => `${name} kişisinin engeli kaldırılsın mı?`,
@@ -78,7 +78,7 @@ export const peopleMessages: MessageCatalog["people"] = {
       case "direct_verified":
         return "İstek teslim edildi";
       case "mailbox_submitted":
-        return "İstek posta kutusuna gönderildi";
+        return "İstek posta kutusunda";
       case "deferred":
         return "İstek sıraya alındı";
       case "retry_later":
@@ -94,7 +94,7 @@ export const peopleMessages: MessageCatalog["people"] = {
       case "direct_verified":
         return "Karşı taraf isteği aldı.";
       case "mailbox_submitted":
-        return "Posta kutusuna bırakıldı. Karşı tarafa teslimi henüz onaylanmadı.";
+        return "Posta kutusunda bekliyor; henüz onaylanmadı.";
       case "deferred":
         return "Tekrar denenecek. Yappers açık kalsın.";
       case "retry_later":
@@ -126,7 +126,6 @@ export const peopleMessages: MessageCatalog["people"] = {
   sendingRequest: "Gönderiliyor…",
   requestSources: {
     groupTitle: "Arkadaşlık istekleri",
-    groupDescription: "Sana kimler arkadaşlık isteği gönderebilir.",
     withCode: "Kodum olanlar",
     withCodeDescription: "Kodunu, bağlantını ya da QR kodunu verdiğin herkes.",
     fromSpaces: "Ortak Space'lerdeki üyeler",

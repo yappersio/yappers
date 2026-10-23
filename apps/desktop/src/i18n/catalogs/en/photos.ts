@@ -28,7 +28,7 @@ export const photosMessages = {
       case "file_too_big":
         return "That picture is too large to open (over 32 MB). Choose a smaller one.";
       case "not_an_image":
-        return "That file is not a picture Yappers can open. Choose a PNG, JPEG, WebP, GIF or BMP image.";
+        return "Yappers can't open that file. Choose a PNG, JPEG, WebP, GIF or BMP.";
       case "too_many_pixels":
         return "That picture is too large to open (over 100 megapixels). Choose a smaller one.";
       case "too_small":
@@ -52,7 +52,7 @@ export const photosMessages = {
   // The profile photo (Settings > Profile and onboarding).
   profileLabel: "Profile photo",
   profileHint:
-    "Friends and the people in your Spaces see it. It is cropped square and made small before it is sent.",
+    "Friends and Space members see it.",
   profileOptionalHint: "Optional. Friends and the people in your Spaces see it.",
   choose: "Choose photo",
   change: "Change photo",
@@ -66,12 +66,12 @@ export const photosMessages = {
   profileRemoved: "Photo removed.",
   profileRemoveTitle: "Remove your profile photo?",
   profileRemoveDetail:
-    "Friends and the people in your Spaces see your initials instead. You can set a photo again at any time.",
+    "People see your initials instead.",
   profileRemoveConfirm: "Remove photo",
   profileOffline:
-    "You are offline. The photo is kept on this device and reaches other people when you are back online.",
+    "You're offline. The photo is shared when you're back.",
   profileChangedElsewhere:
-    "Your profile changed on another device. Reset the form to see it before you change the photo.",
+    "Your profile changed elsewhere. Reset the form first.",
   profileBusy: "Your profile is being saved. Change the photo again in a moment.",
 
   // What a failed save of the profile photo says: the backend's `update_profile` codes.
@@ -86,13 +86,13 @@ export const photosMessages = {
   spaceLoading: "Fetching the icon from other members…",
   spaceFailed: "The icon could not be fetched yet. Trying again…",
   spaceOffline:
-    "You are offline. The icon is kept on this device and reaches the other members when you are back online.",
+    "You're offline. The icon is shared when you're back.",
   spaceChangedNotice:
-    "This Space's icon changed while you were choosing. Using yours replaces the new one for everyone.",
-  spaceReplaceTitle: "Replace the Space's new icon?",
+    "The icon just changed. Using yours replaces it for everyone.",
+  spaceReplaceTitle: "Replace the new icon?",
   spaceReplaceDetail:
-    "Someone changed the icon while you were choosing. Yours replaces theirs for everyone in the Space.",
+    "Someone just changed it. Yours replaces theirs for everyone.",
   spaceReplaceConfirm: "Replace icon",
-  spaceNotAllowed: "You cannot change this Space's icon (any more).",
+  spaceNotAllowed: "You can't change this Space's icon.",
   spaceGone: "This Space is not available any more.",
 } as const;

@@ -30,11 +30,6 @@ export const experiencePixelMessages = {
     voice: "Voice live here",
     owner: "Owner",
   },
-  channelStart: {
-    /** "Welcome to #general" (the name keeps its own language). */
-    welcome: "Welcome to #{name}",
-    body: "This is the start of the channel in {space}. Messages are end-to-end encrypted and live on members\u2019 devices.",
-  },
   linkMap: {
     you: "You",
     more: (count: number) => `+${count}`,
@@ -49,7 +44,7 @@ export const experiencePixelMessages = {
     /** The Space menu's entry, in Pixel City only. */
     choose: "Choose building",
     title: (space: string) => `Building: ${space}`,
-    description: "Pick the building this Space stands as on your skyline. Saved on this device.",
+    description: "Pick this Space's building on your skyline.",
     automatic: "Automatic",
     use: "Use building",
     failed: "The building could not be saved on this device.",

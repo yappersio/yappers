@@ -8,7 +8,7 @@ import { commandErrorMessage } from "../../commandErrors";
 export const dmFilesMessages = {
   // The composer.
   attachFiles: "Attach files",
-  captionTooLarge: "Shorten the caption to fit the 8,192-byte limit.",
+  captionTooLarge: "The caption is too long. Shorten it.",
 
   // A file's card.
   download: "Download",

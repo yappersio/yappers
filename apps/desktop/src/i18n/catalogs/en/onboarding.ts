@@ -24,23 +24,23 @@ export const onboardingMessages = {
   continue: "Continue",
   // Entry (10.13.2).
   welcomeTitle: "Welcome to Yappers",
-  welcomeLead: "Start a new account, or bring the one you already have to this device.",
+  welcomeLead: "Start fresh, or bring your account to this device.",
   backToExperience: "Back to experiences",
   createAccount: "Create an account",
   createTitle: "I\u2019m new to Yappers",
   createDescription:
     "Create an account and save its 12 recovery words.",
-  existingTitle: "I already have Yappers",
+  existingTitle: "I have an account",
   existingDescription: "Bring your account to this device.",
-  importWithSeed: "Import with my recovery words",
-  pairThisDevice: "Pair this device with another",
+  importWithSeed: "Use recovery words",
+  pairThisDevice: "Pair with another device",
   preparing: "Preparing",
   entryFailed: "That didn\u2019t work",
   // Create and backup (10.13.3).
   backupTitle: "Your recovery words",
-  backupWarningTitle: "Anyone with these words can take over your account",
+  backupWarningTitle: "Keep these words secret",
   backupWarningBody:
-    "They are the only administrator backup for your account. Write them down and keep them offline.",
+    "They're your only backup, and anyone with them owns your account.",
   seedWords: "Recovery words",
   hideWords: "Hide words",
   hideWordsShort: "Hide",
@@ -55,17 +55,17 @@ export const onboardingMessages = {
   showWord: "Show word",
   verifying: "Checking",
   backupOpening: "Opening your recovery words\u2026",
-  backupResumeFailed: "Your recovery words could not be reopened",
+  backupResumeFailed: "Couldn't reopen your words",
   // Import (10.13.4).
   importTitle: "Import with recovery words",
   importSecurityNote:
-    "Restores your account and admin access. Recovery words don't contain message history.",
+    "Restores your account and admin access. Messages aren't included.",
   importSpacesNote:
-    "Your Spaces come back from your other devices as they sync. If none of them is online, open an invite link from any member of a Space to get it back.",
+    "Spaces return as your other devices sync, or via any member's invite link.",
   seedWordLabel: (position: number) => `Word ${position}`,
   seedPasteHint: "Paste a full phrase, or type each word.",
   seedWordCount: (count: number) => `${count} of 12 or 24 words`,
-  seedWordCountRequirement: "Enter exactly 12 or 24 English BIP39 words.",
+  seedWordCountRequirement: "Enter exactly 12 or 24 recovery words.",
   seedWordStructureRequirement: "Use English words without numbers or punctuation.",
   showSeedWords: "Show words",
   clearSeedWords: "Clear",
@@ -103,28 +103,28 @@ export const onboardingMessages = {
   profileStatusChooseCustom: "Choose the custom status from the list before saving.",
   profileStatusCount: (count: number, limit: number) => `${count} / ${limit} characters`,
   profilePrivacy:
-    "Display names are not globally unique and may be visible before friendship. About and status are shared with accepted contacts. Status is not live presence.",
+    "Your name may be seen by anyone. About and status are for friends only.",
   saveProfile: "Save profile",
   // Finalization and the handoff (10.13.7).
   finalizationTitle: "Your Yappers is ready",
-  finalizationDetail: "Checked from this device\u2019s current state.",
+  finalizationDetail: "Checked on this device.",
   finalizationIdentity: "Identity",
   finalizationIdentityReady: "Account identity is ready",
   finalizationDevice: "This device",
-  finalizationDeviceSecured: "Device authority is installed",
-  finalizationDeviceAttention: "Local device state needs attention",
+  finalizationDeviceSecured: "This device is ready",
+  finalizationDeviceAttention: "This device needs attention",
   finalizationStorage: "Local storage",
-  finalizationStorageReady: "Store is ready",
-  finalizationStorageDegraded: "Content storage is degraded",
-  finalizationStorageUnavailable: "Store is unavailable",
+  finalizationStorageReady: "Storage is ready",
+  finalizationStorageDegraded: "Storage needs attention",
+  finalizationStorageUnavailable: "Storage is unavailable",
   finalizationNetwork: "Network",
-  finalizationNetworkUnconfigured: "Network is not configured",
+  finalizationNetworkUnconfigured: "Network not set up",
   finalizationNetworkWaiting: "Network is waiting for the account",
   finalizationNetworkStarting: "Network is starting",
   finalizationNetworkReady: "Network is ready",
   finalizationNetworkError: "Network reported an error",
   finalizationNetworkStopped: "Network is stopped",
-  finalizationNetworkNonBlocking: "Yappers works offline, so the network does not hold this step.",
+  finalizationNetworkNonBlocking: "Yappers works offline, so you don't need to wait.",
   finalizationPreparing: "Opening your account\u2026",
   finalizationContinue: "Enter Yappers",
   handoffFrom: "Welcome",
@@ -132,7 +132,7 @@ export const onboardingMessages = {
   // Pairing, the joiner side (10.13.5).
   pairDeviceHeading: "Pair this device",
   pairDeviceDetail:
-    "Scan this code from a device where your account is already open, then approve it there.",
+    "Scan this from a signed-in device, then approve it there.",
   pairingQrCode: "Device pairing QR code",
   pairingCode: "Pairing code",
   copyPairingCode: "Copy",
@@ -155,11 +155,11 @@ export const onboardingMessages = {
   },
   codeExpired: "This code expired",
   waitingForNewState: "Waiting for the other device to report back.",
-  accountSyncing: "Catching up with your other device",
+  accountSyncing: "Catching up with your device",
   accountSyncingDetail:
-    "Your profile, friends and account data are coming from your other device.",
+    "Your profile and friends are coming from your other device.",
   devicePreparing: "Installing",
-  devicePreparingDetail: "Keys for this device are being installed securely.",
+  devicePreparingDetail: "Setting up this device securely.",
   pairingCancelling: "Cancelling pairing",
   pairingCancellingDetail: "Cleaning up this pairing.",
   pairingInterrupted: "Pairing was interrupted",
@@ -168,7 +168,7 @@ export const onboardingMessages = {
   retryPairingDiscard: "Retry cleanup",
   resumeSync: "Resume sync",
   historyUnavailable: "Bring one of your other devices online to retrieve account history.",
-  syncCanResume: "The interrupted sync can resume from its safe checkpoint.",
+  syncCanResume: "The sync can pick up where it left off.",
   resume: "Resume",
   retry: "Try again",
   diagnosticCode: (code: string) => `Diagnostic code: ${code}`,
@@ -179,7 +179,7 @@ export const onboardingMessages = {
       case "source_unavailable":
         return "Other device not found";
       case "device_limit":
-        return "Your account has its most devices";
+        return "Device limit reached";
       case "interrupted":
         return "Pairing was interrupted";
       case "failed":

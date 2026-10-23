@@ -15,17 +15,17 @@ export const presenceMessages: MessageCatalog["presence"] = {
     groupDescription: "Yalnızca bu cihaz için.",
     shareStatus: "Çevrimiçi olduğumu göster",
     shareStatusDescription:
-      "Space üyeleri bu cihazın çevrimiçi olduğunu ve son görülmeni görür. Kapalıysa çevrimdışı görünürsün, son görülmen paylaşılmaz.",
+      "Space üyeleri çevrimiçi olduğunu ve son görülmeni görür.",
     typingIndicators: "Yazıyor göstergesi",
     typingIndicatorsDescription:
-      "Başkaları yazarken gör, sen yazarken onlar görsün. Kapalıysa bu cihaz yazıyor bilgisini ne gönderir ne gösterir.",
+      "Başkaları yazarken gör, sen yazarken onlar görsün.",
     hiddenNote:
-      "Doğrudan bağlı olduğun üyeler bağlı olduğunu yine de görebilir.",
-    loadFailedTitle: "Çevrimiçi ayarları yüklenemedi",
+      "Doğrudan bağlı olanlar yine de çevrimiçi olduğunu anlayabilir.",
+    loadFailedTitle: "Ayarlar yüklenemedi",
     loadFailed: "Bu cihazın çevrimiçi ayarları okunamadı.",
     saveFailedTitle: "Bu değişiklik kaydedilemedi",
     saveFailedApplied:
-      "Yappers yeniden başlayana kadar geçerli; sonra kayıtlı ayara döner.",
+      "Yappers yeniden başlayana kadar geçerli.",
     saveFailedUnchanged: "Hiçbir şey değişmedi.",
     saveFailedUnknown:
       "Ayarlar güncel olmayabilir. Kontrol etmek için bu sayfayı yeniden aç.",

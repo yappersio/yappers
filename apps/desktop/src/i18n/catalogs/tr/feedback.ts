@@ -10,7 +10,7 @@ export const feedbackMessages: MessageCatalog["feedback"] = {
   close: "Bildirimi kapat",
   iosBackupProtectionFailedTitle: "Yedekten koruma açılamadı",
   iosBackupProtectionFailedDetail:
-    "Yappers çalışır ama verileri iCloud ya da cihaz yedeğine girebilir. Hesabını kurtarma kelimelerinle geri yükle. Yappers bir sonraki açılışta tekrar dener.",
+    "Veriler iCloud yedeğine girebilir. Yappers sonraki açılışta tekrar dener.",
   diagnosticCode: (code: string) => `Hata kodu: ${code}`,
   profileRefreshPending:
     "Profil kaydedildi. Ekran henüz yenilenmedi.",
@@ -19,5 +19,5 @@ export const feedbackMessages: MessageCatalog["feedback"] = {
   deviceRevokeCommittedDegraded:
     "Cihaz kaldırıldı; bazı ekranlar ya da ağ henüz güncellenmedi.",
   openIntentRejected:
-    "Bu bağlantı açılamıyor: geçersiz ya da bu hesapta izin verilmiyor.",
+    "Bu bağlantı geçersiz ya da burada izinli değil.",
 };

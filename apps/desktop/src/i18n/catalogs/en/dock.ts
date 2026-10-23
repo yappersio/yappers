@@ -8,7 +8,7 @@ export const dockMessages = {
       case "active":
         return "Active";
       case "pending":
-        return "Pairing not finished";
+        return "Not paired";
       case "revoked":
         return "Revoked";
       case "conflict":

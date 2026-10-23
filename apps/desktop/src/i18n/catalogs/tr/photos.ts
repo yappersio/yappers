@@ -50,7 +50,7 @@ export const photosMessages: MessageCatalog["photos"] = {
   // The profile photo (Settings > Profile and onboarding).
   profileLabel: "Profil fotoğrafı",
   profileHint:
-    "Arkadaşların ve Space'lerindeki kişiler görür. Kare kırpılıp küçültülür.",
+    "Arkadaşların ve Space'lerindeki kişiler görür.",
   profileOptionalHint: "İsteğe bağlı. Arkadaşların ve Space'lerindeki kişiler görür.",
   choose: "Fotoğraf seç",
   change: "Fotoğrafı değiştir",
@@ -62,14 +62,14 @@ export const photosMessages: MessageCatalog["photos"] = {
   profileSaved: "Fotoğraf kaydedildi.",
   profileReady: "Fotoğraf hazır. Profilinle birlikte kaydedilir.",
   profileRemoved: "Fotoğraf kaldırıldı.",
-  profileRemoveTitle: "Profil fotoğrafın kaldırılsın mı?",
+  profileRemoveTitle: "Fotoğraf kaldırılsın mı?",
   profileRemoveDetail:
-    "Arkadaşların ve Space'lerindeki kişiler onun yerine baş harflerini görür. İstediğin zaman yeniden ekleyebilirsin.",
+    "Herkes onun yerine baş harflerini görür.",
   profileRemoveConfirm: "Fotoğrafı kaldır",
   profileOffline:
-    "Çevrimdışısın. Fotoğraf bu cihazda saklanır; çevrimiçi olunca paylaşılır.",
+    "Çevrimdışısın. Fotoğraf çevrimiçi olunca paylaşılır.",
   profileChangedElsewhere:
-    "Profilin başka bir cihazda değişti. Fotoğrafı değiştirmeden önce formu sıfırla.",
+    "Profilin başka cihazda değişti. Önce formu sıfırla.",
   profileBusy: "Profilin kaydediliyor. Birazdan tekrar dene.",
 
   // What a failed save of the profile photo says: the backend's `update_profile` codes.
@@ -84,12 +84,12 @@ export const photosMessages: MessageCatalog["photos"] = {
   spaceLoading: "Simge diğer üyelerden alınıyor…",
   spaceFailed: "Simge henüz alınamadı. Tekrar deneniyor…",
   spaceOffline:
-    "Çevrimdışısın. Simge bu cihazda saklanır; çevrimiçi olunca paylaşılır.",
+    "Çevrimdışısın. Simge çevrimiçi olunca paylaşılır.",
   spaceChangedNotice:
-    "Bu arada Space'in simgesi değişti. Seninkini kullanırsan herkes için yenisinin yerine geçer.",
-  spaceReplaceTitle: "Space'in yeni simgesi değiştirilsin mi?",
+    "Simge az önce değişti. Seninki herkes için onun yerine geçer.",
+  spaceReplaceTitle: "Yeni simge değiştirilsin mi?",
   spaceReplaceDetail:
-    "Bu arada biri simgeyi değiştirdi. Seninkini kullanırsan Space'teki herkes için onunkinin yerine geçer.",
+    "Biri az önce değiştirdi. Seninki herkes için onunkinin yerine geçer.",
   spaceReplaceConfirm: "Simgeyi değiştir",
   spaceNotAllowed: "Bu Space'in simgesini değiştiremezsin.",
   spaceGone: "Bu Space artık yok.",

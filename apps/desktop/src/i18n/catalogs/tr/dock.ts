@@ -9,7 +9,7 @@ export const dockMessages: MessageCatalog["dock"] = {
       case "active":
         return "Oturum açık";
       case "pending":
-        return "Eşleştirme tamamlanmadı";
+        return "Eşleşmedi";
       case "revoked":
         return "Kaldırıldı";
       case "conflict":
@@ -24,7 +24,7 @@ export const dockMessages: MessageCatalog["dock"] = {
   groupNameInvalid: "Bir grup adı gir.",
   groupRenameFailed: "Grup adı bu cihaza kaydedilemedi.",
   saveGroupName: "Grup adını kaydet",
-  folderArt: "Klasör simgesini ya da fotoğrafını değiştir",
+  folderArt: "Klasör görselini değiştir",
   folderArtTitle: (name: string): string => `Klasör görseli: ${name}`,
   folderArtLocal: "Bu cihazda kaydedilir.",
   folderUseIcon: "Simgeyi kullan",

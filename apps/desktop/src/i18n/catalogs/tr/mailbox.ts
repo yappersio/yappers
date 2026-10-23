@@ -13,22 +13,22 @@ export const mailboxMessages: MessageCatalog["mailbox"] = {
   section: "Posta kutusu",
   title: "Posta kutusu",
   description:
-    "Yappers kapalıyken mesajların burada bekler. Arkadaşların ve Space üyeleri mesajları buraya bırakır; cihazın açılınca alır.",
+    "Yappers kapalıyken mesajların burada bekler.",
   choicesLabel: "Posta kutunu seç",
   operator: "Yappers posta kutusu",
   recommended: "Önerilen",
   operatorHint:
-    "Varsayılan. Yappers'ı yayımlayanlar işletir. Yappers kapalıyken de arkadaşların ve Space üyeleri sana ulaşır.",
+    "Varsayılan. Yappers kapalıyken de herkes sana ulaşır.",
   operatorUnavailable: "Bu Yappers sürümünde hazır posta kutusu yok.",
   thisDevice: "Yalnızca bu cihaz",
   thisDeviceHint:
-    "Arkadaşların ve Space üyeleri sana yalnızca Yappers açıkken ulaşır.",
+    "Sana yalnızca Yappers açıkken ulaşılır.",
   custom: "Özel bir posta kutusu",
   customHint:
-    "Başka birinin işlettiği posta kutusu. Sana verilen rotayı yapıştır.",
+    "Başka birinin posta kutusu. Verdiği rotayı yapıştır.",
   routeLabel: "Posta kutusu rotası (JSON)",
   routeHint:
-    "Posta kutusunu işletenin verdiği dosya: endpoint_id, direct_addresses ve relay_urls alanları.",
+    "Posta kutusu sahibinin verdiği rota dosyası.",
   routeError: (error: MailboxRouteTextError): string => {
     switch (error) {
       case "empty":
@@ -38,7 +38,7 @@ export const mailboxMessages: MessageCatalog["mailbox"] = {
       case "not_json":
         return "Bu geçerli bir JSON değil. Rotayı sana geldiği gibi yapıştır.";
       case "shape":
-        return "Bu bir posta kutusu rotası değil. 64 karakterlik küçük harfli bir endpoint_id ile direct_addresses ve relay_urls listeleri gerekiyor.";
+        return "Bu bir posta kutusu rotası değil. Sana verilen dosyayı olduğu gibi yapıştır.";
     }
   },
   test: "Dene",
@@ -65,15 +65,15 @@ export const mailboxMessages: MessageCatalog["mailbox"] = {
   fallback: (reason: MailboxFallbackReason): string => {
     switch (reason) {
       case "operator_unavailable":
-        return "Bu sürümde hazır posta kutusu yok; bu cihazın kendi posta kutusu kullanılıyor.";
+        return "Bu sürümde hazır posta kutusu yok; bu cihazınki kullanılıyor.";
       case "rotation_in_grace":
-        return "Posta kutun kısa süre önce değişti; seçimin, eskisi bırakılana kadar bekliyor. Sonra tekrar uygula.";
+        return "Posta kutun yeni değişti. Eskisi bırakılınca tekrar uygula.";
       case "mailbox_not_adopted":
-        return "Seçtiğin posta kutusu kurulamadı; önceki kullanılıyor. Rotayı kontrol edip tekrar uygula.";
+        return "Posta kutusu kurulamadı; eskisi kullanılıyor. Rotayı kontrol edip tekrar uygula.";
       case "waits_for_network":
-        return "Seçimin kaydedildi. Ağ bir sonraki başlayışta kullanır.";
+        return "Kaydedildi. Ağ bir sonraki başlayışta uygular.";
       case "changed_elsewhere":
-        return "Sen seçtikten sonra başka bir cihazın posta kutusunu değiştirdi; o kullanılıyor. Kendi seçimine dönmek için tekrar uygula.";
+        return "Başka bir cihazın posta kutusunu değiştirdi. Geri dönmek için tekrar uygula.";
     }
   },
   graceEnds: (date: string) =>

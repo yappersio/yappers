@@ -6,7 +6,7 @@ import type { MessageCatalog } from "../../types";
 export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
   moderationLog: {
     title: "Moderasyon günlüğü",
-    description: "Bu cihazdaki kayıtlar. Daha yeni kayıtlar sonraki sayfalarda olabilir. Adlar güncel; zamanı kaydı yazan bildirir.",
+    description: "Bu cihazın gördüğü moderasyon işlemleri.",
     refresh: "Yenile",
     loading: "Kayıtlar yükleniyor…",
     unavailable: "Moderasyon geçmişini görme iznin yok.",
@@ -146,7 +146,7 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
   transferNobody: "Bu Space'te devredebileceğin başka kimse yok.",
   backdropLabel: "Arka plan",
   backdropHint: "Yalnızca bu cihazda.",
-  removeAvatarTitle: "Space görseli kaldırılsın mı?",
+  removeAvatarTitle: "Görsel kaldırılsın mı?",
   removeAvatarDetail: "Herkes onun yerine Space'in hazır simgesini görür.",
   categoriesCount: (count: number) => `${count} kategori`,
   renameCategoryTitle: "Kategori adı",

@@ -28,7 +28,7 @@ export const shellMessages = {
   },
   search: {
     label: "Search Yappers",
-    placeholder: "Search or jump to",
+    placeholder: "Search",
     placeholderSearch: "Search",
     placeholderJump: "Jump to\u2026",
   },
@@ -42,7 +42,7 @@ export const shellMessages = {
     refreshing: "Refreshing",
     storageLimited: "Storage limited",
     storageLimitedDetail:
-      "Content storage needs maintenance. Messages and files already here stay readable.",
+      "Storage needs attention; what's here stays readable.",
     refreshFailed: "Status could not be refreshed.",
     openActivity: (state: string) => `${state}. Open network activity`,
     node: (id: string) => `Node ${id}`,
@@ -208,12 +208,12 @@ export const shellMessages = {
   notFound: {
     title: "Destination unavailable",
     detail:
-      "This destination is unavailable. It may have been removed or is not supported here.",
+      "It may have been removed or isn't supported here.",
     home: "Return Home",
   },
   routeError: {
-    title: "This view could not be opened",
-    detail: "Something went wrong while showing this view. Your data is unchanged.",
+    title: "Couldn't open this view",
+    detail: "Something went wrong. Your data is unchanged.",
     reload: "Reload this view",
   },
 } as const;
