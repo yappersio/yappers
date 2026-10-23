@@ -521,6 +521,9 @@ fn scoped_join_link_redemption_error_kind(
     error: &ScopedJoinLinkRedemptionError,
 ) -> ScopedErrorKind {
     use ScopedJoinLinkRedemptionError as E;
+    if error.is_transient() {
+        return ScopedErrorKind::JoinTemporarilyUnavailable;
+    }
     match error {
         E::SpaceLimitReached { .. } => ScopedErrorKind::SpaceLimitReached,
         E::ActionAdmissionUnavailable => ScopedErrorKind::ActionChanged,
@@ -1523,6 +1526,28 @@ mod tests {
 
     const SHORT_WAIT: Duration = Duration::from_secs(5);
     const COMMAND_WAIT: Duration = Duration::from_secs(15);
+
+    #[test]
+    fn join_setup_retry_keeps_transient_failures_separate_from_definitive_refusals() {
+        let transient =
+            ScopedJoinLinkRedemptionError::DialFailed(hub_net::ScopedLinkError::Unreachable);
+        let kind = scoped_join_link_redemption_error_kind(&transient);
+        assert_eq!(kind, ScopedErrorKind::JoinTemporarilyUnavailable);
+        assert_eq!(kind.code(), "scoped_network_unavailable");
+        let refused = hub_app::ScopedJoinError::LinkRefused(
+            hub_core::room_scoped_session::RoomScopedJoinLinkRefusal::POLICY_CLOSED,
+        )
+        .into();
+        assert_eq!(
+            scoped_join_link_redemption_error_kind(&refused),
+            ScopedErrorKind::Rejected
+        );
+        #[cfg(feature = "swarm-hooks")]
+        {
+            assert!(DesktopStateError::Scoped(kind).is_transient_join_link());
+            assert!(!DesktopStateError::Scoped(ScopedErrorKind::Rejected).is_transient_join_link());
+        }
+    }
 
     /// Mirrors `scoped_spaces.rs`'s own `ready_state` test-harness
     /// convention: a fresh account, no network. The returned directory owns

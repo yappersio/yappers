@@ -391,6 +391,30 @@ async fn open_policy_joins_on_the_first_redemption() {
     let _ = requester_runtime.shutdown().await;
 }
 
+/// A fresh link can be redeemed before the owner's listener is ready.
+#[tokio::test(start_paused = true)]
+async fn redemption_recovers_when_owner_listener_starts_during_backoff() {
+    let owner = TestAccount::create("late-owner").await;
+    let requester = TestAccount::create("late-requester").await;
+    let (room_id, _, link) = owner_creates_space_with_history_and_join_link(
+        &owner,
+        RoomScopedJoinPolicy::OPEN,
+        test_now_ms(),
+    );
+    let network = MemoryNetwork::new();
+    let requester_runtime = spawn_runtime(&requester, &network);
+    let (result, owner_runtime) = tokio::join!(
+        requester_runtime.redeem_join_link(link, None, None),
+        async {
+            tokio::time::sleep(Duration::from_millis(750)).await;
+            spawn_runtime(&owner, &network)
+        }
+    );
+    assert_eq!(result.unwrap(), ScopedJoinLinkRedemption::Joined(room_id));
+    let _ = requester_runtime.shutdown().await;
+    let _ = owner_runtime.shutdown().await;
+}
+
 /// Requirement 3: a link whose Space has since switched back to
 /// `INVITE_ONLY` (owner decision 23: "switching the policy back to
 /// invite-only disables every link at once") is refused at the handshake

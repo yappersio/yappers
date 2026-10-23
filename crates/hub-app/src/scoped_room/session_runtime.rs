@@ -388,6 +388,7 @@ use super::{
 };
 
 mod inbound_admission;
+mod join_retry;
 
 use inbound_admission::{InboundAcceptPool, KnownInboundEndpoints, PendingInboundAccept};
 
@@ -1010,8 +1011,7 @@ pub enum ScopedJoinLinkRedemption {
 /// [`ScopedJoinLink`] to either outcome above (ADR 0055 plan slice S25b2).
 /// Mirrors [`ScopedInviteRedemptionError`]'s own shape and its "own doc" note
 /// on why each variant names a distinct reason rather than wrapping an inner
-/// error verbatim; also never retried on its own, for the same reason that
-/// module's doc gives.
+/// error verbatim. Connection startup failures have a bounded retry below.
 #[derive(Debug, thiserror::Error)]
 pub enum ScopedJoinLinkRedemptionError {
     #[error("Space limit reached ({limit}); leave a Space to join another")]
@@ -1466,10 +1466,9 @@ impl ScopedRoomSessionClient {
     /// (`RequestPending`) when the request was merely stored for later
     /// approval. Sent into this runtime's own loop as a [`RuntimeCommand`]
     /// exactly like [`Self::redeem_invite`], for the same reason that
-    /// method's own doc gives -- and, like that method, never retried on
-    /// its own: the caller decides whether and when to ask again (a
-    /// pending requester's only way to learn the outcome is to redeem the
-    /// same link again later).
+    /// method's own doc gives. Transient connection startup failures retry
+    /// after 0.5, 1 and 2 seconds. A pending requester learns the outcome by
+    /// redeeming the same link again later.
     pub(crate) async fn redeem_join_link(
         &self,
         join_link: ScopedJoinLink,
@@ -6661,15 +6660,17 @@ async fn join_link_redemption_attempt_outcome(
     pending_since_ms: Option<u64>,
 ) -> OutboundAttemptOutcome {
     OutboundAttemptOutcome::JoinLinkRedemption(
-        run_join_link_redemption_attempt(
-            app,
-            dialer,
-            device,
-            join_link,
-            display_name,
-            note,
-            pending_since_ms,
-        )
+        join_retry::retry(|| {
+            run_join_link_redemption_attempt(
+                Arc::clone(&app),
+                Arc::clone(&dialer),
+                Arc::clone(&device),
+                join_link.clone(),
+                display_name.clone(),
+                note.clone(),
+                pending_since_ms,
+            )
+        })
         .await,
     )
 }

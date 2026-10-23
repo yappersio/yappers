@@ -893,6 +893,14 @@ impl AccountProjectionDiagnostic {
 }
 
 impl DesktopStateError {
+    #[cfg(feature = "swarm-hooks")]
+    pub fn is_transient_join_link(&self) -> bool {
+        matches!(
+            self,
+            Self::Scoped(ScopedErrorKind::JoinTemporarilyUnavailable)
+        )
+    }
+
     pub(crate) fn account_projection_diagnostic(&self) -> Option<AccountProjectionDiagnostic> {
         let Self::AccountProjection(error) = self else {
             return None;

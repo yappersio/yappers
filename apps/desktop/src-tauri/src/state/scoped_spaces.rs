@@ -56,6 +56,7 @@ pub(crate) enum ScopedErrorKind {
     SpaceLimitReached,
     ActionChanged,
     NetworkUnavailable,
+    JoinTemporarilyUnavailable,
     StorageUnavailable,
     /// This machine's audio devices could not be listed (plan slice V8).
     AudioUnavailable,
@@ -119,7 +120,9 @@ impl ScopedErrorKind {
             Self::SpaceFull => "scoped_space_full",
             Self::SpaceLimitReached => "scoped_space_limit_reached",
             Self::ActionChanged => "scoped_action_changed",
-            Self::NetworkUnavailable => "scoped_network_unavailable",
+            Self::NetworkUnavailable | Self::JoinTemporarilyUnavailable => {
+                "scoped_network_unavailable"
+            }
             Self::StorageUnavailable => "scoped_storage_unavailable",
             Self::AudioUnavailable => "scoped_audio_unavailable",
             Self::AttachmentNotDownloaded => "scoped_attachment_not_downloaded",
