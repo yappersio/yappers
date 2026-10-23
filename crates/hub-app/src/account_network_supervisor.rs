@@ -285,6 +285,17 @@ impl AccountNetworkSupervisor {
             .map(AccountNetworkRuntime::endpoint_addr)
     }
 
+    /// Tells the running endpoint that the device's network may have changed, so it reads its
+    /// interfaces again and checks its paths: on Android iroh sees no route change itself.
+    /// Harmless when nothing changed; `false` while no runtime runs.
+    pub async fn network_change(&self) -> bool {
+        let Ok(runtime) = self.active_runtime() else {
+            return false;
+        };
+        runtime.endpoint().network_change().await;
+        true
+    }
+
     /// Proves the owned endpoint and router are usable for the configured
     /// transport mode. This exposes no dial authority or raw endpoint handle.
     pub async fn wait_transport_ready(
