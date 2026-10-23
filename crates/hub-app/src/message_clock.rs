@@ -17,6 +17,8 @@ use std::{
 };
 
 use hub_core::{
+    codec::decode_canonical_body,
+    direct_message::DirectMessageEdit,
     ids::{AccountId, MailboxRequestId},
     message_clock::{
         CLOCK_NOTICE_MS, CLOCK_SAMPLES, MailboxTimeSample, agreed_offset, author_stamp, corrected,
@@ -148,6 +150,28 @@ pub(crate) fn dm_stamp(app: &HubApp, account: AccountId, peer: AccountId, raw_ms
             None
         });
     app.message_clock.stamp(raw_ms, newest)
+}
+
+/// The stamp of an edit (`payload`, a `DirectMessageEdit`) written at the local time `raw_ms`:
+/// after the edit of its DM that wins here (D1-06), so a clock corrected backwards since an
+/// earlier edit never makes the user's newer edit lose to it. An edit whose target or winning
+/// edit cannot be read is stamped by the clock alone; its admission judges it.
+pub(crate) fn dm_edit_stamp(app: &HubApp, account: AccountId, payload: &[u8], raw_ms: u64) -> u64 {
+    let Ok(edit) = decode_canonical_body::<DirectMessageEdit>(payload) else {
+        return raw_ms;
+    };
+    match app.store().message_archive().edit(account, edit.target) {
+        Ok(winner) => winner.map_or(raw_ms, |winner| {
+            raw_ms.max(winner.edited_at_ms().saturating_add(1))
+        }),
+        Err(error) => {
+            tracing::debug!(
+                ?error,
+                "DM edit: the winning edit is unreadable; stamped by the clock"
+            );
+            raw_ms
+        }
+    }
 }
 
 /// What one round learnt.

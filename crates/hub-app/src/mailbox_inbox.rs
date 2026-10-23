@@ -1,9 +1,12 @@
-use std::sync::Arc;
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use hub_core::{
     codec::{CanonicalBody, encode_canonical_body},
     friend::{FriendDecisionBody, FriendPacketBody, FriendRequestBody, ReceiptBody},
-    ids::{AccountId, IrohEndpointId, MailboxRequestId, ManifestId},
+    ids::{AccountId, IrohEndpointId, MailboxRequestId, ManifestId, PacketId},
     limits::{ALLOWED_CLOCK_SKEW_MS, DEFAULT_MAILBOX_COPY_TTL_MS},
     mailbox::{
         MAX_MAILBOX_FETCH_ITEMS, MAX_MAILBOX_LEASE_MS, MailboxAuthorizedRequest,
@@ -40,6 +43,9 @@ use crate::{
 };
 
 const RECEIPT_RETURN_ATTEMPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(75);
+/// D1-04: the packets [`MailboxInbox::receipt_overflow`] remembers, one global obligation
+/// table's worth.
+const MAX_RECEIPT_OVERFLOW: usize = hub_store::MAX_MAILBOX_RECEIPT_OBLIGATIONS;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MailboxPollRequestIds {
@@ -102,6 +108,12 @@ pub struct MailboxInbox {
     mailbox: MailboxClient,
     friend_control: FriendRequestIngress,
     friend_packet: FriendPacketIngress,
+    /// D1-04: admitted mailbox packets whose receipt found the obligation table full (for its
+    /// sender or in all), oldest first. Their lease is acknowledged all the same, so the mailbox
+    /// never offers them again; each receipt return round moves them into the table as it has
+    /// room ([`Self::refill_receipt_obligations`]), and their receipts go back like any other.
+    /// Memory only: after a restart such a receipt waits for the sender's own retry again.
+    receipt_overflow: Mutex<VecDeque<PacketId>>,
 }
 
 impl std::fmt::Debug for MailboxInbox {
@@ -178,6 +190,7 @@ impl MailboxInbox {
             mailbox: MailboxClient::new(),
             friend_control,
             friend_packet,
+            receipt_overflow: Mutex::new(VecDeque::new()),
         })
     }
 
@@ -611,6 +624,7 @@ impl MailboxInbox {
                 | hub_store::MailboxReceiptObligationStoreError::SenderCapacityExceeded,
             ) => {
                 if self.authoritative_receipt(packet).as_ref() == Some(receipt) {
+                    self.note_receipt_overflow(packet.packet_id);
                     ReceiptPersistence::DurableReceiptOnly
                 } else {
                     ReceiptPersistence::Failed
@@ -618,6 +632,61 @@ impl MailboxInbox {
             }
             Err(_) => ReceiptPersistence::Failed,
         }
+    }
+
+    /// Remembers `packet_id` in [`Self::receipt_overflow`] while it has room.
+    fn note_receipt_overflow(&self, packet_id: PacketId) {
+        let mut overflow = self
+            .receipt_overflow
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if overflow.len() < MAX_RECEIPT_OVERFLOW && !overflow.contains(&packet_id) {
+            overflow.push_back(packet_id);
+        }
+    }
+
+    /// D1-04: gives up to one obligation page of [`Self::receipt_overflow`] its return
+    /// obligation, oldest first, from the receipt the inbox keeps for it. One whose sender
+    /// still has no room waits at the back; a full table ends the round; one whose packet or
+    /// receipt is gone, or that the table refuses otherwise, is forgotten.
+    fn refill_receipt_obligations(&self, now_ms: u64) {
+        let mut overflow = self
+            .receipt_overflow
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let obligations = self.app.store().mailbox_receipt_obligations();
+        let mut waiting = Vec::new();
+        for _ in 0..hub_store::MAX_MAILBOX_RECEIPT_OBLIGATION_PAGE {
+            let Some(packet_id) = overflow.pop_front() else {
+                break;
+            };
+            let Some(packet) = self
+                .app
+                .store()
+                .inbox()
+                .lookup_packet(packet_id)
+                .ok()
+                .flatten()
+            else {
+                continue;
+            };
+            let Some(receipt) = self.authoritative_receipt(&packet) else {
+                continue;
+            };
+            match obligations.record_before_ack(&receipt, now_ms) {
+                Ok(_) => {}
+                Err(hub_store::MailboxReceiptObligationStoreError::SenderCapacityExceeded) => {
+                    waiting.push(packet_id);
+                }
+                Err(hub_store::MailboxReceiptObligationStoreError::CapacityExceeded) => {
+                    // The whole table is full: the rest waits for the next round.
+                    overflow.push_front(packet_id);
+                    break;
+                }
+                Err(_) => {}
+            }
+        }
+        overflow.extend(waiting);
     }
 
     /// Returns one page of due receipt obligations to their senders' mailboxes, as the poll
@@ -636,6 +705,7 @@ impl MailboxInbox {
         {
             return 0;
         }
+        self.refill_receipt_obligations(now_ms);
         let Ok(obligations) = self
             .app
             .store()

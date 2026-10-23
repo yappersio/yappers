@@ -902,7 +902,7 @@ impl DesktopNetwork {
                 } else {
                     hub_net::dht::uninstall();
                 }
-                // The poll never dials this process's own mailbox as a grace route.
+                // The message clock never asks this process's own mailbox for the time.
                 let mailbox_poll = MailboxPollRuntimeConfig::default()
                     .with_local_mailbox(config.mailbox.destination().id);
                 let without_content = content.is_none();

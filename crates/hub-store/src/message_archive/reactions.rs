@@ -26,11 +26,18 @@ use hub_crypto::{
 };
 use redb::{ReadableDatabase, ReadableTable};
 
-const MAX_EMOJI: usize = 20;
+/// The emoji one reactor may have present on one DM at a time.
+pub const MAX_DM_REACTION_EMOJI: usize = 20;
+/// D1-01: the rows one reactor's group on one DM holds, present and withdrawn alike. A
+/// withdrawal is never evicted to make room for another emoji: a sibling that had not read
+/// it from the history log yet would hold the withdrawn emoji and refuse the one that
+/// replaced it. A new emoji past this many rows is refused like one past
+/// [`MAX_DM_REACTION_EMOJI`].
+pub const MAX_DM_REACTION_ROWS: usize = MAX_DM_REACTION_EMOJI * 2;
 const GROUP_BYTES: usize = 32 + 32 + 16 + 32;
 const TARGET_BYTES: usize = 32 + 32 + 16;
 const KEY_BYTES: usize = GROUP_BYTES + 32;
-const MAX_TARGET_ROWS: usize = MAX_EMOJI * 2;
+const MAX_TARGET_ROWS: usize = MAX_DM_REACTION_ROWS * 2;
 const MAX_REACTION_SEALED_BYTES: usize = <DirectMessageReaction as CanonicalBody>::MAX_BODY_BYTES
     + (MAX_SEALED_LOCAL_MESSAGE_BYTES - MAX_LOCAL_MESSAGE_BYTES);
 /// The stored reaction row's format: its seal is bound by a local reaction seal id.
@@ -67,7 +74,6 @@ pub(crate) struct PreparedReaction {
     sealed: SealedLocalMessage,
     observed_group: Vec<(Vec<u8>, Vec<u8>)>,
     decision: ReactionOutcome,
-    evicted: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,9 +151,8 @@ pub(super) fn prepare_reaction(
         sealed,
         observed_group: Vec::new(),
         decision: ReactionOutcome::Applied,
-        evicted: None,
     };
-    // At most twenty values are authenticated/decrypted outside the writer.
+    // At most forty values are authenticated/decrypted outside the writer.
     // Apply rechecks their exact ciphertext snapshot before using this plan.
     let read = store.database().begin_read()?;
     let table = read.open_table(schema::MESSAGE_ARCHIVE_REACTIONS)?;
@@ -155,7 +160,7 @@ pub(super) fn prepare_reaction(
     row.observed_group = group_rows(&table, &prefix)?;
     let own_key = key(&row);
     let mut current = None;
-    let mut oldest: Option<((u64, DeliveryId, Vec<u8>), Vec<u8>)> = None;
+    let mut present_others = 0;
     for (key, value) in &row.observed_group {
         let old = decode(
             device,
@@ -168,22 +173,16 @@ pub(super) fn prepare_reaction(
         )?;
         if key == &own_key {
             current = Some((old.reacted_at_ms, old.delivery));
-        }
-        if !old.present {
-            let rank = (old.reacted_at_ms, old.delivery, key.clone());
-            if oldest.as_ref().is_none_or(|(old, _)| rank < *old) {
-                oldest = Some((rank, key.clone()));
-            }
+        } else if old.present {
+            present_others += 1;
         }
     }
     if current.is_some_and(|old| (row.reacted_at_ms, row.delivery) <= old) {
         row.decision = ReactionOutcome::Older;
-    } else if current.is_none() && row.observed_group.len() == MAX_EMOJI {
-        if let Some((_, key)) = oldest {
-            row.evicted = Some(key);
-        } else {
-            row.decision = ReactionOutcome::AtCapacity;
-        }
+    } else if (current.is_none() && row.observed_group.len() == MAX_DM_REACTION_ROWS)
+        || (row.present && present_others >= MAX_DM_REACTION_EMOJI)
+    {
+        row.decision = ReactionOutcome::AtCapacity;
     }
     Ok(row)
 }
@@ -247,10 +246,6 @@ pub(super) fn apply_reaction_in_write(
     if row.decision != ReactionOutcome::Applied {
         return Ok(row.decision);
     }
-    if let Some(evicted) = &row.evicted {
-        table.remove(evicted.as_slice())?;
-        remove_log_if_present(write, evicted)?;
-    }
     table.insert(row_key.as_slice(), encode(row)?.as_slice())?;
     drop(table);
     super::history::append_log_in_write(write, log_subject(&row_key)?)?;
@@ -267,7 +262,7 @@ fn group_rows(
         if !key.value().starts_with(prefix) {
             break;
         }
-        if rows.len() == MAX_EMOJI {
+        if rows.len() == MAX_DM_REACTION_ROWS {
             return Err(MessageArchiveStoreError::Corrupt(
                 "reaction group exceeds its bound",
             ));
@@ -522,7 +517,6 @@ fn decode(
         sealed: wrapper.sealed,
         observed_group: Vec::new(),
         decision: ReactionOutcome::Applied,
-        evicted: None,
     })
 }
 
@@ -569,7 +563,7 @@ pub(super) fn max_value_bytes() -> usize {
 }
 
 pub(super) const REACTION_KEY_BYTES: usize = KEY_BYTES;
-pub(super) const MAX_REACTION_GROUP: usize = MAX_EMOJI;
+pub(super) const MAX_REACTION_GROUP: usize = MAX_DM_REACTION_ROWS;
 
 #[derive(Clone, Copy)]
 pub(super) struct ReactionSubject {
@@ -661,7 +655,7 @@ pub(super) fn audit_reactions(
             count = 0;
         }
         count += 1;
-        if count > MAX_EMOJI
+        if count > MAX_DM_REACTION_ROWS
             || !subject_matches_target(subject, &records, &deliveries, &tombstones)?
         {
             return Err(MessageArchiveStoreError::Corrupt(
@@ -857,27 +851,29 @@ pub(super) fn prepare_pending_reactions(
                     sealed: wrapper.sealed,
                     observed_group: Vec::new(),
                     decision: ReactionOutcome::Applied,
-                    evicted: None,
                 });
             }
             changes.sort_by_key(|row| (row.reacted_at_ms, row.delivery));
+            // The same bounds as one known-target change (`prepare_reaction`): a change past
+            // them is dropped, and no withdrawal is evicted for it (D1-01).
             for row in changes {
-                if let Some(at) = winners.iter().position(|old| old.index == row.index) {
-                    if (winners[at].reacted_at_ms, winners[at].delivery)
-                        < (row.reacted_at_ms, row.delivery)
-                    {
-                        winners[at] = row;
-                    }
-                } else if winners.len() < MAX_EMOJI {
-                    winners.push(row);
-                } else if let Some(at) = winners
+                let present_others = winners
                     .iter()
-                    .enumerate()
-                    .filter(|(_, old)| !old.present)
-                    .min_by_key(|(_, old)| (old.reacted_at_ms, old.delivery, key(old)))
-                    .map(|(at, _)| at)
-                {
-                    winners[at] = row;
+                    .filter(|old| old.present && old.index != row.index)
+                    .count();
+                if row.present && present_others >= MAX_DM_REACTION_EMOJI {
+                    continue;
+                }
+                match winners.iter().position(|old| old.index == row.index) {
+                    Some(at) => {
+                        if (winners[at].reacted_at_ms, winners[at].delivery)
+                            < (row.reacted_at_ms, row.delivery)
+                        {
+                            winners[at] = row;
+                        }
+                    }
+                    None if winners.len() < MAX_DM_REACTION_ROWS => winners.push(row),
+                    None => {}
                 }
             }
             groups.push(PreparedReactionGroup {
