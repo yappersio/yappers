@@ -391,16 +391,29 @@ fn channel_scope(room: RoomId, channel: RoomChannelId) -> RoomScopeIdBody {
     }
 }
 
-/// The first of the records `rival` makes, each named apart, whose id is
-/// lower than `than`'s: the one a creation race ranks first.
-fn below(
-    than: &SignedRoomScopedOperation,
+/// A creation and a rival of it the creation race ranks first: of 64
+/// records each of `legitimate` and `rival` makes, named apart, the
+/// creation with the highest id and the rival with the lowest. The names
+/// are part of each record's id body, so the rival's id is lower but for a
+/// chance of about 2^-64.
+fn ranked(
+    legitimate: impl Fn(&str) -> SignedRoomScopedOperation,
     rival: impl Fn(&str) -> SignedRoomScopedOperation,
-) -> SignedRoomScopedOperation {
-    (0..64)
+) -> (SignedRoomScopedOperation, SignedRoomScopedOperation) {
+    let id = |operation: &SignedRoomScopedOperation| operation.unsigned.operation_id;
+    let legitimate = (0..64)
+        .map(|attempt| legitimate(&format!("general {attempt}")))
+        .max_by_key(id)
+        .expect("64 creations");
+    let rival = (0..64)
         .map(|attempt| rival(&format!("rival {attempt}")))
-        .find(|operation| operation.unsigned.operation_id < than.unsigned.operation_id)
-        .expect("one of 64 rivals has the lower id")
+        .min_by_key(id)
+        .expect("64 rivals");
+    assert!(
+        id(&rival) < id(&legitimate),
+        "the rival ranks first in the creation race"
+    );
+    (legitimate, rival)
 }
 
 fn insert(
@@ -659,10 +672,10 @@ fn general(room: RoomId) -> (RoomChannelIdBody, RoomChannelId) {
 fn a_future_channel_rival_from_a_member_never_hides_the_channel() {
     let (mut space, _) = Space::joined();
     let (body, channel) = general(space.room);
-    let legitimate = space.channel_creation(&space.owner, OWNER, body, "general", 400);
-    let rival = below(&legitimate, |name| {
-        space.channel_creation(&space.member, MEMBER, body, name, DUE)
-    });
+    let (legitimate, rival) = ranked(
+        |name| space.channel_creation(&space.owner, OWNER, body, name, 400),
+        |name| space.channel_creation(&space.member, MEMBER, body, name, DUE),
+    );
     let legitimate_id = legitimate.unsigned.operation_id;
     let rival_id = rival.unsigned.operation_id;
     space.history.extend([legitimate, rival]);
@@ -706,10 +719,10 @@ fn a_future_channel_rival_from_a_member_never_hides_the_channel() {
 fn a_channel_rival_without_the_right_to_create_never_competes() {
     let (mut space, _) = Space::joined();
     let (body, channel) = general(space.room);
-    let legitimate = space.channel_creation(&space.owner, OWNER, body, "general", 400);
-    let rival = below(&legitimate, |name| {
-        space.channel_creation(&space.member, MEMBER, body, name, 401)
-    });
+    let (legitimate, rival) = ranked(
+        |name| space.channel_creation(&space.owner, OWNER, body, name, 400),
+        |name| space.channel_creation(&space.member, MEMBER, body, name, 401),
+    );
     let legitimate_id = legitimate.unsigned.operation_id;
     let rival_id = rival.unsigned.operation_id;
     space.history.extend([legitimate, rival]);
@@ -769,10 +782,10 @@ fn a_future_allowed_channel_rival_takes_the_channel_once_due() {
     let (mut space, _) = Space::joined();
     let second = DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
     let (body, channel) = general(space.room);
-    let legitimate = space.channel_creation(&space.owner, OWNER, body, "general", 400);
-    let rival = below(&legitimate, |name| {
-        space.channel_creation(&second, OWNER, body, name, DUE)
-    });
+    let (legitimate, rival) = ranked(
+        |name| space.channel_creation(&space.owner, OWNER, body, name, 400),
+        |name| space.channel_creation(&second, OWNER, body, name, DUE),
+    );
     let legitimate_id = legitimate.unsigned.operation_id;
     let rival_id = rival.unsigned.operation_id;
     space.history.extend([legitimate, rival]);
@@ -818,28 +831,32 @@ fn a_future_category_rival_from_a_member_never_displaces_the_category() {
         nonce: [31; 32],
     };
     let category: RoomCategoryId = derive_room_category_id(&body).unwrap();
-    let legitimate = space.category_creation(
-        &space.owner,
-        OWNER,
-        3,
-        space.invite,
-        vec![membership],
-        body,
-        "Lobby",
-        400,
+    let (legitimate, rival) = ranked(
+        |name| {
+            space.category_creation(
+                &space.owner,
+                OWNER,
+                3,
+                space.invite,
+                vec![membership],
+                body,
+                name,
+                400,
+            )
+        },
+        |name| {
+            space.category_creation(
+                &space.member,
+                MEMBER,
+                2,
+                membership,
+                vec![membership],
+                body,
+                name,
+                DUE,
+            )
+        },
     );
-    let rival = below(&legitimate, |name| {
-        space.category_creation(
-            &space.member,
-            MEMBER,
-            2,
-            membership,
-            vec![membership],
-            body,
-            name,
-            DUE,
-        )
-    });
     let legitimate_id = legitimate.unsigned.operation_id;
     let rival_id = rival.unsigned.operation_id;
     space.history.extend([legitimate, rival]);
