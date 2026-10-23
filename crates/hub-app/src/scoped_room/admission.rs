@@ -1799,6 +1799,7 @@ impl ScopedRoomUseCases {
         // and again while any is stored, so a batch in any order stores what
         // it can.
         let mut index_batch = index::IndexBatch::new(&self.app, room_id);
+        index_batch.fold_creates();
         index_batch
             .seed_history_floors(history_floors, history_positions.keys().copied().collect());
         index_batch.plan_governance(&changed_epochs, &stored_governance)?;
@@ -2089,6 +2090,19 @@ impl ScopedRoomUseCases {
                 }
             }
         }
+        // S5, the decrypt fold: the new creates whose epoch key this process
+        // holds already derive in this transaction, from the objects it
+        // commits or the store holds, rather than in a worker transaction of
+        // their own; their channels are invalidated once it commits, as the
+        // worker's would be.
+        let folded_channels = index_batch.derive_folded(|digest| {
+            committed_digests
+                .contains(&digest)
+                .then(|| carried_objects.get(&digest))
+                .flatten()
+                .map(|object| object.ciphertext.as_slice())
+        })?;
+        arriving_channels.extend(folded_channels);
         #[cfg(any(test, feature = "swarm-hooks"))]
         let _fallout_timer = super::metrics::Timer::start(super::metrics::Phase::IndexFallout);
         let index::IndexFinish {

@@ -1603,25 +1603,29 @@ fn held_content_stays_off_gossip_until_its_hold_clears() {
 /// commit, on a chain the device holds already -- the operation, its
 /// object, and the content index's chain position, content, chain state,
 /// message, timeline, message-id and epoch rows -- and, since P2.1, the
-/// channel's unread counter and one decrypt queue row, which has the worker
-/// look once for a mention of the local account in another account's
-/// message, and since P-MODERATION-SCALE the author's own timeline row the
-/// rate limit and slow mode read. The store adds its heads, chain tip,
-/// revision and admission-log rows.
-const PLAIN_MESSAGE_ROWS: usize = 12;
+/// channel's unread counter, and since P-MODERATION-SCALE the author's own
+/// timeline row the rate limit and slow mode read. Since S5 a device that
+/// opened the channel's key already looks for a mention of the local
+/// account in the admission itself, so no decrypt queue row has a worker
+/// transaction look later. The store adds its heads, chain tip, revision and
+/// admission-log rows.
+const PLAIN_MESSAGE_ROWS: usize = 11;
 
-/// PERF1 and P2.1: admitting another account's plain text message writes at
-/// most [`PLAIN_MESSAGE_ROWS`] rows, none of them an objectless, late-unread
-/// or governance row, and one decrypt queue row, which one worker
-/// transaction derives.
+/// PERF1, P2.1 and S5: admitting another account's plain text message into
+/// a device that opened the channel's key writes at most
+/// [`PLAIN_MESSAGE_ROWS`] rows, none of them an objectless, late-unread,
+/// governance or decrypt queue row: the admission checks the message for a
+/// mention itself, publishes its channel once, and leaves the worker
+/// nothing.
 #[test]
-fn a_plain_message_admission_writes_few_rows_and_queues_one_mention_check() {
+fn a_plain_message_admission_writes_few_rows_and_checks_its_mention_itself() {
     let owner = TestAccount::create("perf1-cost-owner");
     let member = TestAccount::create("perf1-cost-member");
     let (room_id, channel_id) = room_with_member(&owner, &member, &[]);
     send(&owner, room_id, channel_id, "first", 1_100);
     import_lanes_of(&owner, &member, room_id, channel_id, owner.account_id());
-    // The first message's mention check, done.
+    // The first message's mention check, done: it opens the key, which
+    // this process keeps.
     member
         .app
         .scoped_rooms()
@@ -1635,6 +1639,7 @@ fn a_plain_message_admission_writes_few_rows_and_queues_one_mention_check() {
 
     let knobs = member.app.scoped_room_runtime.index_knobs();
     let _ = knobs.take_admission_rows();
+    let _ = knobs.take_published_channels();
     let report = import(&owner, &member, room_id, vec![operation]);
     assert_eq!(report.admitted, vec![second.create_operation_id]);
     let rows = knobs
@@ -1642,9 +1647,9 @@ fn a_plain_message_admission_writes_few_rows_and_queues_one_mention_check() {
         .expect("the admission committed");
     assert_eq!((rows.operations, rows.objects), (1, 1), "{rows:?}");
     assert_eq!(
-        rows.index.get(&RoomScopedIndexTable::DecryptQueue),
-        Some(&1),
-        "{rows:?}"
+        knobs.take_published_channels(),
+        vec![BTreeSet::from([channel_id])],
+        "the derived channel is published once"
     );
     assert_eq!(
         rows.index.get(&RoomScopedIndexTable::UnreadCounters),
@@ -1652,6 +1657,8 @@ fn a_plain_message_admission_writes_few_rows_and_queues_one_mention_check() {
         "{rows:?}"
     );
     for table in [
+        RoomScopedIndexTable::DecryptQueue,
+        RoomScopedIndexTable::Mentions,
         RoomScopedIndexTable::Objectless,
         RoomScopedIndexTable::LateUnread,
         RoomScopedIndexTable::Fallout,
@@ -1667,11 +1674,10 @@ fn a_plain_message_admission_writes_few_rows_and_queues_one_mention_check() {
     }
     assert!(rows.total() <= PLAIN_MESSAGE_ROWS, "{rows:?}");
 
-    assert_eq!(
+    assert!(
         derived::queue_rows(member.app.store(), room_id)
             .expect("read the decrypt queue")
-            .len(),
-        1
+            .is_empty()
     );
     let _ = knobs.take_derives();
     let chunk = member
@@ -1680,7 +1686,8 @@ fn a_plain_message_admission_writes_few_rows_and_queues_one_mention_check() {
         .run_decrypt_chunk(member.device(), room_id)
         .expect("run a worker transaction");
     assert!(chunk.emptied, "{chunk:?}");
-    assert_eq!(knobs.take_derives(), (1, 1), "the worker opens it once");
+    assert_eq!(knobs.take_derives(), (0, 0), "the worker has nothing left");
+    assert!(knobs.take_published_channels().is_empty());
 }
 
 // ---------------------------------------------------------------------------
@@ -2369,10 +2376,11 @@ fn an_unread_badge_reads_its_counter_row_and_recounts_past_a_new_marker() {
     assert_eq!(badge(), 2);
 }
 
-/// P2.1: the decrypt worker finds once that another account's reply to the
-/// local account's message mentions it; the unread mention count reads that
-/// row, and says it may fall short while the worker has not looked yet. A
-/// message naming nobody adds none.
+/// P2.1: this device finds once that another account's reply to the local
+/// account's message mentions it; the unread mention count reads that row.
+/// The member opened the channel's key sending its question, so since S5
+/// the reply's admission looks itself, and no worker transaction is left to
+/// wait for. A message naming nobody adds none.
 #[test]
 fn a_reply_to_the_local_account_is_one_unread_mention_found_once() {
     let owner = TestAccount::create("p21-mention-owner");
@@ -2404,7 +2412,7 @@ fn a_reply_to_the_local_account_is_one_unread_mention_found_once() {
             .unread_mentions(room_id, channel_id, member_id, history)
             .expect("count the mentions")
     };
-    assert_eq!(mentions(), (0, true), "the worker has not looked yet");
+    assert_eq!(mentions(), (1, false), "the admission looked itself");
     member
         .app
         .scoped_rooms()
