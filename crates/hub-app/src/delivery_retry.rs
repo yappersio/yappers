@@ -556,6 +556,7 @@ impl<'app> DeliveryRetry<'app> {
             .outbox()
             .cancel(delivery_id, cancelled_at_ms)?;
         drop(guard);
+        self.app.dm_delivery_settled(delivery_id);
         let mailbox_delete = match delivery
             .and_then(|delivery| delivery.mailbox_copy.map(|copy| (delivery.envelope, copy)))
         {
@@ -637,6 +638,7 @@ impl<'app> DeliveryRetry<'app> {
             .store()
             .outbox()
             .cancel(delivery_id, cancelled_at_ms)?;
+        self.app.dm_delivery_settled(delivery_id);
         Ok((
             DeliveryCancelReport {
                 status,

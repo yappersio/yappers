@@ -11,9 +11,11 @@
 //!   that holds a DM file serves it (`crate::content_serve`), whatever the contribution
 //!   settings say, but only to the DM's two accounts (`crate::dm_attachment_audience`).
 //! - **Every device of both accounts** gets the files (owner decision 2026-10-05). A fetch
-//!   tries, at most [`MAX_FETCH_SOURCES`]: the providing device the DM names, this account's
+//!   asks, at most [`MAX_FETCH_SOURCES`]: the providing device the DM names, this account's
 //!   other devices, then the peer's other devices, the peer's only while it is an accepted
-//!   contact. A fetched copy is pinned in its DM's direction and served like the original.
+//!   contact. A later try of a fetch that failed resumes after the last device it reached
+//!   ([`FetchRotations`]), so every device is asked in turn. A fetched copy is pinned in its
+//!   DM's direction and served like the original.
 //! - **Offline peers.** The DM travels like text (direct or mailbox); its ciphertext never goes
 //!   through the mailbox, so a fetch while every holder is offline fails as
 //!   [`DirectMessageAttachmentFetchError::ProviderUnreachable`] and a later try resumes.
@@ -22,9 +24,10 @@
 //!   still be active then.
 
 use std::{
+    collections::BTreeMap,
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::{Arc, atomic::AtomicBool},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, atomic::AtomicBool},
     time::Duration,
 };
 
@@ -69,10 +72,52 @@ use crate::{
 /// it tries the next one.
 const PROVIDER_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// The most devices one fetch tries (see this module's doc, "Every device of
+/// The most devices one fetch asks (see this module's doc, "Every device of
 /// both accounts"), so a fetch with every holder offline ends within
-/// `MAX_FETCH_SOURCES` connect timeouts.
+/// `MAX_FETCH_SOURCES` connect timeouts. A device without a known address
+/// or contact standing is passed over without counting.
 const MAX_FETCH_SOURCES: usize = 6;
+
+/// The most files whose next fetch [`FetchRotations`] remembers.
+const MAX_FETCH_ROTATIONS: usize = 1_024;
+
+/// Pass-3 D2-02: where each file's next fetch resumes among the devices after
+/// the provider, so the ones a failed fetch's [`MAX_FETCH_SOURCES`] budget
+/// left out are asked next, rather than the same first few forever. A
+/// successful fetch forgets its file; past [`MAX_FETCH_ROTATIONS`] files the
+/// lowest content id is forgotten, which only restarts its rotation.
+#[derive(Default)]
+pub(crate) struct FetchRotations(Mutex<BTreeMap<ContentId, usize>>);
+
+impl FetchRotations {
+    /// Where the next fetch of `content_id` starts among its `others` devices.
+    fn start(&self, content_id: ContentId, others: usize) -> usize {
+        match others {
+            0 => 0,
+            others => self
+                .lock()
+                .get(&content_id)
+                .map_or(0, |start| start % others),
+        }
+    }
+
+    /// A fetch of `content_id` failed: the next one starts at `next`.
+    fn advance(&self, content_id: ContentId, next: usize) {
+        let mut rotations = self.lock();
+        if !rotations.contains_key(&content_id) && rotations.len() >= MAX_FETCH_ROTATIONS {
+            rotations.pop_first();
+        }
+        rotations.insert(content_id, next);
+    }
+
+    fn forget(&self, content_id: ContentId) {
+        self.lock().remove(&content_id);
+    }
+
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<ContentId, usize>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
 
 const PIN_OWNER_CONTEXT: &str = "hub.dm-attachment-pin-owner.v1";
 
@@ -605,6 +650,21 @@ enum FetchSource {
     },
 }
 
+impl FetchSource {
+    fn device(self) -> (DeviceId, u32) {
+        match self {
+            Self::Sibling {
+                device_id,
+                device_generation,
+            }
+            | Self::Peer {
+                device_id,
+                device_generation,
+            } => (device_id, device_generation),
+        }
+    }
+}
+
 /// The device that served a fetched file, and the endpoint it answered on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ServedBy {
@@ -623,9 +683,9 @@ struct CapturedFetch<'a> {
     local_endpoint: IrohEndpointId,
 }
 
-/// The devices a fetch tries, in order (this module's doc, "Every device of
+/// The devices a fetch may ask, in order (this module's doc, "Every device of
 /// both accounts"): the provider the DM names, this account's other current
-/// devices, then the peer's, at most [`MAX_FETCH_SOURCES`]. Also returns why
+/// devices, then the peer's. Also returns why
 /// the provider itself is not among them, when it is not: this very device
 /// ([`DirectMessageAttachmentFetchError::OwnCopyMissing`]), no longer active
 /// ([`DirectMessageAttachmentFetchError::ProviderDeviceGone`]), or a peer
@@ -739,13 +799,25 @@ fn fetch_sources(
                 .chain(peers.into_iter().flatten())
                 .filter(|source| !source_is_provider(source)),
         )
-        .take(MAX_FETCH_SOURCES)
         .collect();
     (sources, provider_error)
 }
 
+/// `sources` with the `named` ones first, then the others from `start` on,
+/// wrapping around: the order one fetch asks them in ([`FetchRotations`]).
+fn fetch_order(mut sources: Vec<FetchSource>, named: usize, start: usize) -> Vec<FetchSource> {
+    let others = &mut sources[named..];
+    if !others.is_empty() {
+        let start = start % others.len();
+        others.rotate_left(start);
+    }
+    sources
+}
+
 /// Runs the fetch against [`fetch_sources`], one device at a time, until one
-/// serves the whole verified ciphertext. Each attempt plans only what the
+/// serves the whole verified ciphertext or [`MAX_FETCH_SOURCES`] were asked;
+/// a failed fetch's next try resumes after the last device it reached
+/// ([`FetchRotations`]). Each attempt plans only what the
 /// blob store still lacks, so a transfer cut off half way resumes from the
 /// next device. A peer's device is asked only while the peer is an accepted
 /// contact. When every device fails, the error is the first transfer or
@@ -772,11 +844,28 @@ async fn fetch_from_sources(
             attachment,
         )
     });
+    let provider = (
+        attachment.provider_device_id,
+        attachment.provider_device_generation,
+    );
+    let named = usize::from(
+        sources
+            .first()
+            .is_some_and(|source| source.device() == provider),
+    );
+    let rotations = &app.dm_fetch_rotations;
+    let start = rotations.start(attachment.content_id, sources.len() - named);
+    let sources = fetch_order(sources, named, start);
     let mut transfer_error = None;
     let mut resolution_error = provider_error;
     let mut contact_error = None;
-    let mut asked = false;
-    for source in sources {
+    let mut asked = 0;
+    let mut reached = 0;
+    for (index, source) in sources.into_iter().enumerate() {
+        if asked == MAX_FETCH_SOURCES {
+            break;
+        }
+        reached = index + 1;
         if matches!(source, FetchSource::Peer { .. })
             && let Err(error) = require_contact(app, local_account, peer_account_id)
         {
@@ -807,10 +896,13 @@ async fn fetch_from_sources(
         )
         .await?
         {
-            SpaceBlobFetchPreparation::Local(verified) => return Ok((verified, None)),
+            SpaceBlobFetchPreparation::Local(verified) => {
+                rotations.forget(attachment.content_id);
+                return Ok((verified, None));
+            }
             SpaceBlobFetchPreparation::Remote(prepared) => prepared,
         };
-        asked = true;
+        asked += 1;
         let served = ServedBy {
             source,
             endpoint: IrohEndpointId::from_bytes(*address.id.as_bytes()),
@@ -824,7 +916,10 @@ async fn fetch_from_sources(
         )
         .await
         {
-            Ok(verified) => return Ok((verified, Some(served))),
+            Ok(verified) => {
+                rotations.forget(attachment.content_id);
+                return Ok((verified, Some(served)));
+            }
             Err(error) => {
                 tracing::info!(
                     ?source,
@@ -835,13 +930,15 @@ async fn fetch_from_sources(
             }
         }
     }
-    if !asked
+    if asked == 0
         && let SpaceBlobFetchPreparation::Local(verified) = blobs
             .prepare_space_blob_fetch(attachment.ciphertext_blob_hash, attachment.ciphertext_bytes)
             .await?
     {
+        rotations.forget(attachment.content_id);
         return Ok((verified, None));
     }
+    rotations.advance(attachment.content_id, start + reached.saturating_sub(named));
     Err(transfer_error
         .or(resolution_error)
         .or(contact_error)
@@ -1699,6 +1796,40 @@ mod tests {
             validate_fetch_attachment(&app, local, peer, &attachment(framed), &automatic),
             Err(DirectMessageAttachmentFetchError::Attachment(_))
         ));
+    }
+
+    /// Pass-3 D2-02: failed fetches that each ask [`MAX_FETCH_SOURCES`] devices resume where the
+    /// last one stopped, so a holder past the first few is asked on a later try; the provider
+    /// stays first, and a success restarts the rotation.
+    #[test]
+    fn failed_fetches_rotate_through_every_device_after_the_provider() {
+        let source = |byte: u8| FetchSource::Peer {
+            device_id: DeviceId::from_bytes([byte; DeviceId::BYTE_LEN]),
+            device_generation: 1,
+        };
+        let content_id = ContentId::from_bytes([7; ContentId::BYTE_LEN]);
+        let sources: Vec<FetchSource> = (1..=10).map(source).collect();
+        let rotations = FetchRotations::default();
+        let mut asked = std::collections::BTreeSet::new();
+        for _ in 0..2 {
+            let start = rotations.start(content_id, sources.len() - 1);
+            let order = fetch_order(sources.clone(), 1, start);
+            assert_eq!(order[0], source(1), "the provider goes first");
+            let reached = &order[..MAX_FETCH_SOURCES];
+            asked.extend(reached.iter().map(|source| source.device()));
+            rotations.advance(content_id, start + reached.len() - 1);
+        }
+        assert_eq!(asked.len(), sources.len(), "every device was asked in turn");
+        rotations.forget(content_id);
+        assert_eq!(rotations.start(content_id, sources.len() - 1), 0);
+        for byte in 0..=u8::MAX {
+            for high in 0..5 {
+                let mut bytes = [byte; ContentId::BYTE_LEN];
+                bytes[0] = high;
+                rotations.advance(ContentId::from_bytes(bytes), 1);
+            }
+        }
+        assert_eq!(rotations.lock().len(), MAX_FETCH_ROTATIONS);
     }
 }
 

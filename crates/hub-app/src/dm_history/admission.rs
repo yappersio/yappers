@@ -154,6 +154,7 @@ pub(super) async fn apply(
                 app.request_dm_pin_cleanup();
             }
             if cancelled {
+                app.dm_delivery_settled(delete.target);
                 let _ = app.publish_state_invalidation(
                     identity.account_id(),
                     [crate::StateInvalidationScope::Delivery {

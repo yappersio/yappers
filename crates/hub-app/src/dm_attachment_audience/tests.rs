@@ -905,6 +905,71 @@ async fn maintenance_runs_on_a_request_and_retries_a_pending_source_without_a_ti
     runtime.shutdown().await.unwrap();
 }
 
+/// Pass-3 D2-01: a file DM that settles after the pending pass waits for its next retry (or
+/// used them all up) still wakes maintenance, which releases the pin kept only for it.
+#[tokio::test]
+async fn settling_an_awaited_file_dm_wakes_maintenance_without_its_retry() {
+    let fixture = Fixture::new();
+    let account = fixture.local.root.account_id();
+    let peer = fixture.peer.root.account_id();
+    let delivery_id = fixture.delivery.envelope.delivery_id;
+    let (_, signals) = tokio::sync::watch::channel(crate::ContentResourceSignals::unknown());
+    let mut runtime = crate::DmAttachmentMaintenanceRuntime::spawn(
+        Arc::clone(&fixture.local.app),
+        Arc::clone(&fixture.local.device),
+        signals,
+        crate::DmAttachmentMaintenanceRuntimeConfig {
+            retry_base: std::time::Duration::from_secs(3_600),
+        },
+    )
+    .unwrap();
+    assert_eq!(runtime.wait_startup().await.unwrap(), 0);
+    let pinned = |app: &HubApp| {
+        app.store()
+            .content_pins()
+            .get(fixture.record.content_id)
+            .unwrap()
+            .is_some_and(|record| !record.references.is_empty())
+    };
+    fixture
+        .local
+        .app
+        .message_history()
+        .clear_conversation(account, peer)
+        .unwrap();
+    // The pending pass ran and now waits an hour for its retry.
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while !fixture
+            .local
+            .app
+            .dm_pin_awaited_deliveries
+            .lock()
+            .unwrap()
+            .contains(&delivery_id)
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the pending pass awaits the file DM");
+    assert!(pinned(&fixture.local.app));
+    fixture
+        .local
+        .app
+        .delivery_retry()
+        .cancel_local(account, peer, delivery_id, now_ms().unwrap())
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while pinned(&fixture.local.app) {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("settling the file DM released its file");
+    runtime.shutdown().await.unwrap();
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_pending_pass_backs_off_and_stops_after_its_last_retry() {
     use crate::dm_attachment_maintenance_runtime::next_retry_for_test as next;

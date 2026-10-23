@@ -69,6 +69,8 @@ pub(crate) fn reconcile(
         .dm_source_fingerprint(account)
         .map_err(|_| ())?;
     let mut outgoing = BTreeSet::new();
+    // The pending file DMs: settling one requests the next pass (pass-3 D2-01).
+    let mut awaited = BTreeSet::new();
     let mut complete = true;
     let mut cursor = None;
     let mut scanned = 0;
@@ -87,6 +89,7 @@ pub(crate) fn reconcile(
             if packet.content_type.as_str() != DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE {
                 continue;
             }
+            awaited.insert(packet.delivery_id);
             if packet.from_device != device.device_id()
                 || packet.from_device_generation != device.generation()
             {
@@ -126,6 +129,9 @@ pub(crate) fn reconcile(
             break;
         }
     }
+    // Before the second fingerprint: a delivery that settles after it finds itself awaited, one
+    // that settled before it changed the fingerprint and makes this pass retry.
+    app.await_dm_deliveries(awaited);
     // Unknown key, missing old plaintext, malformed evidence: keep all candidate references, never guess orphanhood.
     if !complete {
         return Ok(PENDING);
