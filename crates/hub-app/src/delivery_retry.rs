@@ -1959,6 +1959,10 @@ impl<'app> DeliveryRetry<'app> {
         refused
     }
 
+    /// Retires the mailbox copy of `delivery` before its re-encryption for the recipient's
+    /// current manifest: deletes it from its mailbox, or, when it cannot be deleted now, leaves
+    /// it there to expire if [`Self::superseded_copy_may_expire`]. Says whether the copy is
+    /// retired, so the delivery may take its next revision.
     async fn retire_mailbox_copy(
         &self,
         endpoint: &IrohEndpoint,
@@ -1971,19 +1975,20 @@ impl<'app> DeliveryRetry<'app> {
             return Ok(true);
         };
         if copy.requested_copy_expires_at_ms > now_ms {
-            let Some(target) = mailbox else {
-                return Ok(false);
+            let deleted = match mailbox {
+                Some(target) => {
+                    self.delete_mailbox_copy(
+                        endpoint,
+                        &target.delete_target(),
+                        &delivery.envelope,
+                        copy,
+                        now_ms,
+                    )
+                    .await
+                }
+                None => false,
             };
-            if !self
-                .delete_mailbox_copy(
-                    endpoint,
-                    &target.delete_target(),
-                    &delivery.envelope,
-                    copy,
-                    now_ms,
-                )
-                .await
-            {
+            if !deleted && !self.superseded_copy_may_expire(delivery) {
                 return Ok(false);
             }
         }
@@ -2011,6 +2016,44 @@ impl<'app> DeliveryRetry<'app> {
             .is_some_and(|current| snapshot.matches(&current) && current.mailbox_copy.is_none());
         drop(guard);
         Ok(cleared)
+    }
+
+    /// D1-03: whether the mailbox copy of `delivery` may stay in its mailbox until it expires
+    /// instead of being deleted first: every device it opens for is still active, with the same
+    /// key, in the recipient's current manifest (the recipient only added devices). Such a copy
+    /// shows nothing to a device the next revision leaves out, and the recipient takes either
+    /// revision as the one delivery, so an unreachable old mailbox never holds the current
+    /// recipient's delivery back. A copy a removed device opens is deleted first, as before.
+    fn superseded_copy_may_expire(&self, delivery: &hub_store::OutboxDelivery) -> bool {
+        let envelope = &delivery.envelope;
+        let manifest = if envelope.kind == PacketKind::GENERIC {
+            recipient_devices::current_manifest(
+                self.app,
+                envelope.from_account,
+                envelope.to_account,
+            )
+            .ok()
+        } else {
+            self.app
+                .store()
+                .hub_cards()
+                .current(envelope.to_account)
+                .ok()
+                .flatten()
+                .map(|snapshot| snapshot.manifest().clone())
+        };
+        let Some(manifest) = manifest else {
+            return false;
+        };
+        let active = manifest.id_body.active_devices.as_slice();
+        envelope.recipient_key_slots.as_slice().iter().all(|slot| {
+            active.iter().any(|device| {
+                device.device_id == slot.target_device
+                    && device.device_generation == slot.target_device_generation
+                    && hub_core::wire::derive_encryption_key_id(&device.encryption_public_key)
+                        == slot.encryption_key_id
+            })
+        })
     }
 
     async fn maintain_mailbox_after_direct(
