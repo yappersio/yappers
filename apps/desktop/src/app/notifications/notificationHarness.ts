@@ -131,7 +131,7 @@ export function createHarness(options: HarnessOptions = {}) {
     },
   });
   const refreshConversation = vi.fn((accountId: string, peerAccountId: string) =>
-    adapter.refreshNewest(accountId, peerAccountId),
+    adapter.refreshForNotice(accountId, peerAccountId),
   );
 
   function seedParticipants(list: ScopedVoiceParticipant[], spaceId: string, channelId: string) {

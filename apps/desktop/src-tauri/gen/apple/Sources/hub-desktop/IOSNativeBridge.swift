@@ -38,7 +38,8 @@ private final class IOSNativeBridge: NSObject, WKScriptMessageHandler, UNUserNot
   private var notificationContext: [String: Any] = [:]
   private var openURLs: [String] = []
   private var openOverflow = false
-  private var receipts: [[String: Any]] = []
+  // Persisted: a tap after iOS ended the process still finds its conversation.
+  private var receipts: [[String: Any]] = IOSNativeBridge.storedReceipts()
   private var pendingClicks: [[String: Any]] = []
 
   static func install(on view: WKWebView, cachePath: String) {
@@ -75,6 +76,29 @@ private final class IOSNativeBridge: NSObject, WKScriptMessageHandler, UNUserNot
     UNUserNotificationCenter.current().delegate = bridge
     for url in earlyOpenURLs { bridge.acceptOpenURL(url) }
     earlyOpenURLs.removeAll()
+  }
+
+  private static let receiptsKey = "yappers.notificationReceipts"
+
+  // The unexpired receipts of notifications shown by this or an earlier run.
+  private static func storedReceipts() -> [[String: Any]] {
+    let now = Date().timeIntervalSince1970
+    let stored = UserDefaults.standard.array(forKey: receiptsKey) as? [[String: Any]] ?? []
+    return stored.suffix(128).filter { ($0["expires"] as? TimeInterval ?? 0) > now }.map { receipt -> [String: Any] in
+      var restored = receipt
+      if !(restored["target"] is String) { restored["target"] = NSNull() }
+      return restored
+    }
+  }
+
+  // Only property-list values are stored: a target is kept when it is a string.
+  private func persistReceipts() {
+    let stored = receipts.map { receipt -> [String: Any] in
+      var entry = receipt.filter { $0.key != "target" }
+      if let target = receipt["target"] as? String { entry["target"] = target }
+      return entry
+    }
+    UserDefaults.standard.set(stored, forKey: Self.receiptsKey)
   }
 
   static func enqueueOpenURL(_ url: String) {
@@ -213,6 +237,7 @@ private final class IOSNativeBridge: NSObject, WKScriptMessageHandler, UNUserNot
     receipts.append(["token": token, "accountId": account, "target": args["target"] ?? NSNull(),
       "expires": Date().addingTimeInterval(24 * 3600).timeIntervalSince1970])
     if receipts.count > 128 { receipts.removeFirst(receipts.count - 128) }
+    persistReceipts()
     centerAdd(content, token: token) { success in reply(Self.ok(["shown": success])) }
   }
 
@@ -227,6 +252,7 @@ private final class IOSNativeBridge: NSObject, WKScriptMessageHandler, UNUserNot
     UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ids)
     UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids)
     receipts.removeAll()
+    persistReceipts()
   }
 
   func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
@@ -241,6 +267,7 @@ private final class IOSNativeBridge: NSObject, WKScriptMessageHandler, UNUserNot
       guard let token = response.notification.request.content.userInfo["hubReceipt"] as? String,
         let index = self.receipts.firstIndex(where: { $0["token"] as? String == token }) else { return }
       let receipt = self.receipts.remove(at: index)
+      self.persistReceipts()
       if (receipt["expires"] as? TimeInterval ?? 0) > Date().timeIntervalSince1970 {
         self.pendingClicks.append(receipt)
         self.pendingClicks = Array(self.pendingClicks.suffix(8))

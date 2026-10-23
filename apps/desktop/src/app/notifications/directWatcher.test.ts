@@ -130,6 +130,30 @@ describe("a direct message", () => {
     expect(entry?.messages.map((message) => message.text)).toEqual(["quiet"]);
   });
 
+  it("looks at the newest page of a conversation the reader left at an old message", async () => {
+    const harness = createHarness();
+    await harness.start();
+    harness.world.focused = false;
+    // "Show in chat" jumped to an old message, then the reader went elsewhere.
+    const key = conversationKey(ME, ALICE);
+    const old = newMessage(2, "old", { admittedAtMs: NOW - 1 });
+    const store = harness.conversations.getState();
+    store.activateAccount(ME);
+    const generation = harness.conversations.getState().beginNewest(key, "around");
+    expect(generation).not.toBeNull();
+    harness.conversations.getState().applyAround(key, generation ?? 0, {
+      revision: 1,
+      messages: [old],
+      nextBeforeSeq: null,
+      readThroughSeq: null,
+      readThroughCreatedAtMs: null,
+      hasNewer: true,
+    });
+    expect(harness.conversations.getState().entries[key]?.window.mode).toBe("archive");
+    await arrive(harness, [newMessage(5, "new"), old]);
+    expect(harness.notifier.show).toHaveBeenCalledExactlyOnceWith({ title: "Alice", body: "new" });
+  });
+
   it("is not told again after Do Not Disturb ends", async () => {
     const harness = createHarness();
     harness.preferences.getState().update({ doNotDisturb: true });

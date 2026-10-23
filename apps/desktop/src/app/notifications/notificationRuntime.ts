@@ -57,7 +57,7 @@ export function createDesktopNotificationEngine(
       (await scopedChannelMessages(spaceId, channelId, null, CHANNEL_PAGE_LIMIT)).messages,
     refreshChannels: (spaceId) => fetchScopedSpaceChannels(scopedSpaceQueryStore, spaceId),
     refreshConversation: (accountId, peerAccountId) =>
-      conversationQueryAdapter.refreshNewest(accountId, peerAccountId),
+      conversationQueryAdapter.refreshForNotice(accountId, peerAccountId),
     fetchVoiceParticipants: (spaceId, channelId) =>
       fetchScopedVoiceParticipants(scopedSpaceQueryStore, spaceId, channelId),
     visualNotice: logoNotification,

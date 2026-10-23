@@ -222,6 +222,24 @@ impl MessageArchiveRepository<'_> {
             .open_table(schema::MESSAGE_ARCHIVE_OWN_FLOORS)?
             .get(cursor_key.as_slice())?
             .map(|floor| floor.value());
+        // The floor reads by arrival order only when this device admitted that own message
+        // about when it was written: a send here or a sibling's live copy. A sibling's late
+        // copy of older history takes a new sequence but says nothing about what was read
+        // here, so it reads nothing (D4-01); explicit read marks still do.
+        let own_floor = match own_floor {
+            Some(floor) => match records.get(record_key(account_id, floor).as_slice())? {
+                Some(record) => {
+                    let own = decode_record(account_id, floor, record.value())?;
+                    let live = own.admitted_at_ms
+                        <= own
+                            .created_at_ms
+                            .saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
+                    live.then_some(floor)
+                }
+                None => None,
+            },
+            None => None,
+        };
         // Duplicate/backdated authoring cannot change the archive sequence of a held
         // delivery. A foreign arrival after this exact own sequence stays unread.
         let read_through_seq = read_through_seq.into_iter().chain(own_floor).max();

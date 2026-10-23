@@ -63,13 +63,29 @@ pub struct ConversationAroundResponse {
 }
 
 impl ConversationPageResponse {
-    /// The page's newest incoming DM, as when it was admitted and its text, for a background
-    /// notice (code review P5 #9).
+    /// The page's newest unread incoming DM, as when it was admitted and its text, for a
+    /// background notice (code review P5 #9): past both read marks, so one another device of
+    /// the account already read is never told of (D4-02).
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
-    pub(crate) fn newest_incoming(&self) -> Option<(u64, &str)> {
+    pub(crate) fn newest_unread_incoming(&self) -> Option<(u64, &str)> {
+        let read_seq = self
+            .read_through_seq
+            .as_deref()
+            .and_then(|seq| seq.parse::<u64>().ok());
         self.messages
             .iter()
-            .filter(|message| matches!(message.direction, ConversationDirectionSnapshot::Incoming))
+            .filter(|message| {
+                matches!(message.direction, ConversationDirectionSnapshot::Incoming)
+                    && read_seq.is_none_or(|through| {
+                        message
+                            .archive_seq
+                            .parse::<u64>()
+                            .is_ok_and(|seq| seq > through)
+                    })
+                    && self
+                        .read_through_created_at_ms
+                        .is_none_or(|through| message.created_at_ms > through)
+            })
             .max_by_key(|message| message.admitted_at_ms)
             .map(|message| (message.admitted_at_ms, message.text.as_str()))
     }

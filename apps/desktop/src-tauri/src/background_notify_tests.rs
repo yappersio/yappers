@@ -104,10 +104,18 @@ fn dnd_mutes_and_levels_decide_what_a_channel_can_say() {
 }
 
 #[test]
-fn a_dm_notifies_only_from_an_unmuted_friend_with_notifications_on() {
+fn a_dm_notifies_only_from_an_unmuted_chat_with_notifications_on() {
     let mut rules = policy();
     assert!(direct_open(&rules, "p1"));
-    assert!(!direct_open(&rules, "stranger"));
+    // D4-05: a friend accepted on a sibling while the webview was paused is not in its snapshot
+    // yet; native admission already vouches for the sender, and the notice names the app.
+    assert!(direct_open(&rules, "p2"));
+    let unnamed = direct_notice(&rules, "p2", "hello", false);
+    assert_eq!(
+        (unnamed.title.as_str(), unnamed.body.as_str()),
+        ("Yappers", "hello")
+    );
+    assert_eq!(call_notice(&rules, "p2", false).title, "Incoming call");
     rules.muted_chats = vec!["dm:p1".into()];
     assert!(!direct_open(&rules, "p1"));
     rules.muted_chats.clear();
@@ -162,6 +170,38 @@ fn a_message_is_told_once_and_never_one_from_before_the_background() {
     assert!(!first_tell("t:a", 110, 100));
     assert!(first_tell("t:a", 120, 100));
     assert!(first_tell("t:b", 120, 100));
+}
+
+/// D4-04: a mentions-only channel told of mention M1; ordinary M2 after it, while M1 is still on
+/// the newest page, is no new subject, and a later mention M3 is.
+#[test]
+fn a_told_mention_is_never_told_again_when_later_traffic_arrives() {
+    let names = vec!["Ada".to_owned()];
+    let key = "s1/c-mentions";
+    let first = [view("bob", "hi @Ada", 200)];
+    let from = news_from(key, 100);
+    let (newest, subject, mention) = channel_subject(&first, "me", from, &names).unwrap();
+    assert_eq!((subject.text, mention), ("hi @Ada", true));
+    assert!(first_tell(key, newest, 100));
+
+    let second = [view("carl", "lunch?", 300), view("bob", "hi @Ada", 200)];
+    let from = news_from(key, 100);
+    assert_eq!(from, 201);
+    let (newest, subject, mention) = channel_subject(&second, "me", from, &names).unwrap();
+    assert_eq!((newest, subject.text, mention), (300, "lunch?", false));
+    assert!(!level_admits(Level::Mentions, mention));
+
+    let third = [
+        view("dan", "@Ada see this", 400),
+        view("carl", "lunch?", 300),
+        view("bob", "hi @Ada", 200),
+    ];
+    let (newest, subject, mention) =
+        channel_subject(&third, "me", news_from(key, 100), &names).unwrap();
+    assert_eq!(
+        (newest, subject.text, mention),
+        (400, "@Ada see this", true)
+    );
 }
 
 #[test]
