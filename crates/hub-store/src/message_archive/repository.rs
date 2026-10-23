@@ -517,19 +517,33 @@ impl MessageArchiveRepository<'_> {
             .then(|| super::carrier::carrier_mark_in_write(&write))
             .transpose()?;
         let records = conversation_records_in_write(&write, account_id, peer_account_id)?;
+        // D1-02: the floor the siblings and later copies are cleared through covers the
+        // messages the conversation shows now that are stamped a little ahead, up to the causal
+        // floor a new message's stamp reaches (`hub_core::message_clock::FLOOR_AHEAD_MS`), or
+        // the clear would let an identical copy of such a cleared message back. Past that, a
+        // message written after the clear could stamp under the floor and be dropped as
+        // cleared, so a message stamped further ahead, or not shown yet, never moves the
+        // floor past this device's clock.
+        let ahead_ms = now_ms.saturating_add(hub_core::message_clock::FLOOR_AHEAD_MS);
         let (removed, changed) =
-            if let Some(through) = records.iter().map(|record| record.created_at_ms).max() {
+            if let Some(newest) = records.iter().map(|record| record.created_at_ms).max() {
+                let shown = records
+                    .iter()
+                    .map(|record| record.created_at_ms)
+                    .filter(|created_at_ms| *created_at_ms <= ahead_ms)
+                    .max()
+                    .unwrap_or(0);
                 super::sibling_changes::clear_snapshot_in_write(
                     &write,
                     account_id,
                     peer_account_id,
-                    through.min(now_ms),
+                    newest.min(now_ms).max(shown),
                     records
                         .iter()
                         .map(|record| record.archive_seq)
                         .max()
                         .unwrap_or(0),
-                    now_ms,
+                    ahead_ms,
                 )?
             } else {
                 (0, false)
@@ -552,8 +566,10 @@ impl MessageArchiveRepository<'_> {
 
 impl MessageArchiveRepository<'_> {
     /// #37: the newest stamp the conversation with `peer_account_id` shows at `due_ms` (this
-    /// device's time plus the skew bound): what a new message's stamp follows. One bounded
-    /// reverse read of the timeline's keys.
+    /// device's time plus the skew bound), or its clear floor when that is newer and due: what
+    /// a new message's stamp follows, so a message written after a clear is never under the
+    /// floor its siblings drop copies through (D1-02). One bounded reverse read of the
+    /// timeline's keys and one floor read.
     pub fn newest_shown_created_at(
         &self,
         account_id: AccountId,
@@ -569,10 +585,16 @@ impl MessageArchiveRepository<'_> {
             .range(start.as_slice()..=due.as_slice())?
             .next_back()
             .transpose()?;
-        newest
+        let newest = newest
             .map(|(key, _)| {
                 decode_timeline_key(key.value()).map(|(_, _, created_at_ms, _)| created_at_ms)
             })
-            .transpose()
+            .transpose()?;
+        let floor = read
+            .open_table(schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS)?
+            .get(conversation_key(account_id, peer_account_id).as_slice())?
+            .map(|value| value.value())
+            .filter(|floor| *floor <= due_ms);
+        Ok(newest.max(floor))
     }
 }
