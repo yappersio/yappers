@@ -761,3 +761,99 @@ async fn requester_redeems_a_join_link_over_the_addresses_it_carries() {
     with_timeout(requester_endpoint.close()).await;
     with_timeout(owner_endpoint.close()).await;
 }
+
+/// QUIC drops undelivered frames on application close: definitive refusals must survive it.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn join_refusals_over_quic_are_definitive_without_redial() {
+    use hub_core::room_scoped_session::RoomScopedCloseCode;
+    use hub_net::{ScopedLink, ScopedLinkFuture};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Counted(IrohScopedDialer, AtomicUsize);
+    impl ScopedDialer for Counted {
+        fn dial<'a>(
+            &'a self,
+            remote: IrohEndpointAddr,
+            alpn: &'a [u8],
+        ) -> ScopedLinkFuture<'a, Result<Arc<dyn ScopedLink>, ScopedLinkError>> {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            self.0.dial(remote, alpn)
+        }
+    }
+    for banned in [false, true] {
+        let owner = TestAccount::create("review-refusal-owner").await;
+        let requester = TestAccount::create("review-refusal-requester").await;
+        let now = test_now_ms();
+        let (room, _) = owner_creates_space_with_history(&owner, now);
+        let rooms = owner.app.scoped_rooms();
+        rooms
+            .set_join_policy(&owner.device, room, RoomScopedJoinPolicy::OPEN, now + 40)
+            .unwrap();
+        let issuer = owner.endpoint();
+        let client = requester.endpoint();
+        let link = rooms
+            .create_join_link(
+                &owner.device,
+                room,
+                super::ScopedJoinLinkOptions {
+                    expires_in_ms: None,
+                    max_uses: None,
+                    requires_approval: false,
+                },
+                ScopedEndpointHint::from_endpoint_addr(&issuer.addr()).unwrap(),
+                now + 50,
+            )
+            .unwrap();
+        let link = if banned {
+            rooms
+                .ban_member(&owner.device, room, requester.account_id(), None, now + 60)
+                .unwrap();
+            link
+        } else {
+            ScopedJoinLink::new(
+                room,
+                link.link_operation_id(),
+                hub_crypto::RoomJoinLinkKey::from_seed(zeroize::Zeroizing::new([0x5a; 32])),
+                link.issuer_endpoint_hint().clone(),
+            )
+        };
+        let owner_runtime = spawn_real_runtime(&owner, &issuer);
+        let dialer = Arc::new(Counted(
+            IrohScopedDialer::new(client.clone()),
+            AtomicUsize::new(0),
+        ));
+        let runtime = ScopedRoomSessionRuntime::spawn(
+            Arc::clone(&requester.app),
+            requester.identity,
+            Arc::clone(&requester.device),
+            dialer.clone(),
+            Arc::new(IrohScopedListener::bind(
+                client.clone(),
+                ROOM_SCOPED_SESSION_ALPN,
+            )),
+        );
+        let error = with_timeout(runtime.redeem_join_link(link, None, None))
+            .await
+            .unwrap_err();
+        assert!(!error.is_transient(), "{error:?}");
+        let code = match &error {
+            super::ScopedJoinLinkRedemptionError::JoinRefused(
+                super::ScopedJoinError::ClosedByPeer { code, .. },
+            )
+            | super::ScopedJoinLinkRedemptionError::HandshakeFailed(
+                super::ScopedSessionError::ClosedByPeer { code, .. },
+            ) => *code,
+            other => panic!("expected a real refusal, got {other:?}"),
+        };
+        assert_eq!(code, RoomScopedCloseCode::UNAUTHORIZED.code());
+        assert_eq!(
+            dialer.1.load(Ordering::Relaxed),
+            1,
+            "definitive refusal must not redial"
+        );
+        runtime.shutdown().await.unwrap();
+        owner_runtime.shutdown().await.unwrap();
+        client.close().await;
+        issuer.close().await;
+    }
+}

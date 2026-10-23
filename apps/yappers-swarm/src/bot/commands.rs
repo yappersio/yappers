@@ -677,25 +677,15 @@ async fn join_link(bot: &Bot, a: &Args<'_>) -> CmdResult {
 
 async fn redeem_join_link(bot: &Bot, a: &Args<'_>) -> CmdResult {
     choose_history(bot, a).await?;
-    let mut delays = [500, 1_000, 2_000].into_iter();
-    loop {
-        match bot
-            .state
+    to_json(
+        &bot.state
             .scoped_redeem_join_link(
                 a.str("linkText")?,
                 a.opt_str("displayName"),
                 a.opt_str("note"),
             )
-            .await
-        {
-            Ok(result) => return to_json(&result),
-            Err(error) if error.is_transient_join_link() => match delays.next() {
-                Some(ms) => tokio::time::sleep(Duration::from_millis(ms)).await,
-                None => return Err(error.into()),
-            },
-            Err(error) => return Err(error.into()),
-        }
-    }
+            .await?,
+    )
 }
 
 async fn send_space(bot: &Bot, a: &Args<'_>) -> CmdResult {

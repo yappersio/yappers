@@ -503,6 +503,7 @@ async fn run_removal_notice(
         SCOPED_JOIN_FRAME_WRITE_TIMEOUT,
     )
     .await;
+    linger(recv).await;
     Ok(())
 }
 
@@ -1138,7 +1139,7 @@ pub(super) async fn establish_and_answer_join_link(
 
     let (mut send, mut recv) = sync::establish_sync_stream(&link, &session).await?;
 
-    match run_link_issuer_join(
+    let answer = run_link_issuer_join(
         &app,
         &mut send,
         &mut recv,
@@ -1151,8 +1152,23 @@ pub(super) async fn establish_and_answer_join_link(
         &device,
         now_ms,
     )
-    .await?
-    {
+    .await;
+    let answer = match answer {
+        Ok(answer) => answer,
+        Err(error) => {
+            linger(&mut recv).await;
+            link.close(
+                u32::from(
+                    close_code_for(&error)
+                        .unwrap_or(RoomScopedCloseCode::PROTOCOL)
+                        .code(),
+                ),
+                b"join refused",
+            );
+            return Err(error);
+        }
+    };
+    match answer {
         LinkIssuerOutcome::Ended => Ok(ScopedJoinLinkAnswer::Ended),
         LinkIssuerOutcome::Joined => Ok(ScopedJoinLinkAnswer::Joined(
             sync::spawn_from_established_stream(

@@ -6660,17 +6660,15 @@ async fn join_link_redemption_attempt_outcome(
     pending_since_ms: Option<u64>,
 ) -> OutboundAttemptOutcome {
     OutboundAttemptOutcome::JoinLinkRedemption(
-        join_retry::retry(|| {
-            run_join_link_redemption_attempt(
-                Arc::clone(&app),
-                Arc::clone(&dialer),
-                Arc::clone(&device),
-                join_link.clone(),
-                display_name.clone(),
-                note.clone(),
-                pending_since_ms,
-            )
-        })
+        run_join_link_redemption_attempt(
+            app,
+            dialer,
+            device,
+            join_link,
+            display_name,
+            note,
+            pending_since_ms,
+        )
         .await,
     )
 }
@@ -6705,32 +6703,35 @@ async fn run_join_link_redemption_attempt(
     let remote = join_link.issuer_endpoint_hint().endpoint_addr()?;
     let mut work = None;
     for _ in 0..JOIN_LINK_WORK_TRIES {
-        let ask = ScopedLinkAsk {
-            link_operation_id: join_link.link_operation_id(),
-            link_key: join_link.link_key().clone(),
-            display_name: display_name.clone(),
-            note: note.clone(),
-            work,
-            pending_since_ms,
-        };
-        // Audit NET-02: the handshake's authority exchange stretches the
-        // deadline of the session it runs in.
-        let allowance = AuthorityAllowance::default();
-        let attempt = allowance
-            .bound(
-                SCOPED_SESSION_ESTABLISH_DEADLINE,
-                redeem_join_link_over_dial(
-                    &app,
-                    &dialer,
-                    Arc::clone(&device),
-                    join_link.room_id(),
-                    ask,
-                    remote.clone(),
-                    &allowance,
-                ),
-            )
-            .await
-            .ok_or(ScopedJoinLinkRedemptionError::TimedOut)?;
+        let attempt = join_retry::retry(|| async {
+            let ask = ScopedLinkAsk {
+                link_operation_id: join_link.link_operation_id(),
+                link_key: join_link.link_key().clone(),
+                display_name: display_name.clone(),
+                note: note.clone(),
+                work,
+                pending_since_ms,
+            };
+            // Audit NET-02: the handshake's authority exchange stretches the
+            // deadline of the session it runs in.
+            let allowance = AuthorityAllowance::default();
+            allowance
+                .bound(
+                    SCOPED_SESSION_ESTABLISH_DEADLINE,
+                    redeem_join_link_over_dial(
+                        &app,
+                        &dialer,
+                        Arc::clone(&device),
+                        join_link.room_id(),
+                        ask,
+                        remote.clone(),
+                        &allowance,
+                    ),
+                )
+                .await
+                .ok_or(ScopedJoinLinkRedemptionError::TimedOut)?
+        })
+        .await;
         let asked = match attempt {
             Err(ScopedJoinLinkRedemptionError::JoinRefused(ScopedJoinError::WorkRequired(
                 asked,
@@ -6825,7 +6826,7 @@ async fn run_inbound_accept(
     let first_stream_deadline = pending.first_stream_deadline();
     // Audit NET-02: the handshake's authority exchange stretches the deadline.
     let allowance = AuthorityAllowance::default();
-    let result = allowance
+    let completed = allowance
         .bound(
             SCOPED_SESSION_ESTABLISH_DEADLINE,
             run_inbound_accept_inner(
@@ -6839,14 +6840,18 @@ async fn run_inbound_accept(
                 &serving,
                 first_stream_deadline,
                 &allowance,
+                &mut pending,
             ),
         )
-        .await
-        .flatten();
-    if result.is_some() {
-        pending.established();
+        .await;
+    if let Some(result) = &completed {
+        if result.is_some() {
+            pending.established();
+        } else {
+            pending.finish();
+        }
     }
-    result
+    completed.flatten()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6861,6 +6866,7 @@ async fn run_inbound_accept_inner(
     serving: &ServingSessions,
     first_stream_deadline: Duration,
     allowance: &AuthorityAllowance,
+    pending: &mut PendingInboundAccept,
 ) -> Option<InboundEstablished> {
     let now_ms = current_time_ms()?;
     let session = match super::session::scoped_session_accept_within(
@@ -6883,6 +6889,12 @@ async fn run_inbound_accept_inner(
             return None;
         }
     };
+    // Once authenticated, cancellation is a terminal service close, never a startup marker.
+    if session.visibility == ScopedSessionVisibility::Removed {
+        pending.served(RoomScopedCloseCode::UNAUTHORIZED, b"removed from room");
+    } else {
+        pending.served(RoomScopedCloseCode::PROTOCOL, b"session ended");
+    }
     let room_id = session.room_id;
     let peer_account_id = session.peer_account_id;
     // ADR 0055 plan slice S37f: a removed account's device gets its removal
@@ -6910,6 +6922,7 @@ async fn run_inbound_accept_inner(
         .as_deref()
         .is_some_and(|directory| space_hidden_here(&app, local_account_id, room_id, directory));
     if hidden {
+        pending.served(RoomScopedCloseCode::UNAUTHORIZED, b"space hidden");
         tracing::info!(
             account = ?local_account_id,
             room = ?room_id,
@@ -6985,7 +6998,10 @@ async fn run_inbound_accept_inner(
                 slot,
                 evict,
             }),
-            Ok(ScopedJoinLinkAnswer::Ended) => None,
+            Ok(ScopedJoinLinkAnswer::Ended) => {
+                pending.served(RoomScopedCloseCode::DONE, b"join finished");
+                None
+            }
             Err(error) => {
                 tracing::warn!(
                     account = ?local_account_id,
