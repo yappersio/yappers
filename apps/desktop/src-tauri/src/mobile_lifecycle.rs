@@ -19,16 +19,15 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
             ..
         }
     ) {
-        let Some(state) = app.try_state::<DesktopState>() else {
-            return;
-        };
-        let generation = state.network_change_generation();
-        let app = app.clone();
-        tauri::async_runtime::spawn(async move {
-            app.state::<DesktopState>()
-                .notify_network_change(generation)
-                .await;
-        });
+        if let Some(state) = app.try_state::<DesktopState>() {
+            let generation = state.network_change_generation();
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                app.state::<DesktopState>()
+                    .notify_network_change(generation)
+                    .await;
+            });
+        }
     }
     // While the window is away the webview is paused and Rust tells of news (#3).
     #[cfg(target_os = "android")]

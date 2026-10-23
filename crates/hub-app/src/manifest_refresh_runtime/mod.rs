@@ -187,14 +187,12 @@ impl ManifestRefreshRetryRuntime {
             .await?)
     }
 
-    /// The worker's live routes, including removal on success or retry exhaustion.
-    pub(crate) async fn armed_routes(
-        &self,
-    ) -> Result<std::collections::BTreeSet<RouteKey>, ManifestRefreshRetryRuntimeError> {
-        Ok(self
-            .actor
-            .request(|reply| RuntimeCommand::ArmedRoutes { reply })
-            .await?)
+    /// Grants one attempt to an exhausted sibling; its existing failure budget still applies.
+    pub(crate) async fn reprobe_exhausted(&self) -> Result<(), ManifestRefreshRetryRuntimeError> {
+        self.actor
+            .request(|reply| RuntimeCommand::ReprobeExhausted { reply })
+            .await?;
+        Ok(())
     }
 
     pub async fn shutdown(mut self) -> Result<(), ManifestRefreshRetryRuntimeError> {
@@ -225,8 +223,8 @@ impl From<RouteIndexError> for ManifestRefreshRetryRuntimeError {
 }
 
 pub(super) enum RuntimeCommand {
-    ArmedRoutes {
-        reply: oneshot::Sender<std::collections::BTreeSet<RouteKey>>,
+    ReprobeExhausted {
+        reply: oneshot::Sender<()>,
     },
     Upsert {
         route: Box<ManifestRefreshRetryRoute>,

@@ -39,18 +39,6 @@ pub(super) fn manifest_refresh_routes_to_arm(
         .collect()
 }
 
-/// Only an explicit local recovery may rearm an unchanged, retired sibling route.
-pub(super) fn sibling_refresh_routes_to_reprobe(
-    live: &BTreeSet<(AccountId, DeviceId, u32)>,
-    known: &BTreeMap<(AccountId, DeviceId, u32), ManifestRefreshRetryRoute>,
-) -> Vec<ManifestRefreshRetryRoute> {
-    known
-        .iter()
-        .filter(|(key, route)| !route.is_contact() && !live.contains(key))
-        .map(|(_, route)| route.clone())
-        .collect()
-}
-
 pub(super) fn build_routes(
     app: &Arc<HubApp>,
     identity: LocalIdentity,

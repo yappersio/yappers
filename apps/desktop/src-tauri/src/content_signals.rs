@@ -51,7 +51,7 @@ enum Watch {
 pub(crate) fn spawn(app: AppHandle) {
     let watch = platform::watch();
     tauri::async_runtime::spawn(async move {
-        let mut previously_connected = false;
+        let mut previously_connected = None;
         loop {
             if let Ok((signals, connected)) = tokio::task::spawn_blocking(|| {
                 let signals = read();
@@ -63,8 +63,7 @@ pub(crate) fn spawn(app: AppHandle) {
             })
             .await
             {
-                let restored = !previously_connected && connected;
-                previously_connected = connected;
+                let restored = network_restored(&mut previously_connected, connected);
                 app.state::<DesktopState>()
                     .set_content_resource_signals(signals);
                 if restored {
@@ -81,6 +80,13 @@ pub(crate) fn spawn(app: AppHandle) {
             }
         }
     });
+}
+
+/// The first observation seeds state; only a later disconnected-to-connected edge wakes peers.
+fn network_restored(previous: &mut Option<bool>, connected: bool) -> bool {
+    let restored = *previous == Some(false) && connected;
+    *previous = Some(connected);
+    restored
 }
 
 fn read() -> ContentResourceSignals {
@@ -504,6 +510,16 @@ mod platform {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn initial_online_sample_is_not_a_recovery() {
+        let mut previous = None;
+        assert!(!super::network_restored(&mut previous, true));
+        assert!(!super::network_restored(&mut previous, true));
+        assert!(!super::network_restored(&mut previous, false));
+        assert!(super::network_restored(&mut previous, true));
+        assert!(!super::network_restored(&mut previous, true));
+    }
+
     use hub_app::ContentResourceCondition::{Allowed, Constrained, Unknown};
 
     use super::*;

@@ -218,7 +218,23 @@ impl ChildShutdowns {
     }
 }
 
+#[derive(Default)]
+struct LocalRecoveryGate(Option<Instant>);
+impl LocalRecoveryGate {
+    fn admit(&mut self, now: Instant) -> bool {
+        if self
+            .0
+            .is_some_and(|last| now < last + Duration::from_secs(2))
+        {
+            return false;
+        }
+        self.0 = Some(now);
+        true
+    }
+}
+
 pub struct AccountNetworkRuntime {
+    local_recovery: std::sync::Mutex<LocalRecoveryGate>,
     app: Arc<HubApp>,
     mode: EndpointMode,
     authority_manifest_id: ManifestId,
@@ -567,6 +583,7 @@ impl AccountNetworkRuntime {
             ScopedRoomSessionClient::clone(&backgrounds.scoped_room_sessions),
         );
         Ok(Self {
+            local_recovery: std::sync::Mutex::default(),
             sibling_wake,
             app,
             mode,
@@ -847,11 +864,16 @@ impl AccountNetworkRuntime {
 
     /// One bounded re-probe after a trusted local network/resume event.
     pub(crate) async fn reprobe_siblings(&self) -> Result<(), AccountNetworkRuntimeError> {
-        self.account_sync.reprobe_parked().await?;
-        let live = self.manifest_refresh.armed_routes().await?;
-        for route in route_build::sibling_refresh_routes_to_reprobe(&live, &self.manifest_routes) {
-            self.manifest_refresh.upsert_route(route).await?;
+        if !self
+            .local_recovery
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .admit(Instant::now())
+        {
+            return Ok(());
         }
+        self.account_sync.reprobe_parked().await?;
+        self.manifest_refresh.reprobe_exhausted().await?;
         Ok(())
     }
 
@@ -2426,30 +2448,14 @@ mod tests {
     }
 
     #[test]
-    fn local_recovery_uses_worker_routes_instead_of_the_stale_owner_snapshot() {
-        let local = AccountId::from_bytes([0xe1; 32]);
-        let peer = AccountId::from_bytes([0xe2; 32]);
-        let (key, sibling) = sibling_route(local, 0xe3, 4_004);
-        let contact = ManifestRefreshRetryRoute::new_for_contact(
-            local,
-            peer,
-            key.1,
-            1,
-            IrohEndpointAddr::new(iroh::SecretKey::from_bytes(&[0xe3; 32]).public()),
-        );
-        let known = BTreeMap::from([(key, sibling.clone()), ((peer, key.1, 1), contact)]);
-        assert!(
-            manifest_refresh_routes_to_arm(&known, &BTreeMap::from([(key, sibling.clone())]))
-                .is_empty()
-        );
-        assert!(
-            route_build::sibling_refresh_routes_to_reprobe(&BTreeSet::from([key]), &known)
-                .is_empty()
-        );
-        assert_eq!(
-            route_build::sibling_refresh_routes_to_reprobe(&BTreeSet::new(), &known),
-            vec![sibling]
-        );
+    fn local_recovery_coalesces_signals_without_restarting_its_window() {
+        let mut gate = LocalRecoveryGate::default();
+        let now = Instant::now();
+        assert!(gate.admit(now));
+        assert!(!gate.admit(now + Duration::from_millis(500)));
+        assert!(!gate.admit(now + Duration::from_millis(1_999)));
+        assert!(gate.admit(now + Duration::from_secs(2)));
+        assert!(!gate.admit(now + Duration::from_millis(2_500)));
     }
 
     #[tokio::test]
