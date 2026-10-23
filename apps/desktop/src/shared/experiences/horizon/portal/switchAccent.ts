@@ -1,6 +1,6 @@
 // Horizon's experience-switch accent (design-system 2.10, 4.4 "Other
-// transitions"): a meridian of light sweeping across from the trigger's side,
-// the portal's seam in miniature (its beam and core), fading in and out
+// transitions"): a meridian of light sweeping across the picker card, the
+// portal's seam in miniature (its beam and core), fading in and out
 // within the 560 ms budget. The animations run on the accent element's
 // children and are returned paused for the caller's one start time. Raw
 // durations are allowed in this module (plan 6.6).
@@ -31,9 +31,9 @@ export function switchAccent(ctx: SwitchAccentContext): Promise<SwitchAccent> {
   seam.append(beam, core);
   element.append(seam);
   const { w } = ctx.viewport;
-  const start = ctx.origin === null ? 0 : ctx.origin.x + ctx.origin.width / 2;
-  // From the trigger toward the farther edge, 170 px past it.
-  const end = start < w / 2 ? w + 170 : -170;
+  // From the left edge across the card, 170 px past its right edge.
+  const start = 0;
+  const end = w + 170;
   return Promise.resolve({
     element,
     play() {

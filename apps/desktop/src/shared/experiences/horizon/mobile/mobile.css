@@ -13,6 +13,9 @@
     --m-dock-surface: var(--hub-paint-shared-experiences-horizon-mobile-mobile-5);
   }
 
+  /* The onboarding title keeps one line on a phone: the spaced caps tighten (UI polish pass). */
+  :root.hub-exp-horizon[data-mobile-runtime] .hub-scope-onboarding-card.hub-part-title { font-size: 18px; letter-spacing: 0.1em; }
+
   /* ---- the app bar: the limb along its foot, the sun at the crown, the glint ---- */
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-header { border-block-end: 0; }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-header { position: absolute; inset: 0; }

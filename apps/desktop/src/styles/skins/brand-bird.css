@@ -1,6 +1,6 @@
 /* Shared approved bird motion: one SVG structure, one set of keyframes, per-look custom properties.
    Private data states select typing and notification.
-   Idle (blink, twinkle, glint) runs as pure CSS cycles. Geometry is the shared BrandBird component. */
+   Idle (blink, twinkle, glint) plays one-off beats the motion hook starts. Geometry is the shared BrandBird component. */
 
 .hub-scope-brand-bird.hub-part-root {
   display: block;
@@ -49,38 +49,40 @@
 .hub-logo-low, .hub-logo-open-low, .hub-logo-chirp-low { transform-origin: 93.76px 73.21px; }
 .hub-logo-eye { transform-origin: 76px 48px; }
 
-/* ---- Idle ---- */
+/* ---- Idle ----
+   One-off beats: useLogoMotion sets data-blink, data-twinkle-N or data-glint for one beat and
+   removes it, so between beats nothing animates and the logo draws no frame. */
 
-/* Two blinks per cycle at 0% and 44%: with a 11.5-16 s cycle the gaps fall in 5-9 s. */
-.hub-logo-eye {
-  animation: hub-logo-blink var(--hub-logo-blink-p, 14s) var(--hub-ease-in-out) var(--hub-logo-blink-d, 0s) infinite;
+.hub-scope-brand-bird[data-blink] .hub-logo-eye {
+  animation: hub-logo-blink 200ms var(--hub-ease-in-out);
 }
 @keyframes hub-logo-blink {
-  0%, 1.4%, 44%, 45.4%, 100% { transform: scaleY(1); }
-  0.6%, 44.6% { transform: scaleY(0.1); }
+  0%, 100% { transform: scaleY(1); }
+  43% { transform: scaleY(0.1); }
 }
 
-.hub-logo-star {
-  animation: hub-logo-twinkle 13s ease-in-out infinite;
-  animation-delay: calc(var(--hub-logo-jit, 0) * -23s - var(--hub-logo-star-o));
+.hub-logo-star:nth-child(1) { --_twinkle: 780ms; }
+.hub-logo-star:nth-child(2) { --_twinkle: 1020ms; }
+.hub-logo-star:nth-child(3) { --_twinkle: 1140ms; }
+.hub-logo-star:nth-child(4) { --_twinkle: 1380ms; }
+.hub-scope-brand-bird[data-twinkle-1] .hub-logo-star:nth-child(1),
+.hub-scope-brand-bird[data-twinkle-2] .hub-logo-star:nth-child(2),
+.hub-scope-brand-bird[data-twinkle-3] .hub-logo-star:nth-child(3),
+.hub-scope-brand-bird[data-twinkle-4] .hub-logo-star:nth-child(4) {
+  animation: hub-logo-twinkle var(--_twinkle) ease-in-out;
 }
-.hub-logo-star:nth-child(1) { --hub-logo-star-o: 2s; }
-.hub-logo-star:nth-child(2) { --hub-logo-star-o: 7s; animation-duration: 17s; }
-.hub-logo-star:nth-child(3) { --hub-logo-star-o: 11s; animation-duration: 19s; }
-.hub-logo-star:nth-child(4) { --hub-logo-star-o: 4s; animation-duration: 23s; }
 @keyframes hub-logo-twinkle {
-  0%, 6%, 100% { transform: scale(1); opacity: 1; }
-  2% { transform: scale(0.4); opacity: 0.5; }
-  4% { transform: scale(1.3); opacity: 1; }
+  0%, 100% { transform: scale(1); opacity: 1; }
+  33% { transform: scale(0.4); opacity: 0.5; }
+  67% { transform: scale(1.3); opacity: 1; }
 }
 
-.hub-logo-rim-glint {
-  animation: hub-logo-glint 15s var(--hub-ease-in-out) infinite;
-  animation-delay: calc(var(--hub-logo-jit, 0) * -15s - 6s);
+.hub-scope-brand-bird[data-glint] .hub-logo-rim-glint {
+  animation: hub-logo-glint 1200ms var(--hub-ease-in-out);
 }
 @keyframes hub-logo-glint {
-  0%, 8%, 100% { opacity: 0; }
-  3% { opacity: 1; }
+  0%, 100% { opacity: 0; }
+  37.5% { opacity: 1; }
 }
 
 /* ---- Typing: chatter that always ends an iteration on the rest pose ----
@@ -164,12 +166,12 @@
 
 /* ---- Pixel: frame swaps on the 16 grid, whole-pixel moves, stepped timing ---- */
 
-.hub-scope-brand-bird[data-kind="pixel"] .hub-logo-eye {
-  animation: hub-logo-px-blink var(--hub-logo-blink-p, 14s) step-end var(--hub-logo-blink-d, 0s) infinite;
+.hub-scope-brand-bird[data-kind="pixel"][data-blink] .hub-logo-eye {
+  animation: hub-logo-px-blink 200ms step-end;
 }
 @keyframes hub-logo-px-blink {
-  0%, 44% { opacity: 1; }
-  1.2%, 45.2%, 100% { opacity: 0; }
+  0% { opacity: 1; }
+  100% { opacity: 0; }
 }
 .hub-scope-brand-bird[data-kind="pixel"][data-typing] .hub-logo-up { animation: none; }
 .hub-scope-brand-bird[data-kind="pixel"][data-typing] .hub-logo-low {

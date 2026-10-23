@@ -7,7 +7,9 @@ import { anatomyProps } from "../anatomy";
 // direction; the owner may draw it as markup, links and mentions (`body`),
 // and puts cards under it (`embeds`) and the line a reply quotes above it
 // (`reply`). Placeholder kinds say why there is no text. The hover and focus toolbar is
-// an overlay at the row's top-end corner and takes no space; the gutter (the
+// an overlay at the row's top-end corner and takes no space; it mounts with the row's first
+// pointer or focus and then stays, so a timeline renders none of its rows' buttons and pickers
+// up front; the gutter (the
 // group's avatar column) shows a continuation row's time on hover and the
 // meta column holds the delivery tick, both in fixed boxes, so no state
 // change moves the text. With `metaPlacement="inline"` the tick instead
@@ -22,7 +24,7 @@ import { anatomyProps } from "../anatomy";
 // tick, which also stay readable inside the article.
 
 import { History } from "lucide-react";
-import { useContext, useId, type HTMLAttributes, type ReactNode } from "react";
+import { useContext, useId, useState, type FocusEvent, type HTMLAttributes, type PointerEvent, type ReactNode } from "react";
 
 import { MessageGroupContext } from "./HubMessageGroup";
 
@@ -98,6 +100,9 @@ export function HubMessageRow({
 }: HubMessageRowProps) {
   const mobilePress = useMobileMessagePress(articleProps.onContextMenu !== undefined);
   const group = useContext(MessageGroupContext);
+  // A static render (server markup, no document) has no pointer to wait for: it draws the toolbar.
+  const [toolbarArmed, setToolbarArmed] = useState(() => typeof document === "undefined");
+  const showToolbar = toolbar !== undefined && (toolbarArmed || actionsOpen);
 
   const timeId = useId();
   const mainId = useId();
@@ -141,7 +146,15 @@ export function HubMessageRow({
 "data-highlighted": highlighted ? "" : undefined,
 "data-mentioned": mentioned ? "" : undefined,
 "data-meta": metaPlacement === "inline" ? "inline" : undefined,
-"data-actions-open": actionsOpen ? "" : undefined
+"data-actions-open": actionsOpen ? "" : undefined,
+"onPointerEnter": (event: PointerEvent<HTMLElement>) => {
+        articleProps.onPointerEnter?.(event);
+        setToolbarArmed(true);
+      },
+"onFocus": (event: FocusEvent<HTMLElement>) => {
+        articleProps.onFocus?.(event);
+        setToolbarArmed(true);
+      }
 })}
     >
       <div data-scope="message-row" data-part="gutter" className="hub-has-scope hub-scope-message-row hub-has-part hub-part-gutter">
@@ -166,7 +179,7 @@ export function HubMessageRow({
           {tick}
         </div>
       )}
-      {!isMobileRuntime() && toolbar !== undefined && (
+      {!isMobileRuntime() && showToolbar && (
         <div data-scope="message-row" data-part="toolbar" className="hub-has-scope hub-scope-message-row hub-has-part hub-part-toolbar">
           {toolbar}
         </div>

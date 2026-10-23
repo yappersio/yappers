@@ -70,7 +70,6 @@ let rootAnimations: RootAnimation[] = [];
 /** Frame callbacks the fake window holds until a test runs a frame. */
 let frameCallbacks: FrameRequestCallback[] = [];
 /** The root animation refuses transforms (an engine that cannot parse the standard set). */
-let rootRefusesTransform = false;
 let elementAttributes: Record<string, string>[] = [];
 
 function fakeElement(): Record<string, unknown> {
@@ -128,7 +127,6 @@ function installDom(): void {
     ownerDocument: null as unknown,
     animate(keyframes: Record<string, unknown>, options: { pseudoElement: string; duration: number }) {
       const props = Object.keys(keyframes);
-      if (rootRefusesTransform && props.includes("transform")) throw new TypeError("Invalid easing");
       rootAnimations.push({ pseudo: options.pseudoElement, props, duration: options.duration });
       return { ready: Promise.resolve(), startTime: 0 };
     },
@@ -309,7 +307,6 @@ afterEach(async () => {
   onClassChange = null;
   rootAnimations = [];
   frameCallbacks = [];
-  rootRefusesTransform = false;
   cancelSwitches();
   fonts.open();
   await tick();
@@ -874,17 +871,10 @@ function mainThreadBlocker(): (ms: number) => void {
   };
 }
 
-/** The four root animations of the standard switch, in the order they are made. */
+/** The switch's crossfade: the old look out and the new one in, opacity only, together. */
 const STANDARD_ROOT = [
-  ["::view-transition-old(root)", "opacity", 320],
-  ["::view-transition-old(root)", "transform", 420],
-  ["::view-transition-new(root)", "opacity", 360],
-  ["::view-transition-new(root)", "transform", 520],
-];
-/** The plain crossfade of reduced motion. */
-const PLAIN_ROOT = [
-  ["::view-transition-old(root)", "opacity", 160],
-  ["::view-transition-new(root)", "opacity", 160],
+  ["::view-transition-old(root)", "opacity", 240],
+  ["::view-transition-new(root)", "opacity", 240],
 ];
 const rootShape = () =>
   rootAnimations.map((animation) => [animation.pseudo, animation.props.join("+"), animation.duration]);
@@ -1029,7 +1019,7 @@ describe("view transitions in windows that render no frames", () => {
 describe("which animation a switch plays", () => {
   withViewTransitions();
 
-  it("a late preparation drops the accent only: the standard root animation still plays", async () => {
+  it("a late preparation costs only the wait: the crossfade still plays", async () => {
     vi.useFakeTimers();
     scriptedTransitions({ captureMs: 40, readyMs: 40, animationMs: 700 });
     // The faces never arrive: Prepare gives up at its limit.
@@ -1046,7 +1036,7 @@ describe("which animation a switch plays", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("an in-time preparation plays the same standard animation", async () => {
+  it("an in-time preparation plays the same crossfade", async () => {
     vi.useFakeTimers();
     scriptedTransitions({ captureMs: 40, readyMs: 40, animationMs: 700 });
     fonts.open();
@@ -1057,32 +1047,22 @@ describe("which animation a switch plays", () => {
     expect(done.done).toBe(true);
   });
 
-  it("reduced motion alone plays the plain crossfade", async () => {
+  it("reduced motion swaps at once, with no transition, and says why", async () => {
     vi.useFakeTimers();
+    const mark = vi.spyOn(performance, "mark");
     setAppearanceEnv({ ...DEFAULT_ENV, reducedMotion: true });
-    scriptedTransitions({ captureMs: 40, readyMs: 40, animationMs: 200 });
+    const calls = scriptedTransitions({ captureMs: 40, readyMs: 40, animationMs: 200 });
     fonts.open();
     const done = track(switchLook(fixed("relay-dark"), { commit: true }));
-    await vi.advanceTimersByTimeAsync(40 + 40 + 1);
-    expect(rootShape()).toEqual(PLAIN_ROOT);
-    await vi.advanceTimersByTimeAsync(200);
+    await vi.advanceTimersByTimeAsync(10);
     expect(done.done).toBe(true);
     expect(lookOnScreen()).toBe("relay-dark");
-  });
-
-  it("an engine that refuses the standard set gets the plain crossfade rather than none", async () => {
-    vi.useFakeTimers();
-    vi.spyOn(console, "error").mockImplementation(() => undefined);
-    rootRefusesTransform = true;
-    scriptedTransitions({ captureMs: 40, readyMs: 40, animationMs: 400 });
-    fonts.open();
-    const done = track(switchLook(fixed("relay-dark"), { commit: true }));
-    await vi.advanceTimersByTimeAsync(40 + 40 + 1);
-    // The standard set made its first fade before the transform was refused; the crossfade follows it.
-    expect(rootShape().slice(-2)).toEqual(PLAIN_ROOT);
-    await vi.advanceTimersByTimeAsync(400);
-    expect(done.done).toBe(true);
-    expect(lookOnScreen()).toBe("relay-dark");
+    expect(calls.started).toBe(0);
+    expect(rootAnimations).toEqual([]);
+    expect(mark).toHaveBeenCalledWith(
+      "hub:switch:instant",
+      expect.objectContaining({ detail: expect.objectContaining({ reason: "reduced" }) }),
+    );
   });
 
   it("two switches in a row each play the standard animation, the second after the first settles", async () => {

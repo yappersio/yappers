@@ -524,7 +524,7 @@ export function ExperiencePicker({ variant, labelledBy, ref }: ExperiencePickerP
     const switchChoice = picked && variant === "settings" ? commitPickedLook : switchLook;
     void switchChoice(
       { selection: next.selection, schemePreference: next.schemePreference },
-      { origin: trigger?.getBoundingClientRect(), trigger: trigger ?? undefined },
+      { trigger: trigger ?? undefined },
     ).catch(() => undefined).then(() => {
       if (requested.current?.token !== token) return;
       requested.current = null;

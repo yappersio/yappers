@@ -25,7 +25,7 @@ export function switchAccent(ctx: SwitchAccentContext): Promise<SwitchAccent> {
   element.dataset.part = "root";
   syncAnatomy(element);
   element.setAttribute("aria-hidden", "true");
-  Object.assign(element.style, { position: "fixed", inset: "0", overflow: "hidden", pointerEvents: "none" });
+  Object.assign(element.style, { position: "absolute", inset: "0", overflow: "hidden", pointerEvents: "none" });
   const groups = STEPS.map((_, index) => {
     const group = doc.createElement("div");
     group.dataset.scope = "pixel-switch";

@@ -50,14 +50,15 @@
     box-shadow: var(--hub-shadow-skins-onboarding-pixel-1);
   }
 
+  /* Seven steps on one line in both languages: the meter keeps tight gaps (UI polish pass). */
   .hub-scope-onboarding-card .hub-scope-stepper.hub-part-root {
     flex-wrap: wrap;
-    gap: var(--hub-space-3);
+    gap: var(--hub-space-2);
   }
 
   .hub-scope-onboarding-card .hub-scope-stepper.hub-part-step {
     flex-shrink: 0;
-    gap: var(--hub-space-1-5);
+    gap: var(--hub-space-1);
     color: var(--hub-text-tertiary);
   }
 

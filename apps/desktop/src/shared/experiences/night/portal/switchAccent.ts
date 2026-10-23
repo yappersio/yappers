@@ -1,7 +1,6 @@
 // Night Transit switch accent (design-system 4.2 "Other transitions", 2.10):
-// a neon ring with a sodium fringe opening from the switch's origin (the
-// card or the window's centre), scaling 0.2 to 4 while it fades in and out,
-// within the 560 ms budget. Transform and opacity on the accent element's
+// a neon ring with a sodium fringe opening from the picker card's centre,
+// scaling 0.2 to 4 while it fades in and out, within the 560 ms budget. Transform and opacity on the accent element's
 // child only. Raw colours and durations are allowed in this module (plan 6.6).
 
 import type { SwitchAccent, SwitchAccentContext } from "../../../theme/themePack";
@@ -20,9 +19,8 @@ export function switchAccent(ctx: SwitchAccentContext): Promise<SwitchAccent> {
   syncAnatomy(element);
   element.setAttribute("aria-hidden", "true");
   Object.assign(element.style, { position: "absolute", inset: "0", overflow: "hidden", pointerEvents: "none" });
-  const rootBox = ctx.root.getBoundingClientRect();
-  const cx = ctx.origin === null ? ctx.viewport.w / 2 : ctx.origin.left + ctx.origin.width / 2 - rootBox.left;
-  const cy = ctx.origin === null ? ctx.viewport.h / 2 : ctx.origin.top + ctx.origin.height / 2 - rootBox.top;
+  const cx = ctx.viewport.w / 2;
+  const cy = ctx.viewport.h / 2;
   const ring = doc.createElement("i");
   Object.assign(ring.style, {
     position: "absolute",

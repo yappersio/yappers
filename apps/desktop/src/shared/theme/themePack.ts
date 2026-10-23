@@ -130,13 +130,13 @@ export interface PortalContext {
 
 // ---------------------------------------------------------------------------
 // The experience switch accent (design-system 2.10). A pack authors one
-// accent to the 560 ms budget of 2.10. The whole-app switch plays it as
-// authored; inside a picker card, SwitchAccentHost time-compresses it (through
-// each animation's playbackRate) to CARD_ACCENT_MS, 180 ms.
+// accent to the 560 ms budget of 2.10; it plays only inside the picker card
+// that was chosen, where SwitchAccentHost time-compresses it (through each
+// animation's playbackRate) to CARD_ACCENT_MS, 180 ms. The whole-app switch
+// itself is a plain crossfade (experienceSwitch.ts).
 
 export interface SwitchAccentContext {
   root: HTMLElement;
-  origin: DOMRect | null;
   look: LookId;
   viewport: PortalViewport;
   worker: EffectsWorker;
@@ -144,7 +144,7 @@ export interface SwitchAccentContext {
 }
 
 export interface SwitchAccent {
-  /** Mounted in the transition root with `view-transition-name: hub-switch-accent`. */
+  /** Mounted in the card's accent box, absolutely positioned and clipped by it. */
   element: HTMLElement;
   /** Transform and opacity only, on children of `element`, created paused; ends by 560 ms. */
   play(): Animation[];

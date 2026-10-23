@@ -633,7 +633,16 @@
   white-space: nowrap;
 }
 
+/* One line: the Space name gives way first, then the count, each with an ellipsis. */
 .hub-scope-voice-stage.hub-part-meta-space {
+  flex-shrink: 100;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hub-scope-voice-stage.hub-part-meta-count {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }

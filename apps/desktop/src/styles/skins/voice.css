@@ -3359,6 +3359,19 @@
   order: 5;
 }
 
+/* A narrow stage keeps the readout on one line: the codec and the noise state step aside first,
+   and nothing ever runs over its neighbour (UI polish pass). */
+.hub-exp-relay .hub-scope-voice-stage-bar.hub-part-status {
+  min-inline-size: 0;
+  overflow: hidden;
+}
+
+@container hub-stage (width < 760px) {
+  .hub-exp-relay .hub-scope-voice-stage-bar:is(.hub-part-status-codec, .hub-part-status-ns) {
+    display: none;
+  }
+}
+
 .hub-exp-relay .hub-scope-voice-stage-bar.hub-part-status-codec::before,
 .hub-exp-relay .hub-scope-voice-stage-bar.hub-part-status-links::before,
 .hub-exp-relay .hub-scope-voice-stage-bar.hub-part-status-ns::before {

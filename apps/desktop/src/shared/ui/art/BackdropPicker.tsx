@@ -1,3 +1,5 @@
+import { startTransition, useEffect, useState } from "react";
+
 import { useI18n } from "../../../i18n/I18nProvider";
 import type { PlaceRef } from "../../../state/appearance/spaceArtStore";
 import type { LookId } from "../../theme/experiences";
@@ -16,9 +18,13 @@ export function useSectionTitle():(section:BackdropSection)=>string {
   const {messages}=useI18n();
   return (section)=>section==="look"||section==="shared"?messages.backdrops.sections[section]:messages.appearance.experiences[section].name;
 }
+/** Every catalog image as a card. The cards render in a transition after the page's first commit,
+ * so opening Appearance never waits on (or blocks a frame for) the whole gallery. */
 function DesktopBackdropPicker({look,legend,value,onValueIntent,onValueChange}:BackdropPickerProps) {
   const {messages}=useI18n();const title=useSectionTitle();
-  return <HubChoiceCards legend={legend} value={value} onValueIntent={onValueIntent} onValueChange={onValueChange} options={backdropGroups(look).flatMap((group)=>group.choices.map((choice)=>({value:choice.key,group:title(group.section),label:catalogLabel(choice.image,messages.backdrops),preview:<BackdropThumb place={choice.place}/>})))}/>;
+  const [shown,setShown]=useState(false);
+  useEffect(()=>{startTransition(()=>setShown(true));},[]);
+  return <HubChoiceCards legend={legend} value={value} onValueIntent={onValueIntent} onValueChange={onValueChange} options={!shown?[]:backdropGroups(look).flatMap((group)=>group.choices.map((choice)=>({value:choice.key,group:title(group.section),label:catalogLabel(choice.image,messages.backdrops),preview:<BackdropThumb place={choice.place}/>})))}/>;
 }
 /** A picker card's picture: the 320 px thumbnail, loaded lazily, never softened. */
 export function BackdropThumb({place}:{place:PlaceRef}) {

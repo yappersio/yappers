@@ -11,16 +11,14 @@ export function BrandBird({ size = 26, mode = "brand", typing = false }: {
   const id = useId();
   const root = useRef<SVGSVGElement>(null);
   const experience = useStore(appliedAppearanceStore, (s) => s.effective.experience);
-  const motion = useLogoMotion(root, mode, typing);
-  // Stable SSR/client phases. Two blinks at 0/44% yield gaps of 5.06 to 8.96 seconds.
+  // A stable phase per logo, so two logos never beat together.
   const jitter = [...id].reduce((n, ch) => (n * 31 + ch.charCodeAt(0)) >>> 0, 0) % 1_000 / 1_000;
-  const period = 11.5 + jitter * 4.5;
+  const motion = useLogoMotion(root, mode, typing, {
+    jitter, stars: experience === "night", glint: experience === "horizon",
+  });
   const style = {
     "--hub-logo-grad-d": `url(#hub-logo-gd-${id})`,
     "--hub-logo-grad-v": `url(#hub-logo-gv-${id})`,
-    "--hub-logo-blink-p": `${period}s`,
-    "--hub-logo-blink-d": `${-jitter * period}s`,
-    "--hub-logo-jit": jitter,
   } as CSSProperties;
   return (
     <svg ref={root} data-scope="brand-bird" data-part="root" data-mode={mode}

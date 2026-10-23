@@ -1244,9 +1244,9 @@
   > .hub-scope-button.hub-part-root:not([data-variant="primary"]) {
   color: var(--hub-text-primary);
 }
-.hub-scope-spaces-dashboard.hub-part-identity h2 { margin:0;font:var(--hub-type-panel-title);min-inline-size:0;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere;
-  /* Top only: bottom room would show the clamped third line. */
-  padding-block-start: var(--hub-ink-room); margin-block-start: calc(-1 * var(--hub-ink-room)); }
+/* A Space's name is one line (UI polish pass); the ink room keeps accents above and below whole. */
+.hub-scope-spaces-dashboard.hub-part-identity h2 { margin:0;font:var(--hub-type-panel-title);min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  padding-block: var(--hub-ink-room); margin-block: calc(-1 * var(--hub-ink-room)); }
 .hub-scope-spaces-dashboard.hub-part-space-link {
   display: grid;
   grid-template-columns: minmax(0,1fr);
@@ -1261,7 +1261,7 @@
 
 .hub-scope-spaces-dashboard.hub-part-space-link > h2 {
   margin: 0;
-  overflow-wrap: anywhere;
+  min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
 
 .hub-scope-spaces-dashboard.hub-part-badges {
@@ -1326,7 +1326,7 @@
 .hub-scope-spaces-dashboard.hub-part-channel-icon { display: grid; place-items: center; }
 .hub-scope-spaces-dashboard.hub-part-channel-icon > svg,
 .hub-scope-spaces-dashboard.hub-part-private { inline-size: 16px; block-size: 16px; }
-.hub-scope-spaces-dashboard.hub-part-channel-name { min-inline-size: 0; overflow-wrap: anywhere; }
+.hub-scope-spaces-dashboard.hub-part-channel-name { min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 
 .hub-scope-spaces-dashboard.hub-part-channel-link:hover,
 .hub-scope-spaces-dashboard-nav.hub-part-space-link:hover { background: var(--hub-surface-hover); }
@@ -1363,7 +1363,7 @@
   font: var(--hub-type-caption);
 }
 
-.hub-scope-spaces-dashboard.hub-part-participants > li > span { overflow-wrap: anywhere; }
+.hub-scope-spaces-dashboard.hub-part-participants > li > span { min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .hub-scope-spaces-dashboard.hub-part-voice-channel > p { margin: var(--hub-space-1) 0 0; color: var(--hub-text-tertiary); }
 
 .hub-scope-spaces-dashboard-nav.hub-part-root {
@@ -1393,16 +1393,16 @@
   row-gap: 0;
   padding-block: var(--hub-space-1-5);
 }
-.hub-scope-spaces-dashboard-nav.hub-part-space-link .hub-scope-list-row.hub-part-label { grid-column: 2; min-inline-size: 0; overflow-wrap: anywhere; }
+.hub-scope-spaces-dashboard-nav.hub-part-space-link .hub-scope-list-row.hub-part-label { grid-column: 2; min-inline-size: 0; }
 .hub-scope-spaces-dashboard-nav.hub-part-space-link .hub-scope-list-row.hub-part-meta { grid-column: 2; grid-row: 2; }
 .hub-scope-spaces-dashboard-nav.hub-part-space-link .hub-scope-list-row.hub-part-icon { grid-row: 1 / span 2; }
 .hub-scope-spaces-dashboard-nav.hub-part-space-link .hub-scope-list-row.hub-part-end { grid-column: 3; grid-row: 1 / span 2; }
 .hub-scope-spaces-dashboard-nav.hub-part-channels .hub-part-channel-link { grid-template-columns: auto minmax(0, 1fr) auto auto; }
-.hub-scope-spaces-dashboard-nav.hub-part-channel-name { grid-column: 2; min-inline-size: 0; overflow-wrap: anywhere; }
-.hub-scope-spaces-dashboard-nav.hub-part-space-name { grid-column: 2; grid-row: 2; color: var(--hub-text-tertiary); overflow-wrap: anywhere; }
+.hub-scope-spaces-dashboard-nav.hub-part-channel-name { grid-column: 2; min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.hub-scope-spaces-dashboard-nav.hub-part-space-name { grid-column: 2; grid-row: 2; color: var(--hub-text-tertiary); min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .hub-scope-spaces-dashboard-nav.hub-part-channels .hub-part-badges { grid-column: 3; grid-row: 1 / span 2; }
 .hub-scope-spaces-dashboard-nav.hub-part-voice-copy { display: grid; text-align: start; min-inline-size: 0; }
-.hub-scope-spaces-dashboard-nav.hub-part-voice-copy > span { overflow-wrap: anywhere; }
+.hub-scope-spaces-dashboard-nav.hub-part-voice-copy > span { min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 
 @media (max-width: 600px) {
   .hub-scope-spaces-dashboard.hub-part-root { padding-inline: var(--hub-space-3); }

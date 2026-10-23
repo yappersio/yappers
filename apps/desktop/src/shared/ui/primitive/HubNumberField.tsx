@@ -142,6 +142,14 @@ export function HubNumberField({
     (id): id is string => id !== undefined,
   );
   const shownValue = state.value;
+  const inputRef = useRef<HTMLInputElement>(null);
+  // A press anywhere on the field (not on a stepper) focuses the number, as on a text field.
+  const focusFromControl = (event: PointerEvent<HTMLSpanElement>) => {
+    const target = event.target as HTMLElement;
+    if (disabled || target === inputRef.current || target.closest("button") !== null) return;
+    event.preventDefault();
+    inputRef.current?.focus();
+  };
 
   return (
     <span
@@ -150,11 +158,13 @@ export function HubNumberField({
       data-part="control"
       data-disabled={disabled ? "" : undefined}
       data-invalid={outOfRange || invalidProp === true ? "" : undefined}
+      onPointerDown={focusFromControl}
     >
       <HubIconButton label={decrementLabel} size="sm" tabIndex={-1} disabled={disabled || shownValue <= min} {...decrement}>
         <Minus aria-hidden="true" size={14} />
       </HubIconButton>
       <input
+        ref={inputRef}
         id={inputId}
         type="text"
         inputMode={step % 1 === 0 ? "numeric" : "decimal"}

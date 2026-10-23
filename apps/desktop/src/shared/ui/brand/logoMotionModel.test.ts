@@ -11,6 +11,12 @@ describe("logo visual ownership and state arbitration", () => {
     expect(logoMotion(quiet, { kind: "iteration" }).typing).toBe(false);
   });
 
+  it("a key press while already typing keeps the same state, so nothing renders again", () => {
+    const typing = logoMotion(INITIAL_LOGO_MOTION, { kind: "input" });
+    expect(logoMotion(typing, { kind: "input" })).toBe(typing);
+    expect(logoMotion(INITIAL_LOGO_MOTION, { kind: "settle" })).toBe(INITIAL_LOGO_MOTION);
+  });
+
   it("a new key cancels an earlier settle boundary", () => {
     const quiet = logoMotion(logoMotion(INITIAL_LOGO_MOTION, { kind: "input" }), { kind: "settle" });
     const resumed = logoMotion(quiet, { kind: "input" });

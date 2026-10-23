@@ -318,9 +318,11 @@
   transition: opacity var(--hub-motion-control) linear;
 }
 
-/* A phone-narrow picker stacks its scheme row: the label over the whole-width control, so Light,
-   Dark and Device each keep their word (the row is a flex box, after the rules above). */
+/* A phone-narrow picker (onboarding and Settings) stacks its scheme row: the label over the
+   whole-width control, so Light, Dark and Device each keep their word (the row is a flex box,
+   after the rules above). */
 @container hub-picker (max-width: 399.98px) {
+  .hub-scope-experience-picker .hub-part-scheme-row,
   .hub-scope-experience-picker[data-variant="onboarding"] .hub-part-scheme-row {
     flex-direction: column;
     align-items: stretch;

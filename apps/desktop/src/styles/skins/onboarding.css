@@ -696,9 +696,10 @@
   list-style: none;
 }
 
+/* Icon, label and state on one line: the label keeps its words, the state gives way first. */
 .hub-scope-onboarding.hub-part-status-row {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: auto auto minmax(0, 1fr);
   align-items: center;
   gap: var(--hub-space-3);
   min-block-size: var(--hub-control-xl);
@@ -716,7 +717,12 @@
 }
 
 .hub-scope-onboarding.hub-part-status-label {
+  white-space: nowrap;
   color: var(--hub-text-primary);
+}
+
+.hub-scope-onboarding.hub-part-status-row > .hub-scope-status.hub-part-root {
+  justify-self: end;
 }
 
 /* Profile setup: the live preview, then the fields. */
