@@ -483,6 +483,8 @@ const KEYS_WANTED: usize = 1_024;
 
 #[derive(Default)]
 pub(crate) struct ScopedRoomRuntime {
+    #[cfg(test)]
+    pub(super) unavailable_join_admissions: std::sync::atomic::AtomicUsize,
     group_calls: super::group_calls::GroupCalls,
     session_priorities: crate::scoped_session_priorities::ScopedSessionPriorityStore,
     runtime_events: ScopedRuntimeEvents,

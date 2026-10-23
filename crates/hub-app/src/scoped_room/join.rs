@@ -223,7 +223,8 @@ use super::{
 
 /// 6e E2: how long a link device asks a requester over its verification
 /// rate to wait before it asks again.
-const JOIN_WORK_BUSY_RETRY_AFTER_MS: u32 = 5_000;
+pub(super) const JOIN_WORK_BUSY_RETRY_AFTER_MS: u32 = 5_000;
+const JOIN_NOT_READY_RETRY_AFTER_MS: u32 = 500;
 /// How long a link device waits for the requester to close after it ended
 /// a join-link session (see `linger`).
 const JOIN_LINK_LINGER: std::time::Duration = std::time::Duration::from_secs(5);
@@ -497,13 +498,16 @@ async fn run_removal_notice(
             Ok(Err(error)) => return Err(abort(send, error).await),
         }
     }
-    let _ = write_close(
+    if write_close(
         send,
         RoomScopedCloseCode::UNAUTHORIZED,
         SCOPED_JOIN_FRAME_WRITE_TIMEOUT,
     )
-    .await;
-    linger(recv).await;
+    .await
+    .is_ok()
+    {
+        linger(recv).await;
+    }
     Ok(())
 }
 
@@ -873,6 +877,36 @@ async fn finish_ticket_join(
     invite_operation_id: RoomOperationId,
     now_ms: u64,
 ) -> Result<(), ScopedJoinError> {
+    match finish_ticket_join_inner(
+        app,
+        send,
+        recv,
+        room_id,
+        peer_account_id,
+        device,
+        request,
+        invite_operation_id,
+        now_ms,
+    )
+    .await
+    {
+        Ok(()) => Ok(()),
+        Err(error) => Err(abort(send, error).await),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn finish_ticket_join_inner(
+    app: &Arc<HubApp>,
+    send: &mut ScopedSendStream,
+    recv: &mut ScopedRecvStream,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+    device: &DeviceKeyBundle,
+    request: SignedRoomTargetJoinRequest,
+    invite_operation_id: RoomOperationId,
+    now_ms: u64,
+) -> Result<(), ScopedJoinError> {
     if let Err(error) = validate_join_request(
         app,
         room_id,
@@ -881,7 +915,7 @@ async fn finish_ticket_join(
         invite_operation_id,
         now_ms,
     ) {
-        return Err(abort(send, error).await);
+        return Err(error);
     }
 
     let accepted_frame = read_frame(recv, SCOPED_JOIN_FRAME_READ_TIMEOUT).await?;
@@ -897,13 +931,9 @@ async fn finish_ticket_join(
             });
         }
         _ => {
-            return Err(abort(
-                send,
-                ScopedJoinError::Protocol(
-                    "expected the join acceptance right after the join request",
-                ),
-            )
-            .await);
+            return Err(ScopedJoinError::Protocol(
+                "expected the join acceptance right after the join request",
+            ));
         }
     };
     let operation_id = operation.unsigned.operation_id;
@@ -911,7 +941,7 @@ async fn finish_ticket_join(
     // be authored by the account this exact session authenticated as its
     // peer during the S11a handshake, not merely claim to be.
     if operation.unsigned.id_body.author_account_id != peer_account_id {
-        return Err(abort(send, ScopedJoinError::Unauthorized).await);
+        return Err(ScopedJoinError::Unauthorized);
     }
     let use_cases = app.scoped_rooms();
     // R-SYNC-6: the joiner's authority, held in memory since its handshake,
@@ -919,7 +949,7 @@ async fn finish_ticket_join(
     // Re-check after the peer's acceptance read, before importing or persisting its authority.
     let state = governance::state(app, room_id)?;
     if let Err(error) = use_cases.require_new_member_capacity(&state, peer_account_id) {
-        return Err(abort(send, error.into()).await);
+        return Err(error.into());
     }
     use_cases.persist_admitted_peer_authority(room_id, peer_account_id)?;
     // ADR 0055 plan slice S26: this session's own authenticated peer is
@@ -945,7 +975,7 @@ async fn finish_ticket_join(
     let founded = report.admitted.contains(&operation_id)
         && governance::state(app, room_id)?.is_effective(operation_id);
     if !founded {
-        return Err(abort(send, ScopedJoinError::Unauthorized).await);
+        return Err(ScopedJoinError::Unauthorized);
     }
 
     // ADR 0055 plan slice S34d: see the module doc's "Issuer-side sealing
@@ -1156,7 +1186,7 @@ pub(super) async fn establish_and_answer_join_link(
     let answer = match answer {
         Ok(answer) => answer,
         Err(error) => {
-            linger(&mut recv).await;
+            refuse_join_error(&mut send, &mut recv, &error).await;
             link.close(
                 u32::from(
                     close_code_for(&error)
@@ -1260,16 +1290,12 @@ async fn run_link_issuer_join(
         _ if removed_from_space(app, room_id, peer_account_id)? => {
             let opening = Some(first_frame);
             run_removal_notice(app, send, recv, room_id, peer_account_id, opening).await?;
-            return Err(ScopedJoinError::Unauthorized);
+            return Ok(LinkIssuerOutcome::Ended);
         }
         _ => {
-            return Err(abort(
-                send,
-                ScopedJoinError::Protocol(
-                    "expected a join-link request as the first frame from a requester peer",
-                ),
-            )
-            .await);
+            return Err(ScopedJoinError::Protocol(
+                "expected a join-link request as the first frame from a requester peer",
+            ));
         }
     };
     let display_name = display_name.map(RoomScopedJoinLinkDisplayName::into_inner);
@@ -1294,7 +1320,7 @@ async fn run_link_issuer_join(
         && statement.requested_at_ms.abs_diff(now_ms) <= ALLOWED_CLOCK_SKEW_MS
         && verify_join_link_request(&request).is_ok();
     if !signed_here {
-        return Err(abort(send, ScopedJoinError::Unauthorized).await);
+        return Err(ScopedJoinError::Unauthorized);
     }
     let state = governance::state(app, room_id)?;
     let Some(join_link) = state.join_link(proof.link_operation_id).cloned() else {
@@ -1308,7 +1334,7 @@ async fn run_link_issuer_join(
         transcript_digest,
     };
     if verify_join_link_possession(join_link.link_key, &possession, proof.signature).is_err() {
-        return Err(abort(send, ScopedJoinError::Unauthorized).await);
+        return Err(ScopedJoinError::Unauthorized);
     }
     if !state.join_link_admits(join_link.operation_id, now_ms) {
         return refuse_join_link(send, recv, RoomScopedJoinLinkRefusal::POLICY_CLOSED).await;
@@ -1360,7 +1386,7 @@ async fn run_link_issuer_join(
                 if let WorkCheck::Ask(ask) = fresh {
                     return ask_join_work(send, recv, ask).await;
                 }
-                return Err(abort(send, ScopedJoinError::WorkUnavailable).await);
+                return Err(ScopedJoinError::WorkUnavailable);
             }
         }
     }
@@ -1419,16 +1445,12 @@ async fn run_link_issuer_join(
             });
         }
         _ => {
-            return Err(abort(
-                send,
-                ScopedJoinError::Protocol(
-                    "expected a join request right after the invite was issued",
-                ),
-            )
-            .await);
+            return Err(ScopedJoinError::Protocol(
+                "expected a join request right after the invite was issued",
+            ));
         }
     };
-    finish_ticket_join(
+    finish_ticket_join_inner(
         app,
         send,
         recv,
@@ -1938,7 +1960,77 @@ async fn write_close(
     write_frame(send, &frame, deadline).await
 }
 
+/// Local readiness and storage I/O failures, never an authorization verdict or corrupt data.
+fn transient_join_error(error: &ScopedJoinError) -> bool {
+    use hub_store::{
+        GovernanceStoreError, ManifestStoreError, PeerGovernanceStoreError,
+        RoomScopedAdmissionError, RoomScopedDurableStoreError, RoomScopedJoinRequestError,
+        RoomScopedKeyBundleError, StoreFailureKind,
+    };
+    let room = match error {
+        ScopedJoinError::WorkUnavailable => return true,
+        ScopedJoinError::App(room)
+        | ScopedJoinError::JoinRequest(ScopedJoinRequestError::Room(room)) => room,
+        ScopedJoinError::JoinRequest(ScopedJoinRequestError::Store(
+            RoomScopedJoinRequestError::Store(store),
+        )) => {
+            return store.failure_kind() == StoreFailureKind::Io;
+        }
+        _ => return false,
+    };
+    let store = match room {
+        ScopedRoomError::ActionAdmissionUnavailable | ScopedRoomError::StoreReopened => {
+            return true;
+        }
+        ScopedRoomError::Store(store)
+        | ScopedRoomError::Governance(GovernanceStoreError::Store(store))
+        | ScopedRoomError::PeerGovernance(PeerGovernanceStoreError::Store(store))
+        | ScopedRoomError::Manifest(ManifestStoreError::Store(store))
+        | ScopedRoomError::KeyBundle(RoomScopedKeyBundleError::Store(store))
+        | ScopedRoomError::Durable(RoomScopedDurableStoreError::Store(store))
+        | ScopedRoomError::Admission(RoomScopedAdmissionError::Store(store))
+        | ScopedRoomError::Admission(RoomScopedAdmissionError::Governance(
+            GovernanceStoreError::Store(store),
+        ))
+        | ScopedRoomError::Admission(RoomScopedAdmissionError::Durable(
+            RoomScopedDurableStoreError::Store(store),
+        )) => store,
+        _ => return false,
+    };
+    store.failure_kind() == StoreFailureKind::Io
+}
+
+/// Only a successfully written refusal needs time to reach the requester.
+async fn refuse_join_error(
+    send: &mut ScopedSendStream,
+    recv: &mut ScopedRecvStream,
+    error: &ScopedJoinError,
+) {
+    if write_error_close(send, error).await {
+        linger(recv).await;
+    }
+}
+
+async fn write_error_close(send: &mut ScopedSendStream, error: &ScopedJoinError) -> bool {
+    match close_code_for(error) {
+        Some(RoomScopedCloseCode::BUSY) => write_close_retry(
+            send,
+            RoomScopedCloseCode::BUSY,
+            JOIN_NOT_READY_RETRY_AFTER_MS,
+        )
+        .await
+        .is_ok(),
+        Some(code) => write_close(send, code, SCOPED_JOIN_FRAME_WRITE_TIMEOUT)
+            .await
+            .is_ok(),
+        None => false,
+    }
+}
+
 fn close_code_for(error: &ScopedJoinError) -> Option<RoomScopedCloseCode> {
+    if transient_join_error(error) {
+        return Some(RoomScopedCloseCode::BUSY);
+    }
     match error {
         ScopedJoinError::App(ScopedRoomError::Rejected(ScopedRejectReason::SpaceFull)) => {
             Some(RoomScopedCloseCode::UNAUTHORIZED)
@@ -1955,8 +2047,98 @@ fn close_code_for(error: &ScopedJoinError) -> Option<RoomScopedCloseCode> {
 /// to report: the original `error` is what the caller asked about. Mirrors
 /// `session.rs`'s own `abort` helper.
 async fn abort(send: &mut ScopedSendStream, error: ScopedJoinError) -> ScopedJoinError {
-    if let Some(code) = close_code_for(&error) {
-        let _ = write_close(send, code, SCOPED_JOIN_FRAME_WRITE_TIMEOUT).await;
-    }
+    write_error_close(send, &error).await;
     error
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+    use tokio::io::AsyncWriteExt;
+
+    fn streams() -> (
+        ScopedSendStream,
+        ScopedRecvStream,
+        ScopedSendStream,
+        ScopedRecvStream,
+    ) {
+        let (local, remote) = tokio::io::duplex(4096);
+        let (recv, send) = tokio::io::split(local);
+        let (remote_recv, remote_send) = tokio::io::split(remote);
+        (
+            Box::pin(send),
+            Box::pin(recv),
+            Box::pin(remote_send),
+            Box::pin(remote_recv),
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn transient_join_errors_write_busy_and_drain_before_closing() {
+        for error in [
+            ScopedJoinError::App(ScopedRoomError::ActionAdmissionUnavailable),
+            ScopedJoinRequestError::Room(ScopedRoomError::ActionAdmissionUnavailable).into(),
+            ScopedJoinError::WorkUnavailable,
+            ScopedRoomError::StoreReopened.into(),
+            ScopedJoinRequestError::Store(hub_store::RoomScopedJoinRequestError::Store(
+                hub_store::StoreError::Storage(redb::StorageError::Io(std::io::Error::from(
+                    std::io::ErrorKind::Interrupted,
+                ))),
+            ))
+            .into(),
+            ScopedRoomError::Store(hub_store::StoreError::Storage(
+                redb::StorageError::PreviousIo,
+            ))
+            .into(),
+        ] {
+            let (mut send, mut recv, mut peer_send, mut peer_recv) = streams();
+            tokio::join!(refuse_join_error(&mut send, &mut recv, &error), async {
+                let frame = read_frame(&mut peer_recv, SCOPED_JOIN_FRAME_READ_TIMEOUT)
+                    .await
+                    .unwrap();
+                assert!(
+                    matches!(
+                        frame.kind,
+                        RoomScopedFrameKind::Close {
+                            code: RoomScopedCloseCode::BUSY,
+                            retry_after_ms: Some(500)
+                        }
+                    ),
+                    "{error:?}"
+                );
+                peer_send.shutdown().await.unwrap();
+            });
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn frameless_and_failed_refusals_do_not_linger() {
+        for error in [
+            ScopedJoinError::Protocol("bad frame"),
+            ScopedRoomError::Store(hub_store::StoreError::Corrupt("bad row")).into(),
+            ScopedJoinError::ClosedByPeer {
+                code: RoomScopedCloseCode::DONE.code(),
+                retry_after_ms: None,
+            },
+        ] {
+            let (_, mut recv, _peer_send, _peer_recv) = streams();
+            let (closed, remote) = tokio::io::duplex(4096);
+            drop(remote);
+            let mut send: ScopedSendStream = Box::pin(closed);
+            let start = tokio::time::Instant::now();
+            refuse_join_error(&mut send, &mut recv, &error).await;
+            assert_eq!(start.elapsed(), std::time::Duration::ZERO);
+        }
+        assert!(!transient_join_error(&ScopedJoinError::Unauthorized));
+        assert!(!transient_join_error(&ScopedJoinError::Protocol(
+            "bad frame"
+        )));
+        assert!(!transient_join_error(
+            &ScopedRoomError::AccountBanned {
+                room_id: RoomId::from_bytes([1; 32]),
+                account_id: AccountId::from_bytes([2; 32]),
+            }
+            .into()
+        ));
+    }
 }
