@@ -78,7 +78,6 @@ const CATEGORIES: [(&str, &[&str]); 5] = [
         &[
             "room_scoped_admission_",
             "room_scoped_chain",
-            "room_scoped_author_chain_tips",
             "room_scoped_lane",
             "room_scoped_fingerprints",
             "room_scoped_backfill_cursors",
@@ -351,7 +350,8 @@ mod tests {
         assert_eq!(category("room_scoped_postings"), "messages");
         assert_eq!(category("room_scoped_durable_operations"), "messages");
         assert_eq!(category("physical_blob_records"), "attachments");
-        assert_eq!(category("room_scoped_admission_heads"), "indexes");
+        assert_eq!(category("room_scoped_admission_objects"), "indexes");
+        assert_eq!(category("room_scoped_chain_rows"), "indexes");
         assert_eq!(category("something_new"), "other");
     }
 

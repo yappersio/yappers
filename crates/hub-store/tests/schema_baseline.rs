@@ -63,7 +63,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 209] = [
+const EXPECTED_TABLES: [&str; 205] = [
     "message_archive_pending_cleanup",
     "physical_blob_owner_locators",
     "mirror_room_progress",
@@ -78,12 +78,9 @@ const EXPECTED_TABLES: [&str; 209] = [
     "room_scoped_durable_documents",
     "room_scoped_durable_document_index",
     "room_scoped_admission_scopes",
-    "room_scoped_admission_heads",
     "room_scoped_admission_objects",
-    "room_scoped_admission_revision",
     "room_scoped_read_markers",
     "room_scoped_delivery_watermarks",
-    "room_scoped_author_chain_tips",
     "room_scoped_join_requests",
     "room_scoped_join_denials",
     "room_scoped_last_seen",
@@ -209,8 +206,7 @@ const EXPECTED_TABLES: [&str; 209] = [
     "message_archive_incoming_tips",
     "message_archive_copied_order",
     "message_archive_copied_counts",
-    "room_scoped_chain_positions",
-    "room_scoped_chains",
+    "room_scoped_chain_rows",
     "room_scoped_held_chains",
     "room_scoped_lanes",
     "room_scoped_touches",

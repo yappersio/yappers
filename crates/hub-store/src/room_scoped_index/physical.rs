@@ -4,8 +4,8 @@
 //! physical table instead, so they share its leaves and its branch path:
 //! each has a one-byte tag there, and its logical key `k` is stored at
 //! `k[..32] ++ tag ++ k[32..]`, the first 32 bytes being the row's owner (an
-//! operation, a topic or an epoch). A consolidated table never holds a key
-//! shorter than its owner.
+//! operation, a topic, an epoch, a scope or a room). A consolidated table
+//! never holds a key shorter than its owner.
 //!
 //! Within one tag the mapping preserves byte order, for keys and for bounds
 //! of any length: a bound of 32 bytes or more gets the same insertion, and a
@@ -15,9 +15,13 @@
 //! direction, its first or last row, a prefix and a whole-table scan.
 //!
 //! Values are never touched. A table joins a consolidated table by naming
-//! its [`PhysicalTable::tagged`] place in [`super::RoomScopedIndexTable::physical`];
-//! every writer and reader in this crate goes through the [`PhysicalTable`]
-//! it returns.
+//! its [`PhysicalTable::tagged`] place in [`super::RoomScopedIndexTable::physical`],
+//! or, for the admission's own rows, as a constant here ([`HEAD_ROWS`],
+//! [`AUTHOR_TIP_ROWS`], [`REVISION_ROWS`]); every writer and reader in this
+//! crate goes through that [`PhysicalTable`]. A write transaction opens a
+//! consolidated table once and hands the one open table to each
+//! [`PhysicalTable`] in it: redb refuses a second open of a table while the
+//! first is still open.
 
 use std::{borrow::Cow, ops::Bound};
 
@@ -53,6 +57,37 @@ pub(crate) const POSTING_UNREAD_COUNTERS: u8 = 0x11;
 pub(crate) const POSTING_MESSAGE_IDS: u8 = 0x12;
 /// `RoomScopedIndexTable::EpochContent`'s tag in [`POSTINGS`].
 pub(crate) const POSTING_EPOCH_CONTENT: u8 = 0x20;
+
+/// The rows each writer-lane scope (or any scope) owns about its chains: a
+/// lane's positions ([`CHAIN_POSITION`]) and chain states ([`CHAIN_STATE`]),
+/// a scope's heads ([`CHAIN_HEADS`]) and author tips ([`CHAIN_AUTHOR_TIP`]);
+/// and, owned by a room id, the room's admission revision
+/// ([`CHAIN_REVISION`]). A single-device author's newest position, chain
+/// state, heads and tip share a leaf.
+pub(crate) const CHAIN_ROWS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_chain_rows");
+/// `RoomScopedIndexTable::ChainPositions`'s tag in [`CHAIN_ROWS`]:
+/// `device ++ generation ++ seq ++ op` after the lane scope.
+pub(crate) const CHAIN_POSITION: u8 = 0x10;
+/// `RoomScopedIndexTable::Chains`'s tag in [`CHAIN_ROWS`]: `device ++
+/// generation` after the lane scope.
+pub(crate) const CHAIN_STATE: u8 = 0x20;
+/// A scope generation's admission heads in [`CHAIN_ROWS`]: `generation`
+/// after the scope.
+pub(crate) const CHAIN_HEADS: u8 = 0x21;
+/// An author chain's admission tip in [`CHAIN_ROWS`]: `account ++ device ++
+/// generation` after the scope (the scope names the room).
+pub(crate) const CHAIN_AUTHOR_TIP: u8 = 0x22;
+/// A room's admission revision in [`CHAIN_ROWS`], owned by the room id: a
+/// `u64`, big-endian.
+pub(crate) const CHAIN_REVISION: u8 = 0x30;
+/// Where the admission keeps each scope generation's heads.
+pub(crate) const HEAD_ROWS: PhysicalTable = PhysicalTable::tagged(CHAIN_ROWS, CHAIN_HEADS);
+/// Where the admission keeps each author chain's tip.
+pub(crate) const AUTHOR_TIP_ROWS: PhysicalTable =
+    PhysicalTable::tagged(CHAIN_ROWS, CHAIN_AUTHOR_TIP);
+/// Where the admission keeps each room's revision.
+pub(crate) const REVISION_ROWS: PhysicalTable = PhysicalTable::tagged(CHAIN_ROWS, CHAIN_REVISION);
 
 type Bytes = &'static [u8];
 type Row<'t> = (AccessGuard<'t, Bytes>, AccessGuard<'t, Bytes>);

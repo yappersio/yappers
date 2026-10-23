@@ -32,11 +32,10 @@ impl MirrorGovernanceStamp {
         write: &redb::WriteTransaction,
     ) -> Result<(), MirrorBookkeepingError> {
         let states = write.open_table(schema::MIRROR_ROOM_PROGRESS)?;
-        let revisions = write.open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)?;
-        let revision = revisions
-            .get(self.room.as_bytes().as_slice())?
-            .map(|row| row.value())
-            .unwrap_or(0);
+        let revision = crate::room_scoped_admission::room_revision(
+            &write.open_table(schema::ROOM_SCOPED_CHAIN_ROWS)?,
+            self.room,
+        )?;
         if stamp(&states, self.room, revision)? != *self {
             return Err(MirrorBookkeepingError::SourceChanged);
         }
@@ -71,11 +70,10 @@ pub(crate) fn capture_in_write(
     room: RoomId,
 ) -> Result<MirrorGovernanceStamp, MirrorBookkeepingError> {
     let states = write.open_table(schema::MIRROR_ROOM_PROGRESS)?;
-    let revisions = write.open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)?;
-    let revision = revisions
-        .get(room.as_bytes().as_slice())?
-        .map(|row| row.value())
-        .unwrap_or(0);
+    let revision = crate::room_scoped_admission::room_revision(
+        &write.open_table(schema::ROOM_SCOPED_CHAIN_ROWS)?,
+        room,
+    )?;
     stamp(&states, room, revision)
 }
 fn key(room: RoomId) -> Vec<u8> {
@@ -110,11 +108,10 @@ pub(super) fn capture_in_read(
     room: RoomId,
 ) -> Result<MirrorGovernanceStamp, MirrorBookkeepingError> {
     let states = read.open_table(schema::MIRROR_ROOM_PROGRESS)?;
-    let revisions = read.open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)?;
-    let revision = revisions
-        .get(room.as_bytes().as_slice())?
-        .map(|row| row.value())
-        .unwrap_or(0);
+    let revision = crate::room_scoped_admission::room_revision(
+        &read.open_table(schema::ROOM_SCOPED_CHAIN_ROWS)?,
+        room,
+    )?;
     stamp(&states, room, revision)
 }
 fn bump(
@@ -223,15 +220,13 @@ impl Store {
     ) -> Result<(), MirrorBookkeepingError> {
         let write = crate::durable_write(&self.database())?;
         {
-            let revisions = write.open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)?;
-            let actual = revisions
-                .get(room.as_bytes().as_slice())?
-                .map(|row| row.value())
-                .unwrap_or(0);
+            let actual = crate::room_scoped_admission::room_revision(
+                &write.open_table(schema::ROOM_SCOPED_CHAIN_ROWS)?,
+                room,
+            )?;
             if actual != expected_revision {
                 return Err(MirrorBookkeepingError::Conflict);
             }
-            drop(revisions);
             let mut states = write.open_table(schema::MIRROR_ROOM_PROGRESS)?;
             if expected.epoch == 0 || state(&states, room)? != *expected {
                 return Err(MirrorBookkeepingError::Conflict);

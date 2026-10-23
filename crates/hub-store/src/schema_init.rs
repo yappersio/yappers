@@ -137,7 +137,6 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
         write.open_table(definition)?;
     }
     write.open_table(schema::PEER_GOVERNANCE_ROOM_RECENCY)?;
-    write.open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)?;
     write.open_table(schema::CONTENT_PINS)?;
     write.open_table(schema::CONTENT_LEASES)?;
     write.open_table(schema::CONTENT_PIN_USAGE)?;
@@ -178,7 +177,6 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::MESSAGE_ARCHIVE_COPIED_COUNTS)?;
     write.open_table(schema::ROOM_SCOPED_READ_MARKERS)?;
     write.open_table(schema::ROOM_SCOPED_DELIVERY_WATERMARKS)?;
-    write.open_table(schema::ROOM_SCOPED_AUTHOR_CHAIN_TIPS)?;
     write.open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)?;
     write.open_table(schema::ROOM_SCOPED_JOIN_DENIALS)?;
     write.open_table(schema::ROOM_SCOPED_LAST_SEEN)?;
@@ -186,8 +184,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_MEMBER_PROFILES)?;
     write.open_table(schema::ROOM_SCOPED_MEMBER_NAMES)?;
     write.open_table(schema::PROFILE_CARD_PUBLICATIONS)?;
-    write.open_table(schema::ROOM_SCOPED_CHAIN_POSITIONS)?;
-    write.open_table(schema::ROOM_SCOPED_CHAINS)?;
+    write.open_table(schema::ROOM_SCOPED_CHAIN_ROWS)?;
     write.open_table(schema::ROOM_SCOPED_HELD_CHAINS)?;
     write.open_table(schema::ROOM_SCOPED_LANES)?;
     write.open_table(schema::ROOM_SCOPED_TOUCHES)?;

@@ -403,15 +403,13 @@ impl Store {
         expected_revision: u64,
     ) -> Result<bool, MirrorBookkeepingError> {
         let write = crate::durable_write(&self.database())?;
-        let revisions = write.open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)?;
-        let actual = revisions
-            .get(room.as_bytes().as_slice())?
-            .map(|r| r.value())
-            .unwrap_or(0);
+        let actual = crate::room_scoped_admission::room_revision(
+            &write.open_table(schema::ROOM_SCOPED_CHAIN_ROWS)?,
+            room,
+        )?;
         if actual != expected_revision {
             return Err(MirrorBookkeepingError::Conflict);
         }
-        drop(revisions);
         let mut states = write.open_table(schema::MIRROR_ROOM_PROGRESS)?;
         if expected.epoch == 0 || state(&states, room)? != *expected {
             return Err(MirrorBookkeepingError::Conflict);

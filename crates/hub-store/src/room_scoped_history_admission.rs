@@ -5,6 +5,7 @@ use crate::{
     RoomScopedAdmissionBatch, RoomScopedAdmissionError, RoomScopedAdmissionOutcome,
     RoomScopedAuthorChain, RoomScopedBackfillCursor, RoomScopedHistoryWindow, Store,
     room_scoped_admission::{self, author_chain_tip_key},
+    room_scoped_index::physical::AUTHOR_TIP_ROWS,
     room_scoped_lane_floor::{self, RoomScopedLaneFloor},
     schema,
 };
@@ -83,10 +84,10 @@ impl Store {
             });
         }
         let write = self.begin_durable_write()?;
-        let revision = write
-            .open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)?
-            .get(context.room.as_bytes().as_slice())?
-            .map_or(0, |value| value.value());
+        let revision = room_scoped_admission::room_revision(
+            &write.open_table(schema::ROOM_SCOPED_CHAIN_ROWS)?,
+            context.room,
+        )?;
         if revision != context.expected_room_revision {
             return Err(RoomScopedAdmissionError::StaleHistoryContext);
         }
@@ -173,17 +174,16 @@ impl Store {
         for (chain, lowest) in &minimum {
             let (scope, device, generation) = *chain;
             let body = &lowest.operation().unsigned.id_body;
-            let has_tip = write
-                .open_table(schema::ROOM_SCOPED_AUTHOR_CHAIN_TIPS)?
+            let has_tip = AUTHOR_TIP_ROWS
                 .get(
-                    author_chain_tip_key(&RoomScopedAuthorChain {
+                    &write.open_table(schema::ROOM_SCOPED_CHAIN_ROWS)?,
+                    &author_chain_tip_key(&RoomScopedAuthorChain {
                         room_id: context.room,
                         scope_id: scope,
                         author_account_id: body.author_account_id,
                         author_device_id: device,
                         author_device_generation: generation,
-                    })
-                    .as_slice(),
+                    }),
                 )?
                 .is_some();
             let held = room_scoped_lane_floor::chain_in_write(&write, scope, device, generation)?;

@@ -161,11 +161,10 @@ impl MirrorCustodySourceSnapshot {
         write: &redb::WriteTransaction,
     ) -> Result<(), MirrorBookkeepingError> {
         self.governance_stamp.check_in_write(write)?;
-        let table = write.open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)?;
-        let revision = table
-            .get(self.target.room_id.as_bytes().as_slice())?
-            .map(|row| row.value())
-            .unwrap_or(0);
+        let revision = crate::room_scoped_admission::room_revision(
+            &write.open_table(schema::ROOM_SCOPED_CHAIN_ROWS)?,
+            self.target.room_id,
+        )?;
         if revision != self.room_revision {
             return Err(MirrorBookkeepingError::SourceChanged);
         }
@@ -220,11 +219,10 @@ impl MirrorCustodySourceSnapshot {
         &self,
         read: &ReadTransaction,
     ) -> Result<(), MirrorBookkeepingError> {
-        let revisions = read.open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)?;
-        let revision = revisions
-            .get(self.target.room_id.as_bytes().as_slice())?
-            .map(|row| row.value())
-            .unwrap_or(0);
+        let revision = crate::room_scoped_admission::room_revision(
+            &read.open_table(schema::ROOM_SCOPED_CHAIN_ROWS)?,
+            self.target.room_id,
+        )?;
         let states = read.open_table(schema::MIRROR_ROOM_PROGRESS)?;
         if revision != self.room_revision
             || read_fence(&states)? != self.index_fence
@@ -302,11 +300,10 @@ impl Store {
         };
         let topic = derive_room_scope_id(&scope).map_err(|_| MirrorBookkeepingError::Conflict)?;
         let read = self.database().begin_read()?;
-        let revision = read
-            .open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)?
-            .get(target.room_id.as_bytes().as_slice())?
-            .map(|row| row.value())
-            .unwrap_or(0);
+        let revision = crate::room_scoped_admission::room_revision(
+            &read.open_table(schema::ROOM_SCOPED_CHAIN_ROWS)?,
+            target.room_id,
+        )?;
         let states = read.open_table(schema::MIRROR_ROOM_PROGRESS)?;
         let index_fence = read_fence(&states)?;
         let room_index_fence = read_room_fence(&states, target.room_id)?;

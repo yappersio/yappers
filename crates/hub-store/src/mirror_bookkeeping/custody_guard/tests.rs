@@ -103,11 +103,11 @@ fn revision(store: &Store) -> u64 {
 /// The room's admission revision, which a fence bootstrap compares.
 fn admission_revision(store: &Store) -> u64 {
     let read = store.database().begin_read().unwrap();
-    read.open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)
-        .unwrap()
-        .get(target().room_id.as_bytes().as_slice())
-        .unwrap()
-        .map_or(0, |revision| revision.value())
+    crate::room_scoped_admission::room_revision(
+        &read.open_table(schema::ROOM_SCOPED_CHAIN_ROWS).unwrap(),
+        target().room_id,
+    )
+    .unwrap()
 }
 /// Bootstraps the room's fences as the cached worker does at an epoch start.
 fn bootstrap(store: &Store, progress: &MirrorRoomProgress) -> Result<(), MirrorBookkeepingError> {
@@ -329,14 +329,12 @@ fn current_room_revision_is_checked_inside_the_final_writer() {
     let (_dir, store, epoch) = fixture();
     let before = snapshot(&store);
     let write = store.database().begin_write().unwrap();
-    write
-        .open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)
-        .unwrap()
-        .insert(
-            target().room_id.as_bytes().as_slice(),
-            before.room_revision + 1,
-        )
-        .unwrap();
+    crate::room_scoped_admission::set_room_revision(
+        &mut write.open_table(schema::ROOM_SCOPED_CHAIN_ROWS).unwrap(),
+        target().room_id,
+        before.room_revision + 1,
+    )
+    .unwrap();
     write.commit().unwrap();
     assert!(matches!(
         store.promote_cached_mirror_interest_guarded(

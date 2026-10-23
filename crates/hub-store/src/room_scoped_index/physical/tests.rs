@@ -1,7 +1,8 @@
 //! The mapping against a plain ordered model: every read kind of every
 //! consolidated table returns exactly its own logical rows, in logical order,
 //! beside adversarial neighbours -- the other tables' rows under the same
-//! owners, rows under tags nobody registered and keys too short for a tag.
+//! owners (the admission's heads, tips and revisions among them), rows under
+//! tags nobody registered and keys too short for a tag.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -11,14 +12,20 @@ use super::*;
 use crate::{RoomScopedIndexDelta, RoomScopedIndexTable, Store};
 
 /// The consolidated tables and their logical key lengths.
-const MAPPED: [(RoomScopedIndexTable, usize); 6] = [
+const MAPPED: [(RoomScopedIndexTable, usize); 8] = [
     (RoomScopedIndexTable::Content, 32),
     (RoomScopedIndexTable::Messages, 32),
     (RoomScopedIndexTable::Timeline, 72),
     (RoomScopedIndexTable::UnreadCounters, 64),
     (RoomScopedIndexTable::MessageIds, 104),
     (RoomScopedIndexTable::EpochContent, 64),
+    (RoomScopedIndexTable::ChainPositions, 108),
+    (RoomScopedIndexTable::Chains, 68),
 ];
+
+/// The admission's own rows in [`CHAIN_ROWS`] and their key lengths.
+const ADMISSION_ROWS: [(PhysicalTable, usize); 3] =
+    [(HEAD_ROWS, 64), (AUTHOR_TIP_ROWS, 100), (REVISION_ROWS, 32)];
 
 /// Bytes keys and bounds are drawn from: every registered tag, its
 /// neighbours and both extremes, so a key's own bytes look like tags.
@@ -170,7 +177,17 @@ fn seeded(store: &Store, draw: &mut Draw) -> BTreeMap<RoomScopedIndexTable, Mode
             .insert(physical.tag.unwrap());
     }
     let write = store.database().begin_write().unwrap();
-    for definition in [OP_ROWS, POSTINGS] {
+    {
+        let mut chain_rows = write.open_table(CHAIN_ROWS).unwrap();
+        for (physical, length) in ADMISSION_ROWS {
+            for _ in 0..20 {
+                physical
+                    .insert(&mut chain_rows, &draw.key(length), b"admission")
+                    .unwrap();
+            }
+        }
+    }
+    for definition in [OP_ROWS, POSTINGS, CHAIN_ROWS] {
         let mut open = write.open_table(definition).unwrap();
         for tag in ALPHABET {
             if registered[definition.name()].contains(&tag) {
@@ -488,8 +505,8 @@ fn every_logical_table_has_its_own_place() {
         T::GovStubs,
     ];
     let mut places: BTreeMap<String, Vec<Option<u8>>> = BTreeMap::new();
-    for table in all {
-        let physical = table.physical();
+    let admission = ADMISSION_ROWS.map(|(physical, _)| physical);
+    for physical in all.map(T::physical).into_iter().chain(admission) {
         places
             .entry(physical.definition().name().to_owned())
             .or_default()
@@ -514,7 +531,17 @@ fn every_logical_table_has_its_own_place() {
         (T::UnreadCounters, "room_scoped_postings", 0x11),
         (T::MessageIds, "room_scoped_postings", 0x12),
         (T::EpochContent, "room_scoped_postings", 0x20),
+        (T::ChainPositions, "room_scoped_chain_rows", 0x10),
+        (T::Chains, "room_scoped_chain_rows", 0x20),
     ] {
         assert_eq!(place(table), (name.to_owned(), Some(tag)), "{table:?}");
+    }
+    for (physical, tag) in [
+        (HEAD_ROWS, 0x21),
+        (AUTHOR_TIP_ROWS, 0x22),
+        (REVISION_ROWS, 0x30),
+    ] {
+        assert_eq!(physical.definition().name(), "room_scoped_chain_rows");
+        assert_eq!(physical.tag, Some(tag));
     }
 }

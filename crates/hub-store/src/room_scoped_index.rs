@@ -101,9 +101,8 @@ pub fn lane_chain_key(
 // governance (design doc section 3.3).
 // ---------------------------------------------------------------------
 
-pub(crate) const CHAIN_POSITIONS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_chain_positions");
-/// One [`CHAIN_POSITIONS`] key's length: lane chain(68) ++ seq(8) ++ op(32).
+/// One [`RoomScopedIndexTable::ChainPositions`] key's length: lane
+/// chain(68) ++ seq(8) ++ op(32).
 /// Written for every stored lane operation; read for chain ranges, WantOps,
 /// pulls and rebuild.
 pub const CHAIN_POSITIONS_KEY_BYTES: usize = LANE_CHAIN_KEY_BYTES + 8 + 32;
@@ -137,7 +136,6 @@ pub fn content_key(op: RoomOperationId) -> [u8; CONTENT_KEY_BYTES] {
     *op.as_bytes()
 }
 
-pub(crate) const CHAINS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("room_scoped_chains");
 pub(crate) const HELD_CHAINS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_held_chains");
 /// One [`HELD_CHAINS`] key's length: room(32) ++ topic(32) ++ chain(68).
@@ -844,8 +842,9 @@ impl RoomScopedIndexTable {
     /// and write of its rows goes through the returned [`PhysicalTable`].
     pub(crate) fn physical(self) -> PhysicalTable {
         use physical::{
-            OP_CONTENT, OP_MESSAGES, OP_ROWS, POSTING_EPOCH_CONTENT, POSTING_MESSAGE_IDS,
-            POSTING_TIMELINE, POSTING_UNREAD_COUNTERS, POSTINGS,
+            CHAIN_POSITION, CHAIN_ROWS, CHAIN_STATE, OP_CONTENT, OP_MESSAGES, OP_ROWS,
+            POSTING_EPOCH_CONTENT, POSTING_MESSAGE_IDS, POSTING_TIMELINE, POSTING_UNREAD_COUNTERS,
+            POSTINGS,
         };
         match self {
             Self::Content => PhysicalTable::tagged(OP_ROWS, OP_CONTENT),
@@ -854,9 +853,9 @@ impl RoomScopedIndexTable {
             Self::UnreadCounters => PhysicalTable::tagged(POSTINGS, POSTING_UNREAD_COUNTERS),
             Self::MessageIds => PhysicalTable::tagged(POSTINGS, POSTING_MESSAGE_IDS),
             Self::EpochContent => PhysicalTable::tagged(POSTINGS, POSTING_EPOCH_CONTENT),
-            Self::ChainPositions => PhysicalTable::alone(CHAIN_POSITIONS),
+            Self::ChainPositions => PhysicalTable::tagged(CHAIN_ROWS, CHAIN_POSITION),
+            Self::Chains => PhysicalTable::tagged(CHAIN_ROWS, CHAIN_STATE),
             Self::LaneAnchors => PhysicalTable::alone(LANE_ANCHORS),
-            Self::Chains => PhysicalTable::alone(CHAINS),
             Self::HeldChains => PhysicalTable::alone(HELD_CHAINS),
             Self::Lanes => PhysicalTable::alone(LANES),
             Self::Touches => PhysicalTable::alone(TOUCHES),
@@ -983,6 +982,25 @@ pub(crate) fn apply_index_delta_in_write(
     write: &redb::WriteTransaction,
     delta: &RoomScopedIndexDelta,
 ) -> Result<(), RoomScopedAdmissionError> {
+    apply_index_delta(write, delta, None)
+}
+
+/// [`apply_index_delta_in_write`] for a writer that holds
+/// [`physical::CHAIN_ROWS`] open already (the admission transaction): the
+/// delta's chain rows go through `chain_rows` instead of a second open.
+pub(crate) fn apply_index_delta_with_chain_rows<'w>(
+    write: &'w redb::WriteTransaction,
+    delta: &RoomScopedIndexDelta,
+    chain_rows: &mut redb::Table<'w, &'static [u8], &'static [u8]>,
+) -> Result<(), RoomScopedAdmissionError> {
+    apply_index_delta(write, delta, Some(chain_rows))
+}
+
+fn apply_index_delta<'w>(
+    write: &'w redb::WriteTransaction,
+    delta: &RoomScopedIndexDelta,
+    mut chain_rows: Option<&mut redb::Table<'w, &'static [u8], &'static [u8]>>,
+) -> Result<(), RoomScopedAdmissionError> {
     if !delta.is_empty() {
         crate::mirror_bookkeeping::custody_guard::note_index_write_in_write(write, delta)?;
         crate::mirror_bookkeeping::governance_fence::note_governance_index_write_in_write(
@@ -1011,7 +1029,14 @@ pub(crate) fn apply_index_delta_in_write(
         }
     }
     for definition in physical_tables {
-        let mut open = write.open_table(definition)?;
+        let mut opened;
+        let open = match chain_rows.as_deref_mut() {
+            Some(chain_rows) if definition.name() == physical::CHAIN_ROWS.name() => chain_rows,
+            _ => {
+                opened = write.open_table(definition)?;
+                &mut opened
+            }
+        };
         for (table, rows) in delta
             .tables
             .iter()
@@ -1027,7 +1052,7 @@ pub(crate) fn apply_index_delta_in_write(
                             {
                                 continue;
                             }
-                            let existing = physical.get(&open, key)?.is_some();
+                            let existing = physical.get(&*open, key)?.is_some();
                             let records_at = RoomScopedIndexTable::GovRecords.physical();
                             let records = write.open_table(records_at.definition())?;
                             let retained_record = records_at.get(&records, key)?.is_some();
@@ -1040,17 +1065,17 @@ pub(crate) fn apply_index_delta_in_write(
                                 continue;
                             }
                         }
-                        physical.insert(&mut open, key, value)?;
+                        physical.insert(open, key, value)?;
                     }
                     None => {
                         let stub_count_key = if *table == RoomScopedIndexTable::GovStubs {
                             physical
-                                .get(&open, key)?
+                                .get(&*open, key)?
                                 .and_then(|old| stub_member_count_key(key, old.value()))
                         } else {
                             None
                         };
-                        physical.remove(&mut open, key)?;
+                        physical.remove(open, key)?;
                         let counts = RoomScopedIndexTable::GovMemberCounts.physical();
                         if *table == RoomScopedIndexTable::GovRecords
                             && key.len() == 64
@@ -1382,6 +1407,7 @@ impl Store {
     /// crash may lose because they are derived again -- the decrypt
     /// worker's, whose queue rows a lost commit removed come back with it,
     /// in commit order.
+    #[cfg_attr(feature = "swarm-hooks", track_caller)]
     pub fn commit_room_scoped_index_deferred(
         &self,
         delta: &RoomScopedIndexDelta,
@@ -1857,7 +1883,7 @@ mod tests {
         assert_eq!(&key[64..], lane_chain_key(LANE, DEVICE, GENERATION));
     }
 
-    /// [`CHAIN_POSITIONS`] keys are read back in `author_seq` order by a
+    /// Chain position keys are read back in `author_seq` order by a
     /// plain byte-range scan: increasing sequence must strictly increase
     /// the key, and every key for one chain must share that chain's exact
     /// byte prefix so a scan can be bounded to it (design doc section 3.3's
@@ -2027,9 +2053,7 @@ mod tests {
     #[test]
     fn table_names_are_unique() {
         let names: Vec<String> = vec![
-            CHAIN_POSITIONS.name().to_owned(),
             LANE_ANCHORS.name().to_owned(),
-            CHAINS.name().to_owned(),
             HELD_CHAINS.name().to_owned(),
             LANES.name().to_owned(),
             TOUCHES.name().to_owned(),
@@ -2064,6 +2088,7 @@ mod tests {
             GOV_STUBS.name().to_owned(),
             physical::OP_ROWS.name().to_owned(),
             physical::POSTINGS.name().to_owned(),
+            physical::CHAIN_ROWS.name().to_owned(),
         ];
         let unique: std::collections::BTreeSet<_> = names.iter().collect();
         assert_eq!(unique.len(), names.len());
