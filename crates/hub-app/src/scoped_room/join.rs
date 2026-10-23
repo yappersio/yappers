@@ -522,14 +522,30 @@ async fn run_removal_notice(
     opening: Option<RoomScopedFrame>,
 ) -> Result<(), ScopedJoinError> {
     let notices = app.scoped_room_runtime.removal_notices();
-    if let Some(_serving) = notices.begin(room_id, peer_account_id) {
+    let outcome = if let Some(_serving) = notices.begin(room_id, peer_account_id) {
         let notice = serve_notice(app, send, recv, room_id, peer_account_id, opening);
-        let outcome = tokio::time::timeout(SCOPED_REMOVAL_NOTICE_DEADLINE, notice).await;
-        match outcome {
-            Ok(Ok(NoticeEnd::PeerClosed)) => return Ok(()),
-            Ok(Ok(NoticeEnd::Served)) | Err(_) => {}
-            Ok(Err(error)) => return Err(abort(send, error).await),
+        tokio::time::timeout(SCOPED_REMOVAL_NOTICE_DEADLINE, notice)
+            .await
+            .unwrap_or(Ok(NoticeEnd::Served))
+    } else {
+        Ok(NoticeEnd::Served)
+    };
+    finish_removal_notice(send, recv, outcome).await
+}
+
+/// This service owns every terminal notice frame, including its errors.
+async fn finish_removal_notice(
+    send: &mut ScopedSendStream,
+    recv: &mut ScopedRecvStream,
+    outcome: Result<NoticeEnd, ScopedJoinError>,
+) -> Result<(), ScopedJoinError> {
+    match outcome {
+        Ok(NoticeEnd::PeerClosed) => return Ok(()),
+        Err(error) => {
+            refuse_join_error(send, recv, &error).await;
+            return Err(error);
         }
+        Ok(NoticeEnd::Served) => {}
     }
     if write_close(
         send,
@@ -542,6 +558,15 @@ async fn run_removal_notice(
         linger(recv).await;
     }
     Ok(())
+}
+
+/// The notice already wrote its terminal frame. Never send its error through the
+/// join-link caller's generic refusal writer a second time.
+fn link_removal_outcome(outcome: Result<(), ScopedJoinError>) -> LinkIssuerOutcome {
+    if let Err(error) = outcome {
+        tracing::debug!(?error, "scoped join removal notice ended");
+    }
+    LinkIssuerOutcome::Ended
 }
 
 /// How [`serve_notice`] ended.
@@ -1336,8 +1361,9 @@ async fn run_link_issuer_join(
         // itself a member dials as one; it learns of its removal instead.
         _ if removed_from_space(app, room_id, peer_account_id)? => {
             let opening = Some(first_frame);
-            run_removal_notice(app, send, recv, room_id, peer_account_id, opening).await?;
-            return Ok(LinkIssuerOutcome::Ended);
+            return Ok(link_removal_outcome(
+                run_removal_notice(app, send, recv, room_id, peer_account_id, opening).await,
+            ));
         }
         _ if super::join_catch_up::member_opening(&first_frame) => {
             recover_member_opening(
@@ -2201,6 +2227,46 @@ mod refusal_tests {
                 );
                 peer_send.shutdown().await.unwrap();
             });
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn removal_notice_errors_write_one_close_and_end_without_a_second_join_refusal() {
+        for (error, expected, retry) in [
+            (
+                ScopedJoinError::Protocol("notice failed"),
+                RoomScopedCloseCode::PROTOCOL,
+                None,
+            ),
+            (
+                ScopedRoomError::ActionAdmissionUnavailable.into(),
+                RoomScopedCloseCode::BUSY,
+                Some(500),
+            ),
+        ] {
+            let (mut send, mut recv, mut peer_send, mut peer_recv) = streams();
+            let (outcome, ()) = tokio::join!(
+                async move {
+                    let result = finish_removal_notice(&mut send, &mut recv, Err(error)).await;
+                    assert!(result.is_err());
+                    link_removal_outcome(result)
+                },
+                async {
+                    let frame = read_frame(&mut peer_recv, SCOPED_JOIN_FRAME_READ_TIMEOUT)
+                        .await
+                        .unwrap();
+                    assert!(
+                        matches!(frame.kind, RoomScopedFrameKind::Close { code, retry_after_ms } if code == expected && retry_after_ms == retry)
+                    );
+                    peer_send.shutdown().await.unwrap();
+                    let second = read_frame(&mut peer_recv, SCOPED_JOIN_FRAME_READ_TIMEOUT).await;
+                    assert!(
+                        matches!(second, Err(ScopedJoinError::Frame(GenericFrameIoError::Io(ref error))) if error.kind() == std::io::ErrorKind::UnexpectedEof),
+                        "one close followed by EOF, got {second:?}"
+                    );
+                }
+            );
+            assert!(matches!(outcome, LinkIssuerOutcome::Ended));
         }
     }
 
