@@ -62,30 +62,60 @@ export class SummaryFreshness {
  */
 export class SummaryCatchUp {
   private readonly everything: CoalescingTimer;
-
-  constructor(
-    private readonly freshness: SummaryFreshness,
-    private readonly reads: CatchUpQueue,
-    /** Every cached summary's DM. */
-    cached: () => readonly string[],
-    /** The DMs whose rows a screen asked for lately. */
-    private readonly visible: () => readonly string[],
-  ) {
-    this.everything = new CoalescingTimer(() => reads.add(cached()));
+  private active = false;
+  private pending = false;
+  private repeat = false;
+  private pass = 0;
+  private remaining = new Set<string>();
+  constructor(private readonly freshness: SummaryFreshness, private readonly reads: CatchUpQueue,
+    private readonly cached: () => readonly string[], private readonly visible: () => readonly string[],
+    private readonly recent: () => readonly string[] = () => []) {
+    this.everything = new CoalescingTimer(() => {
+      const priority = [...new Set([...this.visible(), ...this.recent()])];
+      if (this.pending && !this.active) {
+        this.pending = false; this.active = true; ++this.pass;
+        this.remaining = new Set(this.cached());
+        this.freshness.markAll();
+        this.reads.add([...priority, ...this.remaining]);
+        if (this.remaining.size === 0) this.active = false;
+      } else this.reads.add(priority);
+    });
   }
-
+  readToken(): number { return this.pass; }
+  foreground(peers: readonly string[]): void {
+    // A row revealed after a notice must not inherit the stable background pass's freshness.
+    if (this.repeat || this.pending) for (const peer of peers) this.freshness.mark(peer);
+    this.reads.add(peers);
+  }
+  finished(peer: string, token: number): void {
+    if (!this.active || token !== this.pass) return;
+    this.remaining.delete(peer);
+    if (this.remaining.size !== 0) return;
+    this.active = false;
+    if (this.repeat) {
+      this.repeat = false; this.pending = true;
+      this.freshness.markAll(); this.everything.poke();
+    }
+  }
   full(cause: FullCause | null): void {
     if (cause === "command") {
       const rows = this.visible();
-      for (const peerAccountId of rows) this.freshness.mark(peerAccountId);
-      this.reads.add(rows);
-      return;
+      for (const peer of rows) this.freshness.mark(peer);
+      this.reads.add(rows); return;
     }
-    this.freshness.markAll();
+    if (!this.active && !this.pending) { this.freshness.markAll(); this.pending = true; }
+    else if (this.active) this.repeat = true;
+    // New notices do not invalidate and restart a background pass already draining.
+    for (const peer of new Set([...this.visible(), ...this.recent()])) this.freshness.mark(peer);
     this.everything.poke();
   }
-
   cancel(): void {
-    this.everything.cancel();
+    if (this.repeat) this.freshness.markAll();
+    this.everything.cancel(); ++this.pass;
+    this.active = this.pending = this.repeat = false; this.remaining.clear();
   }
+}
+
+export function recentSummaryPeers(entries: Readonly<Record<string, { updatedAt: number | null }>>, count = 32): string[] {
+  return Object.keys(entries).sort((a, b) => (entries[b]?.updatedAt ?? 0) - (entries[a]?.updatedAt ?? 0)).slice(0, count);
 }

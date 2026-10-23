@@ -21,13 +21,19 @@ export function acceptDmSummary(
   return { ...entries, [peerAccountId]: dmSummaryOf(peerAccountId, page) };
 }
 
+export const DM_PREVIEW_CHARACTERS = 320;
+function compactPreview(text: string): string {
+  const chars = Array.from(text);
+  return chars.length <= DM_PREVIEW_CHARACTERS ? text : chars.slice(0, DM_PREVIEW_CHARACTERS - 1).join("") + "\u2026";
+}
+
 /** Only the newest authenticated page is summarized. A partial page never claims a total. */
 export function dmSummaryOf(peerAccountId: string, page: ConversationPageResponse): DmSummary {
   const newest = page.messages[0];
   const unread = page.messages.filter(message => message.direction === "incoming" &&
     (page.readThroughSeq === null || compareDecimalStrings(message.archiveSeq, page.readThroughSeq) > 0) &&
     (page.readThroughCreatedAtMs == null || message.createdAtMs > page.readThroughCreatedAtMs)).length;
-  return { peerAccountId, preview: newest ? (newest.text.trim() || newest.attachments.map(file => file.fileName).join(", ")) : null,
+  return { peerAccountId, preview: newest ? compactPreview(newest.text.trim() || newest.attachments.map(file => file.fileName).join(", ")) : null,
     updatedAt: newest?.createdAtMs ?? null, unread, unreadPartial: page.nextBeforeSeq !== null,
     hasHistory: newest !== undefined, status: "ready", errorCode: null, revision: page.revision };
 }

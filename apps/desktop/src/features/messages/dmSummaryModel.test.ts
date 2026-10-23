@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ConversationPageResponse } from "../../bridge/backend";
 import { freshChatPreferences, orderedChats, type ChatRow } from "../groups/chatModel";
-import { acceptDmSummary, type DmSummary } from "./dmSummaryModel";
+import { acceptDmSummary, DM_PREVIEW_CHARACTERS, type DmSummary } from "./dmSummaryModel";
 import { SummaryFreshness } from "./dmSummaryRefresh";
 
 function page(peer: string, at: number, revision = 1): ConversationPageResponse {
@@ -42,4 +42,13 @@ describe("compact conversation summaries", () => {
     expect(acceptDmSummary(entries, "a", page("a", 1, 2))).toBe(entries);
     expect(acceptDmSummary(entries, "a", page("a", 600, 3))["b"]).toBe(entries["b"]);
   });
+});
+
+it("bounds stored previews without splitting Unicode or changing a message", () => {
+  const original = page("a", 1); original.messages[0]!.text = "\u{1f642}".repeat(1000);
+  const preview = acceptDmSummary({}, "a", original)["a"]!.preview!;
+  expect(Array.from(preview)).toHaveLength(DM_PREVIEW_CHARACTERS);
+  expect(preview.endsWith("\u2026")).toBe(true);
+  expect(preview).not.toContain("\ufffd");
+  expect(original.messages[0]!.text).toHaveLength(2000);
 });

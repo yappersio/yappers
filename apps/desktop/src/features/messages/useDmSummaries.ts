@@ -6,8 +6,8 @@ import { listenForInvalidations } from "../../bridge/stateEvents";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { conversationKey, conversationStore } from "./conversationStore";
 import { acceptDmSummary, type DmSummary } from "./dmSummaryModel";
-import { CatchUpQueue } from "./catchUpQueue";
-import { SummaryCatchUp, SummaryFreshness } from "./dmSummaryRefresh";
+import { CatchUpQueue, CATCH_UP_READS } from "./catchUpQueue";
+import { SummaryCatchUp, SummaryFreshness, recentSummaryPeers } from "./dmSummaryRefresh";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 interface Cache { accountId: string | null; entries: Readonly<Record<string, DmSummary>>; }
@@ -15,21 +15,25 @@ const cache = createStore<Cache>(() => ({ accountId: null, entries: {} }));
 const EMPTY: Readonly<Record<string, DmSummary>> = Object.freeze({});
 const running = new Map<string, Promise<void>>();
 const protectedUntil = new Map<string, number>();
+const visiblePeers = new Map<string, number>();
 /** Counts every notice that could change a summary, also while no screen shows the cache. */
 const freshness = new SummaryFreshness();
 /** Visible rows (`ensure`) go first, then the newest conversations, which the list shows on top. */
 const reads = new CatchUpQueue(
   peerAccountId => {
     const accountId = cache.getState().accountId;
-    return accountId === null ? Promise.resolve() : load(accountId, peerAccountId);
+    const token = catchUp.readToken();
+    return (accountId === null ? Promise.resolve() : load(accountId, peerAccountId)).finally(() => catchUp.finished(peerAccountId, token));
   },
-  peerAccountId => (protectedUntil.get(peerAccountId) ?? 0) > Date.now() ? Number.MAX_SAFE_INTEGER
+  peerAccountId => visiblePeers.has(peerAccountId) || (protectedUntil.get(peerAccountId) ?? 0) > Date.now() ? Number.MAX_SAFE_INTEGER
     : cache.getState().entries[peerAccountId]?.updatedAt ?? 0,
+  CATCH_UP_READS, 8,
 );
 const catchUp = new SummaryCatchUp(
   freshness, reads,
   () => Object.keys(cache.getState().entries),
-  () => Object.keys(cache.getState().entries).filter(peerAccountId => (protectedUntil.get(peerAccountId) ?? 0) > Date.now()),
+  () => Object.keys(cache.getState().entries).filter(peerAccountId => visiblePeers.has(peerAccountId) || (protectedUntil.get(peerAccountId) ?? 0) > Date.now()),
+  () => recentSummaryPeers(cache.getState().entries),
 );
 let epoch = 0, consumers = 0, listening = false, unlisten: (() => void) | null = null, stopConversations: (() => void) | null = null;
 function current(accountId: string) {
@@ -96,7 +100,7 @@ function listen(accountId: string) {
 }
 function reset(accountId: string | null) {
   ++epoch; consumers = 0; listening = false; unlisten?.(); stopConversations?.(); unlisten = null; stopConversations = null;
-  catchUp.cancel(); reads.setOpen(false); freshness.reset(); protectedUntil.clear();
+  catchUp.cancel(); reads.setOpen(false); freshness.reset(); protectedUntil.clear(); visiblePeers.clear();
   cache.setState({ accountId, entries: {} });
 }
 function retain(accountId: string): () => void {
@@ -118,7 +122,7 @@ function retain(accountId: string): () => void {
     reads.setOpen(true); reads.add(Object.keys(cache.getState().entries).filter(needsRead));
   }
   const captured = epoch;
-  return () => { if (captured !== epoch) return; if (--consumers === 0) { stopConversations?.(); stopConversations = null; reads.setOpen(false); } };
+  return () => { if (captured !== epoch) return; if (--consumers === 0) { stopConversations?.(); stopConversations = null; catchUp.cancel(); reads.setOpen(false); } };
 }
 
 /** Shared by Home and the DM list. It reads summaries without moving an open archive window. */
@@ -128,7 +132,7 @@ export function useDmSummaries(accountId: string, contacts: readonly ContactSnap
   const summaries = useStore(cache, state => state.accountId === accountId ? state.entries : EMPTY);
   useEffect(() => retain(accountId), [accountId]);
   const ensure = useCallback((peerAccountId: string) => {
-    if (allowed.current.has(peerAccountId)) { protectedUntil.set(peerAccountId, Date.now() + 30_000); void load(accountId, peerAccountId); }
+    if (allowed.current.has(peerAccountId)) { protectedUntil.set(peerAccountId, Date.now() + 30_000); catchUp.foreground([peerAccountId]); void load(accountId, peerAccountId); }
   }, [accountId]);
   const peerKey = peers.join(":");
   useEffect(() => {
@@ -139,6 +143,25 @@ export function useDmSummaries(accountId: string, contacts: readonly ContactSnap
     reads.add((all ? peers : peers.slice(0, 12)).filter(needsRead));
   }, [accountId, peerKey, all]);
   return { summaries, ensure };
+}
+
+/** The Chats viewport owns these priorities until it scrolls, hides or changes account. */
+export function useDmSummaryVisibility(accountId: string, peers: readonly string[]): void {
+  const key = peers.join(":");
+  useEffect(() => {
+    if (cache.getState().accountId !== accountId) return;
+    const captured = epoch;
+    const shown = key.split(":").filter(peer => acceptedPeer(accountId, peer));
+    for (const peer of shown) visiblePeers.set(peer, (visiblePeers.get(peer) ?? 0) + 1);
+    catchUp.foreground(shown);
+    return () => {
+      if (captured !== epoch) return;
+      for (const peer of shown) {
+        const remaining = (visiblePeers.get(peer) ?? 1) - 1;
+        if (remaining > 0) visiblePeers.set(peer, remaining); else visiblePeers.delete(peer);
+      }
+    };
+  }, [accountId, key]);
 }
 
 /** Ready shell owns freshness even when every tab Activity has paused its effects. */

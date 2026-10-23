@@ -47,12 +47,14 @@ export class CatchUpQueue {
   private readonly waiting = new Set<string>();
   private running = 0;
   private open = false;
+  private dispatched = 0;
 
   /** `read` never rejects. A higher `rank` is read sooner. */
   constructor(
     private readonly read: (key: string) => Promise<void>,
     private readonly rank: (key: string) => number,
     private readonly limit: number = CATCH_UP_READS,
+    private readonly oldestEvery: number = Infinity,
   ) {}
 
   setOpen(open: boolean): void {
@@ -81,6 +83,8 @@ export class CatchUpQueue {
   }
 
   private next(): string {
+    // A busy foreground must still leave progress to the oldest background work.
+    if (++this.dispatched % this.oldestEvery === 0) return this.waiting.values().next().value!;
     let best: string | undefined;
     let bestRank = 0;
     for (const key of this.waiting) {

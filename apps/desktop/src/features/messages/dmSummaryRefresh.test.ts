@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CATCH_UP_DELAY_MS, CatchUpQueue } from "./catchUpQueue";
-import { SummaryCatchUp, SummaryFreshness } from "./dmSummaryRefresh";
+import { SummaryCatchUp, SummaryFreshness, recentSummaryPeers } from "./dmSummaryRefresh";
 
 /** Reads a summary the way `load` does: begin, then finish when the page is answered. */
 function readNow(freshness: SummaryFreshness, peer: string) {
@@ -94,6 +94,7 @@ describe("SummaryCatchUp", () => {
       async (peer) => {
         reads.push(peer);
         readNow(freshness, peer);
+        catchUp.finished(peer, catchUp.readToken());
       },
       (peer) => (VISIBLE.includes(peer) ? 1 : 0),
     );
@@ -148,4 +149,51 @@ describe("SummaryCatchUp", () => {
     expect(reads).toEqual([]);
     expect(freshness.isCurrent("peer-7")).toBe(false);
   });
+});
+
+describe("bounded summary backfill", () => {
+  it("keeps only the newest N foreground peers", () => {
+    const entries = Object.fromEntries(Array.from({ length: 3000 }, (_, i) => [String(i), { updatedAt: i }]));
+    expect(recentSummaryPeers(entries, 3)).toEqual(["2999", "2998", "2997"]);
+  });
+  it("finishes a slow background pass before a single coalesced follow-up", async () => {
+    vi.useFakeTimers();
+    try {
+      const freshness = new SummaryFreshness(), peers = ["visible", "newest", "older", "oldest"];
+      const reads: string[] = [], release: (() => void)[] = [];
+      const queue = new CatchUpQueue(peer => {
+        const token = catchUp.readToken(), started = freshness.begin(); reads.push(peer);
+        return new Promise<void>(done => release.push(() => {
+          freshness.finish(peer, started); catchUp.finished(peer, token); done();
+        }));
+      }, peer => peer === "visible" ? 2 : peer === "newest" ? 1 : 0);
+      const catchUp = new SummaryCatchUp(freshness, queue, () => peers, () => ["visible"], () => ["newest"]);
+      queue.setOpen(true); catchUp.full("lag");
+      await vi.advanceTimersByTimeAsync(CATCH_UP_DELAY_MS);
+      expect(reads).toEqual(["visible", "newest"]);
+      for (let n = 0; n < 8; n++) catchUp.full("overflow");
+      const started = freshness.begin();
+      catchUp.full("lag"); freshness.finish("older", started);
+      expect(freshness.isCurrent("older")).toBe(true);
+      catchUp.foreground(["older"]);
+      expect(freshness.isCurrent("older")).toBe(false);
+      release.shift()!(); release.shift()!(); await vi.advanceTimersByTimeAsync(0);
+      expect(reads.slice(2)).toEqual(["older", "oldest"]);
+      release.shift()!(); release.shift()!(); await vi.advanceTimersByTimeAsync(CATCH_UP_DELAY_MS);
+      expect(reads.slice(4, 6)).toEqual(["visible", "newest"]);
+      expect(reads.filter(peer => peer === "older")).toHaveLength(1);
+      catchUp.cancel(); queue.setOpen(false); while (release.length) release.shift()!();
+    } finally { vi.useRealTimers(); }
+  });
+});
+
+it("does not starve an older summary when foreground reads keep arriving", async () => {
+  const reads: string[] = [], release: (() => void)[] = [];
+  const queue = new CatchUpQueue(peer => {
+    reads.push(peer); return new Promise<void>(done => release.push(done));
+  }, peer => peer === "hot" ? 100 : 0, 1, 2);
+  queue.setOpen(true); queue.add(["hot", "older"]); queue.add(["hot"]);
+  release.shift()!(); await Promise.resolve(); await Promise.resolve();
+  expect(reads).toEqual(["hot", "older"]);
+  queue.setOpen(false); release.shift()!();
 });
