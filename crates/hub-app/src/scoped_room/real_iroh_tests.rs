@@ -931,6 +931,11 @@ async fn immediate_new_space_join_retries_real_issuer_admission_until_ready() {
         4,
         "one work ask, two BUSY refusals, then a successful join"
     );
+    assert_eq!(
+        owner.app.scoped_room_runtime.join_guard().verifications(),
+        1,
+        "transient retries reuse the verified work rather than spending the verification budget"
+    );
     wait_for(|| has_message_text(&requester, room, channel, "before you joined")).await;
     requester_runtime.shutdown().await.unwrap();
     owner_runtime.shutdown().await.unwrap();

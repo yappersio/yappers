@@ -1411,6 +1411,7 @@ async fn run_link_issuer_join(
         )
         .map_err(|_| ScopedJoinError::WorkUnavailable)?;
     match check {
+        WorkCheck::Verified => {}
         WorkCheck::Ask(ask) => return ask_join_work(send, recv, ask).await,
         WorkCheck::Busy => {
             write_close_retry(
@@ -1433,6 +1434,16 @@ async fn run_link_issuer_join(
             .await
             .map_err(|_| ScopedJoinError::WorkUnavailable)?
             .map_err(|_| ScopedJoinError::WorkUnavailable)?;
+            if verified {
+                guard.remember_verified(
+                    room_id,
+                    join_link.operation_id,
+                    peer_account_id,
+                    ext.work.expect("a verified check carries work"),
+                    bits,
+                    now_ms,
+                );
+            }
             if !verified {
                 let fresh = guard
                     .check(

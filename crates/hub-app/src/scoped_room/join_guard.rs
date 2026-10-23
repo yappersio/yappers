@@ -98,6 +98,7 @@ pub(crate) struct JoinGuard {
 struct GuardState {
     rooms: BTreeMap<RoomId, RoomGuard>,
     verifications: Verifications,
+    verified: BTreeMap<(RoomId, RoomOperationId, AccountId, RoomJoinLinkWorkSeed), VerifiedWork>,
 }
 
 #[derive(Default)]
@@ -115,9 +116,17 @@ struct Verifications {
     by_requester: BTreeMap<AccountId, u8>,
 }
 
+struct VerifiedWork {
+    nonce: [u8; 16],
+    bits: u8,
+    expires_at_ms: u64,
+}
+
 /// What a link join's work makes of its request.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum WorkCheck {
+    /// This exact proof already passed at sufficient difficulty in the verification window.
+    Verified,
     /// Answer `WorkRequired` with this.
     Ask(RoomJoinLinkWorkAsk),
     /// Over the verification rate: close the session `BUSY`.
@@ -180,6 +189,9 @@ impl JoinGuard {
                     .is_some_and(|previous| work.seed == previous)
         });
         let mut state = self.lock();
+        state
+            .verified
+            .retain(|_, entry| now_ms < entry.expires_at_ms);
         let Some(work) = accepted_seed else {
             let room = state.room(room_id, now_ms);
             push_bounded(&mut room.asks, now_ms, ASKS_KEPT);
@@ -189,15 +201,58 @@ impl JoinGuard {
                 seed: current,
             }));
         };
+        let asked = state.room(room_id, now_ms).work_bits(now_ms);
+        let bits = asked.saturating_sub(1).max(CALM_JOIN_WORK_BITS);
+        if state
+            .verified
+            .get(&(room_id, link_operation_id, requester, work.seed))
+            .is_some_and(|entry| entry.nonce == work.work.nonce && entry.bits >= bits)
+        {
+            return Ok(WorkCheck::Verified);
+        }
         if !state.verifications.take(requester, now_ms) {
             return Ok(WorkCheck::Busy);
         }
-        let asked = state.room(room_id, now_ms).work_bits(now_ms);
         Ok(WorkCheck::Verify {
             challenge: join_link_work_challenge(&work.seed, room_id, link_operation_id, requester),
             work: work.work,
-            bits: asked.saturating_sub(1).max(CALM_JOIN_WORK_BITS),
+            bits,
         })
+    }
+
+    /// Called only after Argon2 verification succeeded. An invalid proof is never cached.
+    pub(super) fn remember_verified(
+        &self,
+        room: RoomId,
+        link: RoomOperationId,
+        requester: AccountId,
+        work: RoomJoinLinkWork,
+        bits: u8,
+        now_ms: u64,
+    ) {
+        let mut state = self.lock();
+        state
+            .verified
+            .retain(|_, entry| now_ms < entry.expires_at_ms);
+        let key = (room, link, requester, work.seed);
+        if !state.verified.contains_key(&key) && state.verified.len() >= VERIFICATIONS_PER_WINDOW {
+            let oldest = state
+                .verified
+                .iter()
+                .min_by_key(|(_, entry)| entry.expires_at_ms)
+                .map(|(key, _)| *key);
+            if let Some(oldest) = oldest {
+                state.verified.remove(&oldest);
+            }
+        }
+        state.verified.insert(
+            key,
+            VerifiedWork {
+                nonce: work.work.nonce,
+                bits,
+                expires_at_ms: now_ms.saturating_add(VERIFICATION_WINDOW_MS),
+            },
+        );
     }
 
     /// Notes one join admitted through a link of this device in `room_id`;
@@ -496,6 +551,117 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(other, WorkCheck::Ask(other) if other.seed != asked.seed));
+    }
+
+    #[tokio::test]
+    async fn verified_retries_keep_the_verification_budget_but_require_the_same_proof_and_difficulty()
+     {
+        let guard = JoinGuard::default();
+        let now = 10 * SEED_PERIOD_MS;
+        let asked = ask(&guard, 3, now);
+        let solved = solve_join_work(room(), link(), requester(3), asked)
+            .await
+            .unwrap();
+        let WorkCheck::Verify {
+            challenge,
+            work,
+            bits,
+        } = guard
+            .check(room(), link(), requester(3), Some(solved), now)
+            .unwrap()
+        else {
+            panic!("first proof must be checked");
+        };
+        assert!(hub_crypto::verify_work(JoinGuard::params(), &challenge, &work, bits).unwrap());
+        guard.remember_verified(room(), link(), requester(3), solved, bits, now);
+        for _ in 0..12 {
+            assert_eq!(
+                guard
+                    .check(room(), link(), requester(3), Some(solved), now + 1)
+                    .unwrap(),
+                WorkCheck::Verified
+            );
+        }
+        assert_eq!(guard.verifications(), 1);
+        let mut changed = solved;
+        changed.work.nonce[0] ^= 1;
+        assert!(matches!(
+            guard
+                .check(room(), link(), requester(3), Some(changed), now + 2)
+                .unwrap(),
+            WorkCheck::Verify { .. }
+        ));
+        assert!(matches!(
+            guard
+                .check(
+                    room(),
+                    RoomOperationId::from_bytes([9; 32]),
+                    requester(3),
+                    Some(solved),
+                    now + 2
+                )
+                .unwrap(),
+            WorkCheck::Verify { .. }
+        ));
+        assert!(matches!(
+            guard
+                .check(room(), link(), requester(4), Some(solved), now + 2)
+                .unwrap(),
+            WorkCheck::Verify { .. }
+        ));
+        for _ in 0..WORK_TRIGGER_ASKS + 2 {
+            ask(&guard, 3, now + 3);
+        }
+        assert!(
+            matches!(guard.check(room(), link(), requester(3), Some(solved), now + 4).unwrap(), WorkCheck::Verify { bits: needed, .. } if needed > bits)
+        );
+        assert!(matches!(
+            guard
+                .check(
+                    room(),
+                    link(),
+                    requester(3),
+                    Some(solved),
+                    now + VERIFICATION_WINDOW_MS
+                )
+                .unwrap(),
+            WorkCheck::Verify { .. }
+        ));
+        assert!(guard.lock().verified.is_empty());
+    }
+
+    #[test]
+    fn verified_work_cache_is_bounded_and_expires_at_the_window_edge() {
+        let guard = JoinGuard::default();
+        let now = 10 * SEED_PERIOD_MS;
+        let seed = ask(&guard, 3, now).seed;
+        let solved = RoomJoinLinkWork {
+            seed,
+            work: RequestWork { nonce: [3; 16] },
+        };
+        for n in 0..=VERIFICATIONS_PER_WINDOW {
+            let mut id = [7; 32];
+            id[..8].copy_from_slice(&(n as u64).to_le_bytes());
+            guard.remember_verified(
+                room(),
+                link(),
+                AccountId::from_bytes(id),
+                solved,
+                CALM_JOIN_WORK_BITS,
+                now,
+            );
+        }
+        assert_eq!(guard.lock().verified.len(), VERIFICATIONS_PER_WINDOW);
+        guard
+            .check(
+                room(),
+                link(),
+                requester(3),
+                None,
+                now + VERIFICATION_WINDOW_MS,
+            )
+            .unwrap();
+        assert!(guard.lock().verified.is_empty());
     }
 
     #[test]
