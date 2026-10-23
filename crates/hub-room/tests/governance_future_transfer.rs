@@ -1,23 +1,30 @@
-//! Review R2-01: a record that cannot have effect yet -- dated ahead of the
-//! clock, or resting on a record that is not admitted -- takes no part in a
-//! race of competing records, so it never voids the one with effect and
-//! hands back what that one took. Once its time comes it is judged like any
-//! other, the same whatever the arrival order.
+//! Reviews R2-01 and S9: a record that cannot have effect -- dated ahead of
+//! the clock, resting on a record that is not admitted, or signed without
+//! the right it needs -- takes no part in a race of competing records, so
+//! it never voids the one with effect: a transfer, an acceptance, or the
+//! creation of a channel or category whose id any member may copy. Once
+//! its time comes it is judged like any other, the same whatever the
+//! arrival order.
 use std::sync::Arc;
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::encode_canonical_body,
-    ids::{AccountId, ManifestId, RoomId, RoomOperationId},
+    fractional_index::OrderKey,
+    ids::{AccountId, ManifestId, RoomCategoryId, RoomChannelId, RoomId, RoomOperationId},
     room::RoomName,
+    room_category::{RoomCategoryIdBody, derive_room_category_id},
+    room_channel::RoomChannelName,
+    room_document::{RoomChannelIdBody, derive_room_channel_id},
     room_operation::RoomOperationKind,
     room_permissions::RoomPermissions,
     room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_control::{
-        RoomOwnershipTransferredAction, RoomScopedControlAction, RoomScopedGenesisIdBody,
-        RoomSpaceCreatedAction, RoomSpaceCreatedKind, RoomTargetInviteAcceptanceAction,
-        RoomTargetInviteAction, SpaceKind, default_room_target_invite_expiry,
-        derive_room_scoped_room_id,
+        RoomCategoryCreatedAction, RoomCategoryCreatedKind, RoomChannelCreatedAction,
+        RoomChannelCreatedKind, RoomChannelType, RoomOwnershipTransferredAction,
+        RoomScopedControlAction, RoomScopedGenesisIdBody, RoomSpaceCreatedAction,
+        RoomSpaceCreatedKind, RoomTargetInviteAcceptanceAction, RoomTargetInviteAction, SpaceKind,
+        default_room_target_invite_expiry, derive_room_scoped_room_id,
     },
     room_scoped_governance::GovernanceRecord,
     room_scoped_operation::{
@@ -30,8 +37,8 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, OsEntropy, verify_room_scoped_operation_signature};
 use hub_room::{
-    FUTURE_DATED_MS, GovernanceDraft, GovernanceEvaluator, GovernanceInput, GovernanceVerdict,
-    GovernanceWait, ScopedRejectReason,
+    FUTURE_DATED_MS, GovernanceDraft, GovernanceEvaluator, GovernanceInput, GovernanceRejectReason,
+    GovernanceVerdict, GovernanceWait, ScopedRejectReason,
 };
 
 const OWNER: AccountId = AccountId::from_bytes([1; 32]);
@@ -141,8 +148,8 @@ impl Space {
         (space, membership)
     }
 
-    /// A record signed by `device` of `account`, its header drafted against
-    /// the history so far.
+    /// A Space-scope record signed by `device` of `account`, its header
+    /// drafted against the history so far.
     #[allow(clippy::too_many_arguments)]
     fn sign(
         &self,
@@ -154,7 +161,32 @@ impl Space {
         at: u64,
         control: RoomScopedControlAction,
     ) -> SignedRoomScopedOperation {
-        let scope = scope(self.room);
+        self.sign_in(
+            scope(self.room),
+            device,
+            account,
+            sequence,
+            previous,
+            parents,
+            at,
+            control,
+        )
+    }
+
+    /// [`Space::sign`] in `scope`, under the Space's proof.
+    #[allow(clippy::too_many_arguments)]
+    fn sign_in(
+        &self,
+        scope: RoomScopeIdBody,
+        device: &DeviceKeyBundle,
+        account: AccountId,
+        sequence: u64,
+        previous: Option<RoomOperationId>,
+        parents: Vec<RoomOperationId>,
+        at: u64,
+        control: RoomScopedControlAction,
+    ) -> SignedRoomScopedOperation {
+        let space = self::scope(self.room);
         let action = control.decode().unwrap();
         let header = self
             .drafts
@@ -180,10 +212,10 @@ impl Space {
             causal_parents: BoundedVec::new(parents).unwrap(),
             authority: RoomScopedOperationAuthority {
                 space_proof: RoomScopeProofReference {
-                    scope,
+                    scope: space,
                     generation: RoomScopeGenerationIdBody {
                         version: WireVersion::new(),
-                        scope_id: derive_room_scope_id(&scope).unwrap(),
+                        scope_id: derive_room_scope_id(&space).unwrap(),
                         frontier_commitment: [7; 32],
                     },
                 },
@@ -284,6 +316,91 @@ impl Space {
             .unwrap(),
         )
     }
+
+    /// `device`'s creation of the channel `channel`, named `name`: the first
+    /// record of its chain in the channel's scope, signed at `at`.
+    fn channel_creation(
+        &self,
+        device: &DeviceKeyBundle,
+        account: AccountId,
+        channel: RoomChannelIdBody,
+        name: &str,
+        at: u64,
+    ) -> SignedRoomScopedOperation {
+        let channel_id = derive_room_channel_id(&channel).unwrap();
+        self.sign_in(
+            channel_scope(self.room, channel_id),
+            device,
+            account,
+            1,
+            None,
+            vec![],
+            at,
+            RoomScopedControlAction::channel_created(&RoomChannelCreatedAction {
+                version: WireVersion::new(),
+                kind: RoomChannelCreatedKind::GENESIS,
+                channel_type: RoomChannelType::TEXT,
+                channel,
+                name: RoomChannelName::new(name.to_owned()).unwrap(),
+                icon: None,
+                ext: Default::default(),
+            })
+            .unwrap(),
+        )
+    }
+
+    /// `device`'s creation of the category `category`, named `name`, at
+    /// `sequence` after `previous` on its chain, signed at `at`.
+    #[allow(clippy::too_many_arguments)]
+    fn category_creation(
+        &self,
+        device: &DeviceKeyBundle,
+        account: AccountId,
+        sequence: u64,
+        previous: RoomOperationId,
+        parents: Vec<RoomOperationId>,
+        category: RoomCategoryIdBody,
+        name: &str,
+        at: u64,
+    ) -> SignedRoomScopedOperation {
+        self.sign(
+            device,
+            account,
+            sequence,
+            Some(previous),
+            parents,
+            at,
+            RoomScopedControlAction::category_created(&RoomCategoryCreatedAction {
+                version: WireVersion::new(),
+                kind: RoomCategoryCreatedKind::GENESIS,
+                category,
+                name: RoomChannelName::new(name.to_owned()).unwrap(),
+                order_key: OrderKey::first(),
+                ext: Default::default(),
+            })
+            .unwrap(),
+        )
+    }
+}
+
+fn channel_scope(room: RoomId, channel: RoomChannelId) -> RoomScopeIdBody {
+    RoomScopeIdBody {
+        kind: RoomScopeKind::CHANNEL_AUTHORITY,
+        channel_id: Some(channel),
+        ..scope(room)
+    }
+}
+
+/// The first of the records `rival` makes, each named apart, whose id is
+/// lower than `than`'s: the one a creation race ranks first.
+fn below(
+    than: &SignedRoomScopedOperation,
+    rival: impl Fn(&str) -> SignedRoomScopedOperation,
+) -> SignedRoomScopedOperation {
+    (0..64)
+        .map(|attempt| rival(&format!("rival {attempt}")))
+        .find(|operation| operation.unsigned.operation_id < than.unsigned.operation_id)
+        .expect("one of 64 rivals has the lower id")
 }
 
 fn insert(
@@ -516,6 +633,244 @@ fn a_future_acceptance_does_not_void_a_concurrent_one() {
             GovernanceVerdict::NoEffect(ScopedRejectReason::TargetInviteAlreadyAccepted)
         );
         assert_eq!(evaluator.membership(MEMBER), Some(future_id));
+    }
+    assert_eq!(verdicts(&forward), verdicts(&backward));
+}
+
+fn rejected(reason: ScopedRejectReason) -> GovernanceVerdict {
+    GovernanceVerdict::Reject(GovernanceRejectReason::Rule(reason))
+}
+
+/// The channel the founder creates in the scenarios below.
+fn general(room: RoomId) -> (RoomChannelIdBody, RoomChannelId) {
+    let body = RoomChannelIdBody {
+        version: WireVersion::new(),
+        room_id: room,
+        nonce: [30; 32],
+    };
+    (body, derive_room_channel_id(&body).unwrap())
+}
+
+/// Review S9: a member without the right to create channels copies the
+/// founder's channel into a creation dated ahead, ranked first by its id.
+/// While it waits, and once it is due and refused, the founder's channel
+/// stays, in either arrival order.
+#[test]
+fn a_future_channel_rival_from_a_member_never_hides_the_channel() {
+    let (mut space, _) = Space::joined();
+    let (body, channel) = general(space.room);
+    let legitimate = space.channel_creation(&space.owner, OWNER, body, "general", 400);
+    let rival = below(&legitimate, |name| {
+        space.channel_creation(&space.member, MEMBER, body, name, DUE)
+    });
+    let legitimate_id = legitimate.unsigned.operation_id;
+    let rival_id = rival.unsigned.operation_id;
+    space.history.extend([legitimate, rival]);
+
+    let mut forward = evaluate(space.room, NOW, &space.history);
+    let mut backward = evaluate(space.room, NOW, space.history.iter().rev());
+    for evaluator in [&forward, &backward] {
+        assert_eq!(
+            verdict(evaluator, rival_id),
+            GovernanceVerdict::Pending(GovernanceWait::FutureDated)
+        );
+        assert_eq!(
+            verdict(evaluator, legitimate_id),
+            GovernanceVerdict::Effective,
+            "a pending rival must not hide the channel"
+        );
+        assert!(evaluator.state().channel(channel).is_some());
+    }
+    assert_eq!(verdicts(&forward), verdicts(&backward));
+
+    forward.set_now(DUE);
+    backward.set_now(DUE);
+    for evaluator in [&forward, &backward] {
+        assert_eq!(
+            verdict(evaluator, rival_id),
+            rejected(ScopedRejectReason::ChannelCreatePermissionDenied)
+        );
+        assert_eq!(
+            verdict(evaluator, legitimate_id),
+            GovernanceVerdict::Effective
+        );
+        assert!(evaluator.state().channel(channel).is_some());
+    }
+    assert_eq!(verdicts(&forward), verdicts(&backward));
+}
+
+/// Review S9: a member's copy of the founder's channel, due now and ranked
+/// first by its id, is refused for want of the right to create channels and
+/// never competes, in either arrival order.
+#[test]
+fn a_channel_rival_without_the_right_to_create_never_competes() {
+    let (mut space, _) = Space::joined();
+    let (body, channel) = general(space.room);
+    let legitimate = space.channel_creation(&space.owner, OWNER, body, "general", 400);
+    let rival = below(&legitimate, |name| {
+        space.channel_creation(&space.member, MEMBER, body, name, 401)
+    });
+    let legitimate_id = legitimate.unsigned.operation_id;
+    let rival_id = rival.unsigned.operation_id;
+    space.history.extend([legitimate, rival]);
+
+    let forward = evaluate(space.room, NOW, &space.history);
+    let backward = evaluate(space.room, NOW, space.history.iter().rev());
+    for evaluator in [&forward, &backward] {
+        assert_eq!(
+            verdict(evaluator, rival_id),
+            rejected(ScopedRejectReason::ChannelCreatePermissionDenied)
+        );
+        assert_eq!(
+            verdict(evaluator, legitimate_id),
+            GovernanceVerdict::Effective
+        );
+        assert!(evaluator.state().channel(channel).is_some());
+    }
+    assert_eq!(verdicts(&forward), verdicts(&backward));
+}
+
+/// Two creations of one channel by the founder's two devices, both allowed:
+/// the lower id stands and the other is refused as a duplicate, in either
+/// arrival order.
+#[test]
+fn concurrent_channel_creations_keep_the_lower_id_in_every_order() {
+    let (mut space, _) = Space::joined();
+    let second = DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
+    let (body, channel) = general(space.room);
+    let first = space.channel_creation(&space.owner, OWNER, body, "general", 400);
+    let other = space.channel_creation(&second, OWNER, body, "general", 401);
+    let (lower, higher) = if first.unsigned.operation_id < other.unsigned.operation_id {
+        (first.unsigned.operation_id, other.unsigned.operation_id)
+    } else {
+        (other.unsigned.operation_id, first.unsigned.operation_id)
+    };
+    space.history.extend([first, other]);
+
+    let forward = evaluate(space.room, NOW, &space.history);
+    let backward = evaluate(space.room, NOW, space.history.iter().rev());
+    for evaluator in [&forward, &backward] {
+        assert_eq!(verdict(evaluator, lower), GovernanceVerdict::Effective);
+        assert_eq!(
+            verdict(evaluator, higher),
+            rejected(ScopedRejectReason::ChannelAlreadyExists)
+        );
+        assert!(evaluator.state().channel(channel).is_some());
+    }
+    assert_eq!(verdicts(&forward), verdicts(&backward));
+}
+
+/// An allowed creation of the founder's channel from its other device,
+/// dated ahead and ranked first by its id, leaves the founder's creation
+/// standing while it waits; once it is due it takes the channel, the same in
+/// either arrival order and from scratch.
+#[test]
+fn a_future_allowed_channel_rival_takes_the_channel_once_due() {
+    let (mut space, _) = Space::joined();
+    let second = DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
+    let (body, channel) = general(space.room);
+    let legitimate = space.channel_creation(&space.owner, OWNER, body, "general", 400);
+    let rival = below(&legitimate, |name| {
+        space.channel_creation(&second, OWNER, body, name, DUE)
+    });
+    let legitimate_id = legitimate.unsigned.operation_id;
+    let rival_id = rival.unsigned.operation_id;
+    space.history.extend([legitimate, rival]);
+
+    let mut forward = evaluate(space.room, NOW, &space.history);
+    let mut backward = evaluate(space.room, NOW, space.history.iter().rev());
+    for evaluator in [&forward, &backward] {
+        assert_eq!(
+            verdict(evaluator, rival_id),
+            GovernanceVerdict::Pending(GovernanceWait::FutureDated)
+        );
+        assert_eq!(
+            verdict(evaluator, legitimate_id),
+            GovernanceVerdict::Effective
+        );
+    }
+    assert_eq!(verdicts(&forward), verdicts(&backward));
+
+    forward.set_now(DUE);
+    backward.set_now(DUE);
+    let fresh = evaluate(space.room, DUE, &space.history);
+    for evaluator in [&forward, &backward, &fresh] {
+        assert_eq!(verdict(evaluator, rival_id), GovernanceVerdict::Effective);
+        assert_eq!(
+            verdict(evaluator, legitimate_id),
+            rejected(ScopedRejectReason::ChannelAlreadyExists)
+        );
+        assert!(evaluator.state().channel(channel).is_some());
+    }
+    assert_eq!(verdicts(&forward), verdicts(&backward));
+    assert_eq!(verdicts(&forward), verdicts(&fresh));
+}
+
+/// The same race for a category: a member's copy of the founder's category,
+/// dated ahead and ranked first by its id, never displaces it, while it
+/// waits or once it is due and refused, in either arrival order.
+#[test]
+fn a_future_category_rival_from_a_member_never_displaces_the_category() {
+    let (mut space, membership) = Space::joined();
+    let body = RoomCategoryIdBody {
+        version: WireVersion::new(),
+        room_id: space.room,
+        nonce: [31; 32],
+    };
+    let category: RoomCategoryId = derive_room_category_id(&body).unwrap();
+    let legitimate = space.category_creation(
+        &space.owner,
+        OWNER,
+        3,
+        space.invite,
+        vec![membership],
+        body,
+        "Lobby",
+        400,
+    );
+    let rival = below(&legitimate, |name| {
+        space.category_creation(
+            &space.member,
+            MEMBER,
+            2,
+            membership,
+            vec![membership],
+            body,
+            name,
+            DUE,
+        )
+    });
+    let legitimate_id = legitimate.unsigned.operation_id;
+    let rival_id = rival.unsigned.operation_id;
+    space.history.extend([legitimate, rival]);
+
+    let mut forward = evaluate(space.room, NOW, &space.history);
+    let mut backward = evaluate(space.room, NOW, space.history.iter().rev());
+    for evaluator in [&forward, &backward] {
+        assert_eq!(
+            verdict(evaluator, rival_id),
+            GovernanceVerdict::Pending(GovernanceWait::FutureDated)
+        );
+        assert_eq!(
+            verdict(evaluator, legitimate_id),
+            GovernanceVerdict::Effective
+        );
+        assert!(evaluator.state().category(category).is_some());
+    }
+    assert_eq!(verdicts(&forward), verdicts(&backward));
+
+    forward.set_now(DUE);
+    backward.set_now(DUE);
+    for evaluator in [&forward, &backward] {
+        assert_eq!(
+            verdict(evaluator, rival_id),
+            rejected(ScopedRejectReason::CategoryCreatePermissionDenied)
+        );
+        assert_eq!(
+            verdict(evaluator, legitimate_id),
+            GovernanceVerdict::Effective
+        );
+        assert!(evaluator.state().category(category).is_some());
     }
     assert_eq!(verdicts(&forward), verdicts(&backward));
 }
