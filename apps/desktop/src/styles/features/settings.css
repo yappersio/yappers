@@ -611,6 +611,11 @@ span.hub-scope-settings-page.hub-part-home-place-thumb {
   word-break: break-all;
 }
 
+/* The placeholder is prose, not the token: the UI face, so it fits a phone on one line. */
+.hub-scope-settings-network.hub-part-server-link .hub-scope-text-area.hub-part-input::placeholder {
+  font-family: var(--hub-font-ui);
+}
+
 .hub-scope-settings-network.hub-part-server-link-actions {
   display: flex;
   flex-wrap: wrap;

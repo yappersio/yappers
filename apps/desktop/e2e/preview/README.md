@@ -419,7 +419,9 @@ wider than its box; `--wrap-report` (`wrap-rules.mjs`) lists one-line parts
 or anything marked `data-single-line`) that lay out on more than one line, a
 setting row whose control sits under its label at 360 px or wider, and cut
 text with neither a tooltip nor a full accessible name. Descriptions,
-paragraphs, toasts and `data-multiline` parts may wrap. Either report writes
+paragraphs, toasts and `data-multiline` parts may wrap. `--placeholder-report`
+lists empty fields whose placeholder wraps, breaks inside a word or is
+clipped without an ellipsis (`placeholder-report.txt`). Any of these reports writes
 `layout-defects.jsonl` and one deduplicated `defect-list.txt` by component
 and part; the wrap report also lists, for review only, the cut text a tooltip
 covers (`cut-covered.txt`), `--flex-wrap-report` the wrapping flex rows

@@ -528,6 +528,15 @@
   padding: var(--hub-space-2) var(--hub-space-3);
   cursor: text;
 }
+/* A text area's placeholder is one line of prose: it neither wraps nor breaks inside a word,
+   whatever the field does with its value (a pasted token may break anywhere). Chromium has no
+   ellipsis for it, so the copy must fit the narrowest phone; capture.mjs's
+   `--placeholder-report` checks. */
+.hub-scope-text-area.hub-part-input::placeholder {
+  white-space: nowrap;
+  word-break: normal;
+  overflow-wrap: normal;
+}
 .hub-scope-text-area.hub-part-input {
   min-block-size: calc(var(--rows-min, 2) * 1lh);
   max-block-size: calc(var(--rows-max, 8) * 1lh);

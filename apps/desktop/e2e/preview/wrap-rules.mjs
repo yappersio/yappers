@@ -505,3 +505,64 @@ export function collectSmallTargets() {
   }
   return found;
 }
+
+/**
+ * Runs in the page (serialized, so it closes over nothing): every visible empty field whose
+ * placeholder does not sit on one line. The placeholder's own computed style (font, letter
+ * spacing, case, white space, word breaking) sizes its text against the field's content box: a
+ * textarea's placeholder that wraps is a defect (`mid-word` when it breaks inside a word), and a
+ * placeholder clipped without an ellipsis (an input, or a textarea's `nowrap` placeholder) is one
+ * too (`clip`). capture.mjs's `--placeholder-report` lists them.
+ */
+export function collectPlaceholders() {
+  const found = [];
+  const context = document.createElement("canvas").getContext("2d");
+  const fields = document.body.querySelectorAll("input[placeholder], textarea[placeholder]");
+  for (const el of fields) {
+    if (el.value !== "" || el.placeholder.trim() === "") continue;
+    if (el.closest("[inert], [hidden], [aria-hidden='true']")) continue;
+    if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+    const box = el.getBoundingClientRect();
+    if (box.width < 2 || box.height < 2) continue;
+    const css = getComputedStyle(el);
+    const placeholder = getComputedStyle(el, "::placeholder");
+    const lang = el.closest("[lang]")?.getAttribute("lang") ?? undefined;
+    const raw = el.placeholder.replace(/\s+/gu, " ").trim();
+    const text = placeholder.textTransform === "uppercase" ? raw.toLocaleUpperCase(lang)
+      : placeholder.textTransform === "lowercase" ? raw.toLocaleLowerCase(lang) : raw;
+    const { fontStyle, fontWeight, fontSize, fontFamily } = placeholder;
+    context.font = `${fontStyle} ${fontWeight} ${fontSize} ${fontFamily}`;
+    const { letterSpacing } = placeholder;
+    context.letterSpacing = letterSpacing === "normal" ? "0px" : letterSpacing;
+    const width = context.measureText(text).width;
+    const padding = parseFloat(css.paddingLeft) + parseFloat(css.paddingRight);
+    const available = el.clientWidth - padding;
+    if (width <= available + 1) continue;
+    let category;
+    const input = el instanceof HTMLInputElement;
+    const oneLine = input || /^(nowrap|pre)$/u.test(placeholder.whiteSpace);
+    if (oneLine) {
+      if (input && css.textOverflow === "ellipsis") continue;
+      category = "clip";
+    } else {
+      const { wordBreak, lineBreak, overflowWrap } = placeholder;
+      const anywhere =
+        wordBreak === "break-all" || lineBreak === "anywhere" || overflowWrap === "anywhere";
+      const widest = Math.max(...text.split(" ").map((word) => context.measureText(word).width));
+      category = anywhere || widest > available + 1 ? "mid-word" : "wrap";
+    }
+    const scope = el.closest("[data-scope]");
+    const part = el.getAttribute("data-part");
+    found.push({
+      kind: "placeholder",
+      category,
+      component: scope !== null
+        ? `${scope.getAttribute("data-scope")}/${scope.getAttribute("data-part") ?? ""}`
+        : el.tagName.toLowerCase(),
+      selector: `${el.tagName.toLowerCase()}${part ? `[part=${part}]` : ""}`,
+      text: raw.slice(0, 60),
+      size: `${Math.round(width)}/${Math.round(available)}px`,
+    });
+  }
+  return found;
+}
