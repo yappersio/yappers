@@ -825,18 +825,10 @@ pub(crate) async fn send(
             require_typing_contact(&app_job, identity.account_id(), peer)?;
             // A typing notice never dials or learns a route. Delivery routing's
             // failover resolver writes recency metadata even without a connection;
-            // freeze only the current authenticated stable endpoint read-only.
-            let authority = app_job
-                .store()
-                .peer_destinations()
-                .prepare_current(identity.account_id(), peer, None)
-                .map_err(|_| DmTypingError::Authority)?;
-            let destination = authority.stable_endpoint();
-            app_job
-                .store()
-                .peer_destinations()
-                .revalidate(&authority)
-                .map_err(|_| DmTypingError::Authority)?;
+            // freeze the current authenticated stable endpoints read-only: the card's
+            // signer first, then every other current device (D1-07), so a notice
+            // reaches whichever of them ordinary delivery holds a live link to.
+            let destinations = current_typing_destinations(&app_job, identity, peer)?;
             validate_local(&app_job, epoch, binding, identity)?;
             require_typing_contact(&app_job, identity.account_id(), peer)?;
             let at = Instant::now();
@@ -849,15 +841,11 @@ pub(crate) async fn send(
             {
                 return Ok(None);
             }
-            Ok(Some((
-                iroh::EndpointId::from_bytes(destination.as_bytes())
-                    .map_err(|_| DmTypingError::Authority)?,
-                at,
-            )))
+            Ok(Some((destinations, at)))
         })
         .await
         .map_err(|_| DmTypingError::Closed)??;
-    let Some((destination, at)) = prepared else {
+    let Some((destinations, at)) = prepared else {
         return Ok(DmTypingSendOutcome::Coalesced);
     };
     if !app.dm_typing.current(epoch, identity) {
@@ -875,20 +863,76 @@ pub(crate) async fn send(
         active,
         ext: Default::default(),
     };
-    let result = client
-        .send_typing_on_live_connection(endpoint, destination, device, body)
-        .await;
-    if !app.dm_typing.current(epoch, identity) {
-        return Err(DmTypingError::Closed);
-    }
-    match result {
-        Ok(FriendTypingSendOutcome::Written) => Ok(DmTypingSendOutcome::Written),
-        Ok(FriendTypingSendOutcome::NoLiveConnection) => {
-            app.dm_typing.release_unsent(epoch, peer, at);
-            Ok(DmTypingSendOutcome::NoLiveConnection)
+    // Each current device with a live pooled connection gets the notice; one
+    // without is skipped, never dialed.
+    let mut written = false;
+    let mut failure = None;
+    for destination in destinations {
+        match client
+            .send_typing_on_live_connection(endpoint, destination, device, body.clone())
+            .await
+        {
+            Ok(FriendTypingSendOutcome::Written) => written = true,
+            Ok(FriendTypingSendOutcome::NoLiveConnection) => {}
+            Err(error) => {
+                failure.get_or_insert(error);
+            }
         }
-        Err(error) => Err(error.into()),
+        if !app.dm_typing.current(epoch, identity) {
+            return Err(DmTypingError::Closed);
+        }
     }
+    if written {
+        return Ok(DmTypingSendOutcome::Written);
+    }
+    if let Some(error) = failure {
+        return Err(error.into());
+    }
+    app.dm_typing.release_unsent(epoch, peer, at);
+    Ok(DmTypingSendOutcome::NoLiveConnection)
+}
+
+/// The stable endpoints of `peer`'s current devices a typing notice may go to, each frozen
+/// and revalidated read-only against current peer authority: the current card's signer
+/// first, then the manifest's other active devices. Another device whose authority does not
+/// prepare is left out; the signer's is [`DmTypingError::Authority`].
+fn current_typing_destinations(
+    app: &HubApp,
+    identity: LocalIdentity,
+    peer: AccountId,
+) -> Result<Vec<iroh::EndpointId>, DmTypingError> {
+    let destinations_store = app.store().peer_destinations();
+    let first = destinations_store
+        .prepare_current(identity.account_id(), peer, None)
+        .map_err(|_| DmTypingError::Authority)?;
+    destinations_store
+        .revalidate(&first)
+        .map_err(|_| DmTypingError::Authority)?;
+    let mut stable = vec![first.stable_endpoint()];
+    for entry in first.manifest().id_body.active_devices.as_slice() {
+        if stable.contains(&entry.iroh_endpoint_id) {
+            continue;
+        }
+        let selector = DeviceRouteSelector {
+            account_id: peer,
+            device_id: entry.device_id,
+            device_generation: entry.device_generation,
+        };
+        let Ok(authority) =
+            destinations_store.prepare_current_device(identity.account_id(), peer, selector)
+        else {
+            continue;
+        };
+        if destinations_store.revalidate(&authority).is_ok() {
+            stable.push(authority.stable_endpoint());
+        }
+    }
+    stable
+        .into_iter()
+        .map(|endpoint| {
+            iroh::EndpointId::from_bytes(endpoint.as_bytes()).map_err(|_| DmTypingError::Authority)
+        })
+        .collect()
 }
 
 #[cfg(test)]
