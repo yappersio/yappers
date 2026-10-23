@@ -606,7 +606,7 @@ fn known_reaction_group_checks_key_and_reaction_value_bounds_before_snapshot_cop
 }
 
 #[test]
-fn known_reaction_target_delete_has_a_forty_plus_one_scan_guard_and_rolls_back() {
+fn known_reaction_target_delete_has_an_eighty_plus_one_scan_guard_and_rolls_back() {
     let (_dir, store, device, account, peer, target) = fixture();
     let row = prepared(
         &store, &device, account, peer, target, peer, "👍", true, 1000, 10,
@@ -621,7 +621,7 @@ fn known_reaction_target_delete_has_a_forty_plus_one_scan_guard_and_rolls_back()
             (key.value().to_vec(), value.value().to_vec())
         };
         table.remove(key.as_slice()).unwrap();
-        for marker in 0..41_u8 {
+        for marker in 0..81_u8 {
             let mut key = key.clone();
             key[143] = marker;
             table.insert(key.as_slice(), value.as_slice()).unwrap();
@@ -659,7 +659,7 @@ fn known_reaction_target_delete_has_a_forty_plus_one_scan_guard_and_rolls_back()
             .unwrap()
             .len()
             .unwrap(),
-        41
+        81
     );
 }
 

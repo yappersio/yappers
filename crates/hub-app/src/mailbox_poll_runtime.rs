@@ -949,7 +949,7 @@ mod tests {
         AttemptFailure, DestinationOutcome, MAX_CONTINUATION_ROUNDS, MailboxPollDestinations,
         MailboxPollRuntime, MailboxPollRuntimeConfig, MailboxPollRuntimeError,
         MailboxPollRuntimeOutcome, MailboxPollTrigger, MailboxPoller, PollScheduler, PollWaiter,
-        automatic_trigger_priority, next_request_ids, poll_targets, should_continue_quantum,
+        automatic_trigger_priority, next_request_ids, should_continue_quantum,
     };
     use crate::{
         MailboxInboxError, MailboxPollReport, MailboxPollRequestIds,
