@@ -2430,6 +2430,74 @@ fn a_reply_to_the_local_account_is_one_unread_mention_found_once() {
     assert_eq!(mentions(), (1, false));
 }
 
+/// S5 review: the decrypt fold derives only where the worker would -- in a
+/// room with no permission work left. A reply in one channel naming a
+/// message of another channel whose permission change is not reconciled
+/// yet would read that channel's rows; its admission still commits, and
+/// the reply waits for the worker.
+#[test]
+fn a_reply_naming_a_channel_with_permission_work_is_left_to_the_worker() {
+    use super::ScopedRoomError;
+    use hub_core::{
+        room_permission_controls::RoomPermissionOverrideTarget, room_permissions::RoomPermissions,
+    };
+    let owner = TestAccount::create("s5-permission-owner");
+    let member = TestAccount::create("s5-permission-member");
+    let (room_id, dirty_channel) = room_with_member(&owner, &member, &[]);
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "second", 1_050)
+        .expect("create the second channel");
+    import_governance(&owner, &member, room_id, channel_id);
+    import_lanes_of(&owner, &member, room_id, channel_id, owner.account_id());
+    // The member never holds the target, so its reply may name it.
+    let target = send(&owner, room_id, dirty_channel, "elsewhere", 1_100);
+    owner
+        .app
+        .scoped_rooms()
+        .set_channel_permission_override(
+            owner.device(),
+            room_id,
+            dirty_channel,
+            RoomPermissionOverrideTarget::Everyone,
+            RoomPermissions::NONE,
+            RoomPermissions::ADD_REACTIONS,
+            1_200,
+        )
+        .expect("change the target channel's permissions");
+    assert!(
+        matches!(
+            index::listed_message(&owner.app, room_id, dirty_channel, target.message_id),
+            Err(ScopedRoomError::Pending { .. })
+        ),
+        "the target's channel has permission work left"
+    );
+    let rooms = member.app.scoped_rooms();
+    rooms
+        .ensure_writer_lane(member.device(), room_id, channel_id, 1_300)
+        .expect("open the member's writer lane");
+    let reply = rooms
+        .send_reply(
+            member.device(),
+            room_id,
+            channel_id,
+            "a reply naming another channel",
+            target.create_operation_id,
+            1_310,
+        )
+        .expect("reply");
+
+    let report = import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
+    assert!(report.admitted.contains(&reply.operation_id), "{report:?}");
+    let queued: Vec<RoomOperationId> = derived::queue_rows(owner.app.store(), room_id)
+        .expect("read the decrypt queue")
+        .into_iter()
+        .map(|(_, _, operation_id)| operation_id)
+        .collect();
+    assert!(queued.contains(&reply.operation_id), "{queued:?}");
+}
+
 /// #51: hands `to` every reaction state `from` holds of `channel_id`.
 fn move_states(from: &TestAccount, to: &TestAccount, room_id: RoomId, channel_id: RoomChannelId) {
     let topic = index::channel_topic(room_id, channel_id).expect("the channel's topic");

@@ -1798,6 +1798,107 @@ fn an_edit_and_the_create_it_revises_stay_queued_with_the_key_held() {
     assert!(queue_states(&member, room_id).is_empty());
 }
 
+/// S5 review: a fold whose derivation fails writes nothing of it -- no
+/// references, no mention -- and leaves it to the worker, and the admission
+/// still commits; the worker then files the rows.
+#[tokio::test]
+async fn a_failed_fold_writes_nothing_and_queues_the_create() {
+    let owner = TestAccount::create("s5-failed-owner");
+    let member = TestAccount::create("s5-failed-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, 1_000);
+    catch_up(&owner, &member, room_id, channel_id);
+    // Sending opens the channel's key on the member's device.
+    send(&member, room_id, channel_id, "hello", 1_100);
+    let dir = tempfile::tempdir().expect("create a blob directory");
+    let with_file = send_attachment(&owner, room_id, channel_id, dir.path(), 1_200).await;
+
+    let knobs = member.app.scoped_room_runtime.index_knobs();
+    knobs.fail_folds(true);
+    let report = import_scope(
+        &owner,
+        &member,
+        room_id,
+        lane_of(&owner, room_id, channel_id, owner.account_id()),
+    );
+    knobs.fail_folds(false);
+    assert!(
+        report.admitted.contains(&with_file.create_operation_id),
+        "{report:?}"
+    );
+    assert!(
+        queued_operations(&member, room_id).contains(&with_file.create_operation_id),
+        "the create waits for the worker"
+    );
+    assert!(worker_rows(&member).is_empty(), "nothing of it is written");
+    assert!(
+        member
+            .app
+            .scoped_rooms()
+            .run_decrypt_chunk(member.device(), room_id)
+            .expect("run a worker transaction")
+            .emptied
+    );
+    let topic = index::channel_topic(room_id, channel_id).expect("the channel's topic");
+    assert_eq!(
+        derived::message_rows(member.app.store(), topic, with_file.create_operation_id)
+            .expect("count the attachment message's rows"),
+        1,
+        "the worker files its references"
+    );
+}
+
+/// S5 review: the fold matches the local account's name as it is when the
+/// create arrives, as the worker matches it when it runs: a rename made
+/// before the admission counts. (A Space admission never carries the local
+/// account's own profile; it changes on this device alone.)
+#[test]
+fn a_fold_matches_the_local_accounts_current_name() {
+    let owner = TestAccount::create("s5-name-owner");
+    let member = TestAccount::create("s5-name-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, 1_000);
+    catch_up(&owner, &member, room_id, channel_id);
+    // Sending opens the channel's key on the member's device.
+    send(&member, room_id, channel_id, "hello", 1_100);
+    member
+        .app
+        .profile_authoring()
+        .set(
+            member.device(),
+            crate::ProfileUpdate {
+                display_name: hub_core::domain::ProfileDisplayName::new("Deniz".to_owned())
+                    .expect("a display name"),
+                about: None,
+                status: None,
+                avatar: crate::ProfileAvatarUpdate::Keep,
+                banner: crate::ProfileBannerUpdate::Keep,
+            },
+            500,
+        )
+        .expect("rename the member");
+    member
+        .app
+        .rebuild_account_view(member.account_id())
+        .expect("rebuild the account view");
+    send(&owner, room_id, channel_id, "hello @Deniz", 1_200);
+    import_scope(
+        &owner,
+        &member,
+        room_id,
+        lane_of(&owner, room_id, channel_id, owner.account_id()),
+    );
+    assert!(
+        queue_states(&member, room_id).is_empty(),
+        "the admission folded it"
+    );
+    assert_eq!(
+        worker_rows(&member)
+            .keys()
+            .filter(|(table, _)| *table == RoomScopedIndexTable::Mentions)
+            .count(),
+        1,
+        "the new name is mentioned"
+    );
+}
 // ---------------------------------------------------------------------------
 // #51: latest-state reaction records (`super::reaction_states`).
 // ---------------------------------------------------------------------------

@@ -5507,13 +5507,15 @@ impl<'a> IndexBatch<'a> {
     /// worker would derive from the creates this batch noted
     /// ([`Self::fold_creates`]) -- each judged again as the worker judges
     /// it ([`Self::derivable`]) and filed by the worker's own code
-    /// (`derived::file_revision`) -- opened with the epoch key this process
+    /// (`derived::plan_revision`) -- opened with the epoch key this process
     /// holds already (`super::cached_channel_epoch_key`) and its object, as
     /// `objects` gives the ones the batch commits, or the store holds it.
     /// Every other create is queued for the worker as before: one whose key
     /// is not cached, whose object is not held or does not open, whose
-    /// position its chain holds, or whose channel's permissions are being
-    /// reconciled. Returns the channels it derived in, which
+    /// position its chain holds, or of a room with permission work left --
+    /// the worker derives only once none is. A create whose derivation
+    /// fails is queued too, with nothing of it written: the fold never fails
+    /// its admission. Returns the channels it derived in, which
     /// [`derived::publish_channels`] invalidates once the batch commits.
     pub(super) fn derive_folded<'o>(
         &mut self,
@@ -5525,34 +5527,50 @@ impl<'a> IndexBatch<'a> {
         };
         let mut keys = BTreeMap::new();
         for (operation_id, epoch) in folds {
-            match self.fold(operation_id, &objects, &mut keys)? {
-                Some(channel_id) => {
+            match self.fold(operation_id, &objects, &mut keys) {
+                Ok(Some((channel_id, planned))) => {
+                    planned.apply(&mut self.rows);
                     channels.insert(channel_id);
                 }
-                None => derived::queue(&mut self.rows, self.room_id, epoch, operation_id)?,
+                Ok(None) => derived::queue(&mut self.rows, self.room_id, epoch, operation_id)?,
+                Err(error) => {
+                    tracing::debug!(
+                        room = ?self.room_id,
+                        operation = ?operation_id,
+                        ?error,
+                        "decrypt fold: left to the worker"
+                    );
+                    derived::queue(&mut self.rows, self.room_id, epoch, operation_id)?;
+                }
             }
         }
         Ok(channels)
     }
 
-    /// Derives `operation_id`, a create noted to fold, as this device's
-    /// worker would (see [`Self::derive_folded`]); `None`, deriving nothing,
-    /// for one the fold leaves to the worker. `keys` holds the epoch keys
-    /// looked up so far.
+    /// Plans deriving `operation_id`, a create noted to fold, as this
+    /// device's worker would (see [`Self::derive_folded`]): its channel and
+    /// the rows to write, nothing written yet; `None` for one the fold
+    /// leaves to the worker. `keys` holds the epoch keys looked up so far.
     fn fold<'o>(
         &mut self,
         operation_id: RoomOperationId,
         objects: &impl Fn(ChannelObjectCommitmentDigest) -> Option<&'o [u8]>,
         keys: &mut BTreeMap<ChannelKeyEpochId, Option<Arc<ChannelEpochKey>>>,
-    ) -> Result<Option<RoomChannelId>, ScopedRoomError> {
-        if self.permission_reconciling || self.judging == Judging::Rebuild {
+    ) -> Result<Option<(RoomChannelId, derived::PlannedRows)>, ScopedRoomError> {
+        // The worker derives only once no permission work is left in the
+        // room (`reconcile_permission_chunk`): a reply's target in another
+        // channel reads that channel's rows too.
+        if self.permission_reconciling
+            || self.judging == Judging::Rebuild
+            || self.permission_work_pending()?
+        {
             return Ok(None);
         }
         let Some(raw) = self.rows.get(Table::Content, &content_key(operation_id))? else {
             return Ok(None);
         };
         let row = ContentRow::decode(&raw)?;
-        if row.kind != ContentKind::Create || self.permission_dirty(row.chain.lane.channel_id)? {
+        if row.kind != ContentKind::Create {
             return Ok(None);
         }
         let state = self.state()?;
@@ -5565,17 +5583,14 @@ impl<'a> IndexBatch<'a> {
         };
         let key = match keys.entry(item.epoch) {
             btree_map::Entry::Occupied(entry) => entry.get().clone(),
-            btree_map::Entry::Vacant(entry) => {
-                // A key this device cannot vouch for now is the worker's to
-                // try again: it never fails the admission.
-                let key =
-                    super::cached_channel_epoch_key(self.app, &state, item.channel_id, item.epoch)
-                        .unwrap_or_else(|error| {
-                            tracing::debug!(room = ?self.room_id, ?error, "decrypt fold: no key");
-                            None
-                        });
-                entry.insert(key).clone()
-            }
+            btree_map::Entry::Vacant(entry) => entry
+                .insert(super::cached_channel_epoch_key(
+                    self.app,
+                    &state,
+                    item.channel_id,
+                    item.epoch,
+                )?)
+                .clone(),
         };
         let Some(key) = key else {
             return Ok(None);
@@ -5598,8 +5613,12 @@ impl<'a> IndexBatch<'a> {
         let body = ChannelMessageBody::decode(&plaintext).ok();
         let app = self.app;
         let room_id = self.room_id;
-        derived::file_revision(app, room_id, self, &item, body.as_ref())?;
-        Ok(Some(item.channel_id))
+        let planned = derived::plan_revision(app, room_id, self, &item, body.as_ref())?;
+        #[cfg(test)]
+        if app.scoped_room_runtime.index_knobs().fold_fails() {
+            return Err(corrupt());
+        }
+        Ok(Some((item.channel_id, planned)))
     }
 
     /// Whether the revision `operation_id`, stored as `row`, may reference
@@ -9174,6 +9193,9 @@ pub(super) struct IndexTestKnobs {
     /// The channels each `derived::publish_channels` call published, in
     /// order, since the last [`Self::take_published_channels`].
     published_channels: std::sync::Mutex<Vec<BTreeSet<RoomChannelId>>>,
+    /// S5: every decrypt fold fails once its rows are planned, as a read
+    /// error there would.
+    fold_failures: std::sync::atomic::AtomicBool,
 }
 
 #[cfg(test)]
@@ -9363,6 +9385,17 @@ impl IndexTestKnobs {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         )
+    }
+
+    /// Has every decrypt fold fail, or not, once its rows are planned.
+    pub(super) fn fail_folds(&self, fail: bool) {
+        self.fold_failures
+            .store(fail, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn fold_fails(&self) -> bool {
+        self.fold_failures
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Lowers the items one decrypt worker transaction derives.
