@@ -2,8 +2,9 @@
 //! report can read the product's CPU alone: the time the bot's own tasks
 //! spend inside their polls, per name -- `watcher` for the view polling
 //! ([`super::watcher`]), `cmd:<name>` for each command the orchestrator
-//! sends. A poll runs on one thread from start to end, so its elapsed time
-//! is time on a CPU unless the thread is preempted; the app code a poll
+//! sends. A poll runs on one thread from start to end; Windows measures
+//! that thread's CPU time, excluding waits and preemption (other platforms
+//! retain a wall-time fallback). The app code a poll
 //! runs inline (a store read, `block_in_place` store work) counts with it,
 //! work the app hands to other tasks does not. Blocking work a command
 //! runs itself is added with [`Busy::add`]: the attachments the harness
@@ -15,8 +16,11 @@ use std::{
     collections::BTreeMap,
     future::Future,
     sync::{Mutex, PoisonError},
-    time::{Duration, Instant},
+    time::Duration,
 };
+
+#[cfg(not(windows))]
+use std::time::Instant;
 
 use serde_json::{Value, json};
 
@@ -32,11 +36,78 @@ pub fn command(name: &str) -> String {
     format!("cmd:{name}")
 }
 
+/// Each timer stays within one synchronous poll or blocking closure, even when
+/// successive polls of the future run on different executor threads.
+struct CpuTimer {
+    #[cfg(windows)]
+    started: Option<u64>,
+    #[cfg(not(windows))]
+    started: Instant,
+}
+
+impl CpuTimer {
+    fn start() -> Self {
+        Self {
+            #[cfg(windows)]
+            started: thread_cpu_ns(),
+            #[cfg(not(windows))]
+            started: Instant::now(),
+        }
+    }
+
+    fn elapsed(self) -> Duration {
+        #[cfg(windows)]
+        return Duration::from_nanos(cpu_delta_ns(self.started, thread_cpu_ns()));
+        #[cfg(not(windows))]
+        self.started.elapsed()
+    }
+}
+
+#[cfg(windows)]
+fn cpu_delta_ns(start: Option<u64>, end: Option<u64>) -> u64 {
+    start
+        .zip(end)
+        .map_or(0, |(start, end)| end.saturating_sub(start))
+}
+
+#[cfg(windows)]
+fn file_time_ns(kernel: u64, user: u64) -> u64 {
+    kernel.saturating_add(user).saturating_mul(100)
+}
+
+#[cfg(windows)]
+fn thread_cpu_ns() -> Option<u64> {
+    use windows_sys::Win32::{
+        Foundation::FILETIME,
+        System::Threading::{GetCurrentThread, GetThreadTimes},
+    };
+    let mut created: FILETIME = unsafe { std::mem::zeroed() };
+    let mut exited = created;
+    let mut kernel = created;
+    let mut user = created;
+    // SAFETY: the pseudo-handle names this calling thread; all four outputs are live FILETIMEs.
+    let ok = unsafe {
+        GetThreadTimes(
+            GetCurrentThread(),
+            &mut created,
+            &mut exited,
+            &mut kernel,
+            &mut user,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    let ticks =
+        |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
+    Some(file_time_ns(ticks(kernel), ticks(user)))
+}
+
 /// `work` that also answers how long it ran, for blocking work run off a
 /// call's polls.
 pub fn timing<T>(work: impl FnOnce() -> T) -> impl FnOnce() -> (T, Duration) {
     move || {
-        let started = Instant::now();
+        let started = CpuTimer::start();
         let value = work();
         (value, started.elapsed())
     }
@@ -87,7 +158,7 @@ impl Busy {
             spent: Duration::ZERO,
         };
         std::future::poll_fn(|context| {
-            let started = Instant::now();
+            let started = CpuTimer::start();
             let poll = future.as_mut().poll(context);
             call.spent += started.elapsed();
             poll
@@ -129,14 +200,55 @@ fn nanos(duration: Duration) -> u64 {
 mod tests {
     use super::*;
 
+    fn burn_cpu(duration: Duration) {
+        let started = CpuTimer::start();
+        while {
+            #[cfg(windows)]
+            {
+                started
+                    .started
+                    .zip(thread_cpu_ns())
+                    .is_some_and(|(a, b)| b.saturating_sub(a) < nanos(duration))
+            }
+            #[cfg(not(windows))]
+            {
+                started.started.elapsed() < duration
+            }
+        } {
+            std::hint::spin_loop();
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn thread_times_are_100_nanosecond_ticks_and_saturate() {
+        assert_eq!(file_time_ns(3, 7), 1_000);
+        assert_eq!(file_time_ns(1 << 32, 5), 429_496_730_100);
+        assert_eq!(file_time_ns(u64::MAX, 1), u64::MAX);
+        assert_eq!(cpu_delta_ns(Some(100), Some(350)), 250);
+        assert_eq!(cpu_delta_ns(Some(350), Some(100)), 0);
+        assert_eq!(cpu_delta_ns(None, Some(350)), 0);
+        assert_eq!(cpu_delta_ns(Some(100), None), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn blocking_wait_does_not_count_as_harness_cpu() {
+        let (_, spent) = timing(|| std::thread::sleep(Duration::from_millis(100)))();
+        assert!(
+            spent < Duration::from_millis(50),
+            "sleep charged {spent:?} of CPU"
+        );
+    }
+
     #[tokio::test]
     async fn a_timed_call_counts_its_polls_and_blocking_work_adds_time() {
         let busy = Busy::default();
         let value = busy
             .timed("cmd:test", async {
-                std::thread::sleep(Duration::from_millis(5));
+                burn_cpu(Duration::from_millis(5));
                 tokio::task::yield_now().await;
-                std::thread::sleep(Duration::from_millis(5));
+                burn_cpu(Duration::from_millis(5));
                 7
             })
             .await;
